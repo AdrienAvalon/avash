@@ -548,7 +548,7 @@ impl Ecrivain {
 
 /// Crée `mois` et ses parents jusqu'à `racine` en 0700, et resserre ceux qui
 /// existaient déjà : le journal ne regarde que son propriétaire.
-fn creer_repertoires(racine: &Path, mois: &Path) -> Result<()> {
+pub(super) fn creer_repertoires(racine: &Path, mois: &Path) -> Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]

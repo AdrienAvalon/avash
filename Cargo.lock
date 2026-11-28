@@ -143,6 +143,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -323,6 +324,7 @@ version = "0.17.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
+ "argon2",
  "avash",
  "bytes",
  "data-encoding",

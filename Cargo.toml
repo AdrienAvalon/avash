@@ -65,3 +65,15 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1  # une seule unité : optimisation inter-fonctions maximale (binaire plus rapide/compact)
 strip = true
+
+# Argon2id (clés du journal sous phrase de passe, 64 Mio et 3 passes) prend
+# près de 2 s par dérivation compilé sans optimisation : les tests des clés
+# du journal, qui en font une ou deux chacun sous le verrou de
+# l'environnement, coûtaient 20 s à la suite (mesuré le 28 novembre 2026).
+# Optimiser ces deux paquets en debug rend la dérivation aussi rapide qu'en
+# release sans toucher au reste ni aux paramètres testés.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
