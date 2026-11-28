@@ -561,9 +561,11 @@ n'est pas celui que nomme la tête du trousseau, qu'il ne porte aucune alerte
 (`head_mismatch`) et que la chaîne entière est saine (tête comprise) ; elle
 note d'abord dans l'index courant `index_purged`, avec son identifiant et le
 sceau final que son suivant cite. Un index noté mais resté sur le disque
-(effacement refusé par un antivirus, plantage juste après la note) est
-reconnu à sa note, sans alerte, et réeffacé à la purge suivante, sans
-seconde note. **Tout `head_mismatch`, comme toute autre alerte d'index,
+(effacement refusé par un antivirus, plantage juste après la note), ou
+plusieurs d'un même élagage, est reconnu à sa note, sans alerte, et réeffacé
+à la purge suivante, sans seconde note, s'il se relit sous la clé, sans
+altération, au sceau final que la note porte ; remis altéré ou d'un autre
+sceau, il n'est pas reconnu et se signale « hors de la chaîne ». **Tout `head_mismatch`, comme toute autre alerte d'index,
 suspend l'élagage entier** : rien n'est plus retiré, la chaîne regrossit d'un
 petit fichier par lancement, jusqu'à la remise à zéro décrite plus bas. La vérification
 n'accepte une chaîne qui s'arrête sur un index manquant que s'il est noté
