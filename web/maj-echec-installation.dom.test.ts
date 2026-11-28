@@ -78,6 +78,24 @@ describe("un échec d'installation ou de redémarrage n'est pas annoncé comme u
     expect(notifyErreur).not.toHaveBeenCalledWith("maj-verification-impossible");
   });
 
+  // Relecture de la tâche 5 du journal de session : `relaunch()` quitte sans
+  // la sortie normale où le cœur clôt les journaux de session et l'index.
+  it("le journal des sessions est clos avant le redémarrage", async () => {
+    const ordre: string[] = [];
+    const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
+    check.mockResolvedValue({ version: "9.9.9", currentVersion: "1.2.3", body: "notes", downloadAndInstall });
+    askConfirm.mockResolvedValue(true);
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "journal_arreter") ordre.push("journal");
+      return Promise.resolve("greffon");
+    });
+    relaunch.mockImplementation(() => { ordre.push("redemarrer"); return Promise.resolve(); });
+
+    await chargerEtCliquer();
+    await vi.waitFor(() => expect(relaunch).toHaveBeenCalled());
+    expect(ordre).toEqual(["journal", "redemarrer"]);
+  });
+
   it("la vérification qui échoue garde le message de vérification (non-régression)", async () => {
     check.mockRejectedValue(new Error("hors ligne"));
 

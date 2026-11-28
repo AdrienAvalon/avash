@@ -69,6 +69,42 @@ describe("mise à jour sous Windows avec des sessions ouvertes", () => {
     expect(u.downloadAndInstall).not.toHaveBeenCalled();
   });
 
+  // Relecture de la tâche 5 du journal de session : l'installeur quitte Avash
+  // par `std::process::exit`, sans la sortie normale où le cœur clôt les
+  // journaux de session et l'index. Le front le demande donc lui-même, après
+  // avoir fermé les onglets et avant d'installer.
+  it("clôt le journal des sessions après les onglets et avant l'installeur", async () => {
+    const maj = await charger();
+    const ordre: string[] = [];
+    const u = miseAJour();
+    u.install.mockImplementation(() => { ordre.push("installer"); return Promise.resolve(); });
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "journal_arreter") ordre.push("journal");
+      return Promise.resolve("greffon");
+    });
+    maj.brancherSessionsPourMaj({ nombre: () => 1, fermerTout: () => { ordre.push("fermer"); return Promise.resolve(); } });
+    check.mockResolvedValue(u);
+    askConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+
+    document.getElementById("app-version")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(u.install).toHaveBeenCalled());
+    expect(ordre).toEqual(["fermer", "journal", "installer"]);
+  });
+
+  it("un journal qui ne se clôt pas n'empêche pas l'installation", async () => {
+    const maj = await charger();
+    const u = miseAJour();
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "journal_arreter" ? Promise.reject(new Error("fil arrêté")) : Promise.resolve("greffon"));
+    maj.brancherSessionsPourMaj({ nombre: () => 0, fermerTout: async () => {} });
+    check.mockResolvedValue(u);
+    askConfirm.mockResolvedValueOnce(true);
+
+    document.getElementById("app-version")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(u.install).toHaveBeenCalled());
+    expect(notifyErreur).not.toHaveBeenCalled();
+  });
+
   it("au prochain lancement : rien n'est fermé ni installé, et la version est retenue", async () => {
     const maj = await charger();
     const fermerTout = vi.fn().mockResolvedValue(undefined);

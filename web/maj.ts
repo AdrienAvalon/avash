@@ -73,6 +73,14 @@ async function accordAvantFermeture(version: string): Promise<boolean> {
   return true;
 }
 
+/** Clôt le journal des sessions (fichiers et index) avant que l'installeur ou
+ *  le redémarrage ne quitte Avash : ni l'un ni l'autre ne passe par la sortie
+ *  normale, où le cœur le fait de lui-même. Un échec n'empêche pas la mise à
+ *  jour : les sessions se reliraient seulement « tronquées ». */
+async function cloreLeJournal(): Promise<void> {
+  await invoke("journal_arreter").catch(() => {});
+}
+
 /** Télécharge puis installe sous Windows, après accord si des sessions sont
  *  ouvertes. Le téléchargement passe d'abord : un réseau coupé ne ferme rien. */
 async function installerSousWindows(update: Update): Promise<void> {
@@ -84,6 +92,7 @@ async function installerSousWindows(update: Update): Promise<void> {
   }
   if (!(await accordAvantFermeture(update.version))) return;
   ecrireReport(null);
+  await cloreLeJournal();
   try {
     await update.install(); // ne revient pas : l'installeur prend la main
   } catch (e) {
@@ -193,6 +202,7 @@ async function checkForUpdates() {
     // appliquée.
     if (await askConfirm(t("maj-installee-redemarrer"), { danger: false, ok: t("maj-redemarrer") })) {
       try {
+        await cloreLeJournal();
         await relaunch();
       } catch (e) {
         notifyErreur(t("maj-redemarrage-impossible", { e: String(e) }));

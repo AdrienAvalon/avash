@@ -135,7 +135,7 @@ pub(crate) struct HomeGuard {
 /// processus de test. Un seul bloc `unsafe` pour les deux gardes de ce
 /// fichier (audit du 12 septembre 2026, C-unsafe-6 : les appels étaient nus,
 /// à moitié migrés vers l'édition 2024).
-fn poser_variable(nom: &str, valeur: Option<&std::ffi::OsStr>) {
+pub(crate) fn poser_variable(nom: &str, valeur: Option<&std::ffi::OsStr>) {
     match valeur {
         // SAFETY: appelé sous HOME_LOCK (tenu par `HomeGuard`), qui sérialise
         // tous les tests de ce binaire qui écrivent l'environnement ; les

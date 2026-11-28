@@ -5,29 +5,46 @@
 //!
 //! # Deux règles
 //!
-//! - **L'enregistrement ne retarde jamais une session.** Sur le chemin d'une
-//!   frappe (`pty_write`) et de la sortie (le relais), on ne fait que noter en
-//!   mémoire sous le verrou court de l'onglet ; le vidage chiffré part au
-//!   rythme des messages du terminal, au même point que l'enregistreur
-//!   asciicast (contrat K4), et n'écrit que dans le cache du système. Tout ce
-//!   qui attend le disque ou le trousseau (création du fichier, index,
-//!   synchronisation, purge, clôture) tourne hors des fils asynchrones : dans
-//!   `spawn_blocking` pour l'ouverture, dans le fil du journal pour le reste.
+//! - **L'enregistrement ne retarde jamais une session.** Chaque onglet a
+//!   deux verrous. Le premier, celui de l'onglet ([`JournalOnglet`]), ne
+//!   garde qu'une **file d'attente** d'événements en clair et le détecteur de
+//!   secrets : `pty_write` et la réception de la sortie n'y font qu'empiler,
+//!   et `pty_write` ne prend jamais que lui. Le second, celui du disque,
+//!   tient l'écrivain : le vidage le prend, échange la file en O(1) sous le
+//!   premier, puis sérialise, chiffre et écrit sous le second seulement.
+//!   Relecture de la tâche 5 : avec un seul verrou, une frappe attendait le
+//!   chiffrement et le `write(2)` d'un vidage (jusqu'à 64 Mio après une
+//!   panne de disque) ou d'un scellement. Tout ce qui attend le disque ou le
+//!   trousseau en dehors du vidage (création du fichier, index,
+//!   synchronisation, purge, clôture) tourne hors des fils asynchrones.
 //! - **Un échec du journal n'empêche rien.** [`ouvrir_journal`] ne rend jamais
-//!   d'erreur : faute de journal, l'onglet reçoit un `journal-etat` « alerte »
-//!   et la session s'ouvre quand même. Une écriture refusée en cours de route
-//!   passe l'onglet en alerte, l'écrivain réessaie au vidage suivant, et
-//!   l'onglet revient à son état quand l'écriture reprend.
+//!   d'erreur et n'attend les clés que [`ATTENTE_GENERATION`] : faute de
+//!   journal, l'onglet reçoit un `journal-etat` « alerte » et la session
+//!   s'ouvre quand même. Une écriture refusée en cours de route passe
+//!   l'onglet en alerte, le vidage suivant réessaie, et l'onglet revient à
+//!   son état quand l'écriture reprend.
 //!
 //! # Le fil du journal
 //!
-//! Un seul fil (`journal-sessions`) possède l'index : il le charge au
-//! lancement avec les clés, purge (au lancement puis toutes les 24 h), note
-//! les ouvertures et les clôtures que les sessions lui envoient, et scelle
-//! toutes les 60 s chaque journal vivant. Un fil plutôt qu'un `Mutex<Index>` :
-//! la purge relit toute la chaîne, et une ouverture de session qui aurait
+//! Un seul fil (`journal-sessions`) possède l'index : il le charge avec les
+//! clés, purge (peu après le lancement puis toutes les 24 h), note les
+//! ouvertures et les clôtures que les sessions lui envoient, et scelle toutes
+//! les 60 s chaque journal vivant. Un fil plutôt qu'un `Mutex<Index>` : la
+//! purge relit toute la chaîne, et une ouverture de session qui aurait
 //! attendu ce verrou aurait attendu la purge. Ici, l'ouverture crée son
 //! fichier elle-même et envoie la note d'ouverture au fil sans l'attendre.
+//!
+//! # Sans trousseau
+//!
+//! Les sessions s'écrivent sous une clé éphémère dans un répertoire à part,
+//! `journal-ephemere`, voisin de la racine du journal, **sans index**.
+//! Relecture de la tâche 5 : ouvrir l'index persistant sous une clé
+//! éphémère tournait le vrai `index.avj` et en écrivait un nouveau qu'aucun
+//! lancement suivant ne pourrait relire, une chaîne rompue pour toujours
+//! après un seul lancement sans trousseau ; et des sessions illisibles,
+//! inconnues de l'index, se seraient mêlées aux autres sans que la purge ne
+//! les retire jamais. Les fichiers éphémères de plus de 24 h, illisibles par
+//! construction, sont retirés au lancement.
 //!
 //! # Numérotation des secrets
 //!
@@ -35,16 +52,18 @@
 //! de la session, compté depuis 0 (non le rang parmi tous les événements) :
 //! c'est le numéro passé à `DetecteurSecrets::entree`, et la relecture
 //! (phase 2) compte les `in` dans l'ordre pour retrouver les octets. Un `in`
-//! jeté faute de place (disque plein, plafond atteint) n'est pas compté et
-//! n'est pas montré au détecteur : il n'est pas dans le fichier, la
-//! numérotation de ceux qui y sont reste juste.
+//! jeté faute de place n'est ni compté ni montré au détecteur. Les `secret`,
+//! eux, ne sont **jamais** jetés de la file (quelques dizaines d'octets) et
+//! partent dans le même vidage que leur `in` ou après lui : l'écrivain les
+//! reçoit par tranches qui tiennent sous ses plafonds, il ne jette rien de
+//! ce que la file a accepté.
 
 use avash::journal::cles::{self, JeuDeCles};
 use avash::journal::index::{ErreurIndex, Index};
 use avash::journal::secrets_terminal::{DetecteurSecrets, PlageSecrete};
 use avash::journal::{self, millis_depuis, Ecrivain, Evenement, OrigineSecret, Sceau};
 use avash::Verrou as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -59,6 +78,10 @@ pub const MORCEAU_MAX: usize = 64 * 1024;
 /// Ce que dit l'onglet d'une seconde instance d'Avash, qui n'enregistre pas.
 pub const TENU_PAR_UNE_AUTRE_INSTANCE: &str = "journal tenu par une autre instance d'Avash";
 
+/// Ce que dit l'onglet quand les clés ne sont pas chargées à temps.
+pub const EN_ATTENTE_DU_TROUSSEAU: &str =
+    "journal en attente du trousseau : cette session n'est pas enregistrée";
+
 /// Raisons de clôture, écrites telles quelles dans l'événement `end` (le
 /// contenu des journaux est en anglais).
 pub(crate) const RAISON_FERMETURE: &str = "closed";
@@ -68,12 +91,37 @@ pub(crate) const RAISON_ANNULATION: &str = "cancelled";
 pub(crate) const RAISON_RECHARGEMENT: &str = "page_reloaded";
 const RAISON_ARRET: &str = "shutdown";
 
+/// Combien de temps une ouverture de session attend les clés (une boîte de
+/// déverrouillage du trousseau restée ouverte au lancement) avant de partir
+/// sans journal (relecture de la tâche 5 : l'attente était sans borne).
+const ATTENTE_GENERATION: Duration = Duration::from_secs(3);
 const PERIODE_SCELLEMENT: Duration = Duration::from_secs(60);
 const PERIODE_PURGE: Duration = Duration::from_hours(24);
+/// La purge du lancement attend un peu : elle relit toute la chaîne et tient
+/// le fil, et les sessions rouvertes au démarrage doivent entrer dans
+/// l'index d'abord.
+const PREMIERE_PURGE: Duration = Duration::from_secs(10);
 /// À l'arrêt, on attend au plus ce délai que le fil ait clos les journaux et
 /// l'index : un disque qui ne répond plus ne doit pas empêcher Avash de
 /// quitter (les journaux se reliraient alors « tronqués »).
 const DELAI_ARRET: Duration = Duration::from_secs(10);
+/// Le décalage horaire de `meta` est relu au plus une fois par minute.
+const FRAICHEUR_DECALAGE: Duration = Duration::from_secs(60);
+/// Âge au-delà duquel un fichier éphémère laissé par un lancement passé est
+/// retiré (il est illisible : sa clé est morte avec ce lancement).
+const AGE_EPHEMERES: Duration = Duration::from_hours(24);
+
+/// Plafonds de la file d'un onglet, pour les événements autres que `secret` :
+/// pendant une panne de disque, la file n'est plus vidée, et au-delà les
+/// événements sont jetés, comptés, et signalés par une note.
+const FILE_EVENEMENTS_MAX: usize = 10_000;
+const FILE_OCTETS_MAX: usize = 32 << 20;
+/// L'écrivain reçoit la file par tranches, chacune vidée avant la suivante :
+/// il n'atteint jamais ses propres plafonds (10 000 événements, 64 Mio
+/// sérialisés), donc ne jette rien. 4 Mio de données, même échappées en JSON
+/// (au pire six octets par octet de contrôle), tiennent sous 64 Mio.
+const TRANCHE_EVENEMENTS: usize = 4_096;
+const TRANCHE_OCTETS: usize = 4 << 20;
 
 /// Le journal d'un onglet, partagé entre la poignée de session (frappes,
 /// redimensionnements), le relais (sortie) et le fil du journal
@@ -103,6 +151,9 @@ struct ChargeEtat {
     detail: Option<String>,
 }
 
+/// Un état à annoncer : onglet, état, détail.
+type Changement = (u64, EtatJournal, Option<String>);
+
 fn signaler<R: Runtime>(
     app: &AppHandle<R>,
     onglet: u64,
@@ -120,60 +171,91 @@ fn signaler<R: Runtime>(
     );
 }
 
-/// Le journal vivant d'une session.
+/// La place qu'un événement occupe dans la file (ses données ; le reste est
+/// borné).
+fn taille(e: &Evenement) -> usize {
+    match e {
+        Evenement::In { data, .. } | Evenement::Out { data, .. } => data.len() + 64,
+        Evenement::Meta { host, alias, .. } => host.len() + alias.len() + 256,
+        _ => 128,
+    }
+}
+
+/// Le journal vivant d'une session, côté onglet : la file et le détecteur.
 pub struct JournalVivant {
-    ecrivain: Ecrivain,
+    /// Événements en clair en attente du prochain vidage, dans l'ordre.
+    attente: Vec<Evenement>,
+    /// Événements autres que `secret` dans la file, et leur place.
+    dans_la_file: usize,
+    octets: usize,
+    /// Événements jetés, file pleine, depuis le dernier vidage.
+    jetes: u64,
     detecteur: DetecteurSecrets,
     /// Rang du prochain `in` (voir « Numérotation des secrets »).
     seq_in: u64,
     depart: Instant,
-    /// L'onglet, pour `journal-etat`.
+    /// L'écrivain, derrière le verrou du disque.
+    disque: Arc<Mutex<Disque>>,
+}
+
+/// Le journal vivant d'une session, côté disque : l'écrivain, ce qu'il n'a
+/// pas encore reçu d'un vidage interrompu, et l'état de l'onglet.
+struct Disque {
+    /// `None` une fois clos.
+    ecrivain: Option<Ecrivain>,
+    /// Événements pris de la file et pas encore remis à l'écrivain (une
+    /// tranche a échoué) : remis en premier, avant toute nouvelle file.
+    reste: VecDeque<Evenement>,
     onglet: u64,
     /// L'état annoncé à l'ouverture, auquel l'onglet revient après une panne.
     etat: EtatJournal,
     detail: Option<String>,
     /// Une écriture a été refusée et n'a pas encore réussi depuis.
     en_panne: bool,
-    /// Des `secret` jetés faute de place (plafond de l'écrivain atteint
-    /// pendant une panne) : leur `in`, lui, a pu entrer juste avant. Ils sont
-    /// renotés après le prochain vidage réussi plutôt que perdus, sans quoi
-    /// le mot de passe resterait lisible en clair dans le journal.
-    secrets_en_souffrance: Vec<Evenement>,
 }
 
 impl JournalVivant {
     fn nouveau(ecrivain: Ecrivain, onglet: u64, etat: EtatJournal, detail: Option<String>) -> Self {
         Self {
+            attente: Vec::new(),
+            dans_la_file: 0,
+            octets: 0,
+            jetes: 0,
+            detecteur: DetecteurSecrets::new(),
+            seq_in: 0,
             // Le zéro des `t` est celui de l'écrivain (son `end` compris), et
             // non l'instant, quelques millisecondes plus tard, où la création
             // du fichier rend la main.
             depart: ecrivain.depart(),
-            ecrivain,
-            detecteur: DetecteurSecrets::new(),
-            seq_in: 0,
-            onglet,
-            etat,
-            detail,
-            en_panne: false,
-            secrets_en_souffrance: Vec::new(),
+            disque: Arc::new(Mutex::new(Disque {
+                ecrivain: Some(ecrivain),
+                reste: VecDeque::new(),
+                onglet,
+                etat,
+                detail,
+                en_panne: false,
+            })),
         }
     }
 
-    /// Note un événement ; rend faux s'il a été jeté (plafond atteint).
-    fn noter(&mut self, e: Evenement) -> bool {
-        let avant = self.ecrivain.evenements_perdus();
-        self.ecrivain.noter(e);
-        self.ecrivain.evenements_perdus() == avant
-    }
-
-    fn noter_secret(&mut self, e: Evenement) {
-        if !self.noter(e.clone()) {
-            self.secrets_en_souffrance.push(e);
+    /// Met un événement (autre que `secret`) dans la file ; rend faux s'il a
+    /// été jeté, file pleine.
+    fn mettre(&mut self, e: Evenement) -> bool {
+        let place = taille(&e);
+        if self.dans_la_file >= FILE_EVENEMENTS_MAX || self.octets + place > FILE_OCTETS_MAX {
+            self.jetes += 1;
+            return false;
         }
+        self.dans_la_file += 1;
+        self.octets += place;
+        self.attente.push(e);
+        true
     }
 
-    fn noter_plage(&mut self, t: u64, p: PlageSecrete) {
-        self.noter_secret(Evenement::Secret {
+    /// Un `secret` n'est jamais jeté : son `in` est peut-être déjà dans la
+    /// file, et sans lui le mot de passe serait lisible en clair.
+    fn mettre_plage(&mut self, t: u64, p: PlageSecrete) {
+        self.attente.push(Evenement::Secret {
             t,
             from_seq: p.from_seq,
             from_byte: p.from_byte,
@@ -182,58 +264,46 @@ impl JournalVivant {
         });
     }
 
-    fn reprendre_secrets(&mut self) {
-        for e in std::mem::take(&mut self.secrets_en_souffrance) {
-            self.noter_secret(e);
+    /// Prend la file (échange en O(1)), suivie de la note des événements
+    /// jetés s'il y en a : ils l'ont été après tout ce qu'elle contient.
+    fn prendre(&mut self) -> Vec<Evenement> {
+        let mut lot = std::mem::take(&mut self.attente);
+        self.dans_la_file = 0;
+        self.octets = 0;
+        if self.jetes > 0 {
+            lot.push(Evenement::Note {
+                t: millis_depuis(self.depart),
+                text: format!("{} events lost", self.jetes),
+            });
+            self.jetes = 0;
         }
+        lot
     }
 
-    /// Vide l'écrivain ; rend le changement d'état à annoncer, s'il y en a un.
-    fn vider(&mut self) -> Option<(u64, EtatJournal, Option<String>)> {
-        let r = self.ecrivain.vider();
-        if r.is_ok() {
-            self.reprendre_secrets();
-        }
-        match r {
-            Err(e) if !self.en_panne => {
-                self.en_panne = true;
-                tracing::warn!(onglet = self.onglet, "journal de session : {e:#}");
-                Some((
-                    self.onglet,
-                    EtatJournal::Alerte,
-                    Some(format!(
-                        "écriture du journal refusée, Avash réessaie : {e:#}"
-                    )),
-                ))
-            }
-            Ok(()) if self.en_panne => {
-                self.en_panne = false;
-                tracing::info!(
-                    onglet = self.onglet,
-                    "journal de session : écriture reprise"
-                );
-                Some((self.onglet, self.etat, self.detail.clone()))
-            }
-            _ => None,
-        }
-    }
-
-    /// Clôt le fichier : verdicts de secrets encore en attente, puis `end`.
-    /// Rend l'identifiant et le sceau final, `None` si la clôture a échoué
-    /// (le fichier se relira « tronqué »).
+    /// Clôt le fichier : verdicts de secrets encore en attente, file, puis
+    /// `end`. Rend l'identifiant et le sceau final, `None` si la clôture a
+    /// échoué (le fichier se relira « tronqué »).
     fn clore(mut self, raison: &str) -> Option<(String, Sceau)> {
         let t = millis_depuis(self.depart);
         for p in self.detecteur.fin() {
-            self.noter_plage(t, p);
+            self.mettre_plage(t, p);
         }
-        // Les secrets en souffrance n'entrent qu'une fois l'attente vidée :
-        // renotés avant, ils retombaient sur le plafond et partaient pour de
-        // bon. Un refus ici n'empêche rien, `clore` réessaie.
-        if self.ecrivain.vider().is_ok() {
-            self.reprendre_secrets();
+        let mut lot = Some(self.prendre());
+        let mut disque = self.disque.verrou();
+        if let Err(e) = disque.ecrire(|| lot.take().unwrap_or_default()) {
+            tracing::warn!("journal de session : dernier vidage refusé : {e}");
         }
-        let id = self.ecrivain.id().to_owned();
-        match self.ecrivain.clore(raison) {
+        let Disque {
+            ecrivain, reste, ..
+        } = &mut *disque;
+        let mut ecrivain = ecrivain.take()?;
+        // Ce qui n'a pas pu partir est remis tel quel : l'écrivain le gardera
+        // ou le comptera perdu, et `clore` réessaie d'écrire.
+        for e in reste.drain(..).chain(lot.into_iter().flatten()) {
+            ecrivain.noter(e);
+        }
+        let id = ecrivain.id().to_owned();
+        match ecrivain.clore(raison) {
             Ok(fin) => {
                 if fin.evenements_perdus > 0 {
                     tracing::warn!(
@@ -256,6 +326,58 @@ impl JournalVivant {
     #[cfg(test)]
     pub(crate) fn clore_pour_test(self) {
         assert!(self.clore("closed").is_some(), "clôture refusée");
+    }
+}
+
+impl Disque {
+    /// Écrit ce que l'écrivain tient déjà, puis le reste d'un vidage
+    /// interrompu, puis la file (prise par `prendre` seulement si tout ce qui
+    /// précède est passé), par tranches vidées une à une.
+    fn ecrire(&mut self, prendre: impl FnOnce() -> Vec<Evenement>) -> Result<(), String> {
+        let Some(e) = self.ecrivain.as_mut() else {
+            return Ok(());
+        };
+        e.vider().map_err(|err| format!("{err:#}"))?;
+        if self.reste.is_empty() {
+            self.reste.extend(prendre());
+        }
+        while !self.reste.is_empty() {
+            let (mut n, mut octets) = (0, 0);
+            while n < TRANCHE_EVENEMENTS && octets < TRANCHE_OCTETS {
+                let Some(ev) = self.reste.pop_front() else {
+                    break;
+                };
+                n += 1;
+                octets += taille(&ev);
+                e.noter(ev);
+            }
+            e.vider().map_err(|err| format!("{err:#}"))?;
+        }
+        Ok(())
+    }
+
+    /// [`Disque::ecrire`], et le changement d'état à annoncer, s'il y en a un.
+    fn vider(&mut self, prendre: impl FnOnce() -> Vec<Evenement>) -> Option<Changement> {
+        match self.ecrire(prendre) {
+            Err(e) if !self.en_panne => {
+                self.en_panne = true;
+                tracing::warn!(onglet = self.onglet, "journal de session : {e}");
+                Some((
+                    self.onglet,
+                    EtatJournal::Alerte,
+                    Some(format!("écriture du journal refusée, Avash réessaie : {e}")),
+                ))
+            }
+            Ok(()) if self.en_panne => {
+                self.en_panne = false;
+                tracing::info!(
+                    onglet = self.onglet,
+                    "journal de session : écriture reprise"
+                );
+                Some((self.onglet, self.etat, self.detail.clone()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -291,7 +413,8 @@ fn morceaux(mut s: &str) -> impl Iterator<Item = &str> {
 /// Les frappes (ou un collage, `paste`) envoyées à la session, notées avant
 /// l'envoi dans le canal. `secret` : Avash injecte un secret (mot de passe
 /// enregistré, snippet secret), toute l'entrée est couverte par un `secret`
-/// « injected ». Aucune entrée-sortie : un verrou court, de la sérialisation.
+/// « injected ». Ni entrée-sortie ni sérialisation : le verrou de l'onglet,
+/// une copie dans la file, le détecteur.
 pub(crate) fn noter_entree(journal: &JournalOnglet, data: &str, paste: bool, secret: bool) {
     let mut garde = journal.verrou();
     let Some(v) = garde.as_mut() else {
@@ -303,7 +426,7 @@ pub(crate) fn noter_entree(journal: &JournalOnglet, data: &str, paste: bool, sec
     // comptés : ceux qui restent sont consécutifs dans la numérotation.
     let mut couverte: Option<(u64, u64)> = None;
     for morceau in morceaux(data) {
-        if !v.noter(Evenement::In {
+        if !v.mettre(Evenement::In {
             t,
             data: morceau.to_owned(),
             paste,
@@ -315,11 +438,11 @@ pub(crate) fn noter_entree(journal: &JournalOnglet, data: &str, paste: bool, sec
         let c = couverte.get_or_insert((seq, 0));
         c.1 += morceau.len() as u64;
         for p in v.detecteur.entree(seq, morceau) {
-            v.noter_plage(t, p);
+            v.mettre_plage(t, p);
         }
     }
     if let (true, Some((from_seq, to_byte))) = (secret, couverte) {
-        v.noter_secret(Evenement::Secret {
+        v.attente.push(Evenement::Secret {
             t,
             from_seq,
             from_byte: 0,
@@ -331,8 +454,8 @@ pub(crate) fn noter_entree(journal: &JournalOnglet, data: &str, paste: bool, sec
 
 /// La sortie reçue de la session, au point où l'enregistreur asciicast la
 /// reçoit (avant le regroupement). Le détecteur la voit en entier, même
-/// quand l'écrivain jette faute de place : c'est elle qui dit si une frappe
-/// a eu son écho.
+/// quand la file est pleine : c'est elle qui dit si une frappe a eu son
+/// écho.
 pub(crate) fn noter_sortie(journal: &JournalOnglet, texte: &str) {
     let mut garde = journal.verrou();
     let Some(v) = garde.as_mut() else {
@@ -340,31 +463,58 @@ pub(crate) fn noter_sortie(journal: &JournalOnglet, texte: &str) {
     };
     let t = millis_depuis(v.depart);
     for morceau in morceaux(texte) {
-        v.noter(Evenement::Out {
+        v.mettre(Evenement::Out {
             t,
             data: morceau.to_owned(),
         });
         for p in v.detecteur.sortie(morceau) {
-            v.noter_plage(t, p);
+            v.mettre_plage(t, p);
         }
     }
 }
 
 /// Une nouvelle taille de terminal.
 pub(crate) fn noter_redimension(journal: &JournalOnglet, cols: u32, rows: u32) {
-    let mut garde = journal.verrou();
-    if let Some(v) = garde.as_mut() {
+    if let Some(v) = journal.verrou().as_mut() {
         let t = millis_depuis(v.depart);
-        v.noter(Evenement::Resize { t, cols, rows });
+        v.mettre(Evenement::Resize { t, cols, rows });
     }
+}
+
+/// Une note de l'application (en anglais, comme tout le contenu).
+pub(crate) fn noter_note(journal: &JournalOnglet, texte: &str) {
+    if let Some(v) = journal.verrou().as_mut() {
+        let t = millis_depuis(v.depart);
+        v.mettre(Evenement::Note {
+            t,
+            text: texte.to_owned(),
+        });
+    }
+}
+
+/// Prend la file de l'onglet (sous son verrou, un instant).
+fn prendre_la_file(journal: &JournalOnglet) -> Vec<Evenement> {
+    journal
+        .verrou()
+        .as_mut()
+        .map_or_else(Vec::new, JournalVivant::prendre)
+}
+
+/// Vide la file de l'onglet sous le verrou du disque ; rend le changement
+/// d'état et le sceau atteint. Le verrou de l'onglet n'est pris qu'un
+/// instant, pour échanger la file : jamais pendant l'écriture.
+fn vider_le_disque(journal: &JournalOnglet) -> Option<(Option<Changement>, Option<Sceau>)> {
+    let disque = journal.verrou().as_ref().map(|v| v.disque.clone())?;
+    let mut d = disque.verrou();
+    let changement = d.vider(|| prendre_la_file(journal));
+    Some((changement, d.ecrivain.as_ref().map(Ecrivain::sceau)))
 }
 
 /// Chiffre et écrit ce qui attend, au rythme des messages du terminal (même
 /// point que le vidage de l'enregistreur, contrat K4). Une écriture refusée
 /// passe l'onglet en alerte ; la première qui réussit ensuite l'en sort.
 pub(crate) fn vider<R: Runtime>(app: &AppHandle<R>, journal: &JournalOnglet) {
-    let changement = journal.verrou().as_mut().and_then(JournalVivant::vider);
-    if let Some((onglet, etat, detail)) = changement {
+    if let Some((Some((onglet, etat, detail)), _)) = vider_le_disque(journal) {
         signaler(app, onglet, etat, detail);
     }
 }
@@ -427,10 +577,9 @@ pub(crate) fn meta(
 /// état à l'onglet (`journal-etat`). N'échoue jamais : en cas d'erreur,
 /// l'onglet est en alerte et le journal rendu vide.
 ///
-/// Attend que les clés soient chargées (au lancement, par le fil du
-/// journal) : c'est le seul moment où l'ouverture d'une session peut
-/// attendre le trousseau, comme elle l'attend déjà pour le mot de passe de
-/// l'hôte.
+/// Attend au plus [`ATTENTE_GENERATION`] que les clés soient chargées (au
+/// lancement, par le fil du journal) ; au-delà, la session part sans
+/// journal et l'onglet le dit.
 pub(crate) async fn ouvrir_journal<R: Runtime>(
     app: &AppHandle<R>,
     onglet: u64,
@@ -441,21 +590,35 @@ pub(crate) async fn ouvrir_journal<R: Runtime>(
         signaler(app, onglet, EtatJournal::Inactif, None);
         return journal;
     };
-    let Some(generation) = etat.generation().await else {
-        signaler(
-            app,
-            onglet,
-            EtatJournal::Alerte,
-            Some("journal des sessions arrêté".to_owned()),
-        );
-        return journal;
+    let generation = match tokio::time::timeout(etat.attente, etat.generation()).await {
+        Ok(Some(g)) => g,
+        Ok(None) => {
+            signaler(
+                app,
+                onglet,
+                EtatJournal::Alerte,
+                Some("journal des sessions arrêté".to_owned()),
+            );
+            return journal;
+        }
+        Err(_) => {
+            tracing::warn!(onglet, "{EN_ATTENTE_DU_TROUSSEAU}");
+            signaler(
+                app,
+                onglet,
+                EtatJournal::Alerte,
+                Some(EN_ATTENTE_DU_TROUSSEAU.to_owned()),
+            );
+            return journal;
+        }
     };
     let Some(ecriture) = generation.ecriture.clone() else {
         signaler(app, onglet, generation.etat, generation.detail.clone());
         return journal;
     };
     let sortie = etat.sortie_injectee();
-    let cree = tokio::task::spawn_blocking(move || creer(&ecriture, meta, sortie)).await;
+    let decalage = etat.decalage.clone();
+    let cree = tokio::task::spawn_blocking(move || creer(&ecriture, &decalage, meta, sortie)).await;
     let ecrivain = match cree {
         Ok(Ok(e)) => e,
         Ok(Err(e)) => {
@@ -482,39 +645,53 @@ pub(crate) async fn ouvrir_journal<R: Runtime>(
     let chemin = ecrivain.chemin().to_owned();
     let synchro = ecrivain.descripteur_de_synchronisation();
     let (mut etat_onglet, mut detail) = (generation.etat, generation.detail.clone());
-    *journal.verrou() = Some(JournalVivant::nouveau(
-        ecrivain,
-        onglet,
-        etat_onglet,
-        detail.clone(),
-    ));
-    let ouverte = Ordre::Ouverte {
-        id,
-        chemin,
-        synchro,
-        journal: journal.clone(),
-    };
-    if etat.envoyer(ouverte).is_err() {
-        // Plus de fil : la session s'enregistre, mais hors de l'index, et
-        // sans scellement. Rare (arrêt en cours) ; dit quand même.
-        etat_onglet = EtatJournal::Alerte;
-        detail = Some("index du journal arrêté : session enregistrée hors index".to_owned());
-        if let Some(v) = journal.verrou().as_mut() {
-            v.etat = etat_onglet;
-            v.detail.clone_from(&detail);
+    let vivant = JournalVivant::nouveau(ecrivain, onglet, etat_onglet, detail.clone());
+    let disque = vivant.disque.clone();
+    *journal.verrou() = Some(vivant);
+    if generation.indexe {
+        let ouverte = Ordre::Ouverte {
+            id,
+            chemin,
+            synchro,
+            journal: journal.clone(),
+        };
+        if etat.envoyer(ouverte).is_err() {
+            // Plus de fil (arrêt en cours) : la session s'enregistre, mais
+            // hors de l'index et sans scellement ; dit quand même.
+            etat_onglet = EtatJournal::Alerte;
+            detail = Some("index du journal arrêté : session enregistrée hors index".to_owned());
+            let mut d = disque.verrou();
+            d.etat = etat_onglet;
+            d.detail.clone_from(&detail);
         }
     }
     signaler(app, onglet, etat_onglet, detail);
     journal
 }
 
+/// Le décalage horaire local, relu au plus une fois par minute : un
+/// processus `date` par ouverture de session était un coût pour rien.
+fn decalage_en_cache(cache: &Mutex<Option<(Instant, i32)>>) -> i32 {
+    let mut c = cache.verrou();
+    match *c {
+        Some((quand, minutes)) if quand.elapsed() < FRAICHEUR_DECALAGE => minutes,
+        _ => {
+            let minutes = journal::decalage_local_minutes();
+            *c = Some((Instant::now(), minutes));
+            minutes
+        }
+    }
+}
+
 /// Crée le fichier de la session et y note `meta` (hors des fils
 /// asynchrones : répertoires, en-tête synchronisé, `date` pour le fuseau).
 fn creer(
     ecriture: &Ecriture,
+    decalage: &Mutex<Option<(Instant, i32)>>,
     mut meta: Evenement,
     sortie: Option<Box<dyn std::io::Write + Send>>,
 ) -> Result<Ecrivain, String> {
+    let minutes = decalage_en_cache(decalage);
     let ouverture = SystemTime::now();
     // `meta.ts` est la date du nom du fichier, à la milliseconde près :
     // l'index les compare (60 s de tolérance) à la vérification.
@@ -523,7 +700,7 @@ fn creer(
     } = &mut meta
     {
         *ts = journal::ts_iso(ouverture);
-        *tz_offset_min = journal::decalage_local_minutes();
+        *tz_offset_min = minutes;
     }
     let cle = ecriture
         .jeu
@@ -554,13 +731,16 @@ struct Ecriture {
 /// Ce que le fil du journal publie une fois les clés et l'index chargés.
 ///
 /// La tâche 6 (phrase de passe du journal) remplacera la génération à chaud :
-/// le fil fermera l'index éphémère, rouvrira celui du jeu sous phrase et
-/// publiera une nouvelle génération ; les sessions déjà ouvertes gardent leur
-/// écrivain (la clé de leur fichier y est), seules les suivantes changent.
+/// le fil ouvrira l'index du jeu sous phrase et publiera une nouvelle
+/// génération ; les sessions déjà ouvertes gardent leur écrivain (la clé de
+/// leur fichier y est), seules les suivantes changent.
 struct Generation {
     /// `None` : ce lancement n'enregistre pas (seconde instance, pas de
     /// répertoire, ou application sans journal).
     ecriture: Option<Ecriture>,
+    /// Les sessions entrent dans l'index (faux sous clé éphémère, ou index
+    /// indisponible).
+    indexe: bool,
     /// L'état annoncé aux onglets qui s'ouvrent.
     etat: EtatJournal,
     detail: Option<String>,
@@ -592,6 +772,17 @@ enum Ordre {
 #[cfg(test)]
 pub(crate) type FabriqueDeSortie = Box<dyn Fn() -> Box<dyn std::io::Write + Send> + Send + Sync>;
 
+/// L'horloge de la purge : l'heure du système, ou avancée par un test.
+type Horloge = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// Les échéances du fil.
+#[derive(Clone, Copy)]
+struct Periodes {
+    sceau: Duration,
+    purge: Duration,
+    premiere_purge: Duration,
+}
+
 /// L'état applicatif du journal de session.
 pub struct JournalSessions {
     dir: Option<PathBuf>,
@@ -602,7 +793,13 @@ pub struct JournalSessions {
     ordres: Mutex<Option<mpsc::Sender<Ordre>>>,
     /// Le fil signale ici qu'il a fini (arrêt).
     fin: Mutex<Option<mpsc::Receiver<()>>>,
-    periodes: (Duration, Duration),
+    /// Tenu pendant tout l'arrêt : un second appel attend que le premier ait
+    /// fini au lieu de rendre la main sur un arrêt en cours.
+    arret: Mutex<()>,
+    attente: Duration,
+    periodes: Periodes,
+    horloge: Horloge,
+    decalage: Arc<Mutex<Option<(Instant, i32)>>>,
     #[cfg(test)]
     sortie_injectee: Mutex<Option<FabriqueDeSortie>>,
 }
@@ -620,6 +817,7 @@ impl JournalSessions {
     pub fn nouveau(dir: Option<PathBuf>) -> Self {
         let immediate = dir.is_none().then(|| Generation {
             ecriture: None,
+            indexe: false,
             etat: EtatJournal::Alerte,
             detail: Some("aucun répertoire de données : sessions non enregistrées".to_owned()),
         });
@@ -633,6 +831,7 @@ impl JournalSessions {
             None,
             Some(Generation {
                 ecriture: None,
+                indexe: false,
                 etat: EtatJournal::Inactif,
                 detail: None,
             }),
@@ -651,17 +850,51 @@ impl JournalSessions {
             a_demarrer: Mutex::new(Some((tx_gen, rx))),
             ordres: Mutex::new(Some(tx)),
             fin: Mutex::new(None),
-            periodes: (PERIODE_SCELLEMENT, PERIODE_PURGE),
+            arret: Mutex::new(()),
+            attente: ATTENTE_GENERATION,
+            periodes: Periodes {
+                sceau: PERIODE_SCELLEMENT,
+                purge: PERIODE_PURGE,
+                premiere_purge: PREMIERE_PURGE,
+            },
+            horloge: Arc::new(SystemTime::now),
+            decalage: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             sortie_injectee: Mutex::new(None),
         }
     }
 
-    /// Périodes de scellement et de purge choisies (tests).
+    /// Périodes de scellement et de purge, et délai de la première purge,
+    /// choisis (tests).
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn avec_periodes(mut self, scellement: Duration, purge: Duration) -> Self {
-        self.periodes = (scellement, purge);
+    pub(crate) fn avec_periodes(
+        mut self,
+        sceau: Duration,
+        purge: Duration,
+        premiere: Duration,
+    ) -> Self {
+        self.periodes = Periodes {
+            sceau,
+            purge,
+            premiere_purge: premiere,
+        };
+        self
+    }
+
+    /// Attente des clés choisie (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn avec_attente(mut self, attente: Duration) -> Self {
+        self.attente = attente;
+        self
+    }
+
+    /// Horloge de la purge choisie (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn avec_horloge(mut self, horloge: Horloge) -> Self {
+        self.horloge = horloge;
         self
     }
 
@@ -695,10 +928,11 @@ impl JournalSessions {
         let (tx_fin, rx_fin) = mpsc::channel();
         *self.fin.verrou() = Some(rx_fin);
         let periodes = self.periodes;
+        let horloge = self.horloge.clone();
         let lance = std::thread::Builder::new()
             .name("journal-sessions".into())
             .spawn(move || {
-                travailler(&app, &dir, &tx_gen, &ordres, periodes);
+                travailler(&app, &dir, &tx_gen, &ordres, periodes, &*horloge);
                 let _ = tx_fin.send(());
             });
         // Le fil n'a pas pu naître : son émetteur de génération est tombé
@@ -708,10 +942,15 @@ impl JournalSessions {
         }
     }
 
-    /// Arrêt de l'application : clôt les journaux encore ouverts, puis
-    /// l'index, et attend que ce soit fait (au plus [`DELAI_ARRET`]). Les
-    /// clôtures demandées après passent par un fil à part, sans index.
+    /// Arrêt : clôt les journaux encore ouverts (`end` « shutdown »), puis
+    /// l'index, et ne rend la main qu'une fois fait (au plus [`DELAI_ARRET`]).
+    /// Idempotent : un second appel attend la fin du premier, puis ne fait
+    /// rien. Appelé à la sortie (`RunEvent::Exit`) et, par la commande
+    /// `journal_arreter`, avant une mise à jour, qui quitte sans passer par
+    /// là. Les clôtures demandées après passent par un fil à part, sans
+    /// index.
     pub fn arreter(&self) {
+        let _une_seule_fois = self.arret.verrou();
         let Some(tx) = self.ordres.verrou().take() else {
             return;
         };
@@ -753,30 +992,78 @@ impl JournalSessions {
     }
 }
 
+/// Le répertoire des sessions sous clé éphémère, voisin de la racine du
+/// journal (voir « Sans trousseau »).
+fn repertoire_ephemere(dir: &Path) -> PathBuf {
+    dir.parent()
+        .map_or_else(|| dir.join("ephemere"), |p| p.join("journal-ephemere"))
+}
+
+/// Retire les fichiers éphémères d'un lancement passé (plus de
+/// [`AGE_EPHEMERES`]) : leur clé est morte avec lui. Plus jeunes, ils peuvent
+/// appartenir à une autre instance en cours.
+fn nettoyer_ephemeres(dir: &Path) {
+    let mut pile = vec![dir.to_owned()];
+    while let Some(rep) = pile.pop() {
+        let Ok(lecture) = std::fs::read_dir(&rep) else {
+            continue;
+        };
+        for entree in lecture.flatten() {
+            let chemin = entree.path();
+            let Ok(genre) = entree.file_type() else {
+                continue;
+            };
+            if genre.is_dir() {
+                pile.push(chemin);
+            } else if genre.is_file()
+                && chemin.extension().is_some_and(|x| x == "avj")
+                && entree
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .is_some_and(|age| age > AGE_EPHEMERES)
+            {
+                if let Err(e) = std::fs::remove_file(&chemin) {
+                    tracing::warn!("journal : {} non retiré : {e}", chemin.display());
+                }
+            }
+        }
+    }
+}
+
 /// Charge les clés et ouvre l'index : la génération à publier, et l'index.
 fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
-    let (jeu, provenance, etat, detail) = match cles::charger_ou_creer(dir) {
+    let (jeu, provenance) = match cles::charger_ou_creer(dir) {
         Ok(c) => {
             if c.phrase_a_fusionner {
                 // Des sessions écrites pendant une panne du trousseau attendent
                 // la phrase de passe pour être relues (tâche 6).
                 tracing::warn!("journal : keys.avk attend sa phrase de passe pour être fusionné");
             }
-            (c.jeu, c.provenance, EtatJournal::Actif, None)
+            (c.jeu, c.provenance)
         }
         Err(e) => {
             // Rien n'est jamais écrit en clair : sans le trousseau, une clé
-            // éphémère, et l'onglet le dit (6.9). La saisie de la phrase de
-            // passe arrive avec la tâche 6.
+            // éphémère, hors de l'index persistant, et l'onglet le dit (6.9).
+            // La saisie de la phrase de passe arrive avec la tâche 6.
             tracing::warn!("journal : {e} ; clé éphémère pour ce lancement");
-            (
-                cles::ephemere(),
-                cles::Provenance::Ephemere,
-                EtatJournal::Ephemere,
-                Some(format!(
-                    "{e} : clé éphémère, les sessions de ce lancement seront illisibles après la fermeture d'Avash"
-                )),
-            )
+            let ephemere = repertoire_ephemere(dir);
+            nettoyer_ephemeres(&ephemere);
+            return (
+                Generation {
+                    ecriture: Some(Ecriture {
+                        dir: ephemere,
+                        jeu: Arc::new(cles::ephemere()),
+                    }),
+                    indexe: false,
+                    etat: EtatJournal::Ephemere,
+                    detail: Some(format!(
+                        "{e} : clé éphémère, les sessions de ce lancement seront illisibles après la fermeture d'Avash"
+                    )),
+                },
+                None,
+            );
         }
     };
     let ecriture = Some(Ecriture {
@@ -787,8 +1074,9 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
         Ok(index) => (
             Generation {
                 ecriture,
-                etat,
-                detail,
+                indexe: true,
+                etat: EtatJournal::Actif,
+                detail: None,
             },
             Some(index),
         ),
@@ -799,6 +1087,7 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
             (
                 Generation {
                     ecriture: None,
+                    indexe: false,
                     etat: EtatJournal::Alerte,
                     detail: Some(TENU_PAR_UNE_AUTRE_INSTANCE.to_owned()),
                 },
@@ -812,6 +1101,7 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
             (
                 Generation {
                     ecriture,
+                    indexe: false,
                     etat: EtatJournal::Alerte,
                     detail: Some(format!(
                         "index du journal indisponible, sessions enregistrées hors index : {e:#}"
@@ -824,7 +1114,7 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
 }
 
 /// Une session suivie par le fil : son journal, la copie de son descripteur
-/// pour la synchroniser hors du verrou, et le dernier sceau noté.
+/// pour la synchroniser hors des verrous, et le dernier sceau noté.
 struct Suivie {
     journal: JournalOnglet,
     synchro: Option<std::fs::File>,
@@ -837,16 +1127,14 @@ fn travailler<R: Runtime>(
     dir: &Path,
     tx_gen: &tokio::sync::watch::Sender<Option<Arc<Generation>>>,
     ordres: &mpsc::Receiver<Ordre>,
-    (periode_sceau, periode_purge): (Duration, Duration),
+    periodes: Periodes,
+    horloge: &(dyn Fn() -> SystemTime + Send + Sync),
 ) {
     let (generation, mut index) = initialiser(dir);
     tx_gen.send_replace(Some(Arc::new(generation)));
-    if let Some(i) = index.as_mut() {
-        purger(dir, i);
-    }
     let mut suivies: HashMap<String, Suivie> = HashMap::new();
-    let mut prochain_sceau = Instant::now() + periode_sceau;
-    let mut prochaine_purge = Instant::now() + periode_purge;
+    let mut prochain_sceau = Instant::now() + periodes.sceau;
+    let mut prochaine_purge = Instant::now() + periodes.premiere_purge;
     loop {
         let echeance = prochain_sceau.min(prochaine_purge);
         match ordres.recv_timeout(echeance.saturating_duration_since(Instant::now())) {
@@ -870,7 +1158,14 @@ fn travailler<R: Runtime>(
                 );
             }
             Ok(Ordre::Clore { vivant, raison }) => {
-                suivies.remove(vivant.ecrivain.id());
+                // L'identifiant est celui de l'écrivain, derrière le verrou
+                // du disque ; seule la suivie qui pointe vers ce journal part.
+                suivies.retain(|_, s| {
+                    s.journal
+                        .verrou()
+                        .as_ref()
+                        .is_some_and(|v| !Arc::ptr_eq(&v.disque, &vivant.disque))
+                });
                 clore_dans_l_index(*vivant, &raison, index.as_mut());
             }
             #[cfg(test)]
@@ -883,13 +1178,13 @@ fn travailler<R: Runtime>(
         let maintenant = Instant::now();
         if maintenant >= prochain_sceau {
             sceller(app, &mut suivies, index.as_mut());
-            prochain_sceau = maintenant + periode_sceau;
+            prochain_sceau = maintenant + periodes.sceau;
         }
         if maintenant >= prochaine_purge {
             if let Some(i) = index.as_mut() {
-                purger(dir, i);
+                purger(dir, i, horloge());
             }
-            prochaine_purge = maintenant + periode_purge;
+            prochaine_purge = maintenant + periodes.purge;
         }
     }
     for (_, s) in suivies.drain() {
@@ -921,9 +1216,9 @@ fn clore_dans_l_index(vivant: JournalVivant, raison: &str, index: Option<&mut In
 }
 
 /// Le protocole de scellement (voir `Ecrivain::sceau`) : chaque journal
-/// vivant est vidé sous son verrou, son sceau relevé, puis synchronisé
-/// **hors du verrou** par la copie de son descripteur ; ensuite seulement le
-/// sceau entre dans l'index, puis l'index est vidé.
+/// vivant est vidé (sous le verrou du disque), son sceau relevé, puis
+/// synchronisé **hors des verrous** par la copie de son descripteur ;
+/// ensuite seulement le sceau entre dans l'index, puis l'index est vidé.
 fn sceller<R: Runtime>(
     app: &AppHandle<R>,
     suivies: &mut HashMap<String, Suivie>,
@@ -931,13 +1226,8 @@ fn sceller<R: Runtime>(
 ) {
     let mut sceaux = Vec::new();
     for (id, s) in suivies.iter_mut() {
-        let (sceau, changement) = {
-            let mut garde = s.journal.verrou();
-            let Some(v) = garde.as_mut() else {
-                continue;
-            };
-            let changement = v.vider();
-            (v.ecrivain.sceau(), changement)
+        let Some((changement, Some(sceau))) = vider_le_disque(&s.journal) else {
+            continue;
         };
         if let Some((onglet, etat, detail)) = changement {
             signaler(app, onglet, etat, detail);
@@ -968,9 +1258,9 @@ fn sceller<R: Runtime>(
     }
 }
 
-fn purger(dir: &Path, index: &mut Index) {
+fn purger(dir: &Path, index: &mut Index, maintenant: SystemTime) {
     let retention = journal::reglages::lire(dir).retention_jours;
-    match journal::purge::purger(dir, index, retention, SystemTime::now()) {
+    match journal::purge::purger(dir, index, retention, maintenant) {
         Ok(0) => {}
         Ok(n) => tracing::info!("journal : {n} session(s) de plus de {retention} jours retirée(s)"),
         Err(e) => tracing::warn!("journal : purge impossible : {e:#}"),

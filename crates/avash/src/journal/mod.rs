@@ -68,9 +68,9 @@ pub fn ts_iso(t: SystemTime) -> String {
 /// locale dès qu'il y a plusieurs fils sous Unix (lire le fuseau y appelle
 /// `localtime_r`, qui lit l'environnement sans le verrou de la bibliothèque
 /// standard). Sous Unix, `date +%z` donne la réponse du système lui-même, DST
-/// compris ; sous Windows, `GetTimeZoneInformation`. Appelée à l'ouverture de
-/// chaque session (le décalage change avec l'heure d'été), hors des fils
-/// asynchrones : elle lance un processus.
+/// compris ; sous Windows, `GetTimeZoneInformation`. Elle lance un processus :
+/// hors des fils asynchrones, et l'appelant la met en cache (le journal de
+/// session la rafraîchit au plus une fois par minute).
 #[must_use]
 pub fn decalage_local_minutes() -> i32 {
     decalage_du_systeme().unwrap_or_else(|| {
@@ -81,16 +81,22 @@ pub fn decalage_local_minutes() -> i32 {
 
 #[cfg(unix)]
 fn decalage_du_systeme() -> Option<i32> {
-    let sortie = std::process::Command::new("date")
-        .arg("+%z")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !sortie.status.success() {
-        return None;
-    }
-    analyser_decalage(String::from_utf8_lossy(&sortie.stdout).trim())
+    // Par chemin absolu, jamais par le `PATH` : un `date` posé en tête du
+    // `PATH` n'a pas à écrire dans le journal. `/bin/date` (macOS, la plupart
+    // des Linux), `/usr/bin/date` (Flatpak, Linux sans `/bin` fusionné). Un
+    // système qui n'a ni l'un ni l'autre (NixOS) note 0.
+    ["/bin/date", "/usr/bin/date"].iter().find_map(|date| {
+        let sortie = std::process::Command::new(date)
+            .arg("+%z")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !sortie.status.success() {
+            return None;
+        }
+        analyser_decalage(String::from_utf8_lossy(&sortie.stdout).trim())
+    })
 }
 
 #[cfg(windows)]
