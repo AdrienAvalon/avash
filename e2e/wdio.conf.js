@@ -546,6 +546,38 @@ export const config = {
         }),
       { timeout: 30000, timeoutMsg: "l'application n'a jamais fini de démarrer" },
     );
+    // Sans trousseau (Linux de la chaîne d'intégration, sans Secret Service),
+    // le journal des sessions tourne sous une clé éphémère et le front propose
+    // sa phrase de passe au lancement, dans la boîte du mot de passe (tâche 6
+    // du journal de session, 28 novembre 2026). La suite la décline, comme un
+    // utilisateur qui dit « plus tard » : sinon la boîte couvre la page et
+    // chaque clic du premier scénario tombe dessus. On demande au cœur s'il
+    // attend une phrase plutôt que d'attendre la boîte au hasard : avec un
+    // trousseau, rien n'est proposé et rien n'est attendu.
+    const phrase = await browser.execute(() =>
+      window.__TAURI_INTERNALS__
+        .invoke("journal_reglages")
+        .then((r) => r?.phrase ?? null, () => null),
+    );
+    if (phrase) {
+      await $("#pass-modal.open").waitForDisplayed({ timeout: 15000 });
+      await $("#pass-cancel").click();
+      await $("#pass-modal").waitForDisplayed({ reverse: true, timeout: 5000 });
+      // Le refus laisse un avis (« les sessions restent éphémères »), en bas
+      // à droite, sur les boutons des fenêtres : le harnais retire l'avis
+      // qu'il a provoqué, la suite retrouve la page d'avant la tâche 6.
+      await browser.waitUntil(
+        () =>
+          browser.execute(() => {
+            const avis = [...document.querySelectorAll("#toasts .toast")].find((t) =>
+              t.textContent.includes("Journal des sessions"),
+            );
+            avis?.remove();
+            return !!avis;
+          }),
+        { timeout: 5000, timeoutMsg: "l'avis du refus de la phrase du journal n'est jamais venu" },
+      );
+    }
   },
   onComplete: () => {
     if (tauriDriver) tauriDriver.kill();

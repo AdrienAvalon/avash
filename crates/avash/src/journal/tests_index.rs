@@ -124,6 +124,27 @@ fn une_session_intacte_et_notee_se_verifie_intacte() {
     assert!(chemin.to_str().unwrap().contains(&format!("-{}.avj", s.id)));
 }
 
+/// Les Paramètres (tâche 6) montrent le nombre de sessions : les fichiers de
+/// session comptent, les index (courant et tournés) non.
+#[test]
+fn le_nombre_de_sessions_ne_compte_pas_les_index() {
+    let d = bac();
+    assert_eq!(index::nombre_de_sessions(&d.path().join("absent")), 0);
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    assert_eq!(index::nombre_de_sessions(d.path()), 0);
+    session_close(d.path(), &jeu, &mut index, ouverture());
+    session_close(
+        d.path(),
+        &jeu,
+        &mut index,
+        ouverture() + Duration::from_secs(1),
+    );
+    index.fermer().expect("fermeture");
+    let _ = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index tourné");
+    assert_eq!(index::nombre_de_sessions(d.path()), 2);
+}
+
 #[test]
 fn une_session_supprimee_entierement_se_voit() {
     let d = bac();

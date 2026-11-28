@@ -907,6 +907,16 @@
     .param-section { border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 14px 12px; margin: 0 0 12px; display: flex; flex-direction: column; gap: 10px; }
     .param-section legend { padding: 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: var(--text-faint); }
     .param-section input[type="number"] { width: 90px; }
+    .jsess-ligne { display: flex; justify-content: space-between; gap: 12px; margin: 0; font-size: 13px; color: var(--text-dim); }
+    .jsess-ligne > span:last-child { color: var(--text); text-align: right; }
+    .jsess-ligne > span.alerte { color: var(--warn); }
+    .jsess-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .jsess-verif { font-size: 12px; color: var(--text-dim); }
+    .jsess-verif p { margin: 0 0 6px; }
+    .jsess-verif ul { margin: 0; padding-left: 18px; max-height: 30vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+    .jsess-verif li.alteree { color: var(--err); }
+    .jsess-verif li.tronquee { color: var(--warn); }
+    .jsess-verif code { overflow-wrap: anywhere; }
     .modal .check input { width: 15px; height: 15px; margin: 0; }
     .field-hint { font-size: 11px; color: var(--text-faint); }
 
@@ -998,6 +1008,13 @@
     .journal-tete .code.echec { color: var(--err); }
     .journal-row .commande { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .journal-duree-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-dim); }
+
+    /* Voyant du journal des sessions (6.6) : discret quand tout va bien,
+       orange en défaut, anneau gris sous clé éphémère. */
+    .tab .jsess-voyant { width: 5px; height: 5px; flex: none; border-radius: 50%; }
+    .tab .jsess-voyant.actif { background: var(--accent); opacity: .55; }
+    .tab .jsess-voyant.alerte { width: 7px; height: 7px; background: var(--warn); }
+    .tab .jsess-voyant.ephemere { box-sizing: border-box; border: 1.5px solid var(--text-faint); }
     .tab .journal-repere { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--text-dim); vertical-align: 1px; }
 
     .key-row {
@@ -1534,6 +1551,30 @@
               <option value="730" data-i18n="journal-duree-2ans">2 ans</option>
             </select>
           </label>
+        </fieldset>
+
+        <fieldset class="param-section" id="param-jsess">
+          <legend data-i18n="jsess-titre">Journal des sessions</legend>
+          <p class="field-hint" data-i18n="jsess-aide">Chaque session SSH et série est enregistrée sur ce poste, chiffrée. L'enregistrement est toujours actif.</p>
+          <label><span data-i18n="journal-duree">Conserver</span>
+            <select id="param-jsess-retention">
+              <option value="30" data-i18n="journal-duree-30j">30 jours</option>
+              <option value="90" data-i18n="journal-duree-90j">90 jours</option>
+              <option value="365" data-i18n="journal-duree-1an">1 an</option>
+              <option value="1095" data-i18n="jsess-duree-3ans">3 ans</option>
+              <option value="3650" data-i18n="jsess-duree-10ans">10 ans</option>
+            </select>
+          </label>
+          <p class="jsess-ligne"><span data-i18n="jsess-espace">Espace occupé</span><span id="param-jsess-espace">—</span></p>
+          <p class="jsess-ligne"><span data-i18n="jsess-cle">Clé</span><span id="param-jsess-provenance">—</span></p>
+          <div class="jsess-actions">
+            <button type="button" class="btn-primary" id="param-jsess-phrase" data-i18n="jsess-phrase-creer" hidden>Définir une phrase de passe…</button>
+            <button type="button" class="btn-ghost" id="param-jsess-exporter" data-i18n="jsess-exporter">Exporter la clé…</button>
+            <button type="button" class="btn-ghost" id="param-jsess-importer" data-i18n="jsess-importer">Importer une clé…</button>
+            <button type="button" class="btn-ghost" id="param-jsess-renouveler" data-i18n="jsess-renouveler">Renouveler la clé…</button>
+            <button type="button" class="btn-ghost" id="param-jsess-verifier" data-i18n="jsess-verifier">Vérifier l'intégrité</button>
+          </div>
+          <div class="jsess-verif" id="param-jsess-verif" aria-live="polite" hidden></div>
         </fieldset>
 
         <div class="modal-actions">

@@ -35,6 +35,9 @@ import "./import";
 import "./maj";
 import { enregistrementsOpen } from "./enregistrements";
 import { basculerJournal, brancherJournal, journalOpen, majReperesJournal, purgerJournal } from "./journal-commandes";
+// Écoute `journal-etat` dès le chargement : le premier état d'un onglet
+// part avant la réponse de `pty_open`.
+import { oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
 import "./panneaux";
 import { appliquerLangue, langue, setLangue, t } from "./i18n";
 import { creerEcrivainOrdonne } from "./ecriture-ordonnee";
@@ -650,6 +653,8 @@ async function newSessionShell(label: string) {
   });
   tabs.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
   tabs.appendChild(tab);
+  // Avant la connexion : son premier `journal-etat` trouve le voyant posé.
+  poserVoyant(id, tab);
 
   // Zone terminal : un container par session, hidden si inactif
   $("terminal-empty").style.display = "none";
@@ -1163,6 +1168,7 @@ export function closeSession(id: number) {
   s.capteur?.dispose();
   s.term.dispose();
   s.tab.remove();
+  oublierVoyant(id);
   conteneur?.remove();
   state.sessions.delete(id);
   // La pastille de l'hôte s'éteint avec l'onglet ; elle restait verte jusqu'au
@@ -1674,6 +1680,9 @@ void setupWindowControls();
 restaurerSante();
 // Les jours du journal des commandes au-delà de la durée de conservation.
 purgerJournal();
+// Sans trousseau, le journal des sessions tourne sous une clé éphémère : la
+// phrase de passe est proposée tout de suite, jamais imposée.
+void proposerPhraseJournal();
 void loadHosts().then(() => {
   if (sondeAuDemarrage()) void verifierSante(true);
   // Les onglets de la dernière fois : proposés, jamais imposés.

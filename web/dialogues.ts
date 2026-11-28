@@ -339,6 +339,11 @@ let passResolve: ((v: { password: string; remember: boolean } | null) => void) |
  *  la précédente. */
 let filePass: Promise<unknown> = Promise.resolve();
 
+/** Ce qui change quand la boîte ne demande pas le mot de passe d'un hôte :
+ *  la phrase de passe du journal des sessions (tâche 6) a son titre, son
+ *  bouton, et rien à mémoriser dans le trousseau (c'est lui qui manque). */
+export type OptionsMotDePasse = { titre?: string; bouton?: string; sansMemoire?: boolean };
+
 /**
  * Demande un mot de passe et rend la reponse.
  *
@@ -352,13 +357,19 @@ export function askPassword(
   target: string,
   erreur?: string,
   encoreVoulu: () => boolean = () => true,
+  options: OptionsMotDePasse = {},
 ): Promise<{ password: string; remember: boolean } | null> {
-  const tour = filePass.then(() => (encoreVoulu() ? ouvrirPass(target, erreur) : null));
+  const tour = filePass.then(() => (encoreVoulu() ? ouvrirPass(target, erreur, options) : null));
   filePass = tour.catch(() => {});
   return tour;
 }
 
-function ouvrirPass(target: string, erreur?: string): Promise<{ password: string; remember: boolean } | null> {
+function ouvrirPass(target: string, erreur: string | undefined, options: OptionsMotDePasse): Promise<{ password: string; remember: boolean } | null> {
+  // Posés à chaque ouverture : la demande suivante, celle d'un hôte, retrouve
+  // les libellés et la case d'origine.
+  $("pass-modal-title").textContent = options.titre ?? t("mot-de-passe");
+  $("pass-submit").textContent = options.bouton ?? t("se-connecter");
+  ($("pass-remember").closest("label") as HTMLElement).hidden = options.sansMemoire === true;
   $("pass-target").textContent = target;
   ($("pass-input") as HTMLInputElement).value = "";
   ($("pass-remember") as HTMLInputElement).checked = false;

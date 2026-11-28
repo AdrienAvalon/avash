@@ -1114,6 +1114,14 @@ pub(super) fn fichiers_de_session(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(trouves)
 }
 
+/// Le nombre de fichiers de session sous `dir` (index exclus), pour les
+/// Paramètres : un simple compte sur le disque, sans rien relire ni
+/// déchiffrer. Une racine illisible compte pour zéro.
+#[must_use]
+pub fn nombre_de_sessions(dir: &Path) -> u64 {
+    fichiers_de_session(dir).map_or(0, |f| f.len() as u64)
+}
+
 fn est_nom_d_index(nom: &str) -> bool {
     nom == NOM_INDEX || est_nom_tourne(nom)
 }
