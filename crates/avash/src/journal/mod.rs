@@ -1,0 +1,239 @@
+//! Journal de session : un fichier `.avj` par session, chiffré et chaîné, qui
+//! garde ce qui s'est passé (sortie, frappes, commandes, codes de retour) pour
+//! relire une intervention et en tirer un document.
+//!
+//! Conception du 28 novembre 2026 (`docs/superpowers/specs/
+//! 2026-11-28-journal-de-session-design.md`, sections 6.1, 6.3 et 6.9). Le
+//! journal remplace, à terme, l'enregistrement asciicast en clair
+//! (`enregistrement`), qui devient un export. Rien n'y est jamais écrit en
+//! clair : un `.avj` sans la clé maîtresse ne dit que sa taille et son heure
+//! d'ouverture (le nom du fichier).
+//!
+//! Le contenu des journaux (noms de champs, valeurs de `k`, libellés des
+//! notes) est en anglais, pour qu'un journal exporté se lise partout ; le code
+//! qui l'entoure reste en français.
+
+mod format;
+
+pub use format::{millis_depuis, relire, Ecrivain, Etat, FinSession, Relecture, Sceau};
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use zeroize::{Zeroize as _, Zeroizing};
+
+/// Le répertoire des journaux : `<données>/avash/journal`, qu'il partage
+/// avec le journal de l'application (`avash.log`) ; les sessions vont dans
+/// ses sous-répertoires `AAAA/MM/`.
+#[must_use]
+pub fn repertoire() -> Option<PathBuf> {
+    crate::donnees_locales::repertoire_de_base().map(|d| d.join("avash").join("journal"))
+}
+
+/// Une clé maîtresse du journal : 256 bits et leur identifiant, écrit en
+/// clair dans l'en-tête de chaque fichier pour retrouver la bonne clé dans le
+/// trousseau sans tout essayer.
+///
+/// Le trousseau en garde plusieurs (après un renouvellement, les anciennes
+/// restent pour relire les vieux journaux) : d'où l'identifiant. La clé, elle,
+/// ne quitte cette structure que pour être rangée dans le trousseau.
+#[derive(Clone)]
+pub struct CleMaitresse {
+    /// Identifiant de la clé, tiré au hasard à sa création.
+    pub id: [u8; 8],
+    cle: Zeroizing<[u8; 32]>,
+}
+
+impl CleMaitresse {
+    /// Une clé connue : relue du trousseau, ou fixée par un test.
+    #[must_use]
+    pub fn nouvelle(id: [u8; 8], cle: [u8; 32]) -> Self {
+        Self {
+            id,
+            cle: Zeroizing::new(cle),
+        }
+    }
+
+    /// Une nouvelle clé, identifiant et octets tirés au hasard.
+    #[must_use]
+    pub fn aleatoire() -> Self {
+        let mut cle = Zeroizing::new([0u8; 32]);
+        rand::fill(&mut *cle);
+        Self {
+            id: rand::random(),
+            cle,
+        }
+    }
+
+    /// Les octets de la clé, pour la ranger dans le trousseau.
+    #[must_use]
+    pub fn octets(&self) -> &[u8; 32] {
+        &self.cle
+    }
+
+    /// L'identifiant en hexadécimal, tel que les messages d'erreur le citent.
+    #[must_use]
+    pub fn id_hex(&self) -> String {
+        data_encoding::HEXLOWER.encode(&self.id)
+    }
+}
+
+// Un `Debug` dérivé imprimerait la clé dans un journal ou un message de
+// panique : seul l'identifiant se montre.
+impl std::fmt::Debug for CleMaitresse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CleMaitresse")
+            .field("id", &self.id_hex())
+            .finish_non_exhaustive()
+    }
+}
+
+/// La clé d'un seul fichier : 256 bits tirés à l'ouverture de la session,
+/// enveloppés par la clé maîtresse dans l'en-tête. Une clé par fichier borne
+/// les dégâts d'une fuite (le processus RDP, qui écrit son propre fichier,
+/// recevra celle-ci et jamais la maîtresse) et rend toute réutilisation de
+/// nonce impossible d'un fichier à l'autre.
+pub struct CleFichier(Zeroizing<[u8; 32]>);
+
+impl CleFichier {
+    pub(crate) fn aleatoire() -> Self {
+        let mut cle = Zeroizing::new([0u8; 32]);
+        rand::fill(&mut *cle);
+        Self(cle)
+    }
+
+    pub(crate) fn depuis(cle: Zeroizing<[u8; 32]>) -> Self {
+        Self(cle)
+    }
+
+    pub(crate) fn octets(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for CleFichier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CleFichier(..)")
+    }
+}
+
+/// D'où vient un secret repéré dans les frappes (conception, 6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrigineSecret {
+    /// Tapé à une invite sans écho (`sudo`, `passwd`).
+    NoEcho,
+    /// Tapé à une invite reconnue (« Password: »).
+    Prompt,
+    /// Injecté par Avash (mot de passe enregistré, snippet secret).
+    Injected,
+}
+
+/// Un événement du journal, une ligne JSON étiquetée par `k`.
+///
+/// Les heures `t` sont en millisecondes depuis l'ouverture de la session
+/// ([`millis_depuis`]), `ts` en UTC ISO 8601. Les phases suivantes ajoutent
+/// des variantes (`key`, `shot`, `xfer`, `marker`, et celles de l'index) :
+/// l'énumération est `non_exhaustive` pour que le code hors du cœur ne s'en
+/// croie pas le catalogue complet.
+///
+/// Le contenu (sortie affichée, frappes, mots de passe compris) est effacé de
+/// la mémoire quand l'événement est libéré ; en contrepartie, ses champs ne
+/// se déplacent pas hors de lui (un `Drop` l'interdit), ils se lisent par
+/// référence ou se clonent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "k", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Evenement {
+    /// L'ouverture : à qui l'on parle, depuis quelle version, à quelle heure.
+    Meta {
+        ts: String,
+        protocol: String,
+        host: String,
+        port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+        alias: String,
+        /// Empreinte de la clé d'hôte (SSH) ou du certificat (RDP).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_key: Option<String>,
+        app_version: String,
+        /// Décalage de l'heure locale sur UTC, en minutes.
+        tz_offset_min: i32,
+    },
+    /// Ce que le terminal a reçu et affiché.
+    Out { t: u64, data: String },
+    /// Ce que les frappes ou un collage ont envoyé.
+    In { t: u64, data: String, paste: bool },
+    /// Un intervalle d'octets d'un `in` repéré comme un secret.
+    Secret {
+        t: u64,
+        from_seq: u64,
+        from_byte: u64,
+        to_byte: u64,
+        origin: OrigineSecret,
+    },
+    /// Une ligne de commande lue à l'écran, avec le répertoire courant (OSC 7).
+    Cmd {
+        t: u64,
+        line: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
+    /// Le code de retour de la dernière commande (OSC 133 `D`).
+    Exit { t: u64, code: i32 },
+    /// Une nouvelle taille de terminal (ou de bureau).
+    Resize { t: u64, cols: u32, rows: u32 },
+    /// Un événement de l'application (« 12 events lost », réglage changé).
+    Note { t: u64, text: String },
+    /// La fermeture : raison, nombre d'événements qui la précèdent, et
+    /// l'empreinte SHA-256 (hexadécimale) du clair du dernier lot avant
+    /// celui qui la porte.
+    End {
+        t: u64,
+        reason: String,
+        events: u64,
+        chain: String,
+    },
+}
+
+impl Drop for Evenement {
+    fn drop(&mut self) {
+        // Les frappes portent les mots de passe tapés, la sortie ce que
+        // l'écran a montré : effacés à la libération, comme les lots
+        // déchiffrés, plutôt que laissés dans le tas jusqu'à réutilisation.
+        match self {
+            Self::Meta {
+                ts,
+                protocol,
+                host,
+                user,
+                alias,
+                host_key,
+                app_version,
+                ..
+            } => {
+                ts.zeroize();
+                protocol.zeroize();
+                host.zeroize();
+                user.zeroize();
+                alias.zeroize();
+                host_key.zeroize();
+                app_version.zeroize();
+            }
+            Self::Out { data, .. } | Self::In { data, .. } => data.zeroize(),
+            Self::Cmd { line, cwd, .. } => {
+                line.zeroize();
+                cwd.zeroize();
+            }
+            Self::Note { text, .. } => text.zeroize(),
+            Self::End { reason, chain, .. } => {
+                reason.zeroize();
+                chain.zeroize();
+            }
+            Self::Secret { .. } | Self::Exit { .. } | Self::Resize { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_format;
