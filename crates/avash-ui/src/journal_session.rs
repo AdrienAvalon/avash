@@ -82,6 +82,12 @@ pub const TENU_PAR_UNE_AUTRE_INSTANCE: &str = "journal tenu par une autre instan
 pub const EN_ATTENTE_DU_TROUSSEAU: &str =
     "journal en attente du trousseau : cette session n'est pas enregistrée";
 
+/// Ce que disent les onglets encore ouverts quand le journal est arrêté
+/// (mise à jour, ou fermeture d'Avash) : une installation qui échoue ou un
+/// redémarrage refusé les laisse vivre, ils ne doivent plus se dire « actif ».
+pub const JOURNAL_ARRETE: &str =
+    "journal arrêté (mise à jour ou fermeture d'Avash) : la suite de cette session n'est pas enregistrée";
+
 /// Raisons de clôture, écrites telles quelles dans l'événement `end` (le
 /// contenu des journaux est en anglais).
 pub(crate) const RAISON_FERMETURE: &str = "closed";
@@ -290,17 +296,25 @@ impl JournalVivant {
         }
         let mut lot = Some(self.prendre());
         let mut disque = self.disque.verrou();
-        if let Err(e) = disque.ecrire(|| lot.take().unwrap_or_default()) {
-            tracing::warn!("journal de session : dernier vidage refusé : {e}");
+        // Deux passes, toutes deux par tranches : `ecrire` ne prend la file
+        // que si le reste d'un vidage interrompu est passé. Deuxième relecture
+        // de la tâche 5 : la file était sinon remise d'un bloc, au-delà des
+        // plafonds de l'écrivain, et le `secret` différé (en dernier) tombait
+        // alors que son `in` était déjà écrit.
+        let mut ecrit = disque.ecrire(|| lot.take().unwrap_or_default());
+        if ecrit.is_ok() && lot.is_some() {
+            ecrit = disque.ecrire(|| lot.take().unwrap_or_default());
         }
         let Disque {
             ecrivain, reste, ..
         } = &mut *disque;
         let mut ecrivain = ecrivain.take()?;
-        // Ce qui n'a pas pu partir est remis tel quel : l'écrivain le gardera
-        // ou le comptera perdu, et `clore` réessaie d'écrire.
-        for e in reste.drain(..).chain(lot.into_iter().flatten()) {
-            ecrivain.noter(e);
+        if let Err(e) = ecrit {
+            tracing::warn!("journal de session : dernier vidage refusé : {e}");
+            remettre_sans_trahir(
+                &mut ecrivain,
+                reste.drain(..).chain(lot.into_iter().flatten()),
+            );
         }
         let id = ecrivain.id().to_owned();
         match ecrivain.clore(raison) {
@@ -326,6 +340,33 @@ impl JournalVivant {
     #[cfg(test)]
     pub(crate) fn clore_pour_test(self) {
         assert!(self.clore("closed").is_some(), "clôture refusée");
+    }
+}
+
+/// À la clôture, le disque a refusé : ce qui n'est pas parti est remis à
+/// l'écrivain (`clore` réessaie d'écrire) sans jamais pouvoir trahir un
+/// secret. L'écrivain tient au plus une tranche en attente, loin de son
+/// plafond ; mais l'`in` d'un mot de passe peut y être déjà, et son `secret`
+/// ici. Seuls les `secret` passent donc, tout le reste est écarté et compté
+/// dans une note (des `resize` remis en nombre suffisaient à faire tomber le
+/// `secret` sous le plafond) : un `secret` dont l'`in` n'est pas écrit ne
+/// masque rien, alors qu'un `in` écrit sans son `secret` serait lisible en
+/// clair. Les `in` écartés étant les derniers, la numérotation de ceux du
+/// fichier ne bouge pas.
+fn remettre_sans_trahir(ecrivain: &mut Ecrivain, evenements: impl Iterator<Item = Evenement>) {
+    let mut ecartes = 0u64;
+    for e in evenements {
+        if matches!(e, Evenement::Secret { .. }) {
+            ecrivain.noter(e);
+        } else {
+            ecartes += 1;
+        }
+    }
+    if ecartes > 0 {
+        ecrivain.noter(Evenement::Note {
+            t: millis_depuis(ecrivain.depart()),
+            text: format!("{ecartes} events lost"),
+        });
     }
 }
 
@@ -648,22 +689,23 @@ pub(crate) async fn ouvrir_journal<R: Runtime>(
     let vivant = JournalVivant::nouveau(ecrivain, onglet, etat_onglet, detail.clone());
     let disque = vivant.disque.clone();
     *journal.verrou() = Some(vivant);
-    if generation.indexe {
-        let ouverte = Ordre::Ouverte {
-            id,
-            chemin,
-            synchro,
-            journal: journal.clone(),
-        };
-        if etat.envoyer(ouverte).is_err() {
-            // Plus de fil (arrêt en cours) : la session s'enregistre, mais
-            // hors de l'index et sans scellement ; dit quand même.
-            etat_onglet = EtatJournal::Alerte;
-            detail = Some("index du journal arrêté : session enregistrée hors index".to_owned());
-            let mut d = disque.verrou();
-            d.etat = etat_onglet;
-            d.detail.clone_from(&detail);
-        }
+    // Toujours au fil, même hors index (clé éphémère, index indisponible) :
+    // il scelle, clôt à l'arrêt, et retire alors les fichiers éphémères.
+    let ouverte = Ordre::Ouverte {
+        id,
+        chemin,
+        synchro,
+        journal: journal.clone(),
+        ephemere: generation.ephemere,
+    };
+    if etat.envoyer(ouverte).is_err() {
+        // Plus de fil (arrêt en cours) : la session s'enregistre, mais hors
+        // de l'index et sans scellement ; dit quand même.
+        etat_onglet = EtatJournal::Alerte;
+        detail = Some("index du journal arrêté : session enregistrée hors index".to_owned());
+        let mut d = disque.verrou();
+        d.etat = etat_onglet;
+        d.detail.clone_from(&detail);
     }
     signaler(app, onglet, etat_onglet, detail);
     journal
@@ -738,9 +780,9 @@ struct Generation {
     /// `None` : ce lancement n'enregistre pas (seconde instance, pas de
     /// répertoire, ou application sans journal).
     ecriture: Option<Ecriture>,
-    /// Les sessions entrent dans l'index (faux sous clé éphémère, ou index
-    /// indisponible).
-    indexe: bool,
+    /// Sessions sous clé éphémère : illisibles après ce lancement, retirées
+    /// à son arrêt propre.
+    ephemere: bool,
     /// L'état annoncé aux onglets qui s'ouvrent.
     etat: EtatJournal,
     detail: Option<String>,
@@ -755,6 +797,8 @@ enum Ordre {
         chemin: PathBuf,
         synchro: Option<std::fs::File>,
         journal: JournalOnglet,
+        /// Fichier sous clé éphémère, à retirer à l'arrêt propre.
+        ephemere: bool,
     },
     /// Clore ce journal et le noter clos dans l'index.
     Clore {
@@ -817,7 +861,7 @@ impl JournalSessions {
     pub fn nouveau(dir: Option<PathBuf>) -> Self {
         let immediate = dir.is_none().then(|| Generation {
             ecriture: None,
-            indexe: false,
+            ephemere: false,
             etat: EtatJournal::Alerte,
             detail: Some("aucun répertoire de données : sessions non enregistrées".to_owned()),
         });
@@ -831,7 +875,7 @@ impl JournalSessions {
             None,
             Some(Generation {
                 ecriture: None,
-                indexe: false,
+                ephemere: false,
                 etat: EtatJournal::Inactif,
                 detail: None,
             }),
@@ -1034,6 +1078,11 @@ fn nettoyer_ephemeres(dir: &Path) {
 
 /// Charge les clés et ouvre l'index : la génération à publier, et l'index.
 fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
+    // À chaque lancement, trousseau ou non : un lancement normal laissait
+    // sinon les restes éphémères d'une panne passée pour toujours (deuxième
+    // relecture de la tâche 5).
+    let ephemere = repertoire_ephemere(dir);
+    nettoyer_ephemeres(&ephemere);
     let (jeu, provenance) = match cles::charger_ou_creer(dir) {
         Ok(c) => {
             if c.phrase_a_fusionner {
@@ -1048,15 +1097,13 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
             // éphémère, hors de l'index persistant, et l'onglet le dit (6.9).
             // La saisie de la phrase de passe arrive avec la tâche 6.
             tracing::warn!("journal : {e} ; clé éphémère pour ce lancement");
-            let ephemere = repertoire_ephemere(dir);
-            nettoyer_ephemeres(&ephemere);
             return (
                 Generation {
                     ecriture: Some(Ecriture {
                         dir: ephemere,
                         jeu: Arc::new(cles::ephemere()),
                     }),
-                    indexe: false,
+                    ephemere: true,
                     etat: EtatJournal::Ephemere,
                     detail: Some(format!(
                         "{e} : clé éphémère, les sessions de ce lancement seront illisibles après la fermeture d'Avash"
@@ -1074,7 +1121,7 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
         Ok(index) => (
             Generation {
                 ecriture,
-                indexe: true,
+                ephemere: false,
                 etat: EtatJournal::Actif,
                 detail: None,
             },
@@ -1087,7 +1134,7 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
             (
                 Generation {
                     ecriture: None,
-                    indexe: false,
+                    ephemere: false,
                     etat: EtatJournal::Alerte,
                     detail: Some(TENU_PAR_UNE_AUTRE_INSTANCE.to_owned()),
                 },
@@ -1101,7 +1148,7 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>) {
             (
                 Generation {
                     ecriture,
-                    indexe: false,
+                    ephemere: false,
                     etat: EtatJournal::Alerte,
                     detail: Some(format!(
                         "index du journal indisponible, sessions enregistrées hors index : {e:#}"
@@ -1133,6 +1180,7 @@ fn travailler<R: Runtime>(
     let (generation, mut index) = initialiser(dir);
     tx_gen.send_replace(Some(Arc::new(generation)));
     let mut suivies: HashMap<String, Suivie> = HashMap::new();
+    let mut ephemeres: Vec<PathBuf> = Vec::new();
     let mut prochain_sceau = Instant::now() + periodes.sceau;
     let mut prochaine_purge = Instant::now() + periodes.premiere_purge;
     loop {
@@ -1143,8 +1191,11 @@ fn travailler<R: Runtime>(
                 chemin,
                 synchro,
                 journal,
+                ephemere,
             }) => {
-                if let Some(i) = index.as_mut() {
+                if ephemere {
+                    ephemeres.push(chemin);
+                } else if let Some(i) = index.as_mut() {
                     i.ouverte(&id, &chemin);
                     vider_index(i);
                 }
@@ -1190,12 +1241,28 @@ fn travailler<R: Runtime>(
     for (_, s) in suivies.drain() {
         let pris = s.journal.verrou().take();
         if let Some(v) = pris {
+            let onglet = v.disque.verrou().onglet;
             clore_dans_l_index(v, RAISON_ARRET, index.as_mut());
+            signaler(
+                app,
+                onglet,
+                EtatJournal::Alerte,
+                Some(JOURNAL_ARRETE.to_owned()),
+            );
         }
     }
     if let Some(i) = index {
         if let Err(e) = i.fermer() {
             tracing::warn!("journal : fermeture de l'index : {e:#}");
+        }
+    }
+    // Clos (descripteurs rendus, ce qui compte sous Windows), les fichiers
+    // éphémères de ce lancement partent : leur clé meurt avec le processus.
+    for chemin in ephemeres {
+        match std::fs::remove_file(&chemin) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("journal : {} non retiré : {e}", chemin.display()),
         }
     }
 }

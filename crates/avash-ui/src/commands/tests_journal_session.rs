@@ -656,6 +656,7 @@ async fn l_arret_de_l_application_clot_les_journaux_et_l_index() {
     let g = with_ssh_config("");
     let dir = racine(&g);
     let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
     attendre_sortie(&sorties, 1, "PTY(").await;
@@ -675,6 +676,10 @@ async fn l_arret_de_l_application_clot_les_journaux_et_l_index() {
         .await
         .unwrap();
 
+    // L'onglet reste ouvert (installation qui échoue, redémarrage refusé) :
+    // il ne doit plus se dire « actif ».
+    let detail = attendre_etat(&etats, 1, "alerte", 0).await;
+    assert_eq!(detail.as_str(), Some(journal_session::JOURNAL_ARRETE));
     let r = relire_seule(&dir);
     assert_eq!(r.etat, Etat::Intacte);
     assert!(
@@ -1005,6 +1010,12 @@ async fn sans_trousseau(index_existant: bool) {
     fermer(&app, 1).await;
     let ephemere = g.dir.join("journal-ephemere");
     assert_eq!(sessions_du_journal(&ephemere).len(), 1);
+    // Illisible une fois Avash fermé : l'arrêt propre le retire.
+    let h = app.handle().clone();
+    tokio::task::spawn_blocking(move || h.state::<JournalSessions>().arreter())
+        .await
+        .unwrap();
+    assert_eq!(sessions_du_journal(&ephemere), Vec::<PathBuf>::new());
     let apres = if dir.exists() {
         instantane(&dir)
     } else {
@@ -1024,9 +1035,9 @@ async fn sans_trousseau_l_index_persistant_reste_intact() {
 }
 
 /// Les fichiers éphémères d'un lancement passé (plus de 24 h) sont retirés
-/// au lancement suivant sans trousseau ; un récent (une autre instance) reste.
-#[tokio::test]
-async fn les_sessions_ephemeres_d_un_lancement_passe_sont_retirees() {
+/// au lancement suivant, avec ou sans trousseau ; un récent (une autre
+/// instance) reste.
+async fn ephemeres_d_un_lancement_passe(trousseau_en_panne: bool) {
     let g = with_ssh_config("");
     let dir = racine(&g);
     let mois = g.dir.join("journal-ephemere").join("2020").join("01");
@@ -1041,11 +1052,25 @@ async fn les_sessions_ephemeres_d_un_lancement_passe_sont_retirees() {
         .unwrap()
         .set_modified(std::time::SystemTime::now() - Duration::from_hours(48))
         .unwrap();
-    super::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+    if trousseau_en_panne {
+        super::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+    }
     let app = demarrer(JournalSessions::nouveau(Some(dir)));
     app.state::<JournalSessions>().attendre_le_calme().await;
     assert!(!vieux.exists(), "le fichier d'un lancement passé reste");
     assert!(recent.exists(), "un fichier récent a été retiré");
+}
+
+#[tokio::test]
+async fn les_sessions_ephemeres_d_un_lancement_passe_sont_retirees() {
+    ephemeres_d_un_lancement_passe(true).await;
+}
+
+/// Deuxième relecture : le nettoyage n'avait lieu qu'aux lancements sans
+/// trousseau ; un lancement normal laissait les restes pour toujours.
+#[tokio::test]
+async fn les_sessions_ephemeres_passees_partent_aussi_avec_le_trousseau() {
+    ephemeres_d_un_lancement_passe(false).await;
 }
 
 /// La purge revient à chaque période (24 h en vrai) : la session close
@@ -1084,4 +1109,107 @@ async fn la_purge_periodique_retire_les_sessions_echues() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("aucune purge périodique n'a retiré la session échue");
+}
+
+/// Un disque qui accepte un budget d'octets puis refuse, et peut refuser un
+/// nombre donné d'écritures avant de reprendre.
+#[derive(Clone, Default)]
+struct DisqueCapricieux {
+    octets: Arc<Mutex<Vec<u8>>>,
+    /// `Some(n)` : encore `n` octets acceptés, puis refus.
+    budget: Arc<Mutex<Option<usize>>>,
+    refus: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl std::io::Write for DisqueCapricieux {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let plein =
+            || std::io::Error::new(std::io::ErrorKind::StorageFull, "disque plein (simulé)");
+        if self
+            .refus
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(plein());
+        }
+        let mut budget = self.budget.lock().unwrap();
+        if let Some(b) = budget.as_mut() {
+            if buf.len() > *b {
+                return Err(plein());
+            }
+            *b -= buf.len();
+        }
+        self.octets.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Constat de la deuxième relecture de la tâche 5 (et de la revue de
+/// sécurité automatique de 9569ffe) : un vidage interrompu laisse un reste ;
+/// à la clôture, la file était alors remise d'un bloc à l'écrivain, au-delà
+/// de ses 10 000 événements, et c'était le `secret` différé (verdict « sans
+/// écho » rendu à la fermeture), en dernier, qui tombait, alors que son `in`
+/// était déjà écrit : le mot de passe restait lisible en clair.
+/// `refus_a_la_cloture` : le disque refuse encore une fois au moment de
+/// clore puis revient, chemin dégradé qui ne doit pas trahir non plus.
+fn un_secret_differe_survit_a_une_cloture_saturee(refus_a_la_cloture: usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = std::env::temp_dir().join(format!(
+        "avash-cloture-saturee-{}-{refus_a_la_cloture}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueCapricieux::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let chemin = ecrivain.chemin().to_owned();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    // Un mot de passe tapé sans écho : son verdict attend la suite.
+    journal_session::noter_entree(&onglet, "hunter2\r", false, false);
+    for _ in 0..9_000 {
+        journal_session::noter_redimension(&onglet, 80, 24);
+    }
+    // Assez pour la première tranche (l'`in` compris), pas pour la seconde.
+    *disque.budget.lock().unwrap() = Some(200_000);
+    let app = super::tests::app_de_test();
+    journal_session::vider(app.handle(), &onglet);
+    // La file se remplit à nouveau jusqu'au plafond.
+    for _ in 0..10_000 {
+        journal_session::noter_redimension(&onglet, 80, 24);
+    }
+    *disque.budget.lock().unwrap() = None;
+    disque.refus.store(refus_a_la_cloture, SeqCst);
+    let pris = onglet.lock().unwrap().take().unwrap();
+    pris.clore_pour_test();
+    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let r = relire(&chemin, &[cle]).unwrap();
+    assert_eq!(rang_de(&r, "hunter2\r"), 0, "l'`in` est dans le fichier");
+    assert!(
+        secrets(&r).contains(&(0, 0, 7, OrigineSecret::NoEcho)),
+        "le mot de passe est resté en clair : {:?}",
+        secrets(&r)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn un_secret_differe_survit_a_une_cloture_apres_un_vidage_interrompu() {
+    un_secret_differe_survit_a_une_cloture_saturee(0);
+}
+
+#[test]
+fn un_secret_differe_survit_a_une_cloture_dont_le_vidage_echoue() {
+    un_secret_differe_survit_a_une_cloture_saturee(1);
 }
