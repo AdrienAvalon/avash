@@ -1,0 +1,550 @@
+// Format `.avj` : écriture, relecture, et les trois états d'une session
+// (intacte, tronquée, altérée). Conception du 28 novembre 2026, sections 6.1,
+// 6.3 et 6.9 de docs/superpowers/specs/2026-11-28-journal-de-session-design.md.
+
+use super::format::TAILLE_ENTETE;
+use super::*;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Un répertoire temporaire propre à chaque test, effacé à la fin.
+struct Bac(PathBuf);
+
+impl Bac {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Bac {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn bac() -> Bac {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, SeqCst);
+    let d = std::env::temp_dir().join(format!("avash-avj-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("répertoire temporaire");
+    Bac(d)
+}
+
+/// Le 28 novembre 2026 à 14:30:12 UTC.
+fn ouverture() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_795_876_212)
+}
+
+/// Un écrivain qui accepte `quota` octets (partagé, ajustable) puis renvoie
+/// ENOSPC, en gardant ce qu'il a laissé passer : un disque qui se remplit puis
+/// se libère, sans dépendre de `/dev/full` (absent sous Windows). Avec un quota
+/// illimité, c'est un simple tampon en mémoire.
+#[derive(Clone)]
+struct Disque {
+    quota: Arc<AtomicUsize>,
+    ecrit: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Disque {
+    fn illimite() -> Self {
+        Self {
+            quota: Arc::new(AtomicUsize::new(usize::MAX)),
+            ecrit: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn octets(&self) -> Vec<u8> {
+        self.ecrit.lock().unwrap().clone()
+    }
+}
+
+impl Write for Disque {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let q = self.quota.load(SeqCst);
+        if q == 0 {
+            return Err(std::io::Error::other("No space left on device"));
+        }
+        let n = buf.len().min(q);
+        self.ecrit.lock().unwrap().extend_from_slice(&buf[..n]);
+        self.quota.store(q - n, SeqCst);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn out(t: u64, data: &str) -> Evenement {
+    Evenement::Out {
+        t,
+        data: data.into(),
+    }
+}
+
+/// Sept événements de types variés, répartis en trois lots.
+fn trois_lots() -> Vec<Vec<Evenement>> {
+    vec![
+        vec![
+            Evenement::Meta {
+                ts: "2026-11-28T14:30:12Z".into(),
+                protocol: "ssh".into(),
+                host: "srv.example".into(),
+                port: 22,
+                user: Some("root".into()),
+                alias: "prod".into(),
+                host_key: Some("SHA256:abc".into()),
+                app_version: "0.17.1".into(),
+                tz_offset_min: 60,
+            },
+            out(1, "bonjour \u{1b}[1mgras\u{1b}[0m\r\n\"guillemets\"\n"),
+            Evenement::In {
+                t: 2,
+                data: "ls -l\r".into(),
+                paste: false,
+            },
+        ],
+        vec![
+            Evenement::Resize {
+                t: 3,
+                cols: 120,
+                rows: 40,
+            },
+            Evenement::Cmd {
+                t: 4,
+                line: "ls -l".into(),
+                cwd: Some("/root".into()),
+            },
+        ],
+        vec![
+            Evenement::Exit { t: 5, code: 0 },
+            Evenement::Secret {
+                t: 6,
+                from_seq: 2,
+                from_byte: 0,
+                to_byte: 5,
+                origin: OrigineSecret::NoEcho,
+            },
+        ],
+    ]
+}
+
+/// Écrit une session lot par lot sur un disque en mémoire, la clôt, et rend
+/// ses octets avec la clé qui la relit.
+fn session(lots: &[Vec<Evenement>]) -> (Vec<u8>, CleMaitresse) {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    for lot in lots {
+        for ev in lot {
+            e.noter(ev.clone());
+        }
+        e.vider().unwrap();
+    }
+    e.clore("closed").unwrap();
+    (disque.octets(), cle)
+}
+
+/// Les intervalles d'octets de chaque lot (longueur comprise), après l'en-tête.
+fn lots(octets: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut debut = TAILLE_ENTETE;
+    let mut v = Vec::new();
+    while debut + 4 <= octets.len() {
+        let n = u32::from_le_bytes(octets[debut..debut + 4].try_into().unwrap()) as usize;
+        let fin = (debut + 4 + n).min(octets.len());
+        v.push(debut..fin);
+        debut = fin;
+    }
+    v
+}
+
+fn relire_octets(octets: &[u8], cles: &[CleMaitresse]) -> anyhow::Result<Relecture> {
+    let d = bac();
+    let chemin = d.path().join("session.avj");
+    std::fs::write(&chemin, octets).unwrap();
+    relire(&chemin, cles)
+}
+
+fn tous(lots: &[Vec<Evenement>]) -> Vec<Evenement> {
+    lots.iter().flatten().cloned().collect()
+}
+
+#[test]
+fn un_journal_ecrit_se_relit_a_l_identique() {
+    let lots_ecrits = trois_lots();
+    let (octets, cle) = session(&lots_ecrits);
+    // Trois lots d'événements, puis le lot de l'événement `end`.
+    assert_eq!(lots(&octets).len(), 4);
+    let r = relire_octets(&octets, &[CleMaitresse::aleatoire(), cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    let attendus = tous(&lots_ecrits);
+    assert_eq!(attendus.len(), 7);
+    assert_eq!(&r.evenements[..7], &attendus[..]);
+    match &r.evenements[7] {
+        Evenement::End {
+            reason,
+            events,
+            chain,
+            ..
+        } => {
+            assert_eq!(reason, "closed");
+            assert_eq!(*events, 7);
+            assert_eq!(chain.len(), 64);
+        }
+        autre => panic!("dernier événement inattendu : {autre:?}"),
+    }
+    assert_eq!(r.evenements.len(), 8);
+    assert_eq!(r.dernier_sceau.seq, 4);
+}
+
+#[test]
+fn le_json_des_evenements_est_en_anglais_et_etiquete_par_k() {
+    let ligne = serde_json::to_string(&Evenement::In {
+        t: 7,
+        data: "a".into(),
+        paste: true,
+    })
+    .unwrap();
+    assert_eq!(ligne, r#"{"k":"in","t":7,"data":"a","paste":true}"#);
+    let ligne = serde_json::to_string(&Evenement::Secret {
+        t: 1,
+        from_seq: 2,
+        from_byte: 3,
+        to_byte: 4,
+        origin: OrigineSecret::Injected,
+    })
+    .unwrap();
+    assert!(ligne.contains(r#""k":"secret""#), "{ligne}");
+    assert!(ligne.contains(r#""origin":"injected""#), "{ligne}");
+}
+
+#[test]
+fn un_octet_modifie_rend_la_session_alteree() {
+    let (mut octets, cle) = session(&trois_lots());
+    let l = lots(&octets)[1].clone();
+    octets[l.start + 4 + (l.len() - 4) / 2] ^= 0x10;
+    let r = relire_octets(&octets, &[cle]).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+    // Ce qui précède l'altération reste lisible.
+    assert_eq!(r.evenements, trois_lots()[0]);
+}
+
+#[test]
+fn deux_lots_inverses_rendent_la_session_alteree() {
+    let (octets, cle) = session(&trois_lots());
+    let l = lots(&octets);
+    let mut v = octets[..l[1].start].to_vec();
+    v.extend_from_slice(&octets[l[2].clone()]);
+    v.extend_from_slice(&octets[l[1].clone()]);
+    v.extend_from_slice(&octets[l[3].clone()]);
+    let r = relire_octets(&v, &[cle]).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+}
+
+#[test]
+fn un_lot_duplique_rend_la_session_alteree() {
+    let (octets, cle) = session(&trois_lots());
+    let l = lots(&octets);
+    let mut v = octets[..l[2].start].to_vec();
+    v.extend_from_slice(&octets[l[1].clone()]);
+    v.extend_from_slice(&octets[l[2].start..]);
+    let r = relire_octets(&v, &[cle]).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+}
+
+#[test]
+fn un_lot_retire_au_milieu_rend_la_session_alteree() {
+    let (octets, cle) = session(&trois_lots());
+    let l = lots(&octets);
+    let mut v = octets[..l[1].start].to_vec();
+    v.extend_from_slice(&octets[l[2].start..]);
+    let r = relire_octets(&v, &[cle]).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+}
+
+#[test]
+fn un_lot_ajoute_apres_la_fin_rend_la_session_alteree() {
+    let (octets, cle) = session(&trois_lots());
+    let l = lots(&octets);
+    let mut v = octets.clone();
+    v.extend_from_slice(&octets[l[3].clone()]);
+    let r = relire_octets(&v, &[cle]).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+}
+
+#[test]
+fn sans_evenement_end_la_session_est_tronquee_et_se_lit_jusqu_au_dernier_lot() {
+    let lots_ecrits = trois_lots();
+    let (octets, cle) = session(&lots_ecrits);
+    let l = lots(&octets);
+    let deux_premiers = tous(&lots_ecrits[..2]);
+
+    // Coupé net après le 2e lot : une coupure de courant entre deux vidages.
+    let r = relire_octets(&octets[..l[1].end], std::slice::from_ref(&cle)).unwrap();
+    assert_eq!(r.etat, Etat::Tronquee);
+    assert_eq!(r.evenements, deux_premiers);
+    assert_eq!(r.dernier_sceau.seq, 2);
+
+    // Coupé au milieu du 3e lot : un vidage interrompu.
+    let milieu = l[2].start + l[2].len() / 2;
+    let r = relire_octets(&octets[..milieu], std::slice::from_ref(&cle)).unwrap();
+    assert_eq!(r.etat, Etat::Tronquee);
+    assert_eq!(r.evenements, deux_premiers);
+
+    // Coupé dans les quatre octets de longueur du 3e lot.
+    let r = relire_octets(&octets[..l[2].start + 2], &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Tronquee);
+    assert_eq!(r.evenements, deux_premiers);
+}
+
+#[test]
+fn une_mauvaise_cle_rend_une_erreur_explicite() {
+    let (octets, cle) = session(&trois_lots());
+    let id = data_encoding::HEXLOWER.encode(&cle.id);
+    let erreur = relire_octets(&octets, &[CleMaitresse::aleatoire()]).unwrap_err();
+    assert!(format!("{erreur:#}").contains(&id), "{erreur:#}");
+}
+
+#[test]
+fn une_cle_du_bon_identifiant_mais_fausse_rend_la_session_alteree() {
+    let (octets, cle) = session(&trois_lots());
+    let fausse = CleMaitresse::nouvelle(cle.id, [7; 32]);
+    let r = relire_octets(&octets, &[fausse]).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+    assert_eq!(r.evenements, Vec::<Evenement>::new());
+}
+
+#[test]
+fn un_fichier_qui_n_est_pas_un_journal_est_refuse() {
+    let erreur = relire_octets(b"pas un journal du tout, mais assez long pour un en-tete .........................................", &[]).unwrap_err();
+    assert!(format!("{erreur:#}").contains("AVJ1"), "{erreur:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn le_fichier_nait_en_0600_dans_un_repertoire_0700() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = bac();
+    let racine = d.path().join("journal");
+    let cle = CleMaitresse::aleatoire();
+    let mut e = Ecrivain::creer_fichier(&racine, &cle, ouverture()).unwrap();
+    e.noter(out(1, "x"));
+    e.vider().unwrap();
+    let chemin = e.chemin().to_path_buf();
+    let fin = e.clore("closed").unwrap();
+    assert_eq!(fin.chemin, chemin);
+
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(chemin.parent().unwrap(), racine.join("2026").join("11"));
+    assert_eq!(mode(&racine), 0o700);
+    assert_eq!(mode(&racine.join("2026")), 0o700);
+    assert_eq!(mode(&racine.join("2026").join("11")), 0o700);
+    assert_eq!(mode(&chemin), 0o600);
+
+    let nom = chemin.file_name().unwrap().to_str().unwrap();
+    let (prefixe, id) = nom
+        .strip_suffix(".avj")
+        .unwrap()
+        .split_at("20261128-143012-".len());
+    assert_eq!(prefixe, "20261128-143012-");
+    assert_eq!(id.len(), 32);
+    assert!(id
+        .bytes()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+
+    let r = relire(&chemin, &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+}
+
+#[test]
+fn deux_sessions_ouvertes_dans_la_meme_seconde_ont_deux_fichiers() {
+    let d = bac();
+    let cle = CleMaitresse::aleatoire();
+    let a = Ecrivain::creer_fichier(d.path(), &cle, ouverture()).unwrap();
+    let b = Ecrivain::creer_fichier(d.path(), &cle, ouverture()).unwrap();
+    assert_ne!(a.chemin(), b.chemin());
+    assert_ne!(a.id(), b.id());
+}
+
+#[test]
+fn rien_du_contenu_ne_se_lit_en_clair_dans_le_fichier() {
+    let mut lots_ecrits = trois_lots();
+    lots_ecrits[1].push(Evenement::In {
+        t: 9,
+        data: "motdepasse-temoin-123\r".into(),
+        paste: false,
+    });
+    let (octets, cle) = session(&lots_ecrits);
+    let contient = |aiguille: &[u8]| octets.windows(aiguille.len()).any(|w| w == aiguille);
+    assert!(!contient(b"motdepasse-temoin-123"));
+    assert!(!contient(b"srv.example"));
+    assert!(!contient(b"\"k\""));
+    assert!(!contient(cle.octets()));
+    let r = relire_octets(&octets, &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+}
+
+#[test]
+fn un_ecrivain_qui_refuse_apres_n_octets_compte_les_evenements_perdus() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    e.noter(out(1, "avant la panne"));
+    e.vider().unwrap();
+
+    // Le disque se remplit au milieu du lot suivant : une partie du lot est
+    // passée, le reste attend.
+    disque.quota.store(10, SeqCst);
+    e.noter(out(2, "pendant la panne"));
+    assert!(e.vider().is_err());
+    assert_eq!(e.evenements_perdus(), 0);
+
+    // La panne dure : les événements s'accumulent jusqu'au plafond, puis
+    // sont jetés et comptés.
+    for i in 0..10_003 {
+        e.noter(out(3, &format!("en attente {i}")));
+    }
+    assert_eq!(e.evenements_perdus(), 3);
+    assert!(e.vider().is_err());
+    assert_eq!(e.evenements_perdus(), 3);
+
+    // Le disque se libère : le lot interrompu se termine, puis ce qui
+    // attendait part avec la note des pertes.
+    disque.quota.store(usize::MAX, SeqCst);
+    e.vider().unwrap();
+    e.noter(out(4, "apres la panne"));
+    e.vider().unwrap();
+    let fin = e.clore("closed").unwrap();
+    assert_eq!(fin.evenements_perdus, 3);
+
+    let r = relire_octets(&disque.octets(), &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    let n = r.evenements.len();
+    assert_eq!(n, 2 + 10_000 + 1 + 1 + 1);
+    assert_eq!(r.evenements[0], out(1, "avant la panne"));
+    assert_eq!(r.evenements[1], out(2, "pendant la panne"));
+    assert_eq!(r.evenements[2], out(3, "en attente 0"));
+    assert!(
+        matches!(&r.evenements[n - 3], Evenement::Note { text, .. } if text == "3 events lost"),
+        "{:?}",
+        r.evenements[n - 3]
+    );
+    assert_eq!(r.evenements[n - 2], out(4, "apres la panne"));
+    assert!(matches!(r.evenements[n - 1], Evenement::End { .. }));
+}
+
+#[test]
+fn un_disque_plein_a_la_cloture_laisse_une_session_tronquee_lisible() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    e.noter(out(1, "a"));
+    e.vider().unwrap();
+    disque.quota.store(7, SeqCst);
+    e.noter(out(2, "b"));
+    assert!(e.clore("closed").is_err());
+    let r = relire_octets(&disque.octets(), &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Tronquee);
+    assert_eq!(r.evenements, vec![out(1, "a")]);
+}
+
+#[test]
+fn le_sceau_suit_les_lots_reellement_ecrits() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        e.sceau(),
+        Sceau {
+            seq: 0,
+            chain: [0; 32]
+        }
+    );
+    e.noter(out(1, "a"));
+    e.vider().unwrap();
+    let apres_un = e.sceau();
+    assert_eq!(apres_un.seq, 1);
+    assert_ne!(apres_un.chain, [0; 32]);
+    // Un lot à moitié écrit n'est pas scellé : l'index ne doit pas promettre
+    // ce que le disque n'a pas.
+    disque.quota.store(3, SeqCst);
+    e.noter(out(2, "b"));
+    assert!(e.vider().is_err());
+    assert_eq!(e.sceau(), apres_un);
+    disque.quota.store(usize::MAX, SeqCst);
+    e.vider().unwrap();
+    assert_eq!(e.sceau().seq, 2);
+    let fin = e.clore("closed").unwrap();
+    let r = relire_octets(&disque.octets(), &[cle]).unwrap();
+    assert_eq!(r.dernier_sceau, fin.sceau);
+}
+
+#[test]
+fn un_lot_de_plus_d_un_mio_est_decoupe() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let kio = "x".repeat(1024);
+    for i in 0..3 * 1024 {
+        e.noter(out(i, &kio));
+    }
+    e.vider().unwrap();
+    e.clore("closed").unwrap();
+    let octets = disque.octets();
+    let l = lots(&octets);
+    // Au moins trois lots d'événements, plus celui de `end`.
+    assert!(l.len() >= 4, "{} lots", l.len());
+    for lot in &l {
+        // Longueur (4) + clair (au plus 1 Mio) + étiquette GCM (16).
+        assert!(
+            lot.len() <= 4 + (1 << 20) + 16,
+            "lot de {} octets",
+            lot.len()
+        );
+    }
+    let r = relire_octets(&octets, &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(r.evenements.len(), 3 * 1024 + 1);
+}
+
+#[test]
+fn millis_depuis_compte_en_millisecondes() {
+    let debut = std::time::Instant::now()
+        .checked_sub(Duration::from_millis(1500))
+        .unwrap();
+    let t = millis_depuis(debut);
+    assert!((1500..60_000).contains(&t), "{t}");
+}

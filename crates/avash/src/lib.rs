@@ -11,6 +11,7 @@ pub mod donnees_locales;
 pub mod enregistrement;
 pub mod folders;
 pub mod import;
+pub mod journal;
 pub mod journal_commandes;
 pub mod keys;
 pub mod osinfo;

@@ -69,6 +69,14 @@ zeroize = "1.7"
 hmac = "0.13"
 sha1 = "0.11"
 data-encoding = "2"
+# Journal de session (`journal`, conception du 28 novembre 2026, 6.3) : chaque
+# lot d'événements est chiffré et authentifié par AES-256-GCM sous une clé de
+# fichier, elle-même enveloppée par la clé maîtresse, et chaîné au précédent
+# par SHA-256. Les deux sont déjà dans l'arbre aux mêmes versions (`aes-gcm`
+# par pkcs8/russh, `sha2` 0.11 par tauri-codegen) : rien de neuf à auditer.
+# `zeroize` efface le calendrier de clé AES à la libération du chiffreur.
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+sha2 = { version = "0.11.1", default-features = false }
 # Délai d'acquittement TCP des sessions (`TCP_USER_TIMEOUT`, audit du
 # 27 novembre 2026, FI-3) : la bibliothèque standard et tokio n'exposent pas
 # l'option. Déjà dans l'arbre (tokio, mio), même version : rien de neuf à
