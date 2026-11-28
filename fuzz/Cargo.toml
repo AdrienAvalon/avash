@@ -103,6 +103,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "journal_doc_etapes"
+path = "fuzz_targets/journal_doc_etapes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "clearcodec"
 path = "fuzz_targets/clearcodec.rs"
 test = false

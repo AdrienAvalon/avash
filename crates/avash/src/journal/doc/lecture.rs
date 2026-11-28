@@ -16,7 +16,7 @@
 //! du répertoire sont listés directement, l'ouverture vient de la date du nom
 //! et l'état de la seule relecture du fichier (intacte, tronquée, altérée).
 //!
-//! //! **Rien en clair sur le disque.** Les événements ne vivent qu'en mémoire,
+//! **Rien en clair sur le disque.** Les événements ne vivent qu'en mémoire,
 //! dans les [`SessionLue`] rendues ; ce module n'écrit aucun fichier.
 
 use super::super::cles::{JeuDeCles, Provenance};

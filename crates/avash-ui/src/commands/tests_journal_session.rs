@@ -334,6 +334,85 @@ async fn une_saisie_sans_echo_produit_un_evenement_secret_no_echo() {
     );
 }
 
+/// Phase 2, tâche 2 : la relecture rejoue le détecteur sur les `in` et `out`
+/// du fichier pour retrouver un `secret` dont le verdict n'aurait jamais été
+/// écrit. Ce rejeu n'a de sens que si sa numérotation des `in` est celle du
+/// journal vivant : sur une vraie session (écho d'un vrai terminal, `read
+/// -s`, frappes envoyées par `pty_write`), les plages relues et recalculées
+/// sont exactement celles que le journal a notées, et la commande qui suit
+/// le mot de passe est retirée des documents.
+#[tokio::test]
+async fn les_plages_relues_sont_celles_du_journal_vivant() {
+    use avash::journal::doc::lecture::{ResumeSession, SessionLue};
+    use avash::journal::doc::modele::{etapes, plages_recalculees};
+    use avash::journal::secrets_terminal::PlageSecrete;
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let sorties = ecouter(&app, "pty-output");
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    attendre_sortie(&sorties, 1, "PTY(").await;
+    ecrire(&app, 1, "read -s\r", None).await;
+    attendre_sortie(&sorties, 1, "read -s\r\n").await;
+    journal_session_cmd(app.state::<SessionStore>(), 1, "read -s".into(), None)
+        .await
+        .unwrap();
+    ecrire(&app, 1, "hunter2\r", None).await;
+    for c in ["e", "c", "h", "o", " ", "f", "i", "n", "i", "\r"] {
+        ecrire(&app, 1, c, None).await;
+    }
+    attendre_sortie(&sorties, 1, "echo fini\r\n").await;
+    journal_session_cmd(app.state::<SessionStore>(), 1, "echo fini".into(), None)
+        .await
+        .unwrap();
+    fermer(&app, 1).await;
+
+    let r = relire_seule(&dir);
+    assert_eq!(r.etat, Etat::Intacte);
+    let notees: Vec<PlageSecrete> = secrets(&r)
+        .into_iter()
+        .map(|(from_seq, from_byte, to_byte, origine)| PlageSecrete {
+            from_seq,
+            from_byte,
+            to_byte,
+            origine,
+        })
+        .collect();
+    assert_eq!(
+        notees,
+        [PlageSecrete {
+            from_seq: rang_de(&r, "hunter2\r"),
+            from_byte: 0,
+            to_byte: 7,
+            origine: OrigineSecret::NoEcho,
+        }]
+    );
+    assert_eq!(plages_recalculees(&r.evenements), notees);
+    let session = SessionLue {
+        resume: ResumeSession {
+            id: "test".into(),
+            ouverture: std::time::SystemTime::UNIX_EPOCH,
+            fin: None,
+            protocole: "ssh".into(),
+            hote: "127.0.0.1".into(),
+            utilisateur: COMPTE_TERMINAL.into(),
+            alias: String::new(),
+            etat: r.etat.clone(),
+        },
+        evenements: r.evenements.clone(),
+    };
+    let s = etapes(&session);
+    assert_eq!(s.plages_secretes, notees);
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref(), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [(Some("read -s"), false), (Some("echo fini"), true)]
+    );
+}
+
 /// Spec 6.9 : un journal qui ne peut pas naître (ici, l'année du chemin est
 /// un fichier) n'empêche pas la session de s'ouvrir ni de servir, et l'onglet
 /// le dit.
