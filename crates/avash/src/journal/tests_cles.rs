@@ -171,6 +171,25 @@ fn renouveler_garde_les_anciennes_pour_relire() {
     )));
 }
 
+/// Revue finale de la phase 1 : `keys.avk` naît par un lien physique, une
+/// entrée de répertoire qu'une coupure de courant perd tant que la racine
+/// n'est pas synchronisée, alors que des sessions s'écrivent déjà sous la clé.
+#[test]
+fn la_creation_de_keys_avk_est_durable_dans_la_racine() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    let vus = super::format::SYNCHRONISATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert!(
+        vus.iter().any(|p| p == &dir),
+        "{} non synchronisé après le lien de keys.avk",
+        dir.display()
+    );
+}
+
 #[test]
 fn keys_avk_nait_en_0600_et_ne_contient_pas_la_cle_en_clair() {
     let garde = crate::testutil::temp_home();
