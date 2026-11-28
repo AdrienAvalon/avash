@@ -90,4 +90,23 @@ describe("menu contextuel du terminal maintenu dans la fenêtre", () => {
     expect(top + 300).toBeLessThanOrEqual(720);
     expect(menu.classList.contains("open")).toBe(true);
   });
+
+  // Tâche 8 : l'export asciicast relit le journal de session de l'onglet.
+  // Un onglet qui n'a annoncé aucun journal voit les deux entrées grisées,
+  // annoncées comme telles au lecteur d'écran, et un clic n'appelle rien.
+  it("grise l'export asciicast d'un onglet sans journal", () => {
+    state.active = 1;
+    state.sessions.clear();
+    const terminal = document.getElementById("terminal")!;
+    terminal.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    const menu = document.getElementById("term-context")!;
+    for (const act of ["export-cast", "export-cast-frappes"]) {
+      const el = menu.querySelector(`[data-act="${act}"]`) as HTMLElement;
+      expect(el.classList.contains("disabled")).toBe(true);
+      expect(el.getAttribute("aria-disabled")).toBe("true");
+    }
+    invoke.mockClear();
+    (menu.querySelector('[data-act="export-cast"]') as HTMLElement).click();
+    expect(invoke).not.toHaveBeenCalledWith("journal_exporter_asciicast", expect.anything());
+  });
 });

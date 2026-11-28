@@ -632,3 +632,183 @@ fn les_motifs_couvrent_les_raisons_du_coeur() {
     assert_eq!(motif(id, "lot 3 : chaîne rompue"), "illisible");
     assert_eq!(motif(ID_INDEX, "missing"), "index");
 }
+
+// ---------- Export asciicast (tâche 8) ----------
+
+/// Un onglet qui vient de taper un mot de passe injecté puis d'afficher une
+/// dernière ligne, **sans clôture** : sa file n'est pas encore vidée.
+async fn onglet_a_exporter(app: &AppDeTest) -> JournalOnglet {
+    let j = ouvrir(app, 1).await;
+    journal_session::noter_redimension(&j, 120, 40);
+    journal_session::noter_entree(&j, "Mot-De-Passe-Sentinelle\r", false, true);
+    journal_session::noter_sortie(&j, "derniere-ligne\r\n");
+    j
+}
+
+/// Décision du contrôleur : l'export vide d'abord la file de l'onglet sur le
+/// disque, puis relit le fichier ; sans ce vidage, la dernière sortie
+/// manquerait. Sans les frappes, aucun `"i"`, même avec un `secret` noté, et
+/// le `.cast` naît en 0600.
+#[tokio::test]
+async fn l_export_vide_la_file_et_ne_sort_aucune_frappe_sans_les_frappes() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let j = onglet_a_exporter(&app).await;
+    let cible = g.dir.join("export.cast");
+    let ecrit = exporter_asciicast_vers(app.handle(), j.clone(), cible.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(ecrit, cible.display().to_string());
+    let cast = std::fs::read_to_string(&cible).unwrap();
+    let (entete, evenements) = avash::enregistrement::relire(&cast).expect("asciicast v2");
+    assert_eq!(
+        (entete["width"].as_u64(), entete["height"].as_u64()),
+        (Some(120), Some(40))
+    );
+    assert_eq!(entete["title"], "hote");
+    assert!(cast.contains("derniere-ligne"), "file non vidée : {cast}");
+    assert!(
+        evenements.iter().all(|(_, k, _)| k != "i"),
+        "{evenements:?}"
+    );
+    assert!(!cast.contains("Mot-De-Passe-Sentinelle"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&cible).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // La session continue après l'export, et se clôt intacte.
+    journal_session::noter_sortie(&j, "apres\r\n");
+    clore(&app, &j).await;
+    let fichiers = sessions_sous(&dir);
+    let r = avash::journal::relire(
+        &fichiers[0],
+        &cles::charger_ou_creer(&dir).unwrap().jeu.cles,
+    )
+    .unwrap();
+    assert_eq!(r.etat, avash::journal::Etat::Intacte);
+    arreter(&app).await;
+}
+
+/// Avec les frappes, l'export est une archive zip chiffrée qui contient le
+/// `.cast` avec ses `"i"` (le mot de passe compris), et rien en clair.
+#[tokio::test]
+async fn l_export_avec_frappes_sort_une_archive_qui_se_rouvre_avec_la_phrase() {
+    use std::io::Read as _;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let j = onglet_a_exporter(&app).await;
+    let cible = g.dir.join("intervention.zip");
+    exporter_asciicast_vers(app.handle(), j.clone(), cible.clone(), Some(phrase(PHRASE)))
+        .await
+        .unwrap();
+    let octets = std::fs::read(&cible).unwrap();
+    for motif in ["Mot-De-Passe-Sentinelle", "derniere-ligne", "hote.exemple"] {
+        assert!(
+            !octets.windows(motif.len()).any(|w| w == motif.as_bytes()),
+            "{motif} en clair"
+        );
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(octets)).unwrap();
+    assert_eq!(zip.len(), 1);
+    let mut cast = String::new();
+    zip.by_name_decrypt("intervention.cast", PHRASE.as_bytes())
+        .unwrap()
+        .read_to_string(&mut cast)
+        .unwrap();
+    let (_, evenements) = avash::enregistrement::relire(&cast).expect("asciicast v2");
+    assert!(
+        evenements
+            .iter()
+            .any(|(_, k, d)| k == "i" && d == "Mot-De-Passe-Sentinelle\r"),
+        "{evenements:?}"
+    );
+    assert!(cast.contains("derniere-ligne"));
+    clore(&app, &j).await;
+    arreter(&app).await;
+}
+
+/// Les frappes ne sortent jamais sans phrase, ni sous une phrase trop courte :
+/// la commande refuse avant d'ouvrir la boîte d'enregistrement.
+#[tokio::test]
+async fn l_export_avec_frappes_sans_phrase_est_refuse() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let e = journal_exporter_asciicast(
+        app.handle().clone(),
+        app.state::<SessionStore>(),
+        1,
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e, PHRASE_EXIGEE);
+    let e = journal_exporter_asciicast(
+        app.handle().clone(),
+        app.state::<SessionStore>(),
+        1,
+        true,
+        Some("onze carac.".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("trop courte"), "{e}");
+    // Sans les frappes, la phrase est ignorée : le refus vient de l'onglet,
+    // inconnu ici.
+    let e = journal_exporter_asciicast(
+        app.handle().clone(),
+        app.state::<SessionStore>(),
+        7,
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e, "Session 7 inconnue");
+    assert_eq!(phrase_d_export(false, Some("x".into())), Ok(None));
+    arreter(&app).await;
+}
+
+/// Un onglet sans journal (en alerte dès l'ouverture, ou déjà clos) ne
+/// s'exporte pas, et rien n'est écrit.
+#[tokio::test]
+async fn un_onglet_sans_journal_ne_s_exporte_pas() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let cible = g.dir.join("rien.cast");
+    let e = exporter_asciicast_vers(app.handle(), JournalOnglet::default(), cible.clone(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e, journal_session::ONGLET_NON_ENREGISTRE);
+    assert!(!cible.exists());
+    arreter(&app).await;
+}
+
+/// La boîte de GTK n'ajoute pas l'extension : elle est posée, et un chemin
+/// ainsi complété qui existe déjà n'est pas écrasé sans avoir été confirmé.
+#[test]
+fn l_extension_est_posee_sans_ecraser_un_fichier_non_confirme() {
+    let dir = std::env::temp_dir().join(format!("avash-ext-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(
+        avec_extension(dir.join("a.zip"), "zip"),
+        Ok(dir.join("a.zip"))
+    );
+    assert_eq!(
+        avec_extension(dir.join("a.ZIP"), "zip"),
+        Ok(dir.join("a.ZIP"))
+    );
+    assert_eq!(avec_extension(dir.join("a"), "zip"), Ok(dir.join("a.zip")));
+    std::fs::write(dir.join("b.cast"), b"").unwrap();
+    assert!(avec_extension(dir.join("b"), "cast").is_err());
+    assert_eq!(nom_dans_l_archive(&dir.join("srv.zip")), "srv.cast");
+    assert_eq!(nom_dans_l_archive(Path::new("/")), "session.cast");
+    let _ = std::fs::remove_dir_all(&dir);
+}

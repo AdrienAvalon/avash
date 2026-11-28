@@ -84,6 +84,22 @@ sha2 = { version = "0.11.1", default-features = false }
 # Sans `password-hash` (chaînes PHC inutiles ici) ; `zeroize`, déjà dans
 # l'arbre, efface les 64 Mio de blocs de travail à la fin de chaque dérivation.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+# Export asciicast avec les frappes, puis l'audit de la phase 2 (conception
+# 6.1 et 6.8) : une archive zip chiffrée en AES-256 (WinZip AE-2), parce
+# qu'un auditeur doit pouvoir l'ouvrir sans Avash (7-Zip, PeaZip,
+# file-roller). Déjà dans l'arbre à la même version (le greffon de mise à
+# jour sous Windows), et ses briques de chiffrement aussi (`aes`, `hmac`,
+# `pbkdf2`, `sha1` par russh et ssh-key). Sans ses fonctionnalités par
+# défaut : ni bzip2, ni zstd, ni lzma, ni zopfli, ni `time` ; seulement
+# `aes-crypto` et deflate par flate2. `deflate-flate2` et non
+# `deflate-flate2-zlib-rs` : sans choix de moteur, flate2 garde celui que
+# russh lui demande déjà (`miniz_oxide`), au lieu de faire passer la
+# compression des sessions SSH sur `zlib-rs` sous Linux et macOS. Si russh
+# cessait de le demander, la compilation échouerait (flate2 sans moteur),
+# elle ne changerait pas de moteur en silence.
+# 9.8.1 plutôt que la 9.9.0, sortie le jour même de cet ajout (28 novembre
+# 2026) : on ne prend pas une version que personne n'a encore éprouvée.
+zip = { version = "9.8.1", default-features = false, features = ["aes-crypto", "deflate-flate2"] }
 # Délai d'acquittement TCP des sessions (`TCP_USER_TIMEOUT`, audit du
 # 27 novembre 2026, FI-3) : la bibliothèque standard et tokio n'exposent pas
 # l'option. Déjà dans l'arbre (tokio, mio), même version : rien de neuf à

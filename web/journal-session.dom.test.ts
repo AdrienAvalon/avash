@@ -418,3 +418,61 @@ describe("phrase de passe au lancement", () => {
     expect(dialogues.askPassword).not.toHaveBeenCalled();
   });
 });
+
+// Tâche 8 : l'export asciicast du menu du terminal. Sans les frappes, un
+// appel direct ; avec, l'avertissement (mots de passe en clair, archive que
+// l'Explorateur de Windows n'ouvre pas), puis une phrase neuve saisie deux
+// fois. Le cœur ouvre la boîte d'enregistrement et ne rend que le chemin.
+describe("export asciicast", () => {
+  it("n'est proposé qu'à un onglet qui a annoncé un journal", () => {
+    annoncer({ id: 41, etat: "actif", detail: null });
+    annoncer({ id: 42, etat: "inactif", detail: null });
+    expect(js.exportable(41)).toBe(true);
+    expect(js.exportable(42)).toBe(false);
+    expect(js.exportable(43)).toBe(false);
+  });
+
+  it("sans les frappes, ni avertissement ni phrase", async () => {
+    repondre({ journal_exporter_asciicast: "/home/moi/srv.cast" });
+    await js.exporterAsciicast(7, false);
+    expect(dialogues.askConfirm).not.toHaveBeenCalled();
+    expect(dialogues.askPassword).not.toHaveBeenCalled();
+    expect(tauri.invoke).toHaveBeenCalledWith("journal_exporter_asciicast", { idOnglet: 7, avecFrappes: false, phrase: null });
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("/home/moi/srv.cast"), "succes");
+  });
+
+  it("avec les frappes, avertit puis demande une phrase neuve de 12 caractères", async () => {
+    repondre({ journal_exporter_asciicast: "/home/moi/srv.zip" });
+    dialogues.askConfirm.mockResolvedValueOnce(true);
+    dialogues.reponses = ["court", "une phrase bien longue", "une phrase bien longue"];
+    await js.exporterAsciicast(7, true);
+    expect(dialogues.askConfirm.mock.calls[0][0]).toContain("7-Zip");
+    expect(dialogues.askConfirm.mock.calls[0][0]).toContain("mots de passe");
+    expect(tauri.invoke).toHaveBeenCalledWith("journal_exporter_asciicast", {
+      idOnglet: 7,
+      avecFrappes: true,
+      phrase: "une phrase bien longue",
+    });
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Archive chiffrée"), "succes");
+  });
+
+  it("renoncer à l'avertissement ou à la phrase n'exporte rien", async () => {
+    repondre({ journal_exporter_asciicast: "/home/moi/srv.zip" });
+    dialogues.askConfirm.mockResolvedValueOnce(false);
+    await js.exporterAsciicast(7, true);
+    dialogues.askConfirm.mockResolvedValueOnce(true);
+    dialogues.reponses = [null];
+    await js.exporterAsciicast(7, true);
+    expect(tauri.invoke).not.toHaveBeenCalledWith("journal_exporter_asciicast", expect.anything());
+  });
+
+  it("un refus du cœur est traduit, et l'utilisateur qui renonce à la boîte n'est pas notifié", async () => {
+    repondre({ journal_exporter_asciicast: new Error("cet onglet n'est pas enregistré dans le journal") });
+    i18n.setLangue("en");
+    await js.exporterAsciicast(7, false);
+    expect(avis.notifyErreur).toHaveBeenCalledWith("This tab is not recorded in the session log: nothing to export.");
+    repondre({ journal_exporter_asciicast: null });
+    await js.exporterAsciicast(7, false);
+    expect(avis.notify).not.toHaveBeenCalled();
+  });
+});

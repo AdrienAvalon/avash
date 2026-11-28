@@ -83,6 +83,10 @@ tauri = { version = "2", features = ["test"] }
 # vrai, et le délai de garde de l'annonce du sidecar (60 s) s'éprouve en un
 # instant. Audit du 12 septembre 2026.
 tokio = { version = "1", features = ["full", "test-util"] }
+# Rouvrir l'archive chiffrée de l'export asciicast avec les frappes et
+# vérifier qu'elle redonne le `.cast` (tâche 8). La même que celle du cœur,
+# aux mêmes fonctionnalités : rien de neuf à compiler.
+zip = { version = "9.8.1", default-features = false, features = ["aes-crypto", "deflate-flate2"] }
 # Pseudo-terminal pour les tests de `serie_open` (audit du 12 septembre 2026,
 # C-couv-5) : l'esclave tient lieu de port série, le maître de l'équipement.
 [target.'cfg(unix)'.dev-dependencies]

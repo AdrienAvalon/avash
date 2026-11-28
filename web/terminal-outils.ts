@@ -7,6 +7,7 @@ import { t } from "./i18n";
 import { collerPressePapiers, copierSelection } from "./dialogues";
 import { placerMenu } from "./menu-hote";
 import { setTailleTexte } from "./prefs";
+import { exportable, exporterAsciicast } from "./journal-session";
 
 // ---------- Zoom de police, recherche, menu clic droit ----------
 
@@ -83,6 +84,14 @@ $("terminal").addEventListener("contextmenu", (e) => {
   const enCours = !!s?.tab.classList.contains("rec");
   (m.querySelector('[data-act="record"]') as HTMLElement).hidden = enCours;
   (m.querySelector('[data-act="record-stop"]') as HTMLElement).hidden = !enCours;
+  // L'export relit le journal de session de l'onglet : sans journal, les
+  // deux entrées sont grisées (le cœur refuserait).
+  const sansJournal = !s || !exportable(s.id);
+  for (const act of ["export-cast", "export-cast-frappes"]) {
+    const el = m.querySelector(`[data-act="${act}"]`) as HTMLElement;
+    el.classList.toggle("disabled", sansJournal);
+    el.setAttribute("aria-disabled", String(sansJournal));
+  }
   // Poser le menu aux coordonnées brutes du clic le laissait déborder de la
   // fenêtre près du bord bas/droit : le terminal occupant presque tout l'écran,
   // un clic droit dans son quart inférieur rendait « Tout sélectionner »,
@@ -120,6 +129,8 @@ ctxMenu().addEventListener("click", (e) => {
     void demarrerEnregistrement(s);
   } else if (act === "record-stop") {
     void arreterEnregistrement(s);
+  } else if ((act === "export-cast" || act === "export-cast-frappes") && exportable(s.id)) {
+    void exporterAsciicast(s.id, act === "export-cast-frappes");
   }
   hideContext();
   // Le clic sur l'entrée du menu a ôté le focus à la zone de saisie : sans

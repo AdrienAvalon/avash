@@ -406,3 +406,183 @@ pub async fn journal_session_exit(
     crate::journal_session::noter_code(&journal, code);
     Ok(())
 }
+
+// La phrase d'une archive d'export et celle des clés du journal suivent la
+// même règle : l'interface juge la longueur avant d'ouvrir la boîte, le cœur
+// la rejuge avant d'écrire. Les deux constantes doivent concorder.
+const _: () =
+    assert!(crate::journal_session::PHRASE_MIN == avash::journal::export_asciicast::PHRASE_MIN);
+
+/// Ce que dit un export avec les frappes demandé sans phrase de passe.
+pub const PHRASE_EXIGEE: &str =
+    "phrase de passe exigée : les frappes ne sortent que dans une archive chiffrée";
+
+/// La phrase retenue pour un export : obligatoire avec les frappes (elles
+/// portent les mots de passe tapés, qui ne sortent que chiffrés), et jugée
+/// sur sa longueur ; sans les frappes, ignorée (et effacée).
+///
+/// # Errors
+/// Frappes demandées sans phrase, ou phrase trop courte.
+pub(crate) fn phrase_d_export(
+    avec_frappes: bool,
+    phrase: Option<String>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let phrase = phrase.map(Zeroizing::new);
+    if !avec_frappes {
+        return Ok(None);
+    }
+    let phrase = phrase.ok_or(PHRASE_EXIGEE)?;
+    crate::journal_session::verifier_longueur(&phrase)?;
+    Ok(Some(phrase))
+}
+
+/// Le journal et le libellé de l'onglet `id` (le libellé nomme le fichier
+/// proposé par la boîte d'enregistrement).
+fn journal_et_libelle(state: &SessionStore, id: u64) -> Result<(JournalOnglet, String), String> {
+    state
+        .inner
+        .verrou()
+        .get(&id)
+        .map(|h| (h.journal.clone(), h.label.clone()))
+        .ok_or_else(|| format!("Session {id} inconnue"))
+}
+
+/// Le fichier choisi pour un export asciicast, `.cast` en clair ou `.zip`
+/// chiffré ; `None` si l'utilisateur renonce.
+async fn choisir_export<R: Runtime>(
+    app: &AppHandle<R>,
+    libelle: &str,
+    chiffre: bool,
+) -> Result<Option<PathBuf>, String> {
+    use tauri_plugin_dialog::DialogExt as _;
+    let nom = avash::enregistrement::nom_de_fichier(
+        libelle,
+        &avash::enregistrement::horodatage(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        ),
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let boite = app.dialog().file();
+    let boite = if chiffre {
+        boite
+            .add_filter("Archive zip chiffrée (AES-256)", &["zip"])
+            .set_file_name(
+                nom.strip_suffix(".cast")
+                    .map_or_else(|| nom.clone(), |base| format!("{base}.zip")),
+            )
+    } else {
+        boite
+            .add_filter("Enregistrement asciicast", &["cast"])
+            .set_file_name(nom)
+    };
+    boite.save_file(move |c| {
+        let _ = tx.send(c);
+    });
+    let choisi = rx
+        .await
+        .map_err(|_| "La boîte de choix du fichier s'est fermée sans répondre.".to_owned())?;
+    Ok(choisi.and_then(|f| f.into_path().ok()))
+}
+
+/// L'extension attendue posée sur le chemin choisi : la boîte de GTK ne
+/// l'ajoute pas d'elle-même. Un chemin ainsi complété n'a pas été confirmé
+/// par la boîte : s'il désigne un fichier existant, on refuse plutôt que de
+/// l'écraser sans l'avoir demandé.
+pub(crate) fn avec_extension(chemin: PathBuf, extension: &str) -> Result<PathBuf, String> {
+    if chemin
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case(extension))
+    {
+        return Ok(chemin);
+    }
+    let mut complet = chemin.into_os_string();
+    complet.push(".");
+    complet.push(extension);
+    let complet = PathBuf::from(complet);
+    if std::fs::symlink_metadata(&complet).is_ok() {
+        return Err(format!("{} existe déjà", complet.display()));
+    }
+    Ok(complet)
+}
+
+/// Le nom du `.cast` dans l'archive : celui de l'archive, extension changée.
+/// Les noms d'une archive zip ne sont pas chiffrés : l'utilisateur l'a choisi
+/// en sachant qu'il se lit, comme le nom de l'archive elle-même.
+pub(crate) fn nom_dans_l_archive(archive: &Path) -> String {
+    let base = archive
+        .file_stem()
+        .map(|s| s.to_string_lossy().replace(['\\', '/'], "_"))
+        .filter(|s| !s.is_empty() && s != "." && s != "..")
+        .unwrap_or_else(|| "session".to_owned());
+    format!("{base}.cast")
+}
+
+/// Exporte le journal de l'onglet dans `chemin` : vidage de sa file sur le
+/// disque, relecture du fichier sous les clés du fil, conversion, écriture.
+/// Avec une phrase, une archive chiffrée qui contient le `.cast` avec les
+/// frappes ; sans elle, le `.cast` de la sortie seule, en clair comme
+/// l'enregistrement manuel. Rend le chemin écrit.
+pub(crate) async fn exporter_asciicast_vers<R: Runtime>(
+    app: &AppHandle<R>,
+    onglet: JournalOnglet,
+    chemin: PathBuf,
+    phrase: Option<Zeroizing<String>>,
+) -> Result<String, String> {
+    if !chemin.is_absolute() {
+        return Err("Le chemin de l'export doit être absolu.".to_owned());
+    }
+    let h = app.clone();
+    let source =
+        super::bloquant(move || crate::journal_session::vider_pour_export(&h, &onglet)).await?;
+    let attente = app.state::<JournalSessions>().cles_pour_exporter();
+    let jeu = attente.await?;
+    super::bloquant(move || {
+        let relecture = journal::relire(&source, &jeu.cles).map_err(|e| format!("{e:#}"))?;
+        drop(jeu);
+        let cast = avash::journal::export_asciicast::vers_asciicast(&relecture, phrase.is_some())
+            .map_err(|e| format!("{e:#}"))?;
+        drop(relecture);
+        match phrase {
+            Some(p) => avash::journal::export_asciicast::ecrire_archive_chiffree(
+                &chemin,
+                &[(&nom_dans_l_archive(&chemin), cast.as_bytes())],
+                &p,
+            ),
+            None => avash::ecrire_atomiquement(&chemin, cast.as_bytes()),
+        }
+        .map_err(|e| format!("{e:#}"))?;
+        Ok(chemin.display().to_string())
+    })
+    .await
+}
+
+/// « Exporter en asciicast » du menu du terminal : la boîte native
+/// d'enregistrement (contrat K13 : aucun chemin ne vient de la page), puis
+/// l'export du journal de l'onglet. `avec_frappes` : les frappes y sont, mots
+/// de passe compris, et ne sortent que dans une archive zip chiffrée par
+/// `phrase` (obligatoire, 12 caractères au moins, jugée avant la boîte).
+/// `None` si l'utilisateur renonce.
+#[tauri::command]
+pub async fn journal_exporter_asciicast<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, SessionStore>,
+    id_onglet: u64,
+    avec_frappes: bool,
+    phrase: Option<String>,
+) -> Result<Option<String>, String> {
+    let phrase = phrase_d_export(avec_frappes, phrase)?;
+    let (onglet, libelle) = journal_et_libelle(&state, id_onglet)?;
+    if onglet.verrou().is_none() {
+        return Err(crate::journal_session::ONGLET_NON_ENREGISTRE.to_owned());
+    }
+    let Some(chemin) = choisir_export(&app, &libelle, phrase.is_some()).await? else {
+        return Ok(None);
+    };
+    let chemin = avec_extension(chemin, if phrase.is_some() { "zip" } else { "cast" })?;
+    exporter_asciicast_vers(&app, onglet, chemin, phrase)
+        .await
+        .map(Some)
+}

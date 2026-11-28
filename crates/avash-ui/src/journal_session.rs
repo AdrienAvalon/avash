@@ -598,6 +598,46 @@ pub(crate) fn vider<R: Runtime>(app: &AppHandle<R>, journal: &JournalOnglet) {
     }
 }
 
+/// Ce que dit un export demandé sur un onglet qui n'enregistre pas (journal
+/// en alerte dès l'ouverture, seconde instance, onglet déjà clos).
+pub const ONGLET_NON_ENREGISTRE: &str = "cet onglet n'est pas enregistré dans le journal";
+
+/// Vide la file de l'onglet sur le disque, **sous le verrou du disque**, et
+/// rend le chemin de son fichier : l'export relit le fichier ensuite, et sans
+/// ce vidage il manquerait ce que la file tenait encore (décision du
+/// contrôleur, tâche 8). Bloquant (chiffrement et écriture) : hors des fils
+/// asynchrones. Le verrou de l'onglet n'est pris qu'un instant, comme au
+/// vidage ordinaire.
+///
+/// # Errors
+/// [`ONGLET_NON_ENREGISTRE`] sans journal ; une écriture refusée (disque
+/// plein), plutôt qu'un export auquel manqueraient les derniers événements.
+pub(crate) fn vider_pour_export<R: Runtime>(
+    app: &AppHandle<R>,
+    journal: &JournalOnglet,
+) -> Result<PathBuf, String> {
+    let disque = journal
+        .verrou()
+        .as_ref()
+        .map(|v| v.disque.clone())
+        .ok_or(ONGLET_NON_ENREGISTRE)?;
+    let mut d = disque.verrou();
+    let changement = d.vider(|| prendre_la_file(journal));
+    let chemin = d.ecrivain.as_ref().map(|e| e.chemin().to_owned());
+    let en_panne = d.en_panne;
+    drop(d);
+    if let Some((onglet, etat, detail)) = changement {
+        signaler(app, onglet, etat, detail);
+    }
+    if en_panne {
+        return Err(
+            "écriture du journal refusée : la fin de la session n'est pas sur le disque, export refusé"
+                .to_owned(),
+        );
+    }
+    chemin.ok_or_else(|| ONGLET_NON_ENREGISTRE.to_owned())
+}
+
 /// Clôt le journal de l'onglet : le retire tout de suite (rien ne s'y note
 /// plus), puis le confie au fil du journal, qui écrit `end` et le note dans
 /// l'index. Sans fil (arrêté), la clôture se fait sur un fil à part, sans
