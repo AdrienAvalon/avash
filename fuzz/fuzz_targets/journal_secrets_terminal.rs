@@ -12,8 +12,8 @@
 //! Ce qui doit tenir : aucune panique ; chaque plage rendue tient dans les
 //! frappes qu'elle désigne (non vide, dans les événements `in` notés depuis
 //! `from_seq`) ; la mémoire retenue entre deux appels reste bornée par une
-//! constante et par le plus gros bloc reçu, jamais par la durée de la
-//! session.
+//! constante et par le **dernier** bloc de frappes (ses lignes attendent leur
+//! verdict), jamais par la durée de la session ni par un collage passé.
 #![no_main]
 
 use avash::journal::secrets_terminal::{DetecteurSecrets, PlageSecrete};
@@ -21,9 +21,10 @@ use libfuzzer_sys::fuzz_target;
 
 /// Les tampons du détecteur : ligne affichée (16 Kio) et ce qu'un CR vient
 /// de vider, texte tapé (8 Kio), sortie gardée après une Entrée (4 Kio),
-/// chacun avec la marge de capacité d'un `String` qui double. Le plus gros
-/// bloc compte pour les lignes closes d'un seul collage, dont chacune attend
-/// son verdict (quelques dizaines d'octets par ligne de deux caractères).
+/// chacun avec la marge de capacité d'un `String` qui double. Le dernier bloc
+/// de frappes compte pour les lignes closes d'un collage, dont chacune attend
+/// son verdict (quelques dizaines d'octets par ligne de deux caractères) ;
+/// une fois tranchées, leur place est rendue.
 const BORNE_FIXE: usize = 256 * 1024;
 
 fn verifier(plages: &[PlageSecrete], tailles_in: &[(u64, u64)], seq: u64) {
@@ -54,7 +55,7 @@ fuzz_target!(|data: &[u8]| {
     // partagent la numérotation.
     let mut seq = 0u64;
     let mut tailles_in: Vec<(u64, u64)> = Vec::new();
-    let mut plus_gros = 0usize;
+    let mut derniere_entree = 0usize;
     let mut i = 0;
     while i < data.len() {
         let b = data[i];
@@ -68,8 +69,8 @@ fuzz_target!(|data: &[u8]| {
         let bloc = &data[i..(i + n).min(data.len())];
         i += bloc.len();
         let texte = String::from_utf8_lossy(bloc);
-        plus_gros = plus_gros.max(texte.len());
         let plages = if b & 1 == 1 {
+            derniere_entree = texte.len();
             tailles_in.push((seq, texte.len() as u64));
             d.entree(seq, &texte)
         } else {
@@ -79,8 +80,8 @@ fuzz_target!(|data: &[u8]| {
         seq += 1;
         let retenus = d.octets_retenus();
         assert!(
-            retenus <= BORNE_FIXE + 128 * plus_gros,
-            "{retenus} octets retenus (plus gros bloc : {plus_gros})"
+            retenus <= BORNE_FIXE + 64 * derniere_entree,
+            "{retenus} octets retenus (dernier bloc de frappes : {derniere_entree})"
         );
     }
     let plages = d.fin();
