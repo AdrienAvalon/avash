@@ -66,6 +66,7 @@ type Reglages = {
   sessions: number;
   phrase: string | null;
   seconde_instance: boolean;
+  alerte: string | null;
 };
 const REGLAGES: Reglages = {
   retention_jours: 365,
@@ -74,6 +75,7 @@ const REGLAGES: Reglages = {
   sessions: 2,
   phrase: null,
   seconde_instance: false,
+  alerte: null,
 };
 
 /** Le refus d'une commande, tel que Tauri le rend : la chaîne du `Err` Rust,
@@ -168,6 +170,18 @@ describe("voyant de l'onglet", () => {
     js.oublierVoyant(43);
     annoncer({ id: 43, etat: "actif", detail: null });
     expect(a.querySelector(".jsess-voyant")!.classList.contains("alerte")).toBe(true);
+  });
+
+  it("un état tardif d'un onglet fermé ne le fait pas revenir", () => {
+    const tab = onglet();
+    js.poserVoyant(46, tab);
+    js.oublierVoyant(46);
+    annoncer({ id: 46, etat: "alerte", detail: "journal arrêté" });
+    // Un onglet neuf ne réutilise jamais un identifiant ; s'il le faisait, il
+    // partirait sans état hérité.
+    const autre = onglet();
+    js.poserVoyant(46, autre);
+    expect(autre.querySelector<HTMLElement>(".jsess-voyant")!.hidden).toBe(true);
   });
 
   it("l'info-bulle se retraduit au changement de langue", () => {
@@ -276,6 +290,37 @@ describe("section « Journal des sessions » des Paramètres", () => {
   });
 });
 
+describe("refus du cœur", () => {
+  it("les refus connus sont traduits, les autres restent tels quels", () => {
+    expect(js.expliquer("phrase de passe trop courte : 12 caractères au moins")).toBe("Phrase de passe trop courte : 12 caractères au moins.");
+    expect(js.expliquer("ouverture : phrase de passe incorrecte, ou fichier de clés abîmé")).toBe("Phrase de passe incorrecte, ou fichier de clés abîmé.");
+    expect(js.expliquer("journal en attente du trousseau")).toContain("attente du trousseau");
+    expect(js.expliquer("disque plein")).toBe("disque plein");
+    i18n.setLangue("en");
+    expect(js.expliquer("le journal tourne sous une clé éphémère : définis d'abord sa phrase de passe")).toBe("The log runs under an ephemeral key: set its passphrase first.");
+    expect(js.expliquer("journal tenu par une autre instance d'Avash")).toBe("Another Avash instance holds the log: this window leaves the keys alone.");
+    expect(js.expliquer("journal des sessions indisponible")).toBe("The session log is not running in this launch.");
+  });
+
+  it("chaque refus reconnu a sa traduction anglaise", () => {
+    for (const k of Object.keys(i18n.FR).filter((k) => k.startsWith("jsess-err-"))) expect(i18n.EN[k], k).toBeTruthy();
+  });
+
+  it("la section dit « en attente du trousseau » quand les clés tardent, et l'erreur de phrase se montre traduite", async () => {
+    repondre({ journal_reglages: new Error("journal en attente du trousseau") });
+    await js.rendreJournalSession();
+    expect($("param-jsess-provenance").textContent).toContain("Journal en attente du trousseau");
+    let essais = 0;
+    repondre({
+      journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "ouvrir" },
+      journal_phrase_definir: () => (++essais === 1 ? refus("ouverture : phrase de passe incorrecte, ou fichier de clés abîmé") : undefined),
+    });
+    dialogues.reponses = ["mauvaise", "bonne"];
+    await js.proposerPhraseJournal();
+    expect(dialogues.askPassword.mock.calls[1][1]).toBe("Phrase de passe incorrecte, ou fichier de clés abîmé.");
+  });
+});
+
 describe("tailles et motifs", () => {
   it("les tailles s'écrivent en unités binaires", () => {
     expect(js.tailleLisible(0)).toBe("0 o");
@@ -322,7 +367,7 @@ describe("phrase de passe au lancement", () => {
     dialogues.reponses = ["mauvaise", "la bonne phrase"];
     await js.proposerPhraseJournal();
     expect(essais).toBe(2);
-    expect(dialogues.askPassword.mock.calls[1][1]).toBe("phrase de passe incorrecte");
+    expect(dialogues.askPassword.mock.calls[1][1]).toBe("Phrase de passe incorrecte, ou fichier de clés abîmé.");
   });
 
   it("un keys.avk né pendant une panne du trousseau se fusionne par sa phrase", async () => {
@@ -343,6 +388,28 @@ describe("phrase de passe au lancement", () => {
     // Les Paramètres, eux, la proposent toujours.
     await js.rendreJournalSession();
     expect($("param-jsess-phrase").hidden).toBe(false);
+  });
+
+  it("après la bascule, l'avis dit ce que le cœur relit : seconde instance ou index en défaut", async () => {
+    let lu = 0;
+    const apres = [
+      { ...REGLAGES, provenance: "phrase", seconde_instance: true },
+      { ...REGLAGES, provenance: "phrase", alerte: "index du journal indisponible" },
+    ];
+    for (const relu of apres) {
+      session.clear();
+      vi.clearAllMocks();
+      lu = 0;
+      repondre({
+        journal_reglages: () => (lu++ === 0 ? { ...REGLAGES, provenance: "ephemere", phrase: "ouvrir" } : relu),
+        journal_phrase_definir: undefined,
+      });
+      dialogues.reponses = ["la bonne phrase"];
+      await js.proposerPhraseJournal();
+      expect(lu).toBe(2);
+      expect(avis.notify).not.toHaveBeenCalledWith(expect.anything(), "succes");
+    }
+    expect(avis.notify).toHaveBeenCalledWith("Phrase de passe posée, mais l'enregistrement est en défaut : index du journal indisponible", "info");
   });
 
   it("rien n'est demandé quand la clé est durable", async () => {
