@@ -56,8 +56,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   les Paramètres, qui montrent aussi l'espace occupé. La purge passe au
   lancement puis chaque jour, ne touche jamais une session en cours, et chaque
   session retirée est notée dans l'index. Les plus anciens fichiers d'index,
-  une fois toutes leurs sessions parties, sont retirés eux aussi, notés dans
-  l'index courant : la chaîne ne grossit pas sans fin.
+  une fois toutes leurs sessions parties et après un an au moins (quelle que
+  soit la conservation réglée), sont retirés eux aussi, notés dans l'index
+  courant : la chaîne ne grossit pas sans fin, et la trace d'une purge reste
+  un an.
 - **Trois cibles de fuzzing pour le journal** (`journal_relire`,
   `journal_cles`, `journal_secrets_terminal`), avec leurs graines ;
   `fuzz/fuzz.sh` accepte des noms de cibles pour n'en jouer que certaines. En

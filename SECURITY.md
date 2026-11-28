@@ -556,9 +556,16 @@ par `index_opened`, qui cite son prédécesseur et son sceau final ; les index
 tournés forment une chaîne. Pour qu'elle ne grossisse pas sans fin, la purge
 retire le plus ancien index tourné quand toutes les sessions qu'il a vues
 s'ouvrir sont purgées et parties, que la date de son nom a dépassé la
-conservation, qu'il ne porte aucune alerte (`head_mismatch`) et que la chaîne
-entière est saine ; elle note d'abord dans l'index courant `index_purged`,
-avec son identifiant et le sceau final que son suivant cite. La vérification
+conservation **et au moins 365 jours** (quel que soit `journal.yaml`), qu'il
+n'est pas celui que nomme la tête du trousseau, qu'il ne porte aucune alerte
+(`head_mismatch`) et que la chaîne entière est saine (tête comprise) ; elle
+note d'abord dans l'index courant `index_purged`, avec son identifiant et le
+sceau final que son suivant cite. Un index noté mais resté sur le disque
+(effacement refusé par un antivirus, plantage juste après la note) est
+reconnu à sa note, sans alerte, et réeffacé à la purge suivante, sans
+seconde note. **Tout `head_mismatch`, comme toute autre alerte d'index,
+suspend l'élagage entier** : rien n'est plus retiré, la chaîne regrossit d'un
+petit fichier par lancement, jusqu'à la remise à zéro décrite plus bas. La vérification
 n'accepte une chaîne qui s'arrête sur un index manquant que s'il est noté
 ainsi, à ce sceau : la note est chiffrée et chaînée sous la clé, et qui ne la
 détient pas ne peut pas en forger une pour couvrir une suppression. Une
@@ -593,9 +600,11 @@ qu'Avash était arrêté se voit, et l'ouverture suivante le consigne
   tombe pendant la création : la session se lit alors « altérée » et non
   « tronquée ». C'est une fausse alerte du côté prudent ; le dernier sceau
   noté dit jusqu'où la session était sur le disque ;
-- `journal.yaml` n'est ni chiffré ni authentifié : qui écrit le disque peut
-  raccourcir la conservation (jamais sous 30 jours), et la purge suivante
-  retire alors les sessions plus anciennes **en le notant** dans l'index ;
+- `journal.yaml` n'est ni chiffré ni authentifié : un `journal.yaml` forgé
+  peut faire effacer par Avash les sessions de plus de 30 jours (la
+  conservation n'est jamais lue sous 30 jours). La trace de cette purge, elle,
+  reste authentifiée dans la chaîne d'index pendant **au moins 365 jours** :
+  l'élagage d'un index ignore `journal.yaml` en deçà d'un an ;
 - **la mémoire d'échange et l'hibernation.** Les frappes, la sortie et les
   clés maîtresses ne vivent en clair qu'en mémoire, effacées à leur
   libération ; mais le système peut écrire cette mémoire sur le disque
@@ -621,7 +630,9 @@ neuf une fois Avash relancé.
 trousseau quand on efface le dossier `journal-sessions/` : au lancement
 suivant, l'index absent ne l'atteint plus, l'ouverture le consigne
 (`head_mismatch`) et « Vérifier l'intégrité » le signale **pour toujours**
-(un index qui porte cette alerte n'est jamais élagué). C'est voulu : rien ne
+(un index qui porte cette alerte n'est jamais élagué, et sa présence suspend
+tout élagage de la chaîne : aucun index, ni plus ancien ni plus récent, n'est
+plus retiré). C'est voulu : rien ne
 distingue cet effacement de celui d'un attaquant. Pour repartir de zéro en
 connaissance de cause : quitter Avash, supprimer `journal-sessions/` **et**
 l'entrée `journal-index-head` du service `avash` dans le trousseau

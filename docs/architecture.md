@@ -327,11 +327,14 @@ sérialise, chiffre et écrit sous le second. Un seul fil,
 `journal-sessions`, possède l'index : il charge les clés (sans bloquer
 l'ouverture d'une session plus de 3 s), purge (jamais une session qu'il
 écrit encore ; puis les plus anciens index tournés devenus sans objet, notés
-`index_purged` dans le courant), note ouvertures et clôtures, et scelle
+`index_purged` dans le courant, au moins 365 jours après leur rotation et
+jamais celui que nomme la tête du trousseau), note ouvertures et clôtures, et scelle
 toutes les 60 s chaque journal vivant qui a avancé depuis son dernier sceau,
 la synchronisation (`sync_data`) se faisant par une copie du descripteur,
 hors du verrou de l'onglet. Création de fichier (bornée à 3 s, après quoi la
-session part sans journal et la création tardive est close dans l'index),
+session part sans journal et la création tardive est close dans l'index ;
+avec l'attente des clés, une ouverture de session attend donc le journal
+6 s au pire),
 index, purge, vérification et clôture tournent hors des fils asynchrones.
 La vérification et la purge relisent l'index fichier par fichier et n'en
 gardent que le registre des sessions, jamais tous ses événements à la fois. Une seconde instance trouve
@@ -342,7 +345,9 @@ les sessions vont sous clé éphémère dans `journal-ephemere/`, sans index.
 l'onglet reçoit un `journal-etat` « alerte » (écouté par
 `web/journal-session.ts` dès le chargement, puisque le premier état part
 avant la réponse de l'ouverture), et une notification en dit la cause, une
-fois par cause et par onglet. Une écriture refusée passe l'onglet en
+fois par cause et par onglet ; sauf « journal arrêté » (`journal_arreter`
+avant une mise à jour, fermeture d'Avash), qui touche tous les onglets à la
+fois et que le voyant seul dit. Une écriture refusée passe l'onglet en
 alerte, le vidage suivant reprend le lot interrompu là où il s'était arrêté,
 et l'onglet revient à son état quand l'écriture reprend.
 

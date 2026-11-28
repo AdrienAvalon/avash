@@ -257,8 +257,9 @@ titre et produit un `marker` dans la session active.
     élaguable**. Une session n'est scellée que si elle a avancé depuis son
     dernier sceau. La purge retire le plus ancien index tourné quand toutes
     ses sessions sont purgées et parties, que la date de son nom a dépassé
-    la conservation, qu'il ne porte pas de `head_mismatch` et que la chaîne
-    est saine, après avoir noté dans l'index courant `index_purged` (son
+    la conservation et au moins 365 jours (`journal.yaml` n'est pas
+    authentifié), qu'il n'est pas celui que nomme la tête du trousseau,
+    qu'il ne porte pas de `head_mismatch` et que la chaîne est saine, après avoir noté dans l'index courant `index_purged` (son
     identifiant, son nom, le sceau final que son suivant cite) ; la
     vérification accepte une chaîne qui s'arrête sur cet index, et sur lui
     seul. Le registre se lit fichier par fichier, sans tenir tous les
