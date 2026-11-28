@@ -135,8 +135,15 @@ répondent.
 - **Quelqu'un qui lit ou modifie le disque sans la clé du journal** (sauvegarde
   volée, disque prêté, autre système démarré sur le poste). Le journal des
   sessions, qui garde les frappes et donc les mots de passe tapés, n'écrit
-  rien en clair ; une session modifiée, raccourcie, déplacée ou supprimée se
-  lit « altérée », dans les limites que décrit la section du journal.
+  rien en clair de lui-même (seul l'export asciicast sans les frappes, que
+  vous demandez et qui vous avertit, sort en clair) ; une session modifiée,
+  raccourcie, déplacée ou supprimée se lit « altérée », dans les limites que
+  décrit la section du journal : avec le trousseau, les événements d'index
+  postérieurs à la dernière tête rangée peuvent disparaître sans alerte ;
+  sous phrase de passe ou clé éphémère, il n'y a aucune ancre hors du disque,
+  et le dernier lancement peut disparaître sans alerte. La mémoire d'échange
+  (swap) et l'hibernation non chiffrées sont hors de cette protection (voir
+  la section du journal).
 - **Un fichier `~/.ssh/config` édité à la main ou fourni par un tiers.** Le
   parseur refuse ce qui injecterait une directive, et les écritures sont
   atomiques.
@@ -485,7 +492,7 @@ d'instance (`journal.lock`), les réglages (`journal.yaml`) et, sans trousseau
 seulement, `keys.avk`. La conservation est d'**un an** par défaut, réglable
 de 30 jours à 10 ans ; la purge passe peu après le lancement puis toutes les
 24 heures, et ne retire que des sessions que l'index connaît, à l'âge qu'il a
-noté à leur ouverture.
+noté à leur ouverture, jamais une session encore en cours d'écriture.
 
 **Le chiffrement.** Chaque session a sa clé de fichier (256 bits tirés au
 hasard), enveloppée dans l'en-tête par la **clé maîtresse** courante
@@ -546,7 +553,17 @@ clôture et sa purge. **Un index par lancement** : l'ancien n'est jamais
 rouvert (réécrire un lot sous la même clé et le même nonce livrerait de quoi
 forger des lots), il est renommé `index-AAAAMMJJ.avj` et le nouveau commence
 par `index_opened`, qui cite son prédécesseur et son sceau final ; les index
-tournés forment une chaîne que la purge ne touche jamais. Avec le trousseau,
+tournés forment une chaîne. Pour qu'elle ne grossisse pas sans fin, la purge
+retire le plus ancien index tourné quand toutes les sessions qu'il a vues
+s'ouvrir sont purgées et parties, que la date de son nom a dépassé la
+conservation, qu'il ne porte aucune alerte (`head_mismatch`) et que la chaîne
+entière est saine ; elle note d'abord dans l'index courant `index_purged`,
+avec son identifiant et le sceau final que son suivant cite. La vérification
+n'accepte une chaîne qui s'arrête sur un index manquant que s'il est noté
+ainsi, à ce sceau : la note est chiffrée et chaînée sous la clé, et qui ne la
+détient pas ne peut pas en forger une pour couvrir une suppression. Une
+session close n'est plus scellée à chaque minute : seule une session qui a
+avancé depuis son dernier sceau en reçoit un neuf. Avec le trousseau,
 la **tête** de cette chaîne (identifiant de l'index courant et son sceau) y
 est rangée (compte `journal-index-head`) à chaque clôture de session, à
 chaque rotation et à l'arrêt : un index supprimé ou raccourci pendant
@@ -579,11 +596,57 @@ qu'Avash était arrêté se voit, et l'ouverture suivante le consigne
 - `journal.yaml` n'est ni chiffré ni authentifié : qui écrit le disque peut
   raccourcir la conservation (jamais sous 30 jours), et la purge suivante
   retire alors les sessions plus anciennes **en le notant** dans l'index ;
+- **la mémoire d'échange et l'hibernation.** Les frappes, la sortie et les
+  clés maîtresses ne vivent en clair qu'en mémoire, effacées à leur
+  libération ; mais le système peut écrire cette mémoire sur le disque
+  (swap, fichier d'hibernation) avant qu'Avash ne l'efface, et elle y reste
+  en clair si ce disque ne l'est pas. Un mot de passe tapé, ou la clé du
+  journal, se lirait alors sur un disque volé. Chiffrez la mémoire d'échange
+  (swap chiffré, ou `zram`, qui reste en mémoire) et l'hibernation,
+  ou mieux le disque entier (LUKS, BitLocker, FileVault) ;
 - **sous Windows**, `keys.avk` et les journaux ne sont protégés que par les
   droits hérités du profil (`AppData\Local` n'est ouvert qu'à l'utilisateur,
   au système et aux administrateurs), sans ACL propre à Avash. Un `keys.avk`
   lu par un tiers ne livre les clés qu'au prix d'une recherche de la phrase,
   à 64 Mio d'Argon2id par essai : la longueur de la phrase est la défense.
+
+**Renouveler la clé** fait écrire les sessions suivantes sous la clé neuve,
+mais l'index du lancement en cours reste sous l'ancienne jusqu'à la
+relance d'Avash (il ne se rouvre jamais sous une autre clé, voir plus haut) :
+après une fuite, renouvelez, puis relancez Avash pour que l'index suive.
+L'ancienne clé reste dans le jeu pour relire ; elle ne protège plus rien de
+neuf une fois Avash relancé.
+
+**La tête après un effacement voulu.** La tête de l'index reste dans le
+trousseau quand on efface le dossier `journal-sessions/` : au lancement
+suivant, l'index absent ne l'atteint plus, l'ouverture le consigne
+(`head_mismatch`) et « Vérifier l'intégrité » le signale **pour toujours**
+(un index qui porte cette alerte n'est jamais élagué). C'est voulu : rien ne
+distingue cet effacement de celui d'un attaquant. Pour repartir de zéro en
+connaissance de cause : quitter Avash, supprimer `journal-sessions/` **et**
+l'entrée `journal-index-head` du service `avash` dans le trousseau
+(Seahorse ou KWalletManager sous Linux, Gestionnaire d'identification sous
+Windows, Trousseaux d'accès sous macOS), puis relancer. Garder l'entrée
+`journal-keyring` permet de relire une sauvegarde des anciennes sessions ; la
+supprimer aussi fait naître une clé neuve.
+
+**`AVASH_TROUSSEAU`, une variable de test.** Elle remplace le trousseau du
+système, et n'existe que pour les suites de tests ; un binaire publié la lit
+aussi, et ne doit jamais la voir posée :
+
+- `memoire` : un trousseau tenu en mémoire, vide à chaque lancement. Dans un
+  binaire publié, les mots de passe enregistrés et le jeu de clés du journal
+  meurent avec le processus, alors que les onglets se disent « actifs » et
+  que la clé semble venir du trousseau : **toutes les sessions écrites
+  deviennent illisibles à la fermeture**, sans alerte ;
+- `panne` : chaque accès échoue, comme un Secret Service absent ; le journal
+  demande alors la phrase de passe, ou passe en clé éphémère ;
+- `oublieux` : chaque écriture est acceptée puis perdue ; le journal le voit
+  en relisant le jeu qu'il vient de ranger, et se comporte comme en panne.
+
+Qui peut poser une variable d'environnement au lancement d'Avash contrôle
+déjà le compte (hors du modèle) ; la liste est écrite pour qu'un réglage de
+test laissé dans un lanceur ou un service ne passe pas inaperçu.
 
 **Une seule instance enregistre.** L'index tient un verrou exclusif sur
 `journal.lock` : une seconde instance d'Avash **n'enregistre pas**, ses
@@ -634,8 +697,11 @@ qu'une carte graphique essaie par milliards à l'heure : la phrase est la
 seule barrière. Elle exige donc **16 caractères au moins** (contre 12 pour
 les clés du journal, dérivées par Argon2id), et Avash propose une **phrase
 forte** de 120 bits tirée du générateur du système, montrée une seule fois.
-Elle traverse la page une fois pour être affichée, et la copie qu'on en fait
-reste dans le presse-papiers jusqu'à ce qu'il soit remplacé. Les phrases de
+Elle traverse la page une fois pour être affichée ; la copie qu'on en fait
+quitte le presse-papiers au bout de 45 secondes, s'il la contient encore (ce
+que vous avez copié depuis n'est jamais effacé). Un historique du
+presse-papiers du système (Windows, KDE Klipper) peut en garder une trace :
+désactivez-le, ou recopiez la phrase à la main. Les phrases de
 passe saisies arrivent elles aussi de la page, seul chemin qui existe, et
 sont aussitôt tenues dans des tampons effacés côté natif.
 

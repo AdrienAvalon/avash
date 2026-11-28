@@ -19,7 +19,7 @@ seule application, qui lit votre `~/.ssh/config` tel quel.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-rapport-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2462%20verts-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2475%20verts-brightgreen.svg)](docs/qualite.md)
 [![Couverture](https://img.shields.io/badge/couverture-84%25%20des%20lignes-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20attrap%C3%A9s-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -254,10 +254,15 @@ par une issue si une case est fausse.
 - Écritures atomiques de `~/.ssh/config`, `known_hosts` et des fichiers de
   configuration ; rien d'illimité ne vient du réseau (résolution, surfaces,
   images, sortie de commande, presse-papiers, tous plafonnés).
-- Le journal des sessions n'écrit **rien en clair** : sorties et frappes sont
-  chiffrées et chaînées, une session modifiée, raccourcie ou supprimée se lit
-  « altérée », et ses limites sont écrites (ce qu'il garantit, et ce qu'il ne
-  garantit pas face à qui détient aussi la clé).
+- Le journal des sessions n'écrit **rien en clair** de lui-même : sorties et
+  frappes sont chiffrées et chaînées ; seul l'export asciicast sans les
+  frappes, que vous demandez et qui vous prévient, sort en clair. Une session
+  modifiée, raccourcie ou supprimée se lit « altérée », avec des limites
+  écrites : avec le trousseau, ce qui suit la dernière tête rangée peut
+  disparaître sans alerte ; sous phrase de passe ou clé éphémère, il n'y a
+  aucune ancre hors du disque, et la fin du dernier lancement peut disparaître
+  sans alerte ; et qui détient aussi la clé peut tout réécrire
+  (`SECURITY.md`).
 - Aucune télémétrie, aucun appel réseau autre que vos connexions.
 - **Chaîne d'approvisionnement tenue** : aucune alerte de dépendance ne reste
   ouverte sans justification écrite, les actions de la chaîne d'intégration
@@ -269,17 +274,17 @@ signaler une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**2462 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
+**2475 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
 conformité contre de vrais serveurs xrdp comprise) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 562 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 267 | commandes, magasin de sessions, clavier |
+| Cœur Rust et intégration contre un vrai sshd | 567 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 271 | commandes, magasin de sessions, clavier |
 | Processus RDP | 253 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements réels, fuzzing par mutation |
 | Serveurs de test | 33 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Paquets IronRDP et vnc-rs portés | 647 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Front (Vitest) | 607 | logique pure, keysyms VNC, traductions |
+| Front (Vitest) | 611 | logique pure, keysyms VNC, traductions |
 | Bout en bout (WebdriverIO) | 93 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 Plus `clippy` strict en debug et en release, ESLint, stylelint, knip, `cargo

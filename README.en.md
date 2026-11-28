@@ -19,7 +19,7 @@ application, which reads your `~/.ssh/config` as it is.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-report-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2462%20passing-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2475%20passing-brightgreen.svg)](docs/qualite.md)
 [![Coverage](https://img.shields.io/badge/coverage-84%25%20of%20lines-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20caught-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -250,10 +250,14 @@ is wrong.
 - Atomic writes of `~/.ssh/config`, `known_hosts` and the configuration files;
   nothing unbounded comes from the network (resolution, surfaces, images,
   command output, clipboard: all capped).
-- The session log writes **nothing in clear text**: output and keystrokes are
-  encrypted and chained, a session modified, cut short or deleted reads as
-  "altered", and its limits are written down (what it guarantees, and what it
-  does not against someone who also holds the key).
+- The session log writes **nothing in clear text** on its own: output and
+  keystrokes are encrypted and chained; only the asciicast export without
+  keystrokes, which you ask for and which warns you, comes out in clear text.
+  A session modified, cut short or deleted reads as "altered", within written
+  limits: with the keyring, what follows the last stored head can vanish
+  without an alert; under a passphrase or an ephemeral key there is no anchor
+  off the disk, and the end of the last launch can vanish without an alert;
+  and whoever also holds the key can rewrite everything (`SECURITY.md`).
 - No telemetry, no network call other than your connections.
 - **A supply chain kept in check**: no dependency alert stays open without a
   written justification, CI actions are pinned to their commit, and every
@@ -264,17 +268,17 @@ vulnerability: [SECURITY.md](SECURITY.md).
 
 ## Quality
 
-**2462 tests** on every commit, on GitHub Actions (Linux, Windows and macOS,
+**2475 tests** on every commit, on GitHub Actions (Linux, Windows and macOS,
 including conformance against real xrdp servers):
 
 | Level | Tests | In a word |
 |---|---:|---|
-| Rust core and integration against a real sshd | 562 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
-| Tauri interface | 267 | commands, session store, keyboard |
+| Rust core and integration against a real sshd | 567 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
+| Tauri interface | 271 | commands, session store, keyboard |
 | RDP process | 253 | negotiation, graphics pipeline, VNC session, clipboard files, replay of real recordings, mutation fuzzing |
 | Test servers | 33 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the client channel) and the VNC server |
 | Vendored IronRDP and vnc-rs crates | 647 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
-| Front (Vitest) | 607 | pure logic, VNC keysyms, translations |
+| Front (Vitest) | 611 | pure logic, VNC keysyms, translations |
 | End to end (WebdriverIO) | 93 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 
 Plus strict `clippy` in debug and release, ESLint, stylelint, knip, `cargo

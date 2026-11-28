@@ -13,18 +13,24 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   chiffrée.** Première étape de la documentation d'intervention (procédure,
   audit, doc client, conception du 28 novembre 2026). L'enregistrement est
   toujours actif et garde tout : la sortie, les frappes et les collages, mots
-  de passe compris, les commandes lues à l'écran et leurs codes de retour. Rien
-  n'est écrit en clair : un fichier par session sous
-  `journal-sessions/AAAA/MM/`, en 0600, chiffré en AES-256-GCM par une clé
-  propre à la session, elle-même chiffrée par une clé maîtresse rangée dans le
-  trousseau du système. Un voyant sur chaque onglet dit qu'il est enregistré,
-  ou pourquoi il ne l'est pas (disque plein, seconde instance d'Avash,
-  trousseau qui tarde) ; une session s'ouvre toujours, même quand le journal
-  est en défaut, et une frappe n'attend jamais le disque.
-- **Une session modifiée, raccourcie ou supprimée se voit.** Les lots de
-  chaque fichier sont chaînés par SHA-256, et un index scellé, lui aussi
-  chiffré, note chaque ouverture, un point de scellement par minute et chaque
-  fermeture ; sa tête est rangée dans le trousseau. « Vérifier l'intégrité »
+  de passe compris, les commandes lues à l'écran et leurs codes de retour. Le
+  journal n'écrit rien en clair (seul l'export asciicast sans les frappes,
+  demandé et précédé d'un avertissement, sort en clair) : un fichier par
+  session sous `journal-sessions/AAAA/MM/`, en 0600, chiffré en AES-256-GCM
+  par une clé propre à la session, elle-même chiffrée par une clé maîtresse
+  rangée dans le trousseau du système. Un voyant sur chaque onglet dit qu'il
+  est enregistré, ou pourquoi il ne l'est pas (disque plein, seconde instance
+  d'Avash, trousseau qui tarde, disque qui ne crée pas le fichier à temps), et
+  une notification le dit une fois par cause quand l'onglet passe en défaut ;
+  une session s'ouvre toujours, même quand le journal est en défaut, et une
+  frappe n'attend jamais le disque.
+- **Une session modifiée, raccourcie ou supprimée se voit**, dans des limites
+  écrites : avec le trousseau, ce qui suit la dernière tête rangée peut
+  disparaître sans alerte ; sous phrase de passe ou clé éphémère, sans ancre
+  hors du disque, la fin du dernier lancement aussi. Les lots de chaque
+  fichier sont chaînés par SHA-256, et un index scellé, lui aussi chiffré,
+  note chaque ouverture, un point de scellement par minute pour une session
+  qui a avancé, et chaque fermeture ; sa tête est rangée dans le trousseau. « Vérifier l'intégrité »
   (Paramètres › Journal des sessions) dit de chaque session si elle est
   intacte, tronquée (plantage, coupure de courant) ou altérée, et pourquoi.
   Ce que l'intégrité ne garantit pas, notamment face à qui détient aussi la
@@ -45,10 +51,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   qui s'est affiché ; avec les frappes, il ne sort que dans une archive zip
   chiffrée en AES-256 (7-Zip, PeaZip, gestionnaire d'archives de GNOME),
   protégée par une phrase de 16 caractères au moins, qu'Avash propose de tirer
-  au hasard.
+  au hasard ; copiée, elle quitte le presse-papiers au bout de 45 secondes.
 - **La conservation se règle** : un an par défaut, de 30 jours à 10 ans, dans
   les Paramètres, qui montrent aussi l'espace occupé. La purge passe au
-  lancement puis chaque jour, et chaque session retirée est notée dans l'index.
+  lancement puis chaque jour, ne touche jamais une session en cours, et chaque
+  session retirée est notée dans l'index. Les plus anciens fichiers d'index,
+  une fois toutes leurs sessions parties, sont retirés eux aussi, notés dans
+  l'index courant : la chaîne ne grossit pas sans fin.
 - **Trois cibles de fuzzing pour le journal** (`journal_relire`,
   `journal_cles`, `journal_secrets_terminal`), avec leurs graines ;
   `fuzz/fuzz.sh` accepte des noms de cibles pour n'en jouer que certaines. En
