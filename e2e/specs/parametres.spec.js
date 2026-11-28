@@ -17,6 +17,12 @@ describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
     await $("#parametres-btn").click();
     await $("#parametres-modal").waitForDisplayed({ timeout: 5000 });
     expect(await $("#parametres-modal-title").getText()).toBe("Paramètres");
+    // Les avis du lancement (trousseau absent sur la chaîne, phrase du journal
+    // déclinée) s'empilent en bas à droite ; la fenêtre, plus haute depuis la
+    // section « Journal des sessions » (tâche 6, 28 novembre 2026), descend
+    // jusqu'à eux, et le clic sur « Fermer » tombait sur un avis. Un
+    // utilisateur les écarte d'un clic ; le scénario les retire.
+    await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
     const option = await $("#param-ctrl");
     if (!(await option.isSelected())) await option.click();
     expect(await option.isSelected()).toBe(true);

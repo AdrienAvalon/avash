@@ -1,0 +1,371 @@
+// Journal des sessions (conception du 28 novembre 2026, 6.3, 6.6 et 6.9) :
+// le voyant de chaque onglet, la section des Paramètres, et la phrase de
+// passe proposée au lancement quand le trousseau manque.
+//
+// Le cœur tient tout : réglages dans `journal.yaml`, clés dans le fil du
+// journal. La page ne reçoit jamais ni clé ni contenu ; elle lit l'état,
+// envoie les phrases de passe saisies, et montre ce que le cœur répond.
+//
+// L'état d'un onglet arrive par l'événement `journal-etat`, et le premier
+// part AVANT la réponse de `pty_open` : l'écoute est posée au chargement du
+// module, et chaque état est retenu par identifiant d'onglet, puis appliqué
+// dès que l'onglet pose son voyant.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { askConfirm, askPassword, type OptionsMotDePasse } from "./dialogues";
+import { $ } from "./etat";
+import { langue, t } from "./i18n";
+import { notify, notifyErreur } from "./notifications";
+
+type EtatOnglet = "actif" | "alerte" | "ephemere" | "inactif";
+type Annonce = { id: number; etat: EtatOnglet; detail: string | null };
+
+type Reglages = {
+  retention_jours: number;
+  espace_octets: number;
+  provenance: "trousseau" | "phrase" | "ephemere";
+  sessions: number;
+  phrase: "creer" | "ouvrir" | "fusionner" | null;
+  seconde_instance: boolean;
+};
+
+type SessionVerifiee = {
+  id: string;
+  fichier: string;
+  ouverture: string;
+  etat: "intacte" | "tronquee" | "alteree";
+  motif: string | null;
+  raison: string | null;
+  octets: number;
+};
+
+/** Longueur minimale d'une phrase de passe, en caractères (`PHRASE_MIN` du
+ *  cœur, qui la vérifie aussi). */
+const PHRASE_MIN = 12;
+
+// ---------- Voyant de l'onglet ----------
+
+const etats = new Map<number, Annonce>();
+const voyants = new Map<number, HTMLElement>();
+
+function appliquer(el: HTMLElement, a: Annonce | undefined): void {
+  const etat = a?.etat ?? "inactif";
+  el.className = `jsess-voyant ${etat}`;
+  el.hidden = etat === "inactif";
+  const base = etat === "inactif" ? "" : t(`jsess-voyant-${etat}`);
+  const titre = a?.detail && etat !== "actif" ? `${base}\n${a.detail}` : base;
+  el.title = titre;
+  el.setAttribute("aria-label", titre);
+}
+
+/** Retient l'état annoncé et l'applique au voyant de l'onglet, s'il existe. */
+export function recevoirEtat(a: Annonce): void {
+  etats.set(a.id, a);
+  const el = voyants.get(a.id);
+  if (el) appliquer(el, a);
+}
+
+/** Pose le voyant dans l'onglet `id`, avec l'état déjà reçu s'il y en a un. */
+export function poserVoyant(id: number, tab: HTMLElement): void {
+  const el = document.createElement("span");
+  el.setAttribute("role", "img");
+  tab.querySelector(".close")?.before(el);
+  voyants.set(id, el);
+  appliquer(el, etats.get(id));
+}
+
+/** L'onglet est fermé : on oublie son voyant et son état. */
+export function oublierVoyant(id: number): void {
+  voyants.delete(id);
+  etats.delete(id);
+}
+
+/** Retraduit les info-bulles (changement de langue). */
+export function majVoyants(): void {
+  for (const [id, el] of voyants) appliquer(el, etats.get(id));
+}
+
+void listen<Annonce>("journal-etat", (ev) => recevoirEtat(ev.payload)).catch((e) =>
+  console.warn("Écoute du journal des sessions indisponible :", e),
+);
+
+// ---------- Phrases de passe ----------
+
+const optionsPhrase = (): OptionsMotDePasse => ({ titre: t("jsess-phrase-titre"), bouton: t("jsess-valider"), sansMemoire: true });
+
+/** Une phrase neuve, saisie deux fois et de 12 caractères au moins ; `null`
+ *  si l'utilisateur renonce. */
+async function phraseNeuve(cible: string): Promise<string | null> {
+  let erreur: string | undefined;
+  for (;;) {
+    const premiere = await askPassword(cible, erreur, undefined, optionsPhrase());
+    if (!premiere) return null;
+    if ([...premiere.password].length < PHRASE_MIN) {
+      erreur = t("jsess-phrase-courte");
+      continue;
+    }
+    const seconde = await askPassword(t("jsess-phrase-confirmer"), undefined, undefined, optionsPhrase());
+    if (!seconde) return null;
+    if (seconde.password !== premiere.password) {
+      erreur = t("jsess-phrase-differente");
+      continue;
+    }
+    return premiere.password;
+  }
+}
+
+/** Demande une phrase et la confie à `essayer` ; un refus du cœur (phrase
+ *  incorrecte) est montré dans la boîte, qui se rouvre. `true` si c'est fait. */
+async function phraseEssayee(cible: string, essayer: (phrase: string) => Promise<void>): Promise<boolean> {
+  let erreur: string | undefined;
+  for (;;) {
+    const r = await askPassword(cible, erreur, undefined, optionsPhrase());
+    if (!r) return false;
+    try {
+      await essayer(r.password);
+      return true;
+    } catch (e) {
+      erreur = String(e);
+    }
+  }
+}
+
+/** La phrase que le cœur demande (`creer`, `ouvrir`, `fusionner`) ; `true`
+ *  si elle est posée. */
+async function demanderPhrase(phrase: NonNullable<Reglages["phrase"]>): Promise<boolean> {
+  const cible = t(`jsess-demarrage-${phrase}`);
+  if (phrase === "fusionner") {
+    let ajoutees = 0;
+    const fait = await phraseEssayee(cible, async (p) => {
+      ajoutees = await invoke<number>("journal_fusionner", { phrase: p });
+    });
+    if (fait) notify(t("jsess-fusion-faite", { n: ajoutees }), "succes");
+    return fait;
+  }
+  let fait: boolean;
+  if (phrase === "creer") {
+    const p = await phraseNeuve(cible);
+    fait = false;
+    if (p !== null) {
+      try {
+        await invoke("journal_phrase_definir", { phrase: p });
+        fait = true;
+      } catch (e) {
+        notifyErreur(String(e));
+      }
+    }
+  } else {
+    fait = await phraseEssayee(cible, (p) => invoke("journal_phrase_definir", { phrase: p }));
+  }
+  notify(t(fait ? "jsess-phrase-posee" : "jsess-reste-ephemere"), fait ? "succes" : "info");
+  return fait;
+}
+
+/** Retenu le temps de la webview (`sessionStorage`) : un rechargement de la
+ *  page (F5, retour d'une mise en veille) ne repose pas la question à qui
+ *  l'a déjà déclinée. Le lancement suivant, si. */
+const CLE_PROPOSEE = "avash.journal-sessions.phrase-proposee";
+
+/** Vrai si la phrase a déjà été proposée depuis le lancement ; sinon le
+ *  retient et rend faux. Sans stockage, on propose (au pire une fois de trop). */
+function dejaProposee(): boolean {
+  try {
+    if (sessionStorage.getItem(CLE_PROPOSEE)) return true;
+    sessionStorage.setItem(CLE_PROPOSEE, "1");
+  } catch {
+    /* stockage indisponible : on propose */
+  }
+  return false;
+}
+
+/** Au lancement : si le cœur attend une phrase de passe (trousseau absent, ou
+ *  `keys.avk` à fusionner), la proposer, une fois par lancement. Jamais
+ *  imposée : l'annuler laisse les sessions éphémères, et les Paramètres la
+ *  reproposent. */
+export async function proposerPhraseJournal(): Promise<void> {
+  let r: Reglages | null;
+  try {
+    r = await invoke<Reglages | null>("journal_reglages");
+  } catch {
+    return;
+  }
+  if (r?.phrase && !dejaProposee()) await demanderPhrase(r.phrase);
+}
+
+// ---------- Section des Paramètres ----------
+
+/** Une taille en octets, en unités binaires, dans la langue de l'interface. */
+export function tailleLisible(octets: number): string {
+  const unites = ["jsess-o", "jsess-kio", "jsess-mio", "jsess-gio"];
+  let v = octets;
+  let i = 0;
+  while (v >= 1024 && i < unites.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  const nombre = new Intl.NumberFormat(langue(), { maximumFractionDigits: i === 0 ? 0 : 1 }).format(v);
+  return `${nombre} ${t(unites[i])}`;
+}
+
+/** Pose un texte traduit qui suit les changements de langue (`data-i18n`). */
+function traduit(el: HTMLElement, cle: string): void {
+  el.dataset.i18n = cle;
+  el.textContent = t(cle);
+}
+
+let dernier: Reglages | null = null;
+
+/** Relit les réglages du cœur et remet la section à jour. */
+export async function rendreJournalSession(): Promise<void> {
+  try {
+    dernier = (await invoke<Reglages | null>("journal_reglages")) ?? null;
+  } catch (e) {
+    dernier = null;
+    $("param-jsess-provenance").textContent = String(e);
+  }
+  afficher();
+}
+
+function afficher(): void {
+  const r = dernier;
+  const liste = $("param-jsess-retention") as HTMLSelectElement;
+  const boutons = ["param-jsess-exporter", "param-jsess-importer", "param-jsess-renouveler", "param-jsess-verifier"];
+  if (!r) {
+    for (const id of [...boutons, "param-jsess-retention"]) ($(id) as HTMLButtonElement).disabled = true;
+    $("param-jsess-phrase").hidden = true;
+    return;
+  }
+  const duree = String(r.retention_jours);
+  if (![...liste.options].some((o) => o.value === duree)) liste.add(new Option(duree, duree));
+  liste.value = duree;
+  liste.disabled = false;
+  $("param-jsess-espace").textContent = `${tailleLisible(r.espace_octets)} · ${t(r.sessions === 1 ? "jsess-sessions-1" : "jsess-sessions-n", { n: r.sessions })}`;
+  traduit($("param-jsess-provenance"), r.seconde_instance ? "jsess-seconde-instance" : `jsess-prov-${r.provenance}`);
+  $("param-jsess-provenance").classList.toggle("alerte", r.provenance === "ephemere" || r.seconde_instance);
+  // Sous clé éphémère, ni export ni renouvellement : la clé meurt avec ce
+  // lancement, et le cœur refuserait. Une autre instance tient les clés.
+  const durable = r.provenance !== "ephemere" && !r.seconde_instance;
+  for (const id of boutons) ($(id) as HTMLButtonElement).disabled = !durable;
+  const phrase = $("param-jsess-phrase") as HTMLButtonElement;
+  phrase.hidden = r.phrase === null;
+  if (r.phrase) traduit(phrase, `jsess-phrase-${r.phrase}`);
+}
+
+/** Retraduit la section sans rien relire (changement de langue). */
+export function majJournalSession(): void {
+  afficher();
+}
+
+async function exporter(): Promise<void> {
+  const phrase = await phraseNeuve(t("jsess-exporter-cible"));
+  if (phrase === null) return;
+  try {
+    const chemin = await invoke<string | null>("journal_cle_exporter", { phrase });
+    if (chemin) notify(t("jsess-exporte", { chemin }), "succes");
+  } catch (e) {
+    notifyErreur(String(e));
+  }
+}
+
+async function importer(): Promise<void> {
+  const r = await askPassword(t("jsess-importer-cible"), undefined, undefined, optionsPhrase());
+  if (!r) return;
+  try {
+    const n = await invoke<number | null>("journal_cle_importer", { phrase: r.password });
+    if (n === null) return;
+    notify(n > 0 ? t("jsess-importe", { n }) : t("jsess-importe-rien"), "succes");
+    await rendreJournalSession();
+  } catch (e) {
+    notifyErreur(String(e));
+  }
+}
+
+async function renouveler(): Promise<void> {
+  if (!(await askConfirm(t("jsess-renouveler-question"), { ok: t("jsess-renouveler-ok"), danger: false }))) return;
+  try {
+    await invoke("journal_cle_renouveler");
+    notify(t("jsess-renouvele"), "succes");
+  } catch (e) {
+    notifyErreur(String(e));
+  }
+}
+
+/** L'explication d'une session qui n'est pas intacte, en clair. */
+export function explication(s: SessionVerifiee): string {
+  if (s.etat === "tronquee") return t("jsess-tronquee");
+  return t(`jsess-motif-${s.motif ?? "illisible"}`);
+}
+
+/** Au-delà, la liste se résume : un journal entier effacé ne doit pas
+ *  remplir la fenêtre de milliers de lignes. */
+const LIGNES_MAX = 50;
+
+/** Montre le bilan de la vérification et chaque session qui n'est pas
+ *  intacte, avec son explication. */
+export function afficherVerification(sessions: SessionVerifiee[]): void {
+  const zone = $("param-jsess-verif");
+  zone.hidden = false;
+  zone.replaceChildren();
+  const bilan = document.createElement("p");
+  const compte = (e: SessionVerifiee["etat"]) => sessions.filter((s) => s.etat === e).length;
+  bilan.textContent =
+    sessions.length === 0
+      ? t("jsess-verif-vide")
+      : t("jsess-verif-bilan", { intactes: compte("intacte"), tronquees: compte("tronquee"), alterees: compte("alteree") });
+  zone.append(bilan);
+  const defauts = sessions.filter((s) => s.etat !== "intacte");
+  if (defauts.length === 0) return;
+  const ul = document.createElement("ul");
+  for (const s of defauts.slice(0, LIGNES_MAX)) {
+    const li = document.createElement("li");
+    li.className = s.etat;
+    const nom = document.createElement("code");
+    nom.textContent = s.fichier || s.id;
+    li.append(nom, document.createTextNode(` : ${explication(s)}`));
+    if (s.raison) li.title = s.raison;
+    ul.append(li);
+  }
+  if (defauts.length > LIGNES_MAX) {
+    const li = document.createElement("li");
+    li.textContent = t("jsess-verif-reste", { n: defauts.length - LIGNES_MAX });
+    ul.append(li);
+  }
+  zone.append(ul);
+}
+
+async function verifier(): Promise<void> {
+  const bouton = $("param-jsess-verifier") as HTMLButtonElement;
+  const zone = $("param-jsess-verif");
+  bouton.disabled = true;
+  zone.hidden = false;
+  zone.textContent = t("jsess-verif-en-cours");
+  try {
+    afficherVerification(await invoke<SessionVerifiee[]>("journal_verifier"));
+  } catch (e) {
+    zone.textContent = String(e);
+  } finally {
+    bouton.disabled = false;
+  }
+}
+
+/** Pose les écouteurs de la section. */
+export function brancherJournalSession(): void {
+  const liste = $("param-jsess-retention") as HTMLSelectElement;
+  liste.addEventListener("change", () => {
+    void invoke<number>("journal_retention", { jours: Number(liste.value) })
+      .then((retenue) => {
+        if (dernier) dernier.retention_jours = retenue;
+        afficher();
+      })
+      .catch((e: unknown) => notifyErreur(String(e)));
+  });
+  $("param-jsess-exporter").addEventListener("click", () => void exporter());
+  $("param-jsess-importer").addEventListener("click", () => void importer());
+  $("param-jsess-renouveler").addEventListener("click", () => void renouveler());
+  $("param-jsess-verifier").addEventListener("click", () => void verifier());
+  $("param-jsess-phrase").addEventListener("click", () => {
+    const p = dernier?.phrase;
+    if (p) void demanderPhrase(p).then(() => rendreJournalSession());
+  });
+}

@@ -29,6 +29,7 @@ import {
 } from "./prefs";
 import { annoncerPartageClip, rdpSessions } from "./rdp";
 import { basculerJournal, journalOpen, majReperesJournal, purgerJournal } from "./journal-commandes";
+import { brancherJournalSession, majJournalSession, majVoyants, rendreJournalSession } from "./journal-session";
 import { choisirTheme, themeChoisi, type ThemePref } from "./theme";
 import { setFontSize } from "./terminal-outils";
 import { estWindows } from "./vnc-clavier";
@@ -64,6 +65,9 @@ function rendre(): void {
 
 export function parametresOpen(): void {
   rendre();
+  // Les réglages du journal des sessions vivent côté natif (6.6) : relus à
+  // chaque ouverture, sans attendre pour montrer le reste.
+  void rendreJournalSession();
   modal().classList.add("open");
   choix("param-langue").focus();
 }
@@ -86,6 +90,8 @@ export function brancherParametres(apres: { langue: () => void }): void {
     setLangue(choix("param-langue").value as Langue);
     apresLangue();
     majReperesJournal();
+    majVoyants();
+    majJournalSession();
   });
   choix("param-theme").addEventListener("change", () => choisirTheme(choix("param-theme").value as ThemePref));
   caseA("param-fermeture").addEventListener("change", () => setConfirmerFermetureOnglet(caseA("param-fermeture").checked));
@@ -121,6 +127,7 @@ export function brancherParametres(apres: { langue: () => void }): void {
     setDureeJournal(Number(choix("param-journal-duree").value));
     purgerJournal();
   });
+  brancherJournalSession();
   $("param-journal-ouvrir").addEventListener("click", () => {
     parametresClose();
     void journalOpen();

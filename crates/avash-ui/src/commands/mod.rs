@@ -25,6 +25,9 @@ mod tunnels;
 
 #[cfg(test)]
 pub(crate) mod tests;
+// Les Paramètres du journal de session : sans serveur SSH, toutes plateformes.
+#[cfg(test)]
+mod tests_journal_reglages;
 // Unix seulement : la fonctionnalité `outils-de-test` du cœur (serveur SSH+SFTP
 // en mémoire) n'est tirée que par `[target.'cfg(unix)'.dev-dependencies]`
 // dans Cargo.toml. Trouvé par la CI Windows du 12 septembre 2026 : le module

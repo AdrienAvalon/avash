@@ -1,0 +1,353 @@
+// @vitest-environment jsdom
+// Journal des sessions (tâche 6 de la phase 1, 28 novembre 2026) : le voyant
+// de l'onglet piloté par `journal-etat` (dont le premier part avant la
+// réponse de `pty_open`), la section des Paramètres, et la phrase de passe
+// proposée au lancement sans trousseau, saisie deux fois et de 12 caractères
+// au moins.
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import indexHtml from "./index.html?raw";
+
+const stockage = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+  value: {
+    getItem: (k: string) => stockage.get(k) ?? null,
+    setItem: (k: string, v: string) => void stockage.set(k, String(v)),
+    removeItem: (k: string) => void stockage.delete(k),
+    clear: () => stockage.clear(),
+  },
+  configurable: true,
+  writable: true,
+});
+
+const session = new Map<string, string>();
+Object.defineProperty(globalThis, "sessionStorage", {
+  value: {
+    getItem: (k: string) => session.get(k) ?? null,
+    setItem: (k: string, v: string) => void session.set(k, String(v)),
+    removeItem: (k: string) => void session.delete(k),
+    clear: () => session.clear(),
+  },
+  configurable: true,
+  writable: true,
+});
+
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  ecouteurs: new Map<string, (ev: { payload: unknown }) => void>(),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (nom: string, f: (ev: { payload: unknown }) => void) => {
+    tauri.ecouteurs.set(nom, f);
+    return Promise.resolve(() => {});
+  },
+}));
+const dialogues = vi.hoisted(() => ({
+  reponses: [] as (string | null)[],
+  askPassword: vi.fn(),
+  askConfirm: vi.fn(),
+}));
+vi.mock("./dialogues", () => ({
+  askPassword: dialogues.askPassword,
+  askConfirm: dialogues.askConfirm,
+}));
+const avis = vi.hoisted(() => ({ notify: vi.fn(), notifyErreur: vi.fn() }));
+vi.mock("./notifications", () => avis);
+
+let js: typeof import("./journal-session");
+let i18n: typeof import("./i18n");
+
+const $ = (id: string) => document.getElementById(id) as HTMLElement;
+
+type Reglages = {
+  retention_jours: number;
+  espace_octets: number;
+  provenance: string;
+  sessions: number;
+  phrase: string | null;
+  seconde_instance: boolean;
+};
+const REGLAGES: Reglages = {
+  retention_jours: 365,
+  espace_octets: 1536,
+  provenance: "trousseau",
+  sessions: 2,
+  phrase: null,
+  seconde_instance: false,
+};
+
+/** Le refus d'une commande, tel que Tauri le rend : la chaîne du `Err` Rust,
+ *  et non une `Error`. */
+function refus(message: string): Promise<never> {
+  // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- forme réelle d'un refus de commande Tauri
+  return Promise.reject(message);
+}
+
+/** `invoke` répond selon la commande ; le reste rend `undefined`. */
+function repondre(reponses: Record<string, unknown>): void {
+  tauri.invoke.mockImplementation((cmd: string) => {
+    const r = reponses[cmd];
+    if (r instanceof Error) return refus(r.message);
+    return Promise.resolve(typeof r === "function" ? (r as () => unknown)() : r);
+  });
+}
+
+function annoncer(payload: { id: number; etat: string; detail: string | null }): void {
+  tauri.ecouteurs.get("journal-etat")!({ payload });
+}
+
+function onglet(): HTMLElement {
+  const tab = document.createElement("div");
+  tab.className = "tab";
+  tab.innerHTML = `<span class="state"></span><span class="label">hôte</span><span class="close">✕</span>`;
+  document.body.append(tab);
+  return tab;
+}
+
+beforeAll(async () => {
+  document.body.innerHTML = indexHtml.slice(indexHtml.indexOf("<body>") + 6, indexHtml.indexOf("</body>"));
+  i18n = await import("./i18n");
+  i18n.setLangue("fr");
+  js = await import("./journal-session");
+  js.brancherJournalSession();
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  session.clear();
+  dialogues.reponses = [];
+  dialogues.askPassword.mockImplementation(() => {
+    const r = dialogues.reponses.shift();
+    return Promise.resolve(r === undefined || r === null ? null : { password: r, remember: false });
+  });
+  i18n.setLangue("fr");
+});
+
+describe("voyant de l'onglet", () => {
+  it("l'écoute est posée dès le chargement du module", () => {
+    expect(tauri.ecouteurs.has("journal-etat")).toBe(true);
+  });
+
+  it("un état reçu avant la pose du voyant s'applique quand l'onglet le pose", () => {
+    annoncer({ id: 41, etat: "actif", detail: null });
+    const tab = onglet();
+    js.poserVoyant(41, tab);
+    const v = tab.querySelector<HTMLElement>(".jsess-voyant")!;
+    expect(v.classList.contains("actif")).toBe(true);
+    expect(v.hidden).toBe(false);
+    expect(v.title).toBe("Session enregistrée dans le journal chiffré");
+    // Placé avant la croix de fermeture.
+    expect(v.nextElementSibling?.classList.contains("close")).toBe(true);
+  });
+
+  it("orange en alerte, avec le détail dans l'info-bulle ; gris en éphémère ; caché inactif", () => {
+    const tab = onglet();
+    js.poserVoyant(42, tab);
+    const v = tab.querySelector<HTMLElement>(".jsess-voyant")!;
+    expect(v.hidden).toBe(true);
+    annoncer({ id: 42, etat: "alerte", detail: "écriture du journal refusée" });
+    expect(v.className).toBe("jsess-voyant alerte");
+    expect(v.title).toContain("Enregistrement de la session en défaut");
+    expect(v.title).toContain("écriture du journal refusée");
+    expect(v.getAttribute("aria-label")).toBe(v.title);
+    annoncer({ id: 42, etat: "ephemere", detail: "trousseau indisponible" });
+    expect(v.className).toBe("jsess-voyant ephemere");
+    expect(v.title).toContain("clé éphémère");
+    annoncer({ id: 42, etat: "inactif", detail: null });
+    expect(v.hidden).toBe(true);
+  });
+
+  it("un état ne touche que son onglet, et l'onglet fermé est oublié", () => {
+    const a = onglet();
+    const b = onglet();
+    js.poserVoyant(43, a);
+    js.poserVoyant(44, b);
+    annoncer({ id: 43, etat: "alerte", detail: null });
+    expect(a.querySelector(".jsess-voyant")!.classList.contains("alerte")).toBe(true);
+    expect(b.querySelector<HTMLElement>(".jsess-voyant")!.hidden).toBe(true);
+    js.oublierVoyant(43);
+    annoncer({ id: 43, etat: "actif", detail: null });
+    expect(a.querySelector(".jsess-voyant")!.classList.contains("alerte")).toBe(true);
+  });
+
+  it("l'info-bulle se retraduit au changement de langue", () => {
+    const tab = onglet();
+    js.poserVoyant(45, tab);
+    annoncer({ id: 45, etat: "actif", detail: null });
+    i18n.setLangue("en");
+    js.majVoyants();
+    expect(tab.querySelector<HTMLElement>(".jsess-voyant")!.title).toBe("Session recorded in the encrypted log");
+  });
+});
+
+describe("section « Journal des sessions » des Paramètres", () => {
+  it("montre la durée, l'espace occupé et la provenance de la clé", async () => {
+    repondre({ journal_reglages: REGLAGES });
+    await js.rendreJournalSession();
+    expect(($("param-jsess-retention") as HTMLSelectElement).value).toBe("365");
+    expect([...($("param-jsess-retention") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["30", "90", "365", "1095", "3650"]);
+    expect($("param-jsess-espace").textContent).toBe("1,5 Kio · 2 sessions");
+    expect($("param-jsess-provenance").textContent).toBe("dans le trousseau du système");
+    expect(($("param-jsess-exporter") as HTMLButtonElement).disabled).toBe(false);
+    expect($("param-jsess-phrase").hidden).toBe(true);
+  });
+
+  it("sous clé éphémère, propose la phrase et retient export, renouvellement et vérification", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" } });
+    await js.rendreJournalSession();
+    expect($("param-jsess-provenance").textContent).toContain("éphémère");
+    expect($("param-jsess-provenance").classList.contains("alerte")).toBe(true);
+    for (const id of ["param-jsess-exporter", "param-jsess-importer", "param-jsess-renouveler", "param-jsess-verifier"]) {
+      expect(($(id) as HTMLButtonElement).disabled, id).toBe(true);
+    }
+    expect($("param-jsess-phrase").hidden).toBe(false);
+    expect($("param-jsess-phrase").textContent).toBe("Définir une phrase de passe…");
+  });
+
+  it("la durée passe par la commande, qui rend la valeur retenue", async () => {
+    repondre({ journal_reglages: REGLAGES, journal_retention: 3650 });
+    await js.rendreJournalSession();
+    const liste = $("param-jsess-retention") as HTMLSelectElement;
+    liste.value = "3650";
+    liste.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("journal_retention", { jours: 3650 }));
+    await vi.waitFor(() => expect(liste.value).toBe("3650"));
+  });
+
+  it("l'export demande la phrase deux fois et refuse une phrase de moins de 12 caractères", async () => {
+    repondre({ journal_reglages: REGLAGES, journal_cle_exporter: "/home/moi/cle.avk" });
+    await js.rendreJournalSession();
+    dialogues.reponses = ["court", "une phrase bien longue", "une autre phrase", "une phrase bien longue", "une phrase bien longue"];
+    $("param-jsess-exporter").click();
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("journal_cle_exporter", { phrase: "une phrase bien longue" }));
+    const erreurs = dialogues.askPassword.mock.calls.map((c) => c[1]);
+    expect(erreurs).toEqual([undefined, "12 caractères au moins.", undefined, "Les deux saisies diffèrent : recommence.", undefined]);
+    // La boîte du mot de passe d'hôte, sans la case « mémoriser ».
+    expect(dialogues.askPassword.mock.calls[0][3]).toMatchObject({ sansMemoire: true, titre: "Phrase de passe du journal" });
+    await vi.waitFor(() => expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("/home/moi/cle.avk"), "succes"));
+  });
+
+  it("le renouvellement se confirme d'abord", async () => {
+    repondre({ journal_reglages: REGLAGES, journal_cle_renouveler: undefined });
+    await js.rendreJournalSession();
+    dialogues.askConfirm.mockResolvedValueOnce(false);
+    $("param-jsess-renouveler").click();
+    await vi.waitFor(() => expect(dialogues.askConfirm).toHaveBeenCalled());
+    expect(tauri.invoke).not.toHaveBeenCalledWith("journal_cle_renouveler");
+    dialogues.askConfirm.mockResolvedValueOnce(true);
+    $("param-jsess-renouveler").click();
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("journal_cle_renouveler"));
+  });
+
+  it("la vérification explique chaque session altérée ou tronquée, en clair", async () => {
+    const sessions = [
+      { id: "a", fichier: "20261128-101010-a.avj", ouverture: "", etat: "intacte", motif: null, raison: null, octets: 10 },
+      { id: "b", fichier: "20011128-101010-b.avj", ouverture: "", etat: "alteree", motif: "renommee", raison: "renamed", octets: 10 },
+      { id: "c", fichier: "20261128-101011-c.avj", ouverture: "", etat: "tronquee", motif: null, raison: null, octets: 10 },
+      { id: "d", fichier: "20261128-101012-d.avj", ouverture: "", etat: "alteree", motif: "cle_absente", raison: "unreadable", octets: 10 },
+    ];
+    repondre({ journal_reglages: REGLAGES, journal_verifier: sessions });
+    await js.rendreJournalSession();
+    $("param-jsess-verifier").click();
+    await vi.waitFor(() => expect($("param-jsess-verif").querySelector("ul")).not.toBeNull());
+    const zone = $("param-jsess-verif");
+    expect(zone.querySelector("p")!.textContent).toBe("Intactes : 1 · tronquées : 1 · altérées : 2");
+    const lignes = [...zone.querySelectorAll("li")];
+    expect(lignes).toHaveLength(3);
+    expect(lignes[0].textContent).toContain("renommé");
+    expect(lignes[0].title).toBe("renamed");
+    expect(lignes[1].textContent).toContain("tronquée");
+    expect(lignes[2].textContent).toContain("Importe la clé");
+  });
+
+  it("un journal vide se dit, sans liste", () => {
+    js.afficherVerification([]);
+    expect($("param-jsess-verif").textContent).toBe("Aucune session enregistrée pour l'instant.");
+  });
+
+  it("tout se lit en anglais", async () => {
+    i18n.setLangue("en");
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "phrase" } });
+    await js.rendreJournalSession();
+    expect($("param-jsess").querySelector("legend")!.textContent).toBe("Session log");
+    expect($("param-jsess-espace").textContent).toBe("1.5 KiB · 2 sessions");
+    expect($("param-jsess-provenance").textContent).toBe("protected by a passphrase (keys.avk)");
+    expect($("param-jsess-verifier").textContent).toBe("Check integrity");
+  });
+});
+
+describe("tailles et motifs", () => {
+  it("les tailles s'écrivent en unités binaires", () => {
+    expect(js.tailleLisible(0)).toBe("0 o");
+    expect(js.tailleLisible(3 * 1024 * 1024)).toBe("3 Mio");
+  });
+
+  it("chaque motif du cœur a son explication en français et en anglais", () => {
+    const motifs = ["manquante", "renommee", "hors_index", "cle_absente", "sceau", "entete", "nom", "illisible", "index"];
+    for (const m of motifs) {
+      expect(i18n.FR[`jsess-motif-${m}`], m).toBeTruthy();
+      expect(i18n.EN[`jsess-motif-${m}`], m).toBeTruthy();
+    }
+    for (const etat of ["actif", "alerte", "ephemere"]) {
+      expect(i18n.FR[`jsess-voyant-${etat}`]).toBeTruthy();
+      expect(i18n.EN[`jsess-voyant-${etat}`]).toBeTruthy();
+    }
+  });
+});
+
+describe("phrase de passe au lancement", () => {
+  it("sans trousseau ni keys.avk : saisie deux fois, puis posée", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" }, journal_phrase_definir: undefined });
+    dialogues.reponses = ["phrase de passe neuve", "phrase de passe neuve"];
+    await js.proposerPhraseJournal();
+    expect(tauri.invoke).toHaveBeenCalledWith("journal_phrase_definir", { phrase: "phrase de passe neuve" });
+    expect(dialogues.askPassword.mock.calls[0][0]).toContain("clé éphémère");
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("celles déjà ouvertes restent éphémères"), "succes");
+  });
+
+  it("annulée, les sessions restent éphémères et l'utilisateur le sait", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" } });
+    dialogues.reponses = [null];
+    await js.proposerPhraseJournal();
+    expect(tauri.invoke).not.toHaveBeenCalledWith("journal_phrase_definir", expect.anything());
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("restent éphémères"), "info");
+  });
+
+  it("keys.avk présent : une seule saisie, et une phrase refusée rouvre la boîte avec l'erreur", async () => {
+    let essais = 0;
+    repondre({
+      journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "ouvrir" },
+      journal_phrase_definir: () => (++essais === 1 ? refus("phrase de passe incorrecte") : undefined),
+    });
+    dialogues.reponses = ["mauvaise", "la bonne phrase"];
+    await js.proposerPhraseJournal();
+    expect(essais).toBe(2);
+    expect(dialogues.askPassword.mock.calls[1][1]).toBe("phrase de passe incorrecte");
+  });
+
+  it("un keys.avk né pendant une panne du trousseau se fusionne par sa phrase", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, phrase: "fusionner" }, journal_fusionner: 1 });
+    dialogues.reponses = ["la phrase de la panne"];
+    await js.proposerPhraseJournal();
+    expect(tauri.invoke).toHaveBeenCalledWith("journal_fusionner", { phrase: "la phrase de la panne" });
+    expect(avis.notify).toHaveBeenCalledWith("Sessions récupérées : 1 clé(s) ajoutée(s) au trousseau.", "succes");
+  });
+
+  it("une seule fois par lancement : un rechargement de la page ne la repropose pas", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" } });
+    dialogues.reponses = [null];
+    await js.proposerPhraseJournal();
+    expect(dialogues.askPassword).toHaveBeenCalledTimes(1);
+    await js.proposerPhraseJournal();
+    expect(dialogues.askPassword).toHaveBeenCalledTimes(1);
+    // Les Paramètres, eux, la proposent toujours.
+    await js.rendreJournalSession();
+    expect($("param-jsess-phrase").hidden).toBe(false);
+  });
+
+  it("rien n'est demandé quand la clé est durable", async () => {
+    repondre({ journal_reglages: REGLAGES });
+    await js.proposerPhraseJournal();
+    expect(dialogues.askPassword).not.toHaveBeenCalled();
+  });
+});
