@@ -52,6 +52,17 @@ Le fichier `Cargo.toml` à la racine définit un workspace de deux crates, et en
   - `journal_commandes.rs` — journal des commandes passées en SSH : masquage
     des secrets écrits dans une commande, un fichier JSON Lines par jour en
     0600, codes de retour rattachés, purge, export en texte ;
+  - `journal/` — **journal de session** (phase 1, conception du 28 novembre
+    2026) : `format.rs` (fichiers `.avj` : en-tête, lots AES-256-GCM chaînés
+    par SHA-256, écrivain qui ne fait aucune entrée-sortie dans `noter` et
+    reprend un lot interrompu, relecture intacte, tronquée ou altérée),
+    `cles.rs` (jeu de clés maîtresses : trousseau, `keys.avk` sous phrase de
+    passe Argon2id, clé éphémère, export, import, renouvellement), `index.rs`
+    (index scellé, un par lancement, tête rangée dans le trousseau, verrou
+    d'instance, vérification), `purge.rs`, `reglages.rs` (`journal.yaml`),
+    `secrets_terminal.rs` (repérage des mots de passe tapés sans écho, machine
+    à états pure), `export_asciicast.rs` (`.cast`, et zip AES-256 quand les
+    frappes y sont) ;
   - `folders.rs` — arborescence de dossiers (annotations `#Folder:`) ;
   - `secrets.rs` — stockage des mots de passe dans le trousseau (`keyring`),
     et sa sonde pour le diagnostic ;
@@ -72,6 +83,11 @@ Le fichier `Cargo.toml` à la racine définit un workspace de deux crates, et en
     ouvert, `onglets.json`), `diagnostic` (le texte exporté pour un ticket) ;
     `mod.rs` réexporte tout, si bien que `commands::x` reste le chemin de chaque
     commande ;
+  - `journal_session.rs` — le journal de session des onglets : l'état
+    applicatif (jeu de clés, index, écrivains vivants), le fil
+    `journal-sessions` et les points de capture, détaillés plus bas ; ses
+    commandes (`journal_reglages`, `journal_cle_exporter`, `journal_verifier`,
+    `journal_exporter_asciicast`…) sont dans `commands/journal_session.rs` ;
   - `rdp.rs` — lancement et supervision du sidecar RDP ;
   - `main.rs` / `lib.rs` — point d'entrée et enregistrement des plugins Tauri
     (`dialog`, `updater`, `process`, `clipboard-manager`).
@@ -277,6 +293,53 @@ Le code `12` transmet au sidecar le réglage de partage du presse-papiers. Sans
 lui, le sidecar réclamait au serveur le contenu de son presse-papiers à chaque
 annonce de copie, même quand l'interface n'avait plus le droit de l'appliquer.
 
+## Le journal de session
+
+Chaque session SSH et série s'écrit, chiffrée, dans
+`<config>/avash/journal-sessions/` (conception : `docs/superpowers/specs/
+2026-11-28-journal-de-session-design.md` ; garanties et limites :
+`SECURITY.md`, « Le journal des sessions »).
+
+**Points de capture.** Ils sont communs au SSH et à la console série, qui
+partagent le relais :
+
+| Événement | Où il est capté |
+|---|---|
+| `meta` | à l'ouverture, `open_on_target` (SSH) et `serie_open`, par `journal_session::ouvrir_journal` |
+| `out` | `relayer_sortie`, au point où l'enregistreur asciicast reçoit la sortie, avant tout regroupement |
+| `in` | `pty_write`, avant l'envoi dans le canal ; un collage de snippet passe par le même chemin (`paste: true`) |
+| `secret` | le détecteur (`secrets_terminal`), nourri de chaque `in` et de chaque `out` ; ses verdicts peuvent venir d'un appel ultérieur |
+| `resize` | `pty_resize`, et la taille initiale à l'ouverture |
+| `cmd`, `exit` | `web/journal-capteur.ts` (la ligne lue à l'écran, les marqueurs OSC 133), relayé par `web/journal-commandes.ts` vers `journal_session_cmd` et `journal_session_exit` |
+| `note` | l'écrivain (« N events lost ») et l'application (« keystrokes not delivered ») |
+| `end` | `journal_session::clore`, à la fermeture de l'onglet, à la déconnexion, au rechargement de la page et à l'arrêt (`journal_arreter`, appelé aussi avant une mise à jour) |
+
+`in` et `out` sont découpés à 64 Kio avant d'être notés, et l'écrivain coupe
+ses lots au-delà de 1 Mio de clair : un `cat` massif ou un long collage ne
+fait jamais un lot géant.
+
+**Fils et verrous.** L'enregistrement ne retarde jamais une frappe. Chaque
+onglet a deux verrous : celui de l'onglet ne garde qu'une file d'événements
+en clair et le détecteur, et `pty_write` ne prend jamais que lui ; celui du
+disque tient l'écrivain. Le vidage, au rythme de l'émission vers le terminal
+(au plus toutes les 8 ms), échange la file en O(1) sous le premier, puis
+sérialise, chiffre et écrit sous le second. Un seul fil,
+`journal-sessions`, possède l'index : il charge les clés (sans bloquer
+l'ouverture d'une session plus de 3 s), purge, note ouvertures et clôtures,
+et scelle toutes les 60 s chaque journal vivant, la synchronisation
+(`sync_data`) se faisant par une copie du descripteur, hors du verrou de
+l'onglet. Création de fichier, index, purge, vérification et clôture
+tournent hors des fils asynchrones. Une seconde instance trouve
+`journal.lock` pris et travaille sans journal ; sans trousseau ni phrase,
+les sessions vont sous clé éphémère dans `journal-ephemere/`, sans index.
+
+**Échecs.** Rien n'empêche une session de s'ouvrir : faute de journal,
+l'onglet reçoit un `journal-etat` « alerte » (écouté par
+`web/journal-session.ts` dès le chargement, puisque le premier état part
+avant la réponse de l'ouverture). Une écriture refusée passe l'onglet en
+alerte, le vidage suivant reprend le lot interrompu là où il s'était arrêté,
+et l'onglet revient à son état quand l'écriture reprend.
+
 ## Choix techniques notables
 
 - **SSH via russh**, avec la prise en charge RSA (serveurs à clé d'hôte RSA,
@@ -456,6 +519,7 @@ annonce de copie, même quand l'interface n'avait plus le droit de l'appliquer.
 | Client SFTP (dont bandes parallèles) | `crates/avash/src/sftp.rs` |
 | Port série | `crates/avash/src/serie.rs`, `crates/avash-ui/src/commands/serie.rs` |
 | Journal des commandes | `crates/avash/src/journal_commandes.rs`, `crates/avash-ui/src/commands/journal.rs`, `web/journal-capteur.ts`, `web/journal-commandes.ts` |
+| Journal de session (format, clés, index, purge, secrets tapés, export) | `crates/avash/src/journal/`, `crates/avash-ui/src/journal_session.rs`, `crates/avash-ui/src/commands/journal_session.rs`, `web/journal-session.ts` |
 | Diagnostic exporté | `crates/avash-ui/src/commands/diagnostic.rs` |
 | Mémoire des onglets | `crates/avash-ui/src/commands/onglets.rs`, `web/onglets-memoire.ts`, `web/onglets-restauration.ts` |
 | Vue partagée | `web/vue-partagee.ts` |

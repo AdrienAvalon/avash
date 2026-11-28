@@ -181,8 +181,8 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
 
 - **Paramètres** : la roue crantée en haut de la barre latérale réunit tous les
   réglages (langue, thème, taille du texte, `Ctrl+C`/`Ctrl+V`, presse-papiers
-  et son des bureaux distants, journal des commandes) ; la palette les garde
-  aussi.
+  et son des bureaux distants, journal des commandes, journal des sessions) ;
+  la palette les garde aussi.
 - Interface en **français** et en **anglais** : suit la locale, se change dans les
   paramètres ou la palette, ou `AVASH_LANGUE=fr|en`.
 - **Sombre ou clair** : le thème se change d'un clic en haut de la barre
@@ -196,6 +196,17 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   tapé à une invite ; secrets écrits dans une commande masqués, recherche,
   export, conservation réglable (90 jours par défaut). Les marqueurs OSC 133 du
   shell distant, quand il les envoie, ajoutent le code de retour.
+- **Journal des sessions**, toujours actif : chaque session SSH et série est
+  enregistrée sur le poste, sorties, frappes (mots de passe compris),
+  commandes et codes de retour, dans un fichier **chiffré** (AES-256-GCM) et
+  chaîné, dont la clé vit dans le trousseau du système. « Vérifier
+  l'intégrité » dit de chaque session si elle est intacte, tronquée ou
+  altérée ; un voyant sur chaque onglet dit qu'il est enregistré. La clé
+  s'exporte et s'importe sous phrase de passe, la conservation se règle (un
+  an par défaut), et une session s'exporte en asciicast, les frappes
+  seulement dans une archive zip chiffrée. C'est la première étape de la
+  documentation d'intervention (procédure, audit, doc client) ; ce qu'il
+  garde et ce qu'il garantit est dans [SECURITY.md](SECURITY.md).
 - **Accessible** : navigation complète au clavier, contrastes vérifiés par
   `axe-core` sur les deux thèmes.
 - **Les onglets de la dernière fois** : au lancement, l'accueil propose de
@@ -243,6 +254,10 @@ par une issue si une case est fausse.
 - Écritures atomiques de `~/.ssh/config`, `known_hosts` et des fichiers de
   configuration ; rien d'illimité ne vient du réseau (résolution, surfaces,
   images, sortie de commande, presse-papiers, tous plafonnés).
+- Le journal des sessions n'écrit **rien en clair** : sorties et frappes sont
+  chiffrées et chaînées, une session modifiée, raccourcie ou supprimée se lit
+  « altérée », et ses limites sont écrites (ce qu'il garantit, et ce qu'il ne
+  garantit pas face à qui détient aussi la clé).
 - Aucune télémétrie, aucun appel réseau autre que vos connexions.
 - **Chaîne d'approvisionnement tenue** : aucune alerte de dépendance ne reste
   ouverte sans justification écrite, les actions de la chaîne d'intégration

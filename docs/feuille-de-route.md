@@ -565,6 +565,33 @@ Par ordre de valeur décroissante :
     aux entrées-sorties, chemins confinés sous la racine). Le serveur de test
     a son côté serveur RDPDR ; le scénario bout en bout le voit énumérer, lire
     et écrire dans le dossier.
+12. **Journal de session et documentation d'intervention** : garder une
+    trace complète de chaque session (sorties, frappes, mots de passe
+    compris, commandes) et en tirer, sans IA et sans rien envoyer hors du
+    poste, une procédure, un audit et une doc client. Conception du
+    28 novembre 2026 (`docs/superpowers/specs/2026-11-28-journal-de-session-design.md`),
+    livrée en cinq phases publiables chacune :
+    1. **Journal** — **fait** (28/11/2026) : chaque session SSH et série
+       enregistrée, toujours, dans un fichier `.avj` chiffré (AES-256-GCM)
+       et chaîné (SHA-256) ; clés maîtresses dans le trousseau, sous phrase
+       de passe sans lui, ou éphémères ; index scellé par lancement dont la
+       tête est rangée dans le trousseau ; vérification intacte, tronquée ou
+       altérée ; repérage des mots de passe tapés sans écho ; réglages natifs
+       (conservation d'un an), purge, voyants ; export et import de la clé ;
+       export asciicast, les frappes seulement dans un zip chiffré. Trois
+       cibles de fuzzing (`journal_relire`, `journal_cles`,
+       `journal_secrets_terminal`) ; garanties et limites dans `SECURITY.md`.
+    2. **Documents du terminal** : génération en `.md` de la procédure, de
+       l'audit et de la doc client, nettoyage, secrets masqués dans les
+       sorties, repères, procédure réutilisable, fenêtre « Générer une doc » ;
+       le journal des commandes passe sur le journal de session.
+    3. **RDP, xrdp et VNC** : capture dans le processus RDP (touches, texte,
+       clics, presse-papiers, captures d'écran intelligentes), garde-fous des
+       frappes, relecture avant la doc client.
+    4. **PDF** : processus isolé `doc-pdf/` (Typst) et bouton « Générer le
+       PDF ».
+    5. **Compléments** : transferts SFTP, tunnels et fichiers modifiés par un
+       éditeur.
 
 ---
 
