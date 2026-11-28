@@ -347,7 +347,7 @@ pub enum OrigineSecret {
 ///
 /// Les heures `t` sont en millisecondes depuis l'ouverture de la session
 /// ([`millis_depuis`]), `ts` en UTC ISO 8601 ([`ts_iso`]). Les phases
-/// suivantes ajoutent des variantes (`key`, `shot`, `xfer`, `marker`) :
+/// suivantes ajoutent des variantes (`key`, `shot`, `xfer`) :
 /// l'énumération est `non_exhaustive` pour que le code hors du cœur ne s'en
 /// croie pas le catalogue complet. Les variantes de l'index scellé
 /// (`session_opened` à `index_purged`) ne s'écrivent que dans les fichiers
@@ -405,6 +405,10 @@ pub enum Evenement {
     Resize { t: u64, cols: u32, rows: u32 },
     /// Un événement de l'application (« 12 events lost », réglage changé).
     Note { t: u64, text: String },
+    /// Un repère posé à la main : le titre d'une étape de l'intervention
+    /// (conception, 6.3). La phase 2 le lit déjà (les documents en font une
+    /// étape) ; le front l'émettra à la tâche 8.
+    Marker { t: u64, ts: String, title: String },
     /// La fermeture : raison, nombre d'événements qui la précèdent, et
     /// l'empreinte SHA-256 (hexadécimale) du clair du dernier lot avant
     /// celui qui la porte.
@@ -521,6 +525,12 @@ impl Drop for Evenement {
                 cwd.zeroize();
             }
             Self::Note { text, .. } => text.zeroize(),
+            // Le titre est tapé par l'utilisateur : il peut nommer un client,
+            // un serveur, voire coller par erreur ce qu'il ne fallait pas.
+            Self::Marker { ts, title, .. } => {
+                ts.zeroize();
+                title.zeroize();
+            }
             Self::End { reason, chain, .. } => {
                 reason.zeroize();
                 chain.zeroize();

@@ -6,6 +6,9 @@
 //! disque par ce module.
 
 pub mod lecture;
+pub mod modele;
 
 #[cfg(test)]
 mod tests_lecture;
+#[cfg(test)]
+mod tests_modele;
