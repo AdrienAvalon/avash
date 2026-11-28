@@ -180,7 +180,7 @@ with the remote shell (tmux prefix, readline's kill to end of line).
 
 - **Settings**: the gear at the top of the sidebar gathers every setting
   (language, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and
-  sound, command log); the palette keeps them too.
+  sound, command log, session log); the palette keeps them too.
 - Interface in **French** and **English**: follows the locale, switchable from
   the settings or the palette, or `AVASH_LANGUE=fr|en`.
 - **Dark or light**: the theme switches with one click at the top of the
@@ -194,6 +194,16 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   written in a command masked, search, export, adjustable retention (90 days by
   default). The remote shell's OSC 133 marks, when it sends them, add the exit
   code.
+- **Session log**, always on: every SSH and serial session is recorded on the
+  computer, output, keystrokes (passwords included), commands and exit codes,
+  in an **encrypted** (AES-256-GCM) and chained file whose key lives in the
+  system keyring. "Check integrity" tells, for each session, whether it is
+  intact, truncated or altered; a light on each tab says it is recorded. The
+  key exports and imports under a passphrase, retention is adjustable (one
+  year by default), and a session exports to asciicast, keystrokes only in an
+  encrypted zip archive. It is the first step of intervention documentation
+  (procedure, audit, customer report); what it keeps and what it guarantees
+  is in [SECURITY.md](SECURITY.md).
 - **Accessible**: full keyboard navigation, contrasts checked by `axe-core` on
   both themes.
 - **Last time's tabs**: on launch, the home screen offers to reopen what was
@@ -240,6 +250,10 @@ is wrong.
 - Atomic writes of `~/.ssh/config`, `known_hosts` and the configuration files;
   nothing unbounded comes from the network (resolution, surfaces, images,
   command output, clipboard: all capped).
+- The session log writes **nothing in clear text**: output and keystrokes are
+  encrypted and chained, a session modified, cut short or deleted reads as
+  "altered", and its limits are written down (what it guarantees, and what it
+  does not against someone who also holds the key).
 - No telemetry, no network call other than your connections.
 - **A supply chain kept in check**: no dependency alert stays open without a
   written justification, CI actions are pinned to their commit, and every

@@ -315,11 +315,13 @@ pas accès, et c'est voulu.
 `fuzz/` secoue les parseurs du cœur avec cargo-fuzz ; il exige nightly, donc
 il est hors de l'espace de travail et de `check.sh`. Une fois
 `rustup toolchain install nightly` et `cargo install cargo-fuzz --version 0.13.2 --locked`
-passés : `fuzz/fuzz.sh` (60 s par cible), ou plus longtemps avec `DUREE=600`.
+passés : `fuzz/fuzz.sh` (60 s par cible), ou plus longtemps avec `DUREE=600` ;
+`fuzz/fuzz.sh <cible>…` ne joue que les cibles nommées.
 Une entrée qui fait paniquer atterrit dans `fuzz/artifacts/<cible>/` ; elle
 se rejoue avec `cargo +nightly fuzz run <cible> <fichier>` et mérite un test
 unitaire à côté du correctif. Toucher à un parseur (`parse_config_str`,
-`import.rs`, `enregistrement::relire`) = relancer la cible correspondante.
+`import.rs`, `enregistrement::relire`, le journal de session) = relancer la
+cible correspondante.
 Détails et invariants dans `fuzz/README.md`.
 
 ### Conformité RDP : le niveau qui manquait

@@ -7,6 +7,55 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- **Le journal des sessions : chaque session SSH et série est enregistrée,
+  chiffrée.** Première étape de la documentation d'intervention (procédure,
+  audit, doc client, conception du 28 novembre 2026). L'enregistrement est
+  toujours actif et garde tout : la sortie, les frappes et les collages, mots
+  de passe compris, les commandes lues à l'écran et leurs codes de retour. Rien
+  n'est écrit en clair : un fichier par session sous
+  `journal-sessions/AAAA/MM/`, en 0600, chiffré en AES-256-GCM par une clé
+  propre à la session, elle-même chiffrée par une clé maîtresse rangée dans le
+  trousseau du système. Un voyant sur chaque onglet dit qu'il est enregistré,
+  ou pourquoi il ne l'est pas (disque plein, seconde instance d'Avash,
+  trousseau qui tarde) ; une session s'ouvre toujours, même quand le journal
+  est en défaut, et une frappe n'attend jamais le disque.
+- **Une session modifiée, raccourcie ou supprimée se voit.** Les lots de
+  chaque fichier sont chaînés par SHA-256, et un index scellé, lui aussi
+  chiffré, note chaque ouverture, un point de scellement par minute et chaque
+  fermeture ; sa tête est rangée dans le trousseau. « Vérifier l'intégrité »
+  (Paramètres › Journal des sessions) dit de chaque session si elle est
+  intacte, tronquée (plantage, coupure de courant) ou altérée, et pourquoi.
+  Ce que l'intégrité ne garantit pas, notamment face à qui détient aussi la
+  clé, est écrit dans `SECURITY.md`.
+- **Les mots de passe tapés sans écho sont repérés** (`sudo`, `passwd`, une
+  invite « Password: ») et marqués dans le journal, pour que les documents de
+  la prochaine étape les masquent. C'est une heuristique qui préfère marquer
+  trop que pas assez ; ses faux positifs et faux négatifs connus sont décrits.
+- **La clé du journal se sauvegarde.** « Exporter la clé… » l'écrit chiffrée
+  par une phrase de passe (Argon2id), « Importer une clé… » ajoute celles d'un
+  autre poste sans rien remplacer, « Renouveler la clé… » en prend une neuve
+  après une fuite et garde les anciennes pour relire. Sans trousseau (Linux
+  sans Secret Service, Flatpak), Avash demande une phrase de passe du journal ;
+  refusée, les sessions du lancement restent chiffrées sous une clé éphémère,
+  illisibles après la fermeture, et l'onglet le dit.
+- **Une session s'exporte en asciicast** depuis le menu du terminal. Sans les
+  frappes, le fichier est en clair et l'export prévient qu'il contient tout ce
+  qui s'est affiché ; avec les frappes, il ne sort que dans une archive zip
+  chiffrée en AES-256 (7-Zip, PeaZip, gestionnaire d'archives de GNOME),
+  protégée par une phrase de 16 caractères au moins, qu'Avash propose de tirer
+  au hasard.
+- **La conservation se règle** : un an par défaut, de 30 jours à 10 ans, dans
+  les Paramètres, qui montrent aussi l'espace occupé. La purge passe au
+  lancement puis chaque jour, et chaque session retirée est notée dans l'index.
+- **Trois cibles de fuzzing pour le journal** (`journal_relire`,
+  `journal_cles`, `journal_secrets_terminal`), avec leurs graines ;
+  `fuzz/fuzz.sh` accepte des noms de cibles pour n'en jouer que certaines. En
+  bornant la mémoire du repérage des mots de passe, la cible a montré qu'un
+  grand collage fait de lignes courtes laissait près de 2 Mo retenus par
+  onglet jusqu'à sa fermeture : la place est désormais rendue.
+
 ### Corrigé
 
 - **Une boîte de dialogue refermée aussitôt ne vole plus le focus.** Les

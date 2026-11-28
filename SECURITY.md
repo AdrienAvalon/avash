@@ -132,6 +132,11 @@ répondent.
   collage de plusieurs lignes est montré avant d'être envoyé ; la webview
   n'exécute que le code embarqué (`default-src 'self'`, pas de contenu distant),
   et ne dispose que des commandes déclarées dans `capabilities/default.json`.
+- **Quelqu'un qui lit ou modifie le disque sans la clé du journal** (sauvegarde
+  volée, disque prêté, autre système démarré sur le poste). Le journal des
+  sessions, qui garde les frappes et donc les mots de passe tapés, n'écrit
+  rien en clair ; une session modifiée, raccourcie, déplacée ou supprimée se
+  lit « altérée », dans les limites que décrit la section du journal.
 - **Un fichier `~/.ssh/config` édité à la main ou fourni par un tiers.** Le
   parseur refuse ce qui injecterait une directive, et les écritures sont
   atomiques.
@@ -142,7 +147,9 @@ répondent.
   processus de votre session, débogueur). Il lit le trousseau, la mémoire et
   l'entrée standard comme Avash le fait.
 - **Le trousseau du système lui-même.** Avash s'en remet à lui pour les mots de
-  passe ; sa protection est celle de votre session ouverte.
+  passe et pour les clés du journal des sessions ; sa protection est celle de
+  votre session ouverte. Qui le tient ouvert avec le disque peut réécrire le
+  journal sans que rien ne le trahisse.
 - **Les traces de diagnostic RDP**, activées à la demande : elles contiennent
   tout le trafic, mot de passe compris, et sont à traiter comme tel.
 - **Les canaux auxiliaires** (durée des opérations, taille des trames
@@ -155,8 +162,8 @@ répondent.
 
 Les mots de passe ne sont **jamais écrits en clair sur le disque**, ni dans
 `~/.ssh/config` (qui est en clair et n'a d'ailleurs aucune directive pour un
-mot de passe). Ils sont confiés au **trousseau du système** via la crate
-`keyring` (voir `crates/avash/src/secrets.rs`) :
+mot de passe). Ceux qu'Avash mémorise sont confiés au **trousseau du
+système** via la crate `keyring` (voir `crates/avash/src/secrets.rs`) :
 
 - Secret Service (KWallet / GNOME Keyring) sous Linux ;
 - Gestionnaire d'identifiants sous Windows ;
@@ -165,6 +172,8 @@ mot de passe). Ils sont confiés au **trousseau du système** via la crate
 Le déverrouillage, le chiffrement et la révocation sont délégués au système.
 Chaque entrée est identifiée de façon lisible (`user@hôte:port`), ce qui permet
 de la retrouver et de la révoquer à la main dans l'outil du système.
+Les mots de passe que vous **tapez** dans un terminal entrent dans le journal
+des sessions, chiffrés (voir « Le journal des sessions » plus bas).
 
 **Sous Windows, les mots de passe restent sur le poste** (audit du 27 novembre
 2026, choix du mainteneur). Le magasin Windows de `keyring` range par défaut ses
@@ -443,6 +452,192 @@ un nom de jour sont touchés. L'export passe par la boîte « Enregistrer sous �
 native, jamais par un chemin venu de la page. Les caractères de contrôle sont
 retirés avant l'écriture, et la fenêtre affiche les commandes en texte : une
 commande relue ne peut jouer ni séquence de terminal ni HTML.
+
+### Le journal des sessions : toujours actif, chiffré, et ce qu'il garde
+
+Depuis la phase 1 du journal de session (conception du 28 novembre 2026,
+`docs/superpowers/specs/2026-11-28-journal-de-session-design.md`), chaque
+session **SSH et série** est enregistrée sur le poste pour relire une
+intervention et, plus tard, en tirer une procédure, un audit ou une doc
+client. L'enregistrement est **toujours actif** (décision du mainteneur) :
+il n'a pas d'interrupteur, et chaque onglet enregistré porte un voyant. Les
+bureaux RDP et VNC ne sont pas encore enregistrés (phase 3).
+
+**Ce qu'il garde, mots de passe compris.** Tout, par décision du mainteneur :
+la sortie affichée (`out`), **chaque frappe et chaque collage** (`in`), y
+compris les mots de passe tapés à l'invite de `sudo`, de `passwd` ou d'un
+`ssh` en rebond, les commandes lues à l'écran avec leur répertoire courant
+(`cmd`), leur code de retour (`exit`), les redimensionnements, l'ouverture
+(hôte, port ou débit, utilisateur, alias, empreinte de la clé d'hôte, version
+d'Avash, heure UTC et décalage local) et la fermeture. Un mot de passe repéré
+n'est pas retiré : il est **marqué** (`secret`, voir plus bas) pour que les
+documents de la phase 2 le masquent. Le journal est donc une donnée plus
+sensible que le journal des commandes, et c'est pourquoi rien n'y est jamais
+écrit en clair.
+
+**Où il vit.** `<config>/avash/journal-sessions/` (`~/.config` sous Linux ;
+`%LOCALAPPDATA%\avash\journal-sessions\` sous Windows, jamais dans le profil
+itinérant), un fichier par session, `AAAA/MM/AAAAMMJJ-HHMMSS-<id>.avj`, né en
+0600 dans des répertoires 0700. Le nom ne dit que l'heure d'ouverture (UTC) et
+un identifiant tiré au hasard : ni l'hôte ni l'utilisateur. À la racine :
+l'index (`index.avj` et ses prédécesseurs `index-AAAAMMJJ.avj`), le verrou
+d'instance (`journal.lock`), les réglages (`journal.yaml`) et, sans trousseau
+seulement, `keys.avk`. La conservation est d'**un an** par défaut, réglable
+de 30 jours à 10 ans ; la purge passe peu après le lancement puis toutes les
+24 heures, et ne retire que des sessions que l'index connaît, à l'âge qu'il a
+noté à leur ouverture.
+
+**Le chiffrement.** Chaque session a sa clé de fichier (256 bits tirés au
+hasard), enveloppée dans l'en-tête par la **clé maîtresse** courante
+(AES-256-GCM, l'en-tête entier en données associées). Les événements partent
+par lots, au rythme du terminal, chiffrés en AES-256-GCM sous la clé de
+fichier : le nonce combine un préfixe propre au fichier et le numéro du lot,
+les données associées l'identifiant de session et ce numéro, si bien qu'un
+lot déplacé, dupliqué, retiré ou venu d'un autre fichier ne se déchiffre
+plus. Chaque lot commence par l'empreinte SHA-256 du clair du précédent, et
+l'événement `end` cite l'empreinte du dernier et le nombre d'événements. En
+clair sur le disque, il ne reste que la taille, l'heure d'ouverture (le nom),
+l'identifiant de la clé maîtresse et celui de la session. En mémoire, clés,
+lots déchiffrés et événements sont effacés à leur libération (`Zeroizing`).
+
+**Les clés maîtresses.** Elles naissent au premier lancement et vivent dans
+le **trousseau du système** (compte `journal-keyring` du service `avash`),
+qui garde le jeu de clés en JSON : le trousseau est le coffre, et sa
+protection est celle de votre session ouverte. « Renouveler la clé » (après
+une fuite) en crée une courante neuve et garde les anciennes pour relire.
+« Exporter la clé » écrit le jeu chiffré par une phrase de passe d'au moins
+12 caractères (format `AVK1` : Argon2id à 64 Mio, 3 passes, puis
+AES-256-GCM ; à la lecture, des paramètres sous ce plancher ou au-delà d'un
+plafond sont refusés avant toute dérivation) ; « Importer » **ajoute** les
+clés d'un export, sans jamais en remplacer une ni changer la courante. Les
+deux passent par les boîtes natives, jamais par un chemin venu de la page.
+Sans la clé, l'historique est illisible : Avash le dit (« chiffrée par une
+clé que ce poste n'a pas ») au lieu d'échouer en silence.
+
+**Sans trousseau** (Linux sans Secret Service, Flatpak, trousseau qui refuse) :
+Avash demande une **phrase de passe du journal** (12 caractères au moins,
+saisie deux fois) et range le jeu dans `keys.avk`, au même format, en 0600 ;
+la phrase reste en mémoire le temps du lancement. Un jeu né sous phrase
+pendant une panne du trousseau se fusionne au retour de celui-ci
+(« Récupérer les sessions sous phrase de passe »), puis `keys.avk` est
+retiré. Si vous refusez la phrase, les sessions s'enregistrent sous une
+**clé éphémère**, chiffrées, mais illisibles dès la fermeture d'Avash, dans
+un répertoire à part (`<config>/avash/journal-ephemere/`), et l'onglet le
+signale. **Le mode éphémère n'a ni index, ni intégrité au-delà de chaque
+fichier, ni verrou d'instance** ; ses fichiers de plus de 24 heures sont
+retirés au lancement.
+
+**Ce que l'intégrité garantit.** « Vérifier l'intégrité » (Paramètres ›
+Journal des sessions) classe chaque session :
+
+- **intacte** : close par un `end` dont la chaîne et le compte concordent ;
+- **tronquée** : pas de `end` (plantage, coupure de courant), lisible jusqu'au
+  dernier lot complet ;
+- **altérée** : un lot qui ne se déchiffre pas, une chaîne rompue, un `end`
+  qui ne concorde pas, un fichier renommé (le nom ne porte plus
+  l'identifiant authentifié de sa session), ajouté hors d'Avash, disparu, ou
+  plus court que ce que l'index a scellé.
+
+La chaîne d'un fichier ne voit ni sa disparition entière ni une fin coupée
+net sur une limite de lot. D'où l'**index scellé**, au même format chiffré
+et chaîné : il note l'ouverture de chaque session, un **sceau** toutes les
+60 secondes (lots rendus durables par `sync_data` avant d'être scellés), sa
+clôture et sa purge. **Un index par lancement** : l'ancien n'est jamais
+rouvert (réécrire un lot sous la même clé et le même nonce livrerait de quoi
+forger des lots), il est renommé `index-AAAAMMJJ.avj` et le nouveau commence
+par `index_opened`, qui cite son prédécesseur et son sceau final ; les index
+tournés forment une chaîne que la purge ne touche jamais. Avec le trousseau,
+la **tête** de cette chaîne (identifiant de l'index courant et son sceau) y
+est rangée (compte `journal-index-head`) à chaque clôture de session, à
+chaque rotation et à l'arrêt : un index supprimé ou raccourci pendant
+qu'Avash était arrêté se voit, et l'ouverture suivante le consigne
+(`head_mismatch`) avant de remplacer la tête.
+
+**Ce qu'elle ne garantit pas**, sans détour :
+
+- quiconque détient **à la fois le disque et la clé maîtresse** (trousseau
+  ouvert, export et sa phrase) peut tout réécrire de façon cohérente ; aucun
+  mécanisme purement local ne l'empêche, et l'ancrage externe (horodatage
+  tiers) est un non-objectif ;
+- avec le trousseau, les événements d'index postérieurs à la dernière tête
+  rangée (ouvertures et sceaux depuis la dernière clôture de session, la
+  dernière rotation ou le dernier arrêt propre) peuvent disparaître sans
+  alerte ;
+- **sous phrase de passe** (et en éphémère), il n'y a aucune ancre hors du
+  disque : l'index courant coupé net sur une limite de lot (avec les sessions
+  du dernier lancement), le tout premier `index.avj` supprimé, ou un retour
+  en arrière de la chaîne (les index récents supprimés, un ancien renommé en
+  `index.avj`) ne se voient pas ; ce qui se voit encore : un index tourné
+  supprimé, raccourci ou hors de la chaîne, `index.avj` absent alors que des
+  index tournés existent, et toute session connue de l'index que le disque
+  n'a plus ;
+- une **coupure de courant** peut laisser une fin de fichier remplie de zéros
+  (le système a agrandi le fichier sans y écrire), ou un fichier vide si elle
+  tombe pendant la création : la session se lit alors « altérée » et non
+  « tronquée ». C'est une fausse alerte du côté prudent ; le dernier sceau
+  noté dit jusqu'où la session était sur le disque ;
+- `journal.yaml` n'est ni chiffré ni authentifié : qui écrit le disque peut
+  raccourcir la conservation (jamais sous 30 jours), et la purge suivante
+  retire alors les sessions plus anciennes **en le notant** dans l'index ;
+- **sous Windows**, `keys.avk` et les journaux ne sont protégés que par les
+  droits hérités du profil (`AppData\Local` n'est ouvert qu'à l'utilisateur,
+  au système et aux administrateurs), sans ACL propre à Avash. Un `keys.avk`
+  lu par un tiers ne livre les clés qu'au prix d'une recherche de la phrase,
+  à 64 Mio d'Argon2id par essai : la longueur de la phrase est la défense.
+
+**Une seule instance enregistre.** L'index tient un verrou exclusif sur
+`journal.lock` : une seconde instance d'Avash **n'enregistre pas**, ses
+onglets passent en alerte (« journal tenu par une autre instance d'Avash »)
+et elle ne touche pas aux clés. Une session ouverte pendant que le trousseau
+tarde (plus de 3 secondes, une boîte de déverrouillage restée ouverte) n'est
+pas enregistrée non plus, et le dit. Dans aucun cas l'enregistrement
+n'empêche une session de s'ouvrir ni ne retarde une frappe.
+
+**Un disque plein** n'arrête rien : la session continue, l'onglet passe en
+alerte, Avash réessaie au vidage suivant sans jamais écrire un lot neuf
+derrière des octets partiels, et une note (« N events lost ») compte ce qui
+a dû être jeté au-delà de 10 000 événements ou 64 Mio en attente.
+
+**Le repérage des mots de passe tapés** est une heuristique, sans
+intelligence artificielle, qui préfère marquer trop que pas assez. Une
+saisie validée par Entrée dont le texte ne revient pas en écho au bout de la
+ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
+`mot de passe`, `passwort`, `contraseña`, `PIN`, suivie de `:`), est marquée
+`secret` ; un mot de passe qu'Avash injecterait lui-même le serait d'office
+(aucun chemin d'injection n'existe aujourd'hui). Limites connues :
+
+- **faux négatifs** : un secret court (code PIN) tapé à une invite d'une
+  langue non reconnue est pris pour une commande si, par coïncidence, la
+  ligne affichée ou la première ligne qui suit l'Entrée se termine par les
+  mêmes caractères (compteur, horloge) ; quelques caractères qui suivent
+  Alt+[ ou Alt+Maj+O et forment exactement une touche de fonction sont
+  avalés comme touche ;
+- **faux positifs** (voulus) : une frappe en avance sur son écho ou corrigée
+  avant lui, une commande tapée en plein écran (`vim`, `less`), une édition
+  au milieu de la ligne, la barre d'état de tmux qui se redessine, et surtout
+  les serveurs SSH Windows (ConPTY), qui repeignent la ligne au lieu de
+  l'écrire : une session vers Windows marque beaucoup de commandes.
+
+Ces marques ne masquent encore rien dans la phase 1 : elles serviront aux
+documents de la phase 2, et le journal garde de toute façon le texte, chiffré.
+
+**L'export asciicast** (menu du terminal) relit le journal de l'onglet. Sans
+les frappes, il écrit un `.cast` **en clair** : tout ce qui s'est affiché y
+figure, y compris un secret affiché (`cat .env`, un mot de passe réaffiché
+par un programme), et l'interface le dit avant d'écrire. Avec les frappes,
+mots de passe compris, il ne sort que dans une **archive zip chiffrée en
+AES-256** (WinZip AE-2), lisible par 7-Zip, PeaZip ou le gestionnaire
+d'archives de GNOME, mais ni par l'Explorateur de Windows ni par l'Utilitaire
+d'archive de macOS. Ce format, choisi pour qu'un auditeur l'ouvre sans Avash,
+dérive sa clé par PBKDF2-HMAC-SHA1 à 1 000 tours, que la norme fixe et
+qu'une carte graphique essaie par milliards à l'heure : la phrase est la
+seule barrière. Elle exige donc **16 caractères au moins** (contre 12 pour
+les clés du journal, dérivées par Argon2id), et Avash propose une **phrase
+forte** de 120 bits tirée du générateur du système, montrée une seule fois.
+Elle traverse la page une fois pour être affichée, et la copie qu'on en fait
+reste dans le presse-papiers jusqu'à ce qu'il soit remplacé. Les phrases de
+passe saisies arrivent elles aussi de la page, seul chemin qui existe, et
+sont aussitôt tenues dans des tampons effacés côté natif.
 
 ### Les mots de passe ne traversent pas l'interface
 

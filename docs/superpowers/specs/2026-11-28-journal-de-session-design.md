@@ -2,6 +2,9 @@
 
 Date : 28 novembre 2026. Statut : relue par un constructeur indépendant (six questions tranchées, deux
 soumises au mainteneur et décidées) ; en attente de l'accord du mainteneur.
+Phase 1 réalisée sur la branche `feat/journal-de-session` : les écarts de la
+réalisation avec la première rédaction sont intégrés ci-dessous et marqués
+**décision de réalisation**, avec leur raison.
 
 ## 1. Intention
 
@@ -123,9 +126,17 @@ Prises dans la conversation du 28 novembre 2026.
 ### 6.1 Le journal de session
 
 **Un fichier par session**, dans `<données>/avash/journal-sessions/AAAA/MM/` :
-`<AAAAMMJJ-HHMMSS>-<id>.avj`. L'identifiant est un UUID v4, et le nom ne
-contient ni l'hôte ni l'utilisateur, qui ne doivent pas se lire dans un
-listage. Le fichier est en 0600, dans un répertoire en 0700.
+`<AAAAMMJJ-HHMMSS>-<id>.avj`, l'heure en UTC. L'identifiant est fait de
+128 bits tirés au hasard, en hexadécimal, et le nom ne contient ni l'hôte ni
+l'utilisateur, qui ne doivent pas se lire dans un listage. Le fichier est en
+0600, dans un répertoire en 0700.
+
+*Décision de réalisation* : la racine est `journal-sessions/` et non
+`journal/` comme écrit d'abord, parce que `<données>/avash/journal/` tient
+déjà le journal de l'application (`avash.log`) : la purge, la vérification et
+le listage y auraient trouvé un fichier qui n'est pas à eux. Les réglages
+(`journal.yaml`), l'index, le verrou d'instance et `keys.avk` vivent à la
+racine de `journal-sessions/`.
 
 **Structure du fichier** :
 - un en-tête en clair : magie `AVJ1`, version du format, identifiant de la
@@ -163,6 +174,11 @@ listage. Le fichier est en 0600, dans un répertoire en 0700.
 L'asciicast actuel devient un **export** : `out` et `resize` donnent `"o"` et
 `"r"`, et `in` peut donner `"i"` sur demande, en avertissant que les
 mots de passe y figureront.
+
+*Décision de réalisation* : l'export sans les frappes, en clair, avertit lui
+aussi avant d'écrire : le fichier contient tout ce qui s'est affiché, un
+secret affiché compris (`cat .env`). La phase 1 ne masque pas `out` ; avec
+les frappes, l'export ne sort que dans l'archive chiffrée de 6.8.
 
 ### 6.2 Points de capture
 
@@ -227,6 +243,35 @@ titre et produit un `marker` dans la session active.
   qu'elle retire. À la relecture, une session absente de l'index, ou plus
   courte que son dernier scellement, est « altérée », et non « tronquée ».
   Le format est figé dès la phase 1.
+  - *Décision de réalisation* : **un index par lancement**. L'index n'est
+    jamais rouvert pour y ajouter : reprendre un fichier, c'est réécrire le
+    lot N sous sa clé, alors qu'un lot N a pu exister (vidage interrompu,
+    lot retiré), et deux chiffrés AES-GCM sous la même clé et le même nonce
+    livrent de quoi forger des lots. À l'ouverture, l'index précédent est
+    renommé `index-AAAAMMJJ.avj` (suffixe `-2`, `-3`… le même jour) ; le
+    nouveau commence par `index_opened`, qui porte son identifiant propre
+    (128 bits tirés au hasard) et cite le précédent, son nom et son sceau
+    final. Il tourne aussi à 64 Mio. Les index tournés forment une chaîne
+    que la purge ne touche jamais ; un ancien index renommé en `index.avj`
+    se reconnaît à son identifiant.
+  - *Décision de réalisation* : **la tête dans le trousseau**. Quand le jeu
+    de clés vit dans le trousseau, la tête de la chaîne (identifiant de
+    l'index courant, heure, sceau ; pas son nom, qui change en tournant) y
+    est rangée sous le compte `journal-index-head`, à chaque clôture de
+    session, à chaque rotation et à l'arrêt. La vérification signale un
+    index que la chaîne sur le disque n'atteint plus, et l'ouverture
+    suivante consigne l'écart (`head_mismatch`) dans le nouvel index avant
+    de remplacer la tête. Sous phrase de passe et en éphémère, pas de tête :
+    les fenêtres qui restent invisibles sont écrites dans `SECURITY.md`.
+  - *Décision de réalisation* : la purge ne retire que des sessions que
+    l'index connaît, à l'âge qu'il a noté à leur ouverture (authentifié),
+    jamais d'après la date du nom ; une session inconnue reste, et la
+    vérification la signale.
+  - *Décision de réalisation* : **une seule instance enregistre**. L'index
+    tient un verrou exclusif sur `journal-sessions/journal.lock` ; une
+    seconde instance d'Avash n'enregistre pas, ses onglets passent en
+    alerte (« journal tenu par une autre instance »), et elle ne touche pas
+    aux clés. Deux écrivains sur un même index le rendraient illisible.
 - **Ce que l'intégrité garantit, et ce qu'elle ne garantit pas** (à écrire
   aussi dans `SECURITY.md`) :
   - elle détecte toute modification faite **sans la clé** ;
@@ -237,6 +282,11 @@ titre et produit un `marker` dans la session active.
   clés chiffré par une phrase de passe (Argon2id, `argon2` déjà dans l'arbre,
   puis AES-256-GCM). « Importer » la restaure. Sans clé, l'historique est
   illisible, et Avash l'explique au lieu d'échouer en silence.
+  *Décision de réalisation* : l'export et l'import passent par les boîtes
+  natives d'enregistrement et d'ouverture, ouvertes côté natif ; aucun
+  chemin ne vient de la page (contrat K13 de l'audit du 12 septembre 2026 :
+  un script de la webview ne doit ni écrire où il veut ni lire un fichier
+  qu'on n'a pas désigné). La phrase d'export compte 12 caractères au moins.
 - **Mémoire** : clés et lots déchiffrés tenus dans des `Zeroizing`.
 
 ### 6.4 Les secrets
@@ -247,6 +297,17 @@ caractère ne revient en écho dans `out` avant l'Entrée est un **secret** :
 marque l'intervalle d'octets concerné. Avash utilise aussi en renfort les
 invites connues (`password:`, `passphrase`, `Mot de passe`, `PIN`) trouvées
 dans la dernière ligne de `out`.
+
+*Décision de réalisation* : « un caractère revenu en écho » blanchissait un
+secret par coïncidence. La règle retenue est plus stricte : la saisie est en
+écho seulement si la **ligne affichée** (rejouée depuis `out`, séquences
+retirées) **se termine par le texte tapé édité** après la dernière frappe ;
+sinon le verdict est différé après l'Entrée, et seule la première ligne non
+vide affichée ensuite peut encore le blanchir. Un effacement avant que
+l'écho ne soit vu clôt la plage en secret. Le détail, et les faux positifs
+et faux négatifs connus, sont dans `crates/avash/src/journal/
+secrets_terminal.rs` et `SECURITY.md`. `from_seq` est le rang de l'événement
+`in` parmi les `in` de la session.
 
 **Injectés par Avash** (choix du constructeur) : un mot de passe du
 trousseau, un snippet marqué secret, une phrase de passe saisie dans une boîte
@@ -316,7 +377,8 @@ RDP ne le connaît pas, et RDP ne le transmet qu'en mode RemoteApp.
 
 Les réglages d'Avash vivent aujourd'hui dans le `localStorage` du front
 (`web/prefs.ts`). Ceux du journal sont des réglages de **sécurité** : ils
-vivent **côté natif**, dans `<données>/avash/journal.yaml`, écrit
+vivent **côté natif**, dans `<données>/avash/journal-sessions/journal.yaml`
+(*décision de réalisation* : à la racine du journal, voir 6.1), écrit
 atomiquement, et se lisent et s'écrivent par des commandes Tauri. Ils
 contiennent :
 - la durée de conservation : **1 an** par défaut, de 30 jours à 10 ans. La
@@ -379,7 +441,14 @@ dans un répertoire choisi par l'utilisateur, par défaut `~/Documents/Avash` :
 unique**, `2026-11-28-intervention-srv-web-audit.zip`. Elle contient
 `audit.md`, `audit.pdf` et `images/`, avec les secrets en clair.
 - Chiffrement AES-256 du format zip (WinZip AE-2), avec une phrase de passe
-  demandée à chaque génération et jamais retenue. L'archive s'ouvre avec
+  demandée à chaque génération et jamais retenue.
+  *Décision de réalisation* : ce format dérive sa clé par PBKDF2-HMAC-SHA1 à
+  1 000 tours (imposé par WinZip), bien plus faible qu'Argon2id. La phrase
+  étant la seule barrière, elle compte **16 caractères au moins** (12 pour
+  les clés du journal), et Avash propose une **phrase forte** de 120 bits
+  tirée du générateur du système, montrée une seule fois et jamais retenue.
+  Le 7z (SHA-256 à 2^19 tours, même compatibilité pratique) est à
+  réexaminer pour l'audit de la phase 2. L'archive s'ouvre avec
   7-Zip, PeaZip ou file-roller sur les trois systèmes, et avec Avash
   (« Ouvrir un audit »). Choix du constructeur : un format lisible sans
   Avash, parce qu'un auditeur doit pouvoir l'ouvrir. Contrainte : l'Explorateur
@@ -444,10 +513,28 @@ retouches à la main, et produit le PDF à partir de lui.
   - Si l'utilisateur refuse, les sessions s'ouvrent quand même, avec une clé
     éphémère. L'enregistrement est chiffré, mais il devient illisible à la
     fermeture d'Avash, et l'alerte le dit clairement.
+    *Décision de réalisation* : ces sessions vont dans un répertoire à part,
+    `<données>/avash/journal-ephemere/`, **sans index** : un index ouvert
+    sous une clé éphémère tournait le vrai `index.avj` et en écrivait un
+    qu'aucun lancement suivant ne relirait, une chaîne rompue pour toujours.
+    Le prix : ni intégrité au-delà de chaque fichier, ni verrou d'instance en
+    mode éphémère. Les fichiers de plus de 24 h, illisibles par construction,
+    sont retirés au lancement.
+  - *Décision de réalisation* : un `keys.avk` trouvé à côté d'un jeu du
+    trousseau est un jeu né pendant une panne : Avash demande sa phrase,
+    fusionne ses clés dans le trousseau, puis retire `keys.avk`, qui n'est
+    jamais un miroir du trousseau.
   - Les deux chemins sont testés par `AVASH_TROUSSEAU=memoire` et par un
     trousseau simulé en échec.
 - **Plantage** : l'enregistrement tronqué se relit jusqu'au dernier lot
-  complet, et il est marqué « tronqué ».
+  complet, et il est marqué « tronqué ». Limite constatée : une coupure de
+  courant peut laisser une fin remplie de zéros, ou un fichier vide, qui se
+  lit « altéré » (fausse alerte du côté prudent).
+- *Décision de réalisation* : une ouverture de session n'attend les clés que
+  3 s (boîte de déverrouillage du trousseau restée ouverte) ; au-delà, elle
+  part sans journal et l'onglet le dit. Le front appelle `journal_arreter`
+  avant d'installer une mise à jour : sous Windows, l'installeur quitte sans
+  l'événement de sortie, et les sessions se seraient relues tronquées.
 
 ### 6.10 Le PDF
 
@@ -486,7 +573,10 @@ fichiers existants restent lisibles jusqu'à leur purge.
   retiré, deux lots inversés, un fichier tronqué, une mauvaise clé, chacun
   avec l'état attendu.
 - **Fuzzing** : une cible pour le lecteur `.avj` et une pour la conversion du
-  `.md` en Typst, avec leurs graines.
+  `.md` en Typst, avec leurs graines. Phase 1 : `journal_relire` (lecteur
+  `.avj`, et lots authentiques au clair quelconque), `journal_cles` (JSON du
+  jeu de clés, `AVK1`) et `journal_secrets_terminal` (repérage des secrets
+  tapés, mémoire bornée).
 - **Secrets** :
   - pour le terminal, des scénarios bout en bout contre le sshd de test : un
     `sudo` réel, dont le mot de passe doit figurer dans l'audit et être
