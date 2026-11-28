@@ -648,6 +648,44 @@ async fn un_journal_vivant_est_scelle_periodiquement() {
     fermer(&app, 1).await;
 }
 
+/// Revue finale de la phase 1 : l'index ne doit pas grossir d'un sceau par
+/// période et par session inactive. Une session qui n'avance plus n'est plus
+/// scellée, si nombreuses que soient les périodes écoulées.
+#[tokio::test]
+async fn une_session_inactive_n_est_pas_rescellee() {
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+        Duration::from_millis(20),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    ));
+    let sorties = ecouter(&app, "pty-output");
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    attendre_sortie(&sorties, 1, "PTY(").await;
+    ecrire(&app, 1, "date\r", None).await;
+    attendre_sortie(&sorties, 1, "date\r\n").await;
+    let id = id_du_fichier(&sessions_du_journal(&dir)[0]);
+    let sceaux = || {
+        index::lire_evenements(&dir, &jeu(&dir).cles)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Evenement::Seal { id: i, .. } if *i == id))
+            .count()
+    };
+    // Le temps que la sortie s'arrête et que le dernier sceau soit posé.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    app.state::<JournalSessions>().attendre_le_calme().await;
+    let avant = sceaux();
+    assert!(avant >= 1, "la session active a été scellée");
+    // Vingt-cinq périodes sans rien de neuf.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    app.state::<JournalSessions>().attendre_le_calme().await;
+    assert_eq!(sceaux(), avant, "sceaux répétés pour une session inactive");
+    fermer(&app, 1).await;
+}
+
 /// À l'arrêt de l'application, les journaux encore ouverts se closent
 /// (« shutdown »), puis l'index.
 #[tokio::test]
@@ -787,6 +825,62 @@ fn un_secret_jete_faute_de_place_est_renote_quand_la_place_revient() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Revue finale de la phase 1 : `taille()` comptait un `cmd` pour 128
+/// octets, quand une ligne et un répertoire de 64 Kio en font 128 Kio. Une
+/// rafale de `cmd` maximaux remplissait la file bien au-delà de ses 32 Mio, et
+/// la tranche remise à l'écrivain dépassait ses 64 Mio : il jetait ce qui
+/// suivait, le `secret` d'un mot de passe injecté compris. La file doit
+/// jeter elle-même, et l'écrivain ne jamais rien perdre.
+#[test]
+fn une_rafale_de_commandes_maximales_reste_sous_les_plafonds_de_l_ecrivain() {
+    let dir = std::env::temp_dir().join(format!("avash-rafale-cmd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueSimule::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let chemin = ecrivain.chemin().to_owned();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    let ligne = "l".repeat(journal_session::MORCEAU_MAX);
+    let cwd = "/".repeat(journal_session::MORCEAU_MAX);
+    for _ in 0..600 {
+        journal_session::noter_commande(&onglet, &ligne, Some(&cwd));
+    }
+    journal_session::noter_entree(&onglet, "mot-de-passe\r", false, true);
+    let pris = onglet.lock().unwrap().take().unwrap();
+    assert_eq!(
+        pris.clore_et_compter_pour_test(),
+        0,
+        "l'écrivain a jeté des événements : la file les a sous-comptés"
+    );
+    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let r = relire(&chemin, &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    let commandes = r
+        .evenements
+        .iter()
+        .filter(|e| matches!(e, Evenement::Cmd { .. }))
+        .count();
+    // 32 Mio de file, 128 Kio par commande : la file a jeté le reste.
+    assert!(commandes <= 256, "{commandes} commandes gardées");
+    // Une frappe gardée l'est avec son `secret`, jamais sans.
+    if entrees(&r).iter().any(|e| e == "mot-de-passe\r") {
+        assert!(
+            secrets(&r).iter().any(|s| s.3 == OrigineSecret::Injected),
+            "{:?}",
+            secrets(&r)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Relecture de la tâche 5 : l'ouverture d'une session attendait les clés
 /// sans borne (boîte de déverrouillage du trousseau restée ouverte). Une
 /// génération jamais publiée (ici, fil jamais lancé) laisse la session
@@ -842,6 +936,54 @@ impl std::io::Write for DisqueLent {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// Revue finale de la phase 1 : la création du fichier (répertoires,
+/// en-tête synchronisé) n'était bornée par rien, et un disque qui ne répond
+/// plus tenait l'ouverture de la session. Au-delà du délai, la session part
+/// sans journal et l'onglet le dit ; la création tardive entre ensuite dans
+/// l'index, close aussitôt, au lieu de rester un fichier inconnu.
+#[tokio::test]
+async fn une_creation_de_fichier_trop_lente_n_empeche_pas_la_session() {
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let disque = DisqueLent::default();
+    disque.lent.store(true, std::sync::atomic::Ordering::SeqCst);
+    let journal = JournalSessions::nouveau(Some(dir.clone()))
+        .avec_attente_creation(Duration::from_millis(100));
+    let d = disque.clone();
+    journal.injecter_sortie(Box::new(move || Box::new(d.clone())));
+    let app = demarrer(journal);
+    let etats = ecouter(&app, "journal-etat");
+    let sorties = ecouter(&app, "pty-output");
+    let debut = std::time::Instant::now();
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    assert!(
+        debut.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        debut.elapsed()
+    );
+    let detail = attendre_etat(&etats, 1, "alerte", 0).await;
+    assert_eq!(detail.as_str(), Some(journal_session::CREATION_TROP_LENTE));
+    ecrire(&app, 1, "echo sans fichier\r", None).await;
+    attendre_sortie(&sorties, 1, "echo sans fichier\r\n").await;
+    pty_close(app.handle().clone(), app.state::<SessionStore>(), 1)
+        .await
+        .unwrap();
+    let mut close = false;
+    for _ in 0..100 {
+        app.state::<JournalSessions>().attendre_le_calme().await;
+        close = index::lire_evenements(&dir, &jeu(&dir).cles)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Evenement::SessionClosed { .. }));
+        if close {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(close, "la création tardive n'a pas été close dans l'index");
 }
 
 /// Relecture de la tâche 5 : le vidage tenait le verrou de l'onglet pendant

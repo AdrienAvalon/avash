@@ -85,6 +85,10 @@ pub const MORCEAU_MAX: usize = 64 * 1024;
 /// Ce que dit l'onglet d'une seconde instance d'Avash, qui n'enregistre pas.
 pub const TENU_PAR_UNE_AUTRE_INSTANCE: &str = "journal tenu par une autre instance d'Avash";
 
+/// Ce que dit l'onglet quand le fichier de la session ne se crée pas à temps.
+pub const CREATION_TROP_LENTE: &str =
+    "création du journal trop lente (disque qui ne répond pas) : cette session n'est pas enregistrée";
+
 /// Ce que dit l'onglet quand les clés ne sont pas chargées à temps.
 pub const EN_ATTENTE_DU_TROUSSEAU: &str =
     "journal en attente du trousseau : cette session n'est pas enregistrée";
@@ -108,6 +112,11 @@ const RAISON_ARRET: &str = "shutdown";
 /// déverrouillage du trousseau restée ouverte au lancement) avant de partir
 /// sans journal (relecture de la tâche 5 : l'attente était sans borne).
 const ATTENTE_GENERATION: Duration = Duration::from_secs(3);
+/// Combien de temps une ouverture de session attend la création de son
+/// fichier (répertoires, en-tête synchronisé) : un disque réseau qui ne
+/// répond plus ne doit pas tenir la session (revue finale de la phase 1,
+/// même esprit que [`ATTENTE_GENERATION`]).
+const ATTENTE_CREATION: Duration = Duration::from_secs(3);
 const PERIODE_SCELLEMENT: Duration = Duration::from_secs(60);
 const PERIODE_PURGE: Duration = Duration::from_hours(24);
 /// La purge du lancement attend un peu : elle relit toute la chaîne et tient
@@ -186,10 +195,31 @@ fn signaler<R: Runtime>(
 
 /// La place qu'un événement occupe dans la file (ses données ; le reste est
 /// borné).
+///
+/// Tout champ que l'appelant remplit compte : la revue finale de la phase 1
+/// a vu un `cmd` compté 128 octets quand il en porte jusqu'à 128 Kio (ligne
+/// et répertoire de 64 Kio chacun). Un front qui en envoie en rafale faisait
+/// alors entrer 1,25 Gio dans la file, et des tranches de 512 Mio dans
+/// l'écrivain, qui jetait au-delà de ses 64 Mio ce qui suivait, `secret`
+/// compris.
 fn taille(e: &Evenement) -> usize {
     match e {
         Evenement::In { data, .. } | Evenement::Out { data, .. } => data.len() + 64,
-        Evenement::Meta { host, alias, .. } => host.len() + alias.len() + 256,
+        Evenement::Cmd { line, cwd, .. } => line.len() + cwd.as_ref().map_or(0, String::len) + 64,
+        Evenement::Note { text, .. } => text.len() + 64,
+        Evenement::Meta {
+            host,
+            alias,
+            user,
+            host_key,
+            ..
+        } => {
+            host.len()
+                + alias.len()
+                + user.as_ref().map_or(0, String::len)
+                + host_key.as_ref().map_or(0, String::len)
+                + 256
+        }
         _ => 128,
     }
 }
@@ -304,7 +334,14 @@ impl JournalVivant {
     /// Clôt le fichier : verdicts de secrets encore en attente, file, puis
     /// `end`. Rend l'identifiant et le sceau final, `None` si la clôture a
     /// échoué (le fichier se relira « tronqué »).
-    fn clore(mut self, raison: &str) -> Option<(String, Sceau)> {
+    fn clore(self, raison: &str) -> Option<(String, Sceau)> {
+        self.clore_et_compter(raison)
+            .map(|(id, sceau, _)| (id, sceau))
+    }
+
+    /// [`JournalVivant::clore`], qui rend aussi le nombre d'événements que
+    /// l'écrivain a dû jeter (ses plafonds atteints).
+    fn clore_et_compter(mut self, raison: &str) -> Option<(String, Sceau, u64)> {
         let t = millis_depuis(self.depart);
         for p in self.detecteur.fin() {
             self.mettre_plage(t, p);
@@ -340,7 +377,7 @@ impl JournalVivant {
                         fin.evenements_perdus
                     );
                 }
-                Some((id, fin.sceau))
+                Some((id, fin.sceau, fin.evenements_perdus))
             }
             Err(e) => {
                 tracing::warn!(
@@ -355,6 +392,12 @@ impl JournalVivant {
     #[cfg(test)]
     pub(crate) fn clore_pour_test(self) {
         assert!(self.clore("closed").is_some(), "clôture refusée");
+    }
+
+    /// Clôture sans index, qui rend ce que l'écrivain a jeté (tests).
+    #[cfg(test)]
+    pub(crate) fn clore_et_compter_pour_test(self) -> u64 {
+        self.clore_et_compter("closed").expect("clôture refusée").2
     }
 }
 
@@ -745,7 +788,19 @@ pub(crate) async fn ouvrir_journal<R: Runtime>(
     };
     let sortie = etat.sortie_injectee();
     let decalage = etat.decalage.clone();
-    let cree = tokio::task::spawn_blocking(move || creer(&ecriture, &decalage, meta, sortie)).await;
+    let mut creation =
+        tokio::task::spawn_blocking(move || creer(&ecriture, &decalage, meta, sortie));
+    let Ok(cree) = tokio::time::timeout(etat.attente_creation, &mut creation).await else {
+        tracing::warn!(onglet, "{CREATION_TROP_LENTE}");
+        signaler(
+            app,
+            onglet,
+            EtatJournal::Alerte,
+            Some(CREATION_TROP_LENTE.to_owned()),
+        );
+        clore_une_creation_tardive(app.clone(), creation, generation.ephemere);
+        return journal;
+    };
     let ecrivain = match cree {
         Ok(Ok(e)) => e,
         Ok(Err(e)) => {
@@ -796,6 +851,39 @@ pub(crate) async fn ouvrir_journal<R: Runtime>(
     }
     signaler(app, onglet, etat_onglet, detail);
     journal
+}
+
+/// Une création abandonnée finit tout de même un jour : son fichier entre
+/// dans l'index et se clôt aussitôt (« cancelled »), plutôt que de rester un
+/// `.avj` inconnu que la vérification dirait « not in index ». Rien n'y est
+/// noté d'autre que son `meta` : la session est partie sans lui.
+fn clore_une_creation_tardive<R: Runtime>(
+    app: AppHandle<R>,
+    creation: tokio::task::JoinHandle<Result<Ecrivain, String>>,
+    ephemere: bool,
+) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(Ok(ecrivain)) = creation.await else {
+            return;
+        };
+        let Some(etat) = app.try_state::<JournalSessions>() else {
+            return;
+        };
+        let id = ecrivain.id().to_owned();
+        let chemin = ecrivain.chemin().to_owned();
+        let synchro = ecrivain.descripteur_de_synchronisation();
+        let mut vivant = JournalVivant::nouveau(ecrivain, 0, EtatJournal::Alerte, None);
+        vivant.ephemere = ephemere;
+        let journal: JournalOnglet = Arc::new(Mutex::new(Some(vivant)));
+        let _ = etat.envoyer(Ordre::Ouverte {
+            id,
+            chemin,
+            synchro,
+            journal: journal.clone(),
+            ephemere,
+        });
+        clore(&app, &journal, RAISON_ANNULATION);
+    });
 }
 
 /// Le décalage horaire local, relu au plus une fois par minute : un
@@ -931,6 +1019,7 @@ pub struct JournalSessions {
     /// fini au lieu de rendre la main sur un arrêt en cours.
     arret: Mutex<()>,
     attente: Duration,
+    attente_creation: Duration,
     periodes: Periodes,
     horloge: Horloge,
     decalage: Arc<Mutex<Option<(Instant, i32)>>>,
@@ -986,6 +1075,7 @@ impl JournalSessions {
             fin: Mutex::new(None),
             arret: Mutex::new(()),
             attente: ATTENTE_GENERATION,
+            attente_creation: ATTENTE_CREATION,
             periodes: Periodes {
                 sceau: PERIODE_SCELLEMENT,
                 purge: PERIODE_PURGE,
@@ -1021,6 +1111,14 @@ impl JournalSessions {
     #[must_use]
     pub(crate) fn avec_attente(mut self, attente: Duration) -> Self {
         self.attente = attente;
+        self
+    }
+
+    /// Attente de la création du fichier choisie (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn avec_attente_creation(mut self, attente: Duration) -> Self {
+        self.attente_creation = attente;
         self
     }
 
@@ -1357,7 +1455,10 @@ fn travailler<R: Runtime>(
         }
         if maintenant >= prochaine_purge {
             if let Some(i) = index.as_mut() {
-                purger(dir, i, horloge());
+                // Les sessions que ce fil écrit encore ne sont jamais purgées,
+                // si vieille que soit leur ouverture.
+                let en_cours = suivies.keys().cloned().collect();
+                purger(dir, i, horloge(), &en_cours);
             }
             prochaine_purge = maintenant + periodes.purge;
         }
@@ -1452,9 +1553,14 @@ fn sceller<R: Runtime>(
     }
 }
 
-fn purger(dir: &Path, index: &mut Index, maintenant: SystemTime) {
+fn purger(
+    dir: &Path,
+    index: &mut Index,
+    maintenant: SystemTime,
+    en_cours: &std::collections::HashSet<String>,
+) {
     let retention = journal::reglages::lire(dir).retention_jours;
-    match journal::purge::purger(dir, index, retention, maintenant) {
+    match journal::purge::purger_sauf(dir, index, retention, maintenant, en_cours) {
         Ok(0) => {}
         Ok(n) => tracing::info!("journal : {n} session(s) de plus de {retention} jours retirée(s)"),
         Err(e) => tracing::warn!("journal : purge impossible : {e:#}"),
