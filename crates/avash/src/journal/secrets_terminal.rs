@@ -737,7 +737,7 @@ fn texte_comparable(edite: &str, tronque: bool) -> Option<&str> {
 /// Relectures des tours 3 et 4 : une CSI acceptée sur toute finale avalait
 /// la lettre qui suit Alt+[, ou un code PIN (`ESC [ 1234 a`), et une chaîne
 /// `ESC ] … BEL` tapée d'un bloc avalait tout ce qu'elle contenait.
-fn longueur_sequence_entree(s: &[u8]) -> Option<usize> {
+pub(crate) fn longueur_sequence_entree(s: &[u8]) -> Option<usize> {
     match *s.get(1)? {
         b'[' => {
             let mut j = 2;
