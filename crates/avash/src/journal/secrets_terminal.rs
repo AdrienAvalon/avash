@@ -18,15 +18,15 @@
 //!    sortie : un caractère imprimable s'ajoute ; Retour arrière et `ESC[nD`
 //!    reculent (modèle « on tronque au curseur ») ; CR vide la ligne (les
 //!    redessins de readline envoient CR, invite, texte ; un CR suivi de LF
-//!    clôt la ligne telle qu'elle était) ; LF passe à la ligne
-//!    suivante ; les séquences ANSI sont retirées (le contenu des chaînes
-//!    OSC, DCS, APC, PM et SOS est avalé jusqu'à `ESC \\` ou BEL) ; le texte entre sauvegarde
-//!    et restauration du curseur (`ESC 7`/`ESC 8`, `ESC[s`/`ESC[u` sans
-//!    paramètre, jamais `CSI ? s` ni `CSI > n u` du clavier kitty) est exclu,
-//!    ainsi que tout texte dessiné après un positionnement absolu du curseur
-//!    (`CSI H`, `f`, `d`, `G`) jusqu'au prochain CR/LF ou à la restauration :
-//!    barre d'état de tmux (qui se dessine par positionnement absolu),
-//!    messages du noyau. `CSI P` (effacement de caractères) n'est pas modélisé.
+//!    clôt la ligne telle qu'elle était) ; LF passe à la ligne suivante. Les
+//!    séquences ANSI sont retirées : le contenu des chaînes OSC, DCS, APC, PM
+//!    et SOS est avalé jusqu'à `ESC \` ou BEL, et comme dans xterm.js un ESC
+//!    d'une autre séquence, CAN ou SUB l'interrompt. Le texte entre
+//!    sauvegarde et restauration du curseur (`ESC 7`/`ESC 8`, `ESC[s`/`ESC[u`
+//!    sans paramètre, jamais `CSI ? s` ni `CSI > n u` du clavier kitty) est
+//!    exclu, ainsi que tout texte dessiné après un positionnement absolu du
+//!    curseur (`CSI H`, `f`, `d`, `G`) jusqu'au prochain CR/LF ou à la
+//!    restauration : barre d'état de tmux, messages du noyau.
 //! 2. **Texte tapé édité.** Le texte de la ligne en cours, avec Retour
 //!    arrière, Ctrl+U et Ctrl+W appliqués. La ligne est « en écho » dès que,
 //!    lors de l'arrivée d'une sortie ou à l'Entrée, la ligne affichée se
@@ -34,34 +34,40 @@
 //!    vide). Ce n'est pas la présence d'un caractère isolé qui compte. Chaque
 //!    frappe imprimable remet l'écho à zéro : il doit être revu après la
 //!    DERNIÈRE frappe (il reste acquis à travers les touches de contrôle,
-//!    Tab par exemple).
-//! 3. **Fermeture de ligne** (Entrée, Alt+Entrée, Ctrl+C, Ctrl+D) : invite reconnue =
-//!    `Prompt` tout de suite, même avec des étoiles en écho ; sinon écho vu =
-//!    commande ordinaire ; sinon la ligne est « en attente » et son verdict
-//!    est différé jusqu'au prochain `entree`, à 4 Kio de sortie, ou à `fin` :
-//!    un écho tardif la blanchit seulement si, dans la sortie venue après
-//!    l'Entrée, la **première ligne affichée non vide** se termine par le
-//!    texte tapé (close par CR/LF, ou courante au moment du verdict). Pour
-//!    les lignes suivantes d'un collage, c'est la première ligne non vide
-//!    après la ligne d'écho précédente. Aucune recherche plus loin ; sinon
-//!    c'est un `NoEcho`. Un redessin d'invite avant l'écho (zsh, fish)
-//!    convient : la ligne finit par la commande.
+//!    Tab par exemple). Un effacement alors que l'écho n'a pas été revu clôt
+//!    tout de suite la plage en cours comme secret (`Prompt` si une invite a
+//!    été vue sur la ligne, sinon `NoEcho`) : un texte effacé ne peut plus
+//!    être blanchi par l'écho de ce qui le remplace. La ligne continue dans
+//!    une nouvelle plage.
+//! 3. **Fermeture de ligne** (Entrée, Alt+Entrée, Ctrl+C, Ctrl+D) : invite
+//!    reconnue = `Prompt` tout de suite, même avec des étoiles en écho ;
+//!    sinon écho vu = commande ordinaire ; sinon la ligne est « en attente »
+//!    et son verdict est différé jusqu'au prochain `entree`, à 4 Kio de
+//!    sortie, ou à `fin` : un écho tardif la blanchit seulement si, dans la
+//!    sortie venue après l'Entrée, la **première ligne affichée non vide** se
+//!    termine par le texte tapé (close par CR/LF, ou courante au moment du
+//!    verdict). Pour les lignes suivantes d'un collage, c'est la première
+//!    ligne non vide après la ligne d'écho précédente. Aucune recherche plus
+//!    loin ; sinon c'est un `NoEcho`. Un redessin d'invite avant l'écho (zsh,
+//!    fish) convient : la ligne finit par la commande.
 //! 4. **Invite.** Un mot clé (`password`, `passphrase`, `mot de passe`,
 //!    `passwort`, `contraseña`, `pin` en mot entier) n'importe où dans la
 //!    dernière ligne affichée, qui finit par `:` (espaces et guillemets de
 //!    fin tolérés), évaluée à chaque bloc de sortie tant que la ligne est
 //!    ouverte, sauf si la ligne affichée se termine par le texte tapé (c'est
-//!    alors l'écho d'une commande qui parle de mot de passe). Une invite dans une
-//!    langue inconnue n'est pas reconnue : elle repose sur la voie sans écho.
+//!    alors l'écho d'une commande qui parle de mot de passe). Une invite
+//!    d'une langue inconnue n'est pas reconnue : elle repose sur la voie
+//!    sans écho.
 //! 5. **`fin`** tranche les lignes en attente, puis ferme la ligne encore
 //!    ouverte (tapée sans Entrée : onglet fermé, connexion perdue) avec les
 //!    mêmes règles, sans attente puisqu'aucun écho ne peut plus venir.
-//! 6. **Frappes.** Une séquence d'échappement tapée n'est avalée que complète
-//!    et bien formée dans son événement (voir `longueur_sequence_entree`) ;
-//!    sinon seul ESC est ignoré et la suite compte comme tapée (Alt+touche,
-//!    Alt+Entrée ferme la ligne). Une ligne de plus de `2 * LIGNE_MAX` octets
-//!    (clé PEM, jeton collé) garde sa plage entière ; seul le texte comparé
-//!    à l'écho est réduit à sa queue.
+//! 6. **Frappes.** Seules les séquences de touche qu'envoie le clavier de
+//!    xterm.js sont avalées, complètes dans leur événement (voir
+//!    `longueur_sequence_entree`) ; tout autre ESC est ignoré seul et la
+//!    suite compte comme tapée (Alt+touche, chaînes `ESC ]` et `ESC P`).
+//!    Une ligne de plus de `2 * LIGNE_MAX` octets (clé PEM, jeton collé)
+//!    garde sa plage entière ; seul le texte comparé à l'écho est réduit à
+//!    sa queue.
 //!
 //! # Faux positifs connus (voulus)
 //!
@@ -69,7 +75,8 @@
 //! une fuite définitive. Sont marqués à tort :
 //!
 //! - une saisie en avance sur son écho au point de tomber dans le prochain
-//!   `entree` avant que le serveur n'ait répondu ;
+//!   `entree` avant que le serveur n'ait répondu, ou corrigée (Retour
+//!   arrière) avant l'arrivée de son écho ;
 //! - une commande dont l'écho n'est pas redessiné en fin de ligne affichée :
 //!   applications plein écran (vim, less), édition au milieu de la ligne
 //!   (flèches, non modélisées dans le texte édité), effacement de
@@ -77,31 +84,36 @@
 //!   d'une longue commande que readline redessine par CR ;
 //! - les redessins par positionnement absolu : rafraîchissement de la barre
 //!   d'état de tmux qui tombe entre une frappe et son écho, et surtout
-//!   OpenSSH pour Windows (`ConPTY`), qui repeint la ligne par `CSI H` au lieu
-//!   de l'écrire : une session vers Windows marque beaucoup de commandes ;
+//!   OpenSSH pour Windows (`ConPTY`), qui repeint la ligne par `CSI H` au
+//!   lieu de l'écrire : une session vers Windows marque beaucoup de
+//!   commandes ;
+//! - les réponses du terminal passées par l'entrée (couleur OSC 11, souris
+//!   SGR, focus `CSI I`/`CSI O`) : leurs octets comptent comme tapés ;
 //! - la deuxième commande d'un collage séparée de la première par une ligne
 //!   de sortie ;
 //! - un caractère effacé reste dans la plage d'octets.
 //!
 //! # Faux négatifs résiduels connus
 //!
-//! Le seul chemin connu est le **blanchiment par coïncidence** : un secret
-//! tapé sans écho est pris pour une commande si, par hasard, la ligne
-//! affichée (pendant la saisie) ou la première ligne non vide après l'Entrée
-//! (écho tardif) se termine par le même texte. Le risque est réel pour un
-//! secret court (code PIN) tapé à une invite d'une langue inconnue, donc non
-//! reconnue, suivi d'une sortie asynchrone qui finit par ces chiffres
-//! (compteur, horloge, journal). Une invite reconnue n'a pas ce risque : elle
-//! marque la saisie même avec écho. Deux cas voisins, d'un caractère au
-//! plus : Alt+[ suivi d'une majuscule dans le même événement est pris pour
-//! une flèche ou une touche de fonction (octets identiques), de même que
-//! Alt+Maj+O suivi d'une majuscule (SS3).
+//! - **Blanchiment par coïncidence** : un secret tapé sans écho est pris
+//!   pour une commande si, par hasard, la ligne affichée (après sa dernière
+//!   frappe) ou la première ligne non vide après l'Entrée (écho tardif) se
+//!   termine par le même texte. Le risque est réel pour un secret court
+//!   (code PIN) tapé à une invite d'une langue inconnue, donc non reconnue,
+//!   suivi d'une sortie asynchrone qui finit par ces caractères (compteur,
+//!   horloge, journal). Une invite reconnue n'a pas ce risque : elle marque
+//!   la saisie même avec écho.
+//! - **Séquences de touche ambiguës** : Alt+[ suivi, dans le même
+//!   événement, de 0 à 8 chiffres ou `;` puis d'une des finales
+//!   `A-F H P-S Z ~ u` a les octets exacts d'une touche (`ESC [ 12 ~` est
+//!   F2... ou Alt+[ puis « 12~ ») ; de même Alt+Maj+O suivi d'une des
+//!   lettres `A-D F H P-S`. Ces caractères (au plus dix) sont avalés comme
+//!   touche. Hors de ces formes, tout caractère qui suit un ESC est compté.
 
 use super::OrigineSecret;
 
 /// Queue du texte tapé gardée pour la comparaison à l'écho quand une ligne
-/// dépasse le double de cette taille (collage). Borne aussi la recherche de
-/// la fin d'une chaîne de contrôle tapée.
+/// dépasse le double de cette taille (collage).
 const LIGNE_MAX: usize = 4096;
 /// Sortie gardée après une Entrée sans écho : au-delà, on tranche.
 const APRES_ENTREE_MAX: usize = 4096;
@@ -204,6 +216,10 @@ impl Echappement {
                         self.decoree = true;
                     }
                     ' '..='?' => self.decoree = true,
+                    // CAN et SUB interrompent la séquence, ESC en commence
+                    // une autre (comme xterm.js).
+                    '\x18' | '\x1a' => self.etat = Etat::Aucun,
+                    '\x1b' => self.etat = Etat::Debut,
                     '@'..='~' => {
                         self.etat = Etat::Aucun;
                         return match c {
@@ -220,15 +236,24 @@ impl Echappement {
             }
             Etat::Chaine => {
                 self.etat = match c {
-                    '\x07' => Etat::Aucun,
+                    '\x07' | '\x18' | '\x1a' => Etat::Aucun,
                     '\x1b' => Etat::ChaineEsc,
                     _ => Etat::Chaine,
                 };
                 Pas::Sequence
             }
             Etat::ChaineEsc => {
-                self.etat = if c == '\\' { Etat::Aucun } else { Etat::Chaine };
-                Pas::Sequence
+                if c == '\\' {
+                    self.etat = Etat::Aucun;
+                    return Pas::Sequence;
+                }
+                // Relecture du tour 4 : une chaîne jamais terminée (`cat`
+                // d'un binaire contenant `ESC P`) aveuglait le détecteur pour
+                // toute la suite. Comme xterm.js, un ESC qui n'est pas suivi
+                // de `\` clôt la chaîne et commence une nouvelle séquence,
+                // dont ce caractère est le deuxième octet.
+                self.etat = Etat::Debut;
+                self.avance(c)
             }
             Etat::Un => {
                 self.etat = Etat::Aucun;
@@ -397,18 +422,21 @@ impl DetecteurSecrets {
             match c {
                 // Entrée, Ctrl+C, Ctrl+D ferment la ligne en cours.
                 '\r' | '\n' | '\x03' | '\x04' => plages.extend(self.fermer_ligne(false)),
-                // Retour arrière : le texte édité recule, la plage non (un
-                // caractère effacé peut être un bout de mot de passe).
+                // Retour arrière : le texte édité recule. Un texte effacé sans
+                // avoir été vu en écho est d'abord clos comme secret.
                 '\x7f' | '\x08' => {
+                    plages.extend(self.clore_avant_effacement());
                     self.edite.pop();
                 }
                 '\x15' => {
+                    plages.extend(self.clore_avant_effacement());
                     self.edite.clear();
                     // Toute la ligne est effacée : la queue gardée redevient
                     // le texte entier.
                     self.edite_tronque = false;
                 }
                 '\x17' => {
+                    plages.extend(self.clore_avant_effacement());
                     let sans_blancs = self.edite.trim_end().len();
                     self.edite.truncate(sans_blancs);
                     while self
@@ -505,9 +533,42 @@ impl DetecteurSecrets {
         self.dernier_evenement = Some((seq, taille as u64));
     }
 
+    /// Effacement (Retour arrière, Ctrl+U, Ctrl+W) alors que l'écho n'a pas
+    /// été vu après la dernière frappe : la plage en cours est close tout de
+    /// suite comme secret, et la ligne repart d'une nouvelle plage.
+    ///
+    /// Relecture du tour 4 : un mot de passe tapé sans Entrée à une invite
+    /// inconnue, le programme s'arrête, Ctrl+U vide le texte édité, puis `ls`
+    /// tapé en écho blanchissait toute la ligne, mot de passe compris : le
+    /// texte effacé n'était plus comparé à rien. Une frappe rapide corrigée
+    /// avant l'arrivée de son écho devient un faux positif, accepté.
+    fn clore_avant_effacement(&mut self) -> Option<PlageSecrete> {
+        if self.echo_vu || self.nb_tapes == 0 {
+            return None;
+        }
+        let (from_seq, from_byte) = self.debut.take()?;
+        let to_byte = self.fin;
+        self.nb_tapes = 0;
+        self.fin = 0;
+        self.octets_avant_evenement = 0;
+        // `invite_vue` reste acquise pour la suite de la même ligne.
+        Some(PlageSecrete {
+            from_seq,
+            from_byte,
+            to_byte,
+            origine: if self.invite_vue {
+                OrigineSecret::Prompt
+            } else {
+                OrigineSecret::NoEcho
+            },
+        })
+    }
+
     fn frappe(&mut self, seq: u64, c: char, debut_car: u64, fin_car: u64) {
         if self.nb_tapes == 0 {
-            self.invite_vue = invite_de_mot_de_passe(&self.affichage);
+            // `|=` : une invite vue plus tôt sur la ligne (avant un
+            // effacement qui a clos une plage) vaut pour la suite.
+            self.invite_vue |= invite_de_mot_de_passe(&self.affichage);
             self.debut = Some((seq, debut_car));
             self.octets_avant_evenement = 0;
         }
@@ -627,55 +688,35 @@ fn texte_comparable(edite: &str, tronque: bool) -> Option<&str> {
     assez.then_some(tape)
 }
 
-/// Longueur d'une séquence d'échappement tapée au début de `s` (qui commence
-/// par ESC), ou `None` si ce n'est pas une séquence complète et valide :
-/// l'appelant ignore alors le seul ESC et compte la suite comme tapée.
+/// Longueur d'une séquence de touche au début de `s` (qui commence par ESC),
+/// ou `None` si ce n'est pas une touche : l'appelant ignore alors le seul ESC
+/// et compte la suite comme tapée (Alt+touche ; Alt+Entrée, `ESC` puis CR,
+/// ferme donc la ligne comme Entrée).
 ///
-/// Relecture du tour 3 : `ESC [` suivi d'une lettre (Alt+[ puis la frappe
-/// suivante, ou Échap puis la saisie) était pris pour une CSI et la lettre,
-/// peut-être le premier caractère d'un secret, était avalée. Une CSI n'est
-/// reconnue que bien formée : paramètres `0-9;:?<=>`, intermédiaires, puis
-/// une finale ; sans paramètre, la finale doit être une majuscule (flèches,
-/// Origine, Fin, F1 à F4, Maj+Tab, focus), seules envoyées par un clavier.
-/// De même `ESC O` n'est une SS3 que suivi d'une majuscule, et une chaîne
-/// (`ESC ]`, `ESC P`, `ESC _`, `ESC ^`, `ESC X`, réponses du terminal) n'est
-/// avalée que si elle se termine dans l'événement et en moins de
-/// `LIGNE_MAX` octets. Tout autre `ESC x` est Alt+x : `x` est tapé, et
-/// Alt+Entrée (`ESC \r`) ferme la ligne comme Entrée.
+/// Seules les séquences qu'envoie le clavier de xterm.js sont reconnues :
+/// CSI de paramètres `0-9;` (8 au plus) et de finale `A B C D E F H P Q R S
+/// Z ~ u` (flèches, Origine, Fin, F1 à F12, Suppr, Maj+Tab, clavier kitty),
+/// et SS3 (`ESC O` suivi de `A-D F H P-S`). Une chaîne (`ESC ]`, `ESC P`)
+/// n'est jamais une touche : ses octets comptent comme tapés, une réponse du
+/// terminal (couleur OSC 11) n'est alors qu'un faux positif.
+///
+/// Relectures des tours 3 et 4 : une CSI acceptée sur toute finale avalait
+/// la lettre qui suit Alt+[, ou un code PIN (`ESC [ 1234 a`), et une chaîne
+/// `ESC ] … BEL` tapée d'un bloc avalait tout ce qu'elle contenait.
 fn longueur_sequence_entree(s: &[u8]) -> Option<usize> {
     match *s.get(1)? {
         b'[' => {
             let mut j = 2;
-            while s
-                .get(j)
-                .is_some_and(|b| matches!(b, b'0'..=b'9' | b';' | b':' | b'?' | b'<' | b'=' | b'>'))
-            {
+            while j < 2 + 8 && s.get(j).is_some_and(|b| b.is_ascii_digit() || *b == b';') {
                 j += 1;
             }
-            let avec_parametres = j > 2;
-            while s.get(j).is_some_and(|b| (0x20..=0x2f).contains(b)) {
-                j += 1;
-            }
-            let finale = *s.get(j)?;
-            let valide = if avec_parametres {
-                (0x40..=0x7e).contains(&finale)
-            } else {
-                finale.is_ascii_uppercase()
-            };
-            valide.then_some(j + 1)
+            matches!(
+                s.get(j)?,
+                b'A'..=b'F' | b'H' | b'P'..=b'S' | b'Z' | b'~' | b'u'
+            )
+            .then_some(j + 1)
         }
-        b'O' => s.get(2).is_some_and(u8::is_ascii_uppercase).then_some(3),
-        b']' | b'P' | b'_' | b'^' | b'X' => {
-            let mut j = 2;
-            while j < LIGNE_MAX {
-                match *s.get(j)? {
-                    0x07 => return Some(j + 1),
-                    0x1b if s.get(j + 1) == Some(&b'\\') => return Some(j + 2),
-                    _ => j += 1,
-                }
-            }
-            None
-        }
+        b'O' => matches!(s.get(2)?, b'A'..=b'D' | b'F' | b'H' | b'P'..=b'S').then_some(3),
         _ => None,
     }
 }
@@ -812,18 +853,105 @@ mod tests {
 
     #[test]
     fn un_retour_arriere_ne_casse_pas_la_plage() {
+        // Depuis le tour 5, l'effacement d'un texte sans écho clôt sa plage
+        // sur-le-champ ; la suite de la ligne en ouvre une autre.
         let mut d = DetecteurSecrets::new();
         d.sortie("something> ");
-        d.entree(1, "abc");
-        d.entree(2, "\x7f");
+        assert_eq!(d.entree(1, "abc"), vec![]);
+        let effacee = d.entree(2, "\x7f");
+        assert_eq!(
+            effacee,
+            vec![PlageSecrete {
+                from_seq: 1,
+                from_byte: 0,
+                to_byte: 3,
+                origine: OrigineSecret::NoEcho,
+            }]
+        );
         d.entree(3, "d");
         assert_eq!(d.entree(4, "\r"), vec![]);
-        let plages = d.fin();
-        assert_eq!(plages.len(), 1);
-        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
-        assert_eq!((plages[0].from_seq, plages[0].from_byte), (1, 0));
-        // « abc » (3) + Retour arrière (1) + « d » (1) = 5 octets.
-        assert_eq!(plages[0].to_byte, 5);
+        assert_eq!(
+            d.fin(),
+            vec![PlageSecrete {
+                from_seq: 3,
+                from_byte: 0,
+                to_byte: 1,
+                origine: OrigineSecret::NoEcho,
+            }]
+        );
+    }
+
+    #[test]
+    fn un_secret_efface_puis_une_commande_en_echo_reste_un_secret() {
+        // Relecture du tour 4 : mot de passe tapé sans Entrée à une invite
+        // inconnue, le programme s'arrête, puis Ctrl+U (ou Ctrl+W, ou des
+        // Retour arrière) vide le texte édité et `ls` tapé en écho blanchissait
+        // toute la ligne, mot de passe compris.
+        for effacement in ["\x15", "\x17", "\x7f\x7f\x7f\x7f\x7f\x7f\x7f"] {
+            let mut s = Session::default();
+            s.sortie("Hasło: ");
+            s.entree(1, "hunter2");
+            s.sortie("\r\ntimeout\r\n$ ");
+            s.entree(2, effacement);
+            for (i, c) in "ls".chars().enumerate() {
+                s.entree(3 + i as u64, &c.to_string());
+                s.sortie(&c.to_string());
+            }
+            s.entree(9, "\r");
+            s.sortie("\r\nfichier\r\n$ ");
+            assert_eq!(
+                s.fin(),
+                vec![PlageSecrete {
+                    from_seq: 1,
+                    from_byte: 0,
+                    to_byte: 7,
+                    origine: OrigineSecret::NoEcho,
+                }],
+                "{effacement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_secret_efface_a_une_invite_reconnue_reste_un_prompt() {
+        let mut s = Session::default();
+        s.sortie("Password: ");
+        s.entree(1, "hunter2");
+        s.entree(2, "\x15");
+        s.entree(3, "vrai");
+        s.entree(4, "\r");
+        assert_eq!(
+            s.fin(),
+            vec![
+                PlageSecrete {
+                    from_seq: 1,
+                    from_byte: 0,
+                    to_byte: 7,
+                    origine: OrigineSecret::Prompt,
+                },
+                PlageSecrete {
+                    from_seq: 3,
+                    from_byte: 0,
+                    to_byte: 4,
+                    origine: OrigineSecret::Prompt,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn une_commande_en_echo_corrigee_par_retour_arriere_n_est_pas_un_secret() {
+        let mut s = Session::default();
+        s.sortie("$ ");
+        for (i, c) in "lss".chars().enumerate() {
+            s.entree(1 + i as u64, &c.to_string());
+            s.sortie(&c.to_string());
+        }
+        s.entree(5, "\x7f");
+        s.sortie("\x08\x1b[K");
+        s.entree(6, "\r");
+        s.sortie("\r\nfichier\r\n$ ");
+        assert_eq!(s.fin(), vec![]);
     }
 
     #[test]
@@ -1001,16 +1129,65 @@ mod tests {
 
     #[test]
     fn les_sequences_valides_du_clavier_ne_sont_pas_des_frappes() {
-        // Flèche avec modificateur, souris SGR (finale minuscule après
-        // paramètres), réponse OSC de couleur, touche SS3 : rien de tapé.
+        // Touches qu'envoie xterm.js : flèches (avec modificateur), SS3,
+        // Maj+Tab, Suppr, F5 avec Maj, clavier kitty : rien de tapé.
         let mut s = Session::default();
         s.sortie("Password: ");
-        let prefixe = "\x1b[1;5D\x1b[<0;10;5m\x1b]11;rgb:0000/0000/0000\x07\x1bOA\x1b[Z";
+        let prefixe = "\x1b[A\x1b[1;5D\x1bOA\x1bOP\x1b[Z\x1b[3~\x1b[15;2~\x1b[13u";
         s.entree(1, &format!("{prefixe}x\r"));
         let plages = s.fin();
         assert_eq!(plages.len(), 1);
         let debut = prefixe.len() as u64;
         assert_eq!((plages[0].from_byte, plages[0].to_byte), (debut, debut + 1));
+    }
+
+    #[test]
+    fn une_csi_a_finale_inconnue_ne_cache_pas_un_code_pin() {
+        // Relecture du tour 4 : toute finale était acceptée après des
+        // paramètres, `ESC [ 1234 a` (Alt+[ puis le PIN) avalait le PIN.
+        let mut s = Session::default();
+        s.sortie("Hasło: ");
+        s.entree(1, "\x1b[1234a\r");
+        let plages = s.fin();
+        assert_eq!(plages.len(), 1);
+        assert_eq!((plages[0].from_byte, plages[0].to_byte), (1, 7));
+    }
+
+    #[test]
+    fn une_chaine_osc_tapee_est_une_frappe() {
+        // Le clavier n'envoie jamais de chaîne : `ESC ] secret BEL` tapé dans
+        // un seul événement est couvert (une réponse du terminal à une
+        // requête de couleur n'est plus qu'un faux positif).
+        let mut s = Session::default();
+        s.sortie("Hasło: ");
+        s.entree(1, "\x1b]secret\x07\r");
+        let plages = s.fin();
+        assert_eq!(plages.len(), 1);
+        assert_eq!((plages[0].from_byte, plages[0].to_byte), (1, 8));
+    }
+
+    #[test]
+    fn une_chaine_de_controle_inachevee_en_sortie_n_aveugle_pas_le_detecteur() {
+        // Relecture du tour 4 : un `cat` de binaire contenant `ESC P` sans ST
+        // avalait toute la suite. Comme xterm.js, un ESC qui n'est pas suivi
+        // de `\` clôt la chaîne et commence une séquence ; CAN et SUB
+        // l'interrompent.
+        for (chaine, invite) in [
+            ("\x1bPgarbage", "\x1b[?2004h$ "),
+            ("\x1b_junk\x18", "$ "),
+            ("\x1b]0;titre\x1a", "$ "),
+        ] {
+            let mut s = Session::default();
+            s.sortie(chaine);
+            s.sortie(invite);
+            for (i, c) in "ls".chars().enumerate() {
+                s.entree(1 + i as u64, &c.to_string());
+                s.sortie(&c.to_string());
+            }
+            s.entree(5, "\r");
+            s.sortie("\r\nfichier\r\n$ ");
+            assert_eq!(s.fin(), vec![], "{chaine:?}");
+        }
     }
 
     #[test]
