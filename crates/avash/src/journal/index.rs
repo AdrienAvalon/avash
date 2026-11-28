@@ -31,7 +31,9 @@
 //! alerte (relecture de la tâche 3, 28 novembre 2026). Quand le jeu de clés
 //! vit dans le trousseau, déjà dans le périmètre de confiance, l'index y
 //! range donc sa **tête** (compte [`COMPTE_TETE`]) : identifiant du fichier
-//! d'index, nom, heure, et sceau. Elle est mise à jour à chaque clôture de
+//! d'index, heure, et sceau. Pas son nom : `index.avj` aujourd'hui, il en
+//! changera en tournant, et une alerte qui désignerait le `index.avj` du
+//! lancement suivant montrerait un fichier bien présent. Elle est mise à jour à chaque clôture de
 //! session, à chaque rotation et à l'arrêt ([`Index::fermer`]). La
 //! vérification signale un index que la chaîne sur le disque n'atteint plus
 //! (absent, ou plus court que la tête) ; l'ouverture suivante, qui va
@@ -42,9 +44,16 @@
 //! - avec le trousseau : les événements d'index postérieurs à la dernière
 //!   tête rangée, soit les ouvertures et sceaux depuis la dernière clôture de
 //!   session, la dernière rotation ou le dernier arrêt propre ;
-//! - sous phrase de passe ou avec une clé éphémère (pas de trousseau) : tout
-//!   le dernier lancement, dont l'index courant peut être coupé ou supprimé
-//!   sans trace ;
+//! - sous phrase de passe ou avec une clé éphémère (pas de trousseau),
+//!   aucune ancre hors du disque. Ce qui se voit encore : `index.avj`
+//!   supprimé alors que des index tournés existent (`missing`), un index
+//!   tourné supprimé, raccourci ou hors de la chaîne, et toute session que
+//!   l'index connaît mais que le disque n'a plus. Ce qui ne se voit pas :
+//!   l'index courant coupé net sur une limite de lot (donc tout le dernier
+//!   lancement, ses sessions supprimées avec lui), le tout premier
+//!   `index.avj` supprimé, et un **retour en arrière** de la chaîne : les
+//!   index les plus récents supprimés et un ancien tourné renommé en
+//!   `index.avj` donnent une chaîne cohérente, simplement plus courte ;
 //! - et dans tous les cas, quiconque détient la clé maîtresse peut tout
 //!   réécrire (conception, 6.3).
 //!
@@ -85,7 +94,7 @@ const TOLERANCE_META: u64 = 60;
 
 /// Raisons d'alerte au niveau de la chaîne d'index.
 const PLUS_COURT_QUE_LA_TETE: &str = "index shorter than the head recorded in the keyring";
-const TETE_INTROUVABLE: &str = "index named by the keyring head is missing";
+const TETE_INTROUVABLE: &str = "no index file carries the id recorded as head in the keyring";
 
 /// Pourquoi [`Index::ouvrir`] ne rend pas d'index.
 #[derive(Debug)]
@@ -127,11 +136,9 @@ impl From<anyhow::Error> for ErreurIndex {
 /// disque doit atteindre au moins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Tete {
-    /// Identifiant (`index_opened`) du fichier d'index.
+    /// Identifiant (`index_opened`) du fichier d'index : seul repère stable,
+    /// son nom changeant en tournant.
     pub(super) index: String,
-    /// Son nom au moment où la tête a été rangée (indicatif : il change en
-    /// tournant).
-    pub(super) file: String,
     pub(super) ts: String,
     pub(super) seq: u64,
     pub(super) chain: String,
@@ -163,7 +170,8 @@ pub(super) fn lire_tete(provenance: Provenance) -> Option<Tete> {
 #[derive(Debug, Clone)]
 struct Ecart {
     index: String,
-    file: String,
+    /// Le nom de l'index trouvé, absent s'il manque.
+    file: Option<String>,
     seq: u64,
     found: Option<u64>,
 }
@@ -235,19 +243,88 @@ fn verrouiller(dir: &Path) -> Result<std::fs::File, ErreurIndex> {
     let f = options
         .open(&chemin)
         .with_context(|| format!("ouverture de {}", chemin.display()))?;
-    match f.try_lock() {
+    match essayer_le_verrou(&f) {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(ErreurIndex::TenuParUneAutreInstance),
-        // Un système de fichiers sans verrous (certains partages réseau) :
-        // mieux vaut enregistrer sans garde que ne rien enregistrer.
-        Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
-            tracing::warn!("journal : verrou d'instance non pris en charge ici : {e}");
+        // Un système de fichiers sans verrous (NFS sans gestionnaire de
+        // verrous, certains partages) : mieux vaut enregistrer sans garde que
+        // ne rien enregistrer.
+        Err(std::fs::TryLockError::Error(e)) if verrou_impossible_ici(&e) => {
+            tracing::warn!(
+                "journal : verrou d'instance impossible sur ce système de fichiers, enregistrement sans garde : {e}"
+            );
             Ok(f)
         }
         Err(std::fs::TryLockError::Error(e)) => Err(ErreurIndex::Autre(
             anyhow::Error::new(e).context(format!("verrou de {}", chemin.display())),
         )),
     }
+}
+
+/// Combien de fois, et à quel intervalle, un verrou occupé est réessayé avant
+/// de conclure à une autre instance : une demi-seconde au plus, au lancement.
+const ESSAIS_VERROU: u32 = 50;
+const ATTENTE_VERROU: Duration = Duration::from_millis(10);
+
+/// `try_lock`, réessayé brièvement tant que le verrou est occupé.
+///
+/// Un `flock` appartient au descripteur ouvert, et un processus enfant en
+/// hérite une copie entre son `fork` et son `exec` (`O_CLOEXEC` ne la ferme
+/// qu'à l'`exec`) : un index fermé puis rouvert pendant qu'un autre fil lance
+/// un processus (le sidecar RDP, un `ssh`) trouvait son propre verrou encore
+/// tenu, et se croyait doublé par une seconde instance. Vu en lançant la
+/// suite de tests entière, où d'autres tests lancent des processus en
+/// parallèle (relecture de la tâche 3, deuxième tour). Une vraie seconde
+/// instance, elle, tient le verrou bien plus longtemps que ces quelques
+/// millisecondes.
+fn essayer_le_verrou(f: &std::fs::File) -> std::result::Result<(), std::fs::TryLockError> {
+    let mut essai = 1;
+    loop {
+        match f.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if essai < ESSAIS_VERROU => {
+                essai += 1;
+                std::thread::sleep(ATTENTE_VERROU);
+            }
+            autre => return autre,
+        }
+    }
+}
+
+/// Le système de fichiers ne sait pas verrouiller : `Unsupported`, ou
+/// `ENOLCK` (NFS sans `lockd`, que Rust ne range dans aucune catégorie
+/// stable). `WouldBlock`, lui, n'arrive jamais ici : il dit qu'une autre
+/// instance tient le verrou.
+pub(super) fn verrou_impossible_ici(e: &std::io::Error) -> bool {
+    // Valeur d'`ENOLCK` : 37 sous Linux (hors MIPS, SPARC, où elle diffère et
+    // tombe alors dans l'erreur générale), 77 sous macOS et les BSD.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "mips", target_arch = "mips64", target_arch = "sparc64"))
+    ))]
+    const ENOLCK: Option<i32> = Some(37);
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    const ENOLCK: Option<i32> = Some(77);
+    #[cfg(not(any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(target_arch = "mips", target_arch = "mips64", target_arch = "sparc64"))
+        ),
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    const ENOLCK: Option<i32> = None;
+    e.kind() == std::io::ErrorKind::Unsupported || (ENOLCK.is_some() && e.raw_os_error() == ENOLCK)
 }
 
 impl Index {
@@ -427,7 +504,6 @@ impl Index {
         }
         let tete = Tete {
             index: self.id_courant.clone(),
-            file: NOM_INDEX.to_owned(),
             ts: ts_iso(SystemTime::now()),
             seq: sceau.seq,
             chain: data_encoding::HEXLOWER.encode(&sceau.chain),
@@ -493,12 +569,9 @@ impl Index {
         };
         let ecart = tete.and_then(|t| {
             let trouve = match &relu {
-                Some((Some(id), sceau)) if *id == t.index => Some((
-                    precedent
-                        .as_ref()
-                        .map_or(t.file.clone(), |(n, _)| n.clone()),
-                    sceau.seq,
-                )),
+                Some((Some(id), sceau)) if *id == t.index => {
+                    precedent.as_ref().map(|(n, _)| (n.clone(), sceau.seq))
+                }
                 _ => {
                     let fichiers = tous.get_or_insert_with(|| lire_tous(&self.dir, &self.cles));
                     chercher_index(fichiers, &t.index)
@@ -508,13 +581,13 @@ impl Index {
                 Some((_, seq)) if seq >= t.seq => None,
                 Some((nom, seq)) => Some(Ecart {
                     index: t.index,
-                    file: nom,
+                    file: Some(nom),
                     seq: t.seq,
                     found: Some(seq),
                 }),
                 None => Some(Ecart {
                     index: t.index,
-                    file: t.file,
+                    file: None,
                     seq: t.seq,
                     found: None,
                 }),
@@ -522,7 +595,8 @@ impl Index {
         });
         if let Some(e) = &ecart {
             tracing::warn!(
-                "journal : l'index {} n'atteint plus la tête rangée dans le trousseau (lot {}, trouvé {:?})",
+                "journal : l'index {} ({:?}) n'atteint plus la tête rangée dans le trousseau (lot {}, trouvé {:?})",
+                e.index,
                 e.file,
                 e.seq,
                 e.found
@@ -885,21 +959,22 @@ fn lire_chaine(dir: &Path, cles: &[CleMaitresse], tete: Option<&Tete>) -> Chaine
     }
     // Les écarts notés par une ouverture, et la tête rangée confrontée au
     // disque d'aujourd'hui.
+    // Un index introuvable n'a pas de fichier à montrer : l'alerte désigne la
+    // racine du journal et cite l'identifiant cherché.
+    let introuvable = |id: &str| probleme(dir.to_owned(), format!("{TETE_INTROUVABLE} ({id})"));
     for e in &evenements {
-        if let Evenement::HeadMismatch { file, found, .. } = e {
-            let raison = if found.is_some() {
-                PLUS_COURT_QUE_LA_TETE
-            } else {
-                TETE_INTROUVABLE
-            };
-            problemes.push(probleme(dir.join(file), raison));
+        if let Evenement::HeadMismatch { index, file, .. } = e {
+            problemes.push(match file {
+                Some(f) => probleme(dir.join(f), PLUS_COURT_QUE_LA_TETE),
+                None => introuvable(index),
+            });
         }
     }
     if let Some(t) = tete {
         match ids.get(&t.index) {
             Some((_, seq)) if *seq >= t.seq => {}
             Some((nom, _)) => problemes.push(probleme(dir.join(nom), PLUS_COURT_QUE_LA_TETE)),
-            None => problemes.push(probleme(dir.join(&t.file), TETE_INTROUVABLE)),
+            None => problemes.push(introuvable(&t.index)),
         }
     }
     Chaine {
