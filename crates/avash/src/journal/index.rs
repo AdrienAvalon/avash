@@ -30,7 +30,10 @@
 //! phase 1). La purge retire donc le plus ancien index tourné quand toutes
 //! les sessions qu'il a vues s'ouvrir sont purgées et parties, qu'il ne porte
 //! aucun `head_mismatch` (une alerte ne part jamais avec le temps), que la
-//! date de son nom a dépassé la rétention et que la chaîne entière est saine.
+//! date de son nom a dépassé la rétention et au moins 365 jours (voir
+//! `purge::ELAGAGE_MIN_JOURS`), qu'il n'est pas celui que nomme la tête du
+//! trousseau, et que la chaîne entière est saine. Un index noté retiré mais
+//! resté sur le disque est reconnu à sa note et réeffacé plus tard.
 //! Avant de l'effacer, elle note dans l'index courant `index_purged`, avec
 //! son identifiant et le sceau final que son suivant cite, écrit et
 //! synchronisé ; la vérification accepte alors une chaîne qui s'arrête sur
@@ -234,6 +237,9 @@ pub struct Index {
     confronter_tete: bool,
     /// Une clôture de session attend que la tête soit rangée.
     tete_due: bool,
+    /// Les index tournés déjà notés retirés par ce lancement : une note qui
+    /// attend encore son vidage (disque refusé) n'est jamais écrite deux fois.
+    deja_retires: HashSet<String>,
     depart: Instant,
 }
 
@@ -391,6 +397,7 @@ impl Index {
             lien: None,
             confronter_tete: true,
             tete_due: false,
+            deja_retires: HashSet::new(),
             depart: Instant::now(),
         };
         index.demarrer()?;
@@ -448,6 +455,9 @@ impl Index {
     /// Un index tourné retiré par la purge : son identifiant, son nom, et le
     /// sceau final que son suivant cite (voir [`lire_chaine`]).
     pub(super) fn index_retire(&mut self, id: &str, file: &str, seq: u64, chain: &str) {
+        if !self.deja_retires.insert(format!("{file}\0{seq}\0{chain}")) {
+            return;
+        }
         self.noter(Evenement::IndexPurged {
             ts: ts_iso(SystemTime::now()),
             id: id.to_owned(),
@@ -507,11 +517,6 @@ impl Index {
             self.ranger_tete(fin.sceau);
         }
         Ok(())
-    }
-
-    /// Les clés connues de l'index (celles du jeu reçu à l'ouverture).
-    pub(crate) fn cles(&self) -> &[CleMaitresse] {
-        &self.cles
     }
 
     fn noter(&mut self, e: Evenement) {
@@ -964,6 +969,15 @@ pub(super) struct Chaine {
     pub(super) problemes: Vec<EtatSession>,
     /// Les index de la chaîne, du plus ancien au courant.
     pub(super) maillons: Vec<Maillon>,
+    /// Les index notés retirés (`index_purged`, nom et sceau concordants)
+    /// mais encore sur le disque : effacement refusé (antivirus ou
+    /// indexeur sous Windows), plantage entre la note et l'effacement, ou
+    /// note écrite par un vidage ultérieur. Ni alerte ni nouvelle note : la
+    /// purge suivante réessaie de les effacer.
+    pub(super) restes: Vec<String>,
+    /// L'identifiant de l'index que nomme la tête du trousseau, si elle a été
+    /// lue : jamais élagué.
+    pub(super) tete_index: Option<String>,
 }
 
 fn probleme(chemin: PathBuf, raison: impl Into<String>) -> EtatSession {
@@ -1008,7 +1022,7 @@ pub(super) fn lire_chaine(
             Some((lu.id.clone()?, (nom.clone(), lu.sceau.seq)))
         })
         .collect();
-    let (morceaux, vus) = remonter(dir, &mut fichiers, tete, &mut problemes);
+    let (morceaux, vus, restes) = remonter(dir, &mut fichiers, tete, &mut problemes);
     let mut registre: HashMap<String, Trace> = HashMap::new();
     let mut evenements = Vec::new();
     let mut ecarts = Vec::new();
@@ -1070,6 +1084,8 @@ pub(super) fn lire_chaine(
         registre,
         problemes,
         maillons,
+        restes,
+        tete_index: tete.map(|t| t.index.clone()),
     }
 }
 
@@ -1083,15 +1099,17 @@ struct Morceau {
 
 /// Remonte la chaîne depuis le courant (ou la tête probable) en suivant les
 /// `index_opened`, retire de `fichiers` ce qu'elle visite, note ses
-/// problèmes ; rend les index visités, du courant au plus ancien, et leurs
-/// noms.
+/// problèmes ; rend les index visités, du courant au plus ancien, leurs
+/// noms, et les index notés retirés mais encore présents (voir
+/// [`Chaine::restes`]).
 fn remonter(
     dir: &Path,
     fichiers: &mut BTreeMap<String, Lu>,
     tete: Option<&Tete>,
     problemes: &mut Vec<EtatSession>,
-) -> (Vec<Morceau>, HashSet<String>) {
+) -> (Vec<Morceau>, HashSet<String>, Vec<String>) {
     let mut morceaux = Vec::new();
+    let mut restes = Vec::new();
     let mut retires: Vec<IndexRetire> = Vec::new();
     let mut vus: HashSet<String> = HashSet::new();
     let mut suivant: Option<(String, Option<SceauNote>)> = if fichiers.contains_key(NOM_INDEX) {
@@ -1115,11 +1133,27 @@ fn remonter(
         // et il est relu depuis son propre suivant (sans quoi la chaîne se
         // lisait « index chain loops », vu en écrivant les tests de
         // l'élagage).
-        if cite.as_ref().is_some_and(|(seq, chain)| {
+        if let Some((seq, chain)) = cite.as_ref().filter(|(seq, chain)| {
             retires
                 .iter()
                 .any(|r| r.file == nom && r.seq == *seq && r.chain == *chain)
         }) {
+            // Le fichier noté retiré est peut-être encore là (effacement
+            // refusé, plantage juste après la note) : c'est lui si son sceau
+            // est celui de la note, et il est alors vu, sans alerte, en
+            // attendant que la purge suivante l'efface. Revue ciblée de la
+            // vague finale : il se lisait sinon « not in index chain » pour
+            // toujours, et suspendait tout élagage.
+            let meme = fichiers.get(&nom).is_some_and(|lu| {
+                lu.as_ref().is_ok_and(|lu| {
+                    lu.sceau.seq == *seq
+                        && data_encoding::HEXLOWER.encode(&lu.sceau.chain) == *chain
+                })
+            });
+            if meme && vus.insert(nom.clone()) {
+                fichiers.remove(&nom);
+                restes.push(nom);
+            }
             break;
         }
         if !vus.insert(nom.clone()) {
@@ -1163,7 +1197,7 @@ fn remonter(
         };
         morceaux.push(Morceau { nom, lu, cite });
     }
-    (morceaux, vus)
+    (morceaux, vus, restes)
 }
 
 /// Tous les événements d'index : la chaîne du plus ancien au courant, puis
@@ -1239,8 +1273,13 @@ fn fusionner(ancien: &mut HashMap<String, Trace>, recent: HashMap<String, Trace>
 
 /// La chaîne des index, telle que la purge la juge : registre, maillons et
 /// problèmes, sans les événements.
-pub(super) fn chaine_du_journal(dir: &Path, cles: &[CleMaitresse]) -> Chaine {
-    lire_chaine(dir, cles, None, false)
+///
+/// La tête du trousseau est lue et confrontée comme à la vérification :
+/// l'index qu'elle nomme n'est jamais élagué, et une chaîne en deçà d'elle a
+/// un problème, qui suspend tout élagage.
+pub(super) fn chaine_du_journal(dir: &Path, index: &Index) -> Chaine {
+    let tete = lire_tete(index.provenance);
+    lire_chaine(dir, &index.cles, tete.as_ref(), false)
 }
 /// L'état d'un fichier du journal à la vérification.
 #[derive(Debug, Clone, PartialEq, Eq)]
