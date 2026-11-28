@@ -4,8 +4,8 @@
 // « fichier vide », « fichier qui n'est pas une session » et « renommé »
 // viennent des relectures des tâches 1 et 2.
 
-use super::cles::{self, JeuDeCles};
-use super::index::{self, EtatSession, Index, ID_INDEX, SEUIL_ROTATION};
+use super::cles::{self, JeuDeCles, Provenance};
+use super::index::{self, ErreurIndex, EtatSession, Index, ID_INDEX, SEUIL_ROTATION};
 use super::purge::{espace_occupe, purger};
 use super::reglages::{self, Reglages};
 use super::*;
@@ -109,9 +109,9 @@ fn evenements_d_index(dir: &Path, jeu: &JeuDeCles) -> Vec<Evenement> {
 fn une_session_intacte_et_notee_se_verifie_intacte() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etats.len(), 1, "{etats:?}");
     let s = etat_de(&etats, &chemin);
     assert_eq!(s.etat, Etat::Intacte);
@@ -128,10 +128,10 @@ fn une_session_intacte_et_notee_se_verifie_intacte() {
 fn une_session_supprimee_entierement_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
     std::fs::remove_file(&chemin).unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     let s = etat_de(&etats, &chemin);
     assert_eq!(s.etat, Etat::Alteree("missing".into()));
     assert_eq!(s.ouverture, ouverture());
@@ -153,7 +153,7 @@ fn lots(e: &mut Ecrivain, n: u64) -> Vec<u64> {
 fn une_session_coupee_sur_une_limite_de_lot_apres_un_sceau_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     let limites = lots(&mut e, 3);
     sceller(&mut e, &mut index);
@@ -168,7 +168,7 @@ fn une_session_coupee_sur_une_limite_de_lot_apres_un_sceau_se_voit() {
     f.set_len(limites[1]).unwrap();
     drop(f);
     assert_eq!(relire(&chemin, &jeu.cles).unwrap().etat, Etat::Tronquee);
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(
         etat_de(&etats, &chemin).etat,
         Etat::Alteree("shorter than last seal".into())
@@ -179,7 +179,7 @@ fn une_session_coupee_sur_une_limite_de_lot_apres_un_sceau_se_voit() {
 fn une_session_close_coupee_avant_son_end_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     let limites = lots(&mut e, 2);
     let id = e.id().to_owned();
@@ -193,7 +193,7 @@ fn une_session_close_coupee_avant_son_end_se_voit() {
         .unwrap();
     f.set_len(limites[1]).unwrap();
     drop(f);
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(
         etat_de(&etats, &fin.chemin).etat,
         Etat::Alteree("shorter than last seal".into())
@@ -204,7 +204,7 @@ fn une_session_close_coupee_avant_son_end_se_voit() {
 fn une_session_coupee_avant_tout_sceau_est_seulement_tronquee() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     let limites = lots(&mut e, 3);
     let chemin = e.chemin().to_owned();
@@ -215,7 +215,7 @@ fn une_session_coupee_avant_tout_sceau_est_seulement_tronquee() {
         .unwrap();
     f.set_len(limites[1]).unwrap();
     drop(f);
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etat_de(&etats, &chemin).etat, Etat::Tronquee);
 }
 
@@ -223,12 +223,12 @@ fn une_session_coupee_avant_tout_sceau_est_seulement_tronquee() {
 fn une_session_en_cours_au_dela_de_son_sceau_est_tronquee() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     lots(&mut e, 2);
     sceller(&mut e, &mut index);
     lots(&mut e, 2);
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etat_de(&etats, e.chemin()).etat, Etat::Tronquee);
 }
 
@@ -238,7 +238,7 @@ fn une_session_en_cours_au_dela_de_son_sceau_est_tronquee() {
 fn deux_sessions_dans_la_meme_seconde_ont_deux_fichiers_et_deux_entrees() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut a = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     let mut b = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     assert_ne!(a.chemin(), b.chemin());
@@ -268,7 +268,7 @@ fn deux_sessions_dans_la_meme_seconde_ont_deux_fichiers_et_deux_entrees() {
         .collect();
     assert_eq!(ouvertes, vec![ida.clone(), idb.clone()]);
 
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etats.len(), 2, "{etats:?}");
     assert_eq!(etat_de(&etats, &fa.chemin).etat, Etat::Intacte);
     assert_eq!(etat_de(&etats, &fb.chemin).etat, Etat::Intacte);
@@ -285,11 +285,11 @@ fn deux_sessions_dans_la_meme_seconde_ont_deux_fichiers_et_deux_entrees() {
 fn une_session_absente_de_l_index_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let _index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let _index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = Ecrivain::creer_fichier(d.path(), cle(&jeu), ouverture()).unwrap();
     e.noter(out(0, "x"));
     let fin = e.clore("closed").unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(
         etat_de(&etats, &fin.chemin).etat,
         Etat::Alteree("not in index".into())
@@ -303,12 +303,12 @@ fn une_session_absente_de_l_index_se_voit() {
 fn une_session_renommee_a_une_autre_date_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
     let nom = chemin.file_name().unwrap().to_str().unwrap();
     let nouveau = chemin.with_file_name(nom.replacen("20261128-143012", "20261127-143012", 1));
     std::fs::rename(&chemin, &nouveau).unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(
         etat_de(&etats, &nouveau).etat,
         Etat::Alteree("renamed".into())
@@ -323,7 +323,7 @@ fn une_session_renommee_a_une_autre_date_se_voit() {
 fn une_meta_qui_contredit_la_date_du_nom_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     e.noter(Evenement::Meta {
         // Une semaine avant le nom du fichier.
@@ -341,7 +341,7 @@ fn une_meta_qui_contredit_la_date_du_nom_se_voit() {
     let fin = e.clore("closed").unwrap();
     index.close(&id, fin.sceau);
     index.vider().unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(
         etat_de(&etats, &fin.chemin).etat,
         Etat::Alteree("renamed".into())
@@ -352,7 +352,7 @@ fn une_meta_qui_contredit_la_date_du_nom_se_voit() {
 fn une_meta_a_la_date_du_nom_reste_intacte() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     e.noter(Evenement::Meta {
         ts: ts_iso(ouverture() + Duration::from_millis(1500)),
@@ -369,7 +369,7 @@ fn une_meta_a_la_date_du_nom_reste_intacte() {
     let fin = e.clore("closed").unwrap();
     index.close(&id, fin.sceau);
     index.vider().unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etat_de(&etats, &fin.chemin).etat, Etat::Intacte);
 }
 
@@ -379,7 +379,7 @@ fn une_meta_a_la_date_du_nom_reste_intacte() {
 fn un_fichier_vide_ouvert_et_jamais_scelle_est_tronque() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     let chemin = e.chemin().to_owned();
     drop(e);
@@ -389,7 +389,7 @@ fn un_fichier_vide_ouvert_et_jamais_scelle_est_tronque() {
         .unwrap()
         .set_len(0)
         .unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etat_de(&etats, &chemin).etat, Etat::Tronquee);
 }
 
@@ -397,7 +397,7 @@ fn un_fichier_vide_ouvert_et_jamais_scelle_est_tronque() {
 fn un_fichier_vide_deja_scelle_ou_inconnu_est_altere() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     lots(&mut e, 1);
     sceller(&mut e, &mut index);
@@ -412,7 +412,7 @@ fn un_fichier_vide_deja_scelle_ou_inconnu_est_altere() {
     let mois = scelle.parent().unwrap();
     let inconnu = mois.join(format!("20261128-143012-{}.avj", "ab".repeat(16)));
     std::fs::File::create(&inconnu).unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(
         etat_de(&etats, &scelle).etat,
         Etat::Alteree("empty file".into())
@@ -427,11 +427,11 @@ fn un_fichier_vide_deja_scelle_ou_inconnu_est_altere() {
 fn les_fichiers_qui_ne_sont_pas_des_sessions_sont_ignores() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
     drop(index);
     // Une relance tourne l'index : `index-AAAAMMJJ.avj` apparaît à la racine.
-    let _index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let _index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     for nom in [
         "keys.avk",
         "keys.avk.tmp-0123456789abcdef",
@@ -440,7 +440,7 @@ fn les_fichiers_qui_ne_sont_pas_des_sessions_sont_ignores() {
     ] {
         std::fs::write(d.path().join(nom), b"pas une session").unwrap();
     }
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etats.len(), 1, "{etats:?}");
     assert_eq!(etat_de(&etats, &chemin).etat, Etat::Intacte);
 }
@@ -449,10 +449,10 @@ fn les_fichiers_qui_ne_sont_pas_des_sessions_sont_ignores() {
 fn une_relance_tourne_l_index_et_garde_la_chaine() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let premiere = session_close(d.path(), &jeu, &mut index, ouverture());
     drop(index);
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index relancé");
     let seconde = session_close(
         d.path(),
         &jeu,
@@ -465,7 +465,7 @@ fn une_relance_tourne_l_index_et_garde_la_chaine() {
         .filter(|n| n.starts_with("index-"))
         .collect();
     assert_eq!(tournes.len(), 1, "{tournes:?}");
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etats.len(), 2, "{etats:?}");
     assert_eq!(etat_de(&etats, &premiere).etat, Etat::Intacte);
     assert_eq!(etat_de(&etats, &seconde).etat, Etat::Intacte);
@@ -475,10 +475,10 @@ fn une_relance_tourne_l_index_et_garde_la_chaine() {
 fn un_index_tourne_supprime_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let premiere = session_close(d.path(), &jeu, &mut index, ouverture());
     drop(index);
-    let _index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let _index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index relancé");
     let tourne = std::fs::read_dir(d.path())
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -491,7 +491,7 @@ fn un_index_tourne_supprime_se_voit() {
         })
         .expect("index tourné");
     std::fs::remove_file(&tourne).unwrap();
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     let idx = etat_de(&etats, &tourne);
     assert_eq!(idx.id, ID_INDEX);
     assert_eq!(idx.etat, Etat::Alteree("missing".into()));
@@ -519,10 +519,10 @@ fn limites_de_lots(chemin: &Path) -> Vec<u64> {
 fn un_index_tourne_raccourci_se_voit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let _ = session_close(d.path(), &jeu, &mut index, ouverture());
     drop(index);
-    let _index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let _index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index relancé");
     let tourne = std::fs::read_dir(d.path())
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -545,10 +545,13 @@ fn un_index_tourne_raccourci_se_voit() {
         .unwrap();
     f.set_len(limites[limites.len() - 2]).unwrap();
     drop(f);
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     let idx = etat_de(&etats, &tourne);
     assert_eq!(idx.id, ID_INDEX);
-    assert!(matches!(&idx.etat, Etat::Alteree(_)), "{idx:?}");
+    assert_eq!(
+        idx.etat,
+        Etat::Alteree("does not match the seal recorded by the next index".into())
+    );
 }
 
 #[test]
@@ -556,7 +559,8 @@ fn l_index_qui_depasse_64_mio_tourne_en_gardant_la_chaine() {
     assert_eq!(SEUIL_ROTATION, 64 << 20);
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir_avec_seuil(d.path(), &jeu, 2_000).expect("index");
+    let mut index =
+        Index::ouvrir_avec_seuil(d.path(), &jeu, Provenance::Ephemere, 2_000).expect("index");
     let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
     for _ in 0..30 {
         lots(&mut e, 1);
@@ -593,8 +597,11 @@ fn l_index_qui_depasse_64_mio_tourne_en_gardant_la_chaine() {
     // Le premier événement du courant rappelle l'empreinte finale du
     // précédent, qui est clos.
     let courant = index::relire_index(&d.path().join("index.avj"), &jeu.cles).unwrap();
-    let Evenement::PreviousIndex {
-        file, seq, chain, ..
+    let Evenement::IndexOpened {
+        previous: Some(file),
+        seq,
+        chain,
+        ..
     } = &courant.evenements[0]
     else {
         panic!("premier événement : {:?}", courant.evenements[0]);
@@ -612,7 +619,7 @@ fn l_index_qui_depasse_64_mio_tourne_en_gardant_la_chaine() {
     );
 
     // Les sceaux répartis sur plusieurs fichiers d'index valent toujours.
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert_eq!(etats.len(), 1, "{etats:?}");
     assert_eq!(etat_de(&etats, &fin.chemin).etat, Etat::Intacte);
 }
@@ -621,7 +628,7 @@ fn l_index_qui_depasse_64_mio_tourne_en_gardant_la_chaine() {
 fn l_index_porte_l_identifiant_nul_et_se_relit() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let _ = session_close(d.path(), &jeu, &mut index, ouverture());
     let r = index::relire_index(&d.path().join("index.avj"), &jeu.cles).unwrap();
     assert_eq!(r.id, ID_INDEX);
@@ -633,6 +640,12 @@ fn l_index_porte_l_identifiant_nul_et_se_relit() {
         .any(|e| matches!(e, Evenement::Seal { .. })));
     // Le contenu est en anglais, champs et étiquettes compris.
     let json = serde_json::to_string(&r.evenements[0]).unwrap();
+    assert!(json.starts_with(r#"{"k":"index_opened","ts":""#), "{json}");
+    assert!(
+        !json.contains("previous"),
+        "le premier index ne cite personne : {json}"
+    );
+    let json = serde_json::to_string(&r.evenements[1]).unwrap();
     assert!(
         json.starts_with(r#"{"k":"session_opened","ts":""#),
         "{json}"
@@ -643,7 +656,7 @@ fn l_index_porte_l_identifiant_nul_et_se_relit() {
 fn la_purge_retire_les_vieilles_sessions_et_le_note_dans_l_index() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let maintenant = ouverture();
     let vieille = session_close(
         d.path(),
@@ -681,7 +694,7 @@ fn la_purge_retire_les_vieilles_sessions_et_le_note_dans_l_index() {
 fn une_session_purgee_n_est_pas_alteree() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let maintenant = ouverture();
     let vieille = session_close(
         d.path(),
@@ -691,7 +704,7 @@ fn une_session_purgee_n_est_pas_alteree() {
     );
     let recente = session_close(d.path(), &jeu, &mut index, maintenant);
     purger(d.path(), &mut index, 365, maintenant).expect("purge");
-    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
     assert!(etats.iter().all(|s| s.fichier != vieille), "{etats:?}");
     assert_eq!(etats.len(), 1, "{etats:?}");
     assert_eq!(etat_de(&etats, &recente).etat, Etat::Intacte);
@@ -703,7 +716,7 @@ fn une_session_purgee_n_est_pas_alteree() {
 fn une_session_renommee_a_une_vieille_date_n_est_pas_purgee() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let maintenant = ouverture();
     let chemin = session_close(d.path(), &jeu, &mut index, maintenant);
     let nom = chemin.file_name().unwrap().to_str().unwrap();
@@ -717,9 +730,9 @@ fn une_session_renommee_a_une_vieille_date_n_est_pas_purgee() {
 fn la_purge_ne_touche_ni_aux_cles_ni_a_l_index_ni_aux_reglages() {
     let d = bac();
     let jeu = cles::ephemere();
-    let index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     drop(index);
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index relancé");
     let maintenant = SystemTime::now() + Duration::from_secs(20 * 365 * JOUR);
     for nom in ["keys.avk", "journal.yaml"] {
         std::fs::write(d.path().join(nom), b"x").unwrap();
@@ -765,7 +778,7 @@ fn la_purge_ne_touche_ni_aux_cles_ni_a_l_index_ni_aux_reglages() {
 fn l_espace_occupe_compte_tous_les_fichiers_du_journal() {
     let d = bac();
     let jeu = cles::ephemere();
-    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
     let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
     std::fs::write(d.path().join("keys.avk"), [0u8; 100]).unwrap();
     let attendu = std::fs::metadata(&chemin).unwrap().len()
@@ -862,4 +875,290 @@ fn l_horodatage_iso_est_en_utc_a_la_milliseconde() {
         "2026-11-28T14:30:13.234Z"
     );
     assert_eq!(ts_iso(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+}
+
+// Relecture de la tâche 3 (28 novembre 2026) : la tête de l'index dans le
+// trousseau, le verrou d'instance, la purge qui ne se fie plus au nom.
+
+/// Les raisons d'alerte au niveau des fichiers d'index.
+fn raisons_d_index(etats: &[EtatSession]) -> Vec<String> {
+    etats
+        .iter()
+        .filter(|s| s.id == ID_INDEX)
+        .filter_map(|s| match &s.etat {
+            Etat::Alteree(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const PLUS_COURT: &str = "index shorter than the head recorded in the keyring";
+const INTROUVABLE: &str = "index named by the keyring head is missing";
+
+/// Avash arrêté, quelqu'un sans la clé coupe l'index courant juste après son
+/// premier lot et supprime une session du dernier lancement : sans la tête du
+/// trousseau, il ne restait rien à voir.
+#[test]
+fn couper_l_index_courant_apres_son_premier_lot_se_voit() {
+    let garde = crate::testutil::temp_home();
+    let dir = garde.dir().join("journal-sessions");
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("index");
+    let chemin = session_close(&dir, &jeu, &mut index, ouverture());
+    drop(index);
+    let courant = dir.join("index.avj");
+    let limites = limites_de_lots(&courant);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&courant)
+        .unwrap()
+        .set_len(limites[1])
+        .unwrap();
+    std::fs::remove_file(&chemin).unwrap();
+
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(
+        raisons_d_index(&etats).contains(&PLUS_COURT.to_owned()),
+        "{etats:?}"
+    );
+    // Sans trousseau, la fenêtre aveugle est tout le dernier lancement : rien.
+    let sans = index::verifier(&dir, &jeu, Provenance::Ephemere).unwrap();
+    assert!(sans.is_empty(), "{sans:?}");
+
+    // La relance remplace la tête, mais l'écart est noté avant, dans l'index.
+    let index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("relance");
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(
+        raisons_d_index(&etats).contains(&PLUS_COURT.to_owned()),
+        "{etats:?}"
+    );
+    drop(index);
+}
+
+#[test]
+fn supprimer_l_index_courant_se_voit() {
+    let garde = crate::testutil::temp_home();
+    let dir = garde.dir().join("journal-sessions");
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("index");
+    let chemin = session_close(&dir, &jeu, &mut index, ouverture());
+    drop(index);
+    std::fs::remove_file(dir.join("index.avj")).unwrap();
+    std::fs::remove_file(&chemin).unwrap();
+
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(
+        raisons_d_index(&etats).contains(&INTROUVABLE.to_owned()),
+        "{etats:?}"
+    );
+
+    let index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("relance");
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(
+        raisons_d_index(&etats).contains(&INTROUVABLE.to_owned()),
+        "{etats:?}"
+    );
+    drop(index);
+}
+
+#[test]
+fn un_arret_propre_puis_des_relances_restent_sains() {
+    let garde = crate::testutil::temp_home();
+    let dir = garde.dir().join("journal-sessions");
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("index");
+    let a = session_close(&dir, &jeu, &mut index, ouverture());
+    index.fermer().expect("arrêt propre");
+    // L'index fermé est clos par `end`.
+    assert_eq!(
+        index::relire_index(&dir.join("index.avj"), &jeu.cles)
+            .unwrap()
+            .etat,
+        Etat::Intacte
+    );
+    let mut index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("relance");
+    let b = session_close(
+        &dir,
+        &jeu,
+        &mut index,
+        ouverture() + Duration::from_secs(60),
+    );
+    // Un plantage, cette fois : la tête de la dernière clôture reste vraie.
+    drop(index);
+    let index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("relance");
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert_eq!(etats.len(), 2, "{etats:?}");
+    assert_eq!(etat_de(&etats, &a).etat, Etat::Intacte);
+    assert_eq!(etat_de(&etats, &b).etat, Etat::Intacte);
+    let tete = crate::secrets::charger(index::COMPTE_TETE)
+        .unwrap()
+        .expect("tête rangée");
+    assert!(
+        tete.contains("\"seq\":1"),
+        "la tête suit l'index publié : {}",
+        tete.as_str()
+    );
+    drop(index);
+}
+
+/// Deux instances d'Avash sur le même journal : la seconde aurait tourné
+/// l'index de la première.
+#[test]
+fn une_seconde_instance_ne_prend_pas_le_journal() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let premiere = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let seconde = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere);
+    assert!(
+        matches!(seconde, Err(ErreurIndex::TenuParUneAutreInstance)),
+        "{seconde:?}"
+    );
+    drop(premiere);
+    Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("verrou rendu");
+}
+
+/// Un index tourné abîmé rendait inconnues les sessions qu'il notait ; la
+/// purge les datait alors par leur nom, choisi par l'attaquant, les effaçait
+/// et écrivait un `purged` authentifié.
+#[test]
+fn un_index_tourne_abime_ne_fait_pas_purger_par_la_date_du_nom() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let maintenant = ouverture();
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let recente = session_close(
+        d.path(),
+        &jeu,
+        &mut index,
+        maintenant - Duration::from_secs(10 * JOUR),
+    );
+    drop(index);
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("relance");
+    let tourne = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("index-")
+        })
+        .expect("index tourné");
+    let mut octets = std::fs::read(&tourne).unwrap();
+    octets[super::format::TAILLE_ENTETE + 4 + 3] ^= 0x40;
+    std::fs::write(&tourne, &octets).unwrap();
+    let nom = recente.file_name().unwrap().to_str().unwrap().to_owned();
+    let vieillie = recente.with_file_name(format!("20201128{}", &nom[8..]));
+    std::fs::rename(&recente, &vieillie).unwrap();
+
+    assert_eq!(purger(d.path(), &mut index, 365, maintenant).unwrap(), 0);
+    assert!(
+        vieillie.exists(),
+        "une session inconnue de l'index n'est jamais purgée"
+    );
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).unwrap();
+    assert!(
+        etats
+            .iter()
+            .any(|s| s.fichier == tourne && s.id == ID_INDEX),
+        "{etats:?}"
+    );
+    assert_eq!(
+        etat_de(&etats, &vieillie).etat,
+        Etat::Alteree("not in index".into())
+    );
+}
+
+/// Une chaîne rompue (index du milieu supprimé) ne doit pas rendre inconnues
+/// les sessions des index plus anciens, qui restent lisibles.
+#[test]
+fn un_index_hors_de_la_chaine_garde_ses_sessions_connues() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let maintenant = ouverture();
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let vieille = session_close(
+        d.path(),
+        &jeu,
+        &mut index,
+        maintenant - Duration::from_secs(400 * JOUR),
+    );
+    drop(index);
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("relance");
+    let recente = session_close(d.path(), &jeu, &mut index, maintenant);
+    drop(index);
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("relance");
+    // Le second tourné (rang le plus haut) est celui du deuxième lancement.
+    let mut tournes: Vec<String> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("index-"))
+        .collect();
+    tournes.sort_by_key(|n| index::ordre_du_nom(n));
+    assert_eq!(tournes.len(), 2, "{tournes:?}");
+    std::fs::remove_file(d.path().join(&tournes[1])).unwrap();
+
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).unwrap();
+    assert_eq!(etat_de(&etats, &vieille).etat, Etat::Intacte);
+    assert_eq!(
+        etat_de(&etats, &recente).etat,
+        Etat::Alteree("not in index".into())
+    );
+    assert_eq!(
+        etat_de(&etats, &d.path().join(&tournes[1])).etat,
+        Etat::Alteree("missing".into())
+    );
+    assert_eq!(
+        etat_de(&etats, &d.path().join(&tournes[0])).etat,
+        Etat::Alteree("not in index chain".into())
+    );
+    // La vieille session, connue par l'index orphelin, se purge toujours ;
+    // la récente, inconnue, reste.
+    assert_eq!(purger(d.path(), &mut index, 365, maintenant).unwrap(), 1);
+    assert!(!vieille.exists());
+    assert!(recente.exists());
+}
+
+#[test]
+fn un_ts_illisible_n_est_pas_une_date_de_1970() {
+    let evenements = vec![Evenement::SessionOpened {
+        ts: "pas une date".into(),
+        id: "ab".repeat(16),
+        file: "2026/11/x.avj".into(),
+    }];
+    let r = index::registre(&evenements);
+    let t = r.get(&"ab".repeat(16)).expect("trace");
+    assert_eq!(t.ouverte.as_ref().map(|(s, _)| *s), Some(None));
+}
+
+#[test]
+fn l_ordre_des_rotations_est_numerique() {
+    let o = index::ordre_du_nom;
+    assert!(o("index-20261128-10.avj") > o("index-20261128-9.avj"));
+    assert!(o("index-20261128-2.avj") > o("index-20261128.avj"));
+    assert!(o("index-20261129.avj") > o("index-20261128-99.avj"));
+    assert!(o("index-n-importe-quoi.avj") < o("index-20261128.avj"));
+}
+
+/// Sans `index.avj`, la tête de la chaîne se retrouve parmi douze index
+/// tournés le même jour : `-10` et `-11` passaient avant `-9`.
+#[test]
+fn sans_index_courant_la_chaine_repart_du_dernier_tourne() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    for _ in 0..12 {
+        drop(Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index"));
+    }
+    std::fs::remove_file(d.path().join("index.avj")).unwrap();
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).unwrap();
+    assert_eq!(
+        raisons_d_index(&etats),
+        vec!["missing".to_owned()],
+        "{etats:?}"
+    );
+    // L'ouverture suivante cite ce même dernier tourné : chaîne entière.
+    drop(Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("relance"));
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).unwrap();
+    assert!(etats.is_empty(), "{etats:?}");
 }

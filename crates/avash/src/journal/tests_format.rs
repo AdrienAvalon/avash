@@ -681,3 +681,26 @@ fn millis_depuis_compte_en_millisecondes() {
     let t = millis_depuis(debut);
     assert!((1500..60_000).contains(&t), "{t}");
 }
+
+/// Relecture de la tâche 3 : l'en-tête d'une session neuve, l'entrée du
+/// fichier dans son répertoire et celles des répertoires créés pour lui sont
+/// synchronisés avant que l'appelant ne note `session_opened` dans l'index.
+#[test]
+fn la_creation_d_une_session_est_durable_dans_son_repertoire() {
+    let d = bac();
+    let cle = CleMaitresse::aleatoire();
+    let e = Ecrivain::creer_fichier(d.path(), &cle, ouverture()).unwrap();
+    let mois = e.chemin().parent().unwrap().to_owned();
+    let annee = mois.parent().unwrap().to_owned();
+    let vus = super::format::SYNCHRONISATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for attendu in [e.chemin(), mois.as_path(), annee.as_path(), d.path()] {
+        assert!(
+            vus.iter().any(|p| p == attendu),
+            "{} non synchronisé",
+            attendu.display()
+        );
+    }
+}
