@@ -22,16 +22,18 @@
 //!    front note une `cmd` pour une ligne tapée avec écho à une invite :
 //!    `813` après `PIN: `), ou une ligne de sa **sortie finit par** un secret
 //!    dont l'écho a pu y paraître (voir « Zone d'écho ») ;
-//! 4. le texte affiché d'un secret est **inconnu** (sa ligne a été éditée au
-//!    curseur avant l'Entrée : flèches, Origine, Fin, Alt+B/F, Ctrl+A/B/E/F)
-//!    et la commande a été notée juste après lui (depuis la `cmd`
-//!    précédente), ou sa sortie croise la zone d'écho du secret ;
+//! 4. le texte affiché d'un secret est **inconnu** (sa ligne contient, avant
+//!    sa fin, autre chose que des caractères imprimables, Retour arrière,
+//!    Ctrl+U, Ctrl+W et les marques de collage : liste blanche, voir
+//!    `texte_inconnu`) et la commande a été notée juste après lui (depuis
+//!    l'Entrée de la commande précédente), ou sa sortie croise la zone
+//!    d'écho du secret et une ligne s'y clôt ;
 //! 5. une **perte d'événements** (« N events lost ») est notée entre le début
 //!    de sa ligne et la commande suivante : la note arrive au vidage, après
 //!    ce qui a été perdu, et ce qui manque ne se juge plus.
 //!
 //! Le texte d'un secret est jugé sur ses octets **et** sur toute sa ligne
-//! jusqu'à l'Entrée, effacements appliqués : la plage s'arrête à la dernière
+//! jusqu'à sa fin (Entrée, Ctrl+C, Ctrl+D), effacements appliqués : la plage s'arrête à la dernière
 //! frappe imprimable, et `8135 ⌫` affiche `813` (relecture adverse du tour 2).
 //!
 //! **Session tronquée ou altérée.** [`super::super::relire`] s'arrête au
@@ -60,8 +62,9 @@
 //!
 //! Une étape par `cmd` et par `marker`, dans l'ordre du fichier.
 //!
-//! - **Ligne d'une `cmd`** : une ligne est faite des `in` entre deux
-//!   Entrées (un `in` qui porte `\r` ou `\n`). Le front note la `cmd` une
+//! - **Ligne d'une `cmd`** : une ligne est faite des `in` entre deux fins
+//!   de ligne (un `in` qui porte `\r`, `\n`, Ctrl+C ou Ctrl+D, comme dans
+//!   le détecteur). Le front note la `cmd` une
 //!   fois l'écho revenu, donc après l'`in` de son Entrée ; mais l'ordre entre
 //!   la `cmd` (une commande Tauri) et les `in` suivants (d'autres commandes)
 //!   n'est pas garanti, et deux `cmd` peuvent arriver en retard l'une
@@ -70,7 +73,8 @@
 //!   dont le texte édité la termine, à condition que ce texte ait au moins
 //!   deux caractères (un leurre `3` ou `y` termine presque tout). Ses
 //!   frappes vont de cette ligne à la `cmd`, lignes suivantes et frappes
-//!   encore ouvertes comprises (fermé par défaut). Le mot de passe tapé à
+//!   encore ouvertes comprises (fermé par défaut) ; toute autre candidate
+//!   qui la termine est vérifiée elle aussi. Le mot de passe tapé à
 //!   `sudo` est sur une ligne d'avant, et la commande qui suit reste. Sans
 //!   ligne qui convienne (rappel de l'historique, Tab, édition au curseur,
 //!   leurre, frappes perdues), ses frappes deviennent tout ce qui suit la
@@ -229,9 +233,13 @@ struct Entree<'a> {
     paste: bool,
 }
 
-/// Un `in` qui porte une Entrée (ou plusieurs : collage).
+/// Ce qui clôt une ligne tapée, comme dans le détecteur : Entrée (CR ou LF),
+/// Ctrl+C (abandon), Ctrl+D (fin de saisie).
+const FINS_DE_LIGNE: [char; 4] = ['\r', '\n', '\x03', '\x04'];
+
+/// Un `in` qui clôt une ligne (ou plusieurs : collage).
 fn porte_une_entree(data: &str) -> bool {
-    data.contains(['\r', '\n'])
+    data.contains(FINS_DE_LIGNE)
 }
 
 /// Une plage rapportée aux `in` relus : les rangs qu'elle touche, le texte
@@ -241,9 +249,9 @@ struct Secret {
     rangs: Range<usize>,
     textes: Vec<Zeroizing<String>>,
     zone: Range<usize>,
-    /// La ligne a été éditée au curseur (flèches, Origine, Fin, Alt+B/F,
-    /// Ctrl+A/B/E/F) entre le début du secret et son Entrée : le texte
-    /// affiché ne se déduit pas des frappes.
+    /// Entre le début du secret et la fin de sa ligne, une frappe hors de la
+    /// liste blanche ([`texte_inconnu`]) : le texte affiché ne se déduit pas
+    /// des frappes.
     inconnu: bool,
 }
 
@@ -313,13 +321,13 @@ fn couvrir(
         zone: zone_d_echo(evenements, entrees, &rangs),
         rangs,
         textes,
-        inconnu: deplace_le_curseur(&ligne),
+        inconnu: texte_inconnu(&ligne),
     })
 }
 
 /// Les octets tapés depuis le début d'une plage (`de`, compté depuis l'`in`
-/// de rang `debut`) jusqu'à son Entrée comprise : le premier retour à la
-/// ligne qui n'est pas avant sa fin (`jusqu_a`), au plus
+/// de rang `debut`) jusqu'à la fin de sa ligne comprise : la première Entrée,
+/// Ctrl+C ou Ctrl+D qui n'est pas avant sa fin (`jusqu_a`), au plus
 /// [`JUSQU_A_L_ENTREE_MAX`] octets.
 fn jusqu_a_l_entree(
     entrees: &[Entree<'_>],
@@ -340,7 +348,10 @@ fn jusqu_a_l_entree(
         for (k, &b) in octets.iter().enumerate().skip(premier) {
             ligne.push(b);
             let position = avant + k as u64;
-            if matches!(b, b'\r' | b'\n') && position + 1 >= jusqu_a {
+            // Ctrl+C et Ctrl+D aussi (relecture adverse du tour 3, D1) : une
+            // invite abandonnée avalait sinon la ligne suivante, et `uptime`
+            // devenait le texte d'un secret.
+            if matches!(b, b'\r' | b'\n' | 0x03 | 0x04) && position + 1 >= jusqu_a {
                 return ligne;
             }
             if ligne.len() >= JUSQU_A_L_ENTREE_MAX {
@@ -351,36 +362,35 @@ fn jusqu_a_l_entree(
     ligne
 }
 
-/// Les frappes déplacent-elles le curseur dans la ligne ? Flèches gauche et
-/// droite, Origine et Fin (CSI ou SS3, `ESC [ 1 ~` à `ESC [ 8 ~`), Alt+B et
-/// Alt+F (mot précédent, suivant), Ctrl+A, Ctrl+B, Ctrl+E, Ctrl+F (readline).
-/// Les touches sont reconnues comme le fait le détecteur.
-fn deplace_le_curseur(octets: &[u8]) -> bool {
-    let mut i = 0;
-    while i < octets.len() {
-        match octets[i] {
-            0x1b => {
-                let Some(n) = longueur_sequence_entree(&octets[i..]) else {
-                    if matches!(octets.get(i + 1), Some(b'b' | b'f' | b'B' | b'F')) {
-                        return true;
-                    }
-                    i += 1;
-                    continue;
-                };
-                let finale = octets[i + n - 1];
-                let parametre = octets.get(i + 2..i + n - 1).unwrap_or_default();
-                let origine_ou_fin = finale == b'~'
-                    && matches!(
-                        parametre.split(|b| *b == b';').next(),
-                        Some(b"1" | b"4" | b"7" | b"8")
-                    );
-                if matches!(finale, b'C' | b'D' | b'H' | b'F') || origine_ou_fin {
-                    return true;
-                }
-                i += n;
-            }
-            0x01 | 0x02 | 0x05 | 0x06 => return true,
-            _ => i += 1,
+/// Le texte affiché d'une ligne tapée est-il **inconnu** ? Il n'est connu,
+/// donc déductible des frappes, que si la ligne n'est faite que de
+/// caractères imprimables, de Retour arrière (`^H`, DEL), de Ctrl+U et
+/// Ctrl+W, des marques de collage entre crochets (`ESC[200~`, `ESC[201~`),
+/// et de sa fin (Entrée, Ctrl+C, Ctrl+D) en dernier. Tout autre octet de
+/// contrôle ou séquence d'échappement la rend inconnue.
+///
+/// Une liste blanche, et non la liste des touches qui déplacent le curseur :
+/// readline en a bien d'autres qui changent l'affichage sans que le texte
+/// calculé ne suive (Ctrl+T transpose, Ctrl+Y recolle, Alt+⌫ efface un mot,
+/// ↑ rappelle l'historique, Tab complète, Ctrl+K coupe, `ESC d/t/u/l/c/y`),
+/// et chacune laissait passer un code (relecture adverse du tour 3).
+fn texte_inconnu(octets: &[u8]) -> bool {
+    let texte = Zeroizing::new(String::from_utf8_lossy(octets).into_owned());
+    let mut reste: &str = &texte;
+    while let Some(c) = reste.chars().next() {
+        if let Some(apres) = reste
+            .strip_prefix("\x1b[200~")
+            .or_else(|| reste.strip_prefix("\x1b[201~"))
+        {
+            reste = apres;
+            continue;
+        }
+        reste = &reste[c.len_utf8()..];
+        match c {
+            '\x08' | '\x7f' | '\x15' | '\x17' => {}
+            '\r' | '\n' | '\x03' | '\x04' => return !reste.is_empty(),
+            c if c.is_control() => return true,
+            _ => {}
         }
     }
     false
@@ -388,9 +398,9 @@ fn deplace_le_curseur(octets: &[u8]) -> bool {
 
 /// Les événements où l'écho d'une saisie (les `in` de rangs `rangs`) a pu
 /// paraître : de son premier `in` jusqu'à la sortie qui clôt la première
-/// ligne affichée non vide après son Entrée, au plus [`APRES_ENTREE_MAX`]
-/// octets de sortie après l'Entrée (ou après le dernier `in`, faute
-/// d'Entrée), ou la fin du journal.
+/// ligne affichée non vide après son Entrée, cherchée dans les
+/// [`APRES_ENTREE_MAX`] premiers octets de sortie ; faute d'Entrée ou de
+/// ligne trouvée, jusqu'à la fin du journal.
 fn zone_d_echo(
     evenements: &[Evenement],
     entrees: &[Entree<'_>],
@@ -406,13 +416,14 @@ fn zone_d_echo(
     let mut texte = Zeroizing::new(String::new());
     // Pour chaque `out` lu : l'octet de `texte` où il finit, et sa place.
     let mut bornes: Vec<(usize, usize)> = Vec::new();
+    // Sans ligne trouvée (pas d'Entrée, borne de recherche atteinte), la
+    // zone court jusqu'à la fin du journal : l'écho a pu se clore plus loin.
     let mut fin = evenements.len();
     for (k, e) in evenements.iter().enumerate().skip(depart + 1) {
         if let Evenement::Out { data, .. } = e {
             texte.push_str(data);
             bornes.push((texte.len(), k));
             if texte.len() >= APRES_ENTREE_MAX {
-                fin = k + 1;
                 break;
             }
         }
@@ -428,6 +439,22 @@ fn zone_d_echo(
         }
     }
     debut..fin.max(debut + 1)
+}
+
+/// Une sortie peut-elle montrer l'écho d'un secret au texte inconnu ? Sa
+/// fenêtre croise la zone d'écho, et une ligne s'y clôt : un `out` commun
+/// porte un retour à la ligne, ou un marqueur OSC 133 (qui fait garder la
+/// ligne en cours). Sans cela, l'écho reste sur la dernière ligne inachevée,
+/// que le rendu écarte : la commande précédente, dont la sortie court
+/// jusqu'à l'Entrée de la ligne du secret, n'a pas à partir (relecture du
+/// tour 3). La zone court jusqu'à la fin du journal quand elle n'a pas trouvé
+/// la ligne de l'écho : toute clôture qui suit le secret y est.
+fn peut_montrer(s: &Secret, fenetre: &Range<usize>, evenements: &[Evenement]) -> bool {
+    let commun = s.zone.start.max(fenetre.start)..s.zone.end.min(fenetre.end);
+    evenements.get(commun).unwrap_or_default().iter().any(|e| {
+        matches!(e, Evenement::Out { data, .. }
+                if data.contains(['\n', '\u{9d}']) || data.contains("\x1b]133"))
+    })
 }
 
 /// Le texte d'une saisie tel qu'il a été tapé : touches de xterm.js avalées
@@ -502,6 +529,9 @@ struct BrouillonCmd {
     cwd: Option<String>,
     /// Rangs des `in` de ses frappes (voir « Ligne d'une `cmd` »).
     frappes: Range<usize>,
+    /// Toutes les lignes candidates dont le texte la termine, quelle que soit
+    /// leur longueur : chacune est vérifiée.
+    semblables: Vec<Range<usize>>,
     /// Premier événement de ses frappes (la `cmd` elle-même, faute de
     /// frappes) : le début de la fenêtre où une perte la touche.
     debut_frappes: usize,
@@ -597,15 +627,22 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
             .map_or(0, |r| cmds[r].2)
             .min(b.indice);
         let tape_avant = depuis..b.indice;
-        // Entre la `cmd` précédente et la sienne : ce qui a été tapé juste
-        // avant elle.
+        // Depuis l'Entrée de la commande précédente : ce qui a été tapé juste
+        // avant elle (l'ancre et non la `cmd`, qui peut être notée après les
+        // frappes qui la suivent : relecture adverse du tour 3, B5).
         let juste_avant = rang_cmd
             .checked_sub(1)
-            .map_or(0, |r| cmds[r].0 + 1)
+            .map_or(0, |r| cmds[r].1 + 1)
             .min(b.indice)..b.indice;
         rang_cmd += 1;
         let sortie = rendre_sortie(evenements.get(fenetre.clone()).unwrap_or_default());
-        let mut retiree = touche[c.frappes.clone()].contains(&true);
+        // Ses frappes, et toute ligne candidate qui la termine aussi (deux
+        // lignes identiques : seule la plus récente fait ses frappes, mais
+        // si l'autre touche un secret, la commande part).
+        let mut retiree = touche[c.frappes.clone()].contains(&true)
+            || c.semblables
+                .iter()
+                .any(|r| touche[r.clone()].contains(&true));
         // Règle 3 : la commande, ou une ligne de sortie où son écho a pu
         // paraître, finit par un secret.
         // Un secret dont le texte affiché est inconnu (ligne éditée au
@@ -615,7 +652,8 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
             let zone_croisee = s.zone.start < fenetre.end && fenetre.start < s.zone.end;
             (s.tape_dans(&entrees, &tape_avant) && s.termine(&c.ligne))
                 || (s.inconnu && s.tape_dans(&entrees, &juste_avant))
-                || (zone_croisee && (s.inconnu || sortie.iter().any(|l| s.termine(l))))
+                || (s.inconnu && peut_montrer(s, &fenetre, evenements))
+                || (zone_croisee && sortie.iter().any(|l| s.termine(l)))
         });
         // Règle 4 : une perte entre le début de la ligne et la commande
         // suivante.
@@ -732,7 +770,7 @@ fn lignes(entrees: &[Entree<'_>]) -> Vec<Ligne> {
     let mut v = Vec::new();
     let mut precedente: Option<Retour> = None;
     for (rang, e) in entrees.iter().enumerate() {
-        let Some(fin_de_ligne) = e.data.rfind(['\r', '\n']) else {
+        let Some(fin_de_ligne) = e.data.rfind(FINS_DE_LIGNE) else {
             continue;
         };
         let derniere = Retour {
@@ -793,14 +831,18 @@ fn brouillons(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Vec<Brouillon
                 // caractère, `3` ou `y`, termine presque tout). Avec elle,
                 // tout ce qui a été tapé ensuite avant la `cmd` (lignes et
                 // frappes encore ouvertes) : fermé par défaut.
-                let sienne = candidates
+                let la_termine =
+                    |l: &Ligne| l.textes.iter().any(|t| commande.ends_with(t.as_str()));
+                let semblables: Vec<Range<usize>> = candidates
                     .iter()
-                    .rposition(|l| l.textes.iter().any(|t| commande.ends_with(t.as_str())))
-                    .filter(|&k| {
-                        candidates[k].textes.iter().any(|t| {
-                            t.chars().count() >= LIGNE_SUFFISANTE && commande.ends_with(t.as_str())
-                        })
-                    });
+                    .filter(|l| la_termine(l))
+                    .map(|l| l.rangs.clone())
+                    .collect();
+                let sienne = candidates.iter().rposition(la_termine).filter(|&k| {
+                    candidates[k].textes.iter().any(|t| {
+                        t.chars().count() >= LIGNE_SUFFISANTE && commande.ends_with(t.as_str())
+                    })
+                });
                 let mut frappes = match sienne {
                     Some(k) => candidates[k].rangs.start..seq,
                     // Aucune (ligne rappelée de l'historique, complétée par
@@ -830,6 +872,7 @@ fn brouillons(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Vec<Brouillon
                         ligne: line.clone(),
                         cwd: cwd.clone(),
                         frappes,
+                        semblables,
                         debut_frappes,
                         ancre: derniere_entree.take().unwrap_or(i),
                     }),

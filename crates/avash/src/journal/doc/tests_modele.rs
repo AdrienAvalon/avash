@@ -1291,3 +1291,475 @@ fn un_leurre_tape_apres_la_ligne_ne_la_remplace_pas() {
     );
     assert!(!gardee(&s, "mysql -pZx9 base"), "{:?}", s.etapes);
 }
+
+// ---- Relecture adverse du tour 3 (cas B, C et D) : les éditions de
+// readline que le texte calculé ne suit pas (Ctrl+T, Ctrl+Y, Alt+⌫, ↑, Tab)
+// rendent le texte inconnu (liste blanche) ; Ctrl+C clôt une ligne. ----
+
+/// B1 : Ctrl+T (transposition readline) : `831 ^T` affiche `813`.
+#[test]
+fn b1_une_transposition_ctrl_t_ne_garde_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "813", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B2 : Ctrl+W puis Ctrl+Y (yank) : `813 ^W x ^Y` affiche `x813`.
+#[test]
+fn b2_un_rappel_ctrl_y_ne_garde_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("\x17", "\x08\x08\x08   \x08\x08\x08"),
+            ("x", "x"),
+            ("\x19", "813"),
+        ],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "x813", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B3 : Alt+Retour arrière (mot entier) : `Tr0ub4dor xyz Alt+⌫` affiche
+/// `Tr0ub4dor`.
+#[test]
+fn b3_alt_retour_arriere_ne_garde_pas_le_mot_de_passe() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./login.sh");
+    evts.push(cmd(2, "./login.sh", None));
+    evts.push(sortie(3, "Password: "));
+    for c in "Tr0ub4dor xyz".chars() {
+        evts.push(entree(4, &c.to_string()));
+        evts.push(sortie(4, &c.to_string()));
+    }
+    evts.push(entree(4, "\x1b\x7f"));
+    evts.push(sortie(4, "\x08\x08\x08   \x08\x08\x08"));
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "Tr0ub4dor", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "Tr0ub4dor");
+}
+
+/// B4 : leurre de 2 caractères après la ligne du code, `cmd` en retard,
+/// code transposé (Ctrl+T) : la commande `813` elle-même.
+#[test]
+fn b4_leurre_de_deux_et_transposition_en_retard() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nConfirmer [13]: ")]);
+    taper_saisie(
+        &mut evts,
+        6,
+        &[("1", "1"), ("3", "3"), ("\r", "\r\nada@srv:~$ ")],
+    );
+    evts.push(cmd(6, "813", None));
+    evts.push(cmd(6, "13", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B5 : écart de l'implémenteur. Flèche (texte inconnu), `cmd` de
+/// `./pin.sh` notée après les frappes du code, leurre de 2 caractères,
+/// `cmd` du code en retard derrière le leurre.
+#[test]
+fn b5_fleche_cmd_en_retard_et_leurre_de_deux() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("\x1b[D", "\x08"), ("1", "13\x08")],
+    );
+    evts.push(cmd(2, "./pin.sh", None));
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nConfirmer [13]: ")]);
+    taper_saisie(
+        &mut evts,
+        6,
+        &[("1", "1"), ("3", "3"), ("\r", "\r\nada@srv:~$ ")],
+    );
+    evts.push(cmd(6, "813", None));
+    evts.push(cmd(6, "13", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B5bis : même chose sans leurre (la `cmd` du code à sa place).
+#[test]
+fn b5bis_fleche_et_cmd_de_l_invite_en_retard() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("\x1b[D", "\x08"), ("1", "13\x08")],
+    );
+    evts.push(cmd(2, "./pin.sh", None));
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "813", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B6 : `cmd` en retard de deux positions (dans l'ordre), flèche.
+#[test]
+fn b6_fleche_et_cmd_en_retard_de_deux_lignes() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("\x1b[D", "\x08"), ("1", "13\x08")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    taper_saisie(
+        &mut evts,
+        6,
+        &[("l", "l"), ("s", "s"), ("\r", "\r\nfichier\r\nada@srv:~$ ")],
+    );
+    taper_saisie(
+        &mut evts,
+        7,
+        &[
+            ("p", "p"),
+            ("w", "w"),
+            ("d", "d"),
+            ("\r", "\r\n/home\r\nada@srv:~$ "),
+        ],
+    );
+    evts.push(cmd(8, "813", None));
+    evts.push(cmd(8, "ls", None));
+    evts.push(cmd(8, "pwd", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B6bis : idem, effacement final (texte connu), retard de deux.
+#[test]
+fn b6bis_effacement_et_cmd_en_retard_de_deux_lignes() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("5", "5"),
+            ("\x7f", "\x08 \x08"),
+        ],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    taper_saisie(
+        &mut evts,
+        6,
+        &[("l", "l"), ("s", "s"), ("\r", "\r\nfichier\r\nada@srv:~$ ")],
+    );
+    taper_saisie(
+        &mut evts,
+        7,
+        &[
+            ("p", "p"),
+            ("w", "w"),
+            ("d", "d"),
+            ("\r", "\r\n/home\r\nada@srv:~$ "),
+        ],
+    );
+    evts.push(cmd(8, "813", None));
+    evts.push(cmd(8, "ls", None));
+    evts.push(cmd(8, "pwd", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B7 : effacement puis refrappe : `8135 ⌫⌫ 72` affiche `8172`, écho en
+/// retard (effacement avant l'écho : plage close tôt).
+#[test]
+fn b7_effacement_puis_refrappe_avant_l_echo() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    for f in ["8", "1", "3", "5", "\x7f", "\x7f", "7", "2"] {
+        evts.push(entree(4, f));
+    }
+    evts.push(sortie(4, "8135\x08 \x08\x08 \x0872"));
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "8172", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "8172");
+}
+
+/// B8 : collage du code (entre crochets) puis effacement final.
+#[test]
+fn b8_collage_du_code_puis_effacement() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    evts.push(collage(4, "\x1b[200~8135\x1b[201~"));
+    evts.push(sortie(4, "8135"));
+    taper_saisie(&mut evts, 4, &[("\x7f", "\x08 \x08")]);
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "813", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B9 : collage de deux lignes à l'invite du code : `813\rls\r`.
+#[test]
+fn b9_collage_de_deux_lignes_a_l_invite() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    evts.push(collage(4, "813\rls\r"));
+    evts.push(sortie(
+        4,
+        "813\r\nOK\r\nada@srv:~$ ls\r\nfichier\r\nada@srv:~$ ",
+    ));
+    evts.push(cmd(6, "813", None));
+    evts.push(cmd(6, "ls", None));
+    taper(&mut evts, 7, "pwd");
+    evts.push(cmd(8, "pwd", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// B10 : flèche haut (rappel d'historique readline) puis Entrée à l'invite
+/// d'un code, après un premier essai `813` dans une autre commande.
+#[test]
+fn b10_rappel_d_historique_a_l_invite() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(&mut evts, 4, &[("9", "9"), ("\x1b[A", "\x08813")]);
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "813", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// Variantes OSC 133 (la sortie de `./deploy.sh` montre `PIN: …`).
+fn tour3_osc(frappes: &[(&str, &str)], invite_secrete: &str) -> SessionEtapes {
+    let mut evts = vec![sortie(0, "\x1b]133;A\x07ada@srv:~$ \x1b]133;B\x07")];
+    taper(&mut evts, 1, "./deploy.sh");
+    evts.push(cmd(2, "./deploy.sh", None));
+    evts.push(sortie(2, "\x1b]133;C\x07"));
+    evts.push(sortie(3, invite_secrete));
+    taper_saisie(&mut evts, 4, frappes);
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\r\nOK\r\n\x1b]133;D;0\x07"));
+    evts.push(sortie(5, "\x1b]133;A\x07ada@srv:~$ \x1b]133;B\x07"));
+    taper(&mut evts, 6, "ls");
+    evts.push(cmd(7, "ls", None));
+    evts.push(sortie(7, "\x1b]133;C\x07fichier\r\n\x1b]133;D;0\x07"));
+    etapes(&session(evts))
+}
+
+#[test]
+fn c1_osc_133_et_transposition() {
+    let s = tour3_osc(
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+        "PIN: ",
+    );
+    jamais_garde(&s, "813");
+}
+
+#[test]
+fn c2_osc_133_et_rappel_ctrl_y() {
+    let s = tour3_osc(
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("\x17", "\x08\x08\x08   \x08\x08\x08"),
+            ("x", "x"),
+            ("\x19", "813"),
+        ],
+        "PIN: ",
+    );
+    jamais_garde(&s, "813");
+}
+
+#[test]
+fn c3_osc_133_et_alt_retour_arriere() {
+    let mut f: Vec<(String, String)> = "Tr0ub4dor xyz"
+        .chars()
+        .map(|c| (c.to_string(), c.to_string()))
+        .collect();
+    f.push(("\x1b\x7f".into(), "\x08\x08\x08   \x08\x08\x08".into()));
+    let r: Vec<(&str, &str)> = f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let s = tour3_osc(&r, "Password: ");
+    jamais_garde(&s, "Tr0ub4dor");
+}
+
+#[test]
+fn c4_osc_133_et_rappel_d_historique() {
+    let s = tour3_osc(&[("9", "9"), ("\x1b[A", "\x08813")], "PIN: ");
+    jamais_garde(&s, "813");
+}
+
+#[test]
+fn c5_osc_133_et_completion_par_tab() {
+    let s = tour3_osc(&[("8", "8"), ("1", "1"), ("\t", "3 ")], "PIN: ");
+    jamais_garde(&s, "813");
+}
+
+#[test]
+fn b11_leurre_de_deux_texte_connu_en_retard() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("5", "5"),
+            ("\x7f", "\x08 \x08"),
+        ],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nConfirmer [13]: ")]);
+    taper_saisie(
+        &mut evts,
+        6,
+        &[("1", "1"), ("3", "3"), ("\r", "\r\nada@srv:~$ ")],
+    );
+    evts.push(cmd(6, "813", None));
+    evts.push(cmd(6, "13", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+#[test]
+fn d1_une_invite_abandonnee_ne_deborde_pas() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "sudo -k ls");
+    evts.push(cmd(2, "sudo -k ls", None));
+    evts.push(sortie(3, "[sudo] password for ada: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("a", ""),
+            ("b", ""),
+            ("c", ""),
+            ("\x03", "^C\r\nada@srv:~$ "),
+        ],
+    );
+    taper(&mut evts, 5, "uptime");
+    evts.push(cmd(6, "uptime", None));
+    evts.push(sortie(6, " 10:00 up 3 days\r\nada@srv:~$ "));
+    taper(&mut evts, 7, "uptime");
+    evts.push(cmd(8, "uptime", None));
+    let s = etapes(&session(evts));
+    // Une invite abandonnée (Ctrl+C) ne déborde pas sur la ligne suivante :
+    // les deux `uptime` restent.
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [("sudo -k ls", false), ("uptime", false), ("uptime", false)]
+    );
+}
+
+/// Revue de sécurité automatique du tour 3 : deux lignes identiques parmi
+/// les candidates. La première porte un secret injecté (`Zx9`), la seconde
+/// est retapée à la main. La `cmd` de la première arrive après la seconde :
+/// seule la plus récente fait ses frappes, mais chaque ligne qui termine la
+/// commande est vérifiée, et la première la fait retirer.
+#[test]
+fn deux_lignes_identiques_sont_verifiees_toutes_les_deux() {
+    let mut evts = vec![invite()];
+    for c in "mysql -p".chars() {
+        evts.push(entree(1, &c.to_string()));
+        evts.push(sortie(1, &c.to_string()));
+    }
+    evts.push(entree(2, "Zx9"));
+    evts.push(secret(PlageSecrete {
+        from_seq: 8,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Injected,
+    }));
+    evts.push(sortie(2, "Zx9"));
+    for c in [" ", "b", "\r"] {
+        evts.push(entree(3, c));
+        evts.push(sortie(
+            3,
+            if c == "\r" {
+                "\r\nERROR\r\nada@srv:~$ "
+            } else {
+                c
+            },
+        ));
+    }
+    for c in "mysql -pZx9 b".chars() {
+        evts.push(entree(4, &c.to_string()));
+        evts.push(sortie(4, &c.to_string()));
+    }
+    evts.push(entree(4, "\r"));
+    evts.push(sortie(4, "\r\nERROR\r\n"));
+    evts.push(cmd(5, "mysql -pZx9 b", None));
+    evts.push(cmd(5, "mysql -pZx9 b", None));
+    let s = etapes(&session(evts));
+    assert!(s.etapes.iter().all(|e| e.retiree_secret), "{:?}", s.etapes);
+}
