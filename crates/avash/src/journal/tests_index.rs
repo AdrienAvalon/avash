@@ -893,7 +893,17 @@ fn raisons_d_index(etats: &[EtatSession]) -> Vec<String> {
 }
 
 const PLUS_COURT: &str = "index shorter than the head recorded in the keyring";
-const INTROUVABLE: &str = "index named by the keyring head is missing";
+const INTROUVABLE: &str = "no index file carries the id recorded as head in the keyring";
+
+/// Une alerte « tête introuvable » : elle cite l'identifiant cherché et
+/// désigne la racine du journal, pas un fichier qui existe.
+fn tete_introuvable(etats: &[EtatSession], dir: &Path) -> bool {
+    etats.iter().any(|s| {
+        s.id == ID_INDEX
+            && s.fichier == dir
+            && matches!(&s.etat, Etat::Alteree(r) if r.starts_with(INTROUVABLE))
+    })
+}
 
 /// Avash arrêté, quelqu'un sans la clé coupe l'index courant juste après son
 /// premier lot et supprime une session du dernier lancement : sans la tête du
@@ -947,17 +957,11 @@ fn supprimer_l_index_courant_se_voit() {
     std::fs::remove_file(&chemin).unwrap();
 
     let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
-    assert!(
-        raisons_d_index(&etats).contains(&INTROUVABLE.to_owned()),
-        "{etats:?}"
-    );
+    assert!(tete_introuvable(&etats, &dir), "{etats:?}");
 
     let index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("relance");
     let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
-    assert!(
-        raisons_d_index(&etats).contains(&INTROUVABLE.to_owned()),
-        "{etats:?}"
-    );
+    assert!(tete_introuvable(&etats, &dir), "{etats:?}");
     drop(index);
 }
 
@@ -1161,4 +1165,119 @@ fn sans_index_courant_la_chaine_repart_du_dernier_tourne() {
     drop(Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("relance"));
     let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).unwrap();
     assert!(etats.is_empty(), "{etats:?}");
+}
+
+/// Plusieurs lancements, puis un retour en arrière de la chaîne : les index
+/// les plus récents retirés, un ancien tourné renommé en `index.avj`. La
+/// chaîne qui reste est cohérente ; seule la tête du trousseau la sait trop
+/// courte (relecture de la tâche 3, deuxième tour).
+fn trois_lancements(dir: &Path, jeu: &JeuDeCles) -> Vec<PathBuf> {
+    let mut sessions = Vec::new();
+    for i in 0..3u64 {
+        let mut index = Index::ouvrir(dir, jeu, Provenance::Trousseau).expect("index");
+        sessions.push(session_close(
+            dir,
+            jeu,
+            &mut index,
+            ouverture() + Duration::from_secs(60 * i),
+        ));
+        index.fermer().expect("arrêt propre");
+    }
+    sessions
+}
+
+/// Les index tournés, du plus ancien au plus récent.
+fn tournes_par_ordre(dir: &Path) -> Vec<String> {
+    let mut t: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("index-"))
+        .collect();
+    t.sort_by_key(|n| index::ordre_du_nom(n));
+    t
+}
+
+#[test]
+fn un_retour_en_arriere_de_la_chaine_se_voit_par_la_tete() {
+    let garde = crate::testutil::temp_home();
+    let dir = garde.dir().join("journal-sessions");
+    let jeu = cles::ephemere();
+    let sessions = trois_lancements(&dir, &jeu);
+    let tournes = tournes_par_ordre(&dir);
+    assert_eq!(tournes.len(), 2, "{tournes:?}");
+    // Le troisième lancement (index.avj) et le deuxième retirés, avec leurs
+    // sessions ; le premier tourné remis en tête.
+    std::fs::remove_file(dir.join("index.avj")).unwrap();
+    std::fs::remove_file(dir.join(&tournes[1])).unwrap();
+    std::fs::rename(dir.join(&tournes[0]), dir.join("index.avj")).unwrap();
+    for s in &sessions[1..] {
+        std::fs::remove_file(s).unwrap();
+    }
+
+    // Sans ancre hors du disque, la chaîne raccourcie paraît saine.
+    let sans = index::verifier(&dir, &jeu, Provenance::Ephemere).unwrap();
+    assert_eq!(sans.len(), 1, "{sans:?}");
+    assert_eq!(etat_de(&sans, &sessions[0]).etat, Etat::Intacte);
+
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(tete_introuvable(&etats, &dir), "{etats:?}");
+    // La relance note l'écart avant de remplacer la tête.
+    let index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("relance");
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(tete_introuvable(&etats, &dir), "{etats:?}");
+    drop(index);
+}
+
+#[test]
+fn un_retour_en_arriere_qui_garde_les_index_recents_sous_d_autres_noms_se_voit() {
+    let garde = crate::testutil::temp_home();
+    let dir = garde.dir().join("journal-sessions");
+    let jeu = cles::ephemere();
+    trois_lancements(&dir, &jeu);
+    let tournes = tournes_par_ordre(&dir);
+    // Les deux récents gardés, mais sous des noms d'index tournés plus
+    // anciens ; le premier remis en tête.
+    std::fs::rename(dir.join("index.avj"), dir.join("index-20200102.avj")).unwrap();
+    std::fs::rename(dir.join(&tournes[1]), dir.join("index-20200101.avj")).unwrap();
+    std::fs::rename(dir.join(&tournes[0]), dir.join("index.avj")).unwrap();
+
+    for provenance in [Provenance::Ephemere, Provenance::Trousseau] {
+        let etats = index::verifier(&dir, &jeu, provenance).unwrap();
+        for nom in ["index-20200101.avj", "index-20200102.avj"] {
+            assert_eq!(
+                etat_de(&etats, &dir.join(nom)).etat,
+                Etat::Alteree("not in index chain".into()),
+                "{provenance:?} : {etats:?}"
+            );
+        }
+    }
+    // Cachés hors des noms d'index, ils ne se voient plus que par la tête.
+    std::fs::rename(dir.join("index-20200102.avj"), dir.join("sauvegarde.bak")).unwrap();
+    std::fs::rename(dir.join("index-20200101.avj"), dir.join("autre.bak")).unwrap();
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(tete_introuvable(&etats, &dir), "{etats:?}");
+}
+
+/// Un NFS sans gestionnaire de verrous rend `ENOLCK` : le journal continue
+/// sans garde au lieu de s'éteindre. Le verrou tenu par une autre instance,
+/// lui, n'est pas une erreur de cette sorte.
+#[test]
+fn un_systeme_sans_verrous_n_eteint_pas_le_journal() {
+    use std::io::{Error, ErrorKind};
+    assert!(index::verrou_impossible_ici(&Error::from(
+        ErrorKind::Unsupported
+    )));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let enolck = if cfg!(target_os = "linux") { 37 } else { 77 };
+        assert!(index::verrou_impossible_ici(&Error::from_raw_os_error(
+            enolck
+        )));
+    }
+    assert!(!index::verrou_impossible_ici(&Error::from(
+        ErrorKind::WouldBlock
+    )));
+    assert!(!index::verrou_impossible_ici(&Error::from(
+        ErrorKind::PermissionDenied
+    )));
 }

@@ -370,14 +370,17 @@ pub enum Evenement {
         chain: Option<String>,
     },
     /// Index : à l'ouverture, la chaîne sur le disque n'atteignait plus la
-    /// tête rangée dans le trousseau. `index` et `file` désignent l'index que
-    /// nommait la tête, `seq` le sceau qu'elle promettait, `found` le nombre
-    /// de lots trouvés (absent : l'index lui-même manquait). Noté avant que
-    /// la tête ne soit remplacée, pour que l'alerte survive à la relance.
+    /// tête rangée dans le trousseau. `index` est l'identifiant que nommait
+    /// la tête, `file` le nom de cet index s'il a été trouvé, `seq` le sceau
+    /// que la tête promettait, `found` le nombre de lots trouvés (`file` et
+    /// `found` absents : aucun index ne porte plus cet identifiant). Noté
+    /// avant que la tête ne soit remplacée, pour que l'alerte survive à la
+    /// relance.
     HeadMismatch {
         ts: String,
         index: String,
-        file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         found: Option<u64>,
