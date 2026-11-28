@@ -263,7 +263,8 @@ pub enum OrigineSecret {
 /// suivantes ajoutent des variantes (`key`, `shot`, `xfer`, `marker`) :
 /// l'énumération est `non_exhaustive` pour que le code hors du cœur ne s'en
 /// croie pas le catalogue complet. Les variantes de l'index scellé
-/// (`session_opened` à `previous_index`) ne s'écrivent que dans `index.avj`.
+/// (`session_opened` à `head_mismatch`) ne s'écrivent que dans les fichiers
+/// d'index.
 ///
 /// Le contenu (sortie affichée, frappes, mots de passe compris) est effacé de
 /// la mémoire quand l'événement est libéré ; en contrepartie, ses champs ne
@@ -351,18 +352,35 @@ pub enum Evenement {
         id: String,
         file: String,
     },
-    /// Index : premier événement d'un index qui en suit un autre, tourné à
-    /// 64 Mio ou à la relance d'Avash. `file` est le nom de l'ancien dans la
+    /// Index : premier événement de chaque fichier d'index. `index` est son
+    /// identifiant propre (128 bits tirés au hasard, en hexadécimal), celui
+    /// que la tête du trousseau désigne. Quand il en suit un autre (tourné à
+    /// 64 Mio ou à la relance d'Avash), `previous` est le nom de l'ancien à la
     /// racine du journal, `seq` et `chain` son sceau final, absents quand
     /// l'ancien ne se relisait pas au moment de tourner (clé manquante,
     /// fichier abîmé) : la vérification le signale alors elle-même.
-    PreviousIndex {
+    IndexOpened {
         ts: String,
-        file: String,
+        index: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seq: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chain: Option<String>,
+    },
+    /// Index : à l'ouverture, la chaîne sur le disque n'atteignait plus la
+    /// tête rangée dans le trousseau. `index` et `file` désignent l'index que
+    /// nommait la tête, `seq` le sceau qu'elle promettait, `found` le nombre
+    /// de lots trouvés (absent : l'index lui-même manquait). Noté avant que
+    /// la tête ne soit remplacée, pour que l'alerte survive à la relance.
+    HeadMismatch {
+        ts: String,
+        index: String,
+        file: String,
+        seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        found: Option<u64>,
     },
 }
 
@@ -409,7 +427,8 @@ impl Drop for Evenement {
             | Self::Seal { .. }
             | Self::SessionClosed { .. }
             | Self::Purged { .. }
-            | Self::PreviousIndex { .. } => {}
+            | Self::IndexOpened { .. }
+            | Self::HeadMismatch { .. } => {}
         }
     }
 }

@@ -18,23 +18,50 @@
 //! (GHASH) : de quoi forger des lots d'index. À l'ouverture, l'index du
 //! lancement précédent est donc renommé `index-AAAAMMJJ.avj` (suffixe `-2`,
 //! `-3`... le même jour) tel quel, et un nouveau commence par un événement
-//! `previous_index` qui cite son nom et son sceau final. Il en va de même quand
+//! `index_opened` qui porte son propre identifiant (128 bits tirés au hasard)
+//! et cite le précédent : son nom et son sceau final. Il en va de même quand
 //! l'index courant atteint 64 Mio : il est clos (`end`), renommé, et le
 //! suivant rappelle son empreinte finale. Les index tournés forment ainsi une
 //! chaîne qui part du courant, et que la purge ne touche jamais.
 //!
-//! Ce qu'il ne voit pas : la fin coupée net de l'index **courant** lui-même
-//! (les 60 dernières secondes au plus), puisque rien ne le scelle à son tour ;
-//! et quiconque détient la clé maîtresse peut tout réécrire (conception, 6.3).
+//! **La tête dans le trousseau.** Rien ne scelle l'index courant lui-même :
+//! Avash arrêté, quelqu'un sans la clé pouvait le couper juste après son
+//! premier lot (ou le supprimer), puis supprimer ou couper toutes les
+//! sessions du dernier lancement, et seule une « troncature » restait, sans
+//! alerte (relecture de la tâche 3, 28 novembre 2026). Quand le jeu de clés
+//! vit dans le trousseau, déjà dans le périmètre de confiance, l'index y
+//! range donc sa **tête** (compte [`COMPTE_TETE`]) : identifiant du fichier
+//! d'index, nom, heure, et sceau. Elle est mise à jour à chaque clôture de
+//! session, à chaque rotation et à l'arrêt ([`Index::fermer`]). La
+//! vérification signale un index que la chaîne sur le disque n'atteint plus
+//! (absent, ou plus court que la tête) ; l'ouverture suivante, qui va
+//! remplacer la tête, note d'abord l'écart dans le nouvel index
+//! (`head_mismatch`), où il reste visible.
+//!
+//! **Ce qui reste invisible**, honnêtement :
+//! - avec le trousseau : les événements d'index postérieurs à la dernière
+//!   tête rangée, soit les ouvertures et sceaux depuis la dernière clôture de
+//!   session, la dernière rotation ou le dernier arrêt propre ;
+//! - sous phrase de passe ou avec une clé éphémère (pas de trousseau) : tout
+//!   le dernier lancement, dont l'index courant peut être coupé ou supprimé
+//!   sans trace ;
+//! - et dans tous les cas, quiconque détient la clé maîtresse peut tout
+//!   réécrire (conception, 6.3).
+//!
+//! **Une seule instance.** L'index tient un verrou exclusif sur
+//! `journal.lock` tant qu'il vit : une seconde instance d'Avash reçoit
+//! [`ErreurIndex::TenuParUneAutreInstance`] et doit travailler sans journal,
+//! au lieu de tourner l'index de la première.
 
-use super::cles::JeuDeCles;
-use super::format::{self, creer_repertoires, id_du_nom, TAILLE_ENTETE};
+use super::cles::{JeuDeCles, Provenance};
+use super::format::{self, creer_repertoires, id_du_nom, synchroniser_repertoire, TAILLE_ENTETE};
 use super::{
     millis_depuis, relire, secondes_horodatage, secondes_iso, ts_iso, CleMaitresse, Ecrivain, Etat,
     Evenement, Relecture, Sceau,
 };
 use anyhow::{bail, Context as _, Result};
-use std::collections::{HashMap, HashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -44,6 +71,11 @@ pub const ID_INDEX: &str = "00000000000000000000000000000000";
 pub const SEUIL_ROTATION: u64 = 64 << 20;
 /// Le nom de l'index courant, à la racine du journal.
 pub const NOM_INDEX: &str = "index.avj";
+/// Le verrou d'instance, à la racine du journal.
+pub const FICHIER_VERROU: &str = "journal.lock";
+/// Le compte du trousseau (service `avash`) qui garde la tête de l'index. Ni
+/// `@` ni `:` : il ne peut pas être celui d'un hôte.
+pub const COMPTE_TETE: &str = "journal-index-head";
 /// Événements gardés en mémoire quand l'index n'a plus d'écrivain (une
 /// rotation qui a échoué, disque plein) : il est recréé au vidage suivant.
 const PLAFOND_ATTENTE: usize = 10_000;
@@ -51,28 +83,132 @@ const PLAFOND_ATTENTE: usize = 10_000;
 /// que l'interface écrit au même moment mais pas du même instant.
 const TOLERANCE_META: u64 = 60;
 
+/// Raisons d'alerte au niveau de la chaîne d'index.
+const PLUS_COURT_QUE_LA_TETE: &str = "index shorter than the head recorded in the keyring";
+const TETE_INTROUVABLE: &str = "index named by the keyring head is missing";
+
+/// Pourquoi [`Index::ouvrir`] ne rend pas d'index.
+#[derive(Debug)]
+pub enum ErreurIndex {
+    /// Une autre instance d'Avash tient déjà le journal : celle-ci doit
+    /// travailler sans enregistrer, et le dire.
+    TenuParUneAutreInstance,
+    /// Tout le reste (répertoire, disque, jeu de clés).
+    Autre(anyhow::Error),
+}
+
+impl std::fmt::Display for ErreurIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TenuParUneAutreInstance => {
+                f.write_str("le journal de session est déjà tenu par une autre instance d'Avash")
+            }
+            Self::Autre(e) => write!(f, "index du journal : {e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for ErreurIndex {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TenuParUneAutreInstance => None,
+            Self::Autre(e) => Some(e.as_ref()),
+        }
+    }
+}
+
+impl From<anyhow::Error> for ErreurIndex {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Autre(e)
+    }
+}
+
+/// La tête de l'index rangée dans le trousseau : ce que la chaîne sur le
+/// disque doit atteindre au moins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Tete {
+    /// Identifiant (`index_opened`) du fichier d'index.
+    pub(super) index: String,
+    /// Son nom au moment où la tête a été rangée (indicatif : il change en
+    /// tournant).
+    pub(super) file: String,
+    pub(super) ts: String,
+    pub(super) seq: u64,
+    pub(super) chain: String,
+}
+
+/// La tête rangée, si le jeu vit dans le trousseau et qu'elle s'y lit.
+pub(super) fn lire_tete(provenance: Provenance) -> Option<Tete> {
+    if provenance != Provenance::Trousseau {
+        return None;
+    }
+    match crate::secrets::charger(COMPTE_TETE) {
+        Ok(Some(json)) => match serde_json::from_str(&json) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::warn!("journal : tête d'index illisible dans le trousseau : {e}");
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!("journal : tête d'index inaccessible : {e:#}");
+            None
+        }
+    }
+}
+
+/// L'écart entre la tête rangée et ce que le disque a, noté par l'ouverture
+/// qui va la remplacer.
+#[derive(Debug, Clone)]
+struct Ecart {
+    index: String,
+    file: String,
+    seq: u64,
+    found: Option<u64>,
+}
+
+/// Ce que le prochain index doit citer : le précédent (nom, sceau final) et
+/// l'écart à la tête, gardés d'une tentative de rotation à l'autre.
+#[derive(Debug, Clone, Default)]
+struct Lien {
+    precedent: Option<(String, Option<Sceau>)>,
+    ecart: Option<Ecart>,
+}
+
 /// L'écrivain de l'index scellé.
 ///
 /// Les méthodes de notation ne font qu'empiler en mémoire ; [`Index::vider`]
-/// écrit, synchronise, et tourne l'index s'il a atteint son seuil. Une
-/// écriture refusée n'arrête rien : l'enregistrement d'une session continue
-/// sans index (conception, 6.9), et la vérification le dira.
+/// écrit, synchronise, range la tête dans le trousseau après une clôture de
+/// session, et tourne l'index s'il a atteint son seuil. Une écriture refusée
+/// n'arrête rien : l'enregistrement d'une session continue sans index
+/// (conception, 6.9), et la vérification le dira. [`Index::vider`] et
+/// [`Index::fermer`] parlent au disque et au trousseau : jamais sur le chemin
+/// d'une frappe.
 pub struct Index {
     dir: PathBuf,
+    provenance: Provenance,
+    /// Le verrou d'instance, tenu tant que l'index vit.
+    _verrou: std::fs::File,
     /// Toutes les clés du jeu, pour relire l'index précédent en tournant.
     cles: Vec<CleMaitresse>,
     /// La clé sous laquelle s'écrivent les nouveaux index.
     courante: CleMaitresse,
     ecrivain: Option<Ecrivain>,
+    /// L'identifiant (`index_opened`) de l'index courant.
+    id_courant: String,
     en_attente: Vec<Evenement>,
     perdus: u64,
     seuil: u64,
     /// Le sceau final de l'index clos par une rotation, tant qu'il n'est pas
     /// renommé : plus sûr que de le relire.
     fin_connue: Option<Sceau>,
-    /// L'index précédent (nom, sceau final) que le prochain doit citer, gardé
-    /// d'une tentative de rotation à l'autre.
-    lien: Option<(String, Option<Sceau>)>,
+    lien: Option<Lien>,
+    /// Vrai jusqu'au premier index publié : seule l'ouverture confronte le
+    /// disque à la tête rangée (une rotation en cours de route sait déjà).
+    confronter_tete: bool,
+    /// Une clôture de session attend que la tête soit rangée.
+    tete_due: bool,
     depart: Instant,
 }
 
@@ -86,33 +222,81 @@ impl std::fmt::Debug for Index {
     }
 }
 
+/// Prend le verrou d'instance (`journal.lock`, 0600).
+fn verrouiller(dir: &Path) -> Result<std::fs::File, ErreurIndex> {
+    let chemin = dir.join(FICHIER_VERROU);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let f = options
+        .open(&chemin)
+        .with_context(|| format!("ouverture de {}", chemin.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ErreurIndex::TenuParUneAutreInstance),
+        // Un système de fichiers sans verrous (certains partages réseau) :
+        // mieux vaut enregistrer sans garde que ne rien enregistrer.
+        Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+            tracing::warn!("journal : verrou d'instance non pris en charge ici : {e}");
+            Ok(f)
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(ErreurIndex::Autre(
+            anyhow::Error::new(e).context(format!("verrou de {}", chemin.display())),
+        )),
+    }
+}
+
 impl Index {
     /// Ouvre l'index de ce lancement dans `dir`, la racine du journal :
-    /// l'index précédent est tourné, le nouveau le cite.
+    /// prend le verrou d'instance, confronte le disque à la tête rangée
+    /// (trousseau seulement), tourne l'index précédent, et publie le nouveau,
+    /// qui le cite. `provenance` dit si le jeu vit dans le trousseau, donc si
+    /// la tête peut y être rangée.
     ///
     /// # Errors
-    /// Jeu sans clé courante, répertoire ou fichier impossible à créer.
-    pub fn ouvrir(dir: &Path, jeu: &JeuDeCles) -> Result<Index> {
-        Self::ouvrir_avec_seuil(dir, jeu, SEUIL_ROTATION)
+    /// [`ErreurIndex::TenuParUneAutreInstance`] si une autre instance tient
+    /// le journal ; [`ErreurIndex::Autre`] si le jeu n'a pas de clé courante,
+    /// ou si le répertoire ou le fichier ne se créent pas.
+    pub fn ouvrir(
+        dir: &Path,
+        jeu: &JeuDeCles,
+        provenance: Provenance,
+    ) -> Result<Index, ErreurIndex> {
+        Self::ouvrir_avec_seuil(dir, jeu, provenance, SEUIL_ROTATION)
     }
 
     /// [`Index::ouvrir`] avec un seuil de rotation choisi (les tests).
-    pub(crate) fn ouvrir_avec_seuil(dir: &Path, jeu: &JeuDeCles, seuil: u64) -> Result<Index> {
+    pub(crate) fn ouvrir_avec_seuil(
+        dir: &Path,
+        jeu: &JeuDeCles,
+        provenance: Provenance,
+        seuil: u64,
+    ) -> Result<Index, ErreurIndex> {
         let courante = jeu
             .cle_courante()
             .context("jeu de clés du journal sans clé courante")?
             .clone();
         creer_repertoires(dir, dir)?;
+        let verrou = verrouiller(dir)?;
         let mut index = Index {
             dir: dir.to_owned(),
+            provenance,
+            _verrou: verrou,
             cles: jeu.cles.clone(),
             courante,
             ecrivain: None,
+            id_courant: String::new(),
             en_attente: Vec::new(),
             perdus: 0,
             seuil,
             fin_connue: None,
             lien: None,
+            confronter_tete: true,
+            tete_due: false,
             depart: Instant::now(),
         };
         index.demarrer()?;
@@ -145,7 +329,8 @@ impl Index {
         });
     }
 
-    /// Une session close, avec le sceau final que rend `Ecrivain::clore`.
+    /// Une session close, avec le sceau final que rend `Ecrivain::clore`. Le
+    /// vidage suivant range la tête dans le trousseau.
     pub fn close(&mut self, id: &str, s: Sceau) {
         self.noter(Evenement::SessionClosed {
             ts: ts_iso(SystemTime::now()),
@@ -153,6 +338,7 @@ impl Index {
             seq: s.seq,
             chain: data_encoding::HEXLOWER.encode(&s.chain),
         });
+        self.tete_due = true;
     }
 
     /// Une session retirée par la purge.
@@ -165,8 +351,9 @@ impl Index {
         });
     }
 
-    /// Écrit ce qui attend, le synchronise, et tourne l'index s'il a atteint
-    /// son seuil. Sans écrivain (rotation interrompue), en recrée un d'abord.
+    /// Écrit ce qui attend, le synchronise, range la tête si une session
+    /// s'est close, et tourne l'index s'il a atteint son seuil. Sans écrivain
+    /// (rotation interrompue), en recrée un d'abord.
     ///
     /// # Errors
     /// Écriture, synchronisation ou rotation refusée ; les événements restent
@@ -190,9 +377,28 @@ impl Index {
         }
         e.vider()?;
         e.synchroniser()?;
+        let sceau = e.sceau();
         let taille = std::fs::metadata(e.chemin()).map_or(0, |m| m.len());
+        if std::mem::take(&mut self.tete_due) {
+            self.ranger_tete(sceau);
+        }
         if taille >= self.seuil {
             self.tourner()?;
+        }
+        Ok(())
+    }
+
+    /// Arrêt propre : vide l'index, le clôt (`end`) et range sa tête finale
+    /// dans le trousseau. Le verrou d'instance est rendu au retour.
+    ///
+    /// # Errors
+    /// Écriture ou clôture refusée : l'index reste lisible jusqu'à son
+    /// dernier lot complet, et la tête rangée avant reste valable.
+    pub fn fermer(mut self) -> Result<()> {
+        self.vider()?;
+        if let Some(e) = self.ecrivain.take() {
+            let fin = e.clore("shutdown")?;
+            self.ranger_tete(fin.sceau);
         }
         Ok(())
     }
@@ -212,6 +418,28 @@ impl Index {
         }
     }
 
+    /// Range dans le trousseau la tête de l'index courant, à `sceau` (déjà
+    /// synchronisé). Sans trousseau, rien. Un refus n'arrête rien : la tête
+    /// précédente reste, plus ancienne mais vraie.
+    fn ranger_tete(&self, sceau: Sceau) {
+        if self.provenance != Provenance::Trousseau || self.id_courant.is_empty() {
+            return;
+        }
+        let tete = Tete {
+            index: self.id_courant.clone(),
+            file: NOM_INDEX.to_owned(),
+            ts: ts_iso(SystemTime::now()),
+            seq: sceau.seq,
+            chain: data_encoding::HEXLOWER.encode(&sceau.chain),
+        };
+        let resultat = serde_json::to_string(&tete)
+            .map_err(anyhow::Error::new)
+            .and_then(|json| crate::secrets::save(COMPTE_TETE, &json));
+        if let Err(e) = resultat {
+            tracing::warn!("journal : tête d'index non rangée dans le trousseau : {e:#}");
+        }
+    }
+
     /// Clôt l'index courant (`end`) et en commence un autre.
     fn tourner(&mut self) -> Result<()> {
         if let Some(e) = self.ecrivain.take() {
@@ -228,46 +456,120 @@ impl Index {
         self.demarrer()
     }
 
+    /// Ce que le prochain index citera : tourne l'index courant s'il existe,
+    /// retrouve le précédent sinon, et, à l'ouverture, confronte le disque à
+    /// la tête rangée.
+    fn preparer_lien(&mut self) -> Result<Lien> {
+        let tete = if self.confronter_tete {
+            lire_tete(self.provenance)
+        } else {
+            None
+        };
+        let courant = self.dir.join(NOM_INDEX);
+        let mut tous: Option<BTreeMap<String, Lu>> = None;
+        // Le précédent, et ce qu'on en a relu : (identifiant, sceau sur le disque).
+        let mut relu: Option<(Option<String>, Sceau)> = None;
+        let precedent = if std::fs::symlink_metadata(&courant).is_ok() {
+            let nom = ranger(&self.dir, &courant)?;
+            let lu = lire_index_nomme(&self.dir, &nom, &self.cles).ok();
+            relu = lu.as_ref().map(|l| (l.id.clone(), l.sceau));
+            let sceau = self.fin_connue.take().or(lu.map(|l| l.sceau));
+            Some((nom, sceau))
+        } else {
+            // Pas d'index courant : premier lancement, plantage entre le
+            // renommage et la publication du suivant, ou index supprimé (que
+            // la vérification signalera). La tête de la chaîne restante la
+            // reprend.
+            self.fin_connue = None;
+            let fichiers = lire_tous(&self.dir, &self.cles);
+            let choix = tete_probable(&fichiers, tete.as_ref());
+            let precedent = choix.map(|nom| {
+                let lu = fichiers.get(&nom).and_then(|l| l.as_ref().ok());
+                relu = lu.map(|l| (l.id.clone(), l.sceau));
+                (nom, lu.map(|l| l.sceau))
+            });
+            tous = Some(fichiers);
+            precedent
+        };
+        let ecart = tete.and_then(|t| {
+            let trouve = match &relu {
+                Some((Some(id), sceau)) if *id == t.index => Some((
+                    precedent
+                        .as_ref()
+                        .map_or(t.file.clone(), |(n, _)| n.clone()),
+                    sceau.seq,
+                )),
+                _ => {
+                    let fichiers = tous.get_or_insert_with(|| lire_tous(&self.dir, &self.cles));
+                    chercher_index(fichiers, &t.index)
+                }
+            };
+            match trouve {
+                Some((_, seq)) if seq >= t.seq => None,
+                Some((nom, seq)) => Some(Ecart {
+                    index: t.index,
+                    file: nom,
+                    seq: t.seq,
+                    found: Some(seq),
+                }),
+                None => Some(Ecart {
+                    index: t.index,
+                    file: t.file,
+                    seq: t.seq,
+                    found: None,
+                }),
+            }
+        });
+        if let Some(e) = &ecart {
+            tracing::warn!(
+                "journal : l'index {} n'atteint plus la tête rangée dans le trousseau (lot {}, trouvé {:?})",
+                e.file,
+                e.seq,
+                e.found
+            );
+        }
+        Ok(Lien { precedent, ecart })
+    }
+
     /// Tourne l'index courant s'il existe, puis publie le nouveau, qui cite
     /// le précédent en premier événement.
     ///
     /// Le nouvel index naît sous un nom temporaire (`index.avj.tmp-*`, que
     /// rien ne relit) et ne devient `index.avj` qu'une fois son
-    /// `previous_index` écrit et synchronisé : un plantage entre les deux ne
+    /// `index_opened` écrit et synchronisé : un plantage entre les deux ne
     /// laisse pas un index vide en tête, qui aurait coupé la chaîne (le
     /// lancement suivant l'aurait tourné sans rien à citer, et tous les index
     /// d'avant seraient apparus « hors de la chaîne »).
     fn demarrer(&mut self) -> Result<()> {
-        let courant = self.dir.join(NOM_INDEX);
-        if std::fs::symlink_metadata(&courant).is_ok() {
-            let nom = ranger(&self.dir, &courant)?;
-            let sceau = self
-                .fin_connue
-                .take()
-                .or_else(|| sceau_final(&self.dir.join(&nom), &self.cles));
-            self.lien = Some((nom, sceau));
-        } else if self.lien.is_none() {
-            // Pas d'index courant : premier lancement, plantage entre le
-            // renommage et la publication du suivant, ou index supprimé (que
-            // la vérification signalera, ses sessions n'étant plus notées). Le
-            // dernier tourné, s'il y en a un, reprend la tête de la chaîne.
-            self.fin_connue = None;
-            self.lien = dernier_tourne(&self.dir).map(|nom| {
-                let sceau = sceau_final(&self.dir.join(&nom), &self.cles);
-                (nom, sceau)
-            });
+        if self.lien.is_none() {
+            self.lien = Some(self.preparer_lien()?);
         }
+        let courant = self.dir.join(NOM_INDEX);
         let tmp = self
             .dir
             .join(format!("{NOM_INDEX}.tmp-{:016x}", rand::random::<u64>()));
+        let id = data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>());
+        let lien = self.lien.clone().unwrap_or_default();
         let publie = (|| -> Result<Ecrivain> {
             let mut e = Ecrivain::creer_index(&tmp, &self.courante)?;
-            if let Some((file, sceau)) = &self.lien {
-                e.noter(Evenement::PreviousIndex {
+            let (previous, sceau) = lien
+                .precedent
+                .clone()
+                .map_or((None, None), |(n, s)| (Some(n), s));
+            e.noter(Evenement::IndexOpened {
+                ts: ts_iso(SystemTime::now()),
+                index: id.clone(),
+                previous,
+                seq: sceau.map(|s| s.seq),
+                chain: sceau.map(|s| data_encoding::HEXLOWER.encode(&s.chain)),
+            });
+            if let Some(ec) = &lien.ecart {
+                e.noter(Evenement::HeadMismatch {
                     ts: ts_iso(SystemTime::now()),
-                    file: file.clone(),
-                    seq: sceau.map(|s| s.seq),
-                    chain: sceau.map(|s| data_encoding::HEXLOWER.encode(&s.chain)),
+                    index: ec.index.clone(),
+                    file: ec.file.clone(),
+                    seq: ec.seq,
+                    found: ec.found,
                 });
             }
             e.vider()?;
@@ -284,8 +586,12 @@ impl Index {
         match publie {
             Ok(e) => {
                 synchroniser_repertoire(&self.dir);
+                let sceau = e.sceau();
                 self.ecrivain = Some(e);
+                self.id_courant = id;
                 self.lien = None;
+                self.confronter_tete = false;
+                self.ranger_tete(sceau);
                 Ok(())
             }
             Err(err) => {
@@ -308,25 +614,14 @@ fn deplacer_sans_ecraser(de: &Path, vers: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(_) => {
             // Système de fichiers sans liens physiques (FAT, certains
-            // partages) : renommage, une fois la cible vue libre. Avash seul
-            // écrit ici, d'où la course acceptée.
+            // partages) : renommage, une fois la cible vue libre. Le verrou
+            // d'instance garantit qu'Avash seul écrit ici.
             if std::fs::symlink_metadata(vers).is_ok() {
                 return Ok(false);
             }
             std::fs::rename(de, vers)
                 .with_context(|| format!("renommage de {} en {}", de.display(), vers.display()))?;
             Ok(true)
-        }
-    }
-}
-
-/// Le sceau final d'un index, `None` s'il ne se relit pas.
-fn sceau_final(chemin: &Path, cles: &[CleMaitresse]) -> Option<Sceau> {
-    match relire_index(chemin, cles) {
-        Ok(r) => Some(r.dernier_sceau),
-        Err(e) => {
-            tracing::warn!("index du journal {} illisible : {e:#}", chemin.display());
-            None
         }
     }
 }
@@ -352,25 +647,28 @@ fn ranger(dir: &Path, courant: &Path) -> Result<String> {
     bail!("plus de nom libre pour tourner l'index du journal aujourd'hui")
 }
 
-/// Rend durable un renommage ou une création dans `dir` (au mieux : sous
-/// Windows, un répertoire ne s'ouvre pas ainsi, et NTFS journalise déjà ses
-/// métadonnées).
-fn synchroniser_repertoire(dir: &Path) {
-    #[cfg(unix)]
-    if let Err(e) = std::fs::File::open(dir).and_then(|f| f.sync_all()) {
-        tracing::warn!("synchronisation de {} : {e}", dir.display());
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
-}
-
-/// Un nom d'index tourné, tel qu'un `previous_index` peut le citer : un nom
+/// Un nom d'index tourné, tel qu'un `index_opened` peut le citer : un nom
 /// simple à la racine, jamais un chemin.
 fn est_nom_tourne(nom: &str) -> bool {
     nom.len() <= 64
         && nom.starts_with("index-")
         && Path::new(nom).extension().is_some_and(|x| x == "avj")
         && !nom.contains(['/', '\\', ':'])
+}
+
+/// L'ordre de rotation qu'un nom `index-AAAAMMJJ[-N].avj` porte : la date,
+/// puis le rang **numérique** (`-10` après `-9`, que l'ordre des chaînes
+/// inversait). Un nom hors de cette forme passe avant tous les autres.
+pub(super) fn ordre_du_nom(nom: &str) -> (String, u32) {
+    let coeur = nom
+        .strip_prefix("index-")
+        .and_then(|n| n.strip_suffix(".avj"))
+        .unwrap_or("");
+    let (date, rang) = coeur.split_once('-').unwrap_or((coeur, "1"));
+    if date.len() != 8 || !date.bytes().all(|c| c.is_ascii_digit()) {
+        return (String::new(), 0);
+    }
+    (date.to_owned(), rang.parse().unwrap_or(0))
 }
 
 /// Les index tournés présents à la racine.
@@ -386,20 +684,6 @@ fn tournes(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Le plus récemment écrit des index tournés.
-fn dernier_tourne(dir: &Path) -> Option<String> {
-    tournes(dir)
-        .into_iter()
-        .filter_map(|n| {
-            let m = std::fs::metadata(dir.join(&n))
-                .and_then(|m| m.modified())
-                .ok()?;
-            Some((m, n))
-        })
-        .max()
-        .map(|(_, n)| n)
-}
-
 /// Relit un fichier d'index (identifiant de session nul).
 ///
 /// # Errors
@@ -408,9 +692,103 @@ pub fn relire_index(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
     format::relire_index(chemin, cles)
 }
 
-/// La chaîne des index relue, du plus ancien au courant, et ce qui n'y va
-/// pas (fichiers d'index manquants, altérés, hors de la chaîne).
+/// Un fichier d'index relu, ou la raison pour laquelle il ne se relit pas.
+type Lu = std::result::Result<LuIndex, String>;
+
+/// Ce qu'un fichier d'index dit de lui-même.
+struct LuIndex {
+    etat: Etat,
+    /// Son identifiant, de son `index_opened`.
+    id: Option<String>,
+    /// Le précédent qu'il cite : nom, et sceau final noté.
+    precedent: Option<(String, Option<u64>, Option<String>)>,
+    sceau: Sceau,
+    evenements: Vec<Evenement>,
+}
+
+fn lire_index_nomme(dir: &Path, nom: &str, cles: &[CleMaitresse]) -> Lu {
+    let r = relire_index(&dir.join(nom), cles).map_err(|e| format!("unreadable: {e:#}"))?;
+    let (id, precedent) = match r.evenements.first() {
+        Some(Evenement::IndexOpened {
+            index,
+            previous,
+            seq,
+            chain,
+            ..
+        }) => (
+            Some(index.clone()),
+            previous.clone().map(|p| (p, *seq, chain.clone())),
+        ),
+        _ => (None, None),
+    };
+    Ok(LuIndex {
+        etat: r.etat,
+        id,
+        precedent,
+        sceau: r.dernier_sceau,
+        evenements: r.evenements,
+    })
+}
+
+/// Tous les fichiers d'index de la racine (le courant et les tournés), relus.
+fn lire_tous(dir: &Path, cles: &[CleMaitresse]) -> BTreeMap<String, Lu> {
+    let mut noms = tournes(dir);
+    if std::fs::symlink_metadata(dir.join(NOM_INDEX)).is_ok() {
+        noms.push(NOM_INDEX.to_owned());
+    }
+    noms.into_iter()
+        .map(|n| {
+            let lu = lire_index_nomme(dir, &n, cles);
+            (n, lu)
+        })
+        .collect()
+}
+
+/// Le fichier d'index qui porte l'identifiant `id`, et son sceau sur le disque.
+fn chercher_index(fichiers: &BTreeMap<String, Lu>, id: &str) -> Option<(String, u64)> {
+    fichiers.iter().find_map(|(nom, lu)| {
+        let lu = lu.as_ref().ok()?;
+        (lu.id.as_deref() == Some(id)).then(|| (nom.clone(), lu.sceau.seq))
+    })
+}
+
+/// La tête de la chaîne quand `index.avj` manque : l'index que nomme la tête
+/// du trousseau s'il est là ; sinon un index tourné qu'aucun autre ne cite
+/// (le dernier dans l'ordre des rotations s'il y en a plusieurs) ; à défaut,
+/// le dernier dans cet ordre. Ni l'heure de modification ni l'ordre des
+/// chaînes : `-10` passait avant `-9`.
+fn tete_probable(fichiers: &BTreeMap<String, Lu>, tete: Option<&Tete>) -> Option<String> {
+    if let Some(t) = tete {
+        if let Some((nom, _)) = chercher_index(fichiers, &t.index) {
+            if nom != NOM_INDEX {
+                return Some(nom);
+            }
+        }
+    }
+    let cites: HashSet<&str> = fichiers
+        .values()
+        .filter_map(|lu| {
+            lu.as_ref()
+                .ok()?
+                .precedent
+                .as_ref()
+                .map(|(n, _, _)| n.as_str())
+        })
+        .collect();
+    let tournes = || fichiers.keys().filter(|n| n.as_str() != NOM_INDEX);
+    tournes()
+        .filter(|n| !cites.contains(n.as_str()))
+        .max_by_key(|n| ordre_du_nom(n))
+        .or_else(|| tournes().max_by_key(|n| ordre_du_nom(n)))
+        .cloned()
+}
+
+/// La chaîne des index relue, et ce qui n'y va pas (fichiers d'index
+/// manquants, altérés, hors de la chaîne, en retard sur la tête).
 struct Chaine {
+    /// Ceux de la chaîne, du plus ancien au courant, puis ceux des index
+    /// lisibles hors de la chaîne : une chaîne rompue ne doit pas rendre
+    /// inconnues toutes les sessions d'avant (relecture de la tâche 3).
     evenements: Vec<Evenement>,
     problemes: Vec<EtatSession>,
 }
@@ -433,92 +811,118 @@ fn probleme(chemin: PathBuf, raison: impl Into<String>) -> EtatSession {
 type SceauNote = (Option<u64>, Option<String>);
 
 /// Remonte la chaîne des index depuis le courant, en suivant les
-/// `previous_index`.
-fn lire_chaine(dir: &Path, cles: &[CleMaitresse]) -> Chaine {
+/// `index_opened`, et confronte le tout à la tête rangée.
+fn lire_chaine(dir: &Path, cles: &[CleMaitresse], tete: Option<&Tete>) -> Chaine {
+    let mut fichiers = lire_tous(dir, cles);
     let mut problemes = Vec::new();
-    let mut fichiers: Vec<Vec<Evenement>> = Vec::new();
+    let ids: HashMap<String, (String, u64)> = fichiers
+        .iter()
+        .filter_map(|(nom, lu)| {
+            let lu = lu.as_ref().ok()?;
+            Some((lu.id.clone()?, (nom.clone(), lu.sceau.seq)))
+        })
+        .collect();
+    let mut morceaux: Vec<Vec<Evenement>> = Vec::new();
     let mut vus: HashSet<String> = HashSet::new();
-    let courant = dir.join(NOM_INDEX);
-    let mut suivant: Option<(String, Option<SceauNote>)> =
-        if std::fs::symlink_metadata(&courant).is_ok() {
-            Some((NOM_INDEX.to_owned(), None))
-        } else {
-            let tete = dernier_tourne(dir);
-            if tete.is_some() {
-                problemes.push(probleme(courant, "missing"));
-            }
-            tete.map(|n| (n, None))
-        };
+    let mut suivant: Option<(String, Option<SceauNote>)> = if fichiers.contains_key(NOM_INDEX) {
+        Some((NOM_INDEX.to_owned(), None))
+    } else {
+        let t = tete_probable(&fichiers, tete);
+        if t.is_some() || tete.is_some() {
+            problemes.push(probleme(dir.join(NOM_INDEX), "missing"));
+        }
+        t.map(|n| (n, None))
+    };
     while let Some((nom, attendu)) = suivant.take() {
         let chemin = dir.join(&nom);
-        if !vus.insert(nom) {
+        if !vus.insert(nom.clone()) {
             problemes.push(probleme(chemin, "index chain loops"));
             break;
         }
-        if std::fs::symlink_metadata(&chemin).is_err() {
-            problemes.push(probleme(chemin, "missing"));
-            break;
-        }
-        let r = match relire_index(&chemin, cles) {
-            Ok(r) => r,
-            Err(e) => {
-                problemes.push(probleme(chemin, format!("unreadable: {e:#}")));
+        let lu = match fichiers.remove(&nom) {
+            None => {
+                problemes.push(probleme(chemin, "missing"));
                 break;
             }
+            Some(Err(raison)) => {
+                problemes.push(probleme(chemin, raison));
+                break;
+            }
+            Some(Ok(lu)) => lu,
         };
-        if let Etat::Alteree(raison) = &r.etat {
+        if let Etat::Alteree(raison) = &lu.etat {
             problemes.push(probleme(chemin.clone(), raison.clone()));
         } else if let Some((seq, chain)) = attendu {
             // Le suivant a noté le sceau final de celui-ci en tournant : un
             // index tourné raccourci (ou rallongé) depuis ne le redonne plus.
-            let hex = data_encoding::HEXLOWER.encode(&r.dernier_sceau.chain);
-            if seq.is_some_and(|s| s != r.dernier_sceau.seq) || chain.is_some_and(|c| c != hex) {
+            let hex = data_encoding::HEXLOWER.encode(&lu.sceau.chain);
+            if seq.is_some_and(|s| s != lu.sceau.seq) || chain.is_some_and(|c| c != hex) {
                 problemes.push(probleme(
                     chemin.clone(),
                     "does not match the seal recorded by the next index",
                 ));
             }
         }
-        suivant = match r.evenements.first() {
-            Some(Evenement::PreviousIndex {
-                file, seq, chain, ..
-            }) => {
-                if est_nom_tourne(file) {
-                    Some((file.clone(), Some((*seq, chain.clone()))))
-                } else {
-                    problemes.push(probleme(chemin, "invalid previous index name"));
-                    None
-                }
+        suivant = match lu.precedent {
+            Some((p, seq, chain)) if est_nom_tourne(&p) => Some((p, Some((seq, chain)))),
+            Some(_) => {
+                problemes.push(probleme(chemin, "invalid previous index name"));
+                None
             }
-            _ => None,
+            None => None,
         };
-        fichiers.push(r.evenements);
+        morceaux.push(lu.evenements);
     }
-    for nom in tournes(dir) {
-        if !vus.contains(&nom) {
-            problemes.push(probleme(dir.join(nom), "not in index chain"));
+    let mut evenements: Vec<Evenement> = morceaux.into_iter().rev().flatten().collect();
+    for (nom, lu) in fichiers {
+        if vus.contains(&nom) {
+            continue;
+        }
+        problemes.push(probleme(dir.join(&nom), "not in index chain"));
+        if let Ok(lu) = lu {
+            evenements.extend(lu.evenements);
+        }
+    }
+    // Les écarts notés par une ouverture, et la tête rangée confrontée au
+    // disque d'aujourd'hui.
+    for e in &evenements {
+        if let Evenement::HeadMismatch { file, found, .. } = e {
+            let raison = if found.is_some() {
+                PLUS_COURT_QUE_LA_TETE
+            } else {
+                TETE_INTROUVABLE
+            };
+            problemes.push(probleme(dir.join(file), raison));
+        }
+    }
+    if let Some(t) = tete {
+        match ids.get(&t.index) {
+            Some((_, seq)) if *seq >= t.seq => {}
+            Some((nom, _)) => problemes.push(probleme(dir.join(nom), PLUS_COURT_QUE_LA_TETE)),
+            None => problemes.push(probleme(dir.join(&t.file), TETE_INTROUVABLE)),
         }
     }
     Chaine {
-        evenements: fichiers.into_iter().rev().flatten().collect(),
+        evenements,
         problemes,
     }
 }
 
-/// Tous les événements de la chaîne d'index, du plus ancien au courant
-/// (index manquants ou altérés passés : [`verifier`] les signale).
+/// Tous les événements d'index : la chaîne du plus ancien au courant, puis
+/// les index lisibles hors de la chaîne ([`verifier`] signale ce qui manque).
 ///
 /// # Errors
 /// Aucune aujourd'hui ; le type laisse la place à une lecture qui échoue.
 pub fn lire_evenements(dir: &Path, cles: &[CleMaitresse]) -> Result<Vec<Evenement>> {
-    Ok(lire_chaine(dir, cles).evenements)
+    Ok(lire_chaine(dir, cles, None).evenements)
 }
 
 /// Ce que l'index sait d'une session.
 #[derive(Debug, Default)]
 pub(super) struct Trace {
-    /// Date d'ouverture (secondes) et fichier relatif, de `session_opened`.
-    pub(super) ouverte: Option<(u64, String)>,
+    /// De `session_opened` : la date d'ouverture (secondes, `None` si son
+    /// `ts` ne se lit pas) et le fichier relatif.
+    pub(super) ouverte: Option<(Option<u64>, String)>,
     /// Le plus avancé des sceaux notés (`seal` et `session_closed`).
     pub(super) sceau: Option<(u64, String)>,
     pub(super) purgee: bool,
@@ -532,7 +936,7 @@ pub(super) fn registre(evenements: &[Evenement]) -> HashMap<String, Trace> {
             Evenement::SessionOpened { ts, id, file } => {
                 let t = r.entry(id.clone()).or_default();
                 if t.ouverte.is_none() {
-                    t.ouverte = Some((secondes_iso(ts).unwrap_or(0), file.clone()));
+                    t.ouverte = Some((secondes_iso(ts), file.clone()));
                 }
             }
             Evenement::Seal { id, seq, chain, .. }
@@ -549,11 +953,10 @@ pub(super) fn registre(evenements: &[Evenement]) -> HashMap<String, Trace> {
     r
 }
 
-/// Le registre des sessions tiré de toute la chaîne d'index.
+/// Le registre des sessions tiré de tous les index lisibles.
 pub(super) fn registre_du_journal(dir: &Path, cles: &[CleMaitresse]) -> HashMap<String, Trace> {
-    registre(&lire_chaine(dir, cles).evenements)
+    registre(&lire_chaine(dir, cles, None).evenements)
 }
-
 /// L'état d'un fichier du journal à la vérification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EtatSession {
@@ -641,19 +1044,22 @@ fn est_nom_d_index(nom: &str) -> bool {
 }
 
 /// Vérifie tout le journal : chaque session présente contre l'index, chaque
-/// session notée contre le disque, et la chaîne des index elle-même.
+/// session notée contre le disque, la chaîne des index elle-même et, quand
+/// le jeu vit dans le trousseau (`provenance`), la tête qui y est rangée.
 ///
 /// Une session de l'index dont le fichier manque (et non purgée) est
 /// « altérée » (`missing`) ; un fichier plus court que son dernier sceau
 /// aussi (`shorter than last seal`), comme un fichier absent de l'index (`not
 /// in index`) ou dont le nom ne concorde plus avec l'ouverture notée
 /// (`renamed`). Un fichier d'index n'apparaît que s'il est en défaut, sous
-/// l'identifiant [`ID_INDEX`]. Le résultat est trié par ouverture.
+/// l'identifiant [`ID_INDEX`] : manquant, altéré, hors de la chaîne, ou en
+/// deçà de la tête du trousseau. Le résultat est trié par ouverture.
 ///
 /// # Errors
 /// La racine du journal illisible.
-pub fn verifier(dir: &Path, jeu: &JeuDeCles) -> Result<Vec<EtatSession>> {
-    let chaine = lire_chaine(dir, &jeu.cles);
+pub fn verifier(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> Result<Vec<EtatSession>> {
+    let tete = lire_tete(provenance);
+    let chaine = lire_chaine(dir, &jeu.cles, tete.as_ref());
     let registre = registre(&chaine.evenements);
     let mut etats = chaine.problemes;
     let mut presents: HashSet<String> = HashSet::new();
@@ -673,8 +1079,8 @@ pub fn verifier(dir: &Path, jeu: &JeuDeCles) -> Result<Vec<EtatSession>> {
         let id = id.to_owned();
         let trace = registre.get(&id);
         let ouverte = trace.and_then(|t| t.ouverte.as_ref());
-        let ouverture =
-            SystemTime::UNIX_EPOCH + Duration::from_secs(ouverte.map_or(date_nom, |(s, _)| *s));
+        let ouverture = SystemTime::UNIX_EPOCH
+            + Duration::from_secs(ouverte.and_then(|(s, _)| *s).unwrap_or(date_nom));
         let etat = if octets < TAILLE_ENTETE as u64 {
             // Un plantage entre la création du fichier et l'écriture (ou la
             // synchronisation) de son en-tête : seulement « tronquée » si
@@ -711,7 +1117,7 @@ pub fn verifier(dir: &Path, jeu: &JeuDeCles) -> Result<Vec<EtatSession>> {
         etats.push(EtatSession {
             id: id.clone(),
             fichier: file.split('/').fold(dir.to_owned(), |p, c| p.join(c)),
-            ouverture: SystemTime::UNIX_EPOCH + Duration::from_secs(*ts),
+            ouverture: SystemTime::UNIX_EPOCH + Duration::from_secs(ts.unwrap_or(0)),
             etat: Etat::Alteree("missing".into()),
             octets: 0,
         });
@@ -728,7 +1134,7 @@ fn juger(r: &Relecture, trace: Option<&Trace>, rel: &str, date_nom: u64) -> Etat
     // Le nom n'est pas authentifié, l'index et le `meta` le sont : une
     // session déplacée ou renommée à une autre date (pour échapper à la
     // purge, ou brouiller une chronologie) se voit ici.
-    if file != rel || *ts != date_nom {
+    if file != rel || *ts != Some(date_nom) {
         return Etat::Alteree("renamed".into());
     }
     if let Some(Evenement::Meta { ts, .. }) = r.evenements.first() {

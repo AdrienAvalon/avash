@@ -287,9 +287,28 @@ impl Ecrivain {
         let chemin = emplacement(dir, ouverture, &id);
         let mois = chemin
             .parent()
-            .context("chemin de journal sans répertoire")?;
+            .context("chemin de journal sans répertoire")?
+            .to_owned();
+        let mois = mois.as_path();
+        let annee = mois.parent().unwrap_or(dir);
+        let annee_existait = annee.exists();
+        let mois_existait = mois.exists();
         creer_repertoires(dir, mois)?;
-        Self::creer_a(chemin, id, session, maitresse)
+        let e = Self::creer_a(chemin, id, session, maitresse)?;
+        // L'en-tête est synchronisé par `creer_a` ; reste l'entrée du fichier
+        // dans son répertoire, et celle des répertoires créés pour lui. Sans
+        // quoi l'appelant noterait `session_opened` dans l'index (synchronisé,
+        // lui) pour un fichier qu'une coupure de courant peut faire
+        // disparaître, et la session passerait pour supprimée (relecture de la
+        // tâche 3).
+        synchroniser_repertoire(mois);
+        if !mois_existait {
+            synchroniser_repertoire(annee);
+        }
+        if !annee_existait {
+            synchroniser_repertoire(dir);
+        }
+        Ok(e)
     }
 
     /// L'écrivain d'un index scellé (`index.avj`, voir `index`) : même format,
@@ -331,6 +350,7 @@ impl Ecrivain {
             session,
             maitresse,
         )
+        .and_then(|mut e| e.synchroniser().map(|()| e))
         .inspect_err(|_| {
             // Un en-tête incomplet ne se relirait jamais : autant ne rien
             // laisser qu'un fichier qui fait croire à une session.
@@ -451,6 +471,8 @@ impl Ecrivain {
     /// d'entrée-sortie différée).
     pub fn synchroniser(&mut self) -> Result<()> {
         if let Some(f) = &self.synchro {
+            #[cfg(test)]
+            noter_synchronisation(&self.chemin);
             f.sync_data()
                 .with_context(|| format!("synchronisation de {}", self.chemin.display()))?;
         }
@@ -620,6 +642,34 @@ impl Ecrivain {
     pub fn evenements_perdus(&self) -> u64 {
         self.perdus
     }
+}
+
+/// Les chemins synchronisés (fichiers et répertoires), pour que les tests
+/// voient la durabilité qu'aucune assertion sur le contenu ne montre.
+#[cfg(test)]
+pub(crate) static SYNCHRONISATIONS: std::sync::Mutex<Vec<PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn noter_synchronisation(chemin: &Path) {
+    SYNCHRONISATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(chemin.to_owned());
+}
+
+/// Rend durable une création ou un renommage dans `dir` (au mieux : sous
+/// Windows, un répertoire ne s'ouvre pas ainsi, et NTFS journalise déjà ses
+/// métadonnées).
+pub(super) fn synchroniser_repertoire(dir: &Path) {
+    #[cfg(test)]
+    noter_synchronisation(dir);
+    #[cfg(unix)]
+    if let Err(e) = std::fs::File::open(dir).and_then(|f| f.sync_all()) {
+        tracing::warn!("synchronisation de {} : {e}", dir.display());
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Crée `mois` et ses parents jusqu'à `racine` en 0700, et resserre ceux qui

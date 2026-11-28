@@ -8,7 +8,7 @@
 //! ils ont plus d'un jour : plus jeunes, une écriture peut être en cours.
 
 use super::index::{self, Index};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -20,13 +20,18 @@ const TEMPORAIRES: [&str; 3] = ["keys.avk.tmp-", "journal.yaml.tmp-", "index.avj
 /// Retire les sessions ouvertes il y a plus de `retention_jours` à
 /// `maintenant`, note chacune dans l'index (`purged`) et rend leur nombre.
 ///
-/// L'âge d'une session est celui que l'index a noté à son ouverture, qui est
-/// authentifié ; la date du nom ne sert qu'aux sessions que l'index ne connaît
-/// pas. Sans quoi une session récente renommée à une vieille date aurait été
-/// effacée et notée « purgée », c'est-à-dire effacée sans laisser d'alerte.
+/// Seules les sessions **que l'index connaît** sont purgées, à l'âge qu'il a
+/// noté à leur ouverture, qui est authentifié. La date du nom n'est jamais
+/// une raison d'effacer : une session récente renommée à une vieille date,
+/// ou rendue inconnue par un index tourné abîmé, aurait sinon été effacée et
+/// notée « purgée », c'est-à-dire effacée sans laisser d'alerte (relecture
+/// de la tâche 3). Une session inconnue reste, et la vérification la signale.
+/// Le `purged` de chaque session est écrit et synchronisé **avant** que son
+/// fichier ne parte : jamais de fichier effacé sans sa trace.
 ///
 /// # Errors
-/// La racine du journal illisible.
+/// La racine du journal illisible, ou l'index qui refuse d'écrire les
+/// `purged` (rien n'est alors effacé).
 pub fn purger(
     dir: &Path,
     index: &mut Index,
@@ -43,24 +48,37 @@ pub fn purger(
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
         .saturating_sub(u64::from(retention_jours) * JOUR);
-    let mut purgees = 0;
+    let mut a_purger = Vec::new();
     for chemin in index::fichiers_de_session(dir)? {
-        let Some((date_nom, id)) = index::analyser_nom(&chemin) else {
+        let Some((_, id)) = index::analyser_nom(&chemin) else {
             // Un `.avj` au nom inattendu n'est pas à nous : la vérification le
             // signale, la purge n'y touche pas.
             continue;
         };
-        let ouverture = registre
+        // Inconnue de l'index, ou d'une ouverture illisible : gardée.
+        let Some(ouverture) = registre
             .get(id)
             .and_then(|t| t.ouverte.as_ref())
-            .map_or(date_nom, |(s, _)| *s);
-        if ouverture >= limite {
+            .and_then(|(s, _)| *s)
+        else {
             continue;
+        };
+        if ouverture < limite {
+            a_purger.push((id.to_owned(), chemin));
         }
-        let id = id.to_owned();
-        match std::fs::remove_file(&chemin) {
+    }
+    if !a_purger.is_empty() {
+        for (id, chemin) in &a_purger {
+            index.purgee(id, chemin);
+        }
+        index
+            .vider()
+            .context("purge abandonnée : l'index n'a pas noté ce qu'elle allait retirer")?;
+    }
+    let mut purgees = 0;
+    for (_, chemin) in &a_purger {
+        match std::fs::remove_file(chemin) {
             Ok(()) => {
-                index.purgee(&id, &chemin);
                 purgees += 1;
                 // Le mois, puis l'année, s'ils restent vides. Jamais la
                 // racine, et jamais un répertoire qu'aucune purge n'a vidé :
@@ -71,13 +89,12 @@ pub fn purger(
                     }
                 }
             }
+            // Noté purgé mais resté là : la vérification le relit comme les
+            // autres, et la purge suivante réessaie.
             Err(e) => tracing::warn!("journal : purge de {} : {e}", chemin.display()),
         }
     }
     retirer_temporaires(dir, maintenant);
-    if let Err(e) = index.vider() {
-        tracing::warn!("journal : vidage de l'index après la purge : {e:#}");
-    }
     Ok(purgees)
 }
 
