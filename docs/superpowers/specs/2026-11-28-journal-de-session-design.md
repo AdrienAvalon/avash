@@ -122,7 +122,7 @@ Prises dans la conversation du 28 novembre 2026.
 
 ### 6.1 Le journal de session
 
-**Un fichier par session**, dans `<données>/avash/journal/AAAA/MM/` :
+**Un fichier par session**, dans `<données>/avash/journal-sessions/AAAA/MM/` :
 `<AAAAMMJJ-HHMMSS>-<id>.avj`. L'identifiant est un UUID v4, et le nom ne
 contient ni l'hôte ni l'utilisateur, qui ne doivent pas se lire dans un
 listage. Le fichier est en 0600, dans un répertoire en 0700.
@@ -221,7 +221,7 @@ titre et produit un `marker` dans la session active.
 - **Index scellé des sessions** (choix du constructeur, relecture du
   28 novembre 2026) : la chaîne par fichier ne voit ni la disparition d'un
   `.avj` entier, ni une fin coupée net sur une limite de lot. Un index
-  `journal/index.avj`, chiffré et chaîné de la même façon, note l'ouverture
+  `journal-sessions/index.avj`, chiffré et chaîné de la même façon, note l'ouverture
   de chaque session, un **point de scellement** toutes les 60 s (numéro du
   dernier lot et empreinte de la chaîne) et sa fermeture. La purge y note ce
   qu'elle retire. À la relecture, une session absente de l'index, ou plus
@@ -439,7 +439,7 @@ retouches à la main, et produit le PDF à partir de lui.
   exemple) : rien n'est jamais écrit en clair (choix du constructeur).
   - Au premier besoin, Avash demande une **phrase de passe du journal**. Le
     trousseau de clés est alors chiffré par elle (Argon2id, puis AES-256-GCM)
-    dans `journal/keys.avk`, en 0600, et la phrase reste en mémoire le temps
+    dans `journal-sessions/keys.avk`, en 0600, et la phrase reste en mémoire le temps
     de l'exécution.
   - Si l'utilisateur refuse, les sessions s'ouvrent quand même, avec une clé
     éphémère. L'enregistrement est chiffré, mais il devient illisible à la

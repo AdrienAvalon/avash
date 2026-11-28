@@ -1,0 +1,379 @@
+// Clés maîtresses du journal : trousseau, phrase de passe, clé éphémère,
+// export, import et renouvellement. Conception du 28 novembre 2026, sections
+// 6.3 et 6.9 de docs/superpowers/specs/2026-11-28-journal-de-session-design.md.
+//
+// Tous ces tests passent par `testutil::temp_home`, qui pose
+// `AVASH_TROUSSEAU=memoire` et `AVASH_HOME` sous le verrou de l'environnement :
+// le trousseau simulé est vierge pour chaque test et aucun ne touche le vrai
+// Secret Service du poste.
+
+use super::cles::{self, ErreurCles, JeuDeCles, Provenance, COMPTE_TROUSSEAU};
+use super::*;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+/// Une phrase de test : assez longue pour la règle des 12 caractères que
+/// l'interface imposera (tâche 6), sans valeur ailleurs.
+const PHRASE: &str = "cheval agrafe pile correcte";
+
+/// La racine du journal dans le bac à sable du test.
+fn racine(garde: &crate::testutil::HomeGuard) -> PathBuf {
+    garde.dir().join("journal-sessions")
+}
+
+fn ids(jeu: &JeuDeCles) -> Vec<[u8; 8]> {
+    jeu.cles.iter().map(|c| c.id).collect()
+}
+
+#[test]
+fn le_premier_lancement_cree_une_cle_courante_dans_le_trousseau() {
+    let garde = crate::testutil::temp_home();
+    assert!(
+        crate::secrets::charger(COMPTE_TROUSSEAU).unwrap().is_none(),
+        "trousseau vierge au départ"
+    );
+    let (jeu, provenance) = cles::charger_ou_creer(&racine(&garde)).unwrap();
+    assert_eq!(provenance, Provenance::Trousseau);
+    assert_eq!(jeu.cles.len(), 1, "une seule clé au premier lancement");
+    assert_eq!(jeu.cle_courante().unwrap().id, jeu.courante);
+    let range = crate::secrets::charger(COMPTE_TROUSSEAU)
+        .unwrap()
+        .expect("le jeu est rangé dans le trousseau");
+    assert!(
+        range.contains(&data_encoding::HEXLOWER.encode(&jeu.courante)),
+        "le trousseau garde la clé courante"
+    );
+    assert!(
+        !racine(&garde).join("keys.avk").exists(),
+        "pas de fichier de clés quand le trousseau répond"
+    );
+}
+
+#[test]
+fn le_second_lancement_retrouve_la_meme() {
+    let garde = crate::testutil::temp_home();
+    let (premier, _) = cles::charger_ou_creer(&racine(&garde)).unwrap();
+    let (second, provenance) = cles::charger_ou_creer(&racine(&garde)).unwrap();
+    assert_eq!(provenance, Provenance::Trousseau);
+    assert_eq!(second.courante, premier.courante);
+    assert_eq!(ids(&second), ids(&premier));
+    assert_eq!(
+        second.cle_courante().unwrap().octets(),
+        premier.cle_courante().unwrap().octets()
+    );
+}
+
+#[test]
+fn un_export_se_reimporte_avec_la_bonne_phrase() {
+    let source = cles::ephemere();
+    let export = cles::exporter(&source, PHRASE).unwrap();
+    assert!(export.starts_with(b"AVK1"));
+
+    let mut cible = cles::ephemere();
+    let ajoutees = cles::importer(&mut cible, &export, PHRASE).unwrap();
+    assert_eq!(ajoutees, 1);
+    let importee = cible
+        .cles
+        .iter()
+        .find(|c| c.id == source.courante)
+        .expect("la clé exportée est dans le jeu");
+    assert_eq!(importee.octets(), source.cle_courante().unwrap().octets());
+}
+
+#[test]
+fn une_mauvaise_phrase_est_refusee_sans_rien_modifier() {
+    let source = cles::ephemere();
+    let export = cles::exporter(&source, PHRASE).unwrap();
+    let mut cible = cles::ephemere();
+    let avant = (cible.courante, ids(&cible));
+    let e = cles::importer(&mut cible, &export, "une autre phrase de passe")
+        .expect_err("une mauvaise phrase est refusée");
+    assert!(e.to_string().contains("phrase"), "{e}");
+    assert_eq!((cible.courante, ids(&cible)), avant, "rien n'a bougé");
+
+    // Un export abîmé (un octet du chiffré retourné) est refusé de même.
+    let mut abime = export.clone();
+    let dernier = abime.len() - 1;
+    abime[dernier] ^= 1;
+    assert!(cles::importer(&mut cible, &abime, PHRASE).is_err());
+    assert_eq!((cible.courante, ids(&cible)), avant);
+}
+
+#[test]
+fn importer_ajoute_sans_remplacer_ni_dupliquer() {
+    let mut a = cles::ephemere();
+    let b = cles::ephemere();
+    let courante_a = a.courante;
+    let export_b = cles::exporter(&b, PHRASE).unwrap();
+
+    assert_eq!(cles::importer(&mut a, &export_b, PHRASE).unwrap(), 1);
+    assert_eq!(a.cles.len(), 2);
+    assert_eq!(a.courante, courante_a, "l'import ne change pas la courante");
+
+    assert_eq!(
+        cles::importer(&mut a, &export_b, PHRASE).unwrap(),
+        0,
+        "réimporter B n'ajoute rien"
+    );
+    assert_eq!(a.cles.len(), 2);
+    assert_eq!(a.courante, courante_a);
+}
+
+/// Un import qui porte une clé de même identifiant mais d'octets différents
+/// est refusé en bloc : garder l'une ou l'autre en silence rendrait illisibles
+/// les journaux écrits sous l'autre.
+#[test]
+fn un_import_qui_contredit_une_cle_connue_est_refuse() {
+    let mut a = cles::ephemere();
+    let imposteur = JeuDeCles {
+        courante: a.courante,
+        cles: vec![CleMaitresse::nouvelle(a.courante, [7; 32])],
+    };
+    let export = cles::exporter(&imposteur, PHRASE).unwrap();
+    let avant = a.cle_courante().unwrap().octets().to_owned();
+    assert!(cles::importer(&mut a, &export, PHRASE).is_err());
+    assert_eq!(a.cles.len(), 1);
+    assert_eq!(a.cle_courante().unwrap().octets(), &avant);
+}
+
+#[test]
+fn renouveler_garde_les_anciennes_pour_relire() {
+    let bac = crate::testutil::temp_home();
+    let dir = racine(&bac);
+    let mut jeu = cles::ephemere();
+    let ancienne = jeu.courante;
+
+    let mut e =
+        Ecrivain::creer_fichier(&dir, jeu.cle_courante().unwrap(), SystemTime::now()).unwrap();
+    e.noter(Evenement::Note {
+        t: 0,
+        text: "before renewal".into(),
+    });
+    let chemin = e.chemin().to_path_buf();
+    e.clore("closed").unwrap();
+
+    cles::renouveler(&mut jeu);
+    assert_ne!(jeu.courante, ancienne, "une nouvelle clé courante");
+    assert_eq!(jeu.cles.len(), 2, "l'ancienne reste");
+    assert!(jeu.cles.iter().any(|c| c.id == ancienne));
+
+    let relu = relire(&chemin, &jeu.cles).unwrap();
+    assert_eq!(relu.etat, Etat::Intacte);
+    assert!(relu.evenements.iter().any(|e| matches!(
+        e,
+        Evenement::Note { text, .. } if text == "before renewal"
+    )));
+}
+
+#[test]
+fn keys_avk_nait_en_0600_et_ne_contient_pas_la_cle_en_clair() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let jeu = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    let chemin = dir.join("keys.avk");
+    let contenu = std::fs::read(&chemin).unwrap();
+    assert!(contenu.starts_with(b"AVK1"));
+
+    let cle = jeu.cle_courante().unwrap().octets();
+    let hex = data_encoding::HEXLOWER.encode(cle);
+    assert!(
+        !contenu.windows(32).any(|w| w == cle),
+        "les octets de la clé n'apparaissent pas"
+    );
+    assert!(
+        !contenu.windows(hex.len()).any(|w| w == hex.as_bytes()),
+        "son hexadécimal non plus"
+    );
+    assert!(
+        !contenu
+            .windows(PHRASE.len())
+            .any(|w| w == PHRASE.as_bytes()),
+        "ni la phrase de passe"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&chemin).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "keys.avk en 0600");
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "la racine du journal en 0700");
+    }
+
+    let relu = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    assert_eq!(relu.courante, jeu.courante);
+    assert_eq!(relu.cle_courante().unwrap().octets(), cle);
+    let e = cles::ouvrir_par_phrase(&dir, "pas la bonne phrase").expect_err("mauvaise phrase");
+    assert!(e.to_string().contains("phrase de passe incorrecte"), "{e}");
+    assert!(
+        cles::creer_par_phrase(&dir, PHRASE).is_err(),
+        "un second keys.avk n'écrase jamais le premier"
+    );
+}
+
+/// Après un import ou un renouvellement sous phrase de passe, `enregistrer`
+/// réécrit `keys.avk` (toujours en 0600) et la relecture voit le nouveau jeu.
+#[test]
+fn enregistrer_sous_phrase_reecrit_keys_avk() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let mut jeu = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    cles::renouveler(&mut jeu);
+    cles::enregistrer(&jeu, &Provenance::PhraseDePasse, &dir, Some(PHRASE)).unwrap();
+    let relu = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    assert_eq!(relu.courante, jeu.courante);
+    assert_eq!(ids(&relu), ids(&jeu));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(dir.join("keys.avk"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(
+        cles::enregistrer(&jeu, &Provenance::PhraseDePasse, &dir, None).is_err(),
+        "sans phrase, rien ne s'écrit"
+    );
+}
+
+/// Le mode `AVASH_TROUSSEAU=panne` de `secrets.rs` (audit du 12 septembre
+/// 2026, C-SIL-8) joue le Secret Service absent : c'est le « trousseau simulé
+/// en échec » de la conception (6.9).
+#[test]
+fn un_trousseau_en_echec_rend_trousseau_indisponible() {
+    let garde = crate::testutil::temp_home();
+    garde.poser("AVASH_TROUSSEAU", Some("panne"));
+    let e = cles::charger_ou_creer(&racine(&garde)).expect_err("trousseau en panne");
+    assert!(matches!(e, ErreurCles::TrousseauIndisponible(_)), "{e:?}");
+    assert!(
+        !racine(&garde).join("keys.avk").exists(),
+        "rien n'est écrit en clair ni ailleurs"
+    );
+}
+
+/// Un jeu illisible dans le trousseau n'est pas un trousseau indisponible :
+/// le remplacer par un neuf rendrait tout l'historique illisible.
+#[test]
+fn un_jeu_corrompu_n_est_pas_un_trousseau_indisponible() {
+    let garde = crate::testutil::temp_home();
+    crate::secrets::save(COMPTE_TROUSSEAU, "{\"current\":\"zz\"}").unwrap();
+    let e = cles::charger_ou_creer(&racine(&garde)).expect_err("jeu corrompu");
+    assert!(matches!(e, ErreurCles::JeuCorrompu(_)), "{e:?}");
+    assert_eq!(
+        crate::secrets::charger(COMPTE_TROUSSEAU)
+            .unwrap()
+            .as_deref()
+            .map(String::as_str),
+        Some("{\"current\":\"zz\"}"),
+        "le jeu corrompu n'est pas écrasé"
+    );
+}
+
+/// Review Focus 5 : le trousseau échoue au premier lancement, puis revient.
+///
+/// Sans phrase de passe (clé éphémère refusée à la persistance), le retour du
+/// trousseau crée un jeu, un seul, et le lancement suivant le retrouve. Avec
+/// une phrase de passe posée pendant la panne, le retour du trousseau ne crée
+/// PAS une seconde clé courante à côté de `keys.avk` : il demande la phrase,
+/// et le jeu ouvert passe dans le trousseau tel quel.
+#[test]
+fn le_trousseau_qui_revient_ne_cree_pas_une_seconde_cle_courante() {
+    // Panne sans phrase : clé éphémère, rien de persisté.
+    {
+        let garde = crate::testutil::temp_home();
+        let dir = racine(&garde);
+        garde.poser("AVASH_TROUSSEAU", Some("panne"));
+        assert!(matches!(
+            cles::charger_ou_creer(&dir),
+            Err(ErreurCles::TrousseauIndisponible(_))
+        ));
+        let eph = cles::ephemere();
+        cles::enregistrer(&eph, &Provenance::Ephemere, &dir, None).unwrap();
+        garde.poser("AVASH_TROUSSEAU", Some("memoire"));
+        let (un, _) = cles::charger_ou_creer(&dir).unwrap();
+        let (deux, _) = cles::charger_ou_creer(&dir).unwrap();
+        assert_eq!(un.cles.len(), 1);
+        assert_eq!(deux.courante, un.courante, "une seule courante");
+        assert_ne!(un.courante, eph.courante, "l'éphémère ne survit pas");
+        // Le trousseau simulé est une table du processus, indexée par
+        // `AVASH_HOME` : le bloc suivant, sur le même fil, retrouverait ce
+        // jeu sous le même bac à sable.
+        crate::secrets::forget(COMPTE_TROUSSEAU).unwrap();
+    }
+    // Panne avec phrase : keys.avk tient le jeu ; le trousseau revient vide.
+    {
+        let garde = crate::testutil::temp_home();
+        let dir = racine(&garde);
+        garde.poser("AVASH_TROUSSEAU", Some("panne"));
+        assert!(cles::charger_ou_creer(&dir).is_err());
+        let sous_phrase = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+
+        garde.poser("AVASH_TROUSSEAU", Some("memoire"));
+        let e = cles::charger_ou_creer(&dir).expect_err("keys.avk existe : pas de nouvelle clé");
+        assert!(matches!(e, ErreurCles::ProtegeParPhrase), "{e:?}");
+        assert!(
+            crate::secrets::charger(COMPTE_TROUSSEAU).unwrap().is_none(),
+            "aucun jeu concurrent n'est né dans le trousseau"
+        );
+
+        // L'appelant ouvre keys.avk et range le jeu dans le trousseau.
+        let ouvert = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+        cles::enregistrer(&ouvert, &Provenance::Trousseau, &dir, None).unwrap();
+        let (jeu, provenance) = cles::charger_ou_creer(&dir).unwrap();
+        assert_eq!(provenance, Provenance::Trousseau);
+        assert_eq!(jeu.cles.len(), 1, "un seul jeu, une seule clé");
+        assert_eq!(jeu.courante, sous_phrase.courante, "la même courante");
+        assert_eq!(
+            jeu.cle_courante().unwrap().octets(),
+            sous_phrase.cle_courante().unwrap().octets()
+        );
+    }
+}
+
+#[test]
+fn une_cle_ephemere_ne_touche_ni_trousseau_ni_disque() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let jeu = cles::ephemere();
+    assert_eq!(jeu.cles.len(), 1);
+    assert_eq!(jeu.cle_courante().unwrap().id, jeu.courante);
+    cles::enregistrer(&jeu, &Provenance::Ephemere, &dir, Some(PHRASE)).unwrap();
+    assert!(crate::secrets::charger(COMPTE_TROUSSEAU).unwrap().is_none());
+    assert!(!dir.exists());
+}
+
+/// Un en-tête qui réclame une mémoire Argon2 démesurée (fichier d'import
+/// fabriqué) est refusé avant tout calcul, au lieu d'épuiser la RAM.
+#[test]
+fn un_export_aux_parametres_demesures_est_refuse() {
+    let jeu = cles::ephemere();
+    let mut export = cles::exporter(&jeu, PHRASE).unwrap();
+    // m (u32 LE) suit la magie et le sel : octets 20..24.
+    export[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut cible = cles::ephemere();
+    let e = cles::importer(&mut cible, &export, PHRASE).expect_err("paramètres refusés");
+    assert!(e.to_string().contains("Argon2"), "{e}");
+    assert!(cles::importer(&mut cible, b"AVK1", PHRASE).is_err());
+    assert!(cles::importer(&mut cible, b"", PHRASE).is_err());
+}
+
+#[test]
+fn le_debug_d_un_jeu_ne_montre_pas_les_cles() {
+    let jeu = JeuDeCles {
+        courante: [1; 8],
+        cles: vec![CleMaitresse::nouvelle([1; 8], [0xab; 32])],
+    };
+    let vu = format!("{jeu:?}");
+    assert!(!vu.contains("abab"), "{vu}");
+    assert!(!vu.contains("171, 171"), "{vu}");
+}
+
+#[test]
+fn la_racine_du_journal_de_session_n_est_pas_celle_du_journal_applicatif() {
+    let garde = crate::testutil::temp_home();
+    let r = repertoire().unwrap();
+    assert!(r.ends_with("avash/journal-sessions"), "{}", r.display());
+    assert!(r.starts_with(garde.dir()));
+}

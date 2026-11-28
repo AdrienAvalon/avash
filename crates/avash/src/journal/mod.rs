@@ -13,6 +13,7 @@
 //! notes) est en anglais, pour qu'un journal exporté se lise partout ; le code
 //! qui l'entoure reste en français.
 
+pub mod cles;
 mod format;
 
 pub use format::{millis_depuis, relire, Ecrivain, Etat, FinSession, Relecture, Sceau};
@@ -21,12 +22,19 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use zeroize::{Zeroize as _, Zeroizing};
 
-/// Le répertoire des journaux : `<données>/avash/journal`, qu'il partage
-/// avec le journal de l'application (`avash.log`) ; les sessions vont dans
-/// ses sous-répertoires `AAAA/MM/`.
+/// La racine des journaux de session : `<données>/avash/journal-sessions`.
+/// Les sessions vont dans ses sous-répertoires `AAAA/MM/`, l'index et le
+/// fichier de clés sous phrase de passe (`keys.avk`) à sa racine.
+///
+/// Pas `<données>/avash/journal` comme la conception l'écrivait d'abord : ce
+/// répertoire tient déjà le journal de l'application (`avash.log`), et la
+/// purge, la vérification d'intégrité ou le listage des sessions y auraient
+/// trouvé un fichier qui n'est pas à eux (relecture de la phase 1, 28 novembre
+/// 2026). Répertoire neuf, donc rien à migrer : il naît directement sous la
+/// base locale (`%LOCALAPPDATA%` sous Windows, voir `donnees_locales`).
 #[must_use]
 pub fn repertoire() -> Option<PathBuf> {
-    crate::donnees_locales::repertoire_de_base().map(|d| d.join("avash").join("journal"))
+    crate::donnees_locales::repertoire_de_base().map(|d| d.join("avash").join("journal-sessions"))
 }
 
 /// Une clé maîtresse du journal : 256 bits et leur identifiant, écrit en
@@ -51,6 +59,12 @@ impl CleMaitresse {
             id,
             cle: Zeroizing::new(cle),
         }
+    }
+
+    /// Une clé relue d'un jeu déchiffré : les octets restent dans leur
+    /// `Zeroizing` d'un bout à l'autre, sans copie nue sur la pile.
+    pub(crate) fn depuis(id: [u8; 8], cle: Zeroizing<[u8; 32]>) -> Self {
+        Self { id, cle }
     }
 
     /// Une nouvelle clé, identifiant et octets tirés au hasard.
@@ -235,5 +249,7 @@ impl Drop for Evenement {
     }
 }
 
+#[cfg(test)]
+mod tests_cles;
 #[cfg(test)]
 mod tests_format;
