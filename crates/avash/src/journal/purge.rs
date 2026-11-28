@@ -1,14 +1,18 @@
 //! La purge des vieilles sessions (conception, 6.6) et l'espace occupé.
 //!
-//! La purge a lieu au lancement, puis une fois par jour (l'appelant). Elle ne
-//! retire que des `.avj` de session : jamais l'index ni ses fichiers tournés,
-//! qui portent la trace de ce qui a été retiré, jamais `keys.avk` ni
-//! `journal.yaml`. Les temporaires orphelins d'une écriture interrompue
-//! (`keys.avk.tmp-*`, `journal.yaml.tmp-*`, `index.avj.tmp-*`) partent quand
-//! ils ont plus d'un jour : plus jeunes, une écriture peut être en cours.
+//! La purge a lieu au lancement, puis une fois par jour (l'appelant). Elle
+//! retire les `.avj` de session échus, puis les index tournés les plus
+//! anciens dont toutes les sessions sont parties (voir « Une chaîne
+//! élaguable » dans `index`) ; jamais l'index courant, jamais un index qui
+//! porte une alerte, jamais `keys.avk` ni `journal.yaml`. Les temporaires
+//! orphelins d'une écriture interrompue (`keys.avk.tmp-*`,
+//! `journal.yaml.tmp-*`, `index.avj.tmp-*`) partent quand ils ont plus d'un
+//! jour : plus jeunes, une écriture peut être en cours.
 
-use super::index::{self, Index};
+use super::format::synchroniser_repertoire;
+use super::index::{self, Chaine, Index, NOM_INDEX};
 use anyhow::{Context as _, Result};
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -38,12 +42,32 @@ pub fn purger(
     retention_jours: u32,
     maintenant: SystemTime,
 ) -> Result<usize> {
+    purger_sauf(dir, index, retention_jours, maintenant, &HashSet::new())
+}
+
+/// [`purger`], sans jamais toucher aux sessions `en_cours` (identifiants) :
+/// celles que le fil du journal écrit encore. Revue finale de la phase 1 :
+/// une session ouverte depuis plus longtemps que la rétention (une console
+/// laissée des semaines, une horloge avancée) voyait son fichier effacé sous
+/// son écrivain, qui continuait d'écrire dans un fichier sans nom, et
+/// l'index la notait purgée.
+///
+/// # Errors
+/// Comme [`purger`].
+pub fn purger_sauf<S: std::hash::BuildHasher>(
+    dir: &Path,
+    index: &mut Index,
+    retention_jours: u32,
+    maintenant: SystemTime,
+    en_cours: &HashSet<String, S>,
+) -> Result<usize> {
     // Ce que l'index a en attente (une ouverture toute récente) doit être sur
     // le disque pour entrer dans le registre.
     if let Err(e) = index.vider() {
         tracing::warn!("journal : vidage de l'index avant la purge : {e:#}");
     }
-    let registre = index::registre_du_journal(dir, index.cles());
+    let chaine = index::chaine_du_journal(dir, index.cles());
+    let registre = &chaine.registre;
     let limite = maintenant
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -55,6 +79,9 @@ pub fn purger(
             // signale, la purge n'y touche pas.
             continue;
         };
+        if en_cours.contains(id) {
+            continue;
+        }
         // Inconnue de l'index, ou d'une ouverture illisible : gardée.
         let Some(ouverture) = registre
             .get(id)
@@ -94,8 +121,64 @@ pub fn purger(
             Err(e) => tracing::warn!("journal : purge de {} : {e}", chemin.display()),
         }
     }
+    let notees: HashSet<&str> = a_purger.iter().map(|(id, _)| id.as_str()).collect();
+    elaguer(dir, index, &chaine, &notees, limite);
     retirer_temporaires(dir, maintenant);
     Ok(purgees)
+}
+
+/// Retire les plus anciens index tournés devenus sans objet, du plus ancien
+/// au plus récent, et s'arrête au premier qui doit rester (voir « Une chaîne
+/// élaguable » dans `index`). `notees` : les sessions que cette purge vient de
+/// noter purgées. Rien ne part si la chaîne a le moindre problème : élaguer
+/// une chaîne rompue pourrait effacer la trace d'une altération. Chaque
+/// `index_purged` est écrit et synchronisé avant que son fichier ne parte.
+fn elaguer(dir: &Path, index: &mut Index, chaine: &Chaine, notees: &HashSet<&str>, limite: u64) {
+    if !chaine.problemes.is_empty() {
+        return;
+    }
+    // Le dernier maillon est l'index courant : jamais retiré.
+    let Some((_, anciens)) = chaine.maillons.split_last() else {
+        return;
+    };
+    let partie = |id: &str, fichier: &str| {
+        let retiree = notees.contains(id) || chaine.registre.get(id).is_some_and(|t| t.purgee);
+        let chemin = fichier.split('/').fold(dir.to_owned(), |p, c| p.join(c));
+        retiree && std::fs::symlink_metadata(chemin).is_err()
+    };
+    let mut retirer = Vec::new();
+    for m in anciens {
+        let date = index::ordre_du_nom(&m.nom).0;
+        let echu = crate::journal::secondes_horodatage(&format!("{date}-000000"))
+            .is_some_and(|s| s + JOUR <= limite);
+        let (Some(id), Some((seq, chain))) = (&m.id, &m.sceau_cite) else {
+            break;
+        };
+        if m.nom == NOM_INDEX || m.ecarts || !echu || !m.sessions.iter().all(|(i, f)| partie(i, f))
+        {
+            break;
+        }
+        retirer.push((id, &m.nom, *seq, chain));
+    }
+    if retirer.is_empty() {
+        return;
+    }
+    for (id, nom, seq, chain) in &retirer {
+        index.index_retire(id, nom, *seq, chain);
+    }
+    if let Err(e) = index.vider() {
+        tracing::warn!("journal : élagage de l'index abandonné, rien n'a été noté : {e:#}");
+        return;
+    }
+    for (_, nom, _, _) in &retirer {
+        if let Err(e) = std::fs::remove_file(dir.join(nom)) {
+            // Noté retiré mais resté là : il reste dans la chaîne, qui se
+            // relit comme avant, et la purge suivante le revoit.
+            tracing::warn!("journal : retrait de l'index {nom} : {e}");
+        }
+    }
+    synchroniser_repertoire(dir);
+    tracing::info!("journal : {} index tourné(s) retiré(s)", retirer.len());
 }
 
 /// Retire les temporaires orphelins de plus d'un jour à la racine.

@@ -349,7 +349,7 @@ pub enum OrigineSecret {
 /// suivantes ajoutent des variantes (`key`, `shot`, `xfer`, `marker`) :
 /// l'énumération est `non_exhaustive` pour que le code hors du cœur ne s'en
 /// croie pas le catalogue complet. Les variantes de l'index scellé
-/// (`session_opened` à `head_mismatch`) ne s'écrivent que dans les fichiers
+/// (`session_opened` à `index_purged`) ne s'écrivent que dans les fichiers
 /// d'index.
 ///
 /// Le contenu (sortie affichée, frappes, mots de passe compris) est effacé de
@@ -474,6 +474,20 @@ pub enum Evenement {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         found: Option<u64>,
     },
+    /// Index : un fichier d'index tourné retiré par la purge, toutes ses
+    /// sessions purgées. `id` est son identifiant (`index_opened`), `file` son
+    /// nom à la racine, `seq` et `chain` son sceau final, celui que son
+    /// suivant cite : la vérification accepte une chaîne qui s'arrête sur un
+    /// index manquant **seulement** s'il est noté ici avec ce sceau. Écrit dans
+    /// l'index courant, sous la clé : quelqu'un qui ne la détient pas ne peut
+    /// pas en forger un pour couvrir une suppression.
+    IndexPurged {
+        ts: String,
+        id: String,
+        file: String,
+        seq: u64,
+        chain: String,
+    },
 }
 
 impl Drop for Evenement {
@@ -520,7 +534,8 @@ impl Drop for Evenement {
             | Self::SessionClosed { .. }
             | Self::Purged { .. }
             | Self::IndexOpened { .. }
-            | Self::HeadMismatch { .. } => {}
+            | Self::HeadMismatch { .. }
+            | Self::IndexPurged { .. } => {}
         }
     }
 }
