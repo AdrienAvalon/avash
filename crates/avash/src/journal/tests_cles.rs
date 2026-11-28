@@ -558,3 +558,26 @@ fn un_export_aux_parametres_affaiblis_est_refuse() {
         assert_eq!(cible.cles.len(), 1);
     }
 }
+
+/// Les lecteurs ouverts à la cible de fuzzing `journal_cles` : le JSON d'un
+/// jeu fait l'aller-retour, et un `AVK1` scellé sous une clé dérivée se
+/// rouvre sous elle, pas sous une autre. Sans ce test, ces fonctions ne
+/// seraient compilées que par cargo-fuzz.
+#[test]
+fn les_lecteurs_du_fuzzing_relisent_ce_que_le_jeu_ecrit() {
+    use super::cles::pour_fuzzing::{jeu_depuis_json, jeu_en_json, ouvrir_avk1, sceller_avk1};
+    let mut jeu = cles::ephemere();
+    cles::renouveler(&mut jeu);
+    let json = jeu_en_json(&jeu);
+    let relu = jeu_depuis_json(&json).unwrap();
+    assert_eq!(relu.courante, jeu.courante);
+    assert_eq!(ids(&relu), ids(&jeu));
+    let avk = sceller_avk1(&json, &[3; 32]).unwrap();
+    assert_eq!(ids(&ouvrir_avk1(&avk, &[3; 32]).unwrap()), ids(&jeu));
+    assert!(ouvrir_avk1(&avk, &[4; 32]).is_err(), "autre clé : refus");
+    // L'en-tête est vérifié avant tout : des paramètres affaiblis sont
+    // refusés même quand la clé est la bonne.
+    let mut affaibli = avk.clone();
+    affaibli[20..24].copy_from_slice(&8u32.to_le_bytes());
+    assert!(ouvrir_avk1(&affaibli, &[3; 32]).is_err());
+}

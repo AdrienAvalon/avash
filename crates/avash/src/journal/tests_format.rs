@@ -704,3 +704,31 @@ fn la_creation_d_une_session_est_durable_dans_son_repertoire() {
         );
     }
 }
+
+/// La fabrique de la cible de fuzzing `journal_relire` : un lot au clair
+/// quelconque est chiffré et chaîné comme un vrai, donc se déchiffre, et
+/// c'est le lecteur JSON Lines qui juge. Sans ce test, la fabrique ne serait
+/// compilée que par cargo-fuzz, et une rupture ne se verrait qu'en CI nightly.
+#[test]
+fn un_lot_brut_fabrique_pour_le_fuzzing_se_relit_par_le_lecteur_de_lots() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    e.ecrire_lot_brut(b"{\"k\":\"note\",\"t\":1,\"text\":\"a\"}\n")
+        .unwrap();
+    let r = relire_octets(&disque.octets(), std::slice::from_ref(&cle)).unwrap();
+    assert_eq!(r.etat, Etat::Tronquee, "pas de end : tronquée");
+    assert_eq!(r.evenements.len(), 1);
+    // Un clair qui n'est pas du JSON passe l'authentification et la chaîne :
+    // c'est bien le lecteur des événements qui le refuse.
+    e.ecrire_lot_brut(b"pas du json\n").unwrap();
+    let r = relire_octets(&disque.octets(), &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Alteree("lot 1 : événement illisible".into()));
+    assert_eq!(r.evenements.len(), 1);
+}

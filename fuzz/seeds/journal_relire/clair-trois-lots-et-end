@@ -1,0 +1,8 @@
+{"k":"meta","ts":"2026-11-28T14:30:12Z","protocol":"ssh","host":"srv.example","port":22,"user":"root","alias":"prod","host_key":"SHA256:abc","app_version":"0.17.1","tz_offset_min":60}
+{"k":"out","t":1,"data":"bonjour \u001b[1mgras\u001b[0m\r\n\"guillemets\"\n"}
+{"k":"in","t":2,"data":"ls -l\r","paste":false}
+ÿ{"k":"resize","t":3,"cols":120,"rows":40}
+{"k":"cmd","t":4,"line":"ls -l","cwd":"/root"}
+ÿ{"k":"exit","t":5,"code":0}
+{"k":"secret","t":6,"from_seq":2,"from_byte":0,"to_byte":5,"origin":"no_echo"}
+ÿ{"k":"end","t":9,"reason":"closed","events":7,"chain":"b540db3a55e47c2529d74861547bbf96422a5de3b461df8ff772e9ac1b2a7d04"}

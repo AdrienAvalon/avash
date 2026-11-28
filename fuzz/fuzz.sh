@@ -5,6 +5,11 @@
 # plantage : l'entrée fautive est dans `artifacts/<cible>/`, rejouable avec
 # `cargo +nightly fuzz run <cible> <fichier>`.
 #
+# Usage : `fuzz/fuzz.sh` joue toutes les cibles ; `fuzz/fuzz.sh <cible>…` ne
+# joue que celles-là (une cible neuve se secoue seule avant la campagne
+# complète). Un nom inconnu est une erreur : une faute de frappe ne doit pas
+# passer pour une campagne verte sur zéro cible.
+#
 # Trouvé le 8 septembre 2026 : le script sortait au PREMIER plantage. La chaîne
 # Sécurité de la 0.10.0 a rougi sur `config_ssh`… et n'a jamais atteint les six
 # autres cibles, dont on ne savait donc rien tant que la première n'était pas
@@ -43,6 +48,26 @@ for crate in "${CRATES[@]}"; do
     exit 1
   fi
 done
+if [ "$#" -gt 0 ]; then
+  CHOISIES=()
+  CHOISIS_DOSSIERS=()
+  for demande in "$@"; do
+    trouve=0
+    for i in "${!CIBLES[@]}"; do
+      if [ "${CIBLES[$i]}" = "$demande" ]; then
+        CHOISIES+=("$demande")
+        CHOISIS_DOSSIERS+=("${DOSSIERS[$i]}")
+        trouve=1
+      fi
+    done
+    if [ "$trouve" -eq 0 ]; then
+      echo "✗ fuzz : cible « $demande » inconnue (voir les [[bin]] de fuzz/Cargo.toml et fuzz/rdp/Cargo.toml)" >&2
+      exit 1
+    fi
+  done
+  CIBLES=("${CHOISIES[@]}")
+  DOSSIERS=("${CHOISIS_DOSSIERS[@]}")
+fi
 journal="$(mktemp)"
 trap 'rm -f "$journal"' EXIT
 echecs=()
