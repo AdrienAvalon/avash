@@ -922,7 +922,9 @@ fn une_commande_notee_apres_l_entree_suivante_reprend_ce_qui_precede() {
 /// après l'Entrée de la ligne `mysql`, celle de `mysql` après l'Entrée de
 /// `id`. Rapprochées par leur rang, chacune aurait pris la ligne d'une autre
 /// et `Zx9` (injecté, trop court pour être cherché partout) serait resté en
-/// clair. Chaque `cmd` est rapprochée de la ligne dont le texte la termine.
+/// clair. Chaque `cmd` est rapprochée de la ligne dont le texte la termine,
+/// avec tout ce qui a été tapé ensuite avant elle (tour 2, fermé par
+/// défaut) : `echo a`, notée après la ligne `mysql`, part avec elle.
 #[test]
 fn des_commandes_notees_en_retard_retrouvent_leur_ligne() {
     let mut evts = vec![invite()];
@@ -966,7 +968,7 @@ fn des_commandes_notees_en_retard_retrouvent_leur_ligne() {
             .iter()
             .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
             .collect::<Vec<_>>(),
-        [("echo a", false), ("mysql -pZx9 base", true), ("id", false)]
+        [("echo a", true), ("mysql -pZx9 base", true), ("id", false)]
     );
 }
 
@@ -1047,4 +1049,245 @@ fn une_ligne_completee_par_tab_retombe_sur_le_repli_ferme() {
             .collect::<Vec<_>>(),
         [("id", false), ("mysql -pZx9 base", true)]
     );
+}
+
+// ---- Relecture adverse du tour 2 (cas A1 à A5) ----
+
+fn taper_saisie(evts: &mut Vec<Evenement>, t: u64, frappes: &[(&str, &str)]) {
+    for (i, o) in frappes {
+        evts.push(entree(t, i));
+        if !o.is_empty() {
+            evts.push(sortie(t, o));
+        }
+    }
+}
+
+/// Le texte `vrai` (ce que l'écran montre du secret) n'est dans la commande
+/// ni dans la sortie d'aucune étape gardée.
+fn jamais_garde(s: &SessionEtapes, vrai: &str) {
+    for e in s.etapes.iter().filter(|e| !e.retiree_secret) {
+        assert!(
+            !e.commande.as_deref().unwrap_or("").contains(vrai)
+                && !e.sortie.iter().any(|l| l.contains(vrai)),
+            "« {vrai} » visible dans une étape gardée : {:?}",
+            s.etapes
+        );
+    }
+}
+
+fn gardee(s: &SessionEtapes, commande: &str) -> bool {
+    s.etapes
+        .iter()
+        .any(|e| e.commande.as_deref() == Some(commande) && !e.retiree_secret)
+}
+
+/// A1 (relecture adverse) : intégration du shell (OSC 133), `./deploy.sh`
+/// demande un code, l'utilisateur tape `8135` puis efface le `5` avant
+/// l'Entrée. Le texte du secret, calculé sur la plage seule, était `8135` ;
+/// l'écran montre `PIN: 813` dans la sortie de `./deploy.sh`. Le texte se
+/// calcule désormais sur toute la ligne jusqu'à l'Entrée, effacements
+/// appliqués. Idem pour un mot de passe (`Tr0ub4dorX ⌫`).
+#[test]
+fn un_effacement_final_ne_cache_pas_le_secret_affiche() {
+    for (invite_secrete, tape, vrai) in [
+        ("PIN: ", "8135", "813"),
+        ("Password: ", "Tr0ub4dorX", "Tr0ub4dor"),
+    ] {
+        let mut evts = vec![sortie(0, "\x1b]133;A\x07ada@srv:~$ \x1b]133;B\x07")];
+        taper(&mut evts, 1, "./deploy.sh");
+        evts.push(cmd(2, "./deploy.sh", None));
+        evts.push(sortie(2, "\x1b]133;C\x07"));
+        evts.push(sortie(3, invite_secrete));
+        for c in tape.chars() {
+            evts.push(entree(4, &c.to_string()));
+            evts.push(sortie(4, &c.to_string()));
+        }
+        evts.push(entree(4, "\x7f"));
+        evts.push(sortie(4, "\x08 \x08"));
+        evts.push(entree(5, "\r"));
+        evts.push(sortie(5, "\r\nOK\r\n\x1b]133;D;0\x07"));
+        evts.push(sortie(5, "\x1b]133;A\x07ada@srv:~$ \x1b]133;B\x07"));
+        taper(&mut evts, 6, "ls");
+        evts.push(cmd(7, "ls", None));
+        evts.push(sortie(7, "\x1b]133;C\x07fichier\r\n\x1b]133;D;0\x07"));
+        let s = etapes(&session(evts));
+        jamais_garde(&s, vrai);
+        assert!(gardee(&s, "ls"), "{vrai} : {:?}", s.etapes);
+    }
+}
+
+/// A2 : un leurre d'un caractère (`3`, choix d'un menu) termine la `cmd`
+/// `813` ; la ligne du code, éditée à la flèche (`8 3 ← 1`), ne la termine
+/// pas. Le leurre suffisait à éviter le repli : `813` restait en clair. Une
+/// ligne de moins de deux caractères ne suffit plus, et une ligne éditée au
+/// curseur a un texte inconnu (fermé par défaut).
+#[test]
+fn un_leurre_court_et_une_fleche_ne_gardent_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./menu.py");
+    evts.push(cmd(2, "./menu.py", None));
+    evts.push(sortie(2, "Choix [1-3]: "));
+    taper_saisie(&mut evts, 3, &[("3", "3"), ("\r", "\r\n")]);
+    evts.push(cmd(3, "3", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("\x1b[D", "\x08"), ("1", "13\x08")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(6, "813", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+}
+
+/// A3 : même leurre, code `8135 ⌫`, et la `cmd` `813` notée avant même
+/// l'Entrée du code (ses frappes sont encore ouvertes).
+#[test]
+fn un_leurre_et_une_commande_notee_avant_l_entree_ne_gardent_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./menu.py");
+    evts.push(cmd(2, "./menu.py", None));
+    evts.push(sortie(2, "Choix [1-3]: "));
+    taper_saisie(&mut evts, 3, &[("3", "3"), ("\r", "\r\n")]);
+    evts.push(cmd(3, "3", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("5", "5"),
+            ("\x7f", "\x08 \x08"),
+        ],
+    );
+    evts.push(cmd(5, "813", None));
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+}
+
+/// A5 : sans OSC 133, Retour arrière final, et la `cmd` du code notée après
+/// l'Entrée de `ls`.
+#[test]
+fn un_effacement_final_et_l_ordre_inverse_ne_gardent_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "pinentry");
+    evts.push(cmd(2, "pinentry", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("5", "5"),
+            ("\x7f", "\x08 \x08"),
+        ],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    taper_saisie(&mut evts, 7, &[("l", "l"), ("s", "s"), ("\r", "")]);
+    evts.push(cmd(8, "813", None));
+    evts.push(sortie(8, "\r\nfichier\r\n"));
+    evts.push(cmd(9, "ls", None));
+    evts.push(invite());
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+}
+
+/// Le texte d'une saisie suit le détecteur (`longueur_sequence_entree`) :
+/// seules les touches de xterm.js sont avalées. Alt+[ suivi de chiffres et
+/// d'une lettre qui n'est pas une finale de touche compte comme tapé.
+#[test]
+fn le_texte_d_une_saisie_ne_mange_que_les_touches_de_xterm() {
+    use super::modele::textes_edites;
+    let texte = |octets: &str| -> Vec<String> {
+        textes_edites(octets.as_bytes())
+            .iter()
+            .map(|t| t.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(texte("\x1b[1234a"), ["[1234a"]);
+    assert_eq!(texte("a\x1b[3~b"), ["ab"]);
+    assert_eq!(texte("a\x1bOPb"), ["ab"]);
+    assert_eq!(texte("a\x1bOxb"), ["aOxb"]);
+}
+
+/// Variante d'A1 à la flèche : `8 3 ← 1` affiche `813`, mais les frappes
+/// donnent `831`. Le texte affiché est inconnu : toute sortie qui croise la
+/// zone d'écho du code (celle de `./deploy.sh`, `PIN: 813`) est retirée, et
+/// la première `cmd` notée après la saisie aussi (ici `ls` : avec OSC 133, la
+/// ligne du code n'a pas de `cmd`, on ne sait pas laquelle est la sienne).
+#[test]
+fn une_saisie_editee_a_la_fleche_retire_la_sortie_qui_croise_son_echo() {
+    let mut evts = vec![sortie(0, "\x1b]133;A\x07ada@srv:~$ \x1b]133;B\x07")];
+    taper(&mut evts, 1, "./deploy.sh");
+    evts.push(cmd(2, "./deploy.sh", None));
+    evts.push(sortie(2, "\x1b]133;C\x07"));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("\x1b[D", "\x08"), ("1", "13\x08")],
+    );
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\r\nOK\r\n\x1b]133;D;0\x07"));
+    evts.push(sortie(5, "\x1b]133;A\x07ada@srv:~$ \x1b]133;B\x07"));
+    taper(&mut evts, 6, "ls");
+    evts.push(cmd(7, "ls", None));
+    evts.push(sortie(7, "\x1b]133;C\x07fichier\r\n\x1b]133;D;0\x07"));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(!gardee(&s, "./deploy.sh"), "{:?}", s.etapes);
+}
+
+/// Un leurre d'un caractère (`e`, réponse à une question) tapé **après** la
+/// ligne `mysql -pZx9 ba⇥` (secret court injecté, complétée par Tab en
+/// `base`) et avant que sa `cmd` n'arrive : `base` finit par `e`, et aucune
+/// autre ligne ne termine la commande. Le leurre ne suffit pas, le repli
+/// reprend la ligne `mysql`, qui est retirée.
+#[test]
+fn un_leurre_tape_apres_la_ligne_ne_la_remplace_pas() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "id");
+    evts.push(cmd(2, "id", None));
+    evts.push(invite());
+    for c in "mysql -p".chars() {
+        evts.push(entree(3, &c.to_string()));
+        evts.push(sortie(3, &c.to_string()));
+    }
+    evts.push(entree(4, "Zx9"));
+    evts.push(secret(PlageSecrete {
+        from_seq: 11,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Injected,
+    }));
+    evts.push(sortie(4, "Zx9"));
+    // `ba` puis Tab : l'écran complète en `base`, les frappes disent `ba`.
+    for (c, echo) in [(" ", " "), ("b", "b"), ("a", "a"), ("\t", "se")] {
+        evts.push(entree(5, c));
+        evts.push(sortie(5, echo));
+    }
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\r\nContinuer ? "));
+    taper_saisie(&mut evts, 6, &[("e", "e"), ("\r", "\r\n")]);
+    evts.push(cmd(7, "mysql -pZx9 base", None));
+    let s = etapes(&session(evts));
+    assert!(
+        s.plages_secretes.iter().any(|p| p.from_seq == 11),
+        "{:?}",
+        s.plages_secretes
+    );
+    assert!(!gardee(&s, "mysql -pZx9 base"), "{:?}", s.etapes);
 }
