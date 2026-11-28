@@ -1,0 +1,11 @@
+//! Les documents tirés du journal de session : procédure, documentation
+//! client et audit (conception du 28 novembre 2026, phase 2).
+//!
+//! Tout part de [`lecture`] : on choisit les sessions d'une intervention,
+//! puis on les relit en mémoire. Rien de déchiffré n'est jamais écrit sur le
+//! disque par ce module.
+
+pub mod lecture;
+
+#[cfg(test)]
+mod tests_lecture;
