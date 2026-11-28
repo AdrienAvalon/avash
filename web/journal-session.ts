@@ -13,10 +13,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { askConfirm, askPassword, copierSelection, type OptionsMotDePasse } from "./dialogues";
+import { askConfirm, askPassword, type OptionsMotDePasse } from "./dialogues";
 import { $ } from "./etat";
 import { langue, t } from "./i18n";
 import { notify, notifyErreur } from "./notifications";
+import { copierSecretPuisEffacer } from "./secret-presse-papiers";
 
 type EtatOnglet = "actif" | "alerte" | "ephemere" | "inactif";
 type Annonce = { id: number; etat: EtatOnglet; detail: string | null };
@@ -98,12 +99,52 @@ function appliquer(el: HTMLElement, a: Annonce | undefined): void {
   el.setAttribute("aria-label", titre);
 }
 
+/** Les causes d'alerte que le cœur annonce (en français dans le code Rust),
+ *  reconnues à leur texte et traduites pour la notification. */
+const CAUSES_D_ALERTE: [string, string][] = [
+  ["écriture du journal refusée", "jsess-alerte-ecriture"],
+  ["création du journal trop lente", "jsess-alerte-creation-lente"],
+  ["journal de la session impossible à créer", "jsess-alerte-creation-impossible"],
+  ["journal en attente du trousseau", "jsess-alerte-attente"],
+  ["journal tenu par une autre instance", "jsess-alerte-seconde-instance"],
+  ["index du journal indisponible", "jsess-alerte-index-indisponible"],
+  ["index du journal arrêté", "jsess-alerte-index-arrete"],
+  ["journal arrêté (mise à jour ou fermeture", "jsess-alerte-arrete"],
+  ["journal des sessions arrêté", "jsess-alerte-arrete"],
+  ["aucun répertoire de données", "jsess-alerte-sans-repertoire"],
+];
+
+/** Les causes déjà notifiées, par onglet : une notification par cause et par
+ *  onglet, pas à chaque annonce (un disque plein se réannonce à chaque
+ *  reprise suivie d'un nouveau refus). */
+const notifiees = new Map<number, Set<string>>();
+
+/** Conception, 6.9 : quand un onglet passe en alerte, une notification dit
+ *  pourquoi, le voyant seul passant inaperçu (revue finale de la phase 1 :
+ *  le plan l'avait omise). Attend que l'onglet ait posé son voyant, pour le
+ *  nommer : le premier `journal-etat` part avant la réponse de `pty_open`. */
+function notifierAlerte(id: number): void {
+  const a = etats.get(id);
+  const el = voyants.get(id);
+  if (a?.etat !== "alerte" || !el) return;
+  const connue = CAUSES_D_ALERTE.find(([motif]) => a.detail?.includes(motif));
+  const cle = connue?.[1] ?? a.detail ?? "";
+  const vues = notifiees.get(id) ?? new Set<string>();
+  if (vues.has(cle)) return;
+  vues.add(cle);
+  notifiees.set(id, vues);
+  const onglet = el.parentElement?.querySelector(".label")?.textContent ?? String(id);
+  const cause = connue ? t(connue[1]) : (a.detail ?? "");
+  notify(t("jsess-alerte-notif", { onglet, cause }).trim(), "erreur");
+}
+
 /** Retient l'état annoncé et l'applique au voyant de l'onglet, s'il existe. */
 export function recevoirEtat(a: Annonce): void {
   if (fermes.has(a.id)) return;
   etats.set(a.id, a);
   const el = voyants.get(a.id);
   if (el) appliquer(el, a);
+  notifierAlerte(a.id);
 }
 
 /** Pose le voyant dans l'onglet `id`, avec l'état déjà reçu s'il y en a un. */
@@ -113,12 +154,14 @@ export function poserVoyant(id: number, tab: HTMLElement): void {
   tab.querySelector(".close")?.before(el);
   voyants.set(id, el);
   appliquer(el, etats.get(id));
+  notifierAlerte(id);
 }
 
 /** L'onglet est fermé : on oublie son voyant et son état. */
 export function oublierVoyant(id: number): void {
   voyants.delete(id);
   etats.delete(id);
+  notifiees.delete(id);
   fermes.add(id);
 }
 
@@ -469,7 +512,7 @@ function montrerPhraseForte(phrase: string): Promise<boolean> {
     const oui = () => fermer(true);
     const non = () => fermer(false);
     const copier = () => {
-      copierSelection(phrase);
+      copierSecretPuisEffacer(phrase);
       notify(t("jsess-cast-copiee"), "info");
     };
     const echap = (e: KeyboardEvent) => {
