@@ -4,6 +4,7 @@ pub mod commands;
 #[cfg(windows)]
 mod fenetre_windows;
 pub mod journal;
+pub mod journal_session;
 pub mod langue;
 pub mod rdp;
 
@@ -80,9 +81,13 @@ fn boite_echec_lancement(message: &str) {
 
 /// Les états partagés par les commandes : magasins des sessions, tunnels,
 /// bureaux, transferts, chemins désignés, accusés du terminal (contrat K6),
-/// signalement du trousseau (K1) et moteur de rendu (K8).
+/// signalement du trousseau (K1), moteur de rendu (K8) et journal de session
+/// (son fil démarre dans `preparer`).
 fn gerer_les_etats<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
+        .manage(journal_session::JournalSessions::nouveau(
+            avash::journal::repertoire(),
+        ))
         .manage(commands::SessionStore::default())
         .manage(commands::TunnelStore::default())
         .manage(rdp::RdpStore::default())
@@ -207,20 +212,31 @@ fn demarrer_journal_et_migrations() {
 
 /// Réglages posés une fois l'application construite : raccourcis de
 /// navigateur et reprise du moteur de rendu, que Tauri n'expose pas (voir
-/// `fenetre_windows`), et veille du type de session (WI-10).
+/// `fenetre_windows`), veille du type de session (WI-10), et fil du journal
+/// de session, qui charge ses clés et purge sans retarder la fenêtre.
 #[allow(clippy::unnecessary_wraps)] // signature imposée par `Builder::setup`
 fn preparer(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager as _;
+    app.state::<journal_session::JournalSessions>()
+        .demarrer(app.handle().clone());
     #[cfg(windows)]
     {
-        use tauri::Manager as _;
         if let Some(fenetre) = app.get_webview_window("main") {
             fenetre_windows::regler(&fenetre);
         }
         surveiller_le_type_de_session(app.handle().clone());
     }
-    #[cfg(not(windows))]
-    let _ = app;
     Ok(())
+}
+
+/// À la sortie de l'application, les journaux de session encore ouverts
+/// reçoivent leur `end` (« shutdown ») et l'index est clos : sans cela, chaque
+/// session ouverte au moment de quitter se relisait « tronquée ».
+fn a_la_sortie<R: tauri::Runtime>(app: &tauri::AppHandle<R>, evenement: tauri::RunEvent) {
+    use tauri::Manager as _;
+    if let tauri::RunEvent::Exit = evenement {
+        app.state::<journal_session::JournalSessions>().arreter();
+    }
 }
 
 /// Les crochets de la fenêtre : dépôt de fichiers, chargement de la page,
@@ -343,7 +359,7 @@ pub fn run() {
             commands::snippet_delete,
             commands::snippet_send
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
             let (message, code) = rapporter_echec_lancement(&e, &mut std::io::stderr());
             #[cfg(windows)]
@@ -351,7 +367,8 @@ pub fn run() {
             #[cfg(not(windows))]
             let _ = message;
             std::process::exit(code);
-        });
+        })
+        .run(a_la_sortie);
 }
 
 #[cfg(test)]

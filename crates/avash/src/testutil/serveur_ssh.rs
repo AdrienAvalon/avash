@@ -120,6 +120,49 @@ pub struct TestSshSession {
     /// Canaux de CETTE connexion déjà comptés dans `fermetures`.
     canaux_finis: std::collections::HashSet<ChannelId>,
     sftp: ObservationSftp,
+    /// Discipline de ligne des PTY du compte [`COMPTE_TERMINAL`], par canal.
+    terminaux: HashMap<ChannelId, LigneDeTerminal>,
+}
+
+/// Compte dont les PTY se comportent comme un vrai terminal au lieu de
+/// renvoyer `ECHO:<frappes>` : écho brut de chaque octet, Entrée rendue par
+/// CR LF, et la ligne `read -s` qui fait lire la suivante **sans écho**, comme
+/// `sudo` ou `read -s` du shell. Ajouté pour le journal de session (tâche 5,
+/// 28 novembre 2026) : le repérage des mots de passe tapés compare l'écho à la
+/// frappe, et le préfixe `ECHO:` n'est l'écho de rien.
+pub const COMPTE_TERMINAL: &str = "terminal";
+
+/// La ligne en cours d'un PTY [`COMPTE_TERMINAL`].
+#[derive(Default)]
+struct LigneDeTerminal {
+    ligne: Vec<u8>,
+    sans_echo: bool,
+}
+
+impl LigneDeTerminal {
+    /// Les frappes reçues ; rend ce que le terminal affiche en retour.
+    fn recevoir(&mut self, data: &[u8]) -> Vec<u8> {
+        let mut affiche = Vec::new();
+        for &octet in data {
+            if octet == b'\r' {
+                if self.sans_echo {
+                    // Comme un terminal en `-echo` : même l'Entrée ne
+                    // s'affiche pas, et l'écho revient pour la ligne suivante.
+                    self.sans_echo = false;
+                } else {
+                    affiche.extend_from_slice(b"\r\n");
+                    self.sans_echo = self.ligne == b"read -s";
+                }
+                self.ligne.clear();
+            } else {
+                if !self.sans_echo {
+                    affiche.push(octet);
+                }
+                self.ligne.push(octet);
+            }
+        }
+        affiche
+    }
 }
 
 impl TestSshSession {
@@ -495,6 +538,13 @@ impl russh::server::Handler for TestSshSession {
             return Ok(());
         }
         self.frappes.lock().unwrap().extend_from_slice(data);
+        if self.user.as_deref() == Some(COMPTE_TERMINAL) {
+            let affiche = self.terminaux.entry(channel_id).or_default().recevoir(data);
+            if !affiche.is_empty() {
+                let _ = session.data(channel_id, bytes::Bytes::from(affiche));
+            }
+            return Ok(());
+        }
         let echo = format!("ECHO:{}", String::from_utf8_lossy(data));
         let _ = session.data(channel_id, bytes::Bytes::from(echo.into_bytes()));
         Ok(())

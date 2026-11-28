@@ -89,11 +89,17 @@ pub async fn snippet_send(
         let store = state.inner.verrou();
         session_ids
             .iter()
-            .filter_map(|id| store.get(id).map(|h| h.input.clone()))
+            .filter_map(|id| store.get(id).map(|h| (h.input.clone(), h.journal.clone())))
             .collect()
     };
+    // Le snippet part par le canal clavier sans passer par `pty_write` : il
+    // est noté ici au journal de chaque session, comme un collage (texte
+    // inséré d'un bloc, pas des frappes). Le caractère secret d'un snippet
+    // arrive avec la tâche 7.
+    let texte = String::from_utf8_lossy(&payload).into_owned();
     let mut sent = 0;
-    for tx in senders {
+    for (tx, journal) in senders {
+        crate::journal_session::noter_entree(&journal, &texte, true, false);
         if tx.send(payload.clone()).await.is_ok() {
             sent += 1;
         }

@@ -10,6 +10,7 @@ use super::sessions::{
     enregistrer_session_de_la_page, lancer_relais, page_courante, Enregistrement, SessionHandle,
     SessionStore, SESSION_EPOCH,
 };
+use crate::journal_session;
 use avash::Verrou as _;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -40,6 +41,7 @@ pub async fn serie_open<R: tauri::Runtime>(
 ) -> Result<String, String> {
     state.en_cours.verrou().insert(id);
     let page = page_courante(&state);
+    let port_serie = chemin.clone();
     // L'ouverture touche au pilote (et, sous Windows, au registre) : hors des
     // fils du runtime.
     let ouverture =
@@ -61,7 +63,15 @@ pub async fn serie_open<R: tauri::Runtime>(
     let (resize, _resize_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(1);
     let epoch = SESSION_EPOCH.fetch_add(1, Ordering::Relaxed);
     let enregistreur: Enregistrement = std::sync::Arc::new(Mutex::new(None));
-    enregistrer_session_de_la_page(
+    // Journalisée comme une session SSH (même relais, même `pty_write`) :
+    // l'hôte est le chemin du port, le « port » son débit.
+    let journal = journal_session::ouvrir_journal(
+        &app,
+        id,
+        journal_session::meta("serial", &port_serie, vitesse, None, &label, None),
+    )
+    .await;
+    let enregistre = enregistrer_session_de_la_page(
         &state,
         id,
         page,
@@ -83,8 +93,13 @@ pub async fn serie_open<R: tauri::Runtime>(
             // Aucune adresse : un autre hôte ne peut pas joindre un port série.
             cible: (String::new(), 0, String::new()),
             enregistreur: enregistreur.clone(),
+            journal: journal.clone(),
         },
-    )?;
+    );
+    if let Err(e) = enregistre {
+        journal_session::clore(&app, &journal, journal_session::RAISON_ANNULATION);
+        return Err(e);
+    }
     // Même relais que SSH (regroupement, contre-pression, garde de fin de
     // session) ; ni sonde d'OS ni déconnexion à attendre.
     let _relais = lancer_relais(
@@ -92,7 +107,7 @@ pub async fn serie_open<R: tauri::Runtime>(
         id,
         epoch,
         session.out_rx,
-        enregistreur,
+        (enregistreur, journal),
         async {},
         async {},
     );
@@ -176,9 +191,14 @@ mod tests_serie {
         let app = app_de_test();
         let sorties = ecouter(&app, "pty-output");
         ouvrir(&app, 1, &esclave, 9600).await.unwrap();
-        pty_write(app.state::<SessionStore>(), 1, "show version\r".into())
-            .await
-            .unwrap();
+        pty_write(
+            app.state::<SessionStore>(),
+            1,
+            "show version\r".into(),
+            None,
+        )
+        .await
+        .unwrap();
         let mut lecteur = std::fs::File::from(nix::unistd::dup(&maitre).unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
