@@ -326,7 +326,7 @@ void getVersion()
 // ---------- Demande de mot de passe ----------
 
 const passModal = () => $("pass-modal");
-let passResolve: ((v: { password: string; remember: boolean } | null) => void) | null = null;
+let passResolve: ((v: ReponseMotDePasse | null) => void) | null = null;
 
 /** Les demandes de mot de passe en attente de leur tour : une à la fois.
  *
@@ -342,7 +342,13 @@ let filePass: Promise<unknown> = Promise.resolve();
 /** Ce qui change quand la boîte ne demande pas le mot de passe d'un hôte :
  *  la phrase de passe du journal des sessions (tâche 6) a son titre, son
  *  bouton, et rien à mémoriser dans le trousseau (c'est lui qui manque). */
-export type OptionsMotDePasse = { titre?: string; bouton?: string; sansMemoire?: boolean };
+/** `generer` : libellé d'un bouton qui ferme la boîte en demandant une
+ *  phrase tirée au hasard (`{ generer: true }`, mot de passe vide) ; absent,
+ *  le bouton est caché. */
+export type OptionsMotDePasse = { titre?: string; bouton?: string; sansMemoire?: boolean; generer?: string };
+/** La réponse de la boîte : `generer` vaut vrai quand on a demandé une phrase
+ *  tirée au hasard plutôt que d'en saisir une. */
+export type ReponseMotDePasse = { password: string; remember: boolean; generer?: boolean };
 
 /**
  * Demande un mot de passe et rend la reponse.
@@ -358,13 +364,13 @@ export function askPassword(
   erreur?: string,
   encoreVoulu: () => boolean = () => true,
   options: OptionsMotDePasse = {},
-): Promise<{ password: string; remember: boolean } | null> {
+): Promise<ReponseMotDePasse | null> {
   const tour = filePass.then(() => (encoreVoulu() ? ouvrirPass(target, erreur, options) : null));
   filePass = tour.catch(() => {});
   return tour;
 }
 
-function ouvrirPass(target: string, erreur: string | undefined, options: OptionsMotDePasse): Promise<{ password: string; remember: boolean } | null> {
+function ouvrirPass(target: string, erreur: string | undefined, options: OptionsMotDePasse): Promise<ReponseMotDePasse | null> {
   // Posés à chaque ouverture : la demande suivante, celle d'un hôte, retrouve
   // les libellés et la case d'origine.
   // Le titre suit la langue par `data-i18n` ; un titre choisi par l'appelant
@@ -376,6 +382,9 @@ function ouvrirPass(target: string, erreur: string | undefined, options: Options
   titre.textContent = options.titre ?? t("mot-de-passe");
   $("pass-submit").textContent = options.bouton ?? t("se-connecter");
   ($("pass-remember").closest("label") as HTMLElement).hidden = options.sansMemoire === true;
+  const generer = $("pass-generate");
+  generer.hidden = options.generer === undefined;
+  generer.textContent = options.generer ?? "";
   $("pass-target").textContent = target;
   ($("pass-input") as HTMLInputElement).value = "";
   ($("pass-remember") as HTMLInputElement).checked = false;
@@ -394,7 +403,7 @@ function ouvrirPass(target: string, erreur: string | undefined, options: Options
   });
 }
 
-function passClose(value: { password: string; remember: boolean } | null) {
+function passClose(value: ReponseMotDePasse | null) {
   annulerFocus("pass");
   passModal().classList.remove("open");
   // La valeur est lue par l'appelant de `passClose` ; le champ se vide
@@ -416,6 +425,7 @@ $("pass-form").addEventListener("submit", (e) => {
   });
 });
 $("pass-cancel").addEventListener("click", () => passClose(null));
+$("pass-generate").addEventListener("click", () => passClose({ password: "", remember: false, generer: true }));
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && passModal().classList.contains("open")) {
     e.stopImmediatePropagation(); // voir la note du gestionnaire de confirmation

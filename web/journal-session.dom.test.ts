@@ -46,11 +46,15 @@ const dialogues = vi.hoisted(() => ({
   reponses: [] as (string | null)[],
   askPassword: vi.fn(),
   askConfirm: vi.fn(),
+  copierSelection: vi.fn(),
 }));
 vi.mock("./dialogues", () => ({
   askPassword: dialogues.askPassword,
   askConfirm: dialogues.askConfirm,
+  copierSelection: dialogues.copierSelection,
 }));
+/** Réponse de la boîte simulée qui demande une phrase tirée au hasard. */
+const GENERER = "<générer>";
 const avis = vi.hoisted(() => ({ notify: vi.fn(), notifyErreur: vi.fn() }));
 vi.mock("./notifications", () => avis);
 
@@ -120,6 +124,7 @@ beforeEach(() => {
   dialogues.reponses = [];
   dialogues.askPassword.mockImplementation(() => {
     const r = dialogues.reponses.shift();
+    if (r === GENERER) return Promise.resolve({ password: "", remember: false, generer: true });
     return Promise.resolve(r === undefined || r === null ? null : { password: r, remember: false });
   });
   i18n.setLangue("fr");
@@ -432,28 +437,80 @@ describe("export asciicast", () => {
     expect(js.exportable(43)).toBe(false);
   });
 
-  it("sans les frappes, ni avertissement ni phrase", async () => {
+  it("sans les frappes, avertit que tout ce qui s'est affiché sort en clair, sans demander de phrase", async () => {
     repondre({ journal_exporter_asciicast: "/home/moi/srv.cast" });
+    dialogues.askConfirm.mockResolvedValueOnce(true);
     await js.exporterAsciicast(7, false);
-    expect(dialogues.askConfirm).not.toHaveBeenCalled();
+    expect(dialogues.askConfirm.mock.calls[0][0]).toContain(
+      "Le fichier contient en clair tout ce qui s'est affiché à l'écran, y compris un secret affiché ; les frappes n'y sont pas.",
+    );
     expect(dialogues.askPassword).not.toHaveBeenCalled();
     expect(tauri.invoke).toHaveBeenCalledWith("journal_exporter_asciicast", { idOnglet: 7, avecFrappes: false, phrase: null });
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("/home/moi/srv.cast"), "succes");
   });
 
-  it("avec les frappes, avertit puis demande une phrase neuve de 12 caractères", async () => {
+  it("sans les frappes, renoncer à l'avertissement n'exporte rien", async () => {
+    repondre({ journal_exporter_asciicast: "/home/moi/srv.cast" });
+    dialogues.askConfirm.mockResolvedValueOnce(false);
+    await js.exporterAsciicast(7, false);
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  it("l'avertissement de l'export en clair existe en anglais", () => {
+    i18n.setLangue("en");
+    expect(i18n.t("jsess-cast-clair-avertir")).toContain("everything that was displayed on screen, including a displayed secret");
+  });
+
+  it("avec les frappes, avertit puis demande une phrase de 16 caractères, saisie deux fois", async () => {
     repondre({ journal_exporter_asciicast: "/home/moi/srv.zip" });
     dialogues.askConfirm.mockResolvedValueOnce(true);
-    dialogues.reponses = ["court", "une phrase bien longue", "une phrase bien longue"];
+    dialogues.reponses = ["quinze caractèr", "une phrase bien longue", "une phrase bien longue"];
     await js.exporterAsciicast(7, true);
     expect(dialogues.askConfirm.mock.calls[0][0]).toContain("7-Zip");
     expect(dialogues.askConfirm.mock.calls[0][0]).toContain("mots de passe");
+    const erreurs = dialogues.askPassword.mock.calls.map((c) => c[1]);
+    expect(erreurs[1]).toContain("16 caractères au moins");
+    // La première boîte propose la phrase forte ; la confirmation, non.
+    expect(dialogues.askPassword.mock.calls[0][3]).toMatchObject({ generer: "Générer une phrase forte" });
+    expect(dialogues.askPassword.mock.calls[2][3].generer).toBeUndefined();
     expect(tauri.invoke).toHaveBeenCalledWith("journal_exporter_asciicast", {
       idOnglet: 7,
       avecFrappes: true,
       phrase: "une phrase bien longue",
     });
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Archive chiffrée"), "succes");
+  });
+
+  it("la phrase forte vient du cœur, se montre une fois avec de quoi la copier, puis quitte le DOM", async () => {
+    const FORTE = "ABCD-EFGH-IJKL-MNOP-QRST-UV23";
+    repondre({ journal_exporter_asciicast: "/home/moi/srv.zip", journal_phrase_generer: FORTE });
+    dialogues.askConfirm.mockResolvedValueOnce(true);
+    dialogues.reponses = [GENERER];
+    const fini = js.exporterAsciicast(7, true);
+    await vi.waitFor(() => expect($("phrase-forte-modal").classList.contains("open")).toBe(true));
+    expect($("phrase-forte-texte").textContent).toBe(FORTE);
+    $("phrase-forte-copier").click();
+    expect(dialogues.copierSelection).toHaveBeenCalledWith(FORTE);
+    $("phrase-forte-ok").click();
+    await fini;
+    expect($("phrase-forte-modal").classList.contains("open")).toBe(false);
+    expect($("phrase-forte-texte").textContent).toBe("");
+    // Pas de seconde saisie : la phrase tirée part telle quelle.
+    expect(dialogues.askPassword).toHaveBeenCalledTimes(1);
+    expect(tauri.invoke).toHaveBeenCalledWith("journal_exporter_asciicast", { idOnglet: 7, avecFrappes: true, phrase: FORTE });
+  });
+
+  it("annuler la phrase forte ramène à la saisie, sans rien exporter", async () => {
+    repondre({ journal_exporter_asciicast: "/home/moi/srv.zip", journal_phrase_generer: "ABCD-EFGH-IJKL-MNOP-QRST-UV23" });
+    dialogues.askConfirm.mockResolvedValueOnce(true);
+    dialogues.reponses = [GENERER, null];
+    const fini = js.exporterAsciicast(7, true);
+    await vi.waitFor(() => expect($("phrase-forte-modal").classList.contains("open")).toBe(true));
+    $("phrase-forte-annuler").click();
+    await fini;
+    expect(dialogues.askPassword).toHaveBeenCalledTimes(2);
+    expect($("phrase-forte-texte").textContent).toBe("");
+    expect(tauri.invoke).not.toHaveBeenCalledWith("journal_exporter_asciicast", expect.anything());
   });
 
   it("renoncer à l'avertissement ou à la phrase n'exporte rien", async () => {
@@ -468,11 +525,25 @@ describe("export asciicast", () => {
 
   it("un refus du cœur est traduit, et l'utilisateur qui renonce à la boîte n'est pas notifié", async () => {
     repondre({ journal_exporter_asciicast: new Error("cet onglet n'est pas enregistré dans le journal") });
+    dialogues.askConfirm.mockResolvedValue(true);
     i18n.setLangue("en");
     await js.exporterAsciicast(7, false);
     expect(avis.notifyErreur).toHaveBeenCalledWith("This tab is not recorded in the session log: nothing to export.");
     repondre({ journal_exporter_asciicast: null });
     await js.exporterAsciicast(7, false);
     expect(avis.notify).not.toHaveBeenCalled();
+    dialogues.askConfirm.mockReset();
+  });
+
+  it("les refus connus de l'export sont traduits", () => {
+    i18n.setLangue("en");
+    const cas: [string, string][] = [
+      ["onglet inconnu ou déjà fermé (7)", "This tab no longer exists"],
+      ["ce fichier existe déjà : /home/moi/a.cast", "This file already exists"],
+      ["Le chemin de l'export doit être absolu.", "The export path must be absolute."],
+      ["la clé de cette session n'est plus disponible (…)", "This session's key is no longer available"],
+      ["phrase d'archive trop courte : 16 caractères au moins", "at least 16 characters"],
+    ];
+    for (const [brut, attendu] of cas) expect(js.expliquer(brut)).toContain(attendu);
   });
 });

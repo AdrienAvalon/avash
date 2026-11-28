@@ -580,20 +580,30 @@ fn prendre_la_file(journal: &JournalOnglet) -> Vec<Evenement> {
 }
 
 /// Vide la file de l'onglet sous le verrou du disque ; rend le changement
-/// d'état et le sceau atteint. Le verrou de l'onglet n'est pris qu'un
+/// d'état et ce que `relever` lit du disque une fois vidé, sous le même
+/// verrou (le sceau atteint pour le scellement, le chemin et la panne pour
+/// l'export). `None` sans journal. Le verrou de l'onglet n'est pris qu'un
 /// instant, pour échanger la file : jamais pendant l'écriture.
-fn vider_le_disque(journal: &JournalOnglet) -> Option<(Option<Changement>, Option<Sceau>)> {
+fn vider_le_disque<T>(
+    journal: &JournalOnglet,
+    relever: impl FnOnce(&Disque) -> T,
+) -> Option<(Option<Changement>, T)> {
     let disque = journal.verrou().as_ref().map(|v| v.disque.clone())?;
     let mut d = disque.verrou();
     let changement = d.vider(|| prendre_la_file(journal));
-    Some((changement, d.ecrivain.as_ref().map(Ecrivain::sceau)))
+    Some((changement, relever(&d)))
+}
+
+/// Le sceau atteint par l'écrivain d'un disque, s'il n'est pas clos.
+fn sceau_du(d: &Disque) -> Option<Sceau> {
+    d.ecrivain.as_ref().map(Ecrivain::sceau)
 }
 
 /// Chiffre et écrit ce qui attend, au rythme des messages du terminal (même
 /// point que le vidage de l'enregistreur, contrat K4). Une écriture refusée
 /// passe l'onglet en alerte ; la première qui réussit ensuite l'en sort.
 pub(crate) fn vider<R: Runtime>(app: &AppHandle<R>, journal: &JournalOnglet) {
-    if let Some((Some((onglet, etat, detail)), _)) = vider_le_disque(journal) {
+    if let Some((Some((onglet, etat, detail)), ())) = vider_le_disque(journal, |_| ()) {
         signaler(app, onglet, etat, detail);
     }
 }
@@ -601,6 +611,10 @@ pub(crate) fn vider<R: Runtime>(app: &AppHandle<R>, journal: &JournalOnglet) {
 /// Ce que dit un export demandé sur un onglet qui n'enregistre pas (journal
 /// en alerte dès l'ouverture, seconde instance, onglet déjà clos).
 pub const ONGLET_NON_ENREGISTRE: &str = "cet onglet n'est pas enregistré dans le journal";
+
+/// Ce que dit un export dont le vidage préalable est refusé (disque plein).
+pub const EXPORT_EN_PANNE: &str =
+    "écriture du journal refusée : la fin de la session n'est pas sur le disque, export refusé";
 
 /// Vide la file de l'onglet sur le disque, **sous le verrou du disque**, et
 /// rend le chemin de son fichier : l'export relit le fichier ensuite, et sans
@@ -616,24 +630,18 @@ pub(crate) fn vider_pour_export<R: Runtime>(
     app: &AppHandle<R>,
     journal: &JournalOnglet,
 ) -> Result<PathBuf, String> {
-    let disque = journal
-        .verrou()
-        .as_ref()
-        .map(|v| v.disque.clone())
-        .ok_or(ONGLET_NON_ENREGISTRE)?;
-    let mut d = disque.verrou();
-    let changement = d.vider(|| prendre_la_file(journal));
-    let chemin = d.ecrivain.as_ref().map(|e| e.chemin().to_owned());
-    let en_panne = d.en_panne;
-    drop(d);
+    let (changement, (chemin, en_panne)) = vider_le_disque(journal, |d| {
+        (
+            d.ecrivain.as_ref().map(|e| e.chemin().to_owned()),
+            d.en_panne,
+        )
+    })
+    .ok_or(ONGLET_NON_ENREGISTRE)?;
     if let Some((onglet, etat, detail)) = changement {
         signaler(app, onglet, etat, detail);
     }
     if en_panne {
-        return Err(
-            "écriture du journal refusée : la fin de la session n'est pas sur le disque, export refusé"
-                .to_owned(),
-        );
+        return Err(EXPORT_EN_PANNE.to_owned());
     }
     chemin.ok_or_else(|| ONGLET_NON_ENREGISTRE.to_owned())
 }
@@ -1410,7 +1418,7 @@ fn sceller<R: Runtime>(
 ) {
     let mut sceaux = Vec::new();
     for (id, s) in suivies.iter_mut() {
-        let Some((changement, Some(sceau))) = vider_le_disque(&s.journal) else {
+        let Some((changement, Some(sceau))) = vider_le_disque(&s.journal, sceau_du) else {
             continue;
         };
         if let Some((onglet, etat, detail)) = changement {

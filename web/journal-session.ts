@@ -13,7 +13,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { askConfirm, askPassword, type OptionsMotDePasse } from "./dialogues";
+import { askConfirm, askPassword, copierSelection, type OptionsMotDePasse } from "./dialogues";
 import { $ } from "./etat";
 import { langue, t } from "./i18n";
 import { notify, notifyErreur } from "./notifications";
@@ -65,6 +65,11 @@ const ERREURS_CONNUES: [string, string][] = [
   ["cet onglet n'est pas enregistré dans le journal", "jsess-err-non-enregistre"],
   ["la fin de la session n'est pas sur le disque", "jsess-err-export-panne"],
   ["journal de session altéré", "jsess-err-alteree"],
+  ["phrase d'archive trop courte", "jsess-err-archive-courte"],
+  ["onglet inconnu ou déjà fermé", "jsess-err-onglet-inconnu"],
+  ["ce fichier existe déjà", "jsess-err-fichier-existant"],
+  ["Le chemin de l'export doit être absolu", "jsess-err-chemin-relatif"],
+  ["la clé de cette session n'est plus disponible", "jsess-err-cle-session-absente"],
 ];
 
 /** Le message à montrer pour un refus d'une commande du journal. */
@@ -436,16 +441,96 @@ export function exportable(id: number): boolean {
   return etat !== undefined && etat !== "inactif";
 }
 
-/** « Exporter en asciicast » : la sortie seule, en clair ; ou, avec les
- *  frappes, une archive chiffrée, après l'avertissement et une phrase neuve.
- *  La boîte d'enregistrement est ouverte par le cœur, qui ne rend que le
- *  chemin écrit (rien du contenu ne passe par la page). */
+/** Longueur minimale d'une phrase d'archive (`PHRASE_MIN_ARCHIVE` du cœur,
+ *  qui la vérifie aussi) : une archive zip dérive sa clé par 1 000 tours de
+ *  PBKDF2, bien moins qu'Argon2id pour les clés du journal (relecture de la
+ *  tâche 8). */
+const PHRASE_MIN_ARCHIVE = 16;
+
+/** Montre une seule fois la phrase tirée au hasard, avec de quoi la copier ;
+ *  `true` si l'utilisateur dit l'avoir mise à l'abri. Le texte quitte le DOM
+ *  dès la fermeture. */
+function montrerPhraseForte(phrase: string): Promise<boolean> {
+  const modale = $("phrase-forte-modal");
+  const texte = $("phrase-forte-texte");
+  texte.textContent = phrase;
+  modale.classList.add("open");
+  setTimeout(() => ($("phrase-forte-ok") as HTMLButtonElement).focus(), 30);
+  return new Promise((resolve) => {
+    const fermer = (ok: boolean) => {
+      modale.classList.remove("open");
+      texte.textContent = "";
+      $("phrase-forte-ok").removeEventListener("click", oui);
+      $("phrase-forte-annuler").removeEventListener("click", non);
+      $("phrase-forte-copier").removeEventListener("click", copier);
+      window.removeEventListener("keydown", echap, true);
+      resolve(ok);
+    };
+    const oui = () => fermer(true);
+    const non = () => fermer(false);
+    const copier = () => {
+      copierSelection(phrase);
+      notify(t("jsess-cast-copiee"), "info");
+    };
+    const echap = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      fermer(false);
+    };
+    $("phrase-forte-ok").addEventListener("click", oui);
+    $("phrase-forte-annuler").addEventListener("click", non);
+    $("phrase-forte-copier").addEventListener("click", copier);
+    window.addEventListener("keydown", echap, true);
+  });
+}
+
+/** La phrase d'une archive : saisie deux fois et de 16 caractères au moins,
+ *  ou tirée au hasard par le cœur (« Générer une phrase forte ») et montrée
+ *  une fois ; `null` si l'utilisateur renonce. */
+async function phraseArchive(cible: string): Promise<string | null> {
+  let erreur: string | undefined;
+  for (;;) {
+    const premiere = await askPassword(cible, erreur, undefined, { ...optionsPhrase(), generer: t("jsess-cast-generer") });
+    if (!premiere) return null;
+    erreur = undefined;
+    if (premiere.generer) {
+      let forte: string;
+      try {
+        forte = await invoke<string>("journal_phrase_generer");
+      } catch (e) {
+        erreur = expliquer(e);
+        continue;
+      }
+      if (await montrerPhraseForte(forte)) return forte;
+      continue;
+    }
+    if ([...premiere.password].length < PHRASE_MIN_ARCHIVE) {
+      erreur = t("jsess-cast-phrase-courte");
+      continue;
+    }
+    const seconde = await askPassword(t("jsess-phrase-confirmer"), undefined, undefined, optionsPhrase());
+    if (!seconde) return null;
+    if (seconde.password !== premiere.password) {
+      erreur = t("jsess-phrase-differente");
+      continue;
+    }
+    return premiere.password;
+  }
+}
+
+/** « Exporter en asciicast » : la sortie seule, en clair, après un
+ *  avertissement (tout ce que l'écran a montré y est) ; ou, avec les frappes,
+ *  une archive chiffrée, après l'avertissement et une phrase d'archive. La
+ *  boîte d'enregistrement est ouverte par le cœur, qui ne rend que le chemin
+ *  écrit (rien du contenu ne passe par la page). */
 export async function exporterAsciicast(id: number, avecFrappes: boolean): Promise<void> {
   let phrase: string | null = null;
   if (avecFrappes) {
     if (!(await askConfirm(t("jsess-cast-frappes-avertir"), { ok: t("jsess-cast-frappes-ok"), danger: false }))) return;
-    phrase = await phraseNeuve(t("jsess-cast-phrase-cible"));
+    phrase = await phraseArchive(t("jsess-cast-phrase-cible"));
     if (phrase === null) return;
+  } else if (!(await askConfirm(t("jsess-cast-clair-avertir"), { ok: t("jsess-cast-clair-ok"), danger: false }))) {
+    return;
   }
   try {
     const chemin = await invoke<string | null>("journal_exporter_asciicast", { idOnglet: id, avecFrappes, phrase });
