@@ -46,13 +46,13 @@ const dialogues = vi.hoisted(() => ({
   reponses: [] as (string | null)[],
   askPassword: vi.fn(),
   askConfirm: vi.fn(),
-  copierSelection: vi.fn(),
 }));
 vi.mock("./dialogues", () => ({
   askPassword: dialogues.askPassword,
   askConfirm: dialogues.askConfirm,
-  copierSelection: dialogues.copierSelection,
 }));
+const secret = vi.hoisted(() => ({ copierSecretPuisEffacer: vi.fn() }));
+vi.mock("./secret-presse-papiers", () => secret);
 /** Réponse de la boîte simulée qui demande une phrase tirée au hasard. */
 const GENERER = "<générer>";
 const avis = vi.hoisted(() => ({ notify: vi.fn(), notifyErreur: vi.fn() }));
@@ -187,6 +187,49 @@ describe("voyant de l'onglet", () => {
     const autre = onglet();
     js.poserVoyant(46, autre);
     expect(autre.querySelector<HTMLElement>(".jsess-voyant")!.hidden).toBe(true);
+  });
+
+  // Conception, 6.9 ; omis par le plan, relevé par la revue finale de la
+  // phase 1 : le passage en alerte se notifie, une fois par cause et par
+  // onglet, avec la cause traduite.
+  it("le passage en alerte se notifie une fois par cause et par onglet", () => {
+    annoncer({ id: 47, etat: "alerte", detail: "écriture du journal refusée, Avash réessaie : disque plein" });
+    // Pas avant que l'onglet n'ait posé son voyant (il faut pouvoir le nommer).
+    expect(avis.notify).not.toHaveBeenCalled();
+    const tab = onglet();
+    js.poserVoyant(47, tab);
+    expect(avis.notify).toHaveBeenCalledTimes(1);
+    const [texte, nature] = avis.notify.mock.calls[0];
+    expect(nature).toBe("erreur");
+    expect(texte).toContain("« hôte »");
+    expect(texte).toContain("Le disque refuse l'écriture du journal");
+    // La même cause, réannoncée après une reprise : pas de seconde notification.
+    annoncer({ id: 47, etat: "actif", detail: null });
+    annoncer({ id: 47, etat: "alerte", detail: "écriture du journal refusée, Avash réessaie : autre erreur" });
+    expect(avis.notify).toHaveBeenCalledTimes(1);
+    // Une autre cause, si.
+    annoncer({ id: 47, etat: "alerte", detail: "journal arrêté (mise à jour ou fermeture d'Avash) : la suite…" });
+    expect(avis.notify).toHaveBeenCalledTimes(2);
+    expect(avis.notify.mock.calls[1][0]).toContain("Le journal est arrêté");
+    // Un autre onglet, même cause : sa propre notification.
+    const autre = onglet();
+    js.poserVoyant(48, autre);
+    annoncer({ id: 48, etat: "alerte", detail: "écriture du journal refusée, Avash réessaie : disque plein" });
+    expect(avis.notify).toHaveBeenCalledTimes(3);
+    // Les états qui ne sont pas des alertes ne notifient rien.
+    annoncer({ id: 48, etat: "ephemere", detail: "trousseau indisponible" });
+    expect(avis.notify).toHaveBeenCalledTimes(3);
+  });
+
+  it("la notification d'alerte parle la langue de l'interface", () => {
+    i18n.setLangue("en");
+    const tab = onglet();
+    js.poserVoyant(49, tab);
+    annoncer({ id: 49, etat: "alerte", detail: "journal tenu par une autre instance d'Avash" });
+    expect(avis.notify).toHaveBeenCalledWith(
+      "Tab “hôte”: session recording failing. Another Avash instance holds the log: sessions in this window are not recorded.",
+      "erreur",
+    );
   });
 
   it("l'info-bulle se retraduit au changement de langue", () => {
@@ -490,7 +533,8 @@ describe("export asciicast", () => {
     await vi.waitFor(() => expect($("phrase-forte-modal").classList.contains("open")).toBe(true));
     expect($("phrase-forte-texte").textContent).toBe(FORTE);
     $("phrase-forte-copier").click();
-    expect(dialogues.copierSelection).toHaveBeenCalledWith(FORTE);
+    // Par le chemin qui la retire du presse-papiers après 45 s.
+    expect(secret.copierSecretPuisEffacer).toHaveBeenCalledWith(FORTE);
     $("phrase-forte-ok").click();
     await fini;
     expect($("phrase-forte-modal").classList.contains("open")).toBe(false);
