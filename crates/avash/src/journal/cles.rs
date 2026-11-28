@@ -369,7 +369,14 @@ pub fn creer_par_phrase(dir_journal: &Path, phrase: &str) -> Result<JeuDeCles> {
     let lie = std::fs::hard_link(&tmp, &chemin);
     let _ = std::fs::remove_file(&tmp);
     match lie {
-        Ok(()) => Ok(jeu),
+        Ok(()) => {
+            // Le lien est une entrée de répertoire : sans synchroniser la
+            // racine, une coupure de courant juste après pouvait perdre
+            // `keys.avk` alors que des sessions s'écrivaient déjà sous sa clé,
+            // donc illisibles pour toujours (revue finale de la phase 1).
+            super::format::synchroniser_repertoire(dir_journal);
+            Ok(jeu)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
             "{} existe déjà : le jeu de clés s'ouvre par sa phrase de passe",
             chemin.display()
