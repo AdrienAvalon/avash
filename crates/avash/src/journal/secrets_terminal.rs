@@ -17,32 +17,40 @@
 //! 1. **Ligne affichée virtuelle.** Le détecteur rejoue la dernière ligne de
 //!    sortie : un caractère imprimable s'ajoute ; Retour arrière et `ESC[nD`
 //!    reculent (modèle « on tronque au curseur ») ; CR vide la ligne (les
-//!    redessins de readline envoient CR, invite, texte) ; LF passe à la ligne
+//!    redessins de readline envoient CR, invite, texte ; un CR suivi de LF
+//!    clôt la ligne telle qu'elle était) ; LF passe à la ligne
 //!    suivante ; les séquences ANSI sont retirées ; le texte entre sauvegarde
 //!    et restauration du curseur (`ESC 7`/`ESC 8`, `ESC[s`/`ESC[u` sans
-//!    paramètre, jamais `CSI ? s` ni `CSI > n u` du clavier kitty) est exclu :
-//!    barre d'état de tmux, messages du noyau.
+//!    paramètre, jamais `CSI ? s` ni `CSI > n u` du clavier kitty) est exclu,
+//!    ainsi que tout texte dessiné après un positionnement absolu du curseur
+//!    (`CSI H`, `f`, `d`, `G`) jusqu'au prochain CR/LF ou à la restauration :
+//!    barre d'état de tmux (qui se dessine par positionnement absolu),
+//!    messages du noyau. `CSI P` (effacement de caractères) n'est pas modélisé.
 //! 2. **Texte tapé édité.** Le texte de la ligne en cours, avec Retour
 //!    arrière, Ctrl+U et Ctrl+W appliqués. La ligne est « en écho » dès que,
 //!    lors de l'arrivée d'une sortie ou à l'Entrée, la ligne affichée se
 //!    termine par ce texte (espaces de fin ignorés des deux côtés, texte non
-//!    vide). Ce n'est pas la présence d'un caractère isolé qui compte.
+//!    vide). Ce n'est pas la présence d'un caractère isolé qui compte. Chaque
+//!    frappe imprimable remet l'écho à zéro : il doit être revu après la
+//!    DERNIÈRE frappe (il reste acquis à travers les touches de contrôle,
+//!    Tab par exemple).
 //! 3. **Fermeture de ligne** (Entrée, Ctrl+C, Ctrl+D) : invite reconnue =
 //!    `Prompt` tout de suite, même avec des étoiles en écho ; sinon écho vu =
 //!    commande ordinaire ; sinon la ligne est « en attente » et son verdict
 //!    est différé jusqu'au prochain `entree`, à 4 Kio de sortie, ou à `fin` :
 //!    un écho tardif la blanchit seulement si, dans la sortie venue après
-//!    l'Entrée, une ligne affichée **se termine par** le texte tapé et est
-//!    close par CR/LF (ou est la ligne courante au moment du verdict), en
-//!    suivant l'ordre des lignes en attente ; sinon c'est un `NoEcho`. Un
-//!    redessin d'invite avant l'écho (zsh, fish) convient : la ligne finit
-//!    par la commande.
+//!    l'Entrée, la **première ligne affichée non vide** se termine par le
+//!    texte tapé (close par CR/LF, ou courante au moment du verdict). Pour
+//!    les lignes suivantes d'un collage, c'est la première ligne non vide
+//!    après la ligne d'écho précédente. Aucune recherche plus loin ; sinon
+//!    c'est un `NoEcho`. Un redessin d'invite avant l'écho (zsh, fish)
+//!    convient : la ligne finit par la commande.
 //! 4. **Invite.** Un mot clé (`password`, `passphrase`, `mot de passe`,
 //!    `passwort`, `contraseña`, `pin` en mot entier) n'importe où dans la
 //!    dernière ligne affichée, qui finit par `:` (espaces et guillemets de
 //!    fin tolérés), évaluée à chaque bloc de sortie tant que la ligne est
-//!    ouverte, sauf si la ligne affichée contient le texte tapé (c'est alors
-//!    l'écho d'une commande qui parle de mot de passe). Une invite dans une
+//!    ouverte, sauf si la ligne affichée se termine par le texte tapé (c'est
+//!    alors l'écho d'une commande qui parle de mot de passe). Une invite dans une
 //!    langue inconnue n'est pas reconnue : elle repose sur la voie sans écho.
 //! 5. **`fin`** tranche les lignes en attente, puis ferme la ligne encore
 //!    ouverte (tapée sans Entrée : onglet fermé, connexion perdue) avec les
@@ -54,8 +62,21 @@
 //! une fuite définitive. Une saisie en avance sur son écho au point de
 //! tomber dans le prochain `entree` avant que le serveur n'ait répondu est
 //! marquée ; une commande dont l'écho n'est jamais redessiné en fin de ligne
-//! (applications plein écran) aussi. Un caractère effacé reste dans la plage
-//! d'octets.
+//! (applications plein écran, redessins par positionnement absolu), ou la
+//! deuxième commande d'un collage séparée de la première par une ligne de
+//! sortie, aussi. Un caractère effacé reste dans la plage d'octets.
+//!
+//! # Faux négatifs résiduels connus
+//!
+//! - Un texte qui n'est pas un secret mais que le serveur affiche en fin de
+//!   ligne comme un écho ne se distingue pas d'un écho : c'est le principe.
+//! - L'édition au milieu d'une ligne (flèches) n'est pas modélisée dans le
+//!   texte édité : au pire un faux positif.
+//! - Le texte dessiné par un effacement de caractères (`CSI P`) n'est pas
+//!   suivi : au pire un faux positif.
+//! - Un mot de passe tapé à une invite d'une langue inconnue est repéré par la
+//!   voie sans écho seulement : si le serveur l'affiche en clair, ce n'est plus
+//!   un secret du point de vue du terminal.
 
 use super::OrigineSecret;
 
@@ -95,6 +116,8 @@ enum Pas {
     Restaure,
     /// Curseur reculé de `n` colonnes (`ESC[nD`).
     Gauche(usize),
+    /// Positionnement absolu du curseur (`CSI H`, `f`, `d`, `G`).
+    Absolu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -164,6 +187,7 @@ impl Echappement {
                             's' if !self.decoree => Pas::Sauve,
                             'u' if !self.decoree => Pas::Restaure,
                             'D' => Pas::Gauche(self.param.max(1)),
+                            'H' | 'f' | 'd' | 'G' => Pas::Absolu,
                             _ => Pas::Sequence,
                         };
                     }
@@ -211,8 +235,14 @@ pub struct DetecteurSecrets {
     /// Entre une sauvegarde et une restauration du curseur : texte étranger
     /// à la ligne (barre d'état de tmux, message du noyau), jamais un écho.
     sauvegarde: bool,
+    /// Après un positionnement absolu du curseur et jusqu'au prochain CR/LF
+    /// (ou une restauration) : le texte est dessiné ailleurs, jamais un écho.
+    deplace: bool,
     /// Ligne de sortie telle qu'affichée (voir la règle 1).
     affichage: String,
+    /// Ligne qu'un CR vient de vider : un LF qui suit la clôt (`cmd\r\n`),
+    /// du texte la remplace (redessin de readline).
+    avant_cr: String,
     /// Lignes affichées closes (CR/LF) depuis la dernière Entrée en attente.
     lignes_apres: Vec<String>,
     /// Taille cumulée de `lignes_apres`.
@@ -259,10 +289,16 @@ impl DetecteurSecrets {
                 }
                 Pas::Restaure => {
                     self.sauvegarde = false;
+                    // Le curseur revient là où il écrivait avant la sauvegarde.
+                    self.deplace = false;
+                    continue;
+                }
+                Pas::Absolu => {
+                    self.deplace = true;
                     continue;
                 }
                 Pas::Gauche(n) => {
-                    if !self.sauvegarde {
+                    if !self.sauvegarde && !self.deplace {
                         self.reculer(n);
                     }
                     continue;
@@ -274,11 +310,19 @@ impl DetecteurSecrets {
                 // aveugler le détecteur pour toujours.
                 self.sauvegarde = false;
             }
-            if self.sauvegarde {
+            if matches!(c, '\n' | '\r') {
+                self.deplace = false;
+            }
+            if self.sauvegarde || self.deplace {
                 continue;
             }
             match c {
-                '\n' | '\r' => self.clore_ligne_affichee(),
+                '\r' => {
+                    if !self.affichage.is_empty() {
+                        self.avant_cr = std::mem::take(&mut self.affichage);
+                    }
+                }
+                '\n' => self.clore_ligne_affichee(),
                 '\x08' => self.reculer(1),
                 c if c.is_control() => {}
                 c => self.afficher(c),
@@ -290,7 +334,7 @@ impl DetecteurSecrets {
         if self.nb_tapes > 0
             && !self.invite_vue
             && invite_de_mot_de_passe(&self.affichage)
-            && (self.edite.is_empty() || !self.affichage.contains(self.edite.as_str()))
+            && !self.est_echo_de_la_saisie()
         {
             self.invite_vue = true;
         }
@@ -356,6 +400,7 @@ impl DetecteurSecrets {
     }
 
     fn afficher(&mut self, c: char) {
+        self.avant_cr.clear();
         self.affichage.push(c);
         if self.affichage.len() > AFFICHAGE_MAX {
             // On garde la queue : l'invite et l'écho sont en fin de ligne.
@@ -375,22 +420,34 @@ impl DetecteurSecrets {
         }
     }
 
-    /// CR ou LF dans la sortie : la ligne affichée est close.
+    /// LF dans la sortie : la ligne affichée (ou celle qu'un CR vient de
+    /// vider) est close.
     fn clore_ligne_affichee(&mut self) {
-        if self.affichage.is_empty() {
+        let ligne = std::mem::take(&mut self.affichage);
+        let ligne = if ligne.is_empty() {
+            std::mem::take(&mut self.avant_cr)
+        } else {
+            self.avant_cr.clear();
+            ligne
+        };
+        if ligne.is_empty() {
             return;
         }
-        let ligne = std::mem::take(&mut self.affichage);
         if !self.en_attente.is_empty() {
             self.apres_taille += ligne.len();
             self.lignes_apres.push(ligne);
         }
     }
 
+    /// La ligne affichée se termine-t-elle par le texte tapé (non vide) ?
+    fn est_echo_de_la_saisie(&self) -> bool {
+        let tape = self.edite.trim_end();
+        !tape.is_empty() && self.affichage.trim_end().ends_with(tape)
+    }
+
     /// Règle 2 : la ligne affichée finit-elle par le texte tapé ?
     fn evaluer_echo(&mut self) {
-        let tape = self.edite.trim_end();
-        if !self.echo_vu && !tape.is_empty() && self.affichage.trim_end().ends_with(tape) {
+        if !self.echo_vu && self.est_echo_de_la_saisie() {
             self.echo_vu = true;
         }
     }
@@ -423,6 +480,9 @@ impl DetecteurSecrets {
         }
         self.nb_tapes += c.len_utf8();
         self.edite.push(c);
+        // L'écho doit être revu après la dernière frappe imprimable : un
+        // préfixe déjà affiché ne vaut pas pour la suite du texte.
+        self.echo_vu = false;
         self.fin = self.octets_avant_evenement + fin_car;
     }
 
@@ -485,21 +545,23 @@ impl DetecteurSecrets {
         let mut lignes = std::mem::take(&mut self.lignes_apres);
         self.apres_taille = 0;
         // La ligne courante compte au moment du verdict.
-        lignes.push(self.affichage.clone());
+        if !self.affichage.is_empty() {
+            lignes.push(self.affichage.clone());
+        }
+        // Ancrage : l'écho de chaque ligne est la première ligne non vide qui
+        // suit l'écho précédent ; aucune recherche plus loin.
         let mut suivante = 0;
         let mut secrets = Vec::new();
         for ligne in self.en_attente.drain(..) {
             let cible = ligne.attendu.trim_end();
-            let trouvee = if cible.is_empty() {
-                None
+            let echo = !cible.is_empty()
+                && lignes
+                    .get(suivante)
+                    .is_some_and(|l| l.trim_end().ends_with(cible));
+            if echo {
+                suivante += 1;
             } else {
-                lignes[suivante..]
-                    .iter()
-                    .position(|l| l.trim_end().ends_with(cible))
-            };
-            match trouvee {
-                Some(p) => suivante += p + 1,
-                None => secrets.push(ligne.plage),
+                secrets.push(ligne.plage);
             }
         }
         secrets
@@ -729,7 +791,7 @@ mod tests {
         let mut d = DetecteurSecrets::new();
         d.sortie("$ ");
         assert_eq!(d.entree(1, "cmd1\rcmd2\r"), vec![]);
-        d.sortie("cmd1\r\nsortie un\r\n$ cmd2\r\n");
+        d.sortie("cmd1\r\n$ cmd2\r\n");
         assert_eq!(d.entree(2, "\r"), vec![]);
         assert_eq!(d.fin(), vec![]);
     }
@@ -854,7 +916,7 @@ mod tests {
         let mut d = DetecteurSecrets::new();
         d.sortie("$ ");
         assert_eq!(d.entree(1, "foo\r"), vec![]);
-        d.sortie("\r\nfoo\r\n");
+        d.sortie("foo\r\n");
         assert_eq!(d.fin(), vec![]);
     }
 
@@ -930,5 +992,64 @@ mod tests {
         d.sortie("s");
         assert_eq!(d.entree(4, "\r"), vec![]);
         assert_eq!(d.fin(), vec![]);
+    }
+
+    #[test]
+    fn la_saisie_en_avance_avec_un_prefixe_deja_affiche_reste_un_secret() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        d.entree(1, "sudo -s\r");
+        d.entree(2, "s");
+        // L'écho de la commande arrive, puis l'invite ; le préfixe « s »
+        // tapé en avance ne doit pas valoir pour « secret ».
+        d.sortie("sudo -s\r\n[sudo] password for x: ");
+        d.entree(3, "ecret");
+        let plages = d.entree(4, "\r");
+        assert!(plages.iter().any(|p| p.from_seq == 2 && p.to_byte >= 6));
+    }
+
+    #[test]
+    fn une_barre_d_etat_en_positionnement_absolu_n_est_pas_un_echo() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("Hasło: ");
+        d.entree(1, "4");
+        d.sortie("\x1b[24;1H4 status\x1b[1;8H");
+        d.entree(2, "secret");
+        d.sortie("\x1b[24;1H4secret");
+        assert_eq!(d.entree(3, "\r"), vec![]);
+        let plages = d.fin();
+        assert_eq!(plages.len(), 1);
+        assert_eq!(plages[0].to_byte, 7);
+    }
+
+    #[test]
+    fn l_exclusion_de_l_invite_avec_un_seul_caractere_tape_reste_une_invite() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ sudo ls\r\n");
+        d.entree(1, "a");
+        d.sortie("Password: ");
+        let plages = d.entree(2, "\r");
+        assert_eq!(plages.len(), 1);
+        assert_eq!(plages[0].origine, OrigineSecret::Prompt);
+    }
+
+    #[test]
+    fn l_echo_tardif_doit_etre_la_premiere_ligne_non_vide() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("secret> ");
+        assert_eq!(d.entree(1, "abc\r"), vec![]);
+        d.sortie("\r\nerror\r\nxyzabc\r\n");
+        assert_eq!(d.fin().len(), 1);
+    }
+
+    #[test]
+    fn la_deuxieme_commande_d_un_collage_apres_une_ligne_etrangere_est_un_secret() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        assert_eq!(d.entree(1, "cmd1\rcmd2\r"), vec![]);
+        d.sortie("cmd1\r\nsortie un\r\n$ cmd2\r\n");
+        let plages = d.fin();
+        assert_eq!(plages.len(), 1);
+        assert_eq!((plages[0].from_byte, plages[0].to_byte), (5, 9));
     }
 }
