@@ -48,30 +48,54 @@ pub fn repertoire() -> Option<PathBuf> {
 pub struct CleMaitresse {
     /// Identifiant de la clé, tiré au hasard à sa création.
     pub id: [u8; 8],
-    cle: Zeroizing<[u8; 32]>,
+    cle: OctetsCle,
+}
+
+/// Les 32 octets d'une clé, **sur le tas** et effacés à la libération.
+///
+/// Relecture de la tâche 2 (28 novembre 2026) : la clé était tenue en ligne
+/// (`Zeroizing<[u8; 32]>`) dans la structure. Or un déplacement copie les
+/// octets et n'efface pas l'ancien emplacement : chaque `push` qui faisait
+/// grandir le `Vec<CleMaitresse>` d'un jeu de clés (un renouvellement
+/// réalloue à coup sûr, la capacité relue étant exacte) abandonnait une copie
+/// de toutes les clés dans le tas libéré. Dans une boîte, un déplacement ne
+/// copie que le pointeur, et l'unique copie est effacée par le `Zeroizing`
+/// intérieur avant que la boîte ne rende sa mémoire. (`Zeroizing<Box<..>>`
+/// n'existe pas : `zeroize` n'implémente `Zeroize` que pour `Box<[Z]>`.)
+pub(crate) type OctetsCle = Box<Zeroizing<[u8; 32]>>;
+
+/// Une clé à zéro, déjà sur le tas, à remplir en place.
+// La boîte est tout l'objet (voir `OctetsCle`) : clippy, qui voit un type de
+// taille connue rendu en boîte, propose de la retirer.
+#[allow(clippy::unnecessary_box_returns)]
+pub(crate) fn octets_vierges() -> OctetsCle {
+    Box::new(Zeroizing::new([0u8; 32]))
 }
 
 impl CleMaitresse {
     /// Une clé connue : relue du trousseau, ou fixée par un test.
     #[must_use]
-    pub fn nouvelle(id: [u8; 8], cle: [u8; 32]) -> Self {
-        Self {
-            id,
-            cle: Zeroizing::new(cle),
-        }
+    pub fn nouvelle(id: [u8; 8], mut cle: [u8; 32]) -> Self {
+        let mut boite = octets_vierges();
+        boite.copy_from_slice(&cle);
+        // La copie reçue par valeur est effacée ; celle de l'appelant reste
+        // sous sa responsabilité (les chemins réels passent par `depuis`).
+        cle.zeroize();
+        Self { id, cle: boite }
     }
 
-    /// Une clé relue d'un jeu déchiffré : les octets restent dans leur
-    /// `Zeroizing` d'un bout à l'autre, sans copie nue sur la pile.
-    pub(crate) fn depuis(id: [u8; 8], cle: Zeroizing<[u8; 32]>) -> Self {
+    /// Une clé relue d'un jeu déchiffré : décodée directement dans sa boîte
+    /// (`octets_vierges`), elle n'a jamais d'autre copie que celle-là.
+    pub(crate) fn depuis(id: [u8; 8], cle: OctetsCle) -> Self {
         Self { id, cle }
     }
 
-    /// Une nouvelle clé, identifiant et octets tirés au hasard.
+    /// Une nouvelle clé, identifiant et octets tirés au hasard, tirés
+    /// directement dans leur boîte.
     #[must_use]
     pub fn aleatoire() -> Self {
-        let mut cle = Zeroizing::new([0u8; 32]);
-        rand::fill(&mut *cle);
+        let mut cle = octets_vierges();
+        rand::fill(&mut **cle);
         Self {
             id: rand::random(),
             cle,
@@ -106,16 +130,20 @@ impl std::fmt::Debug for CleMaitresse {
 /// les dégâts d'une fuite (le processus RDP, qui écrit son propre fichier,
 /// recevra celle-ci et jamais la maîtresse) et rend toute réutilisation de
 /// nonce impossible d'un fichier à l'autre.
-pub struct CleFichier(Zeroizing<[u8; 32]>);
+///
+/// Sur le tas comme la clé maîtresse ([`OctetsCle`]) : elle sort de
+/// `desenvelopper` par valeur, et un déplacement d'octets en ligne en aurait
+/// laissé une copie sur la pile.
+pub struct CleFichier(OctetsCle);
 
 impl CleFichier {
     pub(crate) fn aleatoire() -> Self {
-        let mut cle = Zeroizing::new([0u8; 32]);
-        rand::fill(&mut *cle);
+        let mut cle = octets_vierges();
+        rand::fill(&mut **cle);
         Self(cle)
     }
 
-    pub(crate) fn depuis(cle: Zeroizing<[u8; 32]>) -> Self {
+    pub(crate) fn depuis(cle: OctetsCle) -> Self {
         Self(cle)
     }
 
