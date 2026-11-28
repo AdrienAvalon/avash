@@ -78,7 +78,7 @@ pub fn phrase_forte() -> Result<Zeroizing<String>> {
 /// Le libellé d'une note de l'écrivain qui compte des événements perdus
 /// (« 12 events lost ») : il devient un repère asciicast, pour que la lacune
 /// se voie au rejeu.
-fn est_une_perte(texte: &str) -> bool {
+pub(crate) fn est_une_perte(texte: &str) -> bool {
     texte
         .strip_suffix(" events lost")
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
