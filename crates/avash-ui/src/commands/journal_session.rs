@@ -55,6 +55,9 @@ pub struct ReglagesJournal {
     pub phrase: Option<PhraseDemandee>,
     /// Une autre instance tient le journal : clés en lecture seule.
     pub seconde_instance: bool,
+    /// L'alerte des onglets qui s'ouvrent (index indisponible, par exemple),
+    /// `None` si l'enregistrement va bien.
+    pub alerte: Option<String>,
 }
 
 /// Le nom de la provenance, tel que le front le reçoit.
@@ -93,6 +96,7 @@ pub(crate) async fn reglages_de(journal: &JournalSessions) -> Result<ReglagesJou
         sessions,
         phrase: cles.phrase,
         seconde_instance: cles.seconde_instance,
+        alerte: cles.alerte,
     })
 }
 

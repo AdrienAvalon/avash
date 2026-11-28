@@ -593,6 +593,15 @@ export const FR: Record<string, string> = {
   "jsess-renouveler-question": "Renouveler la clé du journal ?\n\nLes sessions suivantes seront chiffrées par une clé neuve ; l'ancienne est gardée pour relire les précédentes. À faire après une fuite, puis exporter la clé de nouveau.",
   "jsess-renouveler-ok": "Renouveler",
   "jsess-renouvele": "Clé renouvelée : les sessions suivantes l'utilisent. Pense à exporter la clé de nouveau.",
+  "jsess-err-courte": "Phrase de passe trop courte : 12 caractères au moins.",
+  "jsess-err-incorrecte": "Phrase de passe incorrecte, ou fichier de clés abîmé.",
+  "jsess-err-ephemere": "Le journal tourne sous une clé éphémère : définis d'abord sa phrase de passe.",
+  "jsess-err-indisponible": "Le journal des sessions ne tourne pas dans ce lancement.",
+  "jsess-err-seconde-instance": "Une autre instance d'Avash tient le journal : cette fenêtre ne touche pas aux clés.",
+  "jsess-err-attente": "Journal en attente du trousseau : ses clés ne sont pas encore chargées. Réessaie dans un instant.",
+  "jsess-err-fusion-inachevee": "Les clés sont fusionnées dans le trousseau, mais keys.avk n'a pas pu être retiré : la fusion se rejouera sans rien ajouter.",
+  "jsess-phrase-posee-seconde": "Phrase de passe posée, mais une autre instance d'Avash tient le journal : cette fenêtre n'enregistre pas.",
+  "jsess-phrase-posee-alerte": "Phrase de passe posée, mais l'enregistrement est en défaut : {detail}",
 };
 
 export const EN: Record<string, string> = {
@@ -1168,6 +1177,15 @@ export const EN: Record<string, string> = {
   "jsess-renouveler-question": "Renew the session log key?\n\nThe next sessions will be encrypted with a fresh key; the old one is kept to read the previous ones. Do it after a leak, then export the key again.",
   "jsess-renouveler-ok": "Renew",
   "jsess-renouvele": "Key renewed: the next sessions use it. Remember to export the key again.",
+  "jsess-err-courte": "Passphrase too short: at least 12 characters.",
+  "jsess-err-incorrecte": "Wrong passphrase, or damaged key file.",
+  "jsess-err-ephemere": "The log runs under an ephemeral key: set its passphrase first.",
+  "jsess-err-indisponible": "The session log is not running in this launch.",
+  "jsess-err-seconde-instance": "Another Avash instance holds the log: this window leaves the keys alone.",
+  "jsess-err-attente": "Log waiting for the keyring: its keys are not loaded yet. Try again in a moment.",
+  "jsess-err-fusion-inachevee": "The keys are merged into the keyring, but keys.avk could not be removed: the merge will replay without adding anything.",
+  "jsess-phrase-posee-seconde": "Passphrase set, but another Avash instance holds the log: this window does not record.",
+  "jsess-phrase-posee-alerte": "Passphrase set, but recording is failing: {detail}",
 };
 
 const DICOS: Record<Langue, Record<string, string>> = { fr: FR, en: EN };

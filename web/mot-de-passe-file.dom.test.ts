@@ -62,3 +62,45 @@ describe("demandes de mot de passe concurrentes", () => {
     expect(document.getElementById("pass-modal")!.classList.contains("open")).toBe(false);
   });
 });
+
+// Relecture de la tâche 6 (28 novembre 2026) : la saisie restait dans le
+// champ caché après la fermeture, lisible par tout script de la page, jusqu'à
+// la demande suivante.
+describe("le champ se vide à la fermeture", () => {
+  it("après validation", async () => {
+    const r = dialogues.askPassword(CIBLE_1);
+    await pause();
+    $("pass-remember").checked = true;
+    repondre(SAISIE_1);
+    expect((await r)?.password).toBe(SAISIE_1);
+    expect((await r)?.remember).toBe(true);
+    expect($("pass-input").value).toBe("");
+    expect($("pass-remember").checked).toBe(false);
+  });
+
+  it("après annulation", async () => {
+    const r = dialogues.askPassword(CIBLE_1);
+    await pause();
+    $("pass-input").value = SAISIE_2;
+    $("pass-cancel").click();
+    expect(await r).toBeNull();
+    expect($("pass-input").value).toBe("");
+  });
+
+  it("un titre choisi survit au changement de langue, le titre d'origine le suit", async () => {
+    const { appliquerLangue } = await import("./i18n");
+    const r = dialogues.askPassword(CIBLE_1, undefined, undefined, { titre: "Titre choisi", sansMemoire: true });
+    await pause();
+    appliquerLangue();
+    expect(document.getElementById("pass-modal-title")!.textContent).toBe("Titre choisi");
+    expect(document.getElementById("pass-remember")!.closest("label")!.hidden).toBe(true);
+    $("pass-cancel").click();
+    await r;
+    const r2 = dialogues.askPassword(CIBLE_2);
+    await pause();
+    expect(document.getElementById("pass-modal-title")!.dataset.i18n).toBe("mot-de-passe");
+    expect(document.getElementById("pass-remember")!.closest("label")!.hidden).toBe(false);
+    $("pass-cancel").click();
+    await r2;
+  });
+});

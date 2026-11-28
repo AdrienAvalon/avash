@@ -367,7 +367,13 @@ export function askPassword(
 function ouvrirPass(target: string, erreur: string | undefined, options: OptionsMotDePasse): Promise<{ password: string; remember: boolean } | null> {
   // Posés à chaque ouverture : la demande suivante, celle d'un hôte, retrouve
   // les libellés et la case d'origine.
-  $("pass-modal-title").textContent = options.titre ?? t("mot-de-passe");
+  // Le titre suit la langue par `data-i18n` ; un titre choisi par l'appelant
+  // ne doit pas être remplacé par « Mot de passe » si la langue change
+  // pendant que la boîte est ouverte (relecture de la tâche 6).
+  const titre = $("pass-modal-title");
+  if (options.titre === undefined) titre.dataset.i18n = "mot-de-passe";
+  else delete titre.dataset.i18n;
+  titre.textContent = options.titre ?? t("mot-de-passe");
   $("pass-submit").textContent = options.bouton ?? t("se-connecter");
   ($("pass-remember").closest("label") as HTMLElement).hidden = options.sansMemoire === true;
   $("pass-target").textContent = target;
@@ -391,6 +397,12 @@ function ouvrirPass(target: string, erreur: string | undefined, options: Options
 function passClose(value: { password: string; remember: boolean } | null) {
   annulerFocus("pass");
   passModal().classList.remove("open");
+  // La valeur est lue par l'appelant de `passClose` ; le champ se vide
+  // aussitôt, validé ou annulé (relecture de la tâche 6) : une phrase de passe
+  // du journal, ou un mot de passe d'hôte, restait sinon dans le DOM caché
+  // jusqu'à la demande suivante, lisible par tout script de la page.
+  ($("pass-input") as HTMLInputElement).value = "";
+  ($("pass-remember") as HTMLInputElement).checked = false;
   const r = passResolve;
   passResolve = null;
   r?.(value);

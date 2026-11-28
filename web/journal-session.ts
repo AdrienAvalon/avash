@@ -28,6 +28,9 @@ type Reglages = {
   sessions: number;
   phrase: "creer" | "ouvrir" | "fusionner" | null;
   seconde_instance: boolean;
+  /** L'alerte que les onglets reçoivent à l'ouverture (index indisponible,
+   *  par exemple), `null` si l'enregistrement va bien. */
+  alerte: string | null;
 };
 
 type SessionVerifiee = {
@@ -44,10 +47,37 @@ type SessionVerifiee = {
  *  cœur, qui la vérifie aussi). */
 const PHRASE_MIN = 12;
 
+// ---------- Erreurs du cœur ----------
+
+/** Les refus connus du cœur (en français dans le code Rust), reconnus à leur
+ *  texte et traduits ; une erreur inconnue reste telle quelle, avec sa cause
+ *  (relecture de la tâche 6 : un refus s'affichait en français dans
+ *  l'interface anglaise). */
+const ERREURS_CONNUES: [string, string][] = [
+  ["phrase de passe trop courte", "jsess-err-courte"],
+  ["phrase de passe incorrecte", "jsess-err-incorrecte"],
+  ["le journal tourne sous une clé éphémère", "jsess-err-ephemere"],
+  ["journal des sessions indisponible", "jsess-err-indisponible"],
+  ["journal tenu par une autre instance", "jsess-err-seconde-instance"],
+  ["journal en attente du trousseau", "jsess-err-attente"],
+  ["clés fusionnées dans le trousseau, mais keys.avk", "jsess-err-fusion-inachevee"],
+];
+
+/** Le message à montrer pour un refus d'une commande du journal. */
+export function expliquer(e: unknown): string {
+  const brut = String(e);
+  const connu = ERREURS_CONNUES.find(([motif]) => brut.includes(motif));
+  return connu ? t(connu[1]) : brut;
+}
+
 // ---------- Voyant de l'onglet ----------
 
 const etats = new Map<number, Annonce>();
 const voyants = new Map<number, HTMLElement>();
+/** Les onglets fermés : un `journal-etat` tardif (l'arrêt du journal, la
+ *  clôture) ne les fait pas revenir dans `etats` (relecture de la tâche 6).
+ *  Les identifiants ne servent qu'une fois ; l'ensemble reste petit. */
+const fermes = new Set<number>();
 
 function appliquer(el: HTMLElement, a: Annonce | undefined): void {
   const etat = a?.etat ?? "inactif";
@@ -61,6 +91,7 @@ function appliquer(el: HTMLElement, a: Annonce | undefined): void {
 
 /** Retient l'état annoncé et l'applique au voyant de l'onglet, s'il existe. */
 export function recevoirEtat(a: Annonce): void {
+  if (fermes.has(a.id)) return;
   etats.set(a.id, a);
   const el = voyants.get(a.id);
   if (el) appliquer(el, a);
@@ -79,6 +110,7 @@ export function poserVoyant(id: number, tab: HTMLElement): void {
 export function oublierVoyant(id: number): void {
   voyants.delete(id);
   etats.delete(id);
+  fermes.add(id);
 }
 
 /** Retraduit les info-bulles (changement de langue). */
@@ -126,7 +158,7 @@ async function phraseEssayee(cible: string, essayer: (phrase: string) => Promise
       await essayer(r.password);
       return true;
     } catch (e) {
-      erreur = String(e);
+      erreur = expliquer(e);
     }
   }
 }
@@ -152,14 +184,33 @@ async function demanderPhrase(phrase: NonNullable<Reglages["phrase"]>): Promise<
         await invoke("journal_phrase_definir", { phrase: p });
         fait = true;
       } catch (e) {
-        notifyErreur(String(e));
+        notifyErreur(expliquer(e));
       }
     }
   } else {
     fait = await phraseEssayee(cible, (p) => invoke("journal_phrase_definir", { phrase: p }));
   }
-  notify(t(fait ? "jsess-phrase-posee" : "jsess-reste-ephemere"), fait ? "succes" : "info");
-  return fait;
+  if (!fait) {
+    notify(t("jsess-reste-ephemere"), "info");
+    return false;
+  }
+  await annoncerBascule();
+  return true;
+}
+
+/** Dit ce que la bascule a vraiment donné, relu au cœur plutôt que supposé
+ *  (relecture de la tâche 6) : une autre instance qui tient le journal, ou un
+ *  index indisponible, ne sont pas un « enregistré durablement ». */
+async function annoncerBascule(): Promise<void> {
+  let r: Reglages | null = null;
+  try {
+    r = (await invoke<Reglages | null>("journal_reglages")) ?? null;
+  } catch {
+    /* relu impossible : on dit ce que la commande a dit, sans plus */
+  }
+  if (r?.seconde_instance) notify(t("jsess-phrase-posee-seconde"), "info");
+  else if (r?.alerte) notify(t("jsess-phrase-posee-alerte", { detail: r.alerte }), "info");
+  else notify(t("jsess-phrase-posee"), "succes");
 }
 
 /** Retenu le temps de la webview (`sessionStorage`) : un rechargement de la
@@ -222,7 +273,9 @@ export async function rendreJournalSession(): Promise<void> {
     dernier = (await invoke<Reglages | null>("journal_reglages")) ?? null;
   } catch (e) {
     dernier = null;
-    $("param-jsess-provenance").textContent = String(e);
+    const prov = $("param-jsess-provenance");
+    delete prov.dataset.i18n;
+    prov.textContent = expliquer(e);
   }
   afficher();
 }
@@ -264,7 +317,7 @@ async function exporter(): Promise<void> {
     const chemin = await invoke<string | null>("journal_cle_exporter", { phrase });
     if (chemin) notify(t("jsess-exporte", { chemin }), "succes");
   } catch (e) {
-    notifyErreur(String(e));
+    notifyErreur(expliquer(e));
   }
 }
 
@@ -277,7 +330,7 @@ async function importer(): Promise<void> {
     notify(n > 0 ? t("jsess-importe", { n }) : t("jsess-importe-rien"), "succes");
     await rendreJournalSession();
   } catch (e) {
-    notifyErreur(String(e));
+    notifyErreur(expliquer(e));
   }
 }
 
@@ -287,7 +340,7 @@ async function renouveler(): Promise<void> {
     await invoke("journal_cle_renouveler");
     notify(t("jsess-renouvele"), "succes");
   } catch (e) {
-    notifyErreur(String(e));
+    notifyErreur(expliquer(e));
   }
 }
 
@@ -343,7 +396,7 @@ async function verifier(): Promise<void> {
   try {
     afficherVerification(await invoke<SessionVerifiee[]>("journal_verifier"));
   } catch (e) {
-    zone.textContent = String(e);
+    zone.textContent = expliquer(e);
   } finally {
     bouton.disabled = false;
   }
@@ -358,7 +411,7 @@ export function brancherJournalSession(): void {
         if (dernier) dernier.retention_jours = retenue;
         afficher();
       })
-      .catch((e: unknown) => notifyErreur(String(e)));
+      .catch((e: unknown) => notifyErreur(expliquer(e)));
   });
   $("param-jsess-exporter").addEventListener("click", () => void exporter());
   $("param-jsess-importer").addEventListener("click", () => void importer());

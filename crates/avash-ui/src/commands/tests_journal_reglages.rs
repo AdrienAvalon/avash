@@ -29,7 +29,11 @@ fn racine(g: &HomeGuard) -> PathBuf {
 }
 
 fn demarrer(dir: &Path) -> AppDeTest {
-    let app = app_de_test_avec(JournalSessions::nouveau(Some(dir.to_owned())));
+    demarrer_avec(JournalSessions::nouveau(Some(dir.to_owned())))
+}
+
+fn demarrer_avec(journal: JournalSessions) -> AppDeTest {
+    let app = app_de_test_avec(journal);
     app.state::<JournalSessions>()
         .demarrer(app.handle().clone());
     app
@@ -90,6 +94,27 @@ fn sessions_sous(dir: &Path) -> Vec<PathBuf> {
     tout
 }
 
+/// L'identifiant de session d'un `.avj` (`AAAAMMJJ-HHMMSS-<id>.avj`).
+fn id_du_fichier(chemin: &Path) -> String {
+    let nom = chemin.file_stem().unwrap().to_str().unwrap();
+    nom.rsplit('-').next().unwrap().to_owned()
+}
+
+/// Les fichiers de la vérification qui sont des index en défaut : il n'en
+/// faut aucun.
+fn index_en_defaut(verif: &[SessionVerifiee]) -> Vec<&SessionVerifiee> {
+    verif
+        .iter()
+        .filter(|s| s.id == avash::journal::index::ID_INDEX)
+        .collect()
+}
+
+/// L'identifiant de la clé maîtresse d'un fichier du journal (octets 6 à 14
+/// de l'en-tête, après « AVJ1 » et la version).
+fn cle_du_fichier(chemin: &Path) -> [u8; 8] {
+    std::fs::read(chemin).unwrap()[6..14].try_into().unwrap()
+}
+
 /// Le dernier `journal-etat` reçu pour l'onglet `id`.
 async fn etat_de(
     recus: &std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
@@ -126,6 +151,7 @@ async fn la_retention_est_bornee_et_ecrite_dans_journal_yaml() {
     assert_eq!(r.retention_jours, 90);
     assert_eq!(r.provenance, "trousseau");
     assert_eq!(r.phrase, None);
+    assert_eq!(r.alerte, None);
     assert!(r.espace_octets > 0, "{r:?}");
     assert_eq!(r.sessions, 0);
     let j = ouvrir(&app, 1).await;
@@ -261,12 +287,7 @@ async fn le_renouvellement_sert_aux_sessions_suivantes_et_garde_l_ancienne() {
     clore(&app, &j).await;
     let fichiers = sessions_sous(&dir);
     assert_eq!(fichiers.len(), 2);
-    // L'identifiant de la clé maîtresse est dans l'en-tête (octets 6 à 14,
-    // après « AVJ1 » et la version).
-    let cles_des_fichiers: Vec<[u8; 8]> = fichiers
-        .iter()
-        .map(|f| std::fs::read(f).unwrap()[6..14].try_into().unwrap())
-        .collect();
+    let cles_des_fichiers: Vec<[u8; 8]> = fichiers.iter().map(|f| cle_du_fichier(f)).collect();
     assert!(
         cles_des_fichiers.contains(&avant.courante),
         "{cles_des_fichiers:?}"
@@ -275,13 +296,16 @@ async fn le_renouvellement_sert_aux_sessions_suivantes_et_garde_l_ancienne() {
         cles_des_fichiers.contains(&apres.courante),
         "{cles_des_fichiers:?}"
     );
+    // Limite documentée (`cles_a_chaud`) : l'index de ce lancement reste
+    // sous la courante de son ouverture, et se vérifie sans défaut.
+    assert_eq!(
+        cle_du_fichier(&dir.join(avash::journal::index::NOM_INDEX)),
+        avant.courante
+    );
     let verif = verifier_tout(&journal(&app)).await.unwrap();
-    let sessions: Vec<_> = verif
-        .iter()
-        .filter(|s| s.id != avash::journal::index::ID_INDEX)
-        .collect();
-    assert_eq!(sessions.len(), 2, "{verif:?}");
-    assert!(sessions.iter().all(|s| s.etat == "intacte"), "{verif:?}");
+    assert_eq!(index_en_defaut(&verif), Vec::<&SessionVerifiee>::new());
+    assert_eq!(verif.len(), 2, "{verif:?}");
+    assert!(verif.iter().all(|s| s.etat == "intacte"), "{verif:?}");
     arreter(&app).await;
 }
 
@@ -294,7 +318,13 @@ async fn sans_trousseau_la_phrase_de_passe_bascule_a_chaud() {
     poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
     let dir = racine(&g);
     let ephemere = g.dir.join("journal-ephemere");
-    let app = demarrer(&dir);
+    // Scellement toutes les 20 ms : la session éphémère d'avant la bascule
+    // passe par `sceller` après que l'index durable est là.
+    let app = demarrer_avec(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+        Duration::from_millis(20),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    ));
     let etats = ecouter(&app, "journal-etat");
     let a = ouvrir(&app, 1).await;
     assert_eq!(etat_de(&etats, 1).await, "ephemere");
@@ -323,8 +353,22 @@ async fn sans_trousseau_la_phrase_de_passe_bascule_a_chaud() {
 
     let b = ouvrir(&app, 2).await;
     assert_eq!(etat_de(&etats, 2).await, "actif");
+    // La session d'avant écrit encore, et se scelle, après la bascule.
+    journal_session::noter_sortie(&a, "encore\r\n");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    journal(&app).attendre_le_calme().await;
     clore(&app, &a).await;
     clore(&app, &b).await;
+    // Relecture de la tâche 6 : ni sceau ni clôture de la session éphémère
+    // dans l'index durable (elle n'y est pas ouverte, et l'arrêt la retire).
+    let id_a = id_du_fichier(&sessions_sous(&ephemere)[0]);
+    let jeu_durable = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    let evenements = avash::journal::index::lire_evenements(&dir, &jeu_durable.cles).unwrap();
+    assert_ne!(evenements, Vec::new());
+    assert!(
+        evenements.iter().all(|e| !format!("{e:?}").contains(&id_a)),
+        "la session éphémère {id_a} est entrée dans l'index : {evenements:?}"
+    );
     assert_eq!(
         sessions_sous(&ephemere).len(),
         1,
@@ -335,12 +379,9 @@ async fn sans_trousseau_la_phrase_de_passe_bascule_a_chaud() {
     journal(&app).renouveler_cle().await.unwrap();
     assert_eq!(cles::ouvrir_par_phrase(&dir, PHRASE).unwrap().cles.len(), 2);
     let verif = verifier_tout(&journal(&app)).await.unwrap();
-    assert!(
-        verif
-            .iter()
-            .any(|s| s.etat == "intacte" && s.id != avash::journal::index::ID_INDEX),
-        "{verif:?}"
-    );
+    assert_eq!(index_en_defaut(&verif), Vec::<&SessionVerifiee>::new());
+    assert_eq!(verif.len(), 1, "{verif:?}");
+    assert_eq!(verif[0].etat, "intacte", "{verif:?}");
     arreter(&app).await;
 
     let app = demarrer(&dir);
@@ -358,12 +399,9 @@ async fn sans_trousseau_la_phrase_de_passe_bascule_a_chaud() {
         Ok(cles::Provenance::PhraseDePasse)
     );
     let verif = verifier_tout(&journal(&app)).await.unwrap();
-    let sessions: Vec<_> = verif
-        .iter()
-        .filter(|s| s.id != avash::journal::index::ID_INDEX)
-        .collect();
-    assert_eq!(sessions.len(), 1, "{verif:?}");
-    assert_eq!(sessions[0].etat, "intacte", "{verif:?}");
+    assert_eq!(index_en_defaut(&verif), Vec::<&SessionVerifiee>::new());
+    assert_eq!(verif.len(), 1, "{verif:?}");
+    assert_eq!(verif[0].etat, "intacte", "{verif:?}");
     arreter(&app).await;
 }
 
@@ -422,6 +460,104 @@ async fn la_fusion_ajoute_au_trousseau_le_jeu_ne_pendant_la_panne() {
     assert!(jeu.cles.iter().any(|c| c.id == sous_phrase.courante));
     assert!(journal(&app).fusionner(phrase(PHRASE)).await.is_err());
     arreter(&app).await;
+}
+
+/// Relecture de la tâche 6 : `keys.avk` ne peut pas être retiré après que
+/// le trousseau a gardé la fusion (répertoire en lecture seule). Les clés
+/// sont fusionnées et publiées, l'utilisateur apprend que le fichier reste,
+/// et la fusion rejouée, une fois le répertoire rendu, n'ajoute rien et le
+/// retire.
+#[cfg(unix)]
+#[tokio::test]
+async fn une_fusion_dont_keys_avk_reste_le_dit_et_se_rejoue() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    cles::charger_ou_creer(&dir).unwrap();
+    let sous_phrase = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    let app = demarrer(&dir);
+    reglages_de(&journal(&app)).await.unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refus = journal(&app).fusionner(phrase(PHRASE)).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let refus = refus.unwrap_err();
+    assert!(
+        refus.starts_with(journal_session::FUSION_INACHEVEE),
+        "{refus}"
+    );
+    assert!(refus.contains("1 clé(s)"), "{refus}");
+    assert!(dir.join(cles::FICHIER_PHRASE).exists());
+    let jeu = cles::charger_ou_creer(&dir).unwrap().jeu;
+    assert!(jeu.cles.iter().any(|c| c.id == sous_phrase.courante));
+    assert_eq!(
+        reglages_de(&journal(&app)).await.unwrap().phrase,
+        Some(PhraseDemandee::Fusionner)
+    );
+    assert_eq!(journal(&app).fusionner(phrase(PHRASE)).await, Ok(0));
+    assert!(!dir.join(cles::FICHIER_PHRASE).exists());
+    arreter(&app).await;
+}
+
+/// Relecture de la tâche 6 : un fil retenu au lancement par le trousseau
+/// (boîte de déverrouillage restée ouverte) ne fait pas attendre les
+/// Paramètres sans fin ; ils disent « en attente du trousseau », et l'ordre
+/// n'est pas laissé dans la file pour être joué plus tard.
+#[tokio::test]
+async fn des_cles_qui_ne_viennent_pas_font_repondre_en_attente() {
+    let g = with_ssh_config("");
+    // Sans trousseau : une phrase jouée en retard créerait `keys.avk`.
+    poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+    let dir = racine(&g);
+    // Fil non démarré : aucune génération publiée, comme un `initialiser`
+    // bloqué.
+    let app = app_de_test_avec(
+        JournalSessions::nouveau(Some(dir.clone())).avec_attente(Duration::from_millis(50)),
+    );
+    let r = tokio::time::timeout(Duration::from_secs(5), reglages_de(&journal(&app)))
+        .await
+        .expect("la commande a attendu sans fin");
+    assert_eq!(r, Err(journal_session::CLES_EN_ATTENTE.to_owned()));
+    let r = tokio::time::timeout(
+        Duration::from_secs(5),
+        journal(&app).definir_phrase(phrase(PHRASE)),
+    )
+    .await
+    .expect("la commande a attendu sans fin");
+    assert_eq!(r, Err(journal_session::CLES_EN_ATTENTE.to_owned()));
+    // Les clés arrivent : l'ordre refusé n'a pas été joué derrière.
+    journal(&app).demarrer(app.handle().clone());
+    assert_eq!(
+        reglages_de(&journal(&app)).await.unwrap().provenance,
+        "ephemere"
+    );
+    journal(&app).attendre_le_calme().await;
+    assert!(!dir.join(cles::FICHIER_PHRASE).exists());
+    arreter(&app).await;
+}
+
+/// Une seconde instance n'enregistre pas et ne touche pas au jeu, que la
+/// première range aussi : les Paramètres le disent (alerte des onglets) et
+/// les opérations qui changent le jeu sont refusées.
+#[tokio::test]
+async fn une_seconde_instance_ne_touche_pas_aux_cles() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let c = cles::charger_ou_creer(&dir).unwrap();
+    let premiere = avash::journal::index::Index::ouvrir(&dir, &c.jeu, c.provenance).unwrap();
+    let app = demarrer(&dir);
+    let r = reglages_de(&journal(&app)).await.unwrap();
+    assert!(r.seconde_instance);
+    assert_eq!(
+        r.alerte.as_deref(),
+        Some(journal_session::TENU_PAR_UNE_AUTRE_INSTANCE)
+    );
+    assert_eq!(
+        journal(&app).renouveler_cle().await,
+        Err(journal_session::TENU_PAR_UNE_AUTRE_INSTANCE.to_owned())
+    );
+    assert_eq!(cles::charger_ou_creer(&dir).unwrap().jeu.cles.len(), 1);
+    arreter(&app).await;
+    premiere.fermer().unwrap();
 }
 
 /// La vérification ramène chaque raison d'altération à un motif traduit : un
