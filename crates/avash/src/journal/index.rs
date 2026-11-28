@@ -495,6 +495,9 @@ impl Index {
         e.synchroniser()?;
         let sceau = e.sceau();
         let taille = std::fs::metadata(e.chemin()).map_or(0, |m| m.len());
+        // Les notes `index_purged` sont sur le disque : une note jetée par
+        // l'écrivain (plafond atteint) pourra donc être réécrite.
+        self.deja_retires.clear();
         if std::mem::take(&mut self.tete_due) {
             self.ranger_tete(sceau);
         }
@@ -970,10 +973,14 @@ pub(super) struct Chaine {
     /// Les index de la chaîne, du plus ancien au courant.
     pub(super) maillons: Vec<Maillon>,
     /// Les index notés retirés (`index_purged`, nom et sceau concordants)
-    /// mais encore sur le disque : effacement refusé (antivirus ou
-    /// indexeur sous Windows), plantage entre la note et l'effacement, ou
-    /// note écrite par un vidage ultérieur. Ni alerte ni nouvelle note : la
-    /// purge suivante réessaie de les effacer.
+    /// mais encore sur le disque, tous ceux d'un même élagage, reconnus en
+    /// remontant depuis le lien où la chaîne s'arrête tant que chacun se
+    /// relit sous la clé, sans altération, au sceau de sa note (voir
+    /// `reconnaitre_les_restes`) : effacement refusé (antivirus ou indexeur
+    /// sous Windows), plantage entre la note et l'effacement, ou note écrite
+    /// par un vidage ultérieur. Ni alerte ni nouvelle note : la purge suivante
+    /// réessaie de les effacer. Un fichier remis altéré n'est pas reconnu, et
+    /// se signale « not in index chain ».
     pub(super) restes: Vec<String>,
     /// L'identifiant de l'index que nomme la tête du trousseau, si elle a été
     /// lue : jamais élagué.
@@ -1089,6 +1096,70 @@ pub(super) fn lire_chaine(
     }
 }
 
+/// `nom`, cité au sceau `cite`, est-il noté retiré (`index_purged` au même
+/// nom et au même sceau) ?
+fn est_note_retire(retires: &[IndexRetire], nom: &str, cite: Option<&(u64, String)>) -> bool {
+    cite.is_some_and(|(seq, chain)| {
+        retires
+            .iter()
+            .any(|r| r.file == nom && r.seq == *seq && r.chain == *chain)
+    })
+}
+
+/// La chaîne s'arrête sur `nom`, noté retiré au sceau `cite` : chacun des
+/// index notés retirés mais encore sur le disque est reconnu, en remontant
+/// tant que le précédent est lui aussi noté retiré au sceau cité.
+///
+/// Un fichier n'est reconnu que s'il se relit sous le jeu de clés, sans
+/// altération, et que son sceau final est celui de la note : c'est alors bien
+/// l'index retiré (effacement refusé par un antivirus ou un indexeur sous
+/// Windows, plantage entre la note et l'effacement, note écrite par un vidage
+/// ultérieur), compté comme vu, sans alerte, et la purge suivante réessaie
+/// de l'effacer (`Chaine::restes`). Revue ciblée de la vague finale : un
+/// élagage retire plusieurs index d'un coup, et seul le plus récent était
+/// reconnu ; les plus anciens se lisaient « not in index chain » pour
+/// toujours et suspendaient l'élagage. Un fichier absent arrête la
+/// remontée (il est parti) ; un fichier altéré ou d'un autre sceau aussi, et
+/// il reste hors de la chaîne, donc signalé. Un fichier du même nom mais d'un
+/// autre sceau (un nom repris par une rotation suivante) a déjà été relu
+/// depuis son propre suivant.
+fn reconnaitre_les_restes(
+    fichiers: &mut BTreeMap<String, Lu>,
+    retires: &[IndexRetire],
+    vus: &mut HashSet<String>,
+    restes: &mut Vec<String>,
+    mut nom: String,
+    mut cite: Option<(u64, String)>,
+) {
+    while est_note_retire(retires, &nom, cite.as_ref()) {
+        let Some((seq, chain)) = cite.take() else {
+            return;
+        };
+        let precedent = match fichiers.get(&nom) {
+            Some(Ok(lu))
+                if !matches!(lu.etat, Etat::Alteree(_))
+                    && lu.sceau.seq == seq
+                    && data_encoding::HEXLOWER.encode(&lu.sceau.chain) == chain =>
+            {
+                lu.precedent.clone()
+            }
+            _ => return,
+        };
+        if !vus.insert(nom.clone()) {
+            return;
+        }
+        fichiers.remove(&nom);
+        restes.push(nom);
+        match precedent {
+            Some((p, Some(s), Some(c))) if est_nom_tourne(&p) => {
+                nom = p;
+                cite = Some((s, c));
+            }
+            _ => return,
+        }
+    }
+}
+
 /// Un index relu en remontant la chaîne, avec le sceau final que son suivant
 /// cite (en entier : `seq` et `chain`).
 struct Morceau {
@@ -1133,27 +1204,8 @@ fn remonter(
         // et il est relu depuis son propre suivant (sans quoi la chaîne se
         // lisait « index chain loops », vu en écrivant les tests de
         // l'élagage).
-        if let Some((seq, chain)) = cite.as_ref().filter(|(seq, chain)| {
-            retires
-                .iter()
-                .any(|r| r.file == nom && r.seq == *seq && r.chain == *chain)
-        }) {
-            // Le fichier noté retiré est peut-être encore là (effacement
-            // refusé, plantage juste après la note) : c'est lui si son sceau
-            // est celui de la note, et il est alors vu, sans alerte, en
-            // attendant que la purge suivante l'efface. Revue ciblée de la
-            // vague finale : il se lisait sinon « not in index chain » pour
-            // toujours, et suspendait tout élagage.
-            let meme = fichiers.get(&nom).is_some_and(|lu| {
-                lu.as_ref().is_ok_and(|lu| {
-                    lu.sceau.seq == *seq
-                        && data_encoding::HEXLOWER.encode(&lu.sceau.chain) == *chain
-                })
-            });
-            if meme && vus.insert(nom.clone()) {
-                fichiers.remove(&nom);
-                restes.push(nom);
-            }
+        if est_note_retire(&retires, &nom, cite.as_ref()) {
+            reconnaitre_les_restes(fichiers, &retires, &mut vus, &mut restes, nom, cite);
             break;
         }
         if !vus.insert(nom.clone()) {

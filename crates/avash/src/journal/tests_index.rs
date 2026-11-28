@@ -1573,3 +1573,112 @@ fn l_index_que_nomme_la_tete_n_est_jamais_elague() {
     let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
     assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
 }
+
+/// Relecture adverse du correctif ciblé : un même élagage retire plusieurs
+/// index tournés d'un coup. L'effacement refusé (racine en lecture seule),
+/// seul le plus récent était reconnu à sa note ; les plus anciens se lisaient
+/// « not in index chain » pour toujours et suspendaient l'élagage. Tous sont
+/// reconnus, et tous effacés à la purge suivante.
+#[cfg(unix)]
+fn plusieurs_index_notes_retires_restes_sur_le_disque(lancements: usize) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = bac();
+    let jeu = cles::ephemere();
+    for _ in 0..lancements {
+        un_lancement(d.path(), &jeu, SystemTime::now());
+    }
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let tournes = tournes_par_ordre(d.path());
+    assert_eq!(tournes.len(), lancements, "{tournes:?}");
+    let droits =
+        |m| std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(m)).unwrap();
+    droits(0o500);
+    let n = purger(d.path(), &mut index, 365, dans_400_jours());
+    droits(0o700);
+    assert_eq!(n.unwrap(), lancements);
+    assert!(
+        tournes.iter().all(|t| d.path().join(t).exists()),
+        "effacements refusés"
+    );
+    assert_eq!(notes_d_elagage(d.path(), &jeu), lancements);
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+    purger(d.path(), &mut index, 365, dans_400_jours()).unwrap();
+    let restants: Vec<_> = tournes
+        .iter()
+        .filter(|t| d.path().join(t).exists())
+        .collect();
+    assert!(restants.is_empty(), "{restants:?}");
+    assert_eq!(
+        notes_d_elagage(d.path(), &jeu),
+        lancements,
+        "aucune seconde note"
+    );
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn deux_index_notes_retires_restes_sur_le_disque_sont_tous_reconnus() {
+    plusieurs_index_notes_retires_restes_sur_le_disque(2);
+}
+
+#[cfg(unix)]
+#[test]
+fn trois_index_notes_retires_restes_sur_le_disque_sont_tous_reconnus() {
+    plusieurs_index_notes_retires_restes_sur_le_disque(3);
+}
+
+/// Relecture adverse du correctif ciblé : un index retiré remis avec une
+/// queue altérée était reconnu à sa note, sans alerte, puis effacé. Un reste
+/// n'est reconnu que s'il se relit intact ; altéré, il se signale.
+#[test]
+fn un_index_retire_remis_avec_une_queue_alteree_se_signale() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    un_lancement(d.path(), &jeu, SystemTime::now());
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let tourne = tournes_par_ordre(d.path()).remove(0);
+    let mut copie = std::fs::read(d.path().join(&tourne)).unwrap();
+    purger(d.path(), &mut index, 365, dans_400_jours()).unwrap();
+    copie.extend_from_slice(&[0x41; 200]);
+    std::fs::write(d.path().join(&tourne), &copie).unwrap();
+    let r = index::relire_index(&d.path().join(&tourne), &jeu.cles).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &d.path().join(&tourne)).etat,
+        Etat::Alteree("not in index chain".into())
+    );
+    // Et l'élagage est suspendu : le fichier altéré n'est pas effacé.
+    purger(d.path(), &mut index, 365, dans_400_jours()).unwrap();
+    assert!(d.path().join(&tourne).exists());
+}
+
+/// Relecture adverse du correctif ciblé : l'ensemble des notes déjà émises ne
+/// se vidait jamais. Avant le vidage, une note n'est pas émise deux fois ;
+/// une fois sur le disque, la même note peut l'être à nouveau (celle qu'un
+/// plafond de l'écrivain aurait jetée serait réécrite).
+#[test]
+fn une_note_d_elagage_se_reecrit_apres_un_vidage_reussi() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let chain = "0".repeat(64);
+    index.index_retire("ab", "index-20260101.avj", 3, &chain);
+    index.index_retire("ab", "index-20260101.avj", 3, &chain);
+    index.vider().unwrap();
+    assert_eq!(
+        notes_d_elagage(d.path(), &jeu),
+        1,
+        "pas deux fois avant le vidage"
+    );
+    index.index_retire("ab", "index-20260101.avj", 3, &chain);
+    index.vider().unwrap();
+    assert_eq!(
+        notes_d_elagage(d.path(), &jeu),
+        2,
+        "réécrite après le vidage"
+    );
+}
