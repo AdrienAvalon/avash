@@ -311,6 +311,7 @@ pub fn run() {
             commands::journal_purger,
             commands::journal_exporter,
             commands::journal_ouvrir_dossier,
+            commands::journal_arreter,
             commands::hosts_health,
             commands::diagnostic_exporter,
             commands::diagnostic_noter_rendu,
@@ -360,15 +361,19 @@ pub fn run() {
             commands::snippet_send
         ])
         .build(tauri::generate_context!())
-        .unwrap_or_else(|e| {
-            let (message, code) = rapporter_echec_lancement(&e, &mut std::io::stderr());
-            #[cfg(windows)]
-            boite_echec_lancement(&message);
-            #[cfg(not(windows))]
-            let _ = message;
-            std::process::exit(code);
-        })
+        .unwrap_or_else(|e| quitter_sur_echec(&e))
         .run(a_la_sortie);
+}
+
+/// L'application ne s'est pas construite : le dire (voir
+/// `rapporter_echec_lancement`) et quitter.
+fn quitter_sur_echec(e: &tauri::Error) -> ! {
+    let (message, code) = rapporter_echec_lancement(e, &mut std::io::stderr());
+    #[cfg(windows)]
+    boite_echec_lancement(&message);
+    #[cfg(not(windows))]
+    let _ = message;
+    std::process::exit(code);
 }
 
 #[cfg(test)]

@@ -1149,25 +1149,22 @@ async fn open_on_target<R: tauri::Runtime>(
     // joindre celui-ci (copie directe), sans le mot de passe.
     let cible = (target.addr.clone(), target.port, target.user.clone());
     let securite = session.securite();
+    let meta = journal_session::meta(
+        "ssh",
+        &target.addr,
+        u32::from(target.port),
+        Some(&target.user),
+        &target.label,
+        Some(securite.empreinte_cle_hote.clone()),
+    );
+    // La cible — mot de passe compris — n'est pas conservée : la session
+    // établie suffit à tout ce qui suit, panneau SFTP inclus. Lâchée AVANT
+    // l'attente du journal, qui peut durer (clés en cours de chargement).
+    drop(target);
     // Le journal s'ouvre AVANT l'enregistrement de la session et le relais,
     // pour que la toute première sortie (l'invite) y soit. Il ne peut pas
     // échouer : au pire l'onglet est en alerte (spec 6.9).
-    let journal = journal_session::ouvrir_journal(
-        &app,
-        id,
-        journal_session::meta(
-            "ssh",
-            &target.addr,
-            u32::from(target.port),
-            Some(&target.user),
-            &target.label,
-            Some(securite.empreinte_cle_hote.clone()),
-        ),
-    )
-    .await;
-    // La cible — mot de passe compris — n'est pas conservée : la session
-    // établie suffit à tout ce qui suit, panneau SFTP inclus.
-    drop(target);
+    let journal = journal_session::ouvrir_journal(&app, id, meta).await;
     let session: SessionPartagee = std::sync::Arc::new(tokio::sync::Mutex::new(session));
     let enregistreur: Enregistrement = std::sync::Arc::new(Mutex::new(None));
     let enregistre = enregistrer_session_de_la_page(
@@ -1320,10 +1317,12 @@ pub async fn pty_write(
     // et le front croyait l'avoir transmise.
     let (input, journal) = poignee.ok_or_else(|| format!("Session {id} inconnue"))?;
     journal_session::noter_entree(&journal, &data, false, secret.unwrap_or(false));
-    input
-        .send(data.into_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
+    if let Err(e) = input.send(data.into_bytes()).await {
+        // Notée avant l'envoi, la frappe n'est pas arrivée : le journal le
+        // dit, sinon il montrerait une saisie que le serveur n'a jamais vue.
+        journal_session::noter_note(&journal, "keystrokes not delivered");
+        return Err(e.to_string());
+    }
     Ok(())
 }
 

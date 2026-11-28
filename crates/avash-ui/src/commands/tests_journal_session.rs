@@ -618,10 +618,11 @@ async fn un_journal_vivant_est_scelle_periodiquement() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(
-        JournalSessions::nouveau(Some(dir.clone()))
-            .avec_periodes(Duration::from_millis(20), Duration::from_secs(3600)),
-    );
+    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+        Duration::from_millis(20),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    ));
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
     attendre_sortie(&sorties, 1, "PTY(").await;
@@ -660,6 +661,15 @@ async fn l_arret_de_l_application_clot_les_journaux_et_l_index() {
     attendre_sortie(&sorties, 1, "PTY(").await;
     ecrire(&app, 1, "whoami\r", None).await;
     attendre_sortie(&sorties, 1, "whoami\r\n").await;
+    // Deux demandes concurrentes (le front avant une mise à jour, puis la
+    // sortie normale) : chacune ne rend la main qu'une fois tout clos, et la
+    // seconde ne refait rien.
+    let (premier, second) = tokio::join!(
+        journal_arreter(app.handle().clone()),
+        journal_arreter(app.handle().clone())
+    );
+    premier.unwrap();
+    second.unwrap();
     let h = app.handle().clone();
     tokio::task::spawn_blocking(move || h.state::<JournalSessions>().arreter())
         .await
@@ -727,11 +737,10 @@ fn un_gros_collage_est_decoupe_a_64_kio_et_reste_couvert() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Pendant une panne d'écriture, l'écrivain jette au-delà de 10 000
-/// événements en attente. Si l'`in` d'un mot de passe entre juste sous le
-/// plafond et que son `secret` tombe juste au-dessus, le mot de passe
-/// resterait en clair dans le journal : le `secret` est gardé et renoté dès
-/// que la place revient, ici à la clôture.
+/// Pendant une panne d'écriture, la file d'un onglet jette au-delà de 10 000
+/// événements. Si l'`in` d'un mot de passe entre juste sous le plafond et que
+/// son `secret` tombait juste au-dessus, le mot de passe resterait en clair
+/// dans le journal : un `secret` n'est jamais jeté, et part avec son `in`.
 #[test]
 fn un_secret_jete_faute_de_place_est_renote_quand_la_place_revient() {
     let dir = std::env::temp_dir().join(format!("avash-souffrance-{}", std::process::id()));
@@ -771,4 +780,308 @@ fn un_secret_jete_faute_de_place_est_renote_quand_la_place_revient() {
         secrets(&r)
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Relecture de la tâche 5 : l'ouverture d'une session attendait les clés
+/// sans borne (boîte de déverrouillage du trousseau restée ouverte). Une
+/// génération jamais publiée (ici, fil jamais lancé) laisse la session
+/// s'ouvrir dans le délai, sans journal, et l'onglet le dit.
+#[tokio::test]
+async fn des_cles_qui_ne_viennent_pas_n_empechent_pas_la_session() {
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = app_de_test_avec(
+        JournalSessions::nouveau(Some(dir.clone())).avec_attente(Duration::from_millis(200)),
+    );
+    let etats = ecouter(&app, "journal-etat");
+    let sorties = ecouter(&app, "pty-output");
+    let debut = std::time::Instant::now();
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    assert!(
+        debut.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        debut.elapsed()
+    );
+    let detail = attendre_etat(&etats, 1, "alerte", 0).await;
+    assert_eq!(
+        detail.as_str(),
+        Some(journal_session::EN_ATTENTE_DU_TROUSSEAU)
+    );
+    ecrire(&app, 1, "echo sans journal\r", None).await;
+    attendre_sortie(&sorties, 1, "echo sans journal\r\n").await;
+    pty_close(app.handle().clone(), app.state::<SessionStore>(), 1)
+        .await
+        .unwrap();
+    assert_eq!(sessions_du_journal(&dir), Vec::<PathBuf>::new());
+}
+
+/// Un écrivain dont chaque écriture dure 300 ms une fois `lent` levé, et qui
+/// dit quand il est en train d'écrire.
+#[derive(Clone, Default)]
+struct DisqueLent {
+    lent: Arc<std::sync::atomic::AtomicBool>,
+    en_ecriture: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::io::Write for DisqueLent {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.lent.load(SeqCst) {
+            self.en_ecriture.store(true, SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Relecture de la tâche 5 : le vidage tenait le verrou de l'onglet pendant
+/// le chiffrement et le `write(2)`, et une frappe l'attendait. Pendant qu'un
+/// vidage écrit sur un disque lent, une frappe se note sans attendre.
+#[test]
+fn une_frappe_n_attend_pas_un_vidage_lent() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = std::env::temp_dir().join(format!("avash-lent-{}", std::process::id()));
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueLent::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    journal_session::noter_sortie(&onglet, "une sortie à écrire");
+    disque.lent.store(true, SeqCst);
+    let app = super::tests::app_de_test();
+    let h = app.handle().clone();
+    let o = onglet.clone();
+    let videur = std::thread::spawn(move || journal_session::vider(&h, &o));
+    let echeance = std::time::Instant::now() + Duration::from_secs(5);
+    while !disque.en_ecriture.load(SeqCst) {
+        assert!(
+            std::time::Instant::now() < echeance,
+            "le vidage n'écrit pas"
+        );
+        std::thread::yield_now();
+    }
+    let debut = std::time::Instant::now();
+    journal_session::noter_entree(&onglet, "ls\r", false, false);
+    let duree = debut.elapsed();
+    assert!(
+        duree < Duration::from_millis(50),
+        "la frappe a attendu le disque : {duree:?}"
+    );
+    videur.join().unwrap();
+}
+
+/// Relecture de la tâche 5 : une frappe notée puis refusée par le canal
+/// (session partie entre-temps) laissait croire, à la relecture, que le
+/// serveur l'avait reçue.
+#[tokio::test]
+async fn une_frappe_non_remise_est_signalee_dans_le_journal() {
+    let dir = std::env::temp_dir().join(format!("avash-non-remise-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueSimule::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let chemin = ecrivain.chemin().to_owned();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    let app = super::tests::app_de_test();
+    let mut h = super::tests::poignee(1); // clavier sans récepteur
+    h.journal = onglet.clone();
+    enregistrer_session(&app.state::<SessionStore>(), 1, h).unwrap();
+    assert!(ecrire_brut(&app, 1, "reboot\r").await.is_err());
+    let pris = onglet.lock().unwrap().take().unwrap();
+    pris.clore_pour_test();
+    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let r = relire(&chemin, &[cle]).unwrap();
+    let apres_in: Vec<&Evenement> = r
+        .evenements
+        .iter()
+        .skip_while(|e| !matches!(e, Evenement::In { .. }))
+        .collect();
+    assert!(
+        matches!(apres_in.as_slice(), [Evenement::In { data, .. }, Evenement::Note { text, .. }, ..]
+            if data == "reboot\r" && text == "keystrokes not delivered"),
+        "{apres_in:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn ecrire_brut(app: &AppDeTest, id: u64, data: &str) -> Result<(), String> {
+    pty_write(app.state::<SessionStore>(), id, data.into(), None).await
+}
+
+/// Un index qui ne s'ouvre pas (ici, son verrou est un répertoire) : les
+/// sessions s'enregistrent quand même, hors index, et l'onglet le dit.
+#[tokio::test]
+async fn un_index_indisponible_laisse_enregistrer_hors_index() {
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    std::fs::create_dir_all(dir.join(index::FICHIER_VERROU)).unwrap();
+    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let etats = ecouter(&app, "journal-etat");
+    let sorties = ecouter(&app, "pty-output");
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    let detail = attendre_etat(&etats, 1, "alerte", 0).await;
+    assert!(
+        detail
+            .as_str()
+            .is_some_and(|d| d.starts_with("index du journal indisponible")),
+        "{detail:?}"
+    );
+    ecrire(&app, 1, "hostname\r", None).await;
+    attendre_sortie(&sorties, 1, "hostname\r\n").await;
+    fermer(&app, 1).await;
+    let r = relire_seule(&dir);
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(entrees(&r), ["hostname\r"]);
+}
+
+/// Le contenu de chaque fichier sous `dir`, pour voir que rien n'a bougé.
+fn instantane(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut pile = vec![dir.to_owned()];
+    let mut tout = Vec::new();
+    while let Some(rep) = pile.pop() {
+        for e in std::fs::read_dir(&rep).unwrap().flatten() {
+            if e.path().is_dir() {
+                pile.push(e.path());
+            } else {
+                tout.push((e.path(), std::fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    tout.sort();
+    tout
+}
+
+/// Le trousseau en panne : sessions sous clé éphémère, dans
+/// `journal-ephemere`, et l'onglet en « ephemere ». `index_existant` : un
+/// lancement précédent a laissé un index persistant, qui ne doit pas bouger
+/// (ouvert sous la clé éphémère, il était tourné et remplacé par un index
+/// qu'aucun lancement suivant ne relirait).
+async fn sans_trousseau(index_existant: bool) {
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    if index_existant {
+        let c = cles::charger_ou_creer(&dir).unwrap();
+        index::Index::ouvrir(&dir, &c.jeu, c.provenance)
+            .unwrap()
+            .fermer()
+            .unwrap();
+    }
+    let avant = if dir.exists() {
+        instantane(&dir)
+    } else {
+        Vec::new()
+    };
+    super::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let etats = ecouter(&app, "journal-etat");
+    let sorties = ecouter(&app, "pty-output");
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    let detail = attendre_etat(&etats, 1, "ephemere", 0).await;
+    assert!(
+        detail.as_str().is_some_and(|d| d.contains("éphémère")),
+        "{detail:?}"
+    );
+    ecrire(&app, 1, "id\r", None).await;
+    attendre_sortie(&sorties, 1, "id\r\n").await;
+    fermer(&app, 1).await;
+    let ephemere = g.dir.join("journal-ephemere");
+    assert_eq!(sessions_du_journal(&ephemere).len(), 1);
+    let apres = if dir.exists() {
+        instantane(&dir)
+    } else {
+        Vec::new()
+    };
+    assert_eq!(apres, avant, "le journal persistant n'a pas bougé");
+}
+
+#[tokio::test]
+async fn sans_trousseau_les_sessions_sont_ephemeres() {
+    sans_trousseau(false).await;
+}
+
+#[tokio::test]
+async fn sans_trousseau_l_index_persistant_reste_intact() {
+    sans_trousseau(true).await;
+}
+
+/// Les fichiers éphémères d'un lancement passé (plus de 24 h) sont retirés
+/// au lancement suivant sans trousseau ; un récent (une autre instance) reste.
+#[tokio::test]
+async fn les_sessions_ephemeres_d_un_lancement_passe_sont_retirees() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let mois = g.dir.join("journal-ephemere").join("2020").join("01");
+    std::fs::create_dir_all(&mois).unwrap();
+    let vieux = mois.join("20200101-000000-vieux.avj");
+    let recent = mois.join("20200101-000000-recent.avj");
+    std::fs::write(&vieux, b"x").unwrap();
+    std::fs::write(&recent, b"x").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&vieux)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(48))
+        .unwrap();
+    super::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+    let app = demarrer(JournalSessions::nouveau(Some(dir)));
+    app.state::<JournalSessions>().attendre_le_calme().await;
+    assert!(!vieux.exists(), "le fichier d'un lancement passé reste");
+    assert!(recent.exists(), "un fichier récent a été retiré");
+}
+
+/// La purge revient à chaque période (24 h en vrai) : la session close
+/// survit à la purge du lancement, puis, l'horloge avancée au-delà de la
+/// rétention, une purge périodique la retire.
+#[tokio::test]
+async fn la_purge_periodique_retire_les_sessions_echues() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let avance = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let a = avance.clone();
+    let app = demarrer(
+        JournalSessions::nouveau(Some(dir.clone()))
+            .avec_periodes(
+                Duration::from_secs(3600),
+                Duration::from_millis(30),
+                Duration::ZERO,
+            )
+            .avec_horloge(Arc::new(move || {
+                std::time::SystemTime::now() + Duration::from_secs(a.load(SeqCst))
+            })),
+    );
+    let sorties = ecouter(&app, "pty-output");
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    attendre_sortie(&sorties, 1, "PTY(").await;
+    fermer(&app, 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sessions_du_journal(&dir).len(), 1, "purgée trop tôt");
+    avance.store(400 * 86_400, SeqCst);
+    for _ in 0..300 {
+        if sessions_du_journal(&dir).is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("aucune purge périodique n'a retiré la session échue");
 }
