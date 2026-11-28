@@ -32,7 +32,7 @@ use std::collections::VecDeque;
 use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 const MAGIE: &[u8; 4] = b"AVJ1";
 const VERSION: u16 = 1;
@@ -55,6 +55,15 @@ const PLAFOND_EVENEMENTS: usize = 10_000;
 /// Même plafond en octets de JSON : dix mille blocs d'un `cat` pèseraient des
 /// centaines de mégaoctets pendant une panne de disque.
 const PLAFOND_OCTETS: usize = 64 << 20;
+/// Taille maximale d'un événement en JSON. Décision du 28 novembre 2026 : les
+/// appelants découpent `in` et `out` à 64 Kio avant de les noter ; un
+/// événement plus gros est refusé et compté perdu, ce qui borne aussi tout
+/// lot loin sous les 4 Gio de son champ de longueur.
+const EVENEMENT_MAX: usize = 16 << 20;
+/// Au-delà, le tampon d'attente est rendu au lieu d'être gardé d'un vidage à
+/// l'autre : une rafale passée ne doit pas immobiliser 64 Mio pour toute la
+/// session.
+const CAPACITE_GARDEE: usize = 2 * LOT_MAX;
 
 /// Où en est la chaîne : le nombre de lots écrits, et l'empreinte SHA-256 du
 /// clair du dernier (zéros tant qu'aucun lot n'est écrit). L'index scellé en
@@ -98,6 +107,8 @@ pub enum Etat {
 #[derive(Debug)]
 pub struct Relecture {
     pub etat: Etat,
+    /// L'identifiant de session de l'en-tête, en hexadécimal.
+    pub id: String,
     pub evenements: Vec<Evenement>,
     pub dernier_sceau: Sceau,
 }
@@ -180,17 +191,26 @@ fn emplacement(dir: &Path, ouverture: SystemTime, id: &str) -> PathBuf {
 /// elle : un `Vec` qui grandit libère l'ancienne allocation sans l'effacer, et
 /// les frappes en clair y restaient. On double donc la capacité à la main, en
 /// recopiant dans un nouveau tampon effacé, et l'ancien s'efface en partant.
-struct Efface<'a>(&'a mut Zeroizing<Vec<u8>>);
+/// Au-delà de `limite` octets, l'écriture est refusée : la sérialisation d'un
+/// événement trop gros s'arrête là, sans avoir tout recopié.
+struct Efface<'a> {
+    tampon: &'a mut Zeroizing<Vec<u8>>,
+    limite: usize,
+}
 
 impl Write for Efface<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let besoin = self.0.len() + buf.len();
-        if besoin > self.0.capacity() {
-            let mut neuf = Zeroizing::new(Vec::with_capacity(besoin.max(2 * self.0.capacity())));
-            neuf.extend_from_slice(self.0);
-            *self.0 = neuf;
+        let besoin = self.tampon.len() + buf.len();
+        if besoin > self.limite {
+            return Err(std::io::Error::other("événement de journal trop gros"));
         }
-        self.0.extend_from_slice(buf);
+        if besoin > self.tampon.capacity() {
+            let mut neuf =
+                Zeroizing::new(Vec::with_capacity(besoin.max(2 * self.tampon.capacity())));
+            neuf.extend_from_slice(self.tampon);
+            *self.tampon = neuf;
+        }
+        self.tampon.extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -344,14 +364,18 @@ impl Ecrivain {
     }
 
     fn ajouter(&mut self, e: &Evenement) {
-        let mut tampon = Efface(&mut self.en_cours);
-        let avant = tampon.0.len();
-        // La sérialisation de ces types ne peut pas échouer (pas de clé de
-        // table non textuelle, un écrivain en mémoire qui accepte tout) ; si
-        // elle échouait, on retire la ligne entamée et on compte l'événement
-        // perdu plutôt que de corrompre le lot.
+        let avant = self.en_cours.len();
+        let mut tampon = Efface {
+            tampon: &mut self.en_cours,
+            limite: avant + EVENEMENT_MAX,
+        };
+        // Seul un événement de plus de `EVENEMENT_MAX` fait échouer la
+        // sérialisation (ces types n'ont pas de clé de table non textuelle) :
+        // on retire la ligne entamée, en l'effaçant, et on compte l'événement
+        // perdu plutôt que de corrompre le lot ou de paniquer.
         if serde_json::to_writer(&mut tampon, e).is_err() || tampon.write_all(b"\n").is_err() {
-            tampon.0.truncate(avant);
+            tampon.tampon[avant..].zeroize();
+            tampon.tampon.truncate(avant);
             self.perdus += 1;
             self.perdus_a_signaler += 1;
             return;
@@ -406,7 +430,7 @@ impl Ecrivain {
         if self.en_cours.is_empty() {
             return Ok(());
         }
-        let tampon = std::mem::replace(&mut self.en_cours, Zeroizing::new(Vec::new()));
+        let mut tampon = std::mem::take(&mut self.en_cours);
         self.evenements_chiffres += std::mem::take(&mut self.en_cours_n);
         let mut debut = 0;
         while debut < tampon.len() {
@@ -423,6 +447,16 @@ impl Ecrivain {
             }
             self.chiffrer_lot(&tampon[debut..fin])?;
             debut = fin;
+        }
+        // Le tampon garde sa capacité d'un vidage à l'autre (une allocation
+        // par vidage, toutes les 8 ms, pour rien). Seule la partie utilisée
+        // est effacée : le reste de la capacité l'a été au vidage précédent,
+        // ou n'a jamais servi. Après une rafale, il est rendu (et effacé en
+        // entier par `Zeroizing`).
+        if tampon.capacity() <= CAPACITE_GARDEE {
+            tampon.as_mut_slice().zeroize();
+            tampon.clear();
+            self.en_cours = tampon;
         }
         Ok(())
     }
@@ -441,6 +475,8 @@ impl Ecrivain {
                 },
             )
             .map_err(|_| anyhow!("chiffrement du lot {} impossible", self.seq))?;
+        // Impossible depuis `EVENEMENT_MAX` (un lot fait au plus 1 Mio, ou un
+        // seul événement de 16 Mio) ; vérifié quand même plutôt que tronqué.
         let longueur = u32::try_from(chiffre.len()).context("lot de journal de plus de 4 Gio")?;
         let mut octets = Vec::with_capacity(4 + chiffre.len());
         octets.extend_from_slice(&longueur.to_le_bytes());
@@ -565,14 +601,21 @@ pub fn relire(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
     let fichier = std::fs::File::open(chemin)
         .with_context(|| format!("ouverture de {}", chemin.display()))?;
     let mut r = std::io::BufReader::new(fichier);
-    let (entete, maitresse) = lire_entete(&mut r, chemin, cles)?;
+    let (entete, candidates) = lire_entete(&mut r, chemin, cles)?;
 
     let mut relecture = Relecture {
         etat: Etat::Tronquee,
+        id: data_encoding::HEXLOWER.encode(&entete[SESSION]),
         evenements: Vec::new(),
         dernier_sceau: Sceau::default(),
     };
-    let Some(cle) = desenvelopper(&entete, maitresse) else {
+    // Plusieurs clés peuvent porter le même identifiant (import, trousseau
+    // reconstruit) : chacune est essayée, l'authentification de l'enveloppe
+    // dit laquelle est la bonne.
+    let Some(cle) = candidates
+        .iter()
+        .find_map(|maitresse| desenvelopper(&entete, maitresse))
+    else {
         relecture.etat = Etat::Alteree(
             "la clé de fichier ne se déchiffre pas : en-tête modifié, ou clé \
              maîtresse du même identifiant mais différente"
@@ -580,6 +623,17 @@ pub fn relire(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
         );
         return Ok(relecture);
     };
+    // L'identifiant de session de l'en-tête est authentifié, celui du nom ne
+    // l'est pas : sans cette comparaison, la session Y copiée sous le nom de X
+    // se relisait intacte avec le contenu de Y (relecture du 28 novembre
+    // 2026). L'index scellé désigne les sessions par leur nom.
+    if id_du_nom(chemin) != Some(relecture.id.as_str()) {
+        relecture.etat = Etat::Alteree(format!(
+            "le nom du fichier ne porte pas l'identifiant de sa session ({})",
+            relecture.id
+        ));
+        return Ok(relecture);
+    }
     let chiffreur = chiffreur(cle.octets());
     let mut prefixe = [0u8; 4];
     prefixe.copy_from_slice(&entete[PREFIXE]);
@@ -589,16 +643,19 @@ pub fn relire(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
     let mut fin_vue = false;
     loop {
         let mut longueur = [0u8; 4];
-        match lire_jusqu_a(&mut r, &mut longueur)? {
+        let lus = lire_jusqu_a(&mut r, &mut longueur)?;
+        let seq = relecture.dernier_sceau.seq;
+        // Après `end`, le moindre octet est une altération, même trop court
+        // pour une longueur : il passait sinon pour un vidage interrompu.
+        if fin_vue && lus > 0 {
+            relecture.etat = Etat::Alteree(format!("données après l'événement end (lot {seq})"));
+            return Ok(relecture);
+        }
+        match lus {
             0 => break,
             4 => {}
             // Une longueur coupée : le dernier vidage interrompu.
             _ => return Ok(relecture),
-        }
-        let seq = relecture.dernier_sceau.seq;
-        if fin_vue {
-            relecture.etat = Etat::Alteree(format!("lot {seq} après l'événement end"));
-            return Ok(relecture);
         }
         let n = u32::from_le_bytes(longueur);
         // `take` plutôt qu'une allocation de `n` octets : une longueur
@@ -650,12 +707,20 @@ pub fn relire(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
     Ok(relecture)
 }
 
-/// L'en-tête d'un journal, et la clé maîtresse qui l'a chiffré.
+/// L'identifiant de session que porte le nom `AAAAMMJJ-HHMMSS-<id>.avj`.
+fn id_du_nom(chemin: &Path) -> Option<&str> {
+    let nom = chemin.file_name()?.to_str()?.strip_suffix(".avj")?;
+    let (_, id) = nom.rsplit_once('-')?;
+    (id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))).then_some(id)
+}
+
+/// L'en-tête d'un journal, et les clés maîtresses qui portent son
+/// identifiant de clé (au moins une).
 fn lire_entete<'c>(
     r: &mut impl std::io::Read,
     chemin: &Path,
     cles: &'c [CleMaitresse],
-) -> Result<([u8; TAILLE_ENTETE], &'c CleMaitresse)> {
+) -> Result<([u8; TAILLE_ENTETE], Vec<&'c CleMaitresse>)> {
     let mut entete = [0u8; TAILLE_ENTETE];
     let lus = lire_jusqu_a(r, &mut entete)?;
     if lus < 4 || &entete[..4] != MAGIE {
@@ -675,15 +740,16 @@ fn lire_entete<'c>(
         );
     }
     let id = &entete[ID_CLE];
-    let maitresse = cles.iter().find(|c| c.id == id).ok_or_else(|| {
-        anyhow!(
+    let candidates: Vec<&CleMaitresse> = cles.iter().filter(|c| c.id == id).collect();
+    if candidates.is_empty() {
+        bail!(
             "{} est chiffré par la clé du journal {}, absente du trousseau : \
              il ne se relit qu'avec elle (importer la clé exportée)",
             chemin.display(),
             data_encoding::HEXLOWER.encode(id)
-        )
-    })?;
-    Ok((entete, maitresse))
+        );
+    }
+    Ok((entete, candidates))
 }
 
 /// Les événements du clair d'un lot (chaîne déjà vérifiée), et si le lot

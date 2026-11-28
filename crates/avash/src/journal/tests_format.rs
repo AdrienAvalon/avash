@@ -167,9 +167,26 @@ fn lots(octets: &[u8]) -> Vec<std::ops::Range<usize>> {
     v
 }
 
+/// L'identifiant de session que porte l'en-tête, en hexadécimal.
+fn id_de_l_entete(octets: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(&octets[78..94])
+}
+
+/// Relit des octets sous le nom qu'un écrivain leur aurait donné, dérivé de
+/// l'identifiant de session de l'en-tête (même modifié : ce sont alors les
+/// données associées de l'en-tête qui doivent le voir, pas le nom).
 fn relire_octets(octets: &[u8], cles: &[CleMaitresse]) -> anyhow::Result<Relecture> {
+    let nom = if octets.len() >= TAILLE_ENTETE {
+        format!("20261128-143012-{}.avj", id_de_l_entete(octets))
+    } else {
+        "20261128-143012-court.avj".to_owned()
+    };
+    relire_sous(octets, &nom, cles)
+}
+
+fn relire_sous(octets: &[u8], nom: &str, cles: &[CleMaitresse]) -> anyhow::Result<Relecture> {
     let d = bac();
-    let chemin = d.path().join("session.avj");
+    let chemin = d.path().join(nom);
     std::fs::write(&chemin, octets).unwrap();
     relire(&chemin, cles)
 }
@@ -321,6 +338,122 @@ fn une_cle_du_bon_identifiant_mais_fausse_rend_la_session_alteree() {
     let r = relire_octets(&octets, &[fausse]).unwrap();
     assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
     assert_eq!(r.evenements, Vec::<Evenement>::new());
+}
+
+/// Relecture du 28 novembre 2026 : l'identifiant de session de l'en-tête,
+/// authentifié, n'était jamais comparé à celui du nom. La session Y copiée
+/// sous le nom de X se relisait intacte, avec le contenu de Y.
+#[test]
+fn un_fichier_renomme_en_une_autre_session_est_altere() {
+    let (x, _) = session(&trois_lots());
+    let (y, cle) = session(&trois_lots()[..1]);
+    let nom_x = format!("20261128-143012-{}.avj", id_de_l_entete(&x));
+    let r = relire_sous(&y, &nom_x, std::slice::from_ref(&cle)).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+    assert_eq!(r.evenements, Vec::<Evenement>::new());
+    assert_eq!(r.id, id_de_l_entete(&y));
+
+    // Un nom sans identifiant ne dit pas de quelle session il s'agit.
+    let r = relire_sous(&y, "session.avj", std::slice::from_ref(&cle)).unwrap();
+    assert!(matches!(r.etat, Etat::Alteree(_)), "{:?}", r.etat);
+
+    // Sous son propre nom, la même session se relit intacte.
+    let r = relire_octets(&y, &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(r.id, id_de_l_entete(&y));
+}
+
+/// Relecture du 28 novembre 2026 : un à trois octets ajoutés après `end`
+/// passaient pour une longueur coupée, donc une session tronquée.
+#[test]
+fn quelques_octets_apres_la_fin_rendent_la_session_alteree() {
+    let (octets, cle) = session(&trois_lots());
+    for n in 1..=5 {
+        let mut v = octets.clone();
+        v.extend(std::iter::repeat_n(0u8, n));
+        let r = relire_octets(&v, std::slice::from_ref(&cle)).unwrap();
+        assert!(
+            matches!(r.etat, Etat::Alteree(_)),
+            "{n} octets : {:?}",
+            r.etat
+        );
+    }
+}
+
+/// Chaque champ de l'en-tête est couvert : par les données associées de
+/// l'enveloppe (préfixe, identifiant de session, nonce d'enveloppe), ou par
+/// une erreur explicite (version, identifiant de clé).
+#[test]
+fn un_en_tete_modifie_ne_se_relit_jamais_de_travers() {
+    let (octets, cle) = session(&trois_lots());
+    let modifie = |i: usize| {
+        let mut v = octets.clone();
+        v[i] ^= 0x01;
+        relire_octets(&v, std::slice::from_ref(&cle))
+    };
+    let version = modifie(4).unwrap_err();
+    assert!(format!("{version:#}").contains("version"), "{version:#}");
+    let id_cle = modifie(6).unwrap_err();
+    assert!(format!("{id_cle:#}").contains("absente"), "{id_cle:#}");
+    for (champ, i) in [
+        ("nonce d'enveloppe", 14),
+        ("clé enveloppée", 30),
+        ("préfixe de nonce", 75),
+        ("identifiant de session", 80),
+    ] {
+        let r = modifie(i).unwrap();
+        assert!(matches!(r.etat, Etat::Alteree(_)), "{champ} : {:?}", r.etat);
+        assert_eq!(r.evenements, Vec::<Evenement>::new(), "{champ}");
+    }
+}
+
+/// Après un renouvellement mal fait ou un import, deux clés du trousseau
+/// peuvent porter le même identifiant : chacune est essayée.
+#[test]
+fn deux_cles_du_meme_identifiant_sont_essayees_toutes_les_deux() {
+    let (octets, cle) = session(&trois_lots());
+    let fausse = CleMaitresse::nouvelle(cle.id, [7; 32]);
+    let r = relire_octets(&octets, &[fausse, cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+}
+
+/// Décision du 28 novembre 2026 : les appelants découpent `in` et `out` à
+/// 64 Kio ; l'écrivain refuse, sans paniquer, un événement de plus de 16 Mio
+/// de JSON et le compte perdu.
+#[test]
+fn un_evenement_de_plus_de_16_mio_est_refuse_et_compte() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    e.noter(out(1, "avant"));
+    e.noter(out(2, &"x".repeat(16 << 20)));
+    assert_eq!(e.evenements_perdus(), 1);
+    e.noter(out(3, "apres"));
+    e.vider().unwrap();
+    e.clore("closed").unwrap();
+    let r = relire_octets(&disque.octets(), &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(r.evenements.len(), 4);
+    assert_eq!(r.evenements[0], out(1, "avant"));
+    assert_eq!(r.evenements[1], out(3, "apres"));
+    assert!(
+        matches!(&r.evenements[2], Evenement::Note { text, .. } if text == "1 events lost"),
+        "{:?}",
+        r.evenements[2]
+    );
+    for lot in lots(&disque.octets()) {
+        assert!(
+            lot.len() <= 4 + (1 << 20) + 16,
+            "lot de {} octets",
+            lot.len()
+        );
+    }
 }
 
 #[test]
