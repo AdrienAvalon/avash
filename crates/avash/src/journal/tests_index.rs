@@ -1460,3 +1460,116 @@ fn la_purge_ne_retire_jamais_une_session_en_cours() {
         .iter()
         .any(|e| matches!(e, Evenement::Purged { .. })));
 }
+
+/// Le nombre de notes `index_purged` dans la chaîne.
+fn notes_d_elagage(dir: &Path, jeu: &JeuDeCles) -> usize {
+    evenements_d_index(dir, jeu)
+        .iter()
+        .filter(|e| matches!(e, Evenement::IndexPurged { .. }))
+        .count()
+}
+
+/// Revue ciblée de la vague finale : un index noté retiré dont l'effacement
+/// est refusé (antivirus ou indexeur sous Windows ; ici, une racine en
+/// lecture seule) se lisait « not in index chain » pour toujours et
+/// suspendait tout élagage. Il est reconnu à sa note, sans alerte, et la
+/// purge suivante l'efface sans écrire de seconde note.
+#[cfg(unix)]
+#[test]
+fn un_index_note_retire_mais_reste_sur_le_disque_est_reefface_sans_alerte() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = bac();
+    let jeu = cles::ephemere();
+    un_lancement(d.path(), &jeu, SystemTime::now());
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let tourne = tournes_par_ordre(d.path()).remove(0);
+    let droits =
+        |m| std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(m)).unwrap();
+    droits(0o500);
+    let n = purger(d.path(), &mut index, 365, dans_400_jours());
+    droits(0o700);
+    assert_eq!(n.unwrap(), 1);
+    assert!(d.path().join(&tourne).exists(), "l'effacement a été refusé");
+    assert_eq!(notes_d_elagage(d.path(), &jeu), 1);
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+    purger(d.path(), &mut index, 365, dans_400_jours()).unwrap();
+    assert!(
+        !d.path().join(&tourne).exists(),
+        "réeffacé à la purge suivante"
+    );
+    assert_eq!(notes_d_elagage(d.path(), &jeu), 1, "aucune seconde note");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+}
+
+/// Même cas par un plantage entre la note et l'effacement : simulé en
+/// remettant le fichier après l'élagage. La chaîne reste saine, et la purge
+/// suivante l'efface.
+#[test]
+fn un_plantage_apres_la_note_d_elagage_laisse_une_chaine_saine() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    un_lancement(d.path(), &jeu, SystemTime::now());
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let tourne = tournes_par_ordre(d.path()).remove(0);
+    let copie = std::fs::read(d.path().join(&tourne)).unwrap();
+    purger(d.path(), &mut index, 365, dans_400_jours()).unwrap();
+    assert!(!d.path().join(&tourne).exists());
+    std::fs::write(d.path().join(&tourne), &copie).unwrap();
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+    purger(d.path(), &mut index, 365, dans_400_jours()).unwrap();
+    assert!(
+        !d.path().join(&tourne).exists(),
+        "réeffacé à la purge suivante"
+    );
+    assert_eq!(notes_d_elagage(d.path(), &jeu), 1);
+}
+
+/// Revue ciblée de la vague finale : `journal.yaml` n'est pas authentifié.
+/// Une conservation forgée à 30 jours fait purger les vieilles sessions
+/// (purge notée), mais l'index qui porte cette trace reste au moins un an.
+#[test]
+fn un_index_de_moins_d_un_an_n_est_jamais_elague_meme_a_30_jours() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let vieille = un_lancement(d.path(), &jeu, SystemTime::now());
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let tourne = tournes_par_ordre(d.path()).remove(0);
+    let dans_40_jours = SystemTime::now() + Duration::from_secs(40 * JOUR);
+    assert_eq!(purger(d.path(), &mut index, 30, dans_40_jours).unwrap(), 1);
+    assert!(
+        !vieille.exists(),
+        "la session de plus de 30 jours est purgée"
+    );
+    assert!(d.path().join(&tourne).exists(), "l'index de 40 jours reste");
+    assert_eq!(notes_d_elagage(d.path(), &jeu), 0);
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+}
+
+/// L'index que nomme la tête du trousseau n'est jamais élagué, même échu et
+/// sans session restante : ici la tête est restée sur le lancement
+/// précédent (un rangement refusé par le trousseau).
+#[test]
+fn l_index_que_nomme_la_tete_n_est_jamais_elague() {
+    let garde = crate::testutil::temp_home();
+    let dir = garde.dir().join("journal-sessions");
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("index");
+    let vieille = session_close(&dir, &jeu, &mut index, SystemTime::now());
+    index.fermer().expect("arrêt propre");
+    let tete = crate::secrets::charger(index::COMPTE_TETE)
+        .unwrap()
+        .expect("tête rangée");
+    let mut index = Index::ouvrir(&dir, &jeu, Provenance::Trousseau).expect("relance");
+    crate::secrets::save(index::COMPTE_TETE, &tete).unwrap();
+    let tourne = tournes_par_ordre(&dir).remove(0);
+    assert_eq!(purger(&dir, &mut index, 365, dans_400_jours()).unwrap(), 1);
+    assert!(!vieille.exists());
+    assert!(dir.join(&tourne).exists(), "l'index de la tête reste");
+    assert_eq!(notes_d_elagage(&dir, &jeu), 0);
+    let etats = index::verifier(&dir, &jeu, Provenance::Trousseau).unwrap();
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+}

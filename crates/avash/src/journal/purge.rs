@@ -18,6 +18,15 @@ use std::time::{Duration, SystemTime};
 
 const JOUR: u64 = 86_400;
 
+/// Âge minimal (jours) d'un index tourné avant qu'il ne puisse être élagué,
+/// quelle que soit la conservation des sessions. `journal.yaml` n'est pas
+/// authentifié : qui écrit le disque peut y poser 30 jours, faire purger les
+/// sessions de plus de 30 jours (purge notée dans l'index courant), puis,
+/// avec la même conservation, faire élaguer cet index un mois plus tard, et
+/// la trace de la purge partait avec lui (revue ciblée de la vague finale).
+/// Un index reste donc au moins un an.
+const ELAGAGE_MIN_JOURS: u32 = 365;
+
 /// Préfixes des temporaires que la purge retire passé un jour.
 const TEMPORAIRES: [&str; 3] = ["keys.avk.tmp-", "journal.yaml.tmp-", "index.avj.tmp-"];
 
@@ -66,7 +75,7 @@ pub fn purger_sauf<S: std::hash::BuildHasher>(
     if let Err(e) = index.vider() {
         tracing::warn!("journal : vidage de l'index avant la purge : {e:#}");
     }
-    let chaine = index::chaine_du_journal(dir, index.cles());
+    let chaine = index::chaine_du_journal(dir, index);
     let registre = &chaine.registre;
     let limite = maintenant
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -122,7 +131,11 @@ pub fn purger_sauf<S: std::hash::BuildHasher>(
         }
     }
     let notees: HashSet<&str> = a_purger.iter().map(|(id, _)| id.as_str()).collect();
-    elaguer(dir, index, &chaine, &notees, limite);
+    let limite_index = maintenant
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .saturating_sub(u64::from(retention_jours.max(ELAGAGE_MIN_JOURS)) * JOUR);
+    elaguer(dir, index, &chaine, &notees, limite_index);
     retirer_temporaires(dir, maintenant);
     Ok(purgees)
 }
@@ -130,12 +143,26 @@ pub fn purger_sauf<S: std::hash::BuildHasher>(
 /// Retire les plus anciens index tournés devenus sans objet, du plus ancien
 /// au plus récent, et s'arrête au premier qui doit rester (voir « Une chaîne
 /// élaguable » dans `index`). `notees` : les sessions que cette purge vient de
-/// noter purgées. Rien ne part si la chaîne a le moindre problème : élaguer
-/// une chaîne rompue pourrait effacer la trace d'une altération. Chaque
-/// `index_purged` est écrit et synchronisé avant que son fichier ne parte.
+/// noter purgées ; `limite` : l'heure (secondes) avant laquelle la date du
+/// nom d'un index doit tomber, conservation d'au moins
+/// [`ELAGAGE_MIN_JOURS`]. Rien ne part si la chaîne a le moindre problème
+/// (tête du trousseau comprise) : élaguer une chaîne rompue pourrait effacer
+/// la trace d'une altération. Jamais l'index que nomme la tête. Chaque
+/// `index_purged` est écrit et synchronisé avant que son fichier ne parte ;
+/// un index déjà noté mais resté sur le disque est seulement réeffacé.
 fn elaguer(dir: &Path, index: &mut Index, chaine: &Chaine, notees: &HashSet<&str>, limite: u64) {
     if !chaine.problemes.is_empty() {
         return;
+    }
+    let mut efface = false;
+    for nom in &chaine.restes {
+        match std::fs::remove_file(dir.join(nom)) {
+            Ok(()) => efface = true,
+            Err(e) => tracing::warn!("journal : nouvel essai de retrait de l'index {nom} : {e}"),
+        }
+    }
+    if efface {
+        synchroniser_repertoire(dir);
     }
     // Le dernier maillon est l'index courant : jamais retiré.
     let Some((_, anciens)) = chaine.maillons.split_last() else {
@@ -154,7 +181,11 @@ fn elaguer(dir: &Path, index: &mut Index, chaine: &Chaine, notees: &HashSet<&str
         let (Some(id), Some((seq, chain))) = (&m.id, &m.sceau_cite) else {
             break;
         };
-        if m.nom == NOM_INDEX || m.ecarts || !echu || !m.sessions.iter().all(|(i, f)| partie(i, f))
+        if m.nom == NOM_INDEX
+            || m.ecarts
+            || !echu
+            || chaine.tete_index.as_deref() == Some(id.as_str())
+            || !m.sessions.iter().all(|(i, f)| partie(i, f))
         {
             break;
         }
@@ -167,13 +198,18 @@ fn elaguer(dir: &Path, index: &mut Index, chaine: &Chaine, notees: &HashSet<&str
         index.index_retire(id, nom, *seq, chain);
     }
     if let Err(e) = index.vider() {
-        tracing::warn!("journal : élagage de l'index abandonné, rien n'a été noté : {e:#}");
+        // Les notes restent en attente dans l'index, qui les écrira à un
+        // prochain vidage ; aucun fichier n'est effacé tant qu'elles ne sont
+        // pas sur le disque, et la purge suivante ne les réécrit pas
+        // (`Index::index_retire`) : elle effacera ces index une fois notés.
+        tracing::warn!("journal : élagage de l'index suspendu, notes non écrites : {e:#}");
         return;
     }
     for (_, nom, _, _) in &retirer {
         if let Err(e) = std::fs::remove_file(dir.join(nom)) {
-            // Noté retiré mais resté là : il reste dans la chaîne, qui se
-            // relit comme avant, et la purge suivante le revoit.
+            // Noté retiré mais resté là (antivirus, indexeur) : la
+            // vérification le reconnaît à sa note, sans alerte, et la purge
+            // suivante réessaie de l'effacer (`Chaine::restes`).
             tracing::warn!("journal : retrait de l'index {nom} : {e}");
         }
     }
