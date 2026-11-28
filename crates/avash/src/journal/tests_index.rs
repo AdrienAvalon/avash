@@ -705,8 +705,15 @@ fn la_purge_retire_les_vieilles_sessions_et_le_note_dans_l_index() {
         })
         .collect();
     assert_eq!(purgees.len(), 1);
+    // L'index note le chemin relatif avec des « / » sur tous les systèmes ;
+    // sous Windows, le chemin du fichier en porte des « \ » (vu en CI le
+    // 28 novembre 2026, cœur sous Windows).
     assert!(
-        vieille.to_str().unwrap().ends_with(&purgees[0]),
+        vieille
+            .to_str()
+            .unwrap()
+            .replace('\\', "/")
+            .ends_with(&purgees[0]),
         "{purgees:?}"
     );
 }
