@@ -84,6 +84,24 @@ export function tapeSimple(frappes: string): string | null {
   return ligne;
 }
 
+/** Le répertoire que dit une séquence OSC 7 (`file://hôte/chemin`), décodé ;
+ *  `null` si ce n'est pas une URL `file:` lisible. Le chemin vient du serveur :
+ *  on refuse les caractères de contrôle et on borne la longueur, il finit dans
+ *  un journal. */
+function repertoireDeOsc7(data: string): string | null {
+  const m = /^file:\/\/[^/]*(\/.*)$/s.exec(data);
+  if (!m) return null;
+  let chemin: string;
+  try {
+    chemin = decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+  // eslint-disable-next-line no-control-regex -- on cherche justement les contrôles
+  if (chemin.length > 4096 || /[\x00-\x1f\x7f]/.test(chemin)) return null;
+  return chemin;
+}
+
 /** Rend le repère d'un départ à xterm. Un repère vit tant que sa ligne est
  *  dans l'historique et abonne trois écouteurs à la liste des lignes : un
  *  repère oublié sans `dispose()` coûte à chaque ligne qui défile (audit du
@@ -113,20 +131,34 @@ export class CapteurCommandes {
   private oscComplet = false;
   /** Entre `C` et `D` : une commande tourne, ce qu'on tape ne va pas au shell. */
   private enCommande = false;
+  /** Le dernier répertoire annoncé par OSC 7, joint à chaque commande notée. */
+  private cwd: string | null = null;
   /** Une commande a été notée et son code n'est pas encore venu. */
   private codeAttendu = false;
   private readonly abonnements: { dispose(): void }[] = [];
 
   constructor(
     private readonly term: TerminalLu,
-    private readonly noter: (commande: string) => void,
+    private readonly noter: (commande: string, cwd: string | null) => void,
     private readonly noterCode: (code: number) => void,
     private readonly actif: () => boolean,
+    /** Retient-on la forme des frappes ? Par défaut quand le capteur est
+     *  actif ; l'application la restreint au journal des commandes allumé : le
+     *  capteur tourne désormais toujours (journal de session), et la longueur
+     *  d'un mot de passe tapé ne doit pas être gardée pour autant (SE-8). */
+    private readonly garderFormes: () => boolean = actif,
   ) {
     this.abonnements.push(
       term.parser.registerOscHandler(133, (data) => {
         this.surOsc133(data);
         return true;
+      }),
+      // Relevé même quand l'OSC 7 n'est pas pour nous : rendre `false` laisse
+      // xterm traiter la séquence comme avant (il l'ignore).
+      term.parser.registerOscHandler(7, (data) => {
+        const cwd = repertoireDeOsc7(data);
+        if (cwd !== null) this.cwd = cwd;
+        return false;
       }),
       term.onWriteParsed(() => this.verifierAttente(false)),
     );
@@ -158,9 +190,11 @@ export class CapteurCommandes {
     // 2026, SE-8) : elle était retenue pour toute session, et sa longueur
     // disait celle d'un mot de passe tapé à l'invite de `sudo`. Le diagnostic
     // n'en a besoin que pour un journal actif qui reste vide.
-    // eslint-disable-next-line no-control-regex -- la forme garde justement les contrôles
-    this.diagnostic.formes.push(JSON.stringify(data.replace(/[^\x00-\x1f\x7f]/gu, "x").slice(0, 24)));
-    if (this.diagnostic.formes.length > 12) this.diagnostic.formes.shift();
+    if (this.garderFormes()) {
+      // eslint-disable-next-line no-control-regex -- la forme garde justement les contrôles
+      this.diagnostic.formes.push(JSON.stringify(data.replace(/[^\x00-\x1f\x7f]/gu, "x").slice(0, 24)));
+      if (this.diagnostic.formes.length > 12) this.diagnostic.formes.shift();
+    }
     if (estReponseTerminal(data)) return this.compter("reponse-terminal");
     if (this.term.buffer.active.type === "alternate") {
       this.compter("plein-ecran");
@@ -320,7 +354,7 @@ export class CapteurCommandes {
     // Une ligne qui commence par une espace ne laisse pas de trace : le cœur la
     // refuse aussi, mais elle n'a pas à quitter la page.
     if (!commande || /^\s/.test(commande) || commande.trim() === "") return;
-    this.noter(commande);
+    this.noter(commande, this.cwd);
     this.compter("notees");
     this.codeAttendu = true;
   }

@@ -548,6 +548,29 @@ pub(crate) fn noter_note(journal: &JournalOnglet, texte: &str) {
     }
 }
 
+/// Une ligne de commande que le front a lue à l'écran, avec le répertoire
+/// courant s'il est connu (OSC 7). C'est une annotation : les octets de la
+/// commande sont déjà dans les `in`. Bornée comme un `in` (un front fautif ne
+/// doit pas pouvoir remplir un lot), sans E/S : file d'attente seulement.
+pub(crate) fn noter_commande(journal: &JournalOnglet, ligne: &str, cwd: Option<&str>) {
+    if let Some(v) = journal.verrou().as_mut() {
+        let t = millis_depuis(v.depart);
+        v.mettre(Evenement::Cmd {
+            t,
+            line: morceaux(ligne).next().unwrap_or_default().to_owned(),
+            cwd: cwd.and_then(|c| morceaux(c).next()).map(str::to_owned),
+        });
+    }
+}
+
+/// Le code de retour de la dernière commande (OSC 133 `D`).
+pub(crate) fn noter_code(journal: &JournalOnglet, code: i32) {
+    if let Some(v) = journal.verrou().as_mut() {
+        let t = millis_depuis(v.depart);
+        v.mettre(Evenement::Exit { t, code });
+    }
+}
+
 /// Prend la file de l'onglet (sous son verrou, un instant).
 fn prendre_la_file(journal: &JournalOnglet) -> Vec<Evenement> {
     journal

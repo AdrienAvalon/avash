@@ -10,6 +10,7 @@ import { CapteurCommandes, estReponseTerminal, tapeSimple } from "./journal-capt
 let term: Terminal;
 let capteur: CapteurCommandes;
 let notees: string[];
+let repertoires: (string | null)[];
 let codes: number[];
 let actif: boolean;
 
@@ -27,9 +28,10 @@ const OSC = (corps: string) => `\x1b]133;${corps}\x07`;
 function monter(cols = 80) {
   term = new Terminal({ cols, rows: 24, allowProposedApi: true });
   notees = [];
+  repertoires = [];
   codes = [];
   actif = true;
-  capteur = new CapteurCommandes(term, (c) => notees.push(c), (c) => codes.push(c), () => actif);
+  capteur = new CapteurCommandes(term, (c, cwd) => { notees.push(c); repertoires.push(cwd); }, (c) => codes.push(c), () => actif);
 }
 
 beforeEach(() => monter());
@@ -366,5 +368,48 @@ describe("journal des commandes : diagnostic", () => {
   it("journal allumé : la forme reste, jamais le contenu", () => {
     taper("ab");
     expect(capteur.diagnostic.formes).toEqual(['"xx"']);
+  });
+});
+
+describe("journal de session : répertoire courant (OSC 7)", () => {
+  const OSC7 = (url: string) => `\x1b]7;${url}\x07`;
+
+  async function passerCommande(cmd: string) {
+    await taperAvecEcho(cmd);
+    taper("\r");
+    await afficher("\r\n$ ");
+  }
+
+  it("joint le répertoire annoncé par OSC 7, décodé", async () => {
+    await afficher(`${OSC7("file://web01/home/ada/mes%20projets/%C3%A9t%C3%A9")}$ `);
+    await passerCommande("ls");
+    expect(notees).toEqual(["ls"]);
+    expect(repertoires).toEqual(["/home/ada/mes projets/été"]);
+  });
+
+  it("suit les changements de répertoire", async () => {
+    await afficher(`${OSC7("file://h/a")}$ `);
+    await passerCommande("cd /b");
+    await afficher(`${OSC7("file://h/b")}$ `);
+    await passerCommande("pwd");
+    expect(repertoires).toEqual(["/a", "/b"]);
+  });
+
+  it("sans OSC 7, le répertoire est inconnu", async () => {
+    await afficher("$ ");
+    await passerCommande("ls");
+    expect(repertoires).toEqual([null]);
+  });
+
+  it("ignore une URL qui n'est pas file:// ou dont le chemin est illisible", async () => {
+    await afficher(`${OSC7("http://h/etc")}${OSC7("file://h/%E0%A4%A")}${OSC7("file://h/a%00b")}$ `);
+    await passerCommande("ls");
+    expect(repertoires).toEqual([null]);
+  });
+
+  it("l'URL sans hôte (file:///chemin) est comprise", async () => {
+    await afficher(`${OSC7("file:///var/log")}$ `);
+    await passerCommande("ls");
+    expect(repertoires).toEqual(["/var/log"]);
   });
 });

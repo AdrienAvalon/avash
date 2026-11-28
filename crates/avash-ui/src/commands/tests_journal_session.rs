@@ -1213,3 +1213,104 @@ fn un_secret_differe_survit_a_une_cloture_apres_un_vidage_interrompu() {
 fn un_secret_differe_survit_a_une_cloture_dont_le_vidage_echoue() {
     un_secret_differe_survit_a_une_cloture_saturee(1);
 }
+
+/// Tâche 7 : le front annote la session avec les commandes qu'il lit à
+/// l'écran et leur code de retour ; les événements `cmd` et `exit` entrent
+/// dans le journal chiffré, dans l'ordre, avec le répertoire s'il est connu.
+#[tokio::test(flavor = "multi_thread")]
+async fn les_commandes_et_les_codes_du_front_entrent_dans_le_journal() {
+    let serveur = lancer_serveur().await;
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let sorties = ecouter(&app, "pty-output");
+    ouvrir_ssh(&app, 1, serveur.port).await;
+    attendre_sortie(&sorties, 1, "PTY(").await;
+    journal_session_cmd(
+        app.state::<SessionStore>(),
+        1,
+        "ls /etc".into(),
+        Some("/home/ada".into()),
+    )
+    .await
+    .unwrap();
+    journal_session_exit(app.state::<SessionStore>(), 1, 2)
+        .await
+        .unwrap();
+    journal_session_cmd(app.state::<SessionStore>(), 1, "pwd".into(), None)
+        .await
+        .unwrap();
+    fermer(&app, 1).await;
+
+    let r = relire_seule(&dir);
+    assert_eq!(r.etat, Etat::Intacte);
+    let annotations: Vec<&Evenement> = r
+        .evenements
+        .iter()
+        .filter(|e| matches!(e, Evenement::Cmd { .. } | Evenement::Exit { .. }))
+        .collect();
+    assert!(
+        matches!(annotations[0], Evenement::Cmd { line, cwd, .. }
+            if line == "ls /etc" && cwd.as_deref() == Some("/home/ada")),
+        "{annotations:?}"
+    );
+    assert!(matches!(annotations[1], Evenement::Exit { code: 2, .. }));
+    assert!(
+        matches!(annotations[2], Evenement::Cmd { line, cwd: None, .. } if line == "pwd"),
+        "{annotations:?}"
+    );
+    assert_eq!(annotations.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commande_et_code_d_un_onglet_inconnu_sont_refuses_sans_panique() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(JournalSessions::nouveau(Some(dir)));
+    let e = journal_session_cmd(app.state::<SessionStore>(), 99, "ls".into(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "Session 99 inconnue");
+    let e = journal_session_exit(app.state::<SessionStore>(), 99, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "Session 99 inconnue");
+}
+
+/// Une ligne démesurée est bornée comme un `in` : un front fautif ne remplit
+/// pas un lot.
+#[test]
+fn une_commande_demesuree_est_bornee() {
+    let dir = std::env::temp_dir().join(format!("avash-cmd-bornee-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueCapricieux::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let chemin = ecrivain.chemin().to_owned();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    let enorme = "é".repeat(journal_session::MORCEAU_MAX);
+    journal_session::noter_commande(&onglet, &enorme, Some(&enorme));
+    journal_session::noter_code(&onglet, 0);
+    onglet.lock().unwrap().take().unwrap().clore_pour_test();
+    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let r = relire(&chemin, &[cle]).unwrap();
+    let Some(Evenement::Cmd { line, cwd, .. }) = r
+        .evenements
+        .iter()
+        .find(|e| matches!(e, Evenement::Cmd { .. }))
+    else {
+        panic!("pas de cmd : {:?}", r.evenements);
+    };
+    assert!(line.len() <= journal_session::MORCEAU_MAX && !line.is_empty());
+    assert!(cwd
+        .as_ref()
+        .is_some_and(|c| c.len() <= journal_session::MORCEAU_MAX));
+    let _ = std::fs::remove_dir_all(&dir);
+}
