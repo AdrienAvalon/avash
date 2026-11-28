@@ -14,6 +14,7 @@
 //! qui l'entoure reste en français.
 
 pub mod cles;
+pub mod doc;
 pub mod export_asciicast;
 mod format;
 pub mod index;
