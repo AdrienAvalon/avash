@@ -463,6 +463,31 @@ impl DetecteurSecrets {
         plages
     }
 
+    /// Mémoire que le détecteur retient entre deux appels, en octets
+    /// (capacités des tampons et lignes en attente) : la cible de fuzzing
+    /// `journal_secrets_terminal` vérifie qu'elle reste bornée quelle que
+    /// soit la sortie reçue. Une session dure des heures ; un tampon qui ne
+    /// rend jamais ce qu'il prend finirait par peser sur le poste.
+    #[cfg(any(test, fuzzing))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn octets_retenus(&self) -> usize {
+        let lignes: usize = self.lignes_apres.iter().map(String::capacity).sum();
+        let attente: usize = self
+            .en_attente
+            .iter()
+            .map(|l| l.attendu.capacity() + std::mem::size_of::<EnAttente>())
+            .sum();
+        self.affichage.capacity()
+            + self.avant_cr.capacity()
+            + self.edite.capacity()
+            + lignes
+            + self.lignes_apres.capacity() * std::mem::size_of::<String>()
+            + attente
+            + (self.en_attente.capacity() - self.en_attente.len())
+                * std::mem::size_of::<EnAttente>()
+    }
+
     fn afficher(&mut self, c: char) {
         self.avant_cr.clear();
         self.affichage.push(c);
@@ -761,6 +786,29 @@ fn contient_mot_entier(texte: &str, mot: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La borne que vérifie la cible de fuzzing `journal_secrets_terminal` :
+    /// une sortie massive (`cat` d'un journal de plusieurs mégaoctets, sans
+    /// saut de ligne ou avec) après une Entrée sans écho ne fait pas grossir
+    /// ce que le détecteur retient.
+    #[test]
+    fn une_sortie_massive_ne_fait_pas_grossir_la_memoire_retenue() {
+        let mut d = DetecteurSecrets::new();
+        d.entree(0, "secret\r");
+        let ligne = "x".repeat(1000);
+        for i in 0..2000 {
+            if i % 2 == 0 {
+                d.sortie(&ligne);
+            } else {
+                d.sortie(&format!("{ligne}\r\n"));
+            }
+        }
+        assert!(
+            d.octets_retenus() < 128 * 1024,
+            "{} octets retenus",
+            d.octets_retenus()
+        );
+    }
 
     /// Tape un caractère à la fois, l'écho arrivant après chaque frappe.
     fn taper_avec_echo(d: &mut DetecteurSecrets, debut_seq: u64, texte: &str) {

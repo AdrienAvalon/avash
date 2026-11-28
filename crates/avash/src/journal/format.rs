@@ -603,6 +603,23 @@ impl Ecrivain {
             .with_context(|| format!("vidage du journal {}", self.chemin.display()))
     }
 
+    /// Chiffre et écrit `lignes` telles quelles comme un lot (chaîne et
+    /// numérotation comprises), sans passer par la sérialisation des
+    /// événements : la cible de fuzzing `journal_relire` fabrique ainsi des
+    /// lots authentiques dont le clair est quelconque, pour que le lecteur
+    /// JSON Lines d'un lot soit secoué et pas seulement l'en-tête (le fuzzer
+    /// ne sait pas forger une étiquette AES-GCM). Jamais dans un binaire
+    /// publié : `cfg(fuzzing)` n'est posé que par cargo-fuzz.
+    ///
+    /// # Errors
+    /// Celles de l'écriture.
+    #[cfg(any(test, fuzzing))]
+    #[doc(hidden)]
+    pub fn ecrire_lot_brut(&mut self, lignes: &[u8]) -> Result<()> {
+        self.chiffrer_lot(lignes)?;
+        self.ecrire_file()
+    }
+
     /// L'identifiant de session, en hexadécimal : celui du nom du fichier.
     #[must_use]
     pub fn id(&self) -> &str {

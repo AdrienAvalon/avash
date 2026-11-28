@@ -82,6 +82,27 @@ doc = false
 bench = false
 
 [[bin]]
+name = "journal_relire"
+path = "fuzz_targets/journal_relire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_cles"
+path = "fuzz_targets/journal_cles.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_secrets_terminal"
+path = "fuzz_targets/journal_secrets_terminal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "clearcodec"
 path = "fuzz_targets/clearcodec.rs"
 test = false

@@ -29,8 +29,10 @@ repository = "https://github.com/AdrienAvalon/avash"
 # ci-dessous sont justifiees, pas des renoncements.
 # `cfg(coverage)` n'est posé que par cargo-llvm-cov (scripts/couverture.sh) :
 # le déclarer évite l'avertissement « cfg inattendu » partout ailleurs.
+# `cfg(fuzzing)` n'est posé que par cargo-fuzz (fuzz/) : il ouvre au fuzzing
+# quelques fabriques du journal de session, jamais dans un binaire publié.
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)", "cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

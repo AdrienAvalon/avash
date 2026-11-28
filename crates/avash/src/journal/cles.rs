@@ -648,26 +648,40 @@ fn chiffrer(json: &str, phrase: &str) -> Result<Vec<u8>> {
         bail!("phrase de passe vide");
     }
     let sel: [u8; 16] = rand::random();
+    let entete = entete_neuf(&sel);
+    let cle = deriver(phrase, &sel, M_KIO, T_PASSES, P_VOIES)?;
+    sceller(json, &entete, &cle)
+}
+
+/// Un en-tête `AVK1` aux paramètres d'Argon2 d'aujourd'hui, nonce neuf.
+fn entete_neuf(sel: &[u8; 16]) -> [u8; TAILLE_ENTETE] {
     let nonce: [u8; 12] = rand::random();
     let mut entete = [0u8; TAILLE_ENTETE];
     entete[..4].copy_from_slice(MAGIE);
-    entete[SEL].copy_from_slice(&sel);
+    entete[SEL].copy_from_slice(sel);
     entete[M].copy_from_slice(&M_KIO.to_le_bytes());
     entete[T].copy_from_slice(&T_PASSES.to_le_bytes());
     entete[P].copy_from_slice(&P_VOIES.to_le_bytes());
     entete[NONCE].copy_from_slice(&nonce);
-    let cle = deriver(phrase, &sel, M_KIO, T_PASSES, P_VOIES)?;
-    let chiffre = Aes256Gcm::new((&**cle).into())
+    entete
+}
+
+/// Chiffre le JSON du jeu sous la clé déjà dérivée, l'en-tête en données
+/// associées.
+fn sceller(json: &str, entete: &[u8; TAILLE_ENTETE], cle: &[u8; 32]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&entete[NONCE]);
+    let chiffre = Aes256Gcm::new(cle.into())
         .encrypt(
             &nonce.into(),
             Payload {
                 msg: json.as_bytes(),
-                aad: &entete,
+                aad: entete,
             },
         )
         .map_err(|_| anyhow!("chiffrement du jeu de clés impossible"))?;
     let mut sortie = Vec::with_capacity(TAILLE_ENTETE + chiffre.len());
-    sortie.extend_from_slice(&entete);
+    sortie.extend_from_slice(entete);
     sortie.extend_from_slice(&chiffre);
     Ok(sortie)
 }
@@ -679,6 +693,14 @@ fn lire_u32(donnees: &[u8], r: std::ops::Range<usize>) -> u32 {
 }
 
 fn dechiffrer(donnees: &[u8], phrase: &str) -> Result<Zeroizing<String>> {
+    let (m, t, p) = parametres_lus(donnees)?;
+    let cle = deriver(phrase, &donnees[SEL], m, t, p)?;
+    ouvrir(donnees, &cle)
+}
+
+/// Les paramètres d'Argon2 d'un en-tête `AVK1`, vérifiés avant toute
+/// dérivation : ils sont choisis par qui a fabriqué le fichier.
+fn parametres_lus(donnees: &[u8]) -> Result<(u32, u32, u32)> {
     if donnees.len() < TAILLE_ENTETE + TAILLE_ETIQUETTE || &donnees[..4] != MAGIE {
         bail!("ce n'est pas un fichier de clés du journal d'Avash (AVK1)");
     }
@@ -693,11 +715,15 @@ fn dechiffrer(donnees: &[u8], phrase: &str) -> Result<Zeroizing<String>> {
     {
         bail!("paramètres Argon2 hors des bornes acceptées (m = {m} Kio, t = {t}, p = {p})");
     }
-    let cle = deriver(phrase, &donnees[SEL], m, t, p)?;
+    Ok((m, t, p))
+}
+
+/// Déchiffre un `AVK1` dont l'en-tête est déjà vérifié, sous la clé dérivée.
+fn ouvrir(donnees: &[u8], cle: &[u8; 32]) -> Result<Zeroizing<String>> {
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&donnees[NONCE]);
     let clair = Zeroizing::new(
-        Aes256Gcm::new((&**cle).into())
+        Aes256Gcm::new(cle.into())
             .decrypt(
                 &nonce.into(),
                 Payload {
@@ -711,4 +737,50 @@ fn dechiffrer(donnees: &[u8], phrase: &str) -> Result<Zeroizing<String>> {
     );
     let texte = std::str::from_utf8(&clair).context("jeu de clés déchiffré illisible")?;
     Ok(Zeroizing::new(texte.to_owned()))
+}
+
+/// Les lecteurs du jeu de clés, ouverts à la cible de fuzzing `journal_cles`
+/// (et aux tests). Le JSON du jeu n'est pas authentifié quand il vient du
+/// trousseau, et un `AVK1` d'import vient de n'importe où. Argon2 (64 Mio par
+/// essai) rendrait le fuzzing inutile : ces fonctions prennent la clé déjà
+/// dérivée, et la dérivation elle-même n'est pas de notre code. Jamais dans
+/// un binaire publié : `cfg(fuzzing)` n'est posé que par cargo-fuzz.
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod pour_fuzzing {
+    use super::{JeuDeCles, Result, Zeroizing};
+
+    /// [`super::depuis_json`] : le JSON d'un jeu, validé.
+    ///
+    /// # Errors
+    /// JSON invalide ou jeu incohérent.
+    pub fn jeu_depuis_json(json: &str) -> Result<JeuDeCles> {
+        super::depuis_json(json)
+    }
+
+    /// [`super::en_json`] : le JSON d'un jeu.
+    #[must_use]
+    pub fn jeu_en_json(jeu: &JeuDeCles) -> Zeroizing<String> {
+        super::en_json(jeu)
+    }
+
+    /// Un `AVK1` lu comme à l'import, la dérivation de la phrase remplacée
+    /// par `cle` : en-tête et bornes, déchiffrement, UTF-8, JSON.
+    ///
+    /// # Errors
+    /// Celles de l'import.
+    pub fn ouvrir_avk1(donnees: &[u8], cle: &[u8; 32]) -> Result<JeuDeCles> {
+        super::parametres_lus(donnees)?;
+        super::depuis_json(&super::ouvrir(donnees, cle)?)
+    }
+
+    /// Un `AVK1` authentique de `json` sous `cle`, aux paramètres
+    /// d'aujourd'hui : le contenu chiffré est alors celui du fuzzer.
+    ///
+    /// # Errors
+    /// Le chiffrement refusé.
+    pub fn sceller_avk1(json: &str, cle: &[u8; 32]) -> Result<Vec<u8>> {
+        let sel: [u8; 16] = rand::random();
+        super::sceller(json, &super::entete_neuf(&sel), cle)
+    }
 }

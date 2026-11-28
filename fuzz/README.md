@@ -18,6 +18,9 @@ fuzzing va plus loin, plus longtemps.
 | `reg_query` | la sortie de `reg query` (registre Windows) | idem |
 | `mobaxterm_ini` | `MobaXterm.ini` (`#109#` SSH, `#91#` bureaux RDP) | idem, et un bureau a un nom, un hôte, un port non nul |
 | `asciicast` | un enregistrement asciicast v2 | aucune panique ; jamais plus d'événements que de lignes |
+| `journal_relire` | un journal de session `.avj` relu sous une clé fixe : tel quel (en-tête, longueurs de lot, troncature, altération), ou coupé aux octets `0xFF` en lots authentiques dont le clair est celui du fuzzer (lecteur JSON Lines, contrôles de `end`) | aucune panique ; jamais plus d'événements que de lignes au clair ; « intacte » seulement avec un `end` final ; un en-tête authentique n'est jamais une erreur, seulement un état |
+| `journal_cles` | le jeu de clés du journal : un `AVK1` (`keys.avk`, export) ou le JSON que garde le trousseau, lu derrière une clé déjà dérivée (Argon2id à 64 Mio par essai rendrait le fuzzing inutile) | aucune panique ; un jeu accepté a sa courante dans la liste, des identifiants uniques, et refait l'aller-retour par son JSON à l'identique |
+| `journal_secrets_terminal` | un entrelacement quelconque de frappes et de sortie passé au repérage des mots de passe tapés (`DetecteurSecrets`), puis `fin` | aucune panique ; chaque plage tient dans les frappes qu'elle désigne ; la mémoire retenue reste bornée par une constante et le plus gros bloc, jamais par la durée de la session |
 | `clearcodec` | deux images ClearCodec (MS-RDPEGFX 2.2.4.1) décodées à la suite par le même décodeur : couches résiduelle, bandes et sous-codecs (brut, NSCodec, RLEX), caches de glyphes et de barres | aucune panique ; une image acceptée a exactement `largeur × hauteur × 4` octets |
 | `rlgr` | un flux RLGR (MS-RDPRFX 3.1.8.1.7.3) décodé par le décodeur rapide porté et par l'original gardé comme référence (`rlgr_reference`), en RLGR1 ou RLGR3, vers une sortie jusqu'à 65 535 coefficients | même verdict et mêmes coefficients écrits ; aucune panique |
 | `vnc_serveur` | le flux entier d'un serveur VNC (version, sécurité, initialisation, mises à jour Raw, ZRLE, CopyRect, taille de bureau, presse-papiers), lu par le client `vnc-rs` porté | aucune panique, aucune allocation dictée par le serveur au-delà de la borne ; une image acceptée a exactement ses pixels |
@@ -30,6 +33,7 @@ rustup toolchain install nightly --profile minimal
 cargo install cargo-fuzz --version 0.13.2 --locked
 
 ./fuzz.sh                 # chaque cible 60 s, depuis les graines
+./fuzz.sh journal_relire  # seulement celle-là (plusieurs noms possibles)
 DUREE=600 ./fuzz.sh       # plus longtemps
 cd fuzz && cargo +nightly fuzz run config_ssh corpus/config_ssh seeds/config_ssh   # une seule
 cd fuzz && cargo +nightly fuzz run egfx_progressif corpus/egfx_progressif seeds/egfx_progressif --fuzz-dir rdp   # processus RDP
