@@ -119,6 +119,9 @@ const LIGNE_MAX: usize = 4096;
 const APRES_ENTREE_MAX: usize = 4096;
 /// Taille maximale de la ligne affichée virtuelle (on garde la queue).
 const AFFICHAGE_MAX: usize = 16 * 1024;
+/// Lignes en attente dont la place est gardée d'un verdict à l'autre : au
+/// delà, elle est rendue (collage de milliers de lignes).
+const EN_ATTENTE_GARDEES: usize = 16;
 
 /// Intervalle d'octets tapés à marquer comme secret.
 ///
@@ -695,6 +698,12 @@ impl DetecteurSecrets {
                 secrets.push(ligne.plage);
             }
         }
+        // Un collage de 64 Kio fait de lignes courtes laisse des dizaines de
+        // milliers de lignes en attente : `drain` les vide sans rendre leur
+        // place, qui restait prise (plusieurs mégaoctets) jusqu'à la
+        // fermeture de l'onglet. Vu en écrivant la cible de fuzzing
+        // `journal_secrets_terminal`, qui borne la mémoire retenue.
+        self.en_attente.shrink_to(EN_ATTENTE_GARDEES);
         secrets
     }
 }
@@ -791,6 +800,20 @@ mod tests {
     /// une sortie massive (`cat` d'un journal de plusieurs mégaoctets, sans
     /// saut de ligne ou avec) après une Entrée sans écho ne fait pas grossir
     /// ce que le détecteur retient.
+    /// Vu en écrivant la cible de fuzzing `journal_secrets_terminal` : la
+    /// place des lignes d'un grand collage restait prise après leur verdict.
+    #[test]
+    fn un_grand_collage_rend_sa_place_apres_le_verdict() {
+        let mut d = DetecteurSecrets::new();
+        d.entree(0, &"a\r".repeat(30_000));
+        d.entree(1, "b");
+        assert!(
+            d.octets_retenus() < 16 * 1024,
+            "{} octets retenus",
+            d.octets_retenus()
+        );
+    }
+
     #[test]
     fn une_sortie_massive_ne_fait_pas_grossir_la_memoire_retenue() {
         let mut d = DetecteurSecrets::new();
