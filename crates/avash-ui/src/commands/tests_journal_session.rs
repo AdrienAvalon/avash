@@ -339,8 +339,9 @@ async fn une_saisie_sans_echo_produit_un_evenement_secret_no_echo() {
 /// écrit. Ce rejeu n'a de sens que si sa numérotation des `in` est celle du
 /// journal vivant : sur une vraie session (écho d'un vrai terminal, `read
 /// -s`, frappes envoyées par `pty_write`), les plages relues et recalculées
-/// sont exactement celles que le journal a notées, et la commande qui suit
-/// le mot de passe est retirée des documents.
+/// sont exactement celles que le journal a notées ; la commande qui suit le
+/// mot de passe, sur sa propre ligne, reste (règle de la ligne, relecture de
+/// la tâche 2).
 #[tokio::test]
 async fn les_plages_relues_sont_celles_du_journal_vivant() {
     use avash::journal::doc::lecture::{ResumeSession, SessionLue};
@@ -409,7 +410,7 @@ async fn les_plages_relues_sont_celles_du_journal_vivant() {
             .iter()
             .map(|e| (e.commande.as_deref(), e.retiree_secret))
             .collect::<Vec<_>>(),
-        [(Some("read -s"), false), (Some("echo fini"), true)]
+        [(Some("read -s"), false), (Some("echo fini"), false)]
     );
 }
 

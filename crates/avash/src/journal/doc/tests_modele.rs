@@ -269,12 +269,13 @@ fn un_secret_dont_le_verdict_manque_est_recalcule() {
 }
 
 /// Même cas, mais la session a continué et le `secret` s'est perdu (un
-/// journal abîmé, écrit avant le correctif de la phase 1) : la commande
-/// suivante, dont les frappes comprennent le mot de passe, est retirée ;
-/// fermé par défaut, mieux vaut une commande de trop retirée qu'un mot de
-/// passe dans la procédure.
+/// journal abîmé, écrit avant le correctif de la phase 1). La plage est
+/// recalculée ; la commande suivante n'est pas sur la ligne du mot de passe
+/// (règle de la ligne, relecture de la tâche 2) : elle reste, avec son code.
+/// Avant, tout ce qui était tapé depuis la `cmd` précédente comptait, et
+/// chaque commande qui suivait un mot de passe `sudo` disparaissait.
 #[test]
-fn une_commande_dont_les_frappes_touchent_un_secret_recalcule_est_retiree() {
+fn la_commande_qui_suit_un_secret_recalcule_est_gardee() {
     let mut evts = vec![invite()];
     evts.push(entree(1, "read -s\r"));
     evts.push(sortie(1, "read -s\r\n"));
@@ -292,32 +293,37 @@ fn une_commande_dont_les_frappes_touchent_un_secret_recalcule_est_retiree() {
             .iter()
             .map(|e| (e.commande.as_deref(), e.retiree_secret))
             .collect::<Vec<_>>(),
-        [(Some("read -s"), false), (Some("echo fini"), true)]
+        [(Some("read -s"), false), (Some("echo fini"), false)]
     );
-    // L'audit garde la commande et son code : le modèle ne les efface pas.
     assert_eq!(s.etapes[1].code, Some(0));
+    assert_eq!(s.etapes[1].sortie, ["fini"]);
+    ne_contient_pas(&s, "hunter2");
 }
 
-/// Une plage enregistrée (secret injecté par Avash) compte autant qu'une
-/// plage recalculée, et figure dans `plages_secretes`.
+/// Une plage enregistrée (secret injecté par Avash au milieu d'une ligne,
+/// trop court pour être cherché partout) compte autant qu'une plage
+/// recalculée : la commande dont la ligne la contient est retirée, la
+/// suivante reste.
 #[test]
 fn une_plage_enregistree_retire_la_commande_qui_la_touche() {
     let mut evts = vec![invite()];
-    // `in` 0, 1 et 2 : « s », « u », l'Entrée.
-    taper(&mut evts, 1, "su");
-    evts.push(cmd(2, "su", None));
-    evts.push(sortie(3, "Password: "));
-    // `in` 3 : le mot de passe injecté, suivi de son `secret` « injected ».
-    evts.push(entree(4, "s3cr3t-Mdp"));
+    // `in` 0 : le début de la ligne, tapé.
+    evts.push(entree(1, "mysql -p"));
+    evts.push(sortie(1, "mysql -p"));
+    // `in` 1 : le mot de passe injecté, suivi de son `secret` « injected ».
+    evts.push(entree(2, "Zx9"));
     let injecte = PlageSecrete {
-        from_seq: 3,
+        from_seq: 1,
         from_byte: 0,
-        to_byte: 10,
+        to_byte: 3,
         origine: OrigineSecret::Injected,
     };
     evts.push(secret(injecte));
-    evts.push(entree(4, "\r"));
-    evts.push(sortie(5, "\r\n# "));
+    evts.push(sortie(2, "Zx9"));
+    evts.push(entree(3, " base\r"));
+    evts.push(sortie(3, " base\r\nmysql>"));
+    evts.push(cmd(4, "mysql -pZx9 base", None));
+    evts.push(sortie(5, "\r\nada@srv:~$ "));
     taper(&mut evts, 6, "id");
     evts.push(cmd(7, "id", None));
     let s = etapes(&session(evts));
@@ -331,7 +337,7 @@ fn une_plage_enregistree_retire_la_commande_qui_la_touche() {
             .iter()
             .map(|e| e.retiree_secret)
             .collect::<Vec<_>>(),
-        [false, true]
+        [true, false]
     );
 }
 
@@ -394,7 +400,7 @@ fn une_sortie_qui_montre_un_secret_retire_son_etape() {
             .collect::<Vec<_>>(),
         [
             ("read -p Password: x", true),
-            ("uname", true), // ses frappes suivent le mot de passe
+            ("uname", false), // sa ligne suit celle du mot de passe
             ("history", true),
             ("date", false),
         ]
@@ -541,13 +547,17 @@ fn la_numerotation_rejouee_est_celle_du_journal_vivant() {
     assert_eq!(plages_recalculees(&evts), enregistrees);
     let s = etapes(&session(evts));
     assert_eq!(s.plages_secretes.len(), enregistrees.len());
+    // `ls` est sur sa propre ligne, après celles du mot de passe et de la
+    // clé : elle reste.
     assert_eq!(
         s.etapes
             .iter()
             .map(|e| e.retiree_secret)
             .collect::<Vec<_>>(),
-        [false, true]
+        [false, false]
     );
+    ne_contient_pas(&s, "hunter2");
+    ne_contient_pas(&s, "abcdefgh");
 }
 
 /// Une plage qui déborde des frappes relues (la fin du journal est perdue)
@@ -638,7 +648,7 @@ fn un_code_court_en_echo_retire_seulement_l_etape_de_son_invite() {
             .iter()
             .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
             .collect::<Vec<_>>(),
-        [("pinentry", true), ("id", true), ("ss -l", false)]
+        [("pinentry", true), ("id", false), ("ss -l", false)]
     );
 }
 
@@ -653,4 +663,388 @@ fn un_esc_qui_interrompt_une_osc_ouvre_la_sequence_suivante() {
     evts.push(cmd(3, "ls", None));
     evts.push(invite());
     assert_eq!(etapes(&session(evts)).etapes[0].sortie, ["rouge"]);
+}
+
+/// Une ligne tapée **avec écho** à une invite reconnue (`PIN: 813`,
+/// une invite de mot de passe suivie du mot tapé) : sans OSC 133, le front la lit à l'écran et en
+/// note une `cmd` (`813`). Cette `cmd` arrive par une commande Tauri, l'`in`
+/// de l'Entrée suivante par une autre, sans ordre garanti : `avant` dit si
+/// la `cmd` est notée avant que la ligne suivante (`ls`) ne parte, ou après.
+fn ligne_en_echo_a_une_invite(invite_secrete: &str, saisie: &str, avant: bool) -> SessionEtapes {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "pinentry");
+    evts.push(cmd(2, "pinentry", None));
+    evts.push(sortie(3, invite_secrete));
+    for c in saisie.chars() {
+        evts.push(entree(4, &c.to_string()));
+        evts.push(sortie(4, &c.to_string()));
+    }
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\r\nOK\r\nada@srv:~$ "));
+    if avant {
+        evts.push(cmd(6, saisie, None));
+    }
+    for c in ["l", "s"] {
+        evts.push(entree(7, c));
+        evts.push(sortie(7, c));
+    }
+    evts.push(entree(7, "\r"));
+    if !avant {
+        evts.push(cmd(8, saisie, None));
+    }
+    evts.push(sortie(8, "\r\nfichier\r\n"));
+    evts.push(cmd(9, "ls", None));
+    evts.push(invite());
+    etapes(&session(evts))
+}
+
+/// Relecture de la tâche 2 : la `cmd` d'une ligne tapée en écho à une invite
+/// est retirée dans les deux ordres, pour un code court comme pour un mot de
+/// passe ; `ls`, sur sa propre ligne, reste. Avec la seule règle de la ligne,
+/// la `cmd` `813` notée après l'Entrée de `ls` aurait pris la ligne `ls`, et
+/// gardé `813` en clair (moins de 4 caractères : pas cherché partout).
+#[test]
+fn la_commande_d_une_ligne_en_echo_a_une_invite_est_retiree_dans_les_deux_ordres() {
+    for (invite_secrete, saisie) in [("PIN: ", "813"), ("Password: ", "Tr0ub4dor")] {
+        for avant in [true, false] {
+            let s = ligne_en_echo_a_une_invite(invite_secrete, saisie, avant);
+            assert!(
+                s.plages_secretes
+                    .iter()
+                    .any(|p| p.origine == OrigineSecret::Prompt),
+                "{saisie} {avant} : {:?}",
+                s.plages_secretes
+            );
+            let vues: Vec<(&str, bool)> = s
+                .etapes
+                .iter()
+                .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+                .collect();
+            assert!(
+                vues.contains(&(saisie, true)),
+                "{saisie} {avant} : {vues:?}"
+            );
+            assert!(vues.contains(&("ls", false)), "{saisie} {avant} : {vues:?}");
+            ne_contient_pas(&s, saisie);
+        }
+    }
+}
+
+/// Relecture de la tâche 2 : liaison lente. Un code court est tapé à une
+/// invite reconnue, Entrée, puis `ls` est tapé avant que l'écho du code ne
+/// revienne : `813\r\n` tombe dans la sortie de `ls`. La zone d'écho du
+/// secret va jusqu'à la première ligne non vide après son Entrée, quelle que
+/// soit l'étape : celle de `ls` montre le code, elle est retirée.
+#[test]
+fn un_echo_tardif_dans_l_etape_suivante_la_retire() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "pinentry");
+    evts.push(cmd(2, "pinentry", None));
+    evts.push(sortie(3, "PIN: "));
+    for c in ["8", "1", "3", "\r", "l", "s", "\r"] {
+        evts.push(entree(4, c));
+    }
+    evts.push(sortie(5, "813\r\nOK\r\nada@srv:~$ ls\r\nfichier\r\n"));
+    evts.push(cmd(6, "ls", None));
+    evts.push(invite());
+    let s = etapes(&session(evts));
+    assert_ne!(s.plages_secretes, []);
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [("pinentry", false), ("ls", true)]
+    );
+    ne_contient_pas(&s, "813");
+}
+
+/// Une note de perte (« N events lost ») entre le début de la ligne d'une
+/// commande et la commande suivante la retire, fermé par défaut : la note
+/// arrive au vidage, après ce qui a été perdu. Une commande dont la ligne
+/// commence après la note reste.
+#[test]
+fn une_perte_d_evenements_retire_la_commande_qu_elle_peut_toucher() {
+    let perte = |t| Evenement::Note {
+        t,
+        text: "3 events lost".into(),
+    };
+    let mut evts = vec![invite()];
+    evts.push(entree(1, "l"));
+    evts.push(perte(1));
+    evts.push(entree(1, "s"));
+    evts.push(entree(1, "\r"));
+    evts.push(sortie(1, "ls\r\n"));
+    evts.push(cmd(2, "ls", None));
+    evts.push(invite());
+    taper(&mut evts, 3, "pwd");
+    evts.push(cmd(4, "pwd", None));
+    evts.push(perte(5));
+    evts.push(invite());
+    taper(&mut evts, 6, "id");
+    evts.push(cmd(7, "id", None));
+    // Une note qui n'est pas une perte ne retire rien.
+    evts.push(Evenement::Note {
+        t: 8,
+        text: "recording resumed".into(),
+    });
+    let s = etapes(&session(evts));
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [("ls", true), ("pwd", true), ("id", false)]
+    );
+}
+
+/// Une session tronquée : la relecture s'arrête au premier lot manquant, et
+/// le `secret` « injected » d'un mot de passe envoyé par Avash (le seul
+/// qu'on ne sait pas recalculer) a pu partir avec la fin. Il suit ses `in`
+/// dans la même file : s'il manque, tout ce qui suivait manque, et ces `in`
+/// sont en queue, hors de toute étape. Même en écho, le mot de passe
+/// n'apparaît dans aucune étape.
+#[test]
+fn une_session_tronquee_ne_montre_pas_un_secret_injecte_sans_son_verdict() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "su");
+    evts.push(cmd(2, "su", None));
+    evts.push(sortie(3, "mot de passe ? "));
+    // Coupé ici : l'`in` injecté est écrit, son `secret` ne l'est pas.
+    evts.push(entree(4, "Inj3ct3-P4ss\r"));
+    let mut s = session(evts);
+    s.resume.etat = Etat::Tronquee;
+    let s = etapes(&s);
+    assert_eq!(commandes(&s), [Some("su")]);
+    ne_contient_pas(&s, "Inj3ct3");
+    assert!(
+        s.etapes
+            .iter()
+            .all(|e| !e.sortie.concat().contains("Inj3ct3")),
+        "{:?}",
+        s.etapes
+    );
+}
+
+/// Les flèches en mode application (SS3, `ESC O A`) et en mode normal
+/// (`ESC [ D`) ne laissent pas de lettre dans le texte d'une saisie ; un ESC
+/// d'une autre forme (Alt+touche) est ignoré seul, comme dans le détecteur.
+#[test]
+fn le_texte_d_une_saisie_avale_les_touches_flechees() {
+    use super::modele::textes_edites;
+    let texte = |octets: &str| -> Vec<String> {
+        textes_edites(octets.as_bytes())
+            .iter()
+            .map(|t| t.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(texte("ab\x1bOAcd"), ["abcd"]);
+    assert_eq!(texte("x\x1b[1;5Dy\r"), ["xy"]);
+    assert_eq!(texte("\x1bbmot"), ["bmot"]);
+    assert_eq!(texte("abc\x7f\x7fz\rsuite\x15ok"), ["az", "ok"]);
+}
+
+/// Relecture de la tâche 2, ordre le plus défavorable : la `cmd` de
+/// `pinentry` elle-même est notée en retard, après l'Entrée du code ; puis
+/// celle du code après l'Entrée de `ls`. Le code est avant la `cmd`
+/// précédente (repli « depuis la `cmd` précédente » aveugle) et avant son
+/// ancre (règle 3 aveugle si elle partait de l'ancre) : les deux partent de
+/// la ligne de la commande précédente.
+#[test]
+fn une_invite_notee_en_retard_ne_laisse_pas_passer_le_code() {
+    let mut evts = vec![invite()];
+    for c in "pinentry".chars() {
+        evts.push(entree(1, &c.to_string()));
+        evts.push(sortie(1, &c.to_string()));
+    }
+    evts.push(entree(1, "\r"));
+    evts.push(sortie(1, "\r\nPIN: "));
+    for c in ["8", "1", "3"] {
+        evts.push(entree(2, c));
+        evts.push(sortie(2, c));
+    }
+    evts.push(entree(2, "\r"));
+    evts.push(cmd(3, "pinentry", None));
+    evts.push(sortie(3, "\r\nada@srv:~$ "));
+    for c in ["l", "s", "\r"] {
+        evts.push(entree(4, c));
+    }
+    evts.push(cmd(5, "813", None));
+    evts.push(sortie(5, "ls\r\nfichier\r\n"));
+    evts.push(cmd(6, "ls", None));
+    evts.push(invite());
+    let s = etapes(&session(evts));
+    let vues: Vec<(&str, bool)> = s
+        .etapes
+        .iter()
+        .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+        .collect();
+    assert!(vues.contains(&("813", true)), "{vues:?}");
+    ne_contient_pas(&s, "813");
+}
+
+/// Un secret court injecté au milieu d'une ligne, dont la `cmd` est notée
+/// après l'Entrée de la ligne suivante : la commande ne finit ni par la
+/// ligne qu'on lui attacherait (`id`) ni par le secret. Seul le repli fermé
+/// (tout depuis la ligne de la commande précédente) la retire.
+#[test]
+fn une_commande_notee_apres_l_entree_suivante_reprend_ce_qui_precede() {
+    let mut evts = vec![invite()];
+    evts.push(entree(1, "mysql -p"));
+    evts.push(sortie(1, "mysql -p"));
+    evts.push(entree(2, "Zx9"));
+    evts.push(secret(PlageSecrete {
+        from_seq: 1,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Injected,
+    }));
+    evts.push(sortie(2, "Zx9"));
+    evts.push(entree(3, " base\r"));
+    evts.push(sortie(3, " base\r\nmysql> "));
+    for c in ["i", "d", "\r"] {
+        evts.push(entree(4, c));
+        evts.push(sortie(4, if c == "\r" { "\r\n" } else { c }));
+    }
+    evts.push(cmd(5, "mysql -pZx9 base", None));
+    evts.push(cmd(6, "id", None));
+    let s = etapes(&session(evts));
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [("mysql -pZx9 base", true), ("id", false)]
+    );
+}
+
+/// Deux `cmd` notées en retard l'une derrière l'autre : celle de `echo a`
+/// après l'Entrée de la ligne `mysql`, celle de `mysql` après l'Entrée de
+/// `id`. Rapprochées par leur rang, chacune aurait pris la ligne d'une autre
+/// et `Zx9` (injecté, trop court pour être cherché partout) serait resté en
+/// clair. Chaque `cmd` est rapprochée de la ligne dont le texte la termine.
+#[test]
+fn des_commandes_notees_en_retard_retrouvent_leur_ligne() {
+    let mut evts = vec![invite()];
+    let ligne = |evts: &mut Vec<Evenement>, t, texte: &str| {
+        for c in texte.chars() {
+            evts.push(entree(t, &c.to_string()));
+            evts.push(sortie(t, &c.to_string()));
+        }
+    };
+    ligne(&mut evts, 1, "echo a");
+    evts.push(entree(1, "\r"));
+    evts.push(sortie(1, "\r\na\r\n$ "));
+    ligne(&mut evts, 2, "mysql -p");
+    evts.push(entree(3, "Zx9"));
+    evts.push(secret(PlageSecrete {
+        from_seq: 7 + 8,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Injected,
+    }));
+    evts.push(sortie(3, "Zx9"));
+    ligne(&mut evts, 3, " base");
+    evts.push(entree(3, "\r"));
+    evts.push(cmd(4, "echo a", None));
+    evts.push(sortie(4, "\r\nmysql> "));
+    ligne(&mut evts, 5, "id");
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\r\n"));
+    evts.push(cmd(6, "mysql -pZx9 base", None));
+    evts.push(cmd(7, "id", None));
+    let s = etapes(&session(evts));
+    assert!(
+        s.plages_secretes
+            .iter()
+            .any(|p| p.origine == OrigineSecret::Injected && p.from_seq == 15),
+        "{:?}",
+        s.plages_secretes
+    );
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [("echo a", false), ("mysql -pZx9 base", true), ("id", false)]
+    );
+}
+
+/// L'écho d'un code, imprimé en retard par le programme qui l'a lu, tombe
+/// dans la sortie de la commande suivante alors que celle-ci a eu son écho à
+/// temps (elle n'est pas un secret pour le détecteur). La zone d'écho du
+/// code, qui va jusqu'à la première ligne non vide après son Entrée, couvre
+/// cette sortie : l'étape est retirée.
+#[test]
+fn un_echo_tardif_apres_une_commande_blanchie_la_retire() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "pinentry");
+    evts.push(cmd(2, "pinentry", None));
+    evts.push(sortie(3, "PIN: "));
+    for c in ["8", "1", "3", "\r"] {
+        evts.push(entree(4, c));
+    }
+    // Le programme rend la main sans avoir encore affiché le code.
+    evts.push(sortie(4, "\r\nada@srv:~$ "));
+    for c in ["l", "s"] {
+        evts.push(entree(5, c));
+        evts.push(sortie(5, c));
+    }
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(6, "\r\n813\r\nfichier\r\n"));
+    evts.push(cmd(7, "ls", None));
+    evts.push(invite());
+    let s = etapes(&session(evts));
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [("pinentry", false), ("ls", true)]
+    );
+    ne_contient_pas(&s, "813");
+}
+
+/// Une ligne complétée par Tab (`ba<Tab>` devient `base` à l'écran) avec un
+/// secret court injecté au milieu : la commande lue à l'écran ne finit par
+/// le texte d'aucune ligne tapée. Le repli fermé reprend tout ce qui suit la
+/// commande précédente, et la retire.
+#[test]
+fn une_ligne_completee_par_tab_retombe_sur_le_repli_ferme() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "id");
+    evts.push(cmd(2, "id", None));
+    evts.push(invite());
+    for c in "mysql -p".chars() {
+        evts.push(entree(3, &c.to_string()));
+        evts.push(sortie(3, &c.to_string()));
+    }
+    evts.push(entree(4, "Zx9"));
+    evts.push(secret(PlageSecrete {
+        from_seq: 11,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Injected,
+    }));
+    evts.push(sortie(4, "Zx9"));
+    for c in [" ", "b", "a", "\t"] {
+        evts.push(entree(5, c));
+        evts.push(sortie(5, if c == "\t" { "se" } else { c }));
+    }
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\r\nmysql> "));
+    evts.push(cmd(6, "mysql -pZx9 base", None));
+    let s = etapes(&session(evts));
+    assert!(
+        s.plages_secretes.iter().any(|p| p.from_seq == 11),
+        "{:?}",
+        s.plages_secretes
+    );
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref().unwrap_or(""), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [("id", false), ("mysql -pZx9 base", true)]
+    );
 }
