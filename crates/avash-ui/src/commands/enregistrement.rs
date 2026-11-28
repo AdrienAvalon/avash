@@ -151,6 +151,9 @@ pub async fn pty_close<R: tauri::Runtime>(
         // l'enregistrement pour récupérer une erreur de vidage éventuelle,
         // plutôt que de laisser le `Drop` du `BufWriter` l'avaler.
         finaliser_enregistrement(&app, id, &h.enregistreur);
+        // Le journal de session se clôt avec l'onglet (« closed ») ; le
+        // relais, qui finit ensuite, le trouvera déjà clos.
+        crate::journal_session::clore(&app, &h.journal, crate::journal_session::RAISON_FERMETURE);
         // into_inner() echoue si le mutex a ete empoisonne par un panic
         // ailleurs. Fermer un onglet ne doit jamais planter pour autant :
         // on recupere la valeur malgre l'empoisonnement.

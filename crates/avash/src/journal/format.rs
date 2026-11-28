@@ -642,6 +642,27 @@ impl Ecrivain {
     pub fn evenements_perdus(&self) -> u64 {
         self.perdus
     }
+
+    /// L'instant d'ouverture, origine des champs `t` : un appelant qui note
+    /// ses événements avec leur heure (`millis_depuis`) part du même zéro que
+    /// l'`end` de l'écrivain.
+    #[must_use]
+    pub fn depart(&self) -> Instant {
+        self.depart
+    }
+
+    /// Une copie du descripteur du fichier, pour rendre durable ce qui est
+    /// écrit **sans tenir l'écrivain** : le scellement d'un journal vivant
+    /// (toutes les 60 s) vide l'écrivain sous le verrou de l'onglet, relève
+    /// son sceau, puis synchronise par cette copie une fois le verrou rendu.
+    /// `sync_data` peut prendre des centaines de millisecondes sur un disque
+    /// chargé, et la frappe suivante attendrait ce verrou (branchement des
+    /// sessions, tâche 5). `None` sur un écrivain injecté (tests), ou si le
+    /// système refuse la copie.
+    #[must_use]
+    pub fn descripteur_de_synchronisation(&self) -> Option<std::fs::File> {
+        self.synchro.as_ref().and_then(|f| f.try_clone().ok())
+    }
 }
 
 /// Les chemins synchronisés (fichiers et répertoires), pour que les tests

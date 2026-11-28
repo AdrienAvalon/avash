@@ -108,8 +108,14 @@ outils-de-test = ["dep:bytes"]
 [target.'cfg(windows)'.dependencies]
 pageant = "0.2.5"
 # `TCP_MAXRT` sur la socket d'une session (FI-3), que socket2 n'expose pas.
-# Même version que celle que socket2 tire déjà sous Windows.
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+# Même version que celle que socket2 tire déjà sous Windows. `Win32_System_Time`
+# (et `Win32_Foundation`, qui porte `SYSTEMTIME`) : le décalage horaire local du
+# journal de session (`journal::decalage_local_minutes`), sans caisse de dates.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_System_Time",
+] }
 # Le trousseau Windows range ses identifiants en persistance « Enterprise »
 # (itinérante) si on ne lui dit rien ; `keyring` n'expose ni les modificateurs
 # ni la recherche, son cœur si (audit du 27 novembre 2026, WI-11). Même version

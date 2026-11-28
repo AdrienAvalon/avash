@@ -31,6 +31,11 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod tests_reseau;
+// Unix seulement, pour la même raison que `tests_reseau` : le serveur SSH en
+// mémoire du cœur.
+#[cfg(test)]
+#[cfg(unix)]
+mod tests_journal_session;
 
 pub use choix_locaux::*;
 pub use cles::*;

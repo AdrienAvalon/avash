@@ -812,7 +812,16 @@ use tauri::Manager as _;
 /// (C-couv-8) : `rdp.rs` avait son propre `app_de_test`, qui ne gérait que
 /// `RdpStore`, et chaque nouveau module de test recopiait l'état factice.
 pub(crate) fn app_de_test() -> tauri::App<tauri::test::MockRuntime> {
+    app_de_test_avec(crate::journal_session::JournalSessions::inactif())
+}
+
+/// `app_de_test` avec un journal de session choisi : inactif partout ailleurs
+/// (aucun fil, aucun fichier), réel dans `tests_journal_session`.
+pub(crate) fn app_de_test_avec(
+    journal: crate::journal_session::JournalSessions,
+) -> tauri::App<tauri::test::MockRuntime> {
     tauri::test::mock_builder()
+        .manage(journal)
         .manage(SessionStore::default())
         .manage(TunnelStore::default())
         .manage(TransfertsStore::default())
@@ -854,6 +863,7 @@ pub(crate) fn poignee_avec_clavier(
         label: "h".into(),
         cible: ("h".into(), 22, "u".into()),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
+        journal: crate::journal_session::JournalOnglet::default(),
     };
     (h, clavier)
 }
@@ -1177,7 +1187,7 @@ async fn le_pump_ferme_l_onglet_avant_le_disconnect_bloque() {
 #[tokio::test]
 async fn ecrire_dans_une_session_inconnue_est_une_erreur() {
     let app = app_de_test();
-    let e = pty_write(app.state::<SessionStore>(), 9, "ls".into())
+    let e = pty_write(app.state::<SessionStore>(), 9, "ls".into(), None)
         .await
         .unwrap_err();
     assert!(e.contains("inconnue"), "{e}");
@@ -1248,7 +1258,7 @@ async fn le_pump_retire_l_enregistreur_sur_ecriture_refusee() {
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
     tx.send(b"bonjour\r\n".to_vec()).await.unwrap();
     drop(tx); // ferme le canal : le pump s'arrête après avoir traité l'octet
-    relayer_sortie(app.handle(), 1, rx, slot.clone()).await;
+    relayer_sortie(app.handle(), 1, rx, slot.clone(), std::sync::Arc::default()).await;
     assert!(
         slot.lock().unwrap().is_none(),
         "un refus d'écriture doit retirer l'enregistreur du magasin"
@@ -1387,6 +1397,7 @@ pub(crate) fn poignee_scp_annulable(epoch: u64) -> SessionHandle {
         label: "src".into(),
         cible: ("s".into(), 22, "u".into()),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
+        journal: crate::journal_session::JournalOnglet::default(),
     }
 }
 
@@ -1460,6 +1471,7 @@ async fn une_copie_directe_terminee_ne_reste_pas_annulable() {
         label: "src".into(),
         cible: ("s".into(), 22, "u".into()),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
+        journal: crate::journal_session::JournalOnglet::default(),
     };
     enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
     enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
@@ -1649,7 +1661,14 @@ fn relais_de_test(app: &tauri::App<tauri::test::MockRuntime>) -> RelaisDeTest {
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
     let h = app.handle().clone();
     let tache = tokio::spawn(async move {
-        relayer_sortie(&h, 1, rx, std::sync::Arc::new(Mutex::new(None))).await;
+        relayer_sortie(
+            &h,
+            1,
+            rx,
+            std::sync::Arc::new(Mutex::new(None)),
+            std::sync::Arc::default(),
+        )
+        .await;
     });
     (tx, tache, recus)
 }
@@ -1812,7 +1831,15 @@ async fn une_panique_du_relais_ferme_quand_meme_l_onglet() {
     let slot = h.enregistreur.clone();
     enregistrer_session(&app.state::<SessionStore>(), 5, h).unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(4);
-    let tache = lancer_relais(app.handle().clone(), 5, 3, rx, slot, async {}, async {});
+    let tache = lancer_relais(
+        app.handle().clone(),
+        5,
+        3,
+        rx,
+        (slot, std::sync::Arc::default()),
+        async {},
+        async {},
+    );
     tx.send(b"x".to_vec()).await.unwrap();
     let issue = tache.await;
     assert!(issue.unwrap_err().is_panic(), "le relais devait paniquer");
@@ -1847,7 +1874,7 @@ async fn un_verrou_empoisonne_n_empeche_ni_d_ecrire_ni_de_fermer() {
     })
     .join();
     assert!(app.state::<SessionStore>().inner.is_poisoned());
-    pty_write(app.state::<SessionStore>(), 1, "ls".into())
+    pty_write(app.state::<SessionStore>(), 1, "ls".into(), None)
         .await
         .unwrap();
     assert_eq!(clavier.recv().await.unwrap(), b"ls");

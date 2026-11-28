@@ -69,6 +69,7 @@ pub fn purger_la_page<R: tauri::Runtime>(app: &AppHandle<R>) -> Purge {
         // Comme à la fermeture d'un onglet : l'erreur de vidage d'un
         // enregistrement ne doit pas se perdre dans le `Drop`.
         finaliser_enregistrement(app, id, &h.enregistreur);
+        crate::journal_session::clore(app, &h.journal, crate::journal_session::RAISON_RECHARGEMENT);
         drop(h);
     }
 

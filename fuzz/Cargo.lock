@@ -113,6 +113,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -316,7 +317,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "avash"
 version = "0.17.1"
 dependencies = [
+ "aes-gcm",
  "anyhow",
+ "argon2",
  "data-encoding",
  "dirs",
  "futures",
@@ -332,6 +335,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha1 0.11.0",
+ "sha2",
  "socket2",
  "tokio",
  "tracing",

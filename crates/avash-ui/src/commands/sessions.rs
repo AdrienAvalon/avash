@@ -1,6 +1,7 @@
 //! Sessions de terminal : magasin, cible, connexion, relais de sortie, commandes PTY, hôtes et exécution ponctuelle.
 
 use super::enregistreur_de;
+use crate::journal_session::{self, JournalOnglet};
 use avash::secrets::Zeroizing;
 use avash::ssh::AvashSession;
 use avash::Verrou as _;
@@ -113,6 +114,10 @@ pub struct SessionHandle {
     /// authentification), relevé à l'ouverture pour la barre d'état de
     /// l'onglet. `None` pour une console série, qui n'a rien de tout cela.
     pub securite: Option<avash::ssh::SecuriteSession>,
+    /// Le journal de session chiffré (conception 6.1), toujours actif,
+    /// partagé avec le relais qui y note la sortie. `None` dedans quand
+    /// l'onglet n'enregistre pas (échec signalé par `journal-etat`).
+    pub journal: JournalOnglet,
 }
 
 /// L'enregistreur d'un onglet, tenu par le pump et par les commandes.
@@ -581,6 +586,10 @@ struct FinDeSession<R: tauri::Runtime> {
     app: AppHandle<R>,
     sid: u64,
     epoch: u64,
+    /// Le journal de la session, clos lui aussi quel que soit le chemin de
+    /// sortie : sans cela, une panique du relais laissait le fichier sans
+    /// `end` (relu « tronqué ») et le fil du journal le scellait encore.
+    journal: JournalOnglet,
     armee: bool,
 }
 
@@ -594,6 +603,15 @@ impl<R: tauri::Runtime> Drop for FinDeSession<R> {
                     "le relais de l'onglet a paniqué : onglet fermé"
                 );
             }
+            // Sans entrée-sortie ici : le journal part au fil du journal,
+            // une écriture pendant le déroulement d'une panique pourrait
+            // paniquer une seconde fois.
+            let raison = if panique {
+                journal_session::RAISON_PANIQUE
+            } else {
+                journal_session::RAISON_DECONNEXION
+            };
+            journal_session::clore(&self.app, &self.journal, raison);
             clore_session_avec(&self.app, self.sid, self.epoch, !panique);
         }
     }
@@ -603,12 +621,18 @@ impl<R: tauri::Runtime> Drop for FinDeSession<R> {
 /// côté `a_cote` (la sonde d'OS en SSH), puis ferme l'onglet et enfin attend
 /// `deconnexion`. La garde `FinDeSession` ferme l'onglet même si le relais
 /// panique. Commun aux sessions SSH et série.
+///
+/// Le journal de session est clos dès la fin du relais, avant la
+/// déconnexion (qui peut attendre une copie directe des minutes durant), et
+/// indépendamment du magasin : une session évincée par une plus récente sous
+/// le même identifiant ne passe pas par `clore_session`, son journal doit
+/// pourtant recevoir son `end`.
 pub(crate) fn lancer_relais<R, A, D>(
     app: AppHandle<R>,
     sid: u64,
     epoch: u64,
     out_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    enregistreur: Enregistrement,
+    (enregistreur, journal): (Enregistrement, JournalOnglet),
     a_cote: A,
     deconnexion: D,
 ) -> tokio::task::JoinHandle<()>
@@ -622,9 +646,14 @@ where
             app: app.clone(),
             sid,
             epoch,
+            journal: journal.clone(),
             armee: true,
         };
-        tokio::join!(a_cote, relayer_sortie(&app, sid, out_rx, enregistreur));
+        tokio::join!(
+            a_cote,
+            relayer_sortie(&app, sid, out_rx, enregistreur, journal.clone())
+        );
+        journal_session::clore(&app, &journal, journal_session::RAISON_DECONNEXION);
         // Fin normale : `fermer_onglet_apres_pump` ferme l'onglet AVANT la
         // déconnexion ; la garde n'a plus rien à faire.
         garde.armee = false;
@@ -917,8 +946,8 @@ fn dans_l_enregistrement<R: tauri::Runtime>(
     }
 }
 
-/// Relaie la sortie du terminal vers le front, regroupée, et vers
-/// l'enregistrement s'il y en a un.
+/// Relaie la sortie du terminal vers le front, regroupée, vers
+/// l'enregistrement s'il y en a un, et vers le journal de session.
 ///
 /// Les blocs arrivant du canal SSH sont souvent minuscules — 1, 4, 38,
 /// 101 octets — et chacun coûterait un message JSON, un aller-retour IPC
@@ -941,6 +970,7 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
     sid: u64,
     mut out_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
     enregistreur: Enregistrement,
+    journal: JournalOnglet,
 ) {
     use tauri::Manager as _;
     // Sans magasin d'accusés (tests, moteur factice), pas de contre-pression.
@@ -974,6 +1004,10 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
         dans_l_enregistrement(app2, sid, &enregistreur, |e| {
             e.vider().map_err(|err| err.to_string())
         });
+        // Même rythme pour le journal de session : il chiffre et écrit ce
+        // qui attend, dans le cache du système (jamais de synchronisation
+        // ici, voir `journal_session`).
+        journal_session::vider(app2, &journal);
     };
 
     loop {
@@ -1027,6 +1061,7 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
         dans_l_enregistrement(app2, sid, &enregistreur, |e| {
             e.sortie(&text).map_err(|err| format!("{err:#}"))
         });
+        journal_session::noter_sortie(&journal, &text);
         buffer.push_str(&text);
 
         let maintenant = tokio::time::Instant::now();
@@ -1055,8 +1090,8 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
 }
 
 /// Ouvre une session PTY et démarre le pump out → événements Tauri `pty-output`.
-async fn open_on_target(
-    app: AppHandle,
+async fn open_on_target<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: &tauri::State<'_, SessionStore>,
     id: u64,
     target: Target,
@@ -1113,13 +1148,29 @@ async fn open_on_target(
     // Adresse, port, utilisateur : ce qu'un autre hôte doit savoir pour
     // joindre celui-ci (copie directe), sans le mot de passe.
     let cible = (target.addr.clone(), target.port, target.user.clone());
+    let securite = session.securite();
+    // Le journal s'ouvre AVANT l'enregistrement de la session et le relais,
+    // pour que la toute première sortie (l'invite) y soit. Il ne peut pas
+    // échouer : au pire l'onglet est en alerte (spec 6.9).
+    let journal = journal_session::ouvrir_journal(
+        &app,
+        id,
+        journal_session::meta(
+            "ssh",
+            &target.addr,
+            u32::from(target.port),
+            Some(&target.user),
+            &target.label,
+            Some(securite.empreinte_cle_hote.clone()),
+        ),
+    )
+    .await;
     // La cible — mot de passe compris — n'est pas conservée : la session
     // établie suffit à tout ce qui suit, panneau SFTP inclus.
     drop(target);
-    let securite = session.securite();
     let session: SessionPartagee = std::sync::Arc::new(tokio::sync::Mutex::new(session));
     let enregistreur: Enregistrement = std::sync::Arc::new(Mutex::new(None));
-    enregistrer_session_de_la_page(
+    let enregistre = enregistrer_session_de_la_page(
         state,
         id,
         page,
@@ -1134,8 +1185,15 @@ async fn open_on_target(
             label: label.clone(),
             cible,
             enregistreur: enregistreur.clone(),
+            journal: journal.clone(),
         },
-    )?;
+    );
+    if let Err(e) = enregistre {
+        // Onglet fermé pendant la connexion : le journal ne garde que
+        // l'ouverture, et se clôt comme tel.
+        journal_session::clore(&app, &journal, journal_session::RAISON_ANNULATION);
+        return Err(e);
+    }
 
     // Pump out → event front ; la session vit dans le pump.
     //
@@ -1157,7 +1215,15 @@ async fn open_on_target(
     let deconnexion = async move {
         let _ = session.lock().await.disconnect().await;
     };
-    let _pump = lancer_relais(app, sid, epoch, out_rx, enregistreur, sonde, deconnexion);
+    let _pump = lancer_relais(
+        app,
+        sid,
+        epoch,
+        out_rx,
+        (enregistreur, journal),
+        sonde,
+        deconnexion,
+    );
 
     Ok(label)
 }
@@ -1168,8 +1234,8 @@ async fn open_on_target(
 /// moyen de s'authentifier, l'interface redemande alors la saisie.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn pty_open(
-    app: AppHandle,
+pub async fn pty_open<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, SessionStore>,
     id: u64,
     alias: String,
@@ -1216,8 +1282,8 @@ pub async fn host_needs_password<R: tauri::Runtime>(
 /// sur disque, ni renvoye au front, ni journalise.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn pty_open_manual(
-    app: AppHandle,
+pub async fn pty_open_manual<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, SessionStore>,
     id: u64,
     addr: String,
@@ -1233,19 +1299,27 @@ pub async fn pty_open_manual(
 }
 
 /// Écrit le clavier du front dans le canal PTY.
+///
+/// La frappe est notée au journal de session avant l'envoi (conception 6.2),
+/// sous le seul verrou court de l'onglet. `secret: Some(true)` : le front
+/// injecte un secret (mot de passe enregistré, snippet secret, tâche 7), que
+/// le journal couvre d'un `secret` « injected » ; le front n'envoie rien
+/// aujourd'hui, `None` vaut `false`.
 #[tauri::command]
 pub async fn pty_write(
     state: tauri::State<'_, SessionStore>,
     id: u64,
     data: String,
+    secret: Option<bool>,
 ) -> Result<(), String> {
-    let input = {
+    let poignee = {
         let store = state.inner.verrou();
-        store.get(&id).map(|h| h.input.clone())
+        store.get(&id).map(|h| (h.input.clone(), h.journal.clone()))
     };
     // Sans cette erreur, une frappe adressee a une session fermee etait perdue
     // et le front croyait l'avoir transmise.
-    let input = input.ok_or_else(|| format!("Session {id} inconnue"))?;
+    let (input, journal) = poignee.ok_or_else(|| format!("Session {id} inconnue"))?;
+    journal_session::noter_entree(&journal, &data, false, secret.unwrap_or(false));
     input
         .send(data.into_bytes())
         .await
@@ -1285,15 +1359,18 @@ pub async fn pty_resize<R: tauri::Runtime>(
     cols: u32,
     rows: u32,
 ) -> Result<(), String> {
-    let resize = {
+    let poignee = {
         let store = state.inner.verrou();
-        store.get(&id).map(|h| h.resize.clone())
+        store
+            .get(&id)
+            .map(|h| (h.resize.clone(), h.journal.clone()))
     };
-    let resize = resize.ok_or_else(|| format!("Session {id} inconnue"))?;
+    let (resize, journal) = poignee.ok_or_else(|| format!("Session {id} inconnue"))?;
     if let Err(e) = resize.send((cols, rows)).await {
         // Le relais est déjà parti : la fermeture de l'onglet suit.
         tracing::info!(onglet = id, "redimensionnement sans destinataire : {e}");
     }
+    journal_session::noter_redimension(&journal, cols, rows);
     if let Some(e) = enregistreur_de(&state, id) {
         // Même traitement que le pump : un redimensionnement écrit lui aussi
         // dans l'enregistrement, une écriture refusée doit le condamner et être

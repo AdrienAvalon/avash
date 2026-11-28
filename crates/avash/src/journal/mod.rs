@@ -61,6 +61,84 @@ pub fn ts_iso(t: SystemTime) -> String {
     )
 }
 
+/// Le décalage de l'heure locale sur UTC à cet instant, en minutes (champ
+/// `tz_offset_min` de `meta`) ; 0 quand le système ne le dit pas.
+///
+/// Aucune caisse de dates n'est dans le graphe, et `time` refuse l'heure
+/// locale dès qu'il y a plusieurs fils sous Unix (lire le fuseau y appelle
+/// `localtime_r`, qui lit l'environnement sans le verrou de la bibliothèque
+/// standard). Sous Unix, `date +%z` donne la réponse du système lui-même, DST
+/// compris ; sous Windows, `GetTimeZoneInformation`. Appelée à l'ouverture de
+/// chaque session (le décalage change avec l'heure d'été), hors des fils
+/// asynchrones : elle lance un processus.
+#[must_use]
+pub fn decalage_local_minutes() -> i32 {
+    decalage_du_systeme().unwrap_or_else(|| {
+        tracing::warn!("journal : décalage horaire local introuvable, 0 noté");
+        0
+    })
+}
+
+#[cfg(unix)]
+fn decalage_du_systeme() -> Option<i32> {
+    let sortie = std::process::Command::new("date")
+        .arg("+%z")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !sortie.status.success() {
+        return None;
+    }
+    analyser_decalage(String::from_utf8_lossy(&sortie.stdout).trim())
+}
+
+#[cfg(windows)]
+fn decalage_du_systeme() -> Option<i32> {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // Valeurs de retour documentées de `GetTimeZoneInformation`.
+    const SANS_HEURE_D_ETE: u32 = 0;
+    const HEURE_D_HIVER: u32 = 1;
+    const HEURE_D_ETE: u32 = 2;
+    // SAFETY: `TIME_ZONE_INFORMATION` n'est fait que d'entiers et de tableaux
+    // d'entiers (biais, noms UTF-16, `SYSTEMTIME`) : tous ses octets à zéro
+    // forment une valeur valide.
+    let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `tz` est une structure vivante et exclusive, que la fonction ne
+    // fait que remplir ; elle ne garde pas le pointeur après son retour.
+    let quel = unsafe { GetTimeZoneInformation(&raw mut tz) };
+    // Le biais Windows est UTC moins l'heure locale : l'inverse de l'offset.
+    let biais = match quel {
+        SANS_HEURE_D_ETE => tz.Bias,
+        HEURE_D_HIVER => tz.Bias + tz.StandardBias,
+        HEURE_D_ETE => tz.Bias + tz.DaylightBias,
+        _ => return None,
+    };
+    Some(-biais)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn decalage_du_systeme() -> Option<i32> {
+    None
+}
+
+/// `+0130` ou `-0500` (sortie de `date +%z`) en minutes.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn analyser_decalage(texte: &str) -> Option<i32> {
+    let b = texte.as_bytes();
+    if b.len() != 5 || !b[1..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let signe = match b[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let heures: i32 = texte[1..3].parse().ok()?;
+    let minutes: i32 = texte[3..5].parse().ok()?;
+    (heures <= 14 && minutes < 60).then_some(signe * (heures * 60 + minutes))
+}
+
 /// Les secondes depuis l'époque d'un `AAAAMMJJ-HHMMSS` (UTC), celui des noms
 /// de fichiers. `None` pour toute date qui n'existe pas (30 février compris) :
 /// le résultat est reformaté et doit redonner le texte lu.
@@ -280,7 +358,10 @@ pub enum Evenement {
         ts: String,
         protocol: String,
         host: String,
-        port: u16,
+        /// Le port TCP, ou le débit d'une console série (`host` est alors le
+        /// chemin du port). `u32` et non `u16` : un débit de 115 200 bauds ne
+        /// tient pas dans un port (branchement des sessions, tâche 5).
+        port: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user: Option<String>,
         alias: String,
@@ -434,6 +515,33 @@ impl Drop for Evenement {
             | Self::IndexOpened { .. }
             | Self::HeadMismatch { .. } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_decalage {
+    use super::analyser_decalage;
+
+    /// Le décalage de `meta` vient de `date +%z` sous Unix : les formes du
+    /// système se lisent, le reste est refusé plutôt que mal lu.
+    #[test]
+    fn un_decalage_de_date_se_lit_en_minutes() {
+        assert_eq!(analyser_decalage("+0100"), Some(60));
+        assert_eq!(analyser_decalage("+0530"), Some(330));
+        assert_eq!(analyser_decalage("-0930"), Some(-570));
+        assert_eq!(analyser_decalage("+0000"), Some(0));
+        for faux in [
+            "", "0100", "+01:00", "+1", "+0160", "+1500", "x0100", "+01a0",
+        ] {
+            assert_eq!(analyser_decalage(faux), None, "{faux:?}");
+        }
+    }
+
+    /// Le décalage du poste est celui d'un fuseau réel (entre −12 h et +14 h).
+    #[test]
+    fn le_decalage_du_poste_est_plausible() {
+        let m = super::decalage_local_minutes();
+        assert!((-12 * 60..=14 * 60).contains(&m), "{m}");
     }
 }
 

@@ -48,6 +48,7 @@ async fn onglet_reel(
         label: "serveur de test".into(),
         cible: ("127.0.0.1".into(), port, "testuser".into()),
         enregistreur: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        journal: crate::journal_session::JournalOnglet::default(),
     };
     enregistrer_session(&app.state::<SessionStore>(), id, handle).unwrap();
     (partagee, pty)
