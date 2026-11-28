@@ -104,3 +104,32 @@ describe("le champ se vide à la fermeture", () => {
     await r2;
   });
 });
+
+// Tâche 8 : la phrase d'une archive peut être tirée au hasard. Le bouton
+// n'apparaît que si l'appelant le demande, et la boîte rend alors une
+// réponse marquée `generer`, sans rien de ce qui était tapé.
+describe("le bouton « Générer une phrase forte »", () => {
+  it("est caché par défaut, et rend `generer` sans la saisie quand on le demande", async () => {
+    const r1 = dialogues.askPassword(CIBLE_1);
+    await pause();
+    expect(document.getElementById("pass-generate")!.hidden).toBe(true);
+    repondre(SAISIE_1);
+    expect((await r1)?.generer).toBeUndefined();
+
+    const r2 = dialogues.askPassword(CIBLE_1, undefined, undefined, { generer: "Générer une phrase forte" });
+    await pause();
+    const bouton = document.getElementById("pass-generate")!;
+    expect(bouton.hidden).toBe(false);
+    expect(bouton.textContent).toBe("Générer une phrase forte");
+    $("pass-input").value = SAISIE_2;
+    bouton.click();
+    expect(await r2).toEqual({ password: "", remember: false, generer: true });
+    expect($("pass-input").value).toBe("");
+
+    const r3 = dialogues.askPassword(CIBLE_2);
+    await pause();
+    expect(document.getElementById("pass-generate")!.hidden).toBe(true);
+    $("pass-cancel").click();
+    expect(await r3).toBeNull();
+  });
+});

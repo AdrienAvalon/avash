@@ -701,12 +701,19 @@ async fn l_export_avec_frappes_sort_une_archive_qui_se_rouvre_avec_la_phrase() {
     let dir = racine(&g);
     let app = demarrer(&dir);
     let j = onglet_a_exporter(&app).await;
-    let cible = g.dir.join("intervention.zip");
+    let cible = g.dir.join("srv-prod-intervention.zip");
     exporter_asciicast_vers(app.handle(), j.clone(), cible.clone(), Some(phrase(PHRASE)))
         .await
         .unwrap();
     let octets = std::fs::read(&cible).unwrap();
-    for motif in ["Mot-De-Passe-Sentinelle", "derniere-ligne", "hote.exemple"] {
+    // Ni le contenu, ni le nom choisi pour l'archive : l'entrée porte un nom
+    // neutre, les noms d'une archive zip n'étant pas chiffrés.
+    for motif in [
+        "Mot-De-Passe-Sentinelle",
+        "derniere-ligne",
+        "hote.exemple",
+        "srv-prod",
+    ] {
         assert!(
             !octets.windows(motif.len()).any(|w| w == motif.as_bytes()),
             "{motif} en clair"
@@ -715,7 +722,7 @@ async fn l_export_avec_frappes_sort_une_archive_qui_se_rouvre_avec_la_phrase() {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(octets)).unwrap();
     assert_eq!(zip.len(), 1);
     let mut cast = String::new();
-    zip.by_name_decrypt("intervention.cast", PHRASE.as_bytes())
+    zip.by_name_decrypt(NOM_DANS_L_ARCHIVE, PHRASE.as_bytes())
         .unwrap()
         .read_to_string(&mut cast)
         .unwrap();
@@ -758,6 +765,22 @@ async fn l_export_avec_frappes_sans_phrase_est_refuse() {
     .await
     .unwrap_err();
     assert!(e.contains("trop courte"), "{e}");
+    // Une archive zip dérive sa clé par 1 000 tours de PBKDF2 : 16 caractères
+    // au moins, là où les clés du journal (Argon2id) se contentent de 12.
+    let e = journal_exporter_asciicast(
+        app.handle().clone(),
+        app.state::<SessionStore>(),
+        1,
+        true,
+        Some("quinze caractèr".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        e.starts_with(avash::journal::export_asciicast::PHRASE_ARCHIVE_COURTE),
+        "{e}"
+    );
+    assert!(journal_session::verifier_longueur("quinze caractèr").is_ok());
     // Sans les frappes, la phrase est ignorée : le refus vient de l'onglet,
     // inconnu ici.
     let e = journal_exporter_asciicast(
@@ -769,7 +792,7 @@ async fn l_export_avec_frappes_sans_phrase_est_refuse() {
     )
     .await
     .unwrap_err();
-    assert_eq!(e, "Session 7 inconnue");
+    assert_eq!(e, format!("{ONGLET_INCONNU} (7)"));
     assert_eq!(phrase_d_export(false, Some("x".into())), Ok(None));
     arreter(&app).await;
 }
@@ -807,8 +830,42 @@ fn l_extension_est_posee_sans_ecraser_un_fichier_non_confirme() {
     );
     assert_eq!(avec_extension(dir.join("a"), "zip"), Ok(dir.join("a.zip")));
     std::fs::write(dir.join("b.cast"), b"").unwrap();
-    assert!(avec_extension(dir.join("b"), "cast").is_err());
-    assert_eq!(nom_dans_l_archive(&dir.join("srv.zip")), "srv.cast");
-    assert_eq!(nom_dans_l_archive(Path::new("/")), "session.cast");
+    assert!(avec_extension(dir.join("b"), "cast").is_err_and(|e| e.starts_with(FICHIER_EXISTANT)));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// La phrase forte passe par la commande : 29 caractères (six groupes de
+/// quatre), acceptée pour une archive, différente à chaque appel.
+#[tokio::test]
+async fn la_commande_genere_une_phrase_forte_acceptee_pour_une_archive() {
+    let a = journal_phrase_generer().await.unwrap();
+    let b = journal_phrase_generer().await.unwrap();
+    assert_eq!(a.len(), 29, "{a}");
+    assert_ne!(a, b);
+    assert_eq!(
+        phrase_d_export(true, Some(a)).map(|p| p.is_some()),
+        Ok(true)
+    );
+}
+
+/// Une session ouverte sous la clé éphémère avant que la phrase de passe ne
+/// soit posée à chaud ne se relit plus (le jeu éphémère est remplacé) :
+/// l'export le dit par un refus que le front traduit, au lieu du message brut
+/// de la relecture.
+#[tokio::test]
+async fn une_session_ephemere_d_avant_la_bascule_dit_que_sa_cle_manque() {
+    let g = with_ssh_config("");
+    poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let j = ouvrir(&app, 1).await;
+    journal(&app).definir_phrase(phrase(PHRASE)).await.unwrap();
+    let cible = g.dir.join("ephemere.cast");
+    let e = exporter_asciicast_vers(app.handle(), j.clone(), cible.clone(), None)
+        .await
+        .unwrap_err();
+    assert!(e.starts_with(CLE_DE_SESSION_ABSENTE), "{e}");
+    assert!(!cible.exists());
+    clore(&app, &j).await;
+    arreter(&app).await;
 }

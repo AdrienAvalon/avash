@@ -166,7 +166,7 @@ pub(crate) async fn exporter_vers(
     phrase: Zeroizing<String>,
 ) -> Result<String, String> {
     if !chemin.is_absolute() {
-        return Err("Le chemin de l'export doit être absolu.".to_owned());
+        return Err(CHEMIN_NON_ABSOLU.to_owned());
     }
     let attente = journal.exporter_cles(phrase);
     let donnees = attente.await?;
@@ -407,19 +407,38 @@ pub async fn journal_session_exit(
     Ok(())
 }
 
-// La phrase d'une archive d'export et celle des clés du journal suivent la
-// même règle : l'interface juge la longueur avant d'ouvrir la boîte, le cœur
-// la rejuge avant d'écrire. Les deux constantes doivent concorder.
-const _: () =
-    assert!(crate::journal_session::PHRASE_MIN == avash::journal::export_asciicast::PHRASE_MIN);
+// Les refus de l'export, chacun un texte fixe que le front reconnaît à son
+// début et traduit (relecture de la tâche 8 : ils s'affichaient en français
+// dans l'interface anglaise). Le détail variable (un chemin) vient après.
 
 /// Ce que dit un export avec les frappes demandé sans phrase de passe.
 pub const PHRASE_EXIGEE: &str =
     "phrase de passe exigée : les frappes ne sortent que dans une archive chiffrée";
 
+/// L'onglet n'existe plus (fermé entre le clic et l'export).
+pub const ONGLET_INCONNU: &str = "onglet inconnu ou déjà fermé";
+
+/// Le chemin complété de son extension désigne un fichier existant, que la
+/// boîte n'a pas fait confirmer.
+pub const FICHIER_EXISTANT: &str = "ce fichier existe déjà";
+
+/// Un chemin d'export relatif (la boîte native n'en rend jamais).
+pub const CHEMIN_NON_ABSOLU: &str = "Le chemin de l'export doit être absolu.";
+
+/// La clé de la session n'est plus dans le jeu : en pratique, une session
+/// ouverte sous la clé éphémère avant que la phrase de passe ne soit posée à
+/// chaud (voir `cles_pour_exporter`).
+pub const CLE_DE_SESSION_ABSENTE: &str = "la clé de cette session n'est plus disponible";
+
+/// Le nom du `.cast` dans l'archive. Neutre : les noms d'une archive zip ne
+/// sont pas chiffrés, ils se lisent sans la phrase (relecture de la tâche 8).
+pub const NOM_DANS_L_ARCHIVE: &str = "session.cast";
+
 /// La phrase retenue pour un export : obligatoire avec les frappes (elles
-/// portent les mots de passe tapés, qui ne sortent que chiffrés), et jugée
-/// sur sa longueur ; sans les frappes, ignorée (et effacée).
+/// portent les mots de passe tapés, qui ne sortent que chiffrés), et de 16
+/// caractères au moins (une archive zip dérive sa clé par 1 000 tours de
+/// PBKDF2, contre Argon2id pour les clés du journal) ; sans les frappes,
+/// ignorée (et effacée).
 ///
 /// # Errors
 /// Frappes demandées sans phrase, ou phrase trop courte.
@@ -432,7 +451,8 @@ pub(crate) fn phrase_d_export(
         return Ok(None);
     }
     let phrase = phrase.ok_or(PHRASE_EXIGEE)?;
-    crate::journal_session::verifier_longueur(&phrase)?;
+    avash::journal::export_asciicast::verifier_phrase_archive(&phrase)
+        .map_err(|e| format!("{e:#}"))?;
     Ok(Some(phrase))
 }
 
@@ -444,7 +464,7 @@ fn journal_et_libelle(state: &SessionStore, id: u64) -> Result<(JournalOnglet, S
         .verrou()
         .get(&id)
         .map(|h| (h.journal.clone(), h.label.clone()))
-        .ok_or_else(|| format!("Session {id} inconnue"))
+        .ok_or_else(|| format!("{ONGLET_INCONNU} ({id})"))
 }
 
 /// Le fichier choisi pour un export asciicast, `.cast` en clair ou `.zip`
@@ -503,21 +523,9 @@ pub(crate) fn avec_extension(chemin: PathBuf, extension: &str) -> Result<PathBuf
     complet.push(extension);
     let complet = PathBuf::from(complet);
     if std::fs::symlink_metadata(&complet).is_ok() {
-        return Err(format!("{} existe déjà", complet.display()));
+        return Err(format!("{FICHIER_EXISTANT} : {}", complet.display()));
     }
     Ok(complet)
-}
-
-/// Le nom du `.cast` dans l'archive : celui de l'archive, extension changée.
-/// Les noms d'une archive zip ne sont pas chiffrés : l'utilisateur l'a choisi
-/// en sachant qu'il se lit, comme le nom de l'archive elle-même.
-pub(crate) fn nom_dans_l_archive(archive: &Path) -> String {
-    let base = archive
-        .file_stem()
-        .map(|s| s.to_string_lossy().replace(['\\', '/'], "_"))
-        .filter(|s| !s.is_empty() && s != "." && s != "..")
-        .unwrap_or_else(|| "session".to_owned());
-    format!("{base}.cast")
 }
 
 /// Exporte le journal de l'onglet dans `chemin` : vidage de sa file sur le
@@ -532,7 +540,7 @@ pub(crate) async fn exporter_asciicast_vers<R: Runtime>(
     phrase: Option<Zeroizing<String>>,
 ) -> Result<String, String> {
     if !chemin.is_absolute() {
-        return Err("Le chemin de l'export doit être absolu.".to_owned());
+        return Err(CHEMIN_NON_ABSOLU.to_owned());
     }
     let h = app.clone();
     let source =
@@ -540,7 +548,14 @@ pub(crate) async fn exporter_asciicast_vers<R: Runtime>(
     let attente = app.state::<JournalSessions>().cles_pour_exporter();
     let jeu = attente.await?;
     super::bloquant(move || {
-        let relecture = journal::relire(&source, &jeu.cles).map_err(|e| format!("{e:#}"))?;
+        let relecture = journal::relire(&source, &jeu.cles).map_err(|e| {
+            let e = format!("{e:#}");
+            if e.contains("absente du trousseau") {
+                format!("{CLE_DE_SESSION_ABSENTE} ({e})")
+            } else {
+                e
+            }
+        })?;
         drop(jeu);
         let cast = avash::journal::export_asciicast::vers_asciicast(&relecture, phrase.is_some())
             .map_err(|e| format!("{e:#}"))?;
@@ -548,7 +563,7 @@ pub(crate) async fn exporter_asciicast_vers<R: Runtime>(
         match phrase {
             Some(p) => avash::journal::export_asciicast::ecrire_archive_chiffree(
                 &chemin,
-                &[(&nom_dans_l_archive(&chemin), cast.as_bytes())],
+                &[(NOM_DANS_L_ARCHIVE, cast.as_bytes())],
                 &p,
             ),
             None => avash::ecrire_atomiquement(&chemin, cast.as_bytes()),
@@ -559,11 +574,21 @@ pub(crate) async fn exporter_asciicast_vers<R: Runtime>(
     .await
 }
 
+/// « Générer une phrase forte » de l'export avec les frappes : 120 bits tirés
+/// du générateur du système (`phrase_forte`). Rendue une fois au front, qui
+/// la montre et la passe à l'export ; Avash ne la retient nulle part.
+#[tauri::command]
+pub async fn journal_phrase_generer() -> Result<String, String> {
+    avash::journal::export_asciicast::phrase_forte()
+        .map(|p| p.to_string())
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// « Exporter en asciicast » du menu du terminal : la boîte native
 /// d'enregistrement (contrat K13 : aucun chemin ne vient de la page), puis
 /// l'export du journal de l'onglet. `avec_frappes` : les frappes y sont, mots
 /// de passe compris, et ne sortent que dans une archive zip chiffrée par
-/// `phrase` (obligatoire, 12 caractères au moins, jugée avant la boîte).
+/// `phrase` (obligatoire, 16 caractères au moins, jugée avant la boîte).
 /// `None` si l'utilisateur renonce.
 #[tauri::command]
 pub async fn journal_exporter_asciicast<R: Runtime>(

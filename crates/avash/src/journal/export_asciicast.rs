@@ -11,8 +11,11 @@
 //! Pourquoi un zip et non un format d'Avash : un auditeur doit pouvoir ouvrir
 //! l'archive sans Avash (7-Zip, `PeaZip`, file-roller). En contrepartie, le
 //! format dérive sa clé par PBKDF2-HMAC-SHA1 à 1 000 tours, ce que la norme
-//! `WinZip` fixe : bien plus faible qu'Argon2id. D'où la phrase de passe de
-//! [`PHRASE_MIN`] caractères au moins, exigée ici comme dans l'interface.
+//! `WinZip` fixe : bien plus faible qu'Argon2id. La phrase est donc la seule
+//! vraie barrière : [`PHRASE_MIN_ARCHIVE`] caractères au moins (16, contre 12
+//! pour les clés du journal, dérivées par Argon2id), exigés ici comme dans
+//! l'interface, et une phrase forte tirée au hasard est proposée
+//! ([`phrase_forte`]).
 
 use super::{Etat, Evenement, Relecture};
 use anyhow::{bail, Context as _, Result};
@@ -21,10 +24,65 @@ use std::path::Path;
 use zeroize::Zeroizing;
 
 /// Longueur minimale de la phrase d'une archive chiffrée, en caractères (et
-/// non en octets). La même que celle des clés du journal (`PHRASE_MIN` de
-/// l'interface, qui la vérifie avant d'ouvrir la boîte d'enregistrement) :
-/// l'interface s'assure à la compilation que les deux concordent.
-pub const PHRASE_MIN: usize = 12;
+/// non en octets). Plus que les 12 des clés du journal (décision du
+/// contrôleur, relecture de la tâche 8) : celles-ci passent par Argon2id, une
+/// archive zip par 1 000 tours de PBKDF2-HMAC-SHA1, qu'une carte graphique
+/// essaie par milliards à l'heure.
+pub const PHRASE_MIN_ARCHIVE: usize = 16;
+
+/// Ce que disent l'archive et l'interface d'une phrase trop courte : le début
+/// du message, que le front reconnaît.
+pub const PHRASE_ARCHIVE_COURTE: &str = "phrase d'archive trop courte";
+
+/// Le refus d'une phrase d'archive trop courte.
+///
+/// # Errors
+/// Moins de [`PHRASE_MIN_ARCHIVE`] caractères.
+pub fn verifier_phrase_archive(phrase: &str) -> Result<()> {
+    if phrase.chars().count() < PHRASE_MIN_ARCHIVE {
+        bail!("{PHRASE_ARCHIVE_COURTE} : {PHRASE_MIN_ARCHIVE} caractères au moins");
+    }
+    Ok(())
+}
+
+/// Symboles d'une phrase forte, et leur nombre : 24 symboles de base32 font
+/// 120 bits, hors de portée d'une recherche exhaustive même à 1 000 tours de
+/// PBKDF2 seulement.
+const SYMBOLES_PHRASE_FORTE: usize = 24;
+
+/// Une phrase forte pour une archive : 120 bits tirés du générateur du
+/// système (`getrandom`, sans passer par un générateur en espace
+/// utilisateur), écrits en base32 (`A` à `Z`, `2` à `7` : rien qui se
+/// confonde à la lecture, comme `0` et `O` ou `1` et `l`) par groupes de
+/// quatre : `ABCD-EFGH-…`, 29 caractères. Rendue une fois, jamais retenue.
+///
+/// # Errors
+/// Le générateur du système ne répond pas.
+pub fn phrase_forte() -> Result<Zeroizing<String>> {
+    use rand::TryRng as _;
+    let mut octets = Zeroizing::new([0u8; SYMBOLES_PHRASE_FORTE * 5 / 8]);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut *octets)
+        .map_err(|e| anyhow::anyhow!("générateur aléatoire du système : {e}"))?;
+    let brut = Zeroizing::new(data_encoding::BASE32_NOPAD.encode(&*octets));
+    let mut phrase = Zeroizing::new(String::with_capacity(SYMBOLES_PHRASE_FORTE + 5));
+    for (i, c) in brut.chars().enumerate() {
+        if i > 0 && i % 4 == 0 {
+            phrase.push('-');
+        }
+        phrase.push(c);
+    }
+    Ok(phrase)
+}
+
+/// Le libellé d'une note de l'écrivain qui compte des événements perdus
+/// (« 12 events lost ») : il devient un repère asciicast, pour que la lacune
+/// se voie au rejeu.
+fn est_une_perte(texte: &str) -> bool {
+    texte
+        .strip_suffix(" events lost")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// La taille d'un terminal dont le journal n'a noté aucune (console série) :
 /// celle que prend `asciinema` lui-même faute de mieux.
@@ -82,10 +140,16 @@ struct Environnement {
 
 /// Convertit une session relue en asciicast v2 : en-tête tiré de `meta` et du
 /// premier `resize`, `"o"` pour chaque `out`, `"r"` pour chaque `resize`, et
-/// `"i"` pour chaque `in` seulement si `avec_frappes`. Le reste (`secret`,
-/// `cmd`, `exit`, `note`, `end`) n'a pas d'équivalent asciicast et n'est pas
-/// repris : un `secret` ne fait que désigner des octets d'un `in`, qui ne
-/// sortent pas sans les frappes.
+/// `"i"` pour chaque `in` seulement si `avec_frappes`, et un repère `"m"`
+/// (asciicast v2) là où une note dit que des événements ont été perdus. Le
+/// reste (`secret`, `cmd`, `exit`, les autres notes, `end`) n'a pas
+/// d'équivalent asciicast et n'est pas repris : un `secret` ne fait que
+/// désigner des octets d'un `in`, qui ne sortent pas sans les frappes.
+///
+/// Sans les frappes, la **sortie** reste entière : tout ce que l'écran a
+/// montré (un secret réaffiché, un `cat .env`) sort avec elle. L'interface le
+/// dit avant l'export (décision du contrôleur, relecture de la tâche 8) ;
+/// rien n'est masqué dans la sortie en phase 1.
 ///
 /// Le texte rendu est effacé à sa libération : avec les frappes, il porte les
 /// mots de passe en clair ; sans elles, ce que l'écran a montré. Il naît sans
@@ -163,6 +227,9 @@ pub fn vers_asciicast(relecture: &Relecture, avec_frappes: bool) -> Result<Zeroi
             Evenement::Resize { t, cols, rows } => {
                 ligne(&mut tampon, *t, "r", &format!("{cols}x{rows}"))?;
             }
+            Evenement::Note { t, text } if est_une_perte(text) => {
+                ligne(&mut tampon, *t, "m", text)?;
+            }
             _ => {}
         }
     }
@@ -215,16 +282,14 @@ fn nom_valide(nom: &str) -> bool {
 /// droits larges à l'extraction, ni heure de l'intervention en clair.
 ///
 /// # Errors
-/// Phrase de moins de [`PHRASE_MIN`] caractères, aucun fichier, nom invalide,
-/// ou écriture refusée.
+/// Phrase de moins de [`PHRASE_MIN_ARCHIVE`] caractères, aucun fichier, nom
+/// invalide, ou écriture refusée.
 pub fn ecrire_archive_chiffree(
     chemin: &Path,
     fichiers: &[(&str, &[u8])],
     phrase: &str,
 ) -> Result<()> {
-    if phrase.chars().count() < PHRASE_MIN {
-        bail!("phrase de passe trop courte : {PHRASE_MIN} caractères au moins");
-    }
+    verifier_phrase_archive(phrase)?;
     if fichiers.is_empty() {
         bail!("archive sans fichier");
     }
@@ -343,9 +408,11 @@ mod tests {
         }
     }
 
-    /// Conception 6.1 : sans les frappes, l'export ne porte que la sortie et
-    /// les redimensionnements, même quand la session contient des `secret`
-    /// (le mot de passe tapé ne doit sortir sous aucune forme).
+    /// Conception 6.1 : sans les frappes, l'export ne porte que la sortie, les
+    /// redimensionnements et les repères de perte, même quand la session
+    /// contient des `secret`. Ce qui est promis : un mot de passe tapé sans
+    /// écho n'y figure sous aucune forme. Ce qui ne l'est pas : un secret que
+    /// l'écran a réaffiché sort avec la sortie (l'interface en avertit).
     #[test]
     fn l_export_sans_frappes_ne_contient_aucun_evenement_i() {
         let cast = vers_asciicast(&session(Etat::Intacte), false).unwrap();
@@ -358,7 +425,7 @@ mod tests {
         assert!(!cast.contains("Mot-De-Passe-Sentinelle"), "{}", *cast);
         assert!(!cast.contains("sudo -v\\r\""), "frappe sortie : {}", *cast);
         let genres: Vec<&str> = evenements.iter().map(|(_, k, _)| k.as_str()).collect();
-        assert_eq!(genres, ["r", "o", "o", "r", "o"]);
+        assert_eq!(genres, ["r", "o", "o", "r", "m", "o"]);
     }
 
     /// Avec les frappes, les `in` deviennent des `"i"`, dans l'ordre, et le
@@ -383,6 +450,7 @@ mod tests {
             (1.01, "o", "sudo -v\r\n[sudo] password for ada: "),
             (2.0, "i", "Mot-De-Passe-Sentinelle\r"),
             (2.5, "r", "100x30"),
+            (2.6, "m", "3 events lost"),
             (2.75, "o", "\r\n$ "),
         ];
         assert_eq!(evenements.len(), attendus.len(), "{evenements:?}");
@@ -448,14 +516,19 @@ mod tests {
         v
     }
 
-    /// L'en-tête local de chaque fichier : signature `PK\3\4`, puis le CRC à
-    /// l'octet 14 ; AE-2 le met à zéro (le CRC du clair en dirait trop).
-    fn crc_des_en_tetes_locaux(archive: &[u8]) -> Vec<u32> {
+    /// Le CRC-32 que porte chaque structure de signature `signature`, à
+    /// `decalage` octets d'elle : en-tête local (`PK\3\4`, octet 14),
+    /// descripteur de données (`PK\7\x08`, octet 4), entrée du répertoire
+    /// central (`PK\1\2`, octet 16). AE-2 les met tous à zéro : le CRC du
+    /// clair en dirait trop.
+    fn crc_des(archive: &[u8], signature: [u8; 4], decalage: usize) -> Vec<u32> {
         archive
             .windows(4)
             .enumerate()
-            .filter(|(_, w)| *w == b"PK\x03\x04")
-            .map(|(i, _)| u32::from_le_bytes(archive[i + 14..i + 18].try_into().unwrap()))
+            .filter(|(_, w)| *w == signature.as_slice())
+            .map(|(i, _)| {
+                u32::from_le_bytes(archive[i + decalage..i + decalage + 4].try_into().unwrap())
+            })
             .collect()
     }
 
@@ -472,7 +545,7 @@ mod tests {
         ecrire_archive_chiffree(
             &chemin,
             &[
-                ("srv-web.cast", cast.as_bytes()),
+                ("session.cast", cast.as_bytes()),
                 ("images/01-aleatoire.bin", &aleatoire),
             ],
             PHRASE,
@@ -503,11 +576,24 @@ mod tests {
             .count();
         // Deux fichiers, chacun dans son en-tête local et dans le répertoire.
         assert_eq!(champs, 4, "champ AES AE-2 / AES-256 attendu partout");
-        assert_eq!(crc_des_en_tetes_locaux(&octets), [0, 0]);
+        assert_eq!(
+            crc_des(&octets, *b"PK\x03\x04", 14),
+            [0, 0],
+            "en-têtes locaux"
+        );
+        // Écrite en flux, l'archive porte un descripteur de données après
+        // chaque fichier : son CRC aussi doit être nul (relecture de la
+        // tâche 8), comme celui du répertoire central.
+        assert_eq!(crc_des(&octets, *b"PK\x07\x08", 4), [0, 0], "descripteurs");
+        assert_eq!(
+            crc_des(&octets, *b"PK\x01\x02", 16),
+            [0, 0],
+            "répertoire central"
+        );
 
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&octets)).unwrap();
         let mut relu = Vec::new();
-        zip.by_name_decrypt("srv-web.cast", PHRASE.as_bytes())
+        zip.by_name_decrypt("session.cast", PHRASE.as_bytes())
             .unwrap()
             .read_to_end(&mut relu)
             .unwrap();
@@ -518,8 +604,8 @@ mod tests {
             .read_to_end(&mut relu)
             .unwrap();
         assert_eq!(relu, aleatoire);
-        assert!(zip.by_name("srv-web.cast").is_err(), "lu sans phrase");
-        let autre = zip.by_name_decrypt("srv-web.cast", b"une autre phrase de passe");
+        assert!(zip.by_name("session.cast").is_err(), "lu sans phrase");
+        let autre = zip.by_name_decrypt("session.cast", b"une autre phrase de passe");
         assert!(
             autre.is_err_and(|e| matches!(e, zip::result::ZipError::InvalidPassword)),
             "une autre phrase a ouvert l'archive"
@@ -535,16 +621,64 @@ mod tests {
     }
 
     /// La phrase est la seule protection d'une archive dont la clé se dérive
-    /// en 1 000 tours de PBKDF2 : trop courte, rien n'est écrit.
+    /// en 1 000 tours de PBKDF2 : 16 caractères au moins (décision du
+    /// contrôleur, relecture de la tâche 8). À 15, rien n'est écrit, même
+    /// quand ces 15 caractères font plus de 16 octets.
     #[test]
-    fn une_phrase_trop_courte_n_ecrit_aucune_archive() {
+    fn une_phrase_de_15_caracteres_n_ecrit_aucune_archive() {
         let dir = bac("courte");
         let chemin = dir.join("a.zip");
-        // 11 caractères, mais 13 octets : la longueur se compte en caractères.
-        let e = ecrire_archive_chiffree(&chemin, &[("a.cast", b"x")], "ééabcdefghi").unwrap_err();
-        assert!(format!("{e:#}").contains("trop courte"), "{e:#}");
+        let quinze = "ééé456789012345";
+        assert_eq!(quinze.chars().count(), 15);
+        assert!(quinze.len() > 16);
+        let e = ecrire_archive_chiffree(&chemin, &[("a.cast", b"x")], quinze).unwrap_err();
+        assert!(format!("{e:#}").starts_with(PHRASE_ARCHIVE_COURTE), "{e:#}");
         assert!(!chemin.exists());
+        ecrire_archive_chiffree(&chemin, &[("a.cast", b"x")], "ééé4567890123456").unwrap();
+        assert!(chemin.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// La phrase forte : 24 symboles de base32 (5 bits chacun, donc 120 bits
+    /// au moins), par groupes de quatre, acceptée par l'archive, et jamais la
+    /// même en 1 000 tirages.
+    #[test]
+    fn la_phrase_forte_porte_120_bits_et_ne_se_repete_pas() {
+        let mut vues = std::collections::HashSet::new();
+        for _ in 0..1_000 {
+            let p = phrase_forte().unwrap();
+            let symboles: Vec<char> = p.chars().filter(|c| *c != '-').collect();
+            assert_eq!(symboles.len(), SYMBOLES_PHRASE_FORTE, "{}", *p);
+            assert!(
+                symboles
+                    .iter()
+                    .all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(c)),
+                "{}",
+                *p
+            );
+            // 32 symboles possibles : log2(32) = 5 bits par symbole.
+            assert!(symboles.len() * 5 >= 120);
+            assert_eq!(p.split('-').map(str::len).collect::<Vec<_>>(), [4; 6]);
+            verifier_phrase_archive(&p).unwrap();
+            assert!(vues.insert(p.to_string()), "phrase répétée : {}", *p);
+        }
+    }
+
+    /// Seules les notes de l'écrivain qui comptent des pertes deviennent des
+    /// repères ; une note quelconque reste hors de l'export.
+    #[test]
+    fn seules_les_notes_de_perte_deviennent_des_reperes() {
+        assert!(est_une_perte("3 events lost"));
+        assert!(est_une_perte("12000 events lost"));
+        for autre in [
+            "events lost",
+            " events lost",
+            "x events lost",
+            "retention changed",
+            "3 events lost!",
+        ] {
+            assert!(!est_une_perte(autre), "{autre:?}");
+        }
     }
 
     /// Un nom qui sortirait du répertoire d'extraction (`..`, absolu) ou une

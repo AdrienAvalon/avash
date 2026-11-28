@@ -1671,10 +1671,24 @@
         </label>
         <p class="modal-error" id="pass-error" hidden></p>
         <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="pass-generate" hidden></button>
           <button type="button" class="btn-ghost" id="pass-cancel" data-i18n="annuler">Annuler</button>
           <button type="submit" class="btn-primary" id="pass-submit" data-i18n="se-connecter">Se connecter</button>
         </div>
       </form>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="phrase-forte-modal">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="phrase-forte-titre">
+        <h2 id="phrase-forte-titre" data-i18n="jsess-cast-generee-titre">Phrase forte</h2>
+        <p class="modal-hint" data-i18n="jsess-cast-generee-aide">Note-la ou copie-la maintenant, dans un gestionnaire de mots de passe : Avash ne la garde pas et ne la remontrera pas. Sans elle, l'archive ne s'ouvre pas.</p>
+        <p><code id="phrase-forte-texte"></code></p>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="phrase-forte-copier" data-i18n="jsess-cast-copier">Copier</button>
+          <button type="button" class="btn-ghost" id="phrase-forte-annuler" data-i18n="annuler">Annuler</button>
+          <button type="button" class="btn-primary" id="phrase-forte-ok" data-i18n="jsess-cast-generee-ok">Je l'ai mise à l'abri</button>
+        </div>
       </div>
     </div>
 
