@@ -803,7 +803,7 @@ fn desenvelopper(entete: &[u8; TAILLE_ENTETE], maitresse: &CleMaitresse) -> Opti
             &mut *tampon,
         )
         .ok()?;
-    let mut cle = Zeroizing::new([0u8; 32]);
+    let mut cle = super::octets_vierges();
     cle.copy_from_slice(tampon.get(..32)?);
     Some(CleFichier::depuis(cle))
 }

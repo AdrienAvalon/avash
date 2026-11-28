@@ -123,10 +123,28 @@ pub enum Provenance {
     Ephemere,
 }
 
+/// Ce que rend [`charger_ou_creer`] : le jeu, d'où il vient, et s'il reste un
+/// `keys.avk` à fusionner.
+#[derive(Debug)]
+pub struct Chargement {
+    /// Le jeu de clés à utiliser.
+    pub jeu: JeuDeCles,
+    /// D'où il vient (toujours [`Provenance::Trousseau`] aujourd'hui).
+    pub provenance: Provenance,
+    /// Vrai quand le jeu vient du trousseau ET qu'un `keys.avk` existe.
+    ///
+    /// Quand le trousseau est le coffre, `keys.avk` n'existe pas (il n'en est
+    /// jamais un miroir) : un `keys.avk` à côté d'un jeu du trousseau est donc
+    /// toujours un jeu né pendant une panne du trousseau, sous lequel des
+    /// sessions ont pu s'écrire. L'appelant demande la phrase et appelle
+    /// [`fusionner_phrase`] ; sans cela, ces sessions resteraient illisibles.
+    pub phrase_a_fusionner: bool,
+}
+
 /// Pourquoi [`charger_ou_creer`] ne rend pas de jeu.
 ///
-/// Les trois cas appellent trois réponses différentes de l'appelant, d'où un
-/// type plutôt qu'un message : un trousseau absent fait proposer la phrase de
+/// Chaque cas appelle une réponse différente de l'appelant, d'où un type
+/// plutôt qu'un message : un trousseau absent fait proposer la phrase de
 /// passe (6.9) ; un jeu corrompu ne doit surtout pas être remplacé par un neuf
 /// (tout l'historique deviendrait illisible) ; un jeu déjà sous phrase de passe
 /// se rouvre par elle au lieu d'en créer un second.
@@ -142,8 +160,12 @@ pub enum ErreurCles {
     /// écrites est sous phrase de passe. Créer une clé ici en ferait une
     /// seconde courante, sans lien avec la première (Review Focus 5) :
     /// l'appelant demande la phrase, ouvre le jeu par [`ouvrir_par_phrase`],
-    /// et peut le ranger dans le trousseau par [`enregistrer`].
+    /// et peut le passer dans le trousseau par [`fusionner_phrase`].
     ProtegeParPhrase,
+    /// Le trousseau est vide, et on ne peut pas savoir si `keys.avk` existe
+    /// (droits du répertoire, disque en erreur) : dans le doute, aucune clé
+    /// n'est créée.
+    FichierInaccessible(anyhow::Error),
 }
 
 impl std::fmt::Display for ErreurCles {
@@ -161,6 +183,9 @@ impl std::fmt::Display for ErreurCles {
             Self::ProtegeParPhrase => {
                 f.write_str("le jeu de clés du journal est protégé par une phrase de passe")
             }
+            Self::FichierInaccessible(e) => {
+                write!(f, "fichier de clés du journal inaccessible : {e:#}")
+            }
         }
     }
 }
@@ -168,7 +193,9 @@ impl std::fmt::Display for ErreurCles {
 impl std::error::Error for ErreurCles {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::TrousseauIndisponible(e) | Self::JeuCorrompu(e) => Some(e.as_ref()),
+            Self::TrousseauIndisponible(e)
+            | Self::JeuCorrompu(e)
+            | Self::FichierInaccessible(e) => Some(e.as_ref()),
             Self::ProtegeParPhrase => None,
         }
     }
@@ -178,26 +205,36 @@ impl std::error::Error for ErreurCles {
 ///
 /// `dir_journal` est la racine du journal : on n'y écrit rien, on y regarde
 /// seulement si `keys.avk` existe, pour ne pas créer une seconde courante à
-/// côté d'un jeu sous phrase de passe.
+/// côté d'un jeu sous phrase de passe, et pour signaler un jeu né pendant une
+/// panne ([`Chargement::phrase_a_fusionner`]).
 ///
 /// # Errors
 /// [`ErreurCles::TrousseauIndisponible`] si le trousseau ne répond pas ou ne
 /// garde pas le jeu neuf (la clé tirée est alors oubliée, jamais utilisée) ;
 /// [`ErreurCles::JeuCorrompu`] si l'entrée existe mais ne se lit pas (elle
 /// n'est pas touchée) ; [`ErreurCles::ProtegeParPhrase`] si le trousseau est
-/// vide et que `keys.avk` existe.
-pub fn charger_ou_creer(dir_journal: &Path) -> Result<(JeuDeCles, Provenance), ErreurCles> {
+/// vide et que `keys.avk` existe ; [`ErreurCles::FichierInaccessible`] si le
+/// trousseau est vide et que la présence de `keys.avk` ne peut être établie.
+pub fn charger_ou_creer(dir_journal: &Path) -> Result<Chargement, ErreurCles> {
+    let du_trousseau = |jeu| Chargement {
+        jeu,
+        provenance: Provenance::Trousseau,
+        // Un `keys.avk` qu'on ne peut même pas examiner compte comme
+        // présent : la fusion demandée dira ce qui ne va pas, là où
+        // l'ignorer laisserait ses sessions illisibles sans un mot. Le jeu du
+        // trousseau reste utilisable dans tous les cas.
+        phrase_a_fusionner: phrase_presente(dir_journal).unwrap_or(true),
+    };
     match crate::secrets::charger(COMPTE_TROUSSEAU) {
         Err(e) => Err(ErreurCles::TrousseauIndisponible(e)),
         Ok(Some(json)) => depuis_json(&json)
-            .map(|jeu| (jeu, Provenance::Trousseau))
+            .map(du_trousseau)
             .map_err(ErreurCles::JeuCorrompu),
         Ok(None) => {
-            // `symlink_metadata` : tout ce qui porte ce nom compte, même un
-            // lien cassé ou un fichier illisible. Mieux vaut demander une
-            // phrase pour rien que créer une courante concurrente.
-            if std::fs::symlink_metadata(chemin_phrase(dir_journal)).is_ok() {
-                return Err(ErreurCles::ProtegeParPhrase);
+            match phrase_presente(dir_journal) {
+                Ok(false) => {}
+                Ok(true) => return Err(ErreurCles::ProtegeParPhrase),
+                Err(e) => return Err(ErreurCles::FichierInaccessible(e)),
             }
             let jeu = JeuDeCles::neuf();
             crate::secrets::save(COMPTE_TROUSSEAU, &en_json(&jeu))
@@ -205,12 +242,20 @@ pub fn charger_ou_creer(dir_journal: &Path) -> Result<(JeuDeCles, Provenance), E
             // Relu aussitôt : un trousseau qui accepte l'écriture mais ne la
             // garde pas (collection de session, portefeuille qui se referme)
             // ferait naître une courante neuve à chaque lancement, et chaque
-            // session deviendrait illisible au suivant. Et si une autre
-            // instance d'Avash a rangé son jeu entre-temps, c'est le sien qui
-            // vaut : un seul jeu pour tout le monde.
+            // session deviendrait illisible au suivant.
+            //
+            // Limite connue : `save` écrase sans condition, et rien n'empêche
+            // deux instances d'Avash de tourner ensemble. Deux instances
+            // lancées au même instant sur un trousseau vierge peuvent donc
+            // chacune ranger un jeu ; le dernier écrit reste, et les sessions
+            // que l'autre instance écrirait sous le sien deviendraient
+            // illisibles au lancement suivant. La relecture ne ferme pas cette
+            // fenêtre (quelques millisecondes, au tout premier lancement
+            // seulement), elle la rétrécit : une instance qui relit après
+            // l'écriture de l'autre adopte son jeu.
             match crate::secrets::charger(COMPTE_TROUSSEAU) {
                 Ok(Some(relu)) => depuis_json(&relu)
-                    .map(|jeu| (jeu, Provenance::Trousseau))
+                    .map(du_trousseau)
                     .map_err(ErreurCles::JeuCorrompu),
                 Ok(None) => Err(ErreurCles::TrousseauIndisponible(anyhow!(
                     "le trousseau n'a pas gardé le jeu de clés"
@@ -219,6 +264,53 @@ pub fn charger_ou_creer(dir_journal: &Path) -> Result<(JeuDeCles, Provenance), E
             }
         }
     }
+}
+
+/// `keys.avk` existe-t-il ? Seul « introuvable » vaut non : tout ce qui porte
+/// ce nom compte (`symlink_metadata` : même un lien cassé), et toute autre
+/// erreur (droits, disque) est rendue telle quelle plutôt que prise pour une
+/// absence, qui ferait créer une courante concurrente.
+fn phrase_presente(dir_journal: &Path) -> Result<bool> {
+    let chemin = chemin_phrase(dir_journal);
+    match std::fs::symlink_metadata(&chemin) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("examen de {}", chemin.display()))),
+    }
+}
+
+/// Fusionne dans le jeu du trousseau celui de `keys.avk`, né pendant une
+/// panne du trousseau ([`Chargement::phrase_a_fusionner`]), et rend le nombre
+/// de clés ajoutées.
+///
+/// Scénario (relecture de la tâche 2) : un jeu A est dans le trousseau ; le
+/// trousseau tombe ; l'utilisateur pose une phrase, un jeu B naît dans
+/// `keys.avk` et des sessions s'écrivent sous B ; le trousseau revient et
+/// rend A. Sans fusion, les sessions sous B devenaient illisibles en silence.
+///
+/// La courante du jeu du trousseau reste la courante. Le jeu fusionné est
+/// rangé dans le trousseau et relu pour vérification ; `keys.avk` n'est
+/// supprimé qu'ensuite, et `jeu` n'est remplacé que si le trousseau a gardé
+/// la fusion. Sert aussi à passer dans le trousseau un jeu ouvert par
+/// [`ouvrir_par_phrase`] après [`ErreurCles::ProtegeParPhrase`] : aucune clé
+/// n'est alors ajoutée, mais `keys.avk` disparaît.
+///
+/// # Errors
+/// Phrase incorrecte ou `keys.avk` illisible, clé contradictoire, trousseau
+/// qui refuse ou ne garde pas le jeu (dans ces cas `jeu` et `keys.avk` sont
+/// intacts), ou suppression de `keys.avk` impossible (le trousseau tient
+/// alors déjà le jeu fusionné, et `jeu` aussi : la fusion se rejouera sans
+/// rien ajouter).
+pub fn fusionner_phrase(jeu: &mut JeuDeCles, dir_journal: &Path, phrase: &str) -> Result<usize> {
+    let sous_phrase = ouvrir_par_phrase(dir_journal, phrase)?;
+    let mut fusion = jeu.clone();
+    let n = ajouter(&mut fusion, sous_phrase)?;
+    ranger_et_verifier(&fusion)?;
+    *jeu = fusion;
+    let chemin = chemin_phrase(dir_journal);
+    std::fs::remove_file(&chemin)
+        .with_context(|| format!("suppression de {} après la fusion", chemin.display()))?;
+    Ok(n)
 }
 
 /// Ouvre `keys.avk` par la phrase de passe.
@@ -238,15 +330,27 @@ pub fn ouvrir_par_phrase(dir_journal: &Path, phrase: &str) -> Result<JeuDeCles> 
 /// Crée un jeu neuf sous phrase de passe dans `keys.avk` (0600, racine du
 /// journal en 0700).
 ///
+/// Le fichier est d'abord écrit en entier dans un temporaire 0600, puis lié
+/// sous son nom par `hard_link`, qui échoue si le nom est pris : jamais
+/// d'écrasement, et jamais de `keys.avk` vide. Relecture de la tâche 2 : écrit
+/// directement par `create_new`, un plantage entre la création et l'écriture
+/// laissait un `keys.avk` vide, donc `ProtegeParPhrase` à chaque lancement
+/// sans aucun jeu lisible derrière. Un plantage laisse au pire un
+/// `keys.avk.tmp-*` orphelin, chiffré, que rien ne lit.
+///
 /// # Errors
 /// Phrase vide, `keys.avk` déjà présent (il n'est jamais écrasé : c'est le jeu
 /// des sessions déjà écrites, il se rouvre par [`ouvrir_par_phrase`]), ou
-/// échec d'écriture (rien n'est alors laissé sur le disque).
+/// échec d'écriture (rien n'est alors laissé sous le nom `keys.avk`).
 pub fn creer_par_phrase(dir_journal: &Path, phrase: &str) -> Result<JeuDeCles> {
     let jeu = JeuDeCles::neuf();
     let donnees = exporter(&jeu, phrase)?;
     super::format::creer_repertoires(dir_journal, dir_journal)?;
     let chemin = chemin_phrase(dir_journal);
+    let tmp = dir_journal.join(format!(
+        "{FICHIER_PHRASE}.tmp-{:016x}",
+        rand::random::<u64>()
+    ));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -254,30 +358,24 @@ pub fn creer_par_phrase(dir_journal: &Path, phrase: &str) -> Result<JeuDeCles> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut fichier = match options.open(&chemin) {
-        Ok(f) => f,
+    let ecrit = options.open(&tmp).and_then(|mut f| {
+        use std::io::Write as _;
+        f.write_all(&donnees).and_then(|()| f.sync_all())
+    });
+    if let Err(e) = ecrit {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(anyhow::Error::new(e).context(format!("écriture de {}", tmp.display())));
+    }
+    let lie = std::fs::hard_link(&tmp, &chemin);
+    let _ = std::fs::remove_file(&tmp);
+    match lie {
+        Ok(()) => Ok(jeu),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
             "{} existe déjà : le jeu de clés s'ouvre par sa phrase de passe",
             chemin.display()
         ),
-        Err(e) => {
-            return Err(anyhow::Error::new(e).context(format!("création de {}", chemin.display())))
-        }
-    };
-    let ecrit = {
-        use std::io::Write as _;
-        fichier
-            .write_all(&donnees)
-            .and_then(|()| fichier.sync_all())
-    };
-    drop(fichier);
-    if let Err(e) = ecrit {
-        // Un `keys.avk` incomplet bloquerait tous les lancements suivants
-        // (`ProtegeParPhrase` sans jeu lisible derrière) : on le retire.
-        let _ = std::fs::remove_file(&chemin);
-        return Err(anyhow::Error::new(e).context(format!("écriture de {}", chemin.display())));
+        Err(e) => Err(anyhow::Error::new(e).context(format!("création de {}", chemin.display()))),
     }
-    Ok(jeu)
 }
 
 /// Un jeu d'une seule clé, gardé en mémoire et nulle part ailleurs.
@@ -310,7 +408,12 @@ pub fn exporter(jeu: &JeuDeCles, phrase: &str) -> Result<Vec<u8>> {
 /// mais d'octets différents. Dans tous les cas, `jeu` n'est pas modifié.
 pub fn importer(jeu: &mut JeuDeCles, donnees: &[u8], phrase: &str) -> Result<usize> {
     let json = dechiffrer(donnees, phrase)?;
-    let autre = depuis_json(&json)?;
+    ajouter(jeu, depuis_json(&json)?)
+}
+
+/// Le cœur de [`importer`] et de [`fusionner_phrase`] : tout est vérifié avant
+/// que `jeu` ne change.
+fn ajouter(jeu: &mut JeuDeCles, autre: JeuDeCles) -> Result<usize> {
     let mut nouvelles = Vec::new();
     for cle in autre.cles {
         match jeu.cles.iter().find(|c| c.id == cle.id) {
@@ -346,9 +449,12 @@ pub fn renouveler(jeu: &mut JeuDeCles) {
 
 /// Range le jeu là d'où il vient, après un import ou un renouvellement.
 ///
-/// - `Trousseau` : réécrit l'entrée du trousseau ; si `phrase` est donnée,
-///   `keys.avk` est réécrit aussi, pour qu'un jeu passé du fichier au
-///   trousseau garde une copie à jour en cas de nouvelle panne.
+/// - `Trousseau` : réécrit l'entrée du trousseau, puis la relit pour
+///   vérifier qu'il l'a gardée ; `phrase` est ignorée et `keys.avk` n'est
+///   jamais écrit. Quand le trousseau est le coffre, `keys.avk` n'existe pas :
+///   un miroir divergerait au premier renouvellement, et un `keys.avk` à côté
+///   d'un jeu du trousseau ne pourrait plus signifier « jeu né pendant une
+///   panne, à fusionner » ([`Chargement::phrase_a_fusionner`]).
 /// - `PhraseDePasse` : réécrit `keys.avk` (atomiquement, en 0600) sous
 ///   `phrase`, obligatoire.
 /// - `Ephemere` : rien, par définition.
@@ -364,21 +470,40 @@ pub fn enregistrer(
 ) -> Result<()> {
     match provenance {
         Provenance::Ephemere => Ok(()),
-        Provenance::Trousseau => {
-            if jeu.cle_courante().is_none() {
-                bail!("jeu de clés sans clé courante");
-            }
-            crate::secrets::save(COMPTE_TROUSSEAU, &en_json(jeu))?;
-            match phrase {
-                Some(p) => reecrire_fichier(jeu, dir_journal, p),
-                None => Ok(()),
-            }
-        }
+        Provenance::Trousseau => ranger_et_verifier(jeu),
         Provenance::PhraseDePasse => {
             let p = phrase.context("phrase de passe requise pour réécrire keys.avk")?;
             reecrire_fichier(jeu, dir_journal, p)
         }
     }
+}
+
+/// Range `jeu` dans le trousseau et vérifie, en le relisant, que le trousseau
+/// rend bien ce jeu-là (un trousseau qui accepte sans garder, ou qu'une autre
+/// instance a réécrit entre-temps, est une erreur).
+fn ranger_et_verifier(jeu: &JeuDeCles) -> Result<()> {
+    if jeu.cle_courante().is_none() {
+        bail!("jeu de clés sans clé courante");
+    }
+    crate::secrets::save(COMPTE_TROUSSEAU, &en_json(jeu))?;
+    let relu = crate::secrets::charger(COMPTE_TROUSSEAU)?
+        .ok_or_else(|| anyhow!("le trousseau n'a pas gardé le jeu de clés"))?;
+    if !meme_jeu(&depuis_json(&relu)?, jeu) {
+        bail!("le trousseau rend un autre jeu de clés que celui qui vient d'y être rangé");
+    }
+    Ok(())
+}
+
+/// Même courante, mêmes clés (identifiants et octets), dans n'importe quel
+/// ordre.
+fn meme_jeu(a: &JeuDeCles, b: &JeuDeCles) -> bool {
+    a.courante == b.courante
+        && a.cles.len() == b.cles.len()
+        && a.cles.iter().all(|c| {
+            b.cles
+                .iter()
+                .any(|d| d.id == c.id && d.octets() == c.octets())
+        })
 }
 
 fn reecrire_fichier(jeu: &JeuDeCles, dir_journal: &Path, phrase: &str) -> Result<()> {
@@ -480,7 +605,7 @@ fn depuis_json(json: &str) -> Result<JeuDeCles> {
         if jeu.connait(id) {
             bail!("identifiant de clé en double : {}", HEXLOWER.encode(&id));
         }
-        let mut cle = Zeroizing::new([0u8; 32]);
+        let mut cle = super::octets_vierges();
         hex_fixe(&c.key, &mut cle).context("clé")?;
         jeu.cles.push(CleMaitresse::depuis(id, cle));
     }
@@ -506,12 +631,14 @@ fn hex_fixe<const N: usize>(s: &str, sortie: &mut [u8; N]) -> Result<()> {
     Ok(())
 }
 
-fn deriver(phrase: &str, sel: &[u8], m: u32, t: u32, p: u32) -> Result<Zeroizing<[u8; 32]>> {
+/// La clé dérivée naît sur le tas ([`super::OctetsCle`]) : rendue par valeur,
+/// une clé en ligne aurait pu laisser une copie sur la pile.
+fn deriver(phrase: &str, sel: &[u8], m: u32, t: u32, p: u32) -> Result<super::OctetsCle> {
     let params = argon2::Params::new(m, t, p, Some(32))
         .map_err(|e| anyhow!("paramètres Argon2 refusés : {e}"))?;
-    let mut cle = Zeroizing::new([0u8; 32]);
+    let mut cle = super::octets_vierges();
     argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
-        .hash_password_into(phrase.as_bytes(), sel, &mut *cle)
+        .hash_password_into(phrase.as_bytes(), sel, &mut **cle)
         .map_err(|e| anyhow!("dérivation Argon2 impossible : {e}"))?;
     Ok(cle)
 }
@@ -530,7 +657,7 @@ fn chiffrer(json: &str, phrase: &str) -> Result<Vec<u8>> {
     entete[P].copy_from_slice(&P_VOIES.to_le_bytes());
     entete[NONCE].copy_from_slice(&nonce);
     let cle = deriver(phrase, &sel, M_KIO, T_PASSES, P_VOIES)?;
-    let chiffre = Aes256Gcm::new((&*cle).into())
+    let chiffre = Aes256Gcm::new((&**cle).into())
         .encrypt(
             &nonce.into(),
             Payload {
@@ -570,7 +697,7 @@ fn dechiffrer(donnees: &[u8], phrase: &str) -> Result<Zeroizing<String>> {
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&donnees[NONCE]);
     let clair = Zeroizing::new(
-        Aes256Gcm::new((&*cle).into())
+        Aes256Gcm::new((&**cle).into())
             .decrypt(
                 &nonce.into(),
                 Payload {

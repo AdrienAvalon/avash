@@ -32,8 +32,13 @@ fn le_premier_lancement_cree_une_cle_courante_dans_le_trousseau() {
         crate::secrets::charger(COMPTE_TROUSSEAU).unwrap().is_none(),
         "trousseau vierge au départ"
     );
-    let (jeu, provenance) = cles::charger_ou_creer(&racine(&garde)).unwrap();
+    let cles::Chargement {
+        jeu,
+        provenance,
+        phrase_a_fusionner,
+    } = cles::charger_ou_creer(&racine(&garde)).unwrap();
     assert_eq!(provenance, Provenance::Trousseau);
+    assert!(!phrase_a_fusionner);
     assert_eq!(jeu.cles.len(), 1, "une seule clé au premier lancement");
     assert_eq!(jeu.cle_courante().unwrap().id, jeu.courante);
     let range = crate::secrets::charger(COMPTE_TROUSSEAU)
@@ -52,9 +57,10 @@ fn le_premier_lancement_cree_une_cle_courante_dans_le_trousseau() {
 #[test]
 fn le_second_lancement_retrouve_la_meme() {
     let garde = crate::testutil::temp_home();
-    let (premier, _) = cles::charger_ou_creer(&racine(&garde)).unwrap();
-    let (second, provenance) = cles::charger_ou_creer(&racine(&garde)).unwrap();
-    assert_eq!(provenance, Provenance::Trousseau);
+    let premier = cles::charger_ou_creer(&racine(&garde)).unwrap().jeu;
+    let second = cles::charger_ou_creer(&racine(&garde)).unwrap();
+    assert_eq!(second.provenance, Provenance::Trousseau);
+    let second = second.jeu;
     assert_eq!(second.courante, premier.courante);
     assert_eq!(ids(&second), ids(&premier));
     assert_eq!(
@@ -277,7 +283,8 @@ fn un_jeu_corrompu_n_est_pas_un_trousseau_indisponible() {
 /// trousseau crée un jeu, un seul, et le lancement suivant le retrouve. Avec
 /// une phrase de passe posée pendant la panne, le retour du trousseau ne crée
 /// PAS une seconde clé courante à côté de `keys.avk` : il demande la phrase,
-/// et le jeu ouvert passe dans le trousseau tel quel.
+/// et le jeu ouvert passe dans le trousseau tel quel par `fusionner_phrase`,
+/// qui retire `keys.avk`.
 #[test]
 fn le_trousseau_qui_revient_ne_cree_pas_une_seconde_cle_courante() {
     // Panne sans phrase : clé éphémère, rien de persisté.
@@ -292,8 +299,8 @@ fn le_trousseau_qui_revient_ne_cree_pas_une_seconde_cle_courante() {
         let eph = cles::ephemere();
         cles::enregistrer(&eph, &Provenance::Ephemere, &dir, None).unwrap();
         garde.poser("AVASH_TROUSSEAU", Some("memoire"));
-        let (un, _) = cles::charger_ou_creer(&dir).unwrap();
-        let (deux, _) = cles::charger_ou_creer(&dir).unwrap();
+        let un = cles::charger_ou_creer(&dir).unwrap().jeu;
+        let deux = cles::charger_ou_creer(&dir).unwrap().jeu;
         assert_eq!(un.cles.len(), 1);
         assert_eq!(deux.courante, un.courante, "une seule courante");
         assert_ne!(un.courante, eph.courante, "l'éphémère ne survit pas");
@@ -318,11 +325,17 @@ fn le_trousseau_qui_revient_ne_cree_pas_une_seconde_cle_courante() {
             "aucun jeu concurrent n'est né dans le trousseau"
         );
 
-        // L'appelant ouvre keys.avk et range le jeu dans le trousseau.
-        let ouvert = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
-        cles::enregistrer(&ouvert, &Provenance::Trousseau, &dir, None).unwrap();
-        let (jeu, provenance) = cles::charger_ou_creer(&dir).unwrap();
-        assert_eq!(provenance, Provenance::Trousseau);
+        // L'appelant ouvre keys.avk et passe le jeu dans le trousseau.
+        let mut ouvert = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+        assert_eq!(
+            cles::fusionner_phrase(&mut ouvert, &dir, PHRASE).unwrap(),
+            0
+        );
+        assert!(!dir.join("keys.avk").exists(), "keys.avk retiré");
+        let charge = cles::charger_ou_creer(&dir).unwrap();
+        assert_eq!(charge.provenance, Provenance::Trousseau);
+        assert!(!charge.phrase_a_fusionner);
+        let jeu = charge.jeu;
         assert_eq!(jeu.cles.len(), 1, "un seul jeu, une seule clé");
         assert_eq!(jeu.courante, sous_phrase.courante, "la même courante");
         assert_eq!(
@@ -376,4 +389,172 @@ fn la_racine_du_journal_de_session_n_est_pas_celle_du_journal_applicatif() {
     let r = repertoire().unwrap();
     assert!(r.ends_with("avash/journal-sessions"), "{}", r.display());
     assert!(r.starts_with(garde.dir()));
+}
+
+/// Relecture de la tâche 2 : un jeu A est dans le trousseau, le trousseau
+/// tombe, une phrase est posée (jeu B dans `keys.avk`) et une session s'écrit
+/// sous B ; le trousseau revient et rend A. Le chargement le signale, et la
+/// fusion rend lisibles les sessions des deux jeux, sous une seule courante
+/// (celle de A), puis retire `keys.avk`.
+#[test]
+fn un_jeu_ne_pendant_une_panne_se_fusionne_au_retour_du_trousseau() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let session = |jeu: &JeuDeCles, texte: &str| {
+        let mut e =
+            Ecrivain::creer_fichier(&dir, jeu.cle_courante().unwrap(), SystemTime::now()).unwrap();
+        e.noter(Evenement::Note {
+            t: 0,
+            text: texte.into(),
+        });
+        let chemin = e.chemin().to_path_buf();
+        e.clore("closed").unwrap();
+        chemin
+    };
+    let a = cles::charger_ou_creer(&dir).unwrap().jeu;
+    let sous_a = session(&a, "under A");
+
+    garde.poser("AVASH_TROUSSEAU", Some("panne"));
+    assert!(cles::charger_ou_creer(&dir).is_err());
+    let b = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    let sous_b = session(&b, "under B");
+
+    garde.poser("AVASH_TROUSSEAU", Some("memoire"));
+    let charge = cles::charger_ou_creer(&dir).unwrap();
+    assert!(
+        charge.phrase_a_fusionner,
+        "keys.avk à côté du jeu du trousseau"
+    );
+    let mut jeu = charge.jeu;
+    assert_eq!(jeu.courante, a.courante);
+    assert!(
+        relire(&sous_b, &jeu.cles).is_err(),
+        "avant la fusion, la session sous B est illisible"
+    );
+
+    // Une mauvaise phrase ne touche à rien.
+    assert!(cles::fusionner_phrase(&mut jeu, &dir, "pas la bonne phrase").is_err());
+    assert_eq!(jeu.cles.len(), 1);
+    assert!(dir.join("keys.avk").exists());
+
+    assert_eq!(cles::fusionner_phrase(&mut jeu, &dir, PHRASE).unwrap(), 1);
+    assert_eq!(jeu.courante, a.courante, "la courante du trousseau reste");
+    assert_eq!(jeu.cles.len(), 2);
+    assert!(
+        !dir.join("keys.avk").exists(),
+        "keys.avk retiré après la fusion"
+    );
+    for (chemin, texte) in [(&sous_a, "under A"), (&sous_b, "under B")] {
+        let relu = relire(chemin, &jeu.cles).unwrap();
+        assert_eq!(relu.etat, Etat::Intacte);
+        assert!(relu.evenements.iter().any(|e| matches!(
+            e,
+            Evenement::Note { text, .. } if text == texte
+        )));
+    }
+
+    let suivant = cles::charger_ou_creer(&dir).unwrap();
+    assert!(!suivant.phrase_a_fusionner);
+    assert_eq!(suivant.jeu.courante, a.courante, "une seule courante");
+    assert_eq!(suivant.jeu.cles.len(), 2);
+    for chemin in [&sous_a, &sous_b] {
+        assert_eq!(
+            relire(chemin, &suivant.jeu.cles).unwrap().etat,
+            Etat::Intacte
+        );
+    }
+}
+
+/// Un trousseau qui accepte l'écriture puis la perd (portefeuille qui se
+/// referme, collection de session) : la relecture qui suit le rangement le
+/// voit, au lieu de rendre une clé qui ne survivra pas au lancement.
+#[test]
+fn un_trousseau_qui_oublie_ce_qu_on_lui_confie_est_indisponible() {
+    let garde = crate::testutil::temp_home();
+    garde.poser("AVASH_TROUSSEAU", Some("oublieux"));
+    let e = cles::charger_ou_creer(&racine(&garde)).expect_err("trousseau oublieux");
+    assert!(
+        matches!(&e, ErreurCles::TrousseauIndisponible(m) if m.to_string().contains("pas gardé")),
+        "{e:?}"
+    );
+    // Même vérification au rangement d'un jeu renouvelé.
+    let mut jeu = cles::ephemere();
+    cles::renouveler(&mut jeu);
+    assert!(cles::enregistrer(&jeu, &Provenance::Trousseau, &racine(&garde), None).is_err());
+}
+
+/// Quand le trousseau est le coffre, `keys.avk` n'existe pas : `enregistrer`
+/// sous `Trousseau` n'en écrit jamais, même si une phrase est passée.
+#[test]
+fn enregistrer_dans_le_trousseau_n_ecrit_jamais_keys_avk() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let mut jeu = cles::charger_ou_creer(&dir).unwrap().jeu;
+    cles::renouveler(&mut jeu);
+    cles::enregistrer(&jeu, &Provenance::Trousseau, &dir, Some(PHRASE)).unwrap();
+    assert!(!dir.join("keys.avk").exists());
+    let relu = cles::charger_ou_creer(&dir).unwrap();
+    assert_eq!(relu.jeu.courante, jeu.courante);
+    assert!(!relu.phrase_a_fusionner);
+}
+
+/// Seul « introuvable » vaut absence de `keys.avk` : un répertoire qu'on ne
+/// peut pas examiner ne fait pas créer une courante concurrente.
+#[cfg(unix)]
+#[test]
+fn un_keys_avk_impossible_a_examiner_n_est_pas_pris_pour_une_absence() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // En root, les droits ne s'appliquent pas : rien à vérifier.
+    let root = std::fs::read_dir(&dir).is_ok();
+    let r = cles::charger_ou_creer(&dir);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if root {
+        return;
+    }
+    assert!(
+        matches!(r, Err(ErreurCles::FichierInaccessible(_))),
+        "{r:?}"
+    );
+    assert!(
+        crate::secrets::charger(COMPTE_TROUSSEAU).unwrap().is_none(),
+        "aucune clé créée dans le doute"
+    );
+}
+
+/// `keys.avk` naît par un temporaire lié sous son nom : il ne reste ensuite
+/// que lui dans la racine, et une seconde création ne laisse pas de
+/// temporaire derrière elle.
+#[test]
+fn creer_par_phrase_ne_laisse_aucun_temporaire() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    assert!(cles::creer_par_phrase(&dir, PHRASE).is_err());
+    let noms: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(noms, vec![std::ffi::OsString::from("keys.avk")]);
+}
+
+/// Les planchers Argon2 : un fichier réécrit avec des paramètres affaiblis
+/// (m = 8 Kio, ou t = 1) est refusé avant tout calcul, même avec la bonne
+/// phrase.
+#[test]
+fn un_export_aux_parametres_affaiblis_est_refuse() {
+    let jeu = cles::ephemere();
+    let export = cles::exporter(&jeu, PHRASE).unwrap();
+    // m (u32 LE) aux octets 20..24, t aux octets 24..28.
+    for (plage, valeur) in [(20..24, 8u32), (24..28, 1u32)] {
+        let mut affaibli = export.clone();
+        affaibli[plage].copy_from_slice(&valeur.to_le_bytes());
+        let mut cible = cles::ephemere();
+        let e = cles::importer(&mut cible, &affaibli, PHRASE).expect_err("paramètres affaiblis");
+        assert!(e.to_string().contains("hors des bornes"), "{e}");
+        assert_eq!(cible.cles.len(), 1);
+    }
 }

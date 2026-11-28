@@ -63,6 +63,18 @@ fn en_panne() -> bool {
     std::env::var_os("AVASH_TROUSSEAU").is_some_and(|v| v == "panne")
 }
 
+/// Vrai quand le trousseau est simulé OUBLIEUX (`AVASH_TROUSSEAU=oublieux`) :
+/// toute écriture est acceptée puis perdue, toute lecture répond « aucune
+/// entrée ». Réservé aux tests, comme `memoire` et `panne` : c'est un
+/// portefeuille qui se referme, ou une collection de session qui ne survit
+/// pas, et qu'aucun test ne pouvait jouer avec le vrai trousseau. Ajouté par
+/// la relecture de la tâche 2 du journal de session (28 novembre 2026) pour
+/// vérifier que la clé du journal, relue après son rangement, ne naît pas à
+/// nouveau à chaque lancement.
+fn oublieux() -> bool {
+    std::env::var_os("AVASH_TROUSSEAU").is_some_and(|v| v == "oublieux")
+}
+
 fn panne() -> anyhow::Error {
     anyhow!("Trousseau en panne (simulée par AVASH_TROUSSEAU=panne).")
 }
@@ -147,7 +159,7 @@ pub fn a_rendre_locale<S: std::hash::BuildHasher>(
 /// déjà traitées le restent.
 #[cfg(windows)]
 pub fn migrer_vers_la_persistance_locale() -> Result<usize> {
-    if en_memoire() || en_panne() {
+    if en_memoire() || en_panne() || oublieux() {
         return Ok(0);
     }
     keyring::Entry::store_status()
@@ -200,6 +212,9 @@ pub fn save(account: &str, password: &str) -> Result<()> {
     if en_panne() {
         return Err(panne());
     }
+    if oublieux() {
+        return Ok(());
+    }
     if en_memoire() {
         memoire().insert(cle_memoire(account), password.to_owned());
         return Ok(());
@@ -224,6 +239,9 @@ pub fn save(account: &str, password: &str) -> Result<()> {
 pub fn charger(account: &str) -> Result<Option<Zeroizing<String>>> {
     if en_panne() {
         return Err(panne());
+    }
+    if oublieux() {
+        return Ok(None);
     }
     if en_memoire() {
         return Ok(memoire()
@@ -259,9 +277,9 @@ pub fn sonder() -> Result<()> {
     if en_panne() {
         return Err(panne());
     }
-    // Backend mémoire : il répond toujours, il n'y a pas de trousseau système
-    // à sonder.
-    if en_memoire() {
+    // Backend mémoire ou oublieux : il répond toujours, il n'y a pas de
+    // trousseau système à sonder.
+    if en_memoire() || oublieux() {
         return Ok(());
     }
     match entry("diagnostic-sonde")?.get_password() {
@@ -274,6 +292,9 @@ pub fn sonder() -> Result<()> {
 pub fn forget(account: &str) -> Result<()> {
     if en_panne() {
         return Err(panne());
+    }
+    if oublieux() {
+        return Ok(());
     }
     if en_memoire() {
         memoire().remove(&cle_memoire(account));
@@ -445,6 +466,19 @@ mod tests {
         assert!(save(compte, "autre").is_err(), "tout accès échoue en panne");
         assert!(forget(compte).is_err());
         assert!(sonder().is_err());
+    }
+
+    /// Le mode `oublieux` accepte toute écriture et n'en garde rien : c'est ce
+    /// qui le distingue de `panne` (erreur) et de `memoire` (garde tout).
+    #[test]
+    fn le_trousseau_oublieux_accepte_puis_perd_l_ecriture() {
+        let garde = crate::testutil::temp_home();
+        garde.poser("AVASH_TROUSSEAU", Some("oublieux"));
+        let compte = "oubli@exemple:22";
+        save(compte, "secret").unwrap();
+        assert!(charger(compte).unwrap().is_none(), "rien n'est gardé");
+        forget(compte).unwrap();
+        sonder().unwrap();
     }
 
     /// Audit du 12 septembre 2026 (C-secrets-2) : le secret relu est un type
