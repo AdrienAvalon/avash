@@ -3,6 +3,7 @@
 use super::SessionStore;
 use avash::snippet::Snippet;
 use avash::Verrou as _;
+use zeroize::Zeroizing;
 
 /// Une session ouverte, telle que le sélecteur de cibles l'affiche.
 #[derive(serde::Serialize)]
@@ -64,6 +65,13 @@ pub fn snippet_delete(id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Le texte d'un snippet tel que le journal le note, dans un `Zeroizing` :
+/// la copie en clair pour le journal était une `String` ordinaire, laissée
+/// dans le tas après l'envoi (revue finale de la phase 1).
+fn texte_a_noter(payload: &[u8]) -> Zeroizing<String> {
+    Zeroizing::new(String::from_utf8_lossy(payload).into_owned())
+}
+
 /// Envoie une commande (variables deja substituees cote front) a une ou
 /// plusieurs sessions. Rend le nombre de sessions atteintes.
 ///
@@ -84,7 +92,11 @@ pub async fn snippet_send(
     // lignes sauf la derniere sur chaque cible). Le front peut passer `false`
     // quand le distant ne gere pas DECSET 2004 — il avertit alors l'utilisateur.
     let crochets = collage_entre_crochets.unwrap_or(!run);
-    let payload = avash::snippet::terminal_payload(&command, run, crochets).into_bytes();
+    // Un snippet peut porter un mot de passe : chaque copie que cette commande
+    // tient est effacée en partant (revue finale de la phase 1).
+    let command = Zeroizing::new(command);
+    let payload =
+        Zeroizing::new(avash::snippet::terminal_payload(&command, run, crochets).into_bytes());
     let senders: Vec<_> = {
         let store = state.inner.verrou();
         session_ids
@@ -96,13 +108,27 @@ pub async fn snippet_send(
     // est noté ici au journal de chaque session, comme un collage (texte
     // inséré d'un bloc, pas des frappes). Le caractère secret d'un snippet
     // arrive avec la tâche 7.
-    let texte = String::from_utf8_lossy(&payload).into_owned();
+    let texte = texte_a_noter(&payload);
     let mut sent = 0;
     for (tx, journal) in senders {
         crate::journal_session::noter_entree(&journal, &texte, true, false);
-        if tx.send(payload.clone()).await.is_ok() {
+        if tx.send(payload.to_vec()).await.is_ok() {
             sent += 1;
         }
     }
     Ok(sent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Revue finale de la phase 1 : la copie du snippet notée au journal
+    /// restait dans le tas après l'envoi. Elle vit dans un `Zeroizing` (le
+    /// type est la garantie : effacé à la libération), avec le texte exact.
+    #[test]
+    fn le_texte_note_d_un_snippet_s_efface_en_partant() {
+        let texte: Zeroizing<String> = texte_a_noter("sudo -S\rmot de passe\r".as_bytes());
+        assert_eq!(texte.as_str(), "sudo -S\rmot de passe\r");
+    }
 }
