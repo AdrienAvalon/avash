@@ -10,18 +10,52 @@
 //! L'appelant passe chaque événement `In` à `entree` et chaque bloc de sortie
 //! à `sortie`, dans l'ordre d'arrivée, puis appelle `fin` à la fermeture de la
 //! session. Ces trois appels renvoient les plages à marquer, et **le verdict
-//! peut venir d'un autre appel que celui de l'Entrée** : une ligne sans écho
-//! et sans invite reconnue reste « en attente » jusqu'à ce qu'on voie ce que
-//! le serveur écrit après l'Entrée (un écho tardif, typique d'un collage
-//! `ls\r` ou d'une latence forte, la blanchit). L'attente se termine au
-//! prochain `entree`, à 4 Kio de sortie, ou à `fin` (prudence : secret).
+//! peut venir d'un autre appel que celui de l'Entrée** (voir la règle 3).
 //!
-//! # Choix de prudence
+//! # Règles exactes
 //!
-//! Le détecteur préfère marquer trop que pas assez. Un caractère effacé
-//! (Retour arrière, Ctrl+U) peut être un bout de mot de passe : il reste donc
-//! dans la plage et dans le texte comparé à l'écho. Un secret non marqué serait
-//! une fuite définitive, alors qu'un faux positif ne cache qu'une frappe.
+//! 1. **Ligne affichée virtuelle.** Le détecteur rejoue la dernière ligne de
+//!    sortie : un caractère imprimable s'ajoute ; Retour arrière et `ESC[nD`
+//!    reculent (modèle « on tronque au curseur ») ; CR vide la ligne (les
+//!    redessins de readline envoient CR, invite, texte) ; LF passe à la ligne
+//!    suivante ; les séquences ANSI sont retirées ; le texte entre sauvegarde
+//!    et restauration du curseur (`ESC 7`/`ESC 8`, `ESC[s`/`ESC[u` sans
+//!    paramètre, jamais `CSI ? s` ni `CSI > n u` du clavier kitty) est exclu :
+//!    barre d'état de tmux, messages du noyau.
+//! 2. **Texte tapé édité.** Le texte de la ligne en cours, avec Retour
+//!    arrière, Ctrl+U et Ctrl+W appliqués. La ligne est « en écho » dès que,
+//!    lors de l'arrivée d'une sortie ou à l'Entrée, la ligne affichée se
+//!    termine par ce texte (espaces de fin ignorés des deux côtés, texte non
+//!    vide). Ce n'est pas la présence d'un caractère isolé qui compte.
+//! 3. **Fermeture de ligne** (Entrée, Ctrl+C, Ctrl+D) : invite reconnue =
+//!    `Prompt` tout de suite, même avec des étoiles en écho ; sinon écho vu =
+//!    commande ordinaire ; sinon la ligne est « en attente » et son verdict
+//!    est différé jusqu'au prochain `entree`, à 4 Kio de sortie, ou à `fin` :
+//!    un écho tardif la blanchit seulement si, dans la sortie venue après
+//!    l'Entrée, une ligne affichée **se termine par** le texte tapé et est
+//!    close par CR/LF (ou est la ligne courante au moment du verdict), en
+//!    suivant l'ordre des lignes en attente ; sinon c'est un `NoEcho`. Un
+//!    redessin d'invite avant l'écho (zsh, fish) convient : la ligne finit
+//!    par la commande.
+//! 4. **Invite.** Un mot clé (`password`, `passphrase`, `mot de passe`,
+//!    `passwort`, `contraseña`, `pin` en mot entier) n'importe où dans la
+//!    dernière ligne affichée, qui finit par `:` (espaces et guillemets de
+//!    fin tolérés), évaluée à chaque bloc de sortie tant que la ligne est
+//!    ouverte, sauf si la ligne affichée contient le texte tapé (c'est alors
+//!    l'écho d'une commande qui parle de mot de passe). Une invite dans une
+//!    langue inconnue n'est pas reconnue : elle repose sur la voie sans écho.
+//! 5. **`fin`** tranche les lignes en attente, puis ferme la ligne encore
+//!    ouverte (tapée sans Entrée : onglet fermé, connexion perdue) avec les
+//!    mêmes règles, sans attente puisqu'aucun écho ne peut plus venir.
+//!
+//! # Faux positifs connus (voulus)
+//!
+//! Le détecteur préfère marquer trop que pas assez : un secret non marqué est
+//! une fuite définitive. Une saisie en avance sur son écho au point de
+//! tomber dans le prochain `entree` avant que le serveur n'ait répondu est
+//! marquée ; une commande dont l'écho n'est jamais redessiné en fin de ligne
+//! (applications plein écran) aussi. Un caractère effacé reste dans la plage
+//! d'octets.
 
 use super::OrigineSecret;
 
@@ -31,8 +65,8 @@ use super::OrigineSecret;
 const LIGNE_MAX: usize = 4096;
 /// Sortie gardée après une Entrée sans écho : au-delà, on tranche.
 const APRES_ENTREE_MAX: usize = 4096;
-/// Queue conservée de la dernière ligne de sortie (cherche l'invite).
-const LIGNE_SORTIE_MAX: usize = 1024;
+/// Taille maximale de la ligne affichée virtuelle (on garde la queue).
+const AFFICHAGE_MAX: usize = 16 * 1024;
 
 /// Intervalle d'octets tapés à marquer comme secret.
 ///
@@ -55,15 +89,16 @@ enum Pas {
     Texte,
     /// Fait partie d'une séquence d'échappement.
     Sequence,
-    /// Sauvegarde du curseur (`ESC 7`, `CSI s`).
+    /// Sauvegarde du curseur (`ESC 7`, `ESC[s`).
     Sauve,
-    /// Restauration du curseur (`ESC 8`, `CSI u`).
+    /// Restauration du curseur (`ESC 8`, `ESC[u`).
     Restaure,
+    /// Curseur reculé de `n` colonnes (`ESC[nD`).
+    Gauche(usize),
 }
 
-/// État d'analyse d'une séquence d'échappement, conservé d'un bloc à l'autre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Echappement {
+enum Etat {
     #[default]
     Aucun,
     /// Après `ESC`, en attente du type de séquence.
@@ -78,54 +113,78 @@ enum Echappement {
     Un,
 }
 
+/// Analyseur de séquences d'échappement, conservé d'un bloc à l'autre.
+#[derive(Debug, Clone, Copy, Default)]
+struct Echappement {
+    etat: Etat,
+    /// Premier paramètre numérique de la CSI en cours.
+    param: usize,
+    /// La CSI porte un paramètre, un préfixe privé (`?`, `>`, `<`, `=`) ou un
+    /// intermédiaire : `ESC[s` et `ESC[u` ne valent sauvegarde et restauration
+    /// que nus.
+    decoree: bool,
+}
+
 impl Echappement {
     fn avance(&mut self, c: char) -> Pas {
-        match *self {
-            Self::Aucun => {
+        match self.etat {
+            Etat::Aucun => {
                 if c == '\x1b' {
-                    *self = Self::Debut;
+                    self.etat = Etat::Debut;
                     Pas::Sequence
                 } else {
                     Pas::Texte
                 }
             }
-            Self::Debut => {
+            Etat::Debut => {
                 let (suite, pas) = match c {
-                    '[' => (Self::Csi, Pas::Sequence),
-                    ']' => (Self::Osc, Pas::Sequence),
-                    'O' | '(' | ')' => (Self::Un, Pas::Sequence),
-                    '7' => (Self::Aucun, Pas::Sauve),
-                    '8' => (Self::Aucun, Pas::Restaure),
-                    _ => (Self::Aucun, Pas::Sequence),
+                    '[' => (Etat::Csi, Pas::Sequence),
+                    ']' => (Etat::Osc, Pas::Sequence),
+                    'O' | '(' | ')' => (Etat::Un, Pas::Sequence),
+                    '7' => (Etat::Aucun, Pas::Sauve),
+                    '8' => (Etat::Aucun, Pas::Restaure),
+                    _ => (Etat::Aucun, Pas::Sequence),
                 };
-                *self = suite;
+                self.etat = suite;
+                self.param = 0;
+                self.decoree = false;
                 pas
             }
-            Self::Csi => {
-                if ('@'..='~').contains(&c) {
-                    *self = Self::Aucun;
-                    return match c {
-                        's' => Pas::Sauve,
-                        'u' => Pas::Restaure,
-                        _ => Pas::Sequence,
-                    };
+            Etat::Csi => {
+                match c {
+                    '0'..='9' => {
+                        let chiffre = c as usize - '0' as usize;
+                        self.param = (self.param * 10 + chiffre).min(LIGNE_MAX);
+                        self.decoree = true;
+                    }
+                    ' '..='?' => self.decoree = true,
+                    '@'..='~' => {
+                        self.etat = Etat::Aucun;
+                        return match c {
+                            's' if !self.decoree => Pas::Sauve,
+                            'u' if !self.decoree => Pas::Restaure,
+                            'D' => Pas::Gauche(self.param.max(1)),
+                            _ => Pas::Sequence,
+                        };
+                    }
+                    _ => {}
                 }
                 Pas::Sequence
             }
-            Self::Osc => {
-                *self = match c {
-                    '\x07' => Self::Aucun,
-                    '\x1b' => Self::OscEsc,
-                    _ => Self::Osc,
+            Etat::Osc => {
+                self.etat = match c {
+                    '\x07' => Etat::Aucun,
+                    '\x1b' => Etat::OscEsc,
+                    _ => Etat::Osc,
                 };
                 Pas::Sequence
             }
-            Self::OscEsc => {
-                *self = if c == '\\' { Self::Aucun } else { Self::Osc };
+            Etat::OscEsc => {
+                self.etat = if c == '\\' { Etat::Aucun } else { Etat::Osc };
                 Pas::Sequence
             }
-            Self::Un => {
-                *self = Self::Aucun;
+            Etat::Un => {
+                self.etat = Etat::Aucun;
                 Pas::Sequence
             }
         }
@@ -136,7 +195,7 @@ impl Echappement {
 #[derive(Debug)]
 struct EnAttente {
     plage: PlageSecrete,
-    /// Ce qui a été tapé (pour reconnaître un écho tardif).
+    /// Texte tapé édité (pour reconnaître un écho tardif).
     attendu: String,
 }
 
@@ -152,14 +211,18 @@ pub struct DetecteurSecrets {
     /// Entre une sauvegarde et une restauration du curseur : texte étranger
     /// à la ligne (barre d'état de tmux, message du noyau), jamais un écho.
     sauvegarde: bool,
-    /// Queue de la dernière ligne de sortie affichée (sans échappements).
-    ligne_sortie: String,
-    /// Sortie visible reçue depuis la dernière Entrée sans écho.
-    apres_entree: String,
+    /// Ligne de sortie telle qu'affichée (voir la règle 1).
+    affichage: String,
+    /// Lignes affichées closes (CR/LF) depuis la dernière Entrée en attente.
+    lignes_apres: Vec<String>,
+    /// Taille cumulée de `lignes_apres`.
+    apres_taille: usize,
     // --- côté entrée : la ligne en cours ---
-    /// Caractères imprimables tapés depuis la dernière Entrée.
-    tapes: String,
-    /// Un caractère tapé est revenu en écho dans une sortie arrivée après lui.
+    /// Octets imprimables tapés depuis la dernière Entrée (bornés).
+    nb_tapes: usize,
+    /// Texte tapé édité (Retour arrière, Ctrl+U, Ctrl+W appliqués).
+    edite: String,
+    /// La ligne affichée a fini par le texte tapé (règle 2).
     echo_vu: bool,
     /// Une invite de mot de passe a été vue pendant la saisie.
     invite_vue: bool,
@@ -185,7 +248,7 @@ impl DetecteurSecrets {
     }
 
     /// Reçoit un bloc de sortie du serveur (écho, invite...). Peut trancher
-    /// une ligne en attente quand la sortie dépasse 4 Kio.
+    /// les lignes en attente quand la sortie dépasse 4 Kio.
     pub fn sortie(&mut self, data: &str) -> Vec<PlageSecrete> {
         for c in data.chars() {
             match self.esc_sortie.avance(c) {
@@ -196,6 +259,12 @@ impl DetecteurSecrets {
                 }
                 Pas::Restaure => {
                     self.sauvegarde = false;
+                    continue;
+                }
+                Pas::Gauche(n) => {
+                    if !self.sauvegarde {
+                        self.reculer(n);
+                    }
                     continue;
                 }
                 Pas::Sequence => continue,
@@ -209,32 +278,25 @@ impl DetecteurSecrets {
                 continue;
             }
             match c {
-                '\n' | '\r' => {
-                    self.noter_apres_entree(c);
-                    self.ligne_sortie.clear();
-                }
+                '\n' | '\r' => self.clore_ligne_affichee(),
+                '\x08' => self.reculer(1),
                 c if c.is_control() => {}
-                c => {
-                    self.noter_apres_entree(c);
-                    self.ajouter_a_la_ligne_de_sortie(c);
-                    if !self.echo_vu && self.tapes.contains(c) {
-                        self.echo_vu = true;
-                    }
-                }
+                c => self.afficher(c),
             }
         }
-        // L'invite est réévaluée à chaque bloc : elle peut arriver après les
-        // frappes (saisie en avance). Si la ligne affichée contient ce qu'on a
-        // tapé, c'est l'écho d'une commande qui parle de mot de passe, pas
-        // une invite.
-        if !self.tapes.is_empty()
+        // Le texte tapé et l'invite sont réévalués à chaque bloc : l'invite
+        // peut arriver après les frappes (saisie en avance).
+        self.evaluer_echo();
+        if self.nb_tapes > 0
             && !self.invite_vue
-            && invite_de_mot_de_passe(&self.ligne_sortie)
-            && !self.ligne_sortie.contains(self.tapes.as_str())
+            && invite_de_mot_de_passe(&self.affichage)
+            && (self.edite.is_empty() || !self.affichage.contains(self.edite.as_str()))
         {
             self.invite_vue = true;
         }
-        if !self.en_attente.is_empty() && self.apres_entree.len() >= APRES_ENTREE_MAX {
+        if !self.en_attente.is_empty()
+            && self.apres_taille + self.affichage.len() >= APRES_ENTREE_MAX
+        {
             return self.trancher_en_attente();
         }
         Vec::new()
@@ -259,9 +321,25 @@ impl DetecteurSecrets {
             }
             match c {
                 // Entrée, Ctrl+C, Ctrl+D ferment la ligne en cours.
-                '\r' | '\n' | '\x03' | '\x04' => plages.extend(self.fermer_ligne()),
-                // Retour arrière, Ctrl+U, Ctrl+W : sans effet sur la plage,
-                // voir l'en-tête (un caractère effacé reste suspect).
+                '\r' | '\n' | '\x03' | '\x04' => plages.extend(self.fermer_ligne(false)),
+                // Retour arrière : le texte édité recule, la plage non (un
+                // caractère effacé peut être un bout de mot de passe).
+                '\x7f' | '\x08' => {
+                    self.edite.pop();
+                }
+                '\x15' => self.edite.clear(),
+                '\x17' => {
+                    let sans_blancs = self.edite.trim_end().len();
+                    self.edite.truncate(sans_blancs);
+                    while self
+                        .edite
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_whitespace())
+                    {
+                        self.edite.pop();
+                    }
+                }
                 c if c.is_control() => {}
                 c => self.frappe(seq_evenement, c, debut_car, octet),
             }
@@ -269,27 +347,51 @@ impl DetecteurSecrets {
         plages
     }
 
-    /// Fermeture de la session : tranche tout ce qui attend (sans écho vu,
-    /// par prudence, c'est un secret).
+    /// Fermeture de la session : tranche les lignes en attente, puis ferme la
+    /// ligne encore ouverte (aucun écho ne peut plus arriver).
     pub fn fin(&mut self) -> Vec<PlageSecrete> {
-        self.trancher_en_attente()
+        let mut plages = self.trancher_en_attente();
+        plages.extend(self.fermer_ligne(true));
+        plages
     }
 
-    fn noter_apres_entree(&mut self, c: char) {
-        if !self.en_attente.is_empty() && self.apres_entree.len() < 2 * APRES_ENTREE_MAX {
-            self.apres_entree.push(c);
+    fn afficher(&mut self, c: char) {
+        self.affichage.push(c);
+        if self.affichage.len() > AFFICHAGE_MAX {
+            // On garde la queue : l'invite et l'écho sont en fin de ligne.
+            let mut coupe = self.affichage.len() - AFFICHAGE_MAX / 2;
+            while !self.affichage.is_char_boundary(coupe) {
+                coupe += 1;
+            }
+            self.affichage.drain(..coupe);
         }
     }
 
-    fn ajouter_a_la_ligne_de_sortie(&mut self, c: char) {
-        self.ligne_sortie.push(c);
-        if self.ligne_sortie.len() > 2 * LIGNE_SORTIE_MAX {
-            // On garde la queue : l'invite est à la fin de la ligne.
-            let mut coupe = self.ligne_sortie.len() - LIGNE_SORTIE_MAX;
-            while !self.ligne_sortie.is_char_boundary(coupe) {
-                coupe += 1;
+    fn reculer(&mut self, n: usize) {
+        for _ in 0..n {
+            if self.affichage.pop().is_none() {
+                break;
             }
-            self.ligne_sortie.drain(..coupe);
+        }
+    }
+
+    /// CR ou LF dans la sortie : la ligne affichée est close.
+    fn clore_ligne_affichee(&mut self) {
+        if self.affichage.is_empty() {
+            return;
+        }
+        let ligne = std::mem::take(&mut self.affichage);
+        if !self.en_attente.is_empty() {
+            self.apres_taille += ligne.len();
+            self.lignes_apres.push(ligne);
+        }
+    }
+
+    /// Règle 2 : la ligne affichée finit-elle par le texte tapé ?
+    fn evaluer_echo(&mut self) {
+        let tape = self.edite.trim_end();
+        if !self.echo_vu && !tape.is_empty() && self.affichage.trim_end().ends_with(tape) {
+            self.echo_vu = true;
         }
     }
 
@@ -307,36 +409,45 @@ impl DetecteurSecrets {
         if self.abandonnee {
             return;
         }
-        if self.tapes.len() >= LIGNE_MAX {
+        if self.nb_tapes >= LIGNE_MAX {
             // Un collage, pas un mot de passe : on libère tout.
             self.abandonnee = true;
-            self.tapes = String::new();
+            self.edite = String::new();
             self.debut = None;
             return;
         }
-        if self.tapes.is_empty() {
-            self.invite_vue = invite_de_mot_de_passe(&self.ligne_sortie);
+        if self.nb_tapes == 0 {
+            self.invite_vue = invite_de_mot_de_passe(&self.affichage);
             self.debut = Some((seq, debut_car));
             self.octets_avant_evenement = 0;
         }
-        self.tapes.push(c);
+        self.nb_tapes += c.len_utf8();
+        self.edite.push(c);
         self.fin = self.octets_avant_evenement + fin_car;
     }
 
     /// Ferme la ligne : invite reconnue = secret tout de suite, écho vu =
-    /// commande ordinaire, sinon le verdict est différé.
-    fn fermer_ligne(&mut self) -> Option<PlageSecrete> {
-        let tapes = std::mem::take(&mut self.tapes);
-        let (invite, echo, abandonnee) = (self.invite_vue, self.echo_vu, self.abandonnee);
+    /// commande ordinaire, sinon le verdict est différé (`definitif` : à la
+    /// fermeture de la session, plus rien ne viendra, on tranche).
+    fn fermer_ligne(&mut self, definitif: bool) -> Option<PlageSecrete> {
+        self.evaluer_echo();
+        let edite = std::mem::take(&mut self.edite);
+        let (invite, echo, abandonnee, nb) = (
+            self.invite_vue,
+            self.echo_vu,
+            self.abandonnee,
+            self.nb_tapes,
+        );
         let debut = self.debut.take();
         let fin = self.fin;
+        self.nb_tapes = 0;
         self.echo_vu = false;
         self.invite_vue = false;
         self.abandonnee = false;
         self.fin = 0;
         self.octets_avant_evenement = 0;
         let (from_seq, from_byte) = debut?;
-        if abandonnee || tapes.is_empty() {
+        if abandonnee || nb == 0 {
             return None;
         }
         let mut plage = PlageSecrete {
@@ -354,36 +465,40 @@ impl DetecteurSecrets {
             return None;
         }
         plage.origine = OrigineSecret::NoEcho;
+        if definitif {
+            return Some(plage);
+        }
         self.en_attente.push(EnAttente {
             plage,
-            attendu: tapes,
+            attendu: edite,
         });
         None
     }
 
-    /// Tranche les lignes en attente d'après la sortie reçue depuis l'Entrée.
-    /// Un écho tardif (`ls` répété par le serveur après l'Entrée) blanchit la
-    /// ligne ; sinon c'est un secret.
+    /// Tranche les lignes en attente d'après la sortie venue depuis l'Entrée
+    /// (règle 3) : une ligne affichée qui finit par le texte tapé, dans
+    /// l'ordre, la blanchit ; sinon c'est un secret.
     fn trancher_en_attente(&mut self) -> Vec<PlageSecrete> {
         if self.en_attente.is_empty() {
             return Vec::new();
         }
-        let tampon = std::mem::take(&mut self.apres_entree);
-        let mut reste: &str = &tampon;
+        let mut lignes = std::mem::take(&mut self.lignes_apres);
+        self.apres_taille = 0;
+        // La ligne courante compte au moment du verdict.
+        lignes.push(self.affichage.clone());
+        let mut suivante = 0;
         let mut secrets = Vec::new();
-        for (i, ligne) in self.en_attente.drain(..).enumerate() {
-            let propre = reste.trim_start_matches(['\r', '\n']);
-            // La première ligne doit ouvrir la sortie ; les suivantes d'un
-            // collage multiple passent après la sortie des précédentes.
-            let suite = if i == 0 {
-                propre.strip_prefix(ligne.attendu.as_str())
+        for ligne in self.en_attente.drain(..) {
+            let cible = ligne.attendu.trim_end();
+            let trouvee = if cible.is_empty() {
+                None
             } else {
-                propre
-                    .find(ligne.attendu.as_str())
-                    .map(|p| &propre[p + ligne.attendu.len()..])
+                lignes[suivante..]
+                    .iter()
+                    .position(|l| l.trim_end().ends_with(cible))
             };
-            match suite {
-                Some(suite) => reste = suite,
+            match trouvee {
+                Some(p) => suivante += p + 1,
                 None => secrets.push(ligne.plage),
             }
         }
@@ -565,7 +680,7 @@ mod tests {
         assert_eq!(d.entree(1, &long), vec![]);
         assert_eq!(d.entree(2, "\r"), vec![]);
         assert_eq!(d.fin(), vec![]);
-        assert_eq!(d.tapes.len(), 0);
+        assert_eq!(d.edite.len(), 0);
     }
 
     #[test]
@@ -605,7 +720,7 @@ mod tests {
         assert_eq!(d.entree(3, "\r"), vec![]);
         // Latence : l'écho n'arrive qu'après l'Entrée.
         assert_eq!(d.sortie("ls\r\n"), vec![]);
-        assert_eq!(d.entree(4, "x"), vec![]);
+        assert_eq!(d.entree(4, "\r"), vec![]);
         assert_eq!(d.fin(), vec![]);
     }
 
@@ -615,7 +730,7 @@ mod tests {
         d.sortie("$ ");
         assert_eq!(d.entree(1, "cmd1\rcmd2\r"), vec![]);
         d.sortie("cmd1\r\nsortie un\r\n$ cmd2\r\n");
-        assert_eq!(d.entree(2, "x"), vec![]);
+        assert_eq!(d.entree(2, "\r"), vec![]);
         assert_eq!(d.fin(), vec![]);
     }
 
@@ -710,6 +825,110 @@ mod tests {
         d.entree(1, "echo password:");
         d.sortie("echo password:");
         assert_eq!(d.entree(2, "\r"), vec![]);
+        assert_eq!(d.fin(), vec![]);
+    }
+
+    #[test]
+    fn un_mot_de_passe_n_est_pas_blanchi_par_une_sortie_qui_contient_ses_lettres() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("secret> ");
+        d.entree(1, "hunter2");
+        d.sortie("nothing here, hunt up\r\nhumming\r\n");
+        assert_eq!(d.entree(2, "\r"), vec![]);
+        let plages = d.fin();
+        assert_eq!(plages.len(), 1);
+        assert_eq!((plages[0].from_seq, plages[0].to_byte), (1, 7));
+    }
+
+    #[test]
+    fn un_message_d_erreur_qui_cite_le_texte_sans_le_terminer_ne_blanchit_pas() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("secret> ");
+        assert_eq!(d.entree(1, "hunter2\r"), vec![]);
+        d.sortie("\r\nhunter2 is not a command");
+        assert_eq!(d.fin().len(), 1);
+    }
+
+    #[test]
+    fn un_echo_tardif_ancre_en_fin_de_ligne_blanchit() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        assert_eq!(d.entree(1, "foo\r"), vec![]);
+        d.sortie("\r\nfoo\r\n");
+        assert_eq!(d.fin(), vec![]);
+    }
+
+    #[test]
+    fn un_redessin_zsh_avant_l_echo_blanchit() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        assert_eq!(d.entree(1, "ls\r"), vec![]);
+        d.sortie("\r\x1b[K$ ls");
+        d.sortie("\r\n");
+        assert_eq!(d.entree(2, "\r"), vec![]);
+        assert_eq!(d.fin(), vec![]);
+    }
+
+    #[test]
+    fn les_sequences_du_clavier_kitty_ne_restaurent_pas_le_curseur() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("secret> ");
+        d.entree(1, "ab");
+        d.sortie("\x1b[s");
+        d.sortie("\x1b[>1u\x1b[?u\x1b[<u\x1b[?1s");
+        d.sortie("ab");
+        d.sortie("\x1b[u");
+        assert_eq!(d.entree(2, "\r"), vec![]);
+        assert_eq!(d.fin().len(), 1);
+    }
+
+    #[test]
+    fn une_ligne_ouverte_a_la_fermeture_apres_une_invite_est_un_secret() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("[sudo] password for x: ");
+        assert_eq!(d.entree(1, "abc"), vec![]);
+        let plages = d.fin();
+        assert_eq!(
+            plages,
+            vec![PlageSecrete {
+                from_seq: 1,
+                from_byte: 0,
+                to_byte: 3,
+                origine: OrigineSecret::Prompt,
+            }]
+        );
+        assert_eq!(d.fin(), vec![]);
+    }
+
+    #[test]
+    fn une_ligne_ouverte_sans_invite_ni_echo_est_un_secret_a_la_fermeture() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("secret> ");
+        assert_eq!(d.entree(1, "abc"), vec![]);
+        let plages = d.fin();
+        assert_eq!(plages.len(), 1);
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+    }
+
+    #[test]
+    fn une_ligne_ouverte_avec_echo_n_est_pas_un_secret_a_la_fermeture() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        taper_avec_echo(&mut d, 1, "ls -l");
+        assert_eq!(d.fin(), vec![]);
+    }
+
+    #[test]
+    fn le_retour_arriere_et_ctrl_u_s_appliquent_au_texte_compare_a_l_echo() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        d.entree(1, "lx");
+        d.sortie("lx");
+        d.entree(2, "\x7f");
+        d.sortie("\x08 \x08");
+        d.entree(3, "s");
+        d.sortie("s");
+        assert_eq!(d.entree(4, "\r"), vec![]);
         assert_eq!(d.fin(), vec![]);
     }
 }
