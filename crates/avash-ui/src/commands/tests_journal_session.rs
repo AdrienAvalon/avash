@@ -590,7 +590,12 @@ async fn une_seconde_instance_n_enregistre_pas_et_le_dit() {
     let dir = racine(&g);
     let premiere = cles::charger_ou_creer(&dir).unwrap();
     let _tenu = index::Index::ouvrir(&dir, &premiere.jeu, premiere.provenance).unwrap();
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    // Attente large : ce test vérifie la seconde instance, pas le délai de 3 s.
+    // Sur l'exécuteur macOS de la CI, plus lent, l'initialisation (réessai du
+    // verrou compris) dépassait les 3 s et l'onglet partait « en attente du
+    // trousseau » (PR #135, 28 novembre 2026).
+    let app =
+        demarrer(JournalSessions::nouveau(Some(dir.clone())).avec_attente(Duration::from_secs(60)));
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
