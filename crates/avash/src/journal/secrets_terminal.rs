@@ -796,10 +796,6 @@ fn contient_mot_entier(texte: &str, mot: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// La borne que vérifie la cible de fuzzing `journal_secrets_terminal` :
-    /// une sortie massive (`cat` d'un journal de plusieurs mégaoctets, sans
-    /// saut de ligne ou avec) après une Entrée sans écho ne fait pas grossir
-    /// ce que le détecteur retient.
     /// Vu en écrivant la cible de fuzzing `journal_secrets_terminal` : la
     /// place des lignes d'un grand collage restait prise après leur verdict.
     #[test]
@@ -814,6 +810,10 @@ mod tests {
         );
     }
 
+    /// La borne que vérifie la cible de fuzzing `journal_secrets_terminal` :
+    /// une sortie massive (`cat` d'un journal de plusieurs mégaoctets, sans
+    /// saut de ligne ou avec) après une Entrée sans écho ne fait pas grossir
+    /// ce que le détecteur retient.
     #[test]
     fn une_sortie_massive_ne_fait_pas_grossir_la_memoire_retenue() {
         let mut d = DetecteurSecrets::new();
