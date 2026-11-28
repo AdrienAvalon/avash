@@ -13,10 +13,12 @@
 //! de la webview ne peut ni écrire où il veut, ni lire un fichier qu'on n'a
 //! pas désigné.
 
-use crate::journal_session::{JournalSessions, PhraseDemandee};
+use super::SessionStore;
+use crate::journal_session::{JournalOnglet, JournalSessions, PhraseDemandee};
 use avash::journal::cles::Provenance;
 use avash::journal::index::{self, ID_INDEX};
 use avash::journal::{self, purge, reglages, Etat};
+use avash::Verrou as _;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager as _, Runtime};
 use zeroize::Zeroizing;
@@ -364,4 +366,43 @@ pub async fn journal_verifier<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<SessionVerifiee>, String> {
     verifier_tout(&app.state::<JournalSessions>()).await
+}
+
+/// Le journal de l'onglet `id`, ou l'erreur que rendent aussi `pty_write` et
+/// `pty_resize` pour un onglet fermé entre-temps.
+fn journal_de(state: &SessionStore, id: u64) -> Result<JournalOnglet, String> {
+    state
+        .inner
+        .verrou()
+        .get(&id)
+        .map(|h| h.journal.clone())
+        .ok_or_else(|| format!("Session {id} inconnue"))
+}
+
+/// Une commande que le front a lue à l'écran (OSC 133 ou position du
+/// curseur), avec le répertoire courant annoncé par OSC 7 s'il est connu.
+/// Annotation du journal de session : aucune E/S ici, la file d'attente de
+/// l'onglet seulement (conception 6.2).
+#[tauri::command]
+pub async fn journal_session_cmd(
+    state: tauri::State<'_, SessionStore>,
+    id: u64,
+    ligne: String,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    let journal = journal_de(&state, id)?;
+    crate::journal_session::noter_commande(&journal, &ligne, cwd.as_deref());
+    Ok(())
+}
+
+/// Le code de retour de la dernière commande de l'onglet `id` (OSC 133 `D`).
+#[tauri::command]
+pub async fn journal_session_exit(
+    state: tauri::State<'_, SessionStore>,
+    id: u64,
+    code: i32,
+) -> Result<(), String> {
+    let journal = journal_de(&state, id)?;
+    crate::journal_session::noter_code(&journal, code);
+    Ok(())
 }

@@ -29,6 +29,14 @@ function signalerEchec(e: unknown) {
   notifyErreur(t("journal-ecriture-impossible", { e: String(e) }));
 }
 
+/** Le capteur relève-t-il les commandes de cet onglet pour le journal de
+ *  session ? Toujours, pour un onglet SSH vivant (conception 6.2 : la session
+ *  est enregistrée quoi qu'on pense du journal des commandes) ; jamais pour une
+ *  console série, que le capteur ne sait pas lire. */
+export function capteurActifPourOnglet(s: Session): boolean {
+  return !s.serie && !s.closed && s.etat === "live";
+}
+
 /** Pose le capteur de commandes sur le terminal d'un onglet. */
 export function brancherJournal(s: Session, term: Terminal): CapteurCommandes | undefined {
   // Un journal en panne ne doit jamais empêcher d'ouvrir une session : on le
@@ -44,12 +52,18 @@ export function brancherJournal(s: Session, term: Terminal): CapteurCommandes | 
 function creerCapteur(s: Session, term: Terminal): CapteurCommandes {
   return new CapteurCommandes(
     term,
-    (commande) => {
-      invoke("journal_noter", { id: s.id, commande }).catch(signalerEchec);
+    (commande, cwd) => {
+      // Le journal de session (chiffré) reçoit toujours la commande ; l'ancien
+      // journal en clair ne la reçoit que s'il est allumé pour cet onglet
+      // (son remplacement par le journal de session est en phase 2).
+      invoke("journal_session_cmd", { id: s.id, ligne: commande, cwd }).catch(() => {});
+      if (journalActifPourOnglet(s)) invoke("journal_noter", { id: s.id, commande }).catch(signalerEchec);
     },
     (code) => {
-      invoke("journal_noter_code", { id: s.id, code }).catch(signalerEchec);
+      invoke("journal_session_exit", { id: s.id, code }).catch(() => {});
+      if (journalActifPourOnglet(s)) invoke("journal_noter_code", { id: s.id, code }).catch(signalerEchec);
     },
+    () => capteurActifPourOnglet(s),
     () => journalActifPourOnglet(s),
   );
 }

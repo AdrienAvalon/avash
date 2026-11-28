@@ -15,19 +15,24 @@
  * tenu, et une rafale (collage, frappe rapide) coûte moins d'appels.
  */
 export function creerEcrivainOrdonne(
-  envoyer: (data: string) => Promise<unknown>,
+  envoyer: (data: string, secret: boolean) => Promise<unknown>,
   surErreur: (e: unknown) => void,
-): (data: string) => void {
-  let enAttente = "";
+): (data: string, secret?: boolean) => void {
+  // Des segments plutôt qu'une seule chaîne : un secret injecté par
+  // l'application (mot de passe tapé à la place de l'utilisateur) ne doit
+  // jamais partir fondu dans une frappe ordinaire, sans quoi le journal de
+  // session marquerait la frappe voisine ou ne marquerait pas le secret
+  // (conception 6.2 : `pty_write` reçoit `secret`). Seuls des segments
+  // voisins de même nature sont mis bout à bout.
+  const enAttente: { data: string; secret: boolean }[] = [];
   let enVol = false;
 
   const vider = async () => {
     enVol = true;
-    while (enAttente) {
-      const lot = enAttente;
-      enAttente = "";
+    while (enAttente.length > 0) {
+      const { data, secret } = enAttente.shift()!;
       try {
-        await envoyer(lot);
+        await envoyer(data, secret);
       } catch (e) {
         surErreur(e);
       }
@@ -35,8 +40,10 @@ export function creerEcrivainOrdonne(
     enVol = false;
   };
 
-  return (data: string) => {
-    enAttente += data;
+  return (data: string, secret = false) => {
+    const dernier = enAttente.at(-1);
+    if (dernier && dernier.secret === secret) dernier.data += data;
+    else enAttente.push({ data, secret });
     if (!enVol) void vider();
   };
 }

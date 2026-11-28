@@ -4,11 +4,12 @@ import { creerEcrivainOrdonne } from "./ecriture-ordonnee";
 /** Un envoi dont on décide quand il aboutit, pour rejouer les courses. */
 function envoiPilote() {
   const recus: string[] = [];
-  const enCours: { data: string; finir: () => void; echouer: (e: unknown) => void }[] = [];
-  const envoyer = (data: string) =>
+  const enCours: { data: string; secret: boolean; finir: () => void; echouer: (e: unknown) => void }[] = [];
+  const envoyer = (data: string, secret = false) =>
     new Promise<void>((resolve, reject) => {
       enCours.push({
         data,
+        secret,
         finir: () => {
           recus.push(data);
           resolve();
@@ -76,5 +77,38 @@ describe("écriture ordonnée vers le PTY", () => {
     const ecrire = creerEcrivainOrdonne(p.envoyer, () => {});
     ecrire("x");
     expect(p.enCours.map((e) => e.data)).toEqual(["x"]);
+  });
+
+  it("un secret injecté part seul, marqué, et ne se fond pas dans une frappe voisine", async () => {
+    const p = envoiPilote();
+    const ecrire = creerEcrivainOrdonne(p.envoyer, () => {});
+    ecrire("a"); // part aussitôt
+    ecrire("b");
+    ecrire("hunter2\r", true); // mot de passe du trousseau, collé pour l'utilisateur
+    ecrire("c");
+    ecrire("d");
+    await tour();
+    for (let i = 0; i < 4; i++) {
+      p.enCours[i]?.finir();
+      await tour();
+    }
+    expect(p.enCours.map((e) => [e.data, e.secret])).toEqual([
+      ["a", false],
+      ["b", false],
+      ["hunter2\r", true],
+      ["cd", false],
+    ]);
+  });
+
+  it("deux secrets voisins sont mis bout à bout, toujours marqués", async () => {
+    const p = envoiPilote();
+    const ecrire = creerEcrivainOrdonne(p.envoyer, () => {});
+    ecrire("x");
+    ecrire("s1", true);
+    ecrire("s2", true);
+    await tour();
+    p.enCours[0].finir();
+    await tour();
+    expect(p.enCours.map((e) => [e.data, e.secret])).toEqual([["x", false], ["s1s2", true]]);
   });
 });

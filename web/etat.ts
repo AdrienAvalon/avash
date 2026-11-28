@@ -58,8 +58,10 @@ export type Session = {
   capteur?: import("./journal-capteur").CapteurCommandes;
   /** Envoie au shell, dans l'ordre (voir `ecriture-ordonnee.ts`). Tout ce qui
    *  part au PTY de l'onglet passe par là, frappes comme commandes du panneau
-   *  SFTP, sans quoi les deux pouvaient se doubler. */
-  ecrire: (data: string) => void;
+   *  SFTP, sans quoi les deux pouvaient se doubler. `secret` marque un secret
+   *  que l'application injecte elle-même (mot de passe), pour le journal de
+   *  session ; aucun chemin du front n'en injecte aujourd'hui. */
+  ecrire: (data: string, secret?: boolean) => void;
 };
 
 /**

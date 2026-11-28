@@ -1300,8 +1300,9 @@ pub async fn pty_open_manual<R: tauri::Runtime>(
 /// La frappe est notée au journal de session avant l'envoi (conception 6.2),
 /// sous le seul verrou court de l'onglet. `secret: Some(true)` : le front
 /// injecte un secret (mot de passe enregistré, snippet secret, tâche 7), que
-/// le journal couvre d'un `secret` « injected » ; le front n'envoie rien
-/// aujourd'hui, `None` vaut `false`.
+/// le journal couvre d'un `secret` « injected » ; l'écrivain du front sait le
+/// passer, mais aucun chemin n'en injecte aujourd'hui (recherche du 28
+/// novembre 2026). `None` vaut `false`.
 #[tauri::command]
 pub async fn pty_write(
     state: tauri::State<'_, SessionStore>,

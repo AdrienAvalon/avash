@@ -142,3 +142,43 @@ describe("repère d'onglet du journal", () => {
     term.dispose();
   });
 });
+
+describe("capteur : journal de session toujours, ancien journal selon le réglage", () => {
+  const afficher = (term: import("@xterm/xterm").Terminal, texte: string) =>
+    new Promise<void>((r) => term.write(texte, r));
+
+  async function passerCommande(actifAncien: boolean) {
+    const { Terminal } = await import("@xterm/xterm");
+    prefs.setJournalGlobal(actifAncien);
+    const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const s = { id: 5, alias: "web", serie: false, closed: false, etat: "live" } as unknown as Session;
+    const capteur = mod.brancherJournal(s, term)!;
+    await afficher(term, "\x1b]7;file://web/srv/app\x07\x1b]133;B\x07$ ");
+    for (const c of "ls") {
+      capteur.frappe(c);
+      await afficher(term, c);
+    }
+    capteur.frappe("\r");
+    await afficher(term, "\r\n\x1b]133;C\x07");
+    await afficher(term, "\x1b]133;D;3\x07");
+    capteur.dispose();
+    term.dispose();
+    return invoke.mock.calls.map((c) => c[0]);
+  }
+
+  it("journal des commandes coupé : le journal de session reçoit quand même la commande et le code", async () => {
+    const appels = await passerCommande(false);
+    expect(invoke).toHaveBeenCalledWith("journal_session_cmd", { id: 5, ligne: "ls", cwd: "/srv/app" });
+    expect(invoke).toHaveBeenCalledWith("journal_session_exit", { id: 5, code: 3 });
+    expect(appels).not.toContain("journal_noter");
+    expect(appels).not.toContain("journal_noter_code");
+  });
+
+  it("journal des commandes allumé : l'ancien reçoit aussi les siens", async () => {
+    const appels = await passerCommande(true);
+    expect(invoke).toHaveBeenCalledWith("journal_session_cmd", { id: 5, ligne: "ls", cwd: "/srv/app" });
+    expect(appels).toContain("journal_noter");
+    expect(appels).toContain("journal_noter_code");
+  });
+});
+

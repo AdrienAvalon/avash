@@ -828,7 +828,7 @@ async function newSessionShell(label: string) {
 
   const s: Session = { id, alias: label, term, fit, tab, search, serialiser, closed: false, etat: "connecting", reconnect: null, sftpPath: "",
     ecrire: creerEcrivainOrdonne(
-      (data) => invoke("pty_write", { id, data }),
+      (data, secret) => invoke("pty_write", secret ? { id, data, secret: true } : { id, data }),
       (e) => term.write(`\r\n⚠️ write: ${nettoyerPourTerminal(String(e))}\r\n`),
     ) };
   s.capteur = brancherJournal(s, term);
