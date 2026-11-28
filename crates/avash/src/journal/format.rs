@@ -35,6 +35,10 @@ use std::time::{Instant, SystemTime};
 use zeroize::{Zeroize as _, Zeroizing};
 
 const MAGIE: &[u8; 4] = b"AVJ1";
+/// L'identifiant de session de l'index scellé : nul, fixe, pour qu'un index se
+/// reconnaisse à son en-tête authentifié et qu'une session renommée en
+/// `index.avj` (ou l'inverse) ne se relise pas comme l'autre.
+pub(crate) const SESSION_INDEX: [u8; 16] = [0; 16];
 const VERSION: u16 = 1;
 /// Taille de l'en-tête en clair.
 pub(crate) const TAILLE_ENTETE: usize = 4 + 2 + 8 + 12 + (32 + 16) + 4 + 16;
@@ -145,7 +149,16 @@ pub struct Ecrivain {
     id: String,
     session: [u8; 16],
     prefixe: [u8; 4],
-    chiffreur: Aes256Gcm,
+    /// Dans une boîte : le calendrier de clé AES (dérivé de la clé de
+    /// fichier) et la clé GHASH étaient tenus en ligne, donc recopiés à chaque
+    /// déplacement de l'écrivain (rendu par valeur, rangé dans l'état de
+    /// l'onglet), et l'ancienne copie n'était jamais effacée. Une boîte ne déplace que son
+    /// pointeur ; l'unique copie est effacée par `zeroize` à la libération
+    /// (relecture de la tâche 1, 28 novembre 2026).
+    chiffreur: Box<Aes256Gcm>,
+    /// Le fichier sous-jacent quand il y en a un (une copie du descripteur),
+    /// pour [`Ecrivain::synchroniser`] ; `None` sur un écrivain injecté.
+    synchro: Option<std::fs::File>,
     depart: Instant,
     /// Événements sérialisés en attente de chiffrement, une ligne chacun.
     en_cours: Zeroizing<Vec<u8>>,
@@ -259,7 +272,7 @@ impl Ecrivain {
         let session: [u8; 16] = rand::random();
         let id = data_encoding::HEXLOWER.encode(&session);
         let chemin = emplacement(dir, ouverture, &id);
-        Self::demarrer(sortie, chemin, id, session, maitresse)
+        Self::demarrer(sortie, None, chemin, id, session, maitresse)
     }
 
     /// Ouvre une session dans `dir` (la racine du journal) : le fichier naît
@@ -276,6 +289,27 @@ impl Ecrivain {
             .parent()
             .context("chemin de journal sans répertoire")?;
         creer_repertoires(dir, mois)?;
+        Self::creer_a(chemin, id, session, maitresse)
+    }
+
+    /// L'écrivain d'un index scellé (`index.avj`, voir `index`) : même format,
+    /// identifiant de session nul, fichier créé à `chemin` (qui ne doit pas
+    /// exister), répertoire déjà là.
+    pub(crate) fn creer_index(chemin: &Path, maitresse: &CleMaitresse) -> Result<Ecrivain> {
+        Self::creer_a(
+            chemin.to_owned(),
+            data_encoding::HEXLOWER.encode(&SESSION_INDEX),
+            SESSION_INDEX,
+            maitresse,
+        )
+    }
+
+    fn creer_a(
+        chemin: PathBuf,
+        id: String,
+        session: [u8; 16],
+        maitresse: &CleMaitresse,
+    ) -> Result<Ecrivain> {
         let mut options = std::fs::OpenOptions::new();
         // `create_new` : deux sessions ne partagent jamais un fichier (l'id est
         // de 128 bits aléatoires, mais on n'écrase rien sur la foi d'un tirage).
@@ -288,17 +322,25 @@ impl Ecrivain {
         let fichier = options
             .open(&chemin)
             .with_context(|| format!("création de {}", chemin.display()))?;
-        Self::demarrer(Box::new(fichier), chemin.clone(), id, session, maitresse).inspect_err(
-            |_| {
-                // Un en-tête incomplet ne se relirait jamais : autant ne rien
-                // laisser qu'un fichier qui fait croire à une session.
-                let _ = std::fs::remove_file(&chemin);
-            },
+        let synchro = fichier.try_clone().ok();
+        Self::demarrer(
+            Box::new(fichier),
+            synchro,
+            chemin.clone(),
+            id,
+            session,
+            maitresse,
         )
+        .inspect_err(|_| {
+            // Un en-tête incomplet ne se relirait jamais : autant ne rien
+            // laisser qu'un fichier qui fait croire à une session.
+            let _ = std::fs::remove_file(&chemin);
+        })
     }
 
     fn demarrer(
         mut sortie: Box<dyn Write + Send>,
+        synchro: Option<std::fs::File>,
         chemin: PathBuf,
         id: String,
         session: [u8; 16],
@@ -337,7 +379,8 @@ impl Ecrivain {
             id,
             session,
             prefixe,
-            chiffreur: chiffreur(cle.octets()),
+            chiffreur: Box::new(chiffreur(cle.octets())),
+            synchro,
             depart: Instant::now(),
             en_cours: Zeroizing::new(Vec::new()),
             en_cours_n: 0,
@@ -399,7 +442,24 @@ impl Ecrivain {
         self.ecrire_file()
     }
 
-    /// Clôt la session par un événement `end`. Une erreur laisse un fichier
+    /// Rend durable ce qui est écrit (`sync_data`) : après [`Ecrivain::vider`],
+    /// les lots ne sont que dans le cache du système, qu'une coupure de
+    /// courant perd. Sans effet sur un écrivain injecté (tests).
+    ///
+    /// # Errors
+    /// La synchronisation refusée par le système (disque retiré, erreur
+    /// d'entrée-sortie différée).
+    pub fn synchroniser(&mut self) -> Result<()> {
+        if let Some(f) = &self.synchro {
+            f.sync_data()
+                .with_context(|| format!("synchronisation de {}", self.chemin.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Clôt la session par un événement `end`, et la rend durable : l'index
+    /// note ensuite le sceau final, qu'une coupure de courant ne doit pas
+    /// faire passer pour une fin retirée. Une erreur laisse un fichier
     /// lisible, qui se relira « tronqué ».
     pub fn clore(mut self, reason: &str) -> Result<FinSession> {
         self.vider()?;
@@ -416,6 +476,7 @@ impl Ecrivain {
         self.ajouter(&fin);
         self.chiffrer_en_cours()?;
         self.ecrire_file()?;
+        self.synchroniser()?;
         Ok(FinSession {
             chemin: self.chemin.clone(),
             sceau: self.sceau,
@@ -532,8 +593,23 @@ impl Ecrivain {
         &self.chemin
     }
 
+    /// Le fichier a changé de nom sous l'écrivain (l'index, publié après son
+    /// premier lot) : [`Ecrivain::chemin`] le suit.
+    pub(crate) fn renomme(&mut self, chemin: PathBuf) {
+        self.chemin = chemin;
+    }
+
     /// Le sceau du dernier lot écrit en entier : un lot à moitié écrit (disque
-    /// plein) n'y compte pas, l'index ne promet que ce que le disque a.
+    /// plein) n'y compte pas.
+    ///
+    /// « Écrit » veut dire remis au système, pas encore sur le disque : un
+    /// sceau noté dans l'index alors que ses lots ne sont qu'en cache ferait
+    /// passer une coupure de courant pour une fin retirée (« altérée »).
+    /// D'où le protocole de scellement, toutes les 60 s : [`Ecrivain::vider`]
+    /// puis [`Ecrivain::synchroniser`] la session, **ensuite**
+    /// `Index::sceller` avec ce sceau, puis `Index::vider` (qui synchronise
+    /// l'index). La clôture, elle, synchronise d'elle-même avant de rendre
+    /// son sceau final à `Index::close`.
     #[must_use]
     pub fn sceau(&self) -> Sceau {
         self.sceau
@@ -598,6 +674,23 @@ fn lire_jusqu_a(r: &mut impl std::io::Read, buf: &mut [u8]) -> Result<usize> {
 /// [`Relecture`] dont l'état dit si la session est intacte, tronquée ou
 /// altérée, avec les événements jusqu'au dernier lot valide.
 pub fn relire(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
+    relire_attendu(chemin, cles, id_du_nom(chemin))
+}
+
+/// Relit un index scellé : même format, identifiant de session nul, que son
+/// nom (`index.avj`, `index-AAAAMMJJ.avj`) ne porte pas.
+pub(crate) fn relire_index(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
+    let attendu = data_encoding::HEXLOWER.encode(&SESSION_INDEX);
+    relire_attendu(chemin, cles, Some(&attendu))
+}
+
+/// [`relire`], l'identifiant de session attendu fourni (`None` : un nom qui
+/// n'en porte aucun, donc altéré).
+fn relire_attendu(
+    chemin: &Path,
+    cles: &[CleMaitresse],
+    attendu: Option<&str>,
+) -> Result<Relecture> {
     let fichier = std::fs::File::open(chemin)
         .with_context(|| format!("ouverture de {}", chemin.display()))?;
     let mut r = std::io::BufReader::new(fichier);
@@ -627,7 +720,7 @@ pub fn relire(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
     // l'est pas : sans cette comparaison, la session Y copiée sous le nom de X
     // se relisait intacte avec le contenu de Y (relecture du 28 novembre
     // 2026). L'index scellé désigne les sessions par leur nom.
-    if id_du_nom(chemin) != Some(relecture.id.as_str()) {
+    if attendu != Some(relecture.id.as_str()) {
         relecture.etat = Etat::Alteree(format!(
             "le nom du fichier ne porte pas l'identifiant de sa session ({})",
             relecture.id
@@ -708,7 +801,7 @@ pub fn relire(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
 }
 
 /// L'identifiant de session que porte le nom `AAAAMMJJ-HHMMSS-<id>.avj`.
-fn id_du_nom(chemin: &Path) -> Option<&str> {
+pub(crate) fn id_du_nom(chemin: &Path) -> Option<&str> {
     let nom = chemin.file_name()?.to_str()?.strip_suffix(".avj")?;
     let (_, id) = nom.rsplit_once('-')?;
     (id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))).then_some(id)

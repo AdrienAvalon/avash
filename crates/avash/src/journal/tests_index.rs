@@ -1,0 +1,865 @@
+// Index scellé des sessions, réglages et purge. Conception du 28 novembre
+// 2026, sections 6.3 (paragraphe « index scellé ») et 6.6 de
+// docs/superpowers/specs/2026-11-28-journal-de-session-design.md ; les cas
+// « fichier vide », « fichier qui n'est pas une session » et « renommé »
+// viennent des relectures des tâches 1 et 2.
+
+use super::cles::{self, JeuDeCles};
+use super::index::{self, EtatSession, Index, ID_INDEX, SEUIL_ROTATION};
+use super::purge::{espace_occupe, purger};
+use super::reglages::{self, Reglages};
+use super::*;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Un répertoire temporaire propre à chaque test, effacé à la fin.
+struct Bac(PathBuf);
+
+impl Bac {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Bac {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn bac() -> Bac {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, SeqCst);
+    let d = std::env::temp_dir().join(format!("avash-idx-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("répertoire temporaire");
+    Bac(d)
+}
+
+/// Le 28 novembre 2026 à 14:30:12 UTC.
+fn ouverture() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_795_876_212)
+}
+
+const JOUR: u64 = 86_400;
+
+fn out(t: u64, data: &str) -> Evenement {
+    Evenement::Out {
+        t,
+        data: data.into(),
+    }
+}
+
+fn cle(jeu: &JeuDeCles) -> &CleMaitresse {
+    jeu.cle_courante().expect("clé courante")
+}
+
+/// Ouvre une session à `quand` et la note dans l'index, comme l'interface le
+/// fera (tâche 5) : fichier créé, `ouverte`, index vidé aussitôt.
+fn ouvrir_session(dir: &Path, jeu: &JeuDeCles, index: &mut Index, quand: SystemTime) -> Ecrivain {
+    let e = Ecrivain::creer_fichier(dir, cle(jeu), quand).expect("session");
+    index.ouverte(e.id(), e.chemin());
+    index.vider().expect("vidage de l'index");
+    e
+}
+
+/// Le protocole de scellement documenté sur `Ecrivain::sceau` : la session
+/// est vidée et rendue durable, puis l'index note le sceau et se vide.
+fn sceller(e: &mut Ecrivain, index: &mut Index) {
+    e.vider().expect("vidage");
+    e.synchroniser().expect("synchronisation");
+    index.sceller(e.id(), e.sceau());
+    index.vider().expect("vidage de l'index");
+}
+
+/// Une session complète : trois lots, un sceau, la clôture notée.
+fn session_close(dir: &Path, jeu: &JeuDeCles, index: &mut Index, quand: SystemTime) -> PathBuf {
+    let mut e = ouvrir_session(dir, jeu, index, quand);
+    for i in 0..3 {
+        e.noter(out(i, "ligne\r\n"));
+        e.vider().expect("vidage");
+    }
+    sceller(&mut e, index);
+    let id = e.id().to_owned();
+    let fin = e.clore("closed").expect("clôture");
+    index.close(&id, fin.sceau);
+    index.vider().expect("vidage de l'index");
+    fin.chemin
+}
+
+fn etat_de<'a>(etats: &'a [EtatSession], fichier: &Path) -> &'a EtatSession {
+    etats
+        .iter()
+        .find(|s| s.fichier == fichier)
+        .unwrap_or_else(|| {
+            panic!(
+                "{} absent de la vérification : {etats:?}",
+                fichier.display()
+            )
+        })
+}
+
+/// Les événements de tous les fichiers d'index, du plus ancien au courant.
+fn evenements_d_index(dir: &Path, jeu: &JeuDeCles) -> Vec<Evenement> {
+    index::lire_evenements(dir, &jeu.cles).expect("relecture de l'index")
+}
+
+#[test]
+fn une_session_intacte_et_notee_se_verifie_intacte() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etats.len(), 1, "{etats:?}");
+    let s = etat_de(&etats, &chemin);
+    assert_eq!(s.etat, Etat::Intacte);
+    assert_eq!(s.ouverture, ouverture());
+    assert_eq!(s.octets, std::fs::metadata(&chemin).unwrap().len());
+    assert_eq!(
+        chemin.file_name().unwrap().to_str().unwrap().len(),
+        15 + 1 + 32 + 4
+    );
+    assert!(chemin.to_str().unwrap().contains(&format!("-{}.avj", s.id)));
+}
+
+#[test]
+fn une_session_supprimee_entierement_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
+    std::fs::remove_file(&chemin).unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let s = etat_de(&etats, &chemin);
+    assert_eq!(s.etat, Etat::Alteree("missing".into()));
+    assert_eq!(s.ouverture, ouverture());
+}
+
+/// Écrit `n` lots et rend la taille du fichier après chacun : les limites de
+/// lots, où une coupure nette ne laisse aucune trace dans le fichier lui-même.
+fn lots(e: &mut Ecrivain, n: u64) -> Vec<u64> {
+    (0..n)
+        .map(|i| {
+            e.noter(out(i, "sortie\r\n"));
+            e.vider().expect("vidage");
+            std::fs::metadata(e.chemin()).unwrap().len()
+        })
+        .collect()
+}
+
+#[test]
+fn une_session_coupee_sur_une_limite_de_lot_apres_un_sceau_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    let limites = lots(&mut e, 3);
+    sceller(&mut e, &mut index);
+    let chemin = e.chemin().to_owned();
+    drop(e);
+    // Le dernier lot retiré net : le fichier seul se relit « tronqué », comme
+    // après un plantage. Seul le sceau de l'index trahit la coupure.
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&chemin)
+        .unwrap();
+    f.set_len(limites[1]).unwrap();
+    drop(f);
+    assert_eq!(relire(&chemin, &jeu.cles).unwrap().etat, Etat::Tronquee);
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &chemin).etat,
+        Etat::Alteree("shorter than last seal".into())
+    );
+}
+
+#[test]
+fn une_session_close_coupee_avant_son_end_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    let limites = lots(&mut e, 2);
+    let id = e.id().to_owned();
+    let fin = e.clore("closed").unwrap();
+    index.close(&id, fin.sceau);
+    index.vider().unwrap();
+    // Le lot de `end` retiré : la clôture notée dans l'index vaut sceau.
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&fin.chemin)
+        .unwrap();
+    f.set_len(limites[1]).unwrap();
+    drop(f);
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &fin.chemin).etat,
+        Etat::Alteree("shorter than last seal".into())
+    );
+}
+
+#[test]
+fn une_session_coupee_avant_tout_sceau_est_seulement_tronquee() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    let limites = lots(&mut e, 3);
+    let chemin = e.chemin().to_owned();
+    drop(e);
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&chemin)
+        .unwrap();
+    f.set_len(limites[1]).unwrap();
+    drop(f);
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etat_de(&etats, &chemin).etat, Etat::Tronquee);
+}
+
+#[test]
+fn une_session_en_cours_au_dela_de_son_sceau_est_tronquee() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    lots(&mut e, 2);
+    sceller(&mut e, &mut index);
+    lots(&mut e, 2);
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etat_de(&etats, e.chemin()).etat, Etat::Tronquee);
+}
+
+/// Review Focus 2 : deux sessions ouvertes dans la même seconde sur le même
+/// hôte ne partagent ni fichier ni entrée d'index.
+#[test]
+fn deux_sessions_dans_la_meme_seconde_ont_deux_fichiers_et_deux_entrees() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut a = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    let mut b = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    assert_ne!(a.chemin(), b.chemin());
+    assert_ne!(a.id(), b.id());
+    // Écritures entrelacées, comme deux onglets actifs en même temps.
+    for i in 0..3 {
+        a.noter(out(i, "a\r\n"));
+        b.noter(out(i, "b\r\n"));
+        a.vider().unwrap();
+        b.vider().unwrap();
+    }
+    sceller(&mut a, &mut index);
+    sceller(&mut b, &mut index);
+    let (ida, idb) = (a.id().to_owned(), b.id().to_owned());
+    let fa = a.clore("closed").unwrap();
+    let fb = b.clore("closed").unwrap();
+    index.close(&ida, fa.sceau);
+    index.close(&idb, fb.sceau);
+    index.vider().unwrap();
+
+    let ouvertes: Vec<String> = evenements_d_index(d.path(), &jeu)
+        .iter()
+        .filter_map(|e| match e {
+            Evenement::SessionOpened { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ouvertes, vec![ida.clone(), idb.clone()]);
+
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etats.len(), 2, "{etats:?}");
+    assert_eq!(etat_de(&etats, &fa.chemin).etat, Etat::Intacte);
+    assert_eq!(etat_de(&etats, &fb.chemin).etat, Etat::Intacte);
+    for (chemin, attendu) in [(&fa.chemin, "a\r\n"), (&fb.chemin, "b\r\n")] {
+        let r = relire(chemin, &jeu.cles).unwrap();
+        assert!(r.evenements.iter().all(|e| match e {
+            Evenement::Out { data, .. } => data == attendu,
+            _ => true,
+        }));
+    }
+}
+
+#[test]
+fn une_session_absente_de_l_index_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let _index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = Ecrivain::creer_fichier(d.path(), cle(&jeu), ouverture()).unwrap();
+    e.noter(out(0, "x"));
+    let fin = e.clore("closed").unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &fin.chemin).etat,
+        Etat::Alteree("not in index".into())
+    );
+}
+
+/// Relecture des tâches 1 et 2 : le nom (date comprise) n'est pas
+/// authentifié ; une session déplacée à une autre date, même identifiant,
+/// doit se voir.
+#[test]
+fn une_session_renommee_a_une_autre_date_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
+    let nom = chemin.file_name().unwrap().to_str().unwrap();
+    let nouveau = chemin.with_file_name(nom.replacen("20261128-143012", "20261127-143012", 1));
+    std::fs::rename(&chemin, &nouveau).unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &nouveau).etat,
+        Etat::Alteree("renamed".into())
+    );
+    assert_eq!(
+        etat_de(&etats, &chemin).etat,
+        Etat::Alteree("missing".into())
+    );
+}
+
+#[test]
+fn une_meta_qui_contredit_la_date_du_nom_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    e.noter(Evenement::Meta {
+        // Une semaine avant le nom du fichier.
+        ts: "2026-11-21T14:30:12.000Z".into(),
+        protocol: "ssh".into(),
+        host: "srv".into(),
+        port: 22,
+        user: None,
+        alias: "srv".into(),
+        host_key: None,
+        app_version: "0".into(),
+        tz_offset_min: 0,
+    });
+    let id = e.id().to_owned();
+    let fin = e.clore("closed").unwrap();
+    index.close(&id, fin.sceau);
+    index.vider().unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &fin.chemin).etat,
+        Etat::Alteree("renamed".into())
+    );
+}
+
+#[test]
+fn une_meta_a_la_date_du_nom_reste_intacte() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    e.noter(Evenement::Meta {
+        ts: ts_iso(ouverture() + Duration::from_millis(1500)),
+        protocol: "ssh".into(),
+        host: "srv".into(),
+        port: 22,
+        user: None,
+        alias: "srv".into(),
+        host_key: None,
+        app_version: "0".into(),
+        tz_offset_min: 0,
+    });
+    let id = e.id().to_owned();
+    let fin = e.clore("closed").unwrap();
+    index.close(&id, fin.sceau);
+    index.vider().unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etat_de(&etats, &fin.chemin).etat, Etat::Intacte);
+}
+
+/// Un plantage entre la création du fichier et l'écriture de son en-tête
+/// laisse un `.avj` vide (relecture de la tâche 1).
+#[test]
+fn un_fichier_vide_ouvert_et_jamais_scelle_est_tronque() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    let chemin = e.chemin().to_owned();
+    drop(e);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&chemin)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etat_de(&etats, &chemin).etat, Etat::Tronquee);
+}
+
+#[test]
+fn un_fichier_vide_deja_scelle_ou_inconnu_est_altere() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    lots(&mut e, 1);
+    sceller(&mut e, &mut index);
+    let scelle = e.chemin().to_owned();
+    drop(e);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&scelle)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let mois = scelle.parent().unwrap();
+    let inconnu = mois.join(format!("20261128-143012-{}.avj", "ab".repeat(16)));
+    std::fs::File::create(&inconnu).unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &scelle).etat,
+        Etat::Alteree("empty file".into())
+    );
+    assert_eq!(
+        etat_de(&etats, &inconnu).etat,
+        Etat::Alteree("empty file".into())
+    );
+}
+
+#[test]
+fn les_fichiers_qui_ne_sont_pas_des_sessions_sont_ignores() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
+    drop(index);
+    // Une relance tourne l'index : `index-AAAAMMJJ.avj` apparaît à la racine.
+    let _index = Index::ouvrir(d.path(), &jeu).expect("index");
+    for nom in [
+        "keys.avk",
+        "keys.avk.tmp-0123456789abcdef",
+        "journal.yaml",
+        "journal.yaml.tmp-0123456789abcdef",
+    ] {
+        std::fs::write(d.path().join(nom), b"pas une session").unwrap();
+    }
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etats.len(), 1, "{etats:?}");
+    assert_eq!(etat_de(&etats, &chemin).etat, Etat::Intacte);
+}
+
+#[test]
+fn une_relance_tourne_l_index_et_garde_la_chaine() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let premiere = session_close(d.path(), &jeu, &mut index, ouverture());
+    drop(index);
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let seconde = session_close(
+        d.path(),
+        &jeu,
+        &mut index,
+        ouverture() + Duration::from_secs(60),
+    );
+    let tournes: Vec<String> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("index-"))
+        .collect();
+    assert_eq!(tournes.len(), 1, "{tournes:?}");
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etats.len(), 2, "{etats:?}");
+    assert_eq!(etat_de(&etats, &premiere).etat, Etat::Intacte);
+    assert_eq!(etat_de(&etats, &seconde).etat, Etat::Intacte);
+}
+
+#[test]
+fn un_index_tourne_supprime_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let premiere = session_close(d.path(), &jeu, &mut index, ouverture());
+    drop(index);
+    let _index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let tourne = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("index-")
+        })
+        .expect("index tourné");
+    std::fs::remove_file(&tourne).unwrap();
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let idx = etat_de(&etats, &tourne);
+    assert_eq!(idx.id, ID_INDEX);
+    assert_eq!(idx.etat, Etat::Alteree("missing".into()));
+    // Ce qu'il notait est perdu avec lui.
+    assert_eq!(
+        etat_de(&etats, &premiere).etat,
+        Etat::Alteree("not in index".into())
+    );
+}
+
+/// La fin de chaque lot d'un `.avj`, en octets depuis le début du fichier.
+fn limites_de_lots(chemin: &Path) -> Vec<u64> {
+    let octets = std::fs::read(chemin).unwrap();
+    let mut pos = super::format::TAILLE_ENTETE;
+    let mut limites = vec![pos as u64];
+    while pos + 4 <= octets.len() {
+        let n = u32::from_le_bytes(octets[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4 + n;
+        limites.push(pos as u64);
+    }
+    limites
+}
+
+#[test]
+fn un_index_tourne_raccourci_se_voit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let _ = session_close(d.path(), &jeu, &mut index, ouverture());
+    drop(index);
+    let _index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let tourne = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("index-")
+        })
+        .expect("index tourné");
+    // Le dernier lot de l'ancien index retiré net : la chaîne d'index le
+    // voit, puisque le suivant a noté son sceau final.
+    let r = index::relire_index(&tourne, &jeu.cles).unwrap();
+    assert!(r.dernier_sceau.seq >= 2);
+    let limites = limites_de_lots(&tourne);
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tourne)
+        .unwrap();
+    f.set_len(limites[limites.len() - 2]).unwrap();
+    drop(f);
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    let idx = etat_de(&etats, &tourne);
+    assert_eq!(idx.id, ID_INDEX);
+    assert!(matches!(&idx.etat, Etat::Alteree(_)), "{idx:?}");
+}
+
+#[test]
+fn l_index_qui_depasse_64_mio_tourne_en_gardant_la_chaine() {
+    assert_eq!(SEUIL_ROTATION, 64 << 20);
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir_avec_seuil(d.path(), &jeu, 2_000).expect("index");
+    let mut e = ouvrir_session(d.path(), &jeu, &mut index, ouverture());
+    for _ in 0..30 {
+        lots(&mut e, 1);
+        sceller(&mut e, &mut index);
+    }
+    let id = e.id().to_owned();
+    let fin = e.clore("closed").unwrap();
+    index.close(&id, fin.sceau);
+    index.vider().unwrap();
+
+    let tournes: Vec<PathBuf> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("index-")
+        })
+        .collect();
+    assert!(tournes.len() >= 2, "{tournes:?}");
+    let jour = crate::enregistrement::horodatage(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )[..8]
+        .to_owned();
+    assert!(tournes
+        .iter()
+        .any(|p| p.file_name().unwrap().to_str().unwrap() == format!("index-{jour}.avj")));
+
+    // Le premier événement du courant rappelle l'empreinte finale du
+    // précédent, qui est clos.
+    let courant = index::relire_index(&d.path().join("index.avj"), &jeu.cles).unwrap();
+    let Evenement::PreviousIndex {
+        file, seq, chain, ..
+    } = &courant.evenements[0]
+    else {
+        panic!("premier événement : {:?}", courant.evenements[0]);
+    };
+    let precedent = index::relire_index(&d.path().join(file), &jeu.cles).unwrap();
+    assert_eq!(precedent.etat, Etat::Intacte);
+    assert_eq!(*seq, Some(precedent.dernier_sceau.seq));
+    assert_eq!(
+        chain.as_deref(),
+        Some(
+            data_encoding::HEXLOWER
+                .encode(&precedent.dernier_sceau.chain)
+                .as_str()
+        )
+    );
+
+    // Les sceaux répartis sur plusieurs fichiers d'index valent toujours.
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert_eq!(etats.len(), 1, "{etats:?}");
+    assert_eq!(etat_de(&etats, &fin.chemin).etat, Etat::Intacte);
+}
+
+#[test]
+fn l_index_porte_l_identifiant_nul_et_se_relit() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let _ = session_close(d.path(), &jeu, &mut index, ouverture());
+    let r = index::relire_index(&d.path().join("index.avj"), &jeu.cles).unwrap();
+    assert_eq!(r.id, ID_INDEX);
+    assert_eq!(ID_INDEX, "0".repeat(32));
+    assert_eq!(r.etat, Etat::Tronquee, "l'index courant reste ouvert");
+    assert!(r
+        .evenements
+        .iter()
+        .any(|e| matches!(e, Evenement::Seal { .. })));
+    // Le contenu est en anglais, champs et étiquettes compris.
+    let json = serde_json::to_string(&r.evenements[0]).unwrap();
+    assert!(
+        json.starts_with(r#"{"k":"session_opened","ts":""#),
+        "{json}"
+    );
+}
+
+#[test]
+fn la_purge_retire_les_vieilles_sessions_et_le_note_dans_l_index() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let maintenant = ouverture();
+    let vieille = session_close(
+        d.path(),
+        &jeu,
+        &mut index,
+        maintenant - Duration::from_secs(400 * JOUR),
+    );
+    let recente = session_close(
+        d.path(),
+        &jeu,
+        &mut index,
+        maintenant - Duration::from_secs(10 * JOUR),
+    );
+    let n = purger(d.path(), &mut index, 365, maintenant).expect("purge");
+    assert_eq!(n, 1);
+    assert!(!vieille.exists());
+    assert!(recente.exists());
+    // Son répertoire de mois, vide, part avec elle.
+    assert!(!vieille.parent().unwrap().exists());
+    let purgees: Vec<String> = evenements_d_index(d.path(), &jeu)
+        .iter()
+        .filter_map(|e| match e {
+            Evenement::Purged { file, .. } => Some(file.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(purgees.len(), 1);
+    assert!(
+        vieille.to_str().unwrap().ends_with(&purgees[0]),
+        "{purgees:?}"
+    );
+}
+
+#[test]
+fn une_session_purgee_n_est_pas_alteree() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let maintenant = ouverture();
+    let vieille = session_close(
+        d.path(),
+        &jeu,
+        &mut index,
+        maintenant - Duration::from_secs(400 * JOUR),
+    );
+    let recente = session_close(d.path(), &jeu, &mut index, maintenant);
+    purger(d.path(), &mut index, 365, maintenant).expect("purge");
+    let etats = index::verifier(d.path(), &jeu).expect("vérification");
+    assert!(etats.iter().all(|s| s.fichier != vieille), "{etats:?}");
+    assert_eq!(etats.len(), 1, "{etats:?}");
+    assert_eq!(etat_de(&etats, &recente).etat, Etat::Intacte);
+}
+
+/// La date du nom n'est pas authentifiée : une session récente renommée à
+/// une vieille date ne doit pas être effacée (et notée purgée) pour autant.
+#[test]
+fn une_session_renommee_a_une_vieille_date_n_est_pas_purgee() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let maintenant = ouverture();
+    let chemin = session_close(d.path(), &jeu, &mut index, maintenant);
+    let nom = chemin.file_name().unwrap().to_str().unwrap();
+    let ancien = chemin.with_file_name(nom.replacen("20261128", "20201128", 1));
+    std::fs::rename(&chemin, &ancien).unwrap();
+    assert_eq!(purger(d.path(), &mut index, 365, maintenant).unwrap(), 0);
+    assert!(ancien.exists());
+}
+
+#[test]
+fn la_purge_ne_touche_ni_aux_cles_ni_a_l_index_ni_aux_reglages() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let index = Index::ouvrir(d.path(), &jeu).expect("index");
+    drop(index);
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index relancé");
+    let maintenant = SystemTime::now() + Duration::from_secs(20 * 365 * JOUR);
+    for nom in ["keys.avk", "journal.yaml"] {
+        std::fs::write(d.path().join(nom), b"x").unwrap();
+    }
+    let vieux_tmp = d.path().join("keys.avk.tmp-0123456789abcdef");
+    let tmp_recent = d.path().join("keys.avk.tmp-fedcba9876543210");
+    std::fs::write(&vieux_tmp, b"x").unwrap();
+    std::fs::write(&tmp_recent, b"x").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&vieux_tmp)
+        .unwrap()
+        .set_modified(maintenant - Duration::from_secs(2 * JOUR))
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&tmp_recent)
+        .unwrap()
+        .set_modified(maintenant - Duration::from_secs(3600))
+        .unwrap();
+    let avant: Vec<String> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("index"))
+        .collect();
+    assert_eq!(avant.len(), 2, "{avant:?}");
+
+    assert_eq!(purger(d.path(), &mut index, 30, maintenant).unwrap(), 0);
+    for nom in ["keys.avk", "journal.yaml"] {
+        assert!(d.path().join(nom).exists(), "{nom}");
+    }
+    for nom in &avant {
+        assert!(d.path().join(nom).exists(), "{nom}");
+    }
+    assert!(!vieux_tmp.exists(), "temporaire orphelin de plus d'un jour");
+    assert!(
+        tmp_recent.exists(),
+        "temporaire d'une écriture peut-être en cours"
+    );
+}
+
+#[test]
+fn l_espace_occupe_compte_tous_les_fichiers_du_journal() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu).expect("index");
+    let chemin = session_close(d.path(), &jeu, &mut index, ouverture());
+    std::fs::write(d.path().join("keys.avk"), [0u8; 100]).unwrap();
+    let attendu = std::fs::metadata(&chemin).unwrap().len()
+        + std::fs::metadata(d.path().join("index.avj")).unwrap().len()
+        + 100;
+    assert_eq!(espace_occupe(d.path()), attendu);
+    assert_eq!(espace_occupe(&d.path().join("absent")), 0);
+}
+
+#[test]
+fn les_reglages_absents_valent_365_jours() {
+    let d = bac();
+    assert_eq!(reglages::lire(d.path()).retention_jours, 365);
+    assert_eq!(Reglages::default().retention_jours, 365);
+    // Un fichier illisible ne fait pas tomber la rétention à zéro.
+    std::fs::write(d.path().join("journal.yaml"), "retention_days: [oups\n").unwrap();
+    assert_eq!(reglages::lire(d.path()).retention_jours, 365);
+}
+
+#[test]
+fn une_retention_hors_bornes_est_ramenee() {
+    let d = bac();
+    for (ecrit, lu) in [
+        ("0", 30),
+        ("-5", 30),
+        ("29", 30),
+        ("30", 30),
+        ("3650", 3650),
+        ("3651", 3650),
+        ("99999999999", 3650),
+    ] {
+        std::fs::write(
+            d.path().join("journal.yaml"),
+            format!("retention_days: {ecrit}\n"),
+        )
+        .unwrap();
+        assert_eq!(reglages::lire(d.path()).retention_jours, lu, "{ecrit}");
+    }
+}
+
+#[test]
+fn les_reglages_ecrits_se_relisent() {
+    let d = bac();
+    reglages::ecrire(
+        d.path(),
+        &Reglages {
+            retention_jours: 90,
+        },
+    )
+    .unwrap();
+    assert_eq!(reglages::lire(d.path()).retention_jours, 90);
+    let texte = std::fs::read_to_string(d.path().join("journal.yaml")).unwrap();
+    assert!(texte.contains("retention_days: 90"), "{texte}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(d.path().join("journal.yaml"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // Une valeur hors bornes est ramenée avant d'être écrite.
+    reglages::ecrire(
+        d.path(),
+        &Reglages {
+            retention_jours: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(reglages::lire(d.path()).retention_jours, 30);
+}
+
+#[test]
+fn synchroniser_rend_la_session_durable_et_ne_fait_rien_en_memoire() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut e = Ecrivain::creer_fichier(d.path(), cle(&jeu), ouverture()).unwrap();
+    e.noter(out(0, "x"));
+    e.vider().unwrap();
+    e.synchroniser().unwrap();
+    let mut m =
+        Ecrivain::creer(d.path(), cle(&jeu), ouverture(), Box::new(std::io::sink())).unwrap();
+    m.noter(out(0, "x"));
+    m.vider().unwrap();
+    m.synchroniser().unwrap();
+}
+
+#[test]
+fn l_horodatage_iso_est_en_utc_a_la_milliseconde() {
+    assert_eq!(ts_iso(ouverture()), "2026-11-28T14:30:12.000Z");
+    assert_eq!(
+        ts_iso(ouverture() + Duration::from_millis(1_234)),
+        "2026-11-28T14:30:13.234Z"
+    );
+    assert_eq!(ts_iso(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+}

@@ -15,11 +15,15 @@
 
 pub mod cles;
 mod format;
+pub mod index;
+pub mod purge;
+pub mod reglages;
 
 pub use format::{millis_depuis, relire, Ecrivain, Etat, FinSession, Relecture, Sceau};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::SystemTime;
 use zeroize::{Zeroize as _, Zeroizing};
 
 /// La racine des journaux de session : `<données>/avash/journal-sessions`.
@@ -35,6 +39,88 @@ use zeroize::{Zeroize as _, Zeroizing};
 #[must_use]
 pub fn repertoire() -> Option<PathBuf> {
     crate::donnees_locales::repertoire_de_base().map(|d| d.join("avash").join("journal-sessions"))
+}
+
+/// Un instant en UTC ISO 8601 à la milliseconde (`2026-11-28T14:30:12.000Z`),
+/// la forme des champs `ts`. Avant l'époque Unix, l'époque elle-même : une
+/// horloge déréglée ne doit pas faire paniquer l'enregistrement.
+#[must_use]
+pub fn ts_iso(t: SystemTime) -> String {
+    let d = t.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let h = crate::enregistrement::horodatage(d.as_secs());
+    format!(
+        "{}-{}-{}T{}:{}:{}.{:03}Z",
+        &h[0..4],
+        &h[4..6],
+        &h[6..8],
+        &h[9..11],
+        &h[11..13],
+        &h[13..15],
+        d.subsec_millis()
+    )
+}
+
+/// Les secondes depuis l'époque d'un `AAAAMMJJ-HHMMSS` (UTC), celui des noms
+/// de fichiers. `None` pour toute date qui n'existe pas (30 février compris) :
+/// le résultat est reformaté et doit redonner le texte lu.
+pub(crate) fn secondes_horodatage(h: &str) -> Option<u64> {
+    let b = h.as_bytes();
+    if b.len() != 15 || b[8] != b'-' {
+        return None;
+    }
+    let champ = |r: std::ops::Range<usize>| -> Option<u64> {
+        let t = h.get(r)?;
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let (annee, mois, jour) = (champ(0..4)?, champ(4..6)?, champ(6..8)?);
+    let (heures, minutes, secondes) = (champ(9..11)?, champ(11..13)?, champ(13..15)?);
+    if !(1970..=9999).contains(&annee)
+        || !(1..=12).contains(&mois)
+        || !(1..=31).contains(&jour)
+        || heures > 23
+        || minutes > 59
+        || secondes > 59
+    {
+        return None;
+    }
+    // Jours depuis l'époque, l'inverse de `horodatage` (Howard Hinnant).
+    let a = annee - u64::from(mois <= 2);
+    let ere = a / 400;
+    let annee_de_l_ere = a - ere * 400;
+    let mois_decale = if mois > 2 { mois - 3 } else { mois + 9 };
+    let jour_de_l_annee = (153 * mois_decale + 2) / 5 + jour - 1;
+    let jour_de_l_ere =
+        annee_de_l_ere * 365 + annee_de_l_ere / 4 - annee_de_l_ere / 100 + jour_de_l_annee;
+    let jours = (ere * 146_097 + jour_de_l_ere).checked_sub(719_468)?;
+    let total = jours * 86_400 + heures * 3600 + minutes * 60 + secondes;
+    (crate::enregistrement::horodatage(total) == h).then_some(total)
+}
+
+/// Les secondes depuis l'époque d'un `ts` ([`ts_iso`]) ; la fraction et le
+/// `Z` final sont ignorés, seul compte `AAAA-MM-JJTHH:MM:SS`.
+pub(crate) fn secondes_iso(ts: &str) -> Option<u64> {
+    let b = ts.as_bytes();
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let compact = format!(
+        "{}{}{}-{}{}{}",
+        ts.get(0..4)?,
+        ts.get(5..7)?,
+        ts.get(8..10)?,
+        ts.get(11..13)?,
+        ts.get(14..16)?,
+        ts.get(17..19)?
+    );
+    secondes_horodatage(&compact)
 }
 
 /// Une clé maîtresse du journal : 256 bits et leur identifiant, écrit en
@@ -173,10 +259,11 @@ pub enum OrigineSecret {
 /// Un événement du journal, une ligne JSON étiquetée par `k`.
 ///
 /// Les heures `t` sont en millisecondes depuis l'ouverture de la session
-/// ([`millis_depuis`]), `ts` en UTC ISO 8601. Les phases suivantes ajoutent
-/// des variantes (`key`, `shot`, `xfer`, `marker`, et celles de l'index) :
+/// ([`millis_depuis`]), `ts` en UTC ISO 8601 ([`ts_iso`]). Les phases
+/// suivantes ajoutent des variantes (`key`, `shot`, `xfer`, `marker`) :
 /// l'énumération est `non_exhaustive` pour que le code hors du cœur ne s'en
-/// croie pas le catalogue complet.
+/// croie pas le catalogue complet. Les variantes de l'index scellé
+/// (`session_opened` à `previous_index`) ne s'écrivent que dans `index.avj`.
 ///
 /// Le contenu (sortie affichée, frappes, mots de passe compris) est effacé de
 /// la mémoire quand l'événement est libéré ; en contrepartie, ses champs ne
@@ -236,6 +323,47 @@ pub enum Evenement {
         events: u64,
         chain: String,
     },
+    /// Index : une session ouverte. `file` est le chemin du `.avj` sous la
+    /// racine du journal, séparé par `/` ; `ts` est la date de son nom.
+    SessionOpened {
+        ts: String,
+        id: String,
+        file: String,
+    },
+    /// Index : un point de scellement, le sceau ([`Sceau`]) d'une session dont
+    /// les lots jusqu'à `seq` sont sur le disque. `chain` en hexadécimal.
+    Seal {
+        ts: String,
+        id: String,
+        seq: u64,
+        chain: String,
+    },
+    /// Index : une session close, avec le sceau final (lot de `end` compris).
+    SessionClosed {
+        ts: String,
+        id: String,
+        seq: u64,
+        chain: String,
+    },
+    /// Index : une session retirée par la purge (rétention échue).
+    Purged {
+        ts: String,
+        id: String,
+        file: String,
+    },
+    /// Index : premier événement d'un index qui en suit un autre, tourné à
+    /// 64 Mio ou à la relance d'Avash. `file` est le nom de l'ancien dans la
+    /// racine du journal, `seq` et `chain` son sceau final, absents quand
+    /// l'ancien ne se relisait pas au moment de tourner (clé manquante,
+    /// fichier abîmé) : la vérification le signale alors elle-même.
+    PreviousIndex {
+        ts: String,
+        file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chain: Option<String>,
+    },
 }
 
 impl Drop for Evenement {
@@ -272,7 +400,16 @@ impl Drop for Evenement {
                 reason.zeroize();
                 chain.zeroize();
             }
-            Self::Secret { .. } | Self::Exit { .. } | Self::Resize { .. } => {}
+            // L'index ne porte rien de secret : des noms de fichiers, qu'un
+            // listage du répertoire montre déjà, et des empreintes SHA-256.
+            Self::Secret { .. }
+            | Self::Exit { .. }
+            | Self::Resize { .. }
+            | Self::SessionOpened { .. }
+            | Self::Seal { .. }
+            | Self::SessionClosed { .. }
+            | Self::Purged { .. }
+            | Self::PreviousIndex { .. } => {}
         }
     }
 }
@@ -281,3 +418,5 @@ impl Drop for Evenement {
 mod tests_cles;
 #[cfg(test)]
 mod tests_format;
+#[cfg(test)]
+mod tests_index;
