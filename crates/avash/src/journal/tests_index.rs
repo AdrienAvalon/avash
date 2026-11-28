@@ -747,8 +747,11 @@ fn une_session_renommee_a_une_vieille_date_n_est_pas_purgee() {
     assert!(ancien.exists());
 }
 
+/// L'index courant, les clés et les réglages restent ; l'index tourné du
+/// premier lancement, sans session et échu, est élagué (revue finale de la
+/// phase 1), et la chaîne reste saine.
 #[test]
-fn la_purge_ne_touche_ni_aux_cles_ni_a_l_index_ni_aux_reglages() {
+fn la_purge_ne_touche_ni_aux_cles_ni_a_l_index_courant_ni_aux_reglages() {
     let d = bac();
     let jeu = cles::ephemere();
     let index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
@@ -782,12 +785,17 @@ fn la_purge_ne_touche_ni_aux_cles_ni_a_l_index_ni_aux_reglages() {
     assert_eq!(avant.len(), 2, "{avant:?}");
 
     assert_eq!(purger(d.path(), &mut index, 30, maintenant).unwrap(), 0);
-    for nom in ["keys.avk", "journal.yaml"] {
+    for nom in ["keys.avk", "journal.yaml", index::NOM_INDEX] {
         assert!(d.path().join(nom).exists(), "{nom}");
     }
-    for nom in &avant {
-        assert!(d.path().join(nom).exists(), "{nom}");
-    }
+    assert!(
+        avant
+            .iter()
+            .all(|n| n == index::NOM_INDEX || !d.path().join(n).exists()),
+        "l'index tourné vide et échu est élagué : {avant:?}"
+    );
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
     assert!(!vieux_tmp.exists(), "temporaire orphelin de plus d'un jour");
     assert!(
         tmp_recent.exists(),
@@ -1301,4 +1309,154 @@ fn un_systeme_sans_verrous_n_eteint_pas_le_journal() {
     assert!(!index::verrou_impossible_ici(&Error::from(
         ErrorKind::PermissionDenied
     )));
+}
+
+/// Dans 400 jours, à partir d'aujourd'hui : les index tournés aujourd'hui
+/// (leur nom porte la date du jour réel) sont alors échus.
+fn dans_400_jours() -> SystemTime {
+    SystemTime::now() + Duration::from_secs(400 * JOUR)
+}
+
+/// Un lancement : une session close ouverte à `quand`, puis l'arrêt.
+fn un_lancement(dir: &Path, jeu: &JeuDeCles, quand: SystemTime) -> PathBuf {
+    let mut index = Index::ouvrir(dir, jeu, Provenance::Ephemere).expect("index");
+    let s = session_close(dir, jeu, &mut index, quand);
+    index.fermer().expect("arrêt propre");
+    s
+}
+
+/// Revue finale de la phase 1 : un index par lancement, jamais retiré, la
+/// chaîne grossissait sans fin. Un index tourné dont toutes les sessions sont
+/// purgées part à la purge, noté `index_purged` dans le courant, et la
+/// vérification reste saine.
+#[test]
+fn la_purge_elague_un_index_tourne_dont_toutes_les_sessions_sont_parties() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let vieille = un_lancement(d.path(), &jeu, SystemTime::now());
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let tournes = tournes_par_ordre(d.path());
+    assert_eq!(tournes.len(), 1, "{tournes:?}");
+    let recente = session_close(d.path(), &jeu, &mut index, dans_400_jours());
+    assert_eq!(
+        purger(d.path(), &mut index, 365, dans_400_jours()).unwrap(),
+        1
+    );
+    assert!(!vieille.exists());
+    assert!(recente.exists());
+    assert!(
+        !d.path().join(&tournes[0]).exists(),
+        "l'index tourné sans session restante est retiré"
+    );
+    let notes: Vec<String> = evenements_d_index(d.path(), &jeu)
+        .iter()
+        .filter_map(|e| match e {
+            Evenement::IndexPurged { file, .. } => Some(file.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, [tournes[0].clone()]);
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert_eq!(etats.len(), 1, "{etats:?}");
+    assert_eq!(etat_de(&etats, &recente).etat, Etat::Intacte);
+    // Et après une relance, qui tourne l'index qui porte la note.
+    drop(index);
+    let _index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("relance");
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+    assert_eq!(etat_de(&etats, &recente).etat, Etat::Intacte);
+}
+
+/// L'élagage ne couvre que ce qu'il a noté : après lui, un index tourné
+/// supprimé à la main (ses sessions encore là) se voit toujours.
+#[test]
+fn apres_un_elagage_un_index_tourne_supprime_se_voit_encore() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    un_lancement(d.path(), &jeu, SystemTime::now());
+    let gardee = un_lancement(d.path(), &jeu, dans_400_jours());
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let avant = tournes_par_ordre(d.path());
+    assert_eq!(avant.len(), 2, "{avant:?}");
+    purger(d.path(), &mut index, 365, dans_400_jours()).unwrap();
+    assert_eq!(
+        tournes_par_ordre(d.path()),
+        [avant[1].clone()],
+        "seul le plus ancien part"
+    );
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert!(raisons_d_index(&etats).is_empty(), "{etats:?}");
+    std::fs::remove_file(d.path().join(&avant[1])).unwrap();
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &d.path().join(&avant[1])).etat,
+        Etat::Alteree("missing".into())
+    );
+    assert_eq!(
+        etat_de(&etats, &gardee).etat,
+        Etat::Alteree("not in index".into())
+    );
+}
+
+/// Une note `index_purged` ne couvre un index manquant que si elle porte le
+/// sceau même que son suivant cite. Forger une note demande la clé (elle est
+/// chiffrée et chaînée dans l'index courant) ; même écrite par le détenteur
+/// de la clé avec un autre sceau, elle ne cache pas la suppression.
+#[test]
+fn une_note_d_elagage_au_mauvais_sceau_ne_cache_pas_une_suppression() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let session = un_lancement(d.path(), &jeu, dans_400_jours());
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let tourne = tournes_par_ordre(d.path()).remove(0);
+    let id = evenements_d_index(d.path(), &jeu)
+        .iter()
+        .find_map(|e| match e {
+            Evenement::IndexOpened {
+                index,
+                previous: None,
+                ..
+            } => Some(index.clone()),
+            _ => None,
+        })
+        .expect("identifiant du premier index");
+    index.index_retire(&id, &tourne, 1, &"0".repeat(64));
+    index.vider().unwrap();
+    std::fs::remove_file(d.path().join(&tourne)).unwrap();
+    let etats = index::verifier(d.path(), &jeu, Provenance::Ephemere).expect("vérification");
+    assert_eq!(
+        etat_de(&etats, &d.path().join(&tourne)).etat,
+        Etat::Alteree("missing".into())
+    );
+    assert_eq!(
+        etat_de(&etats, &session).etat,
+        Etat::Alteree("not in index".into())
+    );
+}
+
+/// Revue finale de la phase 1 : la purge effaçait une session encore en
+/// cours d'écriture si son ouverture dépassait la rétention (une console
+/// laissée ouverte des semaines). Les sessions que le fil écrit encore ne
+/// partent jamais.
+#[test]
+fn la_purge_ne_retire_jamais_une_session_en_cours() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let mut index = Index::ouvrir(d.path(), &jeu, Provenance::Ephemere).expect("index");
+    let maintenant = ouverture();
+    let mut vivante = ouvrir_session(
+        d.path(),
+        &jeu,
+        &mut index,
+        maintenant - Duration::from_secs(400 * JOUR),
+    );
+    sceller(&mut vivante, &mut index);
+    let en_cours: std::collections::HashSet<String> =
+        std::iter::once(vivante.id().to_owned()).collect();
+    let n = super::purge::purger_sauf(d.path(), &mut index, 365, maintenant, &en_cours).unwrap();
+    assert_eq!(n, 0);
+    assert!(vivante.chemin().exists());
+    assert!(!evenements_d_index(d.path(), &jeu)
+        .iter()
+        .any(|e| matches!(e, Evenement::Purged { .. })));
 }

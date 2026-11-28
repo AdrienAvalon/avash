@@ -22,7 +22,24 @@
 //! et cite le précédent : son nom et son sceau final. Il en va de même quand
 //! l'index courant atteint 64 Mio : il est clos (`end`), renommé, et le
 //! suivant rappelle son empreinte finale. Les index tournés forment ainsi une
-//! chaîne qui part du courant, et que la purge ne touche jamais.
+//! chaîne qui part du courant.
+//!
+//! **Une chaîne élaguable.** Un index par lancement, un sceau par minute et
+//! par session active : sans fin, la chaîne aurait grossi pour toujours, et
+//! chaque purge ou vérification l'aurait relue en entier (revue finale de la
+//! phase 1). La purge retire donc le plus ancien index tourné quand toutes
+//! les sessions qu'il a vues s'ouvrir sont purgées et parties, qu'il ne porte
+//! aucun `head_mismatch` (une alerte ne part jamais avec le temps), que la
+//! date de son nom a dépassé la rétention et que la chaîne entière est saine.
+//! Avant de l'effacer, elle note dans l'index courant `index_purged`, avec
+//! son identifiant et le sceau final que son suivant cite, écrit et
+//! synchronisé ; la vérification accepte alors une chaîne qui s'arrête sur
+//! lui, et sur lui seul. La note est chiffrée et chaînée sous la clé : qui ne
+//! la détient pas ne peut pas en forger une pour couvrir la suppression d'un
+//! autre index, qui reste « missing ». Un nom retiré peut être repris par
+//! une rotation suivante (le premier nom libre du jour) : la note se
+//! reconnaît au nom **et** au sceau, et le nouveau fichier du même nom se
+//! relit depuis son propre suivant.
 //!
 //! **La tête dans le trousseau.** Rien ne scelle l'index courant lui-même :
 //! Avash arrêté, quelqu'un sans la clé pouvait le couper juste après son
@@ -428,6 +445,18 @@ impl Index {
         });
     }
 
+    /// Un index tourné retiré par la purge : son identifiant, son nom, et le
+    /// sceau final que son suivant cite (voir [`lire_chaine`]).
+    pub(super) fn index_retire(&mut self, id: &str, file: &str, seq: u64, chain: &str) {
+        self.noter(Evenement::IndexPurged {
+            ts: ts_iso(SystemTime::now()),
+            id: id.to_owned(),
+            file: file.to_owned(),
+            seq,
+            chain: chain.to_owned(),
+        });
+    }
+
     /// Écrit ce qui attend, le synchronise, range la tête si une session
     /// s'est close, et tourne l'index s'il a atteint son seuil. Sans écrivain
     /// (rotation interrompue), en recrée un d'abord.
@@ -547,7 +576,7 @@ impl Index {
         let mut relu: Option<(Option<String>, Sceau)> = None;
         let precedent = if std::fs::symlink_metadata(&courant).is_ok() {
             let nom = ranger(&self.dir, &courant)?;
-            let lu = lire_index_nomme(&self.dir, &nom, &self.cles).ok();
+            let lu = lire_index_nomme(&self.dir, &nom, &self.cles, false).ok();
             relu = lu.as_ref().map(|l| (l.id.clone(), l.sceau));
             let sceau = self.fin_connue.take().or(lu.map(|l| l.sceau));
             Some((nom, sceau))
@@ -557,7 +586,7 @@ impl Index {
             // la vérification signalera). La tête de la chaîne restante la
             // reprend.
             self.fin_connue = None;
-            let fichiers = lire_tous(&self.dir, &self.cles);
+            let fichiers = lire_tous(&self.dir, &self.cles, false);
             let choix = tete_probable(&fichiers, tete.as_ref());
             let precedent = choix.map(|nom| {
                 let lu = fichiers.get(&nom).and_then(|l| l.as_ref().ok());
@@ -573,7 +602,8 @@ impl Index {
                     precedent.as_ref().map(|(n, _)| (n.clone(), sceau.seq))
                 }
                 _ => {
-                    let fichiers = tous.get_or_insert_with(|| lire_tous(&self.dir, &self.cles));
+                    let fichiers =
+                        tous.get_or_insert_with(|| lire_tous(&self.dir, &self.cles, false));
                     chercher_index(fichiers, &t.index)
                 }
             };
@@ -769,7 +799,22 @@ pub fn relire_index(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
 /// Un fichier d'index relu, ou la raison pour laquelle il ne se relit pas.
 type Lu = std::result::Result<LuIndex, String>;
 
+/// Un index tourné que la purge a retiré, tel qu'un index plus récent l'a
+/// noté (`index_purged`).
+#[derive(Debug, Clone)]
+struct IndexRetire {
+    file: String,
+    seq: u64,
+    chain: String,
+}
+
 /// Ce qu'un fichier d'index dit de lui-même.
+///
+/// Ses événements ne sont gardés que sur demande ([`lire_evenements`]) : la
+/// vérification et la purge n'en tirent que ce résumé, fichier par fichier,
+/// et ne tiennent jamais toute la chaîne en mémoire (revue finale de la
+/// phase 1 : un `Vec` de tous les événements de tous les index, relu à
+/// chaque purge et à chaque vérification, grossissait sans fin).
 struct LuIndex {
     etat: Etat,
     /// Son identifiant, de son `index_opened`.
@@ -777,12 +822,20 @@ struct LuIndex {
     /// Le précédent qu'il cite : nom, et sceau final noté.
     precedent: Option<(String, Option<u64>, Option<String>)>,
     sceau: Sceau,
+    /// Ce qu'il sait des sessions, dans son ordre.
+    registre: HashMap<String, Trace>,
+    /// Ses `head_mismatch` : identifiant cherché, fichier trouvé.
+    ecarts: Vec<(String, Option<String>)>,
+    /// Ses `index_purged`.
+    retires: Vec<IndexRetire>,
+    /// Ses événements, seulement si l'appelant les a demandés.
     evenements: Vec<Evenement>,
 }
 
-fn lire_index_nomme(dir: &Path, nom: &str, cles: &[CleMaitresse]) -> Lu {
-    let r = relire_index(&dir.join(nom), cles).map_err(|e| format!("unreadable: {e:#}"))?;
-    let (id, precedent) = match r.evenements.first() {
+fn lire_index_nomme(dir: &Path, nom: &str, cles: &[CleMaitresse], garder: bool) -> Lu {
+    let mut r = relire_index(&dir.join(nom), cles).map_err(|e| format!("unreadable: {e:#}"))?;
+    let evenements = std::mem::take(&mut r.evenements);
+    let (id, precedent) = match evenements.first() {
         Some(Evenement::IndexOpened {
             index,
             previous,
@@ -795,24 +848,47 @@ fn lire_index_nomme(dir: &Path, nom: &str, cles: &[CleMaitresse]) -> Lu {
         ),
         _ => (None, None),
     };
+    let mut registre = HashMap::new();
+    let mut ecarts = Vec::new();
+    let mut retires = Vec::new();
+    for e in &evenements {
+        noter_au_registre(&mut registre, e);
+        match e {
+            Evenement::HeadMismatch { index, file, .. } => {
+                ecarts.push((index.clone(), file.clone()));
+            }
+            Evenement::IndexPurged {
+                file, seq, chain, ..
+            } => retires.push(IndexRetire {
+                file: file.clone(),
+                seq: *seq,
+                chain: chain.clone(),
+            }),
+            _ => {}
+        }
+    }
     Ok(LuIndex {
-        etat: r.etat,
+        etat: r.etat.clone(),
         id,
         precedent,
         sceau: r.dernier_sceau,
-        evenements: r.evenements,
+        registre,
+        ecarts,
+        retires,
+        evenements: if garder { evenements } else { Vec::new() },
     })
 }
 
-/// Tous les fichiers d'index de la racine (le courant et les tournés), relus.
-fn lire_tous(dir: &Path, cles: &[CleMaitresse]) -> BTreeMap<String, Lu> {
+/// Tous les fichiers d'index de la racine (le courant et les tournés), relus
+/// (événements gardés si `garder`).
+fn lire_tous(dir: &Path, cles: &[CleMaitresse], garder: bool) -> BTreeMap<String, Lu> {
     let mut noms = tournes(dir);
     if std::fs::symlink_metadata(dir.join(NOM_INDEX)).is_ok() {
         noms.push(NOM_INDEX.to_owned());
     }
     noms.into_iter()
         .map(|n| {
-            let lu = lire_index_nomme(dir, &n, cles);
+            let lu = lire_index_nomme(dir, &n, cles, garder);
             (n, lu)
         })
         .collect()
@@ -857,14 +933,37 @@ fn tete_probable(fichiers: &BTreeMap<String, Lu>, tete: Option<&Tete>) -> Option
         .cloned()
 }
 
+/// Un fichier d'index de la chaîne, tel que la purge en a besoin pour juger
+/// s'il peut partir.
+#[derive(Debug)]
+pub(super) struct Maillon {
+    pub(super) nom: String,
+    pub(super) id: Option<String>,
+    /// Le sceau final que son suivant a noté en le citant, s'il l'a noté en
+    /// entier (et qu'il concorde avec le disque : sinon la chaîne a un
+    /// problème).
+    pub(super) sceau_cite: Option<(u64, String)>,
+    /// Il porte un `head_mismatch` : une alerte qui ne doit jamais partir
+    /// avec lui.
+    pub(super) ecarts: bool,
+    /// Les sessions qu'il a vues s'ouvrir : identifiant et fichier relatif.
+    pub(super) sessions: Vec<(String, String)>,
+}
+
 /// La chaîne des index relue, et ce qui n'y va pas (fichiers d'index
 /// manquants, altérés, hors de la chaîne, en retard sur la tête).
-struct Chaine {
-    /// Ceux de la chaîne, du plus ancien au courant, puis ceux des index
-    /// lisibles hors de la chaîne : une chaîne rompue ne doit pas rendre
-    /// inconnues toutes les sessions d'avant (relecture de la tâche 3).
+pub(super) struct Chaine {
+    /// Les événements de la chaîne, du plus ancien au courant, puis ceux des
+    /// index lisibles hors de la chaîne ; vide si l'appelant ne les a pas
+    /// demandés.
     evenements: Vec<Evenement>,
-    problemes: Vec<EtatSession>,
+    /// Ce que l'index sait de chaque session, tiré des mêmes fichiers dans le
+    /// même ordre : une chaîne rompue ne doit pas rendre inconnues toutes les
+    /// sessions d'avant (relecture de la tâche 3).
+    pub(super) registre: HashMap<String, Trace>,
+    pub(super) problemes: Vec<EtatSession>,
+    /// Les index de la chaîne, du plus ancien au courant.
+    pub(super) maillons: Vec<Maillon>,
 }
 
 fn probleme(chemin: PathBuf, raison: impl Into<String>) -> EtatSession {
@@ -885,9 +984,22 @@ fn probleme(chemin: PathBuf, raison: impl Into<String>) -> EtatSession {
 type SceauNote = (Option<u64>, Option<String>);
 
 /// Remonte la chaîne des index depuis le courant, en suivant les
-/// `index_opened`, et confronte le tout à la tête rangée.
-fn lire_chaine(dir: &Path, cles: &[CleMaitresse], tete: Option<&Tete>) -> Chaine {
-    let mut fichiers = lire_tous(dir, cles);
+/// `index_opened`, et confronte le tout à la tête rangée. `garder` : rendre
+/// aussi les événements (sinon seuls le registre et les maillons).
+///
+/// Un index cité qui manque arrête la chaîne sans alerte **seulement** si un
+/// index plus récent (déjà relu en remontant) a noté son retrait par la
+/// purge (`index_purged`) avec le sceau même que son suivant cite : les deux
+/// sont authentifiés sous la clé, quelqu'un qui ne la détient pas ne peut ni
+/// forger la note, ni la faire concorder avec un autre fichier. Toute autre
+/// lacune reste « missing ».
+pub(super) fn lire_chaine(
+    dir: &Path,
+    cles: &[CleMaitresse],
+    tete: Option<&Tete>,
+    garder: bool,
+) -> Chaine {
+    let mut fichiers = lire_tous(dir, cles, garder);
     let mut problemes = Vec::new();
     let ids: HashMap<String, (String, u64)> = fichiers
         .iter()
@@ -896,12 +1008,96 @@ fn lire_chaine(dir: &Path, cles: &[CleMaitresse], tete: Option<&Tete>) -> Chaine
             Some((lu.id.clone()?, (nom.clone(), lu.sceau.seq)))
         })
         .collect();
-    let mut morceaux: Vec<Vec<Evenement>> = Vec::new();
+    let (morceaux, vus) = remonter(dir, &mut fichiers, tete, &mut problemes);
+    let mut registre: HashMap<String, Trace> = HashMap::new();
+    let mut evenements = Vec::new();
+    let mut ecarts = Vec::new();
+    let mut maillons = Vec::with_capacity(morceaux.len());
+    for Morceau { nom, lu, cite } in morceaux.into_iter().rev() {
+        let LuIndex {
+            id,
+            registre: r,
+            ecarts: e,
+            evenements: ev,
+            ..
+        } = lu;
+        let sessions = r
+            .iter()
+            .filter_map(|(id, t)| t.ouverte.as_ref().map(|(_, f)| (id.clone(), f.clone())))
+            .collect();
+        maillons.push(Maillon {
+            nom,
+            id,
+            sceau_cite: cite,
+            ecarts: !e.is_empty(),
+            sessions,
+        });
+        fusionner(&mut registre, r);
+        evenements.extend(ev);
+        ecarts.extend(e);
+    }
+    for (nom, lu) in fichiers {
+        if vus.contains(&nom) {
+            continue;
+        }
+        problemes.push(probleme(dir.join(&nom), "not in index chain"));
+        if let Ok(lu) = lu {
+            fusionner(&mut registre, lu.registre);
+            evenements.extend(lu.evenements);
+            ecarts.extend(lu.ecarts);
+        }
+    }
+    // Les écarts notés par une ouverture, et la tête rangée confrontée au
+    // disque d'aujourd'hui.
+    // Un index introuvable n'a pas de fichier à montrer : l'alerte désigne la
+    // racine du journal et cite l'identifiant cherché.
+    let introuvable = |id: &str| probleme(dir.to_owned(), format!("{TETE_INTROUVABLE} ({id})"));
+    for (index, file) in &ecarts {
+        problemes.push(match file {
+            Some(f) => probleme(dir.join(f), PLUS_COURT_QUE_LA_TETE),
+            None => introuvable(index),
+        });
+    }
+    if let Some(t) = tete {
+        match ids.get(&t.index) {
+            Some((_, seq)) if *seq >= t.seq => {}
+            Some((nom, _)) => problemes.push(probleme(dir.join(nom), PLUS_COURT_QUE_LA_TETE)),
+            None => problemes.push(introuvable(&t.index)),
+        }
+    }
+    Chaine {
+        evenements,
+        registre,
+        problemes,
+        maillons,
+    }
+}
+
+/// Un index relu en remontant la chaîne, avec le sceau final que son suivant
+/// cite (en entier : `seq` et `chain`).
+struct Morceau {
+    nom: String,
+    lu: LuIndex,
+    cite: Option<(u64, String)>,
+}
+
+/// Remonte la chaîne depuis le courant (ou la tête probable) en suivant les
+/// `index_opened`, retire de `fichiers` ce qu'elle visite, note ses
+/// problèmes ; rend les index visités, du courant au plus ancien, et leurs
+/// noms.
+fn remonter(
+    dir: &Path,
+    fichiers: &mut BTreeMap<String, Lu>,
+    tete: Option<&Tete>,
+    problemes: &mut Vec<EtatSession>,
+) -> (Vec<Morceau>, HashSet<String>) {
+    let mut morceaux = Vec::new();
+    let mut retires: Vec<IndexRetire> = Vec::new();
     let mut vus: HashSet<String> = HashSet::new();
     let mut suivant: Option<(String, Option<SceauNote>)> = if fichiers.contains_key(NOM_INDEX) {
         Some((NOM_INDEX.to_owned(), None))
     } else {
-        let t = tete_probable(&fichiers, tete);
+        let t = tete_probable(fichiers, tete);
         if t.is_some() || tete.is_some() {
             problemes.push(probleme(dir.join(NOM_INDEX), "missing"));
         }
@@ -909,6 +1105,23 @@ fn lire_chaine(dir: &Path, cles: &[CleMaitresse], tete: Option<&Tete>) -> Chaine
     };
     while let Some((nom, attendu)) = suivant.take() {
         let chemin = dir.join(&nom);
+        let cite = match &attendu {
+            Some((Some(seq), Some(chain))) => Some((*seq, chain.clone())),
+            _ => None,
+        };
+        // Retiré par la purge, au sceau même que son suivant cite : la chaîne
+        // s'arrête là. Vu avant le fichier du même nom, qui peut exister : un
+        // index tourné plus tard le même jour reprend le premier nom libre,
+        // et il est relu depuis son propre suivant (sans quoi la chaîne se
+        // lisait « index chain loops », vu en écrivant les tests de
+        // l'élagage).
+        if cite.as_ref().is_some_and(|(seq, chain)| {
+            retires
+                .iter()
+                .any(|r| r.file == nom && r.seq == *seq && r.chain == *chain)
+        }) {
+            break;
+        }
         if !vus.insert(nom.clone()) {
             problemes.push(probleme(chemin, "index chain loops"));
             break;
@@ -937,59 +1150,31 @@ fn lire_chaine(dir: &Path, cles: &[CleMaitresse], tete: Option<&Tete>) -> Chaine
                 ));
             }
         }
-        suivant = match lu.precedent {
-            Some((p, seq, chain)) if est_nom_tourne(&p) => Some((p, Some((seq, chain)))),
+        retires.extend(lu.retires.iter().cloned());
+        suivant = match &lu.precedent {
+            Some((p, seq, chain)) if est_nom_tourne(p) => {
+                Some((p.clone(), Some((*seq, chain.clone()))))
+            }
             Some(_) => {
                 problemes.push(probleme(chemin, "invalid previous index name"));
                 None
             }
             None => None,
         };
-        morceaux.push(lu.evenements);
+        morceaux.push(Morceau { nom, lu, cite });
     }
-    let mut evenements: Vec<Evenement> = morceaux.into_iter().rev().flatten().collect();
-    for (nom, lu) in fichiers {
-        if vus.contains(&nom) {
-            continue;
-        }
-        problemes.push(probleme(dir.join(&nom), "not in index chain"));
-        if let Ok(lu) = lu {
-            evenements.extend(lu.evenements);
-        }
-    }
-    // Les écarts notés par une ouverture, et la tête rangée confrontée au
-    // disque d'aujourd'hui.
-    // Un index introuvable n'a pas de fichier à montrer : l'alerte désigne la
-    // racine du journal et cite l'identifiant cherché.
-    let introuvable = |id: &str| probleme(dir.to_owned(), format!("{TETE_INTROUVABLE} ({id})"));
-    for e in &evenements {
-        if let Evenement::HeadMismatch { index, file, .. } = e {
-            problemes.push(match file {
-                Some(f) => probleme(dir.join(f), PLUS_COURT_QUE_LA_TETE),
-                None => introuvable(index),
-            });
-        }
-    }
-    if let Some(t) = tete {
-        match ids.get(&t.index) {
-            Some((_, seq)) if *seq >= t.seq => {}
-            Some((nom, _)) => problemes.push(probleme(dir.join(nom), PLUS_COURT_QUE_LA_TETE)),
-            None => problemes.push(introuvable(&t.index)),
-        }
-    }
-    Chaine {
-        evenements,
-        problemes,
-    }
+    (morceaux, vus)
 }
 
 /// Tous les événements d'index : la chaîne du plus ancien au courant, puis
 /// les index lisibles hors de la chaîne ([`verifier`] signale ce qui manque).
+/// Tout est en mémoire à la fois : pour les tests et les outils, jamais pour
+/// la purge ni la vérification, qui ne gardent que le registre.
 ///
 /// # Errors
 /// Aucune aujourd'hui ; le type laisse la place à une lecture qui échoue.
 pub fn lire_evenements(dir: &Path, cles: &[CleMaitresse]) -> Result<Vec<Evenement>> {
-    Ok(lire_chaine(dir, cles, None).evenements)
+    Ok(lire_chaine(dir, cles, None, true).evenements)
 }
 
 /// Ce que l'index sait d'une session.
@@ -1003,34 +1188,59 @@ pub(super) struct Trace {
     pub(super) purgee: bool,
 }
 
-/// Ce que l'index sait de chaque session, par identifiant.
-pub(super) fn registre(evenements: &[Evenement]) -> HashMap<String, Trace> {
-    let mut r: HashMap<String, Trace> = HashMap::new();
-    for e in evenements {
-        match e {
-            Evenement::SessionOpened { ts, id, file } => {
-                let t = r.entry(id.clone()).or_default();
-                if t.ouverte.is_none() {
-                    t.ouverte = Some((secondes_iso(ts), file.clone()));
-                }
+/// Ajoute un événement d'index au registre : la première ouverture notée, le
+/// sceau le plus avancé (le dernier noté à égalité), la purge.
+fn noter_au_registre(r: &mut HashMap<String, Trace>, e: &Evenement) {
+    match e {
+        Evenement::SessionOpened { ts, id, file } => {
+            let t = r.entry(id.clone()).or_default();
+            if t.ouverte.is_none() {
+                t.ouverte = Some((secondes_iso(ts), file.clone()));
             }
-            Evenement::Seal { id, seq, chain, .. }
-            | Evenement::SessionClosed { id, seq, chain, .. } => {
-                let t = r.entry(id.clone()).or_default();
-                if t.sceau.as_ref().is_none_or(|(s, _)| seq >= s) {
-                    t.sceau = Some((*seq, chain.clone()));
-                }
-            }
-            Evenement::Purged { id, .. } => r.entry(id.clone()).or_default().purgee = true,
-            _ => {}
         }
+        Evenement::Seal { id, seq, chain, .. }
+        | Evenement::SessionClosed { id, seq, chain, .. } => {
+            let t = r.entry(id.clone()).or_default();
+            if t.sceau.as_ref().is_none_or(|(s, _)| seq >= s) {
+                t.sceau = Some((*seq, chain.clone()));
+            }
+        }
+        Evenement::Purged { id, .. } => r.entry(id.clone()).or_default().purgee = true,
+        _ => {}
+    }
+}
+
+/// Le registre tiré d'une suite d'événements d'index (tests).
+#[cfg(test)]
+pub(super) fn registre(evenements: &[Evenement]) -> HashMap<String, Trace> {
+    let mut r = HashMap::new();
+    for e in evenements {
+        noter_au_registre(&mut r, e);
     }
     r
 }
 
-/// Le registre des sessions tiré de tous les index lisibles.
-pub(super) fn registre_du_journal(dir: &Path, cles: &[CleMaitresse]) -> HashMap<String, Trace> {
-    registre(&lire_chaine(dir, cles, None).evenements)
+/// Verse dans `ancien` le registre d'un index plus récent : mêmes règles que
+/// [`noter_au_registre`], comme si ses événements suivaient.
+fn fusionner(ancien: &mut HashMap<String, Trace>, recent: HashMap<String, Trace>) {
+    for (id, t) in recent {
+        let a = ancien.entry(id).or_default();
+        if a.ouverte.is_none() {
+            a.ouverte = t.ouverte;
+        }
+        if let Some((seq, chain)) = t.sceau {
+            if a.sceau.as_ref().is_none_or(|(s, _)| seq >= *s) {
+                a.sceau = Some((seq, chain));
+            }
+        }
+        a.purgee |= t.purgee;
+    }
+}
+
+/// La chaîne des index, telle que la purge la juge : registre, maillons et
+/// problèmes, sans les événements.
+pub(super) fn chaine_du_journal(dir: &Path, cles: &[CleMaitresse]) -> Chaine {
+    lire_chaine(dir, cles, None, false)
 }
 /// L'état d'un fichier du journal à la vérification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1142,9 +1352,11 @@ fn est_nom_d_index(nom: &str) -> bool {
 /// La racine du journal illisible.
 pub fn verifier(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> Result<Vec<EtatSession>> {
     let tete = lire_tete(provenance);
-    let chaine = lire_chaine(dir, &jeu.cles, tete.as_ref());
-    let registre = registre(&chaine.evenements);
-    let mut etats = chaine.problemes;
+    let Chaine {
+        registre,
+        problemes: mut etats,
+        ..
+    } = lire_chaine(dir, &jeu.cles, tete.as_ref(), false);
     let mut presents: HashSet<String> = HashSet::new();
     for chemin in fichiers_de_session(dir)? {
         let octets = std::fs::metadata(&chemin).map_or(0, |m| m.len());
