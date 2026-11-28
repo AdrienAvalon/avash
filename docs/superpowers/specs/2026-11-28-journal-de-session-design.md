@@ -622,6 +622,80 @@ fichiers existants restent lisibles jusqu'à leur purge.
 Chaque phase est publiable seule. La 1 rend déjà l'audit possible, car
 l'export asciicast de l'audit relit tout.
 
+### 6.14 Mentions de protection et de classification
+
+Demandé par le mainteneur le 28 novembre 2026, « selon la classification et la
+norme française actuelles ». Textes de référence : IGI 1300 du 9 août 2021
+(§ 7.1.2 et annexe 37) et II 901, appliquée aux fichiers bureautiques par le
+guide ANSSI-PG-075 (§ 5.4).
+
+**Ce que posent les textes**
+- Deux niveaux de classification seulement : **SECRET** et **TRÈS SECRET**
+  (Confidentiel Défense a disparu en 2021).
+- **DIFFUSION RESTREINTE** est une mention de protection, pas une
+  classification. Fichier bureautique : timbre au milieu, en haut et en bas de
+  chaque page.
+- **SPÉCIAL FRANCE** est une mention complémentaire, possible avec Secret,
+  Très Secret ou Diffusion Restreinte : en **bleu**, en **haut de page
+  seulement**, immédiatement à droite ou au-dessous du timbre principal.
+- Timbres (annexe 37) : rouge, sauf Spécial France en bleu ; texte centré,
+  Arial gras 18 ; cadre de 2,5 points sur les pages, de 3 points sur la
+  couverture. Sur la couverture, Secret et Très Secret portent sous le niveau,
+  en taille 6 : « Toute personne qui détient ce document sans avoir qualité
+  pour le connaître tombe sous le coup des dispositions du code pénal
+  réprimant les atteintes au secret de la défense nationale ».
+- Première page d'un document classifié : timbre, échéance de la
+  classification (ou date de réévaluation), références de l'autorité émettrice
+  et de l'auteur, date d'émission, numéro d'enregistrement, nombre total de
+  pages ; chaque page numérotée. En Très Secret : numéro d'exemplaire et
+  nombre total d'exemplaires en première page, référence du document sur
+  chaque page, pages vierges marquées « PAS DE TEXTE ».
+- Le timbre de classification est une marque de l'autorité publique,
+  réservée aux personnes autorisées (code pénal, art. 444-1 à 444-9) ; une
+  information classifiée ne se traite que sur un système homologué.
+
+**Ce qu'Avash propose à la génération (décisions du mainteneur)**
+1. **Protection** : aucune, **Diffusion Restreinte**, ou un texte libre
+   (« Confidentiel client », TLP…), rendu comme un timbre rouge.
+2. **Classification** : **Secret** ou **Très Secret**, proposée seulement si
+   le réglage « Timbres de classification » est activé dans les Paramètres,
+   après un rappel à confirmer : réservé aux personnes autorisées, sur un
+   système homologué ; Avash et ce poste ne le sont pas. Un document classifié
+   reçoit alors les champs obligatoires de première page, saisis dans la
+   fenêtre de génération (échéance, autorité émettrice, auteur, date
+   d'émission, numéro d'enregistrement ; en Très Secret, numéro d'exemplaire
+   et nombre d'exemplaires, référence).
+3. **Spécial France** : case à cocher, combinable avec la protection ou la
+   classification.
+4. **Rendu**
+   - `.md` : les timbres en tête du document, en SVG générés par Avash dans
+     `images/` (niveau puis Spécial France), aux couleurs et proportions de
+     l'annexe 37, et le niveau rappelé en fin de document.
+   - PDF (phase 4) : timbre en haut et en bas de chaque page (Spécial France en
+     haut seulement), cadre et police réglementaires, timbre de couverture
+     avec sa phrase légale pour Secret et Très Secret, pagination « page n / N »,
+     et la mention dans les métadonnées du fichier.
+5. **Valeurs par défaut** : Diffusion Restreinte pour l'audit et la procédure,
+   aucune mention pour la doc client ; classification désactivée.
+
+### 6.15 Décisions de réalisation de la phase 1 qui guident la phase 2
+
+- **Secrets recalculés à la génération** : le générateur rejoue le repérage
+  (`DetecteurSecrets`, puis `fin()`) sur les `in` et `out` relus, et unit ses
+  plages aux événements `secret` enregistrés. Une frappe écrite sur le disque
+  sans son verdict différé (plantage, arrêt dépassé, disque plein) reste
+  ainsi masquée.
+- **Les commandes de la procédure viennent des événements `cmd`** (texte lu à
+  l'écran). Une `cmd` dont les frappes tombent dans une plage secrète,
+  enregistrée ou recalculée, est retirée.
+- **Sorties masquées** par l'heuristique de `masquer_secrets`, étendue aux
+  sorties (spec 6.4).
+- **`cwd` (OSC 7) est une donnée du serveur, non fiable** : affiché comme
+  indication, jamais utilisé pour un chemin local.
+- **Archive d'audit** : zip AES-256 (AE-2), phrase d'au moins 16 caractères ou
+  phrase forte générée (120 bits). Le 7z, à la dérivation plus forte mais sans
+  authentification de l'archive (AES-CBC), a été écarté le 28 novembre 2026.
+
 ## 7. Laissé au constructeur
 
 - Le nom des modules et des commandes Tauri, et le découpage en fichiers.
