@@ -18,6 +18,7 @@ mod format;
 pub mod index;
 pub mod purge;
 pub mod reglages;
+pub mod secrets_terminal;
 
 pub use format::{millis_depuis, relire, Ecrivain, Etat, FinSession, Relecture, Sceau};
 
