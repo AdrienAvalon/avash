@@ -208,9 +208,9 @@ describe("voyant de l'onglet", () => {
     annoncer({ id: 47, etat: "alerte", detail: "écriture du journal refusée, Avash réessaie : autre erreur" });
     expect(avis.notify).toHaveBeenCalledTimes(1);
     // Une autre cause, si.
-    annoncer({ id: 47, etat: "alerte", detail: "journal arrêté (mise à jour ou fermeture d'Avash) : la suite…" });
+    annoncer({ id: 47, etat: "alerte", detail: "index du journal indisponible, sessions enregistrées hors index : x" });
     expect(avis.notify).toHaveBeenCalledTimes(2);
-    expect(avis.notify.mock.calls[1][0]).toContain("Le journal est arrêté");
+    expect(avis.notify.mock.calls[1][0]).toContain("L'index du journal est indisponible");
     // Un autre onglet, même cause : sa propre notification.
     const autre = onglet();
     js.poserVoyant(48, autre);
@@ -219,6 +219,30 @@ describe("voyant de l'onglet", () => {
     // Les états qui ne sont pas des alertes ne notifient rien.
     annoncer({ id: 48, etat: "ephemere", detail: "trousseau indisponible" });
     expect(avis.notify).toHaveBeenCalledTimes(3);
+  });
+
+  // Revue ciblée de la vague finale : `journal_arreter` avant une mise à jour
+  // passe tous les onglets en alerte d'un coup ; une notification par onglet
+  // n'apprendrait rien. Le voyant, lui, le dit.
+  it("l'arrêt du journal (mise à jour, fermeture) ne notifie pas, le voyant le dit", () => {
+    const onglets = [50, 51, 52].map((id) => {
+      const tab = onglet();
+      js.poserVoyant(id, tab);
+      return tab;
+    });
+    for (const id of [50, 51, 52]) {
+      annoncer({
+        id,
+        etat: "alerte",
+        detail: "journal arrêté (mise à jour ou fermeture d'Avash) : la suite de cette session n'est pas enregistrée",
+      });
+    }
+    expect(avis.notify).not.toHaveBeenCalled();
+    for (const tab of onglets) {
+      const v = tab.querySelector<HTMLElement>(".jsess-voyant")!;
+      expect(v.classList.contains("alerte")).toBe(true);
+      expect(v.title).toContain("journal arrêté");
+    }
   });
 
   it("la notification d'alerte parle la langue de l'interface", () => {

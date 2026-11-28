@@ -114,6 +114,13 @@ const CAUSES_D_ALERTE: [string, string][] = [
   ["aucun répertoire de données", "jsess-alerte-sans-repertoire"],
 ];
 
+/** Les causes dont le voyant suffit : « journal arrêté » vient de
+ *  `journal_arreter` (avant une mise à jour) ou de la fermeture d'Avash, que
+ *  l'utilisateur vient de demander, et toucherait tous les onglets ouverts à
+ *  la fois : une notification par onglet n'apprendrait rien (revue ciblée de
+ *  la vague finale). Le voyant passe en alerte, l'info-bulle le dit. */
+const CAUSES_SANS_NOTIFICATION = new Set(["journal arrêté (mise à jour ou fermeture"]);
+
 /** Les causes déjà notifiées, par onglet : une notification par cause et par
  *  onglet, pas à chaque annonce (un disque plein se réannonce à chaque
  *  reprise suivie d'un nouveau refus). */
@@ -127,6 +134,7 @@ function notifierAlerte(id: number): void {
   const a = etats.get(id);
   const el = voyants.get(id);
   if (a?.etat !== "alerte" || !el) return;
+  if ([...CAUSES_SANS_NOTIFICATION].some((motif) => a.detail?.includes(motif))) return;
   const connue = CAUSES_D_ALERTE.find(([motif]) => a.detail?.includes(motif));
   const cle = connue?.[1] ?? a.detail ?? "";
   const vues = notifiees.get(id) ?? new Set<string>();
