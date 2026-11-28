@@ -61,6 +61,10 @@ const ERREURS_CONNUES: [string, string][] = [
   ["journal tenu par une autre instance", "jsess-err-seconde-instance"],
   ["journal en attente du trousseau", "jsess-err-attente"],
   ["clés fusionnées dans le trousseau, mais keys.avk", "jsess-err-fusion-inachevee"],
+  ["phrase de passe exigée", "jsess-err-phrase-exigee"],
+  ["cet onglet n'est pas enregistré dans le journal", "jsess-err-non-enregistre"],
+  ["la fin de la session n'est pas sur le disque", "jsess-err-export-panne"],
+  ["journal de session altéré", "jsess-err-alteree"],
 ];
 
 /** Le message à montrer pour un refus d'une commande du journal. */
@@ -421,4 +425,32 @@ export function brancherJournalSession(): void {
     const p = dernier?.phrase;
     if (p) void demanderPhrase(p).then(() => rendreJournalSession());
   });
+}
+
+// ---------- Export asciicast (menu du terminal) ----------
+
+/** Vrai si l'onglet `id` a annoncé un journal (actif, éphémère, ou en
+ *  alerte : une écriture refusée garde son journal, le cœur dit le reste). */
+export function exportable(id: number): boolean {
+  const etat = etats.get(id)?.etat;
+  return etat !== undefined && etat !== "inactif";
+}
+
+/** « Exporter en asciicast » : la sortie seule, en clair ; ou, avec les
+ *  frappes, une archive chiffrée, après l'avertissement et une phrase neuve.
+ *  La boîte d'enregistrement est ouverte par le cœur, qui ne rend que le
+ *  chemin écrit (rien du contenu ne passe par la page). */
+export async function exporterAsciicast(id: number, avecFrappes: boolean): Promise<void> {
+  let phrase: string | null = null;
+  if (avecFrappes) {
+    if (!(await askConfirm(t("jsess-cast-frappes-avertir"), { ok: t("jsess-cast-frappes-ok"), danger: false }))) return;
+    phrase = await phraseNeuve(t("jsess-cast-phrase-cible"));
+    if (phrase === null) return;
+  }
+  try {
+    const chemin = await invoke<string | null>("journal_exporter_asciicast", { idOnglet: id, avecFrappes, phrase });
+    if (chemin) notify(t(avecFrappes ? "jsess-cast-exporte-chiffre" : "jsess-cast-exporte", { chemin }), "succes");
+  } catch (e) {
+    notifyErreur(expliquer(e));
+  }
 }

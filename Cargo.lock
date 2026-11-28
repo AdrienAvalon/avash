@@ -350,6 +350,7 @@ dependencies = [
  "whoami",
  "windows-sys 0.61.2",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -376,6 +377,7 @@ dependencies = [
  "whoami",
  "windows-core",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -7744,13 +7746,18 @@ version = "9.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9534624d547e3f516ecde0ed9a70d37788f01d340efcfdd03bf3ea8e163c1d0"
 dependencies = [
+ "aes",
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
+ "hmac",
  "indexmap 2.14.2",
  "libc",
  "memchr",
  "nix 0.32.0",
+ "pbkdf2",
+ "sha1",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",

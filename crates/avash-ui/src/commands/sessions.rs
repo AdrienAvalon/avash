@@ -1165,6 +1165,11 @@ async fn open_on_target<R: tauri::Runtime>(
     // pour que la toute première sortie (l'invite) y soit. Il ne peut pas
     // échouer : au pire l'onglet est en alerte (spec 6.9).
     let journal = journal_session::ouvrir_journal(&app, id, meta).await;
+    // La taille demandée au serveur pour le pseudo-terminal, notée d'emblée :
+    // l'export asciicast tire son en-tête du premier `resize` (tâche 8), et
+    // un terminal jamais redimensionné n'en aurait aucun, donc un en-tête en
+    // 80x24 qui ne serait pas le sien.
+    journal_session::noter_redimension(&journal, cols, rows);
     let session: SessionPartagee = std::sync::Arc::new(tokio::sync::Mutex::new(session));
     let enregistreur: Enregistrement = std::sync::Arc::new(Mutex::new(None));
     let enregistre = enregistrer_session_de_la_page(

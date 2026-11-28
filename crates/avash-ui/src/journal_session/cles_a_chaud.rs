@@ -374,6 +374,20 @@ impl JournalSessions {
         })
     }
 
+    /// Une copie du jeu, pour relire le journal d'un onglet à exporter (hors
+    /// du fil, comme la vérification). Elle reste côté natif : la commande
+    /// d'export ne rend au front que le chemin écrit. Acceptée sous clé
+    /// éphémère, dont le jeu relit les sessions de ce lancement.
+    ///
+    /// Limite connue : une session ouverte sous la clé éphémère **avant** que
+    /// la phrase de passe ne soit posée à chaud ne se relit plus, le jeu
+    /// éphémère ayant été remplacé ; son export le dit (clé absente).
+    pub fn cles_pour_exporter(
+        &self,
+    ) -> impl std::future::Future<Output = Result<JeuDeCles, String>> + Send + 'static {
+        self.demander(|ctx| Ok(ctx.cles.jeu.clone()))
+    }
+
     /// Le jeu chiffré sous `phrase` (format `AVK1`), prêt à écrire.
     pub fn exporter_cles(
         &self,
