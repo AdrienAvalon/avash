@@ -251,9 +251,19 @@ titre et produit un `marker` dans la session active.
     renommé `index-AAAAMMJJ.avj` (suffixe `-2`, `-3`… le même jour) ; le
     nouveau commence par `index_opened`, qui porte son identifiant propre
     (128 bits tirés au hasard) et cite le précédent, son nom et son sceau
-    final. Il tourne aussi à 64 Mio. Les index tournés forment une chaîne
-    que la purge ne touche jamais ; un ancien index renommé en `index.avj`
-    se reconnaît à son identifiant.
+    final. Il tourne aussi à 64 Mio. Les index tournés forment une chaîne ;
+    un ancien index renommé en `index.avj` se reconnaît à son identifiant.
+  - *Décision de réalisation* (revue finale de la phase 1) : **une chaîne
+    élaguable**. Une session n'est scellée que si elle a avancé depuis son
+    dernier sceau. La purge retire le plus ancien index tourné quand toutes
+    ses sessions sont purgées et parties, que la date de son nom a dépassé
+    la conservation, qu'il ne porte pas de `head_mismatch` et que la chaîne
+    est saine, après avoir noté dans l'index courant `index_purged` (son
+    identifiant, son nom, le sceau final que son suivant cite) ; la
+    vérification accepte une chaîne qui s'arrête sur cet index, et sur lui
+    seul. Le registre se lit fichier par fichier, sans tenir tous les
+    événements de la chaîne en mémoire. La purge ne touche jamais une
+    session en cours d'écriture.
   - *Décision de réalisation* : **la tête dans le trousseau**. Quand le jeu
     de clés vit dans le trousseau, la tête de la chaîne (identifiant de
     l'index courant, heure, sceau ; pas son nom, qui change en tournant) y

@@ -307,7 +307,7 @@ partagent le relais :
 |---|---|
 | `meta` | à l'ouverture, `open_on_target` (SSH) et `serie_open`, par `journal_session::ouvrir_journal` |
 | `out` | `relayer_sortie`, au point où l'enregistreur asciicast reçoit la sortie, avant tout regroupement |
-| `in` | `pty_write`, avant l'envoi dans le canal ; un collage de snippet passe par le même chemin (`paste: true`) |
+| `in` | `pty_write`, avant l'envoi dans le canal, toujours `paste: false` ; un snippet, envoyé par `snippet_send` sans passer par `pty_write`, y est noté `paste: true`. Un collage dans le terminal (raccourci, clic du milieu, menu) n'est **pas** marqué : `collerDansTerminal` le confie à `term.paste`, que xterm.js remet par le même `onData` que le clavier, et `pty_write` ne reçoit aucune marque qui l'en distingue ; il se lit donc comme des frappes (le détecteur de secrets le traite de même) |
 | `secret` | le détecteur (`secrets_terminal`), nourri de chaque `in` et de chaque `out` ; ses verdicts peuvent venir d'un appel ultérieur |
 | `resize` | `pty_resize`, et la taille initiale à l'ouverture |
 | `cmd`, `exit` | `web/journal-capteur.ts` (la ligne lue à l'écran, les marqueurs OSC 133), relayé par `web/journal-commandes.ts` vers `journal_session_cmd` et `journal_session_exit` |
@@ -325,18 +325,24 @@ disque tient l'écrivain. Le vidage, au rythme de l'émission vers le terminal
 (au plus toutes les 8 ms), échange la file en O(1) sous le premier, puis
 sérialise, chiffre et écrit sous le second. Un seul fil,
 `journal-sessions`, possède l'index : il charge les clés (sans bloquer
-l'ouverture d'une session plus de 3 s), purge, note ouvertures et clôtures,
-et scelle toutes les 60 s chaque journal vivant, la synchronisation
-(`sync_data`) se faisant par une copie du descripteur, hors du verrou de
-l'onglet. Création de fichier, index, purge, vérification et clôture
-tournent hors des fils asynchrones. Une seconde instance trouve
+l'ouverture d'une session plus de 3 s), purge (jamais une session qu'il
+écrit encore ; puis les plus anciens index tournés devenus sans objet, notés
+`index_purged` dans le courant), note ouvertures et clôtures, et scelle
+toutes les 60 s chaque journal vivant qui a avancé depuis son dernier sceau,
+la synchronisation (`sync_data`) se faisant par une copie du descripteur,
+hors du verrou de l'onglet. Création de fichier (bornée à 3 s, après quoi la
+session part sans journal et la création tardive est close dans l'index),
+index, purge, vérification et clôture tournent hors des fils asynchrones.
+La vérification et la purge relisent l'index fichier par fichier et n'en
+gardent que le registre des sessions, jamais tous ses événements à la fois. Une seconde instance trouve
 `journal.lock` pris et travaille sans journal ; sans trousseau ni phrase,
 les sessions vont sous clé éphémère dans `journal-ephemere/`, sans index.
 
 **Échecs.** Rien n'empêche une session de s'ouvrir : faute de journal,
 l'onglet reçoit un `journal-etat` « alerte » (écouté par
 `web/journal-session.ts` dès le chargement, puisque le premier état part
-avant la réponse de l'ouverture). Une écriture refusée passe l'onglet en
+avant la réponse de l'ouverture), et une notification en dit la cause, une
+fois par cause et par onglet. Une écriture refusée passe l'onglet en
 alerte, le vidage suivant reprend le lot interrompu là où il s'était arrêté,
 et l'onglet revient à son état quand l'écriture reprend.
 
