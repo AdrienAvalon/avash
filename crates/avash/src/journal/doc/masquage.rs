@@ -16,7 +16,7 @@
 //! les octets : les délimiteurs sont de l'ASCII, donc chaque coupure tombe
 //! sur une frontière de caractère.
 
-use crate::journal_commandes::{masquer_secrets, MASQUE};
+use crate::journal_commandes::{masquer_secrets_en_sortie, MASQUE};
 
 /// Fragments qui font d'un nom de variable un secret (`NOM=valeur`).
 const NOMS_SECRETS: &[&str] = &[
@@ -449,7 +449,7 @@ fn scalaire_secret(ligne: &str) -> Option<usize> {
 /// jeton) masqué qui touche la fin de la ligne : peut-être coupé par le
 /// terminal.
 fn masquer_ligne(ligne: &str, netrc: bool) -> (String, bool) {
-    let l = masquer_secrets(ligne);
+    let l = masquer_secrets_en_sortie(ligne);
     let l = masquer_entetes(&l);
     let l = masquer_urls(&l);
     let l = masquer_netrc(&l, netrc);

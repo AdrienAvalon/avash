@@ -1,0 +1,7 @@
+  41  ssh web-1 'mysql -pXXXX base'
+  42  ssh -p 2222 web-1 "export GITHUB_TOKEN=XXXX; make"
+  43  sh -c 'curl -u ada:XXXX https://h'
+  44  bash -c "sshpass -p XXXX ssh h"
+  45  su -c 'htpasswd -b f bob XXXX' root
+  46  sudo sh -c 'PGPASSWORD=XXXX psql -h db'
+  47  bash -c "ssh h \"mysql -pXXXX\"" && ls

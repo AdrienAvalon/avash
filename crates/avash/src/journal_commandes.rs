@@ -413,13 +413,24 @@ fn option_sans_valeur_secrete(nom: &str) -> bool {
 }
 
 /// Les mots d'une commande avec leur position, les guillemets respectés : un
-/// mot entre guillemets peut contenir des espaces.
-fn mots(commande: &str) -> Vec<(usize, usize)> {
+/// mot entre guillemets peut contenir des espaces. Les opérateurs du shell
+/// hors guillemets (`;`, `&`, `&&`, `|`, `||`, `>`, `>>`, `2>`, `&>`, `2>&1`,
+/// `<`, `<<`…) sont des mots à part, même collés : `htpasswd -b f bob X;ls`
+/// ou `… X>/dev/null` faisaient du mot de passe un mot `X;ls` ou du `>` le
+/// dernier argument, et le mot de passe passait en clair (revue finale de la
+/// phase 2 du journal). `prose` : une sortie, où une apostrophe entre deux
+/// lettres (`can't`, `l'hôte`) n'ouvre pas de chaîne ; elle avalait sinon
+/// tout le reste de la ligne en un seul mot, `--password=…` compris.
+fn mots(commande: &str, prose: bool) -> Vec<(usize, usize)> {
     let mut v = Vec::new();
     let mut debut: Option<usize> = None;
     let mut guillemet: Option<char> = None;
     let mut echappe = false;
-    for (i, c) in commande.char_indices() {
+    let octets = commande.as_bytes();
+    let mut precedent: Option<char> = None;
+    let mut iter = commande.char_indices().peekable();
+    while let Some((i, c)) = iter.next() {
+        let avant = precedent.replace(c);
         if echappe {
             echappe = false;
             continue;
@@ -431,9 +442,38 @@ fn mots(commande: &str) -> Vec<(usize, usize)> {
             }
             (Some(g), c) if c == g => guillemet = None,
             (Some(_), _) => {}
+            (None, '\'')
+                if prose
+                    && avant.is_some_and(char::is_alphanumeric)
+                    && iter.peek().is_some_and(|&(_, d)| d.is_alphanumeric()) =>
+            {
+                debut.get_or_insert(i);
+            }
             (None, '\'' | '"') => {
                 guillemet = Some(c);
                 debut.get_or_insert(i);
+            }
+            (None, ';' | '&' | '|' | '<' | '>') => {
+                // Un mot fait seulement de chiffres devant `<` ou `>` est le
+                // descripteur de la redirection (`2>`), comme pour bash.
+                let depart = match debut.take() {
+                    Some(d)
+                        if matches!(c, '<' | '>')
+                            && octets[d..i].iter().all(u8::is_ascii_digit) =>
+                    {
+                        d
+                    }
+                    Some(d) => {
+                        v.push((d, i));
+                        i
+                    }
+                    None => i,
+                };
+                let fin = fin_d_operateur(octets, i);
+                v.push((depart, fin));
+                while iter.peek().is_some_and(|&(j, _)| j < fin) {
+                    precedent = iter.next().map(|(_, d)| d);
+                }
             }
             (None, c) if c.is_whitespace() => {
                 if let Some(d) = debut.take() {
@@ -449,6 +489,43 @@ fn mots(commande: &str) -> Vec<(usize, usize)> {
         v.push((d, commande.len()));
     }
     v
+}
+
+/// La fin de l'opérateur du shell qui commence en `i` : le plus long de
+/// `;;`, `&&`, `||`, `|&`, `&>>`, `&>`, `>>`, `>|`, `<<<`, `<<-`, `<<`, `<>`,
+/// et `>&N`, `<&N`, `>&-` (duplication de descripteur, complète en un mot).
+fn fin_d_operateur(o: &[u8], i: usize) -> usize {
+    let a = |k: usize| o.get(i + k).copied();
+    let mut fin = i + 1;
+    match (o[i], a(1), a(2)) {
+        (b';', Some(b';'), _)
+        | (b'&', Some(b'&'), _)
+        | (b'|', Some(b'|' | b'&'), _)
+        | (b'>', Some(b'>' | b'|'), _)
+        | (b'<', Some(b'>'), _) => fin = i + 2,
+        (b'&', Some(b'>'), Some(b'>')) | (b'<', Some(b'<'), Some(b'<' | b'-')) => fin = i + 3,
+        (b'&', Some(b'>'), _) | (b'<', Some(b'<'), _) => fin = i + 2,
+        (b'>' | b'<', Some(b'&'), _) => {
+            fin = i + 2;
+            while o.get(fin).is_some_and(|b| b.is_ascii_digit() || *b == b'-') {
+                fin += 1;
+            }
+        }
+        _ => {}
+    }
+    fin
+}
+
+/// Le mot est-il un opérateur de redirection (`>`, `2>>`, `&>`, `<`,
+/// `2>&1`) ? Et sa cible est-elle le mot suivant (redirection nue) ?
+fn redirection(mot: &str) -> Option<bool> {
+    let r = mot.trim_start_matches(|c: char| c.is_ascii_digit());
+    let r = r.strip_prefix('&').unwrap_or(r);
+    if !r.starts_with(['<', '>']) {
+        return None;
+    }
+    // `>&2` porte sa cible ; `>&` seul (forme `>& fichier`) l'attend.
+    Some(r.find('&').is_none_or(|p| p + 1 == r.len()))
 }
 
 /// Masque une valeur en gardant ses guillemets : `"abc"` devient `"••••"`.
@@ -539,9 +616,78 @@ fn masquer_entete(mot: &str) -> Option<String> {
 /// `Authorization:` et apparentés, les identifiants dans une URL. Pas couvert :
 /// un secret passé sans nom qui le désigne (`echo motdepasse | sudo -S …`,
 /// argument positionnel), que rien ne distingue d'un mot ordinaire.
+///
+/// Une chaîne entre guillemets passée à un programme qui l'exécute (`ssh
+/// hôte '…'`, `sh -c '…'`, `bash -c`, `su -c`, `sudo sh -c`) est masquée
+/// comme une commande : `ssh h 'mysql -pSECRET'` passait en clair (revue
+/// finale de la phase 2 du journal).
 #[must_use]
 pub fn masquer_secrets(commande: &str) -> String {
-    let positions = mots(commande);
+    masquer(commande, false, 0)
+}
+
+/// [`masquer_secrets`] pour une ligne de SORTIE : une apostrophe entre deux
+/// lettres (`can't`, `l'hôte`) n'y ouvre pas de chaîne. Dans une sortie
+/// `can't connect, use --password=…`, tout ce qui suivait l'apostrophe
+/// devenait un seul mot et l'option passait en clair.
+#[must_use]
+pub fn masquer_secrets_en_sortie(ligne: &str) -> String {
+    masquer(ligne, true, 0)
+}
+
+/// Les programmes qui exécutent une chaîne qu'on leur passe : la chaîne est
+/// une commande, à masquer comme telle.
+const LANCEURS: &[&str] = &[
+    "ssh", "sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "su", "sudo", "doas", "runuser",
+    "eval",
+];
+/// Au-delà, une chaîne imbriquée est masquée entière (fermé par défaut) :
+/// chaque niveau relit la chaîne, un emboîtement pathologique deviendrait
+/// quadratique.
+const PROFONDEUR_MAX: usize = 4;
+
+/// La chaîne entre guillemets `mot`, passée à un [`LANCEURS`] du segment,
+/// masquée comme une commande.
+fn masquer_chaine_de_commande(
+    mot: &str,
+    segment: &[String],
+    prose: bool,
+    profondeur: usize,
+) -> Option<String> {
+    let q = mot.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    if mot.len() < 2 || !mot.ends_with(q) || !segment.iter().any(|p| LANCEURS.contains(&p.as_str()))
+    {
+        return None;
+    }
+    let dedans = &mot[1..mot.len() - 1];
+    if profondeur >= PROFONDEUR_MAX {
+        return Some(masquer_valeur(mot));
+    }
+    // Entre guillemets doubles, `\"` et `\\` sont des échappements : la
+    // commande exécutée est la chaîne sans eux (`bash -c "ssh h \"mysql
+    // -pX\""`). On masque cette forme-là ; si elle cache quelque chose, la
+    // chaîne entière est masquée, faute de pouvoir remettre les échappements
+    // à leur place.
+    if q == '"' && dedans.contains('\\') {
+        let mut nu = String::with_capacity(dedans.len());
+        let mut car = dedans.chars();
+        while let Some(c) = car.next() {
+            match (c, car.clone().next()) {
+                ('\\', Some(d @ ('"' | '\\' | '$' | '`'))) => {
+                    nu.push(d);
+                    car.next();
+                }
+                _ => nu.push(c),
+            }
+        }
+        return (masquer(&nu, prose, profondeur + 1) != nu).then(|| masquer_valeur(mot));
+    }
+    let m = masquer(dedans, prose, profondeur + 1);
+    (m != dedans).then(|| format!("{q}{m}{q}"))
+}
+
+fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
+    let positions = mots(commande, prose);
     let textes: Vec<&str> = positions.iter().map(|&(d, f)| &commande[d..f]).collect();
     let mut remplacements: Vec<Option<String>> = vec![None; textes.len()];
     // Les programmes vus dans le segment en cours (jusqu'au prochain `|`, `;`,
@@ -558,6 +704,17 @@ pub fn masquer_secrets(commande: &str) -> String {
     let mut htpasswd = Htpasswd::default();
     for (i, mot) in textes.iter().enumerate() {
         let brut = nu(mot);
+        // Les séparateurs se lisent sur le mot brut : `";"` entre guillemets
+        // est un argument, pas une fin de commande.
+        if matches!(*mot, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&") {
+            valeur_suivante = None;
+            segment.clear();
+            std::mem::take(&mut htpasswd).masquer(&textes, &mut remplacements);
+            continue;
+        }
+        // Avant tout `continue` : `htpasswd` compte ses arguments par rang,
+        // un mot sauté décalerait le mot de passe.
+        htpasswd.voir(mot, brut, i);
         if let Some(utilisateur_lisible) = valeur_suivante.take() {
             // Une option qui suit n'est pas la valeur attendue.
             if !brut.starts_with('-') {
@@ -568,9 +725,8 @@ pub fn masquer_secrets(commande: &str) -> String {
                 continue;
             }
         }
-        if matches!(brut, "|" | ";" | "&&" | "||" | "&") {
-            segment.clear();
-            std::mem::take(&mut htpasswd).masquer(&textes, &mut remplacements);
+        if let Some(m) = masquer_chaine_de_commande(mot, &segment, prose, profondeur) {
+            remplacements[i] = Some(m);
             continue;
         }
         // `NOM=valeur`, en tête de commande ou après `export` ou `env`.
@@ -621,7 +777,6 @@ pub fn masquer_secrets(commande: &str) -> String {
                 _ => {}
             }
         }
-        htpasswd.voir(brut, i);
         let (mysql, sshpass) = (dans(&segment, CLIENTS_MYSQL), dans(&segment, &["sshpass"]));
         let courte = option_du_programme(&segment, brut)
             .or_else(|| option_courte(brut, mysql, sshpass, curl));
@@ -676,34 +831,65 @@ fn option_du_programme(segment: &[String], brut: &str) -> Option<Courte> {
     })
 }
 
-/// `htpasswd -b` (`-nb`, `-bB`…) prend le mot de passe en dernier argument.
+/// `htpasswd -b` (`-nb`, `-bB`…) prend le mot de passe en argument, par
+/// rang : `fichier utilisateur MOT`, ou `utilisateur MOT` avec `-n`. On
+/// prenait le dernier argument : `htpasswd -b f bob MOT > /dev/null`
+/// masquait `/dev/null` et laissait le mot de passe en clair (revue de
+/// sécurité automatique, tâche 4, tour 5). Les redirections et leur cible ne
+/// sont pas des arguments ; tout argument au-delà du rang du mot de passe
+/// est masqué aussi (fermé par défaut).
 #[derive(Default)]
 struct Htpasswd {
-    /// `htpasswd` est vu dans le segment.
-    vu: bool,
     /// Une option du groupe porte `b`.
     lot: bool,
-    /// Le dernier argument qui n'est pas une option, après `htpasswd`.
-    dernier: Option<usize>,
+    /// Une option du groupe porte `n` : pas de fichier.
+    sans_fichier: bool,
+    /// Les arguments qui ne sont pas des options, dans l'ordre ; `None` tant
+    /// que `htpasswd` n'est pas vu dans le segment.
+    positionnels: Option<Vec<usize>>,
+    /// Le mot suivant n'est pas un argument : la valeur de `-C` ou `-r`, ou
+    /// la cible d'une redirection nue.
+    sauter: bool,
 }
 
 impl Htpasswd {
-    fn voir(&mut self, brut: &str, i: usize) {
-        if !self.vu {
-            self.vu = brut.rsplit('/').next() == Some("htpasswd");
+    fn voir(&mut self, mot: &str, brut: &str, i: usize) {
+        let Some(positionnels) = self.positionnels.as_mut() else {
+            if brut.rsplit('/').next() == Some("htpasswd") {
+                self.positionnels = Some(Vec::new());
+            }
+            return;
+        };
+        if std::mem::take(&mut self.sauter) {
+            return;
+        }
+        if let Some(nue) = redirection(mot) {
+            self.sauter = nue;
             return;
         }
         match brut.strip_prefix('-') {
-            Some(g) if !g.starts_with('-') && g.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            Some(g)
+                if positionnels.is_empty()
+                    && !g.is_empty()
+                    && g.chars().all(|c| c.is_ascii_alphanumeric()) =>
+            {
                 self.lot |= g.contains('b');
+                self.sans_fichier |= g.contains('n');
+                // `-C 10`, `-r 1000` : la valeur suit, sauf collée (`-C10`).
+                if let Some(p) = g.find(['C', 'r']) {
+                    self.sauter = p + 1 == g.len();
+                }
             }
-            Some(_) => {}
-            None => self.dernier = Some(i),
+            _ => positionnels.push(i),
         }
     }
 
     fn masquer(self, textes: &[&str], remplacements: &mut [Option<String>]) {
-        if let (true, Some(d)) = (self.lot, self.dernier) {
+        let (true, Some(positionnels)) = (self.lot, self.positionnels) else {
+            return;
+        };
+        let rang = if self.sans_fichier { 1 } else { 2 };
+        for &d in positionnels.iter().skip(rang) {
             remplacements[d] = Some(masquer_valeur(textes[d]));
         }
     }
