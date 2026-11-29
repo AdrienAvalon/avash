@@ -30,6 +30,7 @@ import {
 import { annoncerPartageClip, rdpSessions } from "./rdp";
 import { basculerJournal, journalOpen, majReperesJournal, purgerJournal } from "./journal-commandes";
 import { brancherJournalSession, majJournalSession, majVoyants, rendreJournalSession } from "./journal-session";
+import { brancherGenerationDoc, ouvrirGenerationDoc } from "./journal-doc";
 import { choisirTheme, themeChoisi, type ThemePref } from "./theme";
 import { setFontSize } from "./terminal-outils";
 import { estWindows } from "./vnc-clavier";
@@ -128,6 +129,11 @@ export function brancherParametres(apres: { langue: () => void }): void {
     purgerJournal();
   });
   brancherJournalSession();
+  brancherGenerationDoc();
+  $("param-jsess-doc").addEventListener("click", () => {
+    parametresClose();
+    void ouvrirGenerationDoc();
+  });
   $("param-journal-ouvrir").addEventListener("click", () => {
     parametresClose();
     void journalOpen();

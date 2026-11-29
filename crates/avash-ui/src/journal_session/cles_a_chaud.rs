@@ -388,6 +388,19 @@ impl JournalSessions {
         self.demander(|ctx| Ok(ctx.cles.jeu.clone()))
     }
 
+    /// Une copie du jeu et sa provenance, pour relire les sessions d'une
+    /// intervention et en tirer les documents (hors du fil, comme la
+    /// vérification). Elle reste côté natif : les commandes des documents ne
+    /// rendent au front que des résumés et un aperçu déjà masqué. Acceptée
+    /// sous clé éphémère, qui relit les sessions de ce lancement (dans leur
+    /// répertoire à part, voir `repertoire_des_sessions`).
+    pub fn cles_pour_documenter(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(JeuDeCles, Provenance), String>> + Send + 'static
+    {
+        self.demander(|ctx| Ok((ctx.cles.jeu.clone(), ctx.cles.provenance)))
+    }
+
     /// Le jeu chiffré sous `phrase` (format `AVK1`), prêt à écrire.
     pub fn exporter_cles(
         &self,

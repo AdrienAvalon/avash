@@ -32,6 +32,8 @@ type Reglages = {
   /** L'alerte que les onglets reçoivent à l'ouverture (index indisponible,
    *  par exemple), `null` si l'enregistrement va bien. */
   alerte: string | null;
+  /** Les timbres Secret et Très Secret sont proposés (conception, 6.14). */
+  classification_activee: boolean;
 };
 
 type SessionVerifiee = {
@@ -71,6 +73,27 @@ const ERREURS_CONNUES: [string, string][] = [
   ["ce fichier existe déjà", "jsess-err-fichier-existant"],
   ["Le chemin de l'export doit être absolu", "jsess-err-chemin-relatif"],
   ["la clé de cette session n'est plus disponible", "jsess-err-cle-session-absente"],
+  // « Générer une doc » et les repères (phase 2, tâche 8).
+  ["aucune session sélectionnée", "jdoc-err-selection-vide"],
+  ["aucune session à mettre dans le document", "jdoc-err-selection-vide"],
+  ["les timbres de classification sont désactivés", "jdoc-err-classification"],
+  ["la doc client se relit avant", "jdoc-err-relecture-exigee"],
+  ["les sessions ont changé depuis la relecture", "jdoc-err-relecture-perimee"],
+  ["la période se termine avant de commencer", "jdoc-err-periode"],
+  ["l'audit n'a pas d'aperçu", "jdoc-err-apercu-audit"],
+  ["phrase d'archive exigée", "jdoc-err-phrase-audit"],
+  ["l'audit ne s'écrit que dans une archive", "jdoc-err-audit-archive"],
+  ["la procédure et la doc client s'écrivent dans un dossier", "jdoc-err-doc-dossier"],
+  ["trop de documents du même nom", "jdoc-err-noms-epuises"],
+  ["le titre du repère est vide", "jdoc-err-repere-vide"],
+  ["session inconnue du journal", "jdoc-err-session-inconnue"],
+  ["est obligatoire pour un document classifié", "jdoc-err-champ-obligatoire"],
+  ["est obligatoire en Très Secret", "jdoc-err-champ-obligatoire"],
+  ["numéro d'exemplaire incohérent", "jdoc-err-exemplaire"],
+  ["un document classifié ne porte pas de mention de protection", "jdoc-err-classif-protection"],
+  ["le texte de protection est vide", "jdoc-err-protection-vide"],
+  ["le texte de protection dépasse", "jdoc-err-protection-longue"],
+  ["existe déjà : rien n'est écrasé", "jsess-err-fichier-existant"],
 ];
 
 /** Le message à montrer pour un refus d'une commande du journal. */
@@ -345,7 +368,7 @@ function afficher(): void {
   const liste = $("param-jsess-retention") as HTMLSelectElement;
   const boutons = ["param-jsess-exporter", "param-jsess-importer", "param-jsess-renouveler", "param-jsess-verifier"];
   if (!r) {
-    for (const id of [...boutons, "param-jsess-retention"]) ($(id) as HTMLButtonElement).disabled = true;
+    for (const id of [...boutons, "param-jsess-retention", "param-jsess-classif"]) ($(id) as HTMLButtonElement).disabled = true;
     $("param-jsess-phrase").hidden = true;
     return;
   }
@@ -363,6 +386,9 @@ function afficher(): void {
   const phrase = $("param-jsess-phrase") as HTMLButtonElement;
   phrase.hidden = r.phrase === null;
   if (r.phrase) traduit(phrase, `jsess-phrase-${r.phrase}`);
+  const classif = $("param-jsess-classif") as HTMLInputElement;
+  classif.checked = r.classification_activee;
+  classif.disabled = false;
 }
 
 /** Retraduit la section sans rien relire (changement de langue). */
@@ -462,6 +488,27 @@ async function verifier(): Promise<void> {
   }
 }
 
+/** L'interrupteur « Timbres de classification » (conception, 6.14) : allumé
+ *  seulement après le rappel, confirmé (réservé aux personnes autorisées, sur
+ *  un système homologué ; Avash et ce poste ne le sont pas). L'éteindre ne
+ *  demande rien. La case revient à l'état que le cœur a écrit. */
+export async function basculerClassification(activer: boolean): Promise<void> {
+  const classif = $("param-jsess-classif") as HTMLInputElement;
+  if (activer && !(await askConfirm(t("jsess-classif-rappel"), { ok: t("jsess-classif-ok"), danger: true }))) {
+    classif.checked = false;
+    return;
+  }
+  try {
+    const ecrit = await invoke<boolean>("journal_classification", { activer });
+    classif.checked = ecrit;
+    if (dernier) dernier.classification_activee = ecrit;
+    notify(t(ecrit ? "jsess-classif-activee" : "jsess-classif-desactivee"), "info");
+  } catch (e) {
+    classif.checked = dernier?.classification_activee ?? false;
+    notifyErreur(expliquer(e));
+  }
+}
+
 /** Pose les écouteurs de la section. */
 export function brancherJournalSession(): void {
   const liste = $("param-jsess-retention") as HTMLSelectElement;
@@ -477,6 +524,8 @@ export function brancherJournalSession(): void {
   $("param-jsess-importer").addEventListener("click", () => void importer());
   $("param-jsess-renouveler").addEventListener("click", () => void renouveler());
   $("param-jsess-verifier").addEventListener("click", () => void verifier());
+  const classif = $("param-jsess-classif") as HTMLInputElement;
+  classif.addEventListener("change", () => void basculerClassification(classif.checked));
   $("param-jsess-phrase").addEventListener("click", () => {
     const p = dernier?.phrase;
     if (p) void demanderPhrase(p).then(() => rendreJournalSession());
@@ -538,7 +587,7 @@ function montrerPhraseForte(phrase: string): Promise<boolean> {
 /** La phrase d'une archive : saisie deux fois et de 16 caractères au moins,
  *  ou tirée au hasard par le cœur (« Générer une phrase forte ») et montrée
  *  une fois ; `null` si l'utilisateur renonce. */
-async function phraseArchive(cible: string): Promise<string | null> {
+export async function phraseArchive(cible: string): Promise<string | null> {
   let erreur: string | undefined;
   for (;;) {
     const premiere = await askPassword(cible, erreur, undefined, { ...optionsPhrase(), generer: t("jsess-cast-generer") });

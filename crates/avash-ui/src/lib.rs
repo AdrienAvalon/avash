@@ -266,6 +266,9 @@ fn crochets(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
 /// (`scripts/tests/ipc-commandes-appelees-par-le-front.sh`) : la
 /// quatrième avait été oubliée parce que rien ne comparait la liste aux
 /// appels du front.
+// Une liste, pas de la logique : la couper en deux ne la rendrait pas plus
+// lisible, et le contrôle ci-dessus la relit d'un seul bloc.
+#[allow(clippy::too_many_lines)]
 fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::list_hosts,
@@ -316,6 +319,11 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::journal_session_exit,
         commands::journal_exporter_asciicast,
         commands::journal_phrase_generer,
+        commands::journal_repere,
+        commands::journal_classification,
+        commands::journal_doc_sessions,
+        commands::journal_doc_apercu,
+        commands::journal_doc_generer,
         commands::hosts_health,
         commands::diagnostic_exporter,
         commands::diagnostic_noter_rendu,

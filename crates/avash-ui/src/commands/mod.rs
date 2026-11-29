@@ -11,6 +11,7 @@ mod dossiers;
 mod enregistrement;
 mod import;
 mod journal;
+mod journal_doc;
 mod journal_session;
 mod maj;
 mod onglets;
@@ -28,6 +29,9 @@ pub(crate) mod tests;
 // Les Paramètres du journal de session : sans serveur SSH, toutes plateformes.
 #[cfg(test)]
 mod tests_journal_reglages;
+// La fenêtre « Générer une doc » et les repères : sans serveur SSH non plus.
+#[cfg(test)]
+mod tests_journal_doc;
 // Unix seulement : la fonctionnalité `outils-de-test` du cœur (serveur SSH+SFTP
 // en mémoire) n'est tirée que par `[target.'cfg(unix)'.dev-dependencies]`
 // dans Cargo.toml. Trouvé par la CI Windows du 12 septembre 2026 : le module
@@ -48,6 +52,7 @@ pub use dossiers::*;
 pub use enregistrement::*;
 pub use import::*;
 pub use journal::*;
+pub use journal_doc::*;
 pub use journal_session::*;
 pub use maj::*;
 pub use onglets::*;

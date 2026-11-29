@@ -10,7 +10,7 @@ use super::lecture::{ResumeSession, SessionLue};
 use super::mentions::{ChampsClassification, Classification, Mentions, Protection};
 use super::modele::{etapes, Etape, SessionEtapes};
 use super::nettoyage::Profil;
-use super::rendu::{rendre, DocumentRendu, Langue, Options};
+use super::rendu::{apercu, rendre, rendre_sans, DocumentRendu, Genre, Langue, Options};
 use super::textes::{EN, FR};
 use crate::journal::{Etat, Evenement};
 use std::collections::BTreeSet;
@@ -1103,4 +1103,111 @@ fn une_longue_ligne_d_allure_d_adresses_s_anonymise_en_temps_lineaire() {
             "« {motif} » × 64 Kio : {duree:?}"
         );
     }
+}
+
+// ---------- Relecture et exclusions (tâche 8) ----------
+
+/// L'aperçu de relecture ne porte que du texte masqué : ni le mot de passe
+/// tapé à `sudo` (sans verdict écrit), ni le jeton ni le mot de passe
+/// affichés, dans aucun de ses champs, en procédure comme en doc client.
+#[test]
+fn l_apercu_ne_porte_aucun_secret() {
+    let sessions = intervention();
+    for profil in [Profil::Procedure, Profil::Client] {
+        let a = apercu(&sessions, &options(profil, Langue::Fr)).unwrap();
+        let tout = format!("{a:?}");
+        for t in [MOT_DE_PASSE.to_owned(), MDP_BASE.to_owned(), jeton()] {
+            assert!(
+                !tout.contains(t.as_str()),
+                "{profil:?} : « {t} » dans {tout}"
+            );
+        }
+        assert!(!tout.contains("Zq9Zq9"), "{tout}");
+        assert_ne!(a.elements.len(), 0);
+    }
+}
+
+/// L'audit n'a pas d'aperçu : son contenu est en clair.
+#[test]
+fn l_audit_n_a_pas_d_apercu() {
+    let e = apercu(&intervention(), &options(Profil::Audit, Langue::Fr)).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("l'audit n'a pas d'aperçu"),
+        "{e:#}"
+    );
+    // Ni d'exclusions : il garde tout.
+    let o = options(Profil::Audit, Langue::Fr);
+    assert!(rendre_sans(&intervention(), &o, &[0]).is_err());
+    assert!(rendre_sans(&intervention(), &o, &[]).is_ok());
+}
+
+/// L'aperçu liste étapes, repères et problèmes avec des indices tous
+/// distincts, les problèmes à la fin ; son empreinte est stable pour les
+/// mêmes sessions et change dès qu'une étape change.
+#[test]
+fn l_apercu_est_indexe_et_son_empreinte_suit_les_sessions() {
+    let o = options(Profil::Client, Langue::Fr);
+    let a = apercu(&intervention(), &o).unwrap();
+    let indices: BTreeSet<u32> = a.elements.iter().map(|e| e.index).collect();
+    assert_eq!(indices.len(), a.elements.len());
+    assert!(
+        a.elements
+            .iter()
+            .any(|e| e.genre == Genre::Repere
+                && e.repere.as_deref() == Some("Redémarrage du service"))
+    );
+    let premier_probleme = a
+        .elements
+        .iter()
+        .position(|e| e.genre == Genre::Probleme)
+        .expect("le pg_isready sans reprise");
+    assert!(a.elements[premier_probleme..]
+        .iter()
+        .all(|e| e.genre == Genre::Probleme));
+    assert_eq!(apercu(&intervention(), &o).unwrap().empreinte, a.empreinte);
+    assert_eq!(a.empreinte.len(), 64);
+    // Une sortie qui grandit (session encore ouverte) : autre empreinte.
+    let mut autre = intervention();
+    autre[1].etapes[0].sortie.push("/dev/sdb1 40G".into());
+    assert_ne!(apercu(&autre, &o).unwrap().empreinte, a.empreinte);
+    // La procédure ne nettoie pas comme la doc client : autre empreinte.
+    assert_ne!(
+        apercu(&intervention(), &options(Profil::Procedure, Langue::Fr))
+            .unwrap()
+            .empreinte,
+        a.empreinte
+    );
+}
+
+/// Une étape retirée à la relecture disparaît du document, sa numérotation
+/// avec elle ; un problème retiré quitte « Problèmes rencontrés » ; un
+/// repère retiré aussi. Le reste ne bouge pas.
+#[test]
+fn les_exclusions_retirent_les_elements_designes() {
+    let sessions = intervention();
+    let o = options(Profil::Client, Langue::Fr);
+    let a = apercu(&sessions, &o).unwrap();
+    let indice = |pred: &dyn Fn(&super::rendu::ElementApercu) -> bool| {
+        a.elements.iter().find(|e| pred(e)).expect("élément").index
+    };
+    let df = indice(&|e| e.commande.as_deref() == Some("df -h"));
+    let pg = indice(&|e| e.genre == Genre::Probleme);
+    let repere = indice(&|e| e.genre == Genre::Repere);
+    let complet = md(&sessions, &o);
+    assert!(complet.contains("df -h"), "{complet}");
+    assert!(complet.contains("pg_isready"), "{complet}");
+    assert!(complet.contains("Redémarrage du service"), "{complet}");
+    let sans = rendre_sans(&sessions, &o, &[df, pg, repere]).unwrap();
+    let sans = sans.md.as_str();
+    assert!(!sans.contains("df -h"), "{sans}");
+    assert!(!sans.contains("pg_isready"), "{sans}");
+    assert!(!sans.contains("Redémarrage du service"), "{sans}");
+    assert!(sans.contains("sudo systemctl restart nginx"), "{sans}");
+    // Sans le problème, la section le dit vide.
+    assert!(sans.contains("Aucun"), "{sans}");
+    // Un indice inconnu ne retire rien.
+    assert_eq!(
+        rendre_sans(&sessions, &o, &[9_999]).unwrap().md.as_str(),
+        complet
+    );
 }

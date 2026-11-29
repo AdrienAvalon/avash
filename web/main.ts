@@ -14,6 +14,7 @@ import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipb
 import { filterHosts, isPasswordRequired, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
+import { ouvrirGenerationDoc } from "./journal-doc";
 import { estWindows } from "./vnc-clavier";
 import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
 import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseChargee, etatsSessionsParHote, renderTagBar, terminalTheme } from "./theme";
@@ -1503,6 +1504,12 @@ function commandesPalette(): EntreePalette[] {
           ouvrir: () => basculerPartage(),
         }]
       : []),
+    {
+      nom: t("palette-jdoc"),
+      detail: t("palette-jdoc-detail"),
+      icone: "book",
+      ouvrir: () => void ouvrirGenerationDoc(),
+    },
     {
       nom: t("palette-parametres"),
       detail: t("palette-parametres-detail"),
