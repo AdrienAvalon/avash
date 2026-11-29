@@ -426,6 +426,9 @@ describe("fenêtre « Générer une doc »", () => {
       "l'audit garde tout : aucune étape ne s'en retire",
       "sélection trop lourde pour un seul document : choisis moins de sessions (80 Mio de journal, 64 Mio au plus)",
       "écriture du journal refusée : la fin de la session n'est pas sur le disque, document refusé",
+      "« Spécial France » accompagne une classification ou la Diffusion Restreinte",
+      "le champ « titre » dépasse 200 caractères",
+      "le champ « auteur » contient un caractère de contrôle",
     ];
     for (const langue of ["fr", "en"] as const) {
       i18n.setLangue(langue);
@@ -498,6 +501,17 @@ describe("fenêtre « Générer une doc »", () => {
     await fini;
     expect(appels("journal_doc_generer")).toHaveLength(0);
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Procédure abandonnée"), "info");
+  });
+
+  it("« Spécial France » ne part qu'avec une classification ou la Diffusion Restreinte", async () => {
+    // Décision du contrôleur (revue finale de la phase 2) : seul, le cœur le
+    // refuse ; la doc client, sans mention par défaut, s'en passe.
+    await ouvrir();
+    caseA("jdoc-special-france").checked = true;
+    expect(jd.optionsPour("procedure").special_france).toBe(true);
+    expect(jd.optionsPour("client").special_france).toBe(false);
+    ($("jdoc-protection") as HTMLSelectElement).value = "diffusion_restreinte";
+    expect(jd.optionsPour("client").special_france).toBe(true);
   });
 
   it("Échap ferme la fenêtre", async () => {

@@ -251,3 +251,50 @@ fn classification_avec_protection_refusee() {
     m.special_france = true;
     assert!(valider(&m).is_ok());
 }
+
+#[test]
+fn special_france_seul_est_refuse() {
+    // Décision du contrôleur (revue finale de la phase 2) : « Spécial
+    // France » complète un niveau de classification ou la Diffusion
+    // Restreinte (IGI 1300) ; seul, ou avec un texte libre, il est refusé.
+    let mut m = mentions(None);
+    m.special_france = true;
+    let e = valider(&m).unwrap_err().to_string();
+    assert!(e.contains("Spécial France"), "{e}");
+    m.protection = Protection::Libre("TLP:AMBER".into());
+    assert!(valider(&m).is_err());
+    m.protection = Protection::DiffusionRestreinte;
+    assert!(valider(&m).is_ok());
+    let mut m = mentions(Some((Classification::Secret, champs())));
+    m.special_france = true;
+    assert!(valider(&m).is_ok());
+}
+
+#[test]
+fn les_champs_sont_bornes_et_sans_controle_bidirectionnel() {
+    // Revue de la tâche 5 et revue finale de la phase 2 : la page envoie ce
+    // qu'elle veut. Un champ de première page est borné à 200 caractères,
+    // et un contrôle bidirectionnel (« Trojan Source ») ou un non-caractère
+    // y est refusé comme un caractère de contrôle.
+    let essai = |f: &dyn Fn(&mut ChampsClassification)| {
+        let mut c = champs();
+        f(&mut c);
+        valider(&mentions(Some((Classification::Secret, c))))
+    };
+    assert!(essai(&|c| c.autorite = "é".repeat(CHAMP_MAX)).is_ok());
+    assert!(essai(&|c| c.autorite = "é".repeat(CHAMP_MAX + 1)).is_err());
+    assert!(essai(&|c| c.enregistrement = "N°\u{202E}24".into()).is_err());
+    assert!(essai(&|c| c.auteur = "A.\u{2066}Martin".into()).is_err());
+    assert!(essai(&|c| c.echeance = "2031\u{FFFE}".into()).is_err());
+    let mut m = mentions(None);
+    m.protection = Protection::Libre("TLP\u{200F}AMBER".into());
+    assert!(valider(&m).is_err());
+    assert!(borner("titre", &"x".repeat(CHAMP_MAX)).is_ok());
+    assert!(borner("titre", &"x".repeat(CHAMP_MAX + 1)).is_err());
+    assert!(borner("auteur", "Ada\u{202D}").is_err());
+    // Le SVG ne porte jamais ces caractères, quoi qu'on lui passe.
+    for c in ['\u{202E}', '\u{2067}', '\u{FFFF}', '\u{061C}'] {
+        let svg = timbre_svg(&format!("A{c}B"), Couleur::Rouge);
+        assert!(!svg.contains(c), "{c:?} dans {svg}");
+    }
+}

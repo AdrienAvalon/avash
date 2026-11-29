@@ -21,6 +21,55 @@ pub const BLEU: &str = "#1F3FBF";
 
 /// Longueur maximale du texte libre de protection, en caractères.
 pub const TEXTE_LIBRE_MAX: usize = 60;
+/// La plus grande longueur d'un champ de première page, du titre et de
+/// l'auteur, en caractères : la page envoie ce qu'elle veut, le natif borne
+/// (revue finale de la phase 2).
+pub const CHAMP_MAX: usize = 200;
+
+/// Un caractère qu'aucun champ ne porte : les contrôles, les contrôles
+/// bidirectionnels (U+061C, U+200E, U+200F, U+202A à U+202E, U+2066 à
+/// U+2069), qui retournent à l'affichage le texte qui les suit (« Trojan
+/// Source »), et les non-caractères U+FFFE et U+FFFF (revue de la tâche 5,
+/// revue finale de la phase 2).
+#[must_use]
+pub fn interdit(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FFFE}'
+                | '\u{FFFF}'
+        )
+}
+
+/// Vérifie la longueur d'un champ libre (titre, auteur) : ses caractères
+/// interdits sont neutralisés à l'échappement.
+///
+/// # Errors
+/// Le champ dépasse [`CHAMP_MAX`] caractères.
+pub fn borner_longueur(nom: &str, valeur: &str) -> Result<()> {
+    if valeur.chars().count() > CHAMP_MAX {
+        bail!("le champ « {nom} » dépasse {CHAMP_MAX} caractères");
+    }
+    Ok(())
+}
+
+/// Vérifie un champ de première page : longueur bornée, aucun caractère
+/// [`interdit`] (le timbre et la page de garde les reprennent tels quels).
+///
+/// # Errors
+/// Le champ dépasse [`CHAMP_MAX`] caractères, ou porte un caractère interdit.
+pub fn borner(nom: &str, valeur: &str) -> Result<()> {
+    borner_longueur(nom, valeur)?;
+    if valeur.chars().any(interdit) {
+        bail!("le champ « {nom} » contient un caractère de contrôle");
+    }
+    Ok(())
+}
 
 /// Taille de police de référence de l'annexe 37 (Arial gras 18).
 const TAILLE_TIMBRE: f64 = 18.0;
@@ -100,18 +149,16 @@ fn exiger(nom: &str, valeur: &str) -> Result<()> {
     if champ_vide(valeur) {
         bail!("le champ « {nom} » est obligatoire pour un document classifié");
     }
-    if valeur.chars().any(char::is_control) {
-        bail!("le champ « {nom} » contient un caractère de contrôle");
-    }
-    Ok(())
+    borner(nom, valeur)
 }
 
 /// Vérifie les mentions avant génération.
 ///
 /// # Errors
-/// Texte libre vide, trop long ou à caractère de contrôle ; classification
-/// combinée à une protection ; champ obligatoire manquant ; exemplaire ou
-/// référence absents ou incohérents en Très Secret.
+/// Texte libre vide, trop long ou à caractère interdit ; « Spécial France »
+/// seul ; classification combinée à une protection ; champ obligatoire
+/// manquant, trop long ou à caractère interdit ; exemplaire ou référence
+/// absents ou incohérents en Très Secret.
 pub fn valider(m: &Mentions) -> Result<()> {
     if let Protection::Libre(t) = &m.protection {
         if champ_vide(t) {
@@ -120,9 +167,18 @@ pub fn valider(m: &Mentions) -> Result<()> {
         if t.chars().count() > TEXTE_LIBRE_MAX {
             bail!("le texte de protection dépasse {TEXTE_LIBRE_MAX} caractères");
         }
-        if t.chars().any(char::is_control) {
+        if t.chars().any(interdit) {
             bail!("le texte de protection contient un caractère de contrôle");
         }
+    }
+    // IGI 1300 : « Spécial France » complète un niveau de classification ou
+    // la mention Diffusion Restreinte ; seul, il ne veut rien dire
+    // (décision du contrôleur, revue finale de la phase 2).
+    if m.special_france
+        && m.classification.is_none()
+        && m.protection != Protection::DiffusionRestreinte
+    {
+        bail!("« Spécial France » accompagne une classification ou la Diffusion Restreinte");
     }
     let Some((niveau, c)) = &m.classification else {
         return Ok(());
@@ -162,7 +218,7 @@ fn echapper(texte: &str) -> String {
             '"' => s.push_str("&quot;"),
             '\'' => s.push_str("&apos;"),
             '\t' | '\n' | '\r' => s.push(' '),
-            c if c.is_control() => s.push(' '),
+            c if interdit(c) => s.push(' '),
             c => s.push(c),
         }
     }

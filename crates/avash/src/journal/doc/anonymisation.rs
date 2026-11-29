@@ -330,7 +330,11 @@ fn ip_en_tete(reste: &str) -> Option<(usize, IpAddr)> {
         } else if b != b'.' {
             break;
         }
-        if n6 == IPV6_MAX {
+        // Un octet de plus que la plus longue adresse : le point qui finit
+        // une phrase (`…:255.255.255.255.`), retiré ensuite. Sans lui, une
+        // adresse de 45 caractères suivie d'un point passait pour coupée
+        // et restait en clair (relecture de la tâche 6).
+        if n6 == IPV6_MAX + 1 {
             coupee = true;
             break;
         }

@@ -248,3 +248,17 @@ fn audit_archive_en_0600() {
         0o600
     );
 }
+
+#[test]
+fn audit_le_repertoire_de_l_archive_est_synchronise() {
+    // Relecture de la tâche 7, portée à la revue finale de la phase 2 : le
+    // fichier était synchronisé, pas l'entrée de son répertoire.
+    let b = bac("audit-repertoire");
+    let chemin = b.join("audit.zip");
+    ecrire_audit(&chemin, &doc(&[]), PHRASE).unwrap();
+    let notees = crate::journal::format::SYNCHRONISATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert!(notees.iter().any(|p| p == &b), "{notees:?}");
+}

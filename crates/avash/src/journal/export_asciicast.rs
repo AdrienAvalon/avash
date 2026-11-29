@@ -325,6 +325,12 @@ pub fn ecrire_archive_chiffree_neuve(
         let _ = std::fs::remove_file(chemin);
         return Err(e).with_context(|| format!("écriture de {}", chemin.display()));
     }
+    // L'entrée du répertoire aussi : sans elle, une coupure de courant juste
+    // après pouvait perdre l'archive alors que la génération l'avait dite
+    // écrite (relecture de la tâche 7, revue finale de la phase 2).
+    if let Some(parent) = chemin.parent().filter(|p| !p.as_os_str().is_empty()) {
+        super::format::synchroniser_repertoire(parent);
+    }
     Ok(())
 }
 
