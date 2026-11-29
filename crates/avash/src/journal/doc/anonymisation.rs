@@ -261,11 +261,21 @@ impl Anonymiseur {
             }
             // Les octets égaux (à la casse ASCII près) à une chaîne UTF-8
             // valide finissent sur une frontière de caractère.
+            // La frontière à droite ne compte que si le nom finit par une
+            // lettre ou un chiffre : `web (prod)` se termine à sa parenthèse,
+            // même collé à ce qui suit (`web (prod)ada`).
             let apres = reste.get(n..)?.chars().next();
-            (!apres.is_some_and(est_mot)).then_some((n, *e))
+            let colle = t.chars().next_back().is_some_and(est_mot) && apres.is_some_and(est_mot);
+            (!colle).then_some((n, *e))
         })
     }
 }
+
+/// La plus longue écriture d'une adresse IPv6, IPv4 finale comprise
+/// (`ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255`).
+const IPV6_MAX: usize = 45;
+/// La plus longue écriture d'une adresse IPv4 (`255.255.255.255`).
+const IPV4_MAX: usize = 15;
 
 /// Un caractère qui prolonge un nom (pour la frontière de mot).
 fn est_mot(c: char) -> bool {
@@ -290,32 +300,67 @@ fn ip_en_tete(reste: &str) -> Option<(usize, IpAddr)> {
             .is_some_and(|c| c.is_alphanumeric() || c == '_')
     };
     // IPv6 : la plus longue suite de chiffres hexadécimaux, `:` et `.`
-    // (forme `::ffff:10.0.0.1`), puis ses préfixes coupés avant un `:`, du
-    // plus long au plus court : `::ffff:10.0.0.5:22` (netstat) est une
-    // adresse suivie de son port.
-    let n6 = reste
-        .bytes()
-        .take_while(|b| b.is_ascii_hexdigit() || *b == b':' || *b == b'.')
-        .count();
-    let entier = &reste[..n6];
-    let mut fins: Vec<usize> = vec![n6];
-    fins.extend(entier.rmatch_indices(':').map(|(k, _)| k));
-    for fin in fins {
-        let c = entier[..fin].trim_end_matches('.');
-        if c.matches(':').count() >= 2 && c.bytes().any(|b| b.is_ascii_hexdigit()) {
-            if let Ok(ip) = c.parse::<Ipv6Addr>() {
-                if fin_de_mot(c.len()) {
-                    return Some((c.len(), IpAddr::V6(ip)));
+    // (forme `::ffff:10.0.0.1`), bornée à la plus longue écriture d'une
+    // adresse, puis ses préfixes coupés avant un `:`, du plus long au plus
+    // court : `::ffff:10.0.0.5:22` (netstat) est une adresse suivie de son
+    // port. La borne tient le coût par position constant : la ligne vient du
+    // serveur, et `a:a:a:…` sur 64 Kio, sans elle, prenait des dizaines de
+    // minutes (relecture de la tâche 6, tour 2).
+    // Un seul passage sur au plus `IPV6_MAX` octets : la longueur de la
+    // suite, la place de ses `:` (une adresse écrite en compte au plus 8,
+    // `::1:2:3:4:5:6:7` : la fenêtre s'arrête au neuvième) et la présence
+    // d'un chiffre hexadécimal (sans lui, `::::…` n'est pas une adresse).
+    let octets = reste.as_bytes();
+    let mut deux_points = [0usize; 8];
+    let mut nb = 0;
+    let mut hexa = false;
+    let mut n6 = 0;
+    let mut coupee = false;
+    while n6 < octets.len() {
+        let b = octets[n6];
+        if b == b':' {
+            if nb == deux_points.len() {
+                coupee = true;
+                break;
+            }
+            deux_points[nb] = n6;
+            nb += 1;
+        } else if b.is_ascii_hexdigit() {
+            hexa = true;
+        } else if b != b'.' {
+            break;
+        }
+        if n6 == IPV6_MAX {
+            coupee = true;
+            break;
+        }
+        n6 += 1;
+    }
+    if hexa && nb >= 2 {
+        // La suite entière si la fenêtre ne l'a pas coupée, puis chaque
+        // préfixe coupé avant un `:`, du plus long au plus court.
+        let complete = (!coupee).then_some(n6);
+        let prefixes = deux_points[..nb].iter().rev().copied();
+        for fin in complete.into_iter().chain(prefixes) {
+            let c = reste[..fin].trim_end_matches('.');
+            if c.bytes().filter(|&b| b == b':').count() >= 2 {
+                if let Ok(ip) = c.parse::<Ipv6Addr>() {
+                    if fin_de_mot(c.len()) {
+                        return Some((c.len(), IpAddr::V6(ip)));
+                    }
                 }
             }
         }
     }
-    // IPv4 : chiffres et points, sans le point final d'une phrase.
+    // Bornée elle aussi : `1.1.1.…` ne se relit pas en entier à chaque
+    // position. Une suite plus longue que la plus longue adresse n'en est
+    // pas une (elle se prolonge par un chiffre ou un point).
     let n4 = reste
         .bytes()
+        .take(IPV4_MAX + 1)
         .take_while(|b| b.is_ascii_digit() || *b == b'.')
         .count();
-    let c = reste[..n4].trim_end_matches('.');
+    let c = reste[..n4.min(IPV4_MAX)].trim_end_matches('.');
     if let Ok(ip) = c.parse::<Ipv4Addr>() {
         let suite = &reste[c.len()..];
         // `10.0.0.1.5` n'est pas une adresse suivie de `.5`.

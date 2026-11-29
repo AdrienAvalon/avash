@@ -1061,3 +1061,46 @@ fn le_debug_du_modele_tait_les_saisies_secretes() {
     assert!(!trace.contains(MOT_DE_PASSE), "{trace}");
     assert!(trace.contains("octets masqués"), "{trace}");
 }
+
+/// Deux marques collées partagent un seul code dans le texte libre : deux
+/// codes accolés se liraient comme un seul code qui contient deux accents
+/// graves (relecture de la tâche 6, tour 2).
+#[test]
+fn deux_marques_collees_partagent_un_seul_code() {
+    let mut e = etape(MINUTE, Some("true"), &[]);
+    e.cwd = Some("/x/web (prod)ada".into());
+    e.machine = "web (prod)".into();
+    let mut s = session_de(vec![e]);
+    s.resume.alias = "web (prod)".into();
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.reutilisable = true;
+    let d = md(&[s], &o);
+    assert!(
+        d.contains("*Répertoire annoncé par le serveur* : /x/`<SERVER_1><USER_1>`\n"),
+        "{d}"
+    );
+    assert!(!d.contains("``<"), "{d}");
+}
+
+/// Une ligne de 64 Kio venue du serveur, faite de ce qui ressemble à des
+/// adresses (`a:a:a:…`, `1.1.1.…`), s'anonymise en temps linéaire : la
+/// recherche d'une adresse est bornée à sa plus longue écriture. Sans la
+/// borne, `a:a:…` sur 64 Kio prenait des dizaines de minutes (relecture de
+/// la tâche 6, tour 2). Borne large, pour une machine chargée en debug.
+#[test]
+fn une_longue_ligne_d_allure_d_adresses_s_anonymise_en_temps_lineaire() {
+    use super::anonymisation::Anonymiseur;
+    let s = session_de(Vec::new());
+    for motif in ["a:", "1.", "f:1.", "::"] {
+        let ligne = motif.repeat(64 * 1024 / motif.len());
+        let mut a = Anonymiseur::nouveau(std::slice::from_ref(&s), true);
+        let debut = std::time::Instant::now();
+        let r = a.appliquer(&ligne);
+        let duree = debut.elapsed();
+        assert!(!r.is_empty());
+        assert!(
+            duree < std::time::Duration::from_millis(500),
+            "« {motif} » × 64 Kio : {duree:?}"
+        );
+    }
+}
