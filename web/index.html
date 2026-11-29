@@ -917,6 +917,34 @@
     .jsess-verif li.alteree { color: var(--err); }
     .jsess-verif li.tronquee { color: var(--warn); }
     .jsess-verif code { overflow-wrap: anywhere; }
+
+    /* Fenêtre « Générer une doc » et sa relecture : plus large que les
+       autres quand l'écran le permet (des sorties à relire), jamais plus que
+       l'écran moins ses marges, et chaque liste défile à part. */
+    .modal.jdoc { width: min(620px, calc(100vw - 32px)); }
+    .jdoc-periode { display: flex; flex-wrap: wrap; gap: 10px; }
+    .jdoc-periode label { flex: 1 1 140px; }
+    .jdoc-sessions { font-size: 13px; color: var(--text-dim); }
+    .jdoc-sessions ul { list-style: none; margin: 0; padding: 0; max-height: 28vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+    .jdoc-sessions .check { flex-wrap: wrap; row-gap: 2px; }
+    .jdoc-session-nom { color: var(--text); overflow-wrap: anywhere; }
+    .jdoc-session-heure { color: var(--text-faint); font-size: 12px; }
+    .jdoc-session-etat { font-size: 12px; margin-left: auto; }
+    .jdoc-session-etat.tronquee { color: var(--warn); }
+    .jdoc-session-etat.alteree { color: var(--err); }
+    .modal .check.jdoc-retrait { margin-left: 24px; }
+    .jdoc-champs { display: flex; flex-direction: column; gap: 10px; }
+    .jdoc-etat { margin: 0; min-height: 1.2em; font-size: 12.5px; color: var(--text-dim); }
+    .jdoc-etat[aria-busy="true"] { color: var(--accent-soft); }
+    .jdoc-relecture { margin: 0; padding: 0; list-style: none; max-height: 52vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+    .jdoc-element { border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .jdoc-element.retire { opacity: .5; }
+    .jdoc-element.retire pre, .jdoc-element.retire .jdoc-element-repere { text-decoration: line-through; }
+    .jdoc-element .check { flex-wrap: wrap; font-size: 12px; color: var(--text-dim); }
+    .jdoc-element-tete { overflow-wrap: anywhere; }
+    .jdoc-element-retirer { margin-left: auto; color: var(--text-faint); }
+    .jdoc-element-repere { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+    .jdoc-element pre { margin: 0; padding: 6px 8px; background: var(--bg); border-radius: 6px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
     .modal .check input { width: 15px; height: 15px; margin: 0; }
     .field-hint { font-size: 11px; color: var(--text-faint); }
 
@@ -1577,12 +1605,108 @@
             <button type="button" class="btn-ghost" id="param-jsess-verifier" data-i18n="jsess-verifier">Vérifier l'intégrité</button>
           </div>
           <div class="jsess-verif" id="param-jsess-verif" aria-live="polite" hidden></div>
+          <label class="check"><input type="checkbox" id="param-jsess-classif" aria-describedby="param-jsess-classif-aide" /><span data-i18n="jsess-classif">Timbres de classification (Secret, Très Secret)</span></label>
+          <p class="field-hint" id="param-jsess-classif-aide" data-i18n="jsess-classif-aide">Éteints par défaut. Réservés aux personnes autorisées, sur un système homologué pour ce niveau.</p>
+          <div class="jsess-actions">
+            <button type="button" class="btn-ghost" id="param-jsess-doc" data-i18n="jdoc-ouvrir">Générer une doc…</button>
+          </div>
         </fieldset>
 
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="param-journal-ouvrir" data-i18n="param-journal-ouvrir">Ouvrir le journal…</button>
           <span class="modal-actions-spacer"></span>
           <button type="button" class="btn-primary" id="parametres-close" data-i18n="fermer">Fermer</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="jdoc-modal">
+      <div class="modal modal-wide jdoc" role="dialog" aria-modal="true" aria-labelledby="jdoc-modal-titre">
+        <h2 id="jdoc-modal-titre" data-i18n="jdoc-titre">Générer une doc</h2>
+        <p class="modal-hint" data-i18n="jdoc-aide">Choisis une période, coche les sessions de l'intervention, puis les documents à en tirer. La procédure et la doc client ne contiennent aucun secret ; l'audit garde tout, dans une archive chiffrée.</p>
+
+        <fieldset class="param-section">
+          <legend data-i18n="jdoc-periode">Période</legend>
+          <div class="jdoc-periode">
+            <label><span data-i18n="jdoc-du">Du</span><input type="date" id="jdoc-de" /></label>
+            <label><span data-i18n="jdoc-au">Au</span><input type="date" id="jdoc-a" /></label>
+          </div>
+          <div class="jdoc-sessions" id="jdoc-sessions" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="param-section">
+          <legend data-i18n="jdoc-documents">Documents</legend>
+          <label class="check"><input type="checkbox" id="jdoc-procedure" checked /><span data-i18n="jdoc-procedure">Procédure</span></label>
+          <label class="check jdoc-retrait"><input type="checkbox" id="jdoc-reutilisable" /><span data-i18n="jdoc-reutilisable">Réutilisable : hôtes, adresses et utilisateurs remplacés par des marques</span></label>
+          <label class="check"><input type="checkbox" id="jdoc-client" /><span data-i18n="jdoc-client">Doc client, relue avant d'être écrite</span></label>
+          <label class="check"><input type="checkbox" id="jdoc-audit" aria-describedby="jdoc-audit-aide" /><span data-i18n="jdoc-audit">Audit : archive chiffrée, secrets en clair</span></label>
+          <p class="field-hint" id="jdoc-audit-aide" data-i18n="jdoc-audit-aide">L'archive de l'audit s'ouvre avec 7-Zip, PeaZip ou le gestionnaire d'archives de GNOME, pas avec l'Explorateur de Windows ni l'Utilitaire d'archive de macOS.</p>
+          <label><span data-i18n="jdoc-langue">Langue du document</span>
+            <select id="jdoc-langue">
+              <option value="fr" lang="fr" translate="no">Français</option>
+              <option value="en" lang="en" translate="no">English</option>
+            </select>
+          </label>
+          <label><span data-i18n="jdoc-titre-doc">Titre (facultatif)</span><input id="jdoc-titre-doc" autocomplete="off" /></label>
+          <label><span data-i18n="jdoc-auteur">Auteur</span><input id="jdoc-auteur" autocomplete="off" /></label>
+        </fieldset>
+
+        <fieldset class="param-section">
+          <legend data-i18n="jdoc-mentions">Mentions</legend>
+          <label><span data-i18n="jdoc-protection">Protection</span>
+            <select id="jdoc-protection">
+              <option value="defaut" data-i18n="jdoc-protection-defaut">Selon le document : Diffusion Restreinte, aucune pour la doc client</option>
+              <option value="aucune" data-i18n="jdoc-protection-aucune">Aucune</option>
+              <option value="diffusion_restreinte" data-i18n="jdoc-protection-dr">Diffusion Restreinte</option>
+              <option value="libre" data-i18n="jdoc-protection-libre">Texte libre (Confidentiel client, TLP…)</option>
+            </select>
+          </label>
+          <label id="jdoc-protection-texte-ligne" hidden><span data-i18n="jdoc-protection-texte">Texte de la mention</span><input id="jdoc-protection-texte" maxlength="60" autocomplete="off" /></label>
+          <label class="check"><input type="checkbox" id="jdoc-special-france" /><span data-i18n="jdoc-special-france">Spécial France</span></label>
+          <div class="jdoc-classif" id="jdoc-classif" hidden>
+            <label><span data-i18n="jdoc-classification">Classification</span>
+              <select id="jdoc-classification" aria-describedby="jdoc-classif-aide">
+                <option value="" data-i18n="jdoc-classif-aucune">Aucune</option>
+                <option value="secret" data-i18n="jdoc-classif-secret">Secret</option>
+                <option value="tres_secret" data-i18n="jdoc-classif-tres-secret">Très Secret</option>
+              </select>
+            </label>
+            <p class="field-hint" id="jdoc-classif-aide" data-i18n="jdoc-classif-aide">Remplace la protection. Réservé aux personnes autorisées, sur un système homologué.</p>
+            <div class="jdoc-champs" id="jdoc-classif-champs" hidden>
+              <label><span data-i18n="jdoc-echeance">Échéance (ou date de réévaluation)</span><input id="jdoc-echeance" autocomplete="off" /></label>
+              <label><span data-i18n="jdoc-autorite">Autorité émettrice</span><input id="jdoc-autorite" autocomplete="off" /></label>
+              <label><span data-i18n="jdoc-auteur-classif">Auteur (référence)</span><input id="jdoc-auteur-classif" autocomplete="off" /></label>
+              <label><span data-i18n="jdoc-date-emission">Date d'émission</span><input id="jdoc-date-emission" autocomplete="off" /></label>
+              <label><span data-i18n="jdoc-enregistrement">Numéro d'enregistrement</span><input id="jdoc-enregistrement" autocomplete="off" /></label>
+              <div class="jdoc-champs" id="jdoc-classif-tres-secret" hidden>
+                <label><span data-i18n="jdoc-exemplaire">Numéro d'exemplaire</span><input type="number" id="jdoc-exemplaire" min="1" step="1" inputmode="numeric" /></label>
+                <label><span data-i18n="jdoc-exemplaires">Nombre d'exemplaires</span><input type="number" id="jdoc-exemplaires" min="1" step="1" inputmode="numeric" /></label>
+                <label><span data-i18n="jdoc-reference">Référence du document</span><input id="jdoc-reference" autocomplete="off" /></label>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
+        <p class="jdoc-etat" id="jdoc-etat" aria-live="polite"></p>
+        <div class="modal-actions">
+          <span class="modal-actions-spacer"></span>
+          <button type="button" class="btn-ghost" id="jdoc-fermer" data-i18n="fermer">Fermer</button>
+          <button type="button" class="btn-primary" id="jdoc-generer" data-i18n="jdoc-generer">Générer</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="jdoc-relecture-modal">
+      <div class="modal modal-wide jdoc" role="dialog" aria-modal="true" aria-labelledby="jdoc-relecture-titre">
+        <h2 id="jdoc-relecture-titre" data-i18n="jdoc-relecture-titre">Relire la doc client</h2>
+        <p class="modal-hint" data-i18n="jdoc-relecture-aide">Voici ce qui sortira, secrets déjà masqués. Le masquage reste une heuristique : coche ce qui ne doit pas sortir, et le document se fera sans.</p>
+        <p class="field-hint" id="jdoc-relecture-vide" data-i18n="jdoc-relecture-vide" hidden>Rien à relire : la doc client ne portera que son en-tête.</p>
+        <ol class="jdoc-relecture" id="jdoc-relecture-liste"></ol>
+        <p class="field-hint" id="jdoc-relecture-compte" aria-live="polite"></p>
+        <div class="modal-actions">
+          <span class="modal-actions-spacer"></span>
+          <button type="button" class="btn-ghost" id="jdoc-relecture-annuler" data-i18n="annuler">Annuler</button>
+          <button type="button" class="btn-primary" id="jdoc-relecture-ok" data-i18n="jdoc-relecture-ok">Générer la doc client</button>
         </div>
       </div>
     </div>

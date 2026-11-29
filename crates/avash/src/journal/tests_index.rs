@@ -862,6 +862,7 @@ fn les_reglages_ecrits_se_relisent() {
         d.path(),
         &Reglages {
             retention_jours: 90,
+            classification_activee: false,
         },
     )
     .unwrap();
@@ -882,10 +883,42 @@ fn les_reglages_ecrits_se_relisent() {
         d.path(),
         &Reglages {
             retention_jours: 10,
+            classification_activee: false,
         },
     )
     .unwrap();
     assert_eq!(reglages::lire(d.path()).retention_jours, 30);
+}
+
+/// Phase 2, tâche 8 : un `journal.yaml` de la phase 1 (sans la clé de la
+/// classification) se relit sans erreur, rétention gardée et classification
+/// éteinte ; l'interrupteur allumé s'écrit et se relit.
+#[test]
+fn un_journal_yaml_de_la_phase_1_se_relit_classification_eteinte() {
+    let d = bac();
+    std::fs::write(d.path().join("journal.yaml"), "retention_days: 90\n").unwrap();
+    assert_eq!(
+        reglages::lire(d.path()),
+        Reglages {
+            retention_jours: 90,
+            classification_activee: false,
+        }
+    );
+    reglages::ecrire(
+        d.path(),
+        &Reglages {
+            retention_jours: 90,
+            classification_activee: true,
+        },
+    )
+    .unwrap();
+    let texte = std::fs::read_to_string(d.path().join("journal.yaml")).unwrap();
+    assert!(texte.contains("classification_enabled: true"), "{texte}");
+    assert!(reglages::lire(d.path()).classification_activee);
+    assert_eq!(reglages::lire(d.path()).retention_jours, 90);
+    // Un fichier abîmé : fermé par défaut, classification éteinte.
+    std::fs::write(d.path().join("journal.yaml"), "classification_enabled: [\n").unwrap();
+    assert!(!reglages::lire(d.path()).classification_activee);
 }
 
 #[test]

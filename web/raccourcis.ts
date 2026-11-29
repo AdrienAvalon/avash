@@ -12,6 +12,7 @@ import { t } from "./i18n";
 import { confirmerFermetureOnglet } from "./prefs";
 import { installerGardesRechargement } from "./rechargement";
 import { brancherSessionsPourMaj } from "./maj";
+import { installerRaccourciRepere } from "./journal-doc";
 
 // ---------- Raccourcis d'onglets ----------
 
@@ -94,6 +95,12 @@ window.addEventListener("keydown", (e) => {
   e.stopPropagation();
   basculerPartage();
 }, true);
+
+// Ctrl+Maj+M : un repère dans le journal de la session (phase 2, tâche 8),
+// le titre de l'étape qui commence dans les documents. Libre jusque-là
+// (aucun autre raccourci Ctrl+Maj+M), et en capture pour la même raison que
+// Ctrl+Maj+E : xterm enverrait sinon Ctrl+M, un retour chariot, au shell.
+installerRaccourciRepere(window);
 
 window.addEventListener("keydown", (e) => {
   // Les modificateurs d'abord : le balayage du document qui suit coûtait à

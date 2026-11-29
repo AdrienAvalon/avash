@@ -406,8 +406,8 @@ pub enum Evenement {
     /// Un événement de l'application (« 12 events lost », réglage changé).
     Note { t: u64, text: String },
     /// Un repère posé à la main : le titre d'une étape de l'intervention
-    /// (conception, 6.3). La phase 2 le lit déjà (les documents en font une
-    /// étape) ; le front l'émettra à la tâche 8.
+    /// (conception, 6.3) : Ctrl+Maj+M dans un terminal (`journal_repere`).
+    /// Les documents en font un titre au-dessus des étapes qui suivent.
     Marker { t: u64, ts: String, title: String },
     /// La fermeture : raison, nombre d'événements qui la précèdent, et
     /// l'empreinte SHA-256 (hexadécimale) du clair du dernier lot avant

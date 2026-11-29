@@ -44,6 +44,20 @@
 //! reste lisible. Les heures sont celles du poste à l'ouverture de la
 //! session (`tz_offset_min`), sinon en UTC, dit comme tel.
 //!
+//! # Relecture et exclusions (doc client)
+//!
+//! Avant la doc client, l'utilisateur relit ce qui va sortir ([`apercu`]) :
+//! chaque étape, repère et problème retenu, **déjà masqué**, avec son
+//! indice. Il en retire d'un clic ce qu'il ne veut pas voir sortir, et
+//! [`rendre_sans`] reçoit ces indices. Les deux passent par le même chemin
+//! (`Rendu::vues`), qui numérote dans un ordre stable (session par session,
+//! étapes puis problèmes) : un indice désigne la même étape dans l'aperçu et
+//! dans le document. L'empreinte de l'aperçu ([`Apercu::empreinte`]) le
+//! garantit : si les sessions ont changé entre les deux (une session encore
+//! ouverte qui a écrit depuis), elle change, et la génération refuse
+//! d'appliquer des exclusions qui viseraient d'autres étapes. L'aperçu de
+//! l'audit n'existe pas : rien d'en clair ne doit en sortir.
+//!
 //! « Fichiers modifiés » et « Transferts » viendront avec la phase 5 : rien
 //! ne les alimente encore, et le document ne les annonce pas vides. La
 //! pagination, « PAS DE TEXTE » et la référence répétée sur chaque page sont
@@ -72,6 +86,7 @@ use crate::enregistrement::horodatage;
 use crate::journal::{Etat, OrigineSecret};
 use crate::journal_commandes::masquer_secrets;
 use anyhow::{bail, Result};
+use sha2::Digest as _;
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::{Zeroize as _, Zeroizing};
@@ -144,21 +159,185 @@ fn capacite(sessions: &[Session<'_>]) -> usize {
 /// # Errors
 /// Mentions invalides ([`valider`]) ou sélection vide.
 pub fn rendre(sessions: &[SessionEtapes], o: &Options) -> Result<DocumentRendu> {
-    valider(&o.mentions)?;
-    if sessions.is_empty() {
-        bail!("aucune session à mettre dans le document");
-    }
-    let mut r = Rendu {
-        o,
-        anon: Anonymiseur::nouveau(sessions, o.reutilisable && o.profil != Profil::Audit),
-        clair: o.profil == Profil::Audit,
-    };
+    rendre_sans(sessions, o, &[])
+}
+
+/// Rend le document `o.profil` sans les éléments `exclusions` (indices de
+/// l'[`apercu`] des mêmes sessions et du même profil).
+///
+/// # Errors
+/// Mentions invalides ([`valider`]), sélection vide, ou exclusions demandées
+/// pour l'audit (il garde tout, c'est le relevé exact).
+pub fn rendre_sans(
+    sessions: &[SessionEtapes],
+    o: &Options,
+    exclusions: &[u32],
+) -> Result<DocumentRendu> {
+    let mut r = Rendu::preparer(sessions, o, exclusions)?;
     Ok(r.document(sessions))
+}
+
+/// Ce qu'est un élément de l'aperçu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Genre {
+    Etape,
+    Repere,
+    Probleme,
+}
+
+/// Un élément de la relecture : une étape, un repère ou un problème, tel
+/// qu'il sortira (masqué, tronqué, mais pas encore anonymisé).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ElementApercu {
+    /// L'indice stable que [`rendre_sans`] reçoit pour le retirer.
+    pub index: u32,
+    pub genre: Genre,
+    pub machine: String,
+    /// `HH:MM`, à l'heure du poste de la session (sinon suivie de « UTC »).
+    pub heure: String,
+    pub commande: Option<String>,
+    pub code: Option<i32>,
+    pub sortie: Vec<String>,
+    /// Lignes de sortie omises par le nettoyage.
+    pub omises: Option<usize>,
+    /// Le titre d'un repère ; « titre masqué » s'il montrait un secret.
+    pub repere: Option<String>,
+}
+
+/// La relecture d'un document : ses éléments, dans l'ordre chronologique
+/// (les problèmes à la fin, comme dans le document), et l'empreinte qui les
+/// lie à la génération.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Apercu {
+    pub elements: Vec<ElementApercu>,
+    /// SHA-256 (hexadécimal) du profil et de tous les éléments : la
+    /// génération recalcule l'aperçu et refuse si elle diffère.
+    pub empreinte: String,
+}
+
+/// L'aperçu de relecture du document `o.profil` (procédure ou doc client).
+///
+/// # Errors
+/// Profil audit (son contenu est en clair et ne quitte Avash que chiffré),
+/// mentions invalides ou sélection vide.
+pub fn apercu(sessions: &[SessionEtapes], o: &Options) -> Result<Apercu> {
+    if o.profil == Profil::Audit {
+        bail!("l'audit n'a pas d'aperçu : il ne sort que dans son archive chiffrée");
+    }
+    let rendu = Rendu::preparer(sessions, o, &[])?;
+    let sessions: Vec<Session<'_>> = sessions.iter().map(Session::de).collect();
+    let (mut vues, mut problemes) = rendu.vues(&sessions);
+    vues.sort_by_key(|v| v.instant);
+    problemes.sort_by_key(|v| v.instant);
+    let mut empreinte = Empreinte::default();
+    empreinte.octets(&[profil_octet(o.profil)]);
+    let mut elements = Vec::with_capacity(vues.len() + problemes.len());
+    let suite = vues
+        .iter()
+        .map(|v| (v, false))
+        .chain(problemes.iter().map(|v| (v, true)));
+    for (vue, probleme) in suite {
+        let genre = match (probleme, &vue.repere) {
+            (true, _) => Genre::Probleme,
+            (false, Some(_)) => Genre::Repere,
+            (false, None) => Genre::Etape,
+        };
+        let repere = vue.repere.as_ref().map(|titre| match titre {
+            Repere::Titre(t) => t.to_string(),
+            Repere::Masque => texte(o.langue, "repere.masque").to_owned(),
+        });
+        let element = ElementApercu {
+            index: vue.index,
+            genre,
+            machine: vue.machine.clone(),
+            heure: heure(vue.instant, sessions[vue.session].decalage),
+            commande: vue.commande.as_ref().map(|c| c.to_string()),
+            code: vue.code,
+            sortie: vue.sortie.iter().map(|l| l.to_string()).collect(),
+            omises: vue.omises,
+            repere,
+        };
+        empreinte.element(&element, vue.instant);
+        elements.push(element);
+    }
+    Ok(Apercu {
+        elements,
+        empreinte: empreinte.hex(),
+    })
+}
+
+fn profil_octet(p: Profil) -> u8 {
+    match p {
+        Profil::Procedure => 1,
+        Profil::Audit => 2,
+        Profil::Client => 3,
+    }
+}
+
+/// L'empreinte d'un aperçu : chaque champ préfixé de sa longueur, et chaque
+/// champ facultatif de sa présence, pour que deux aperçus différents ne
+/// puissent pas sérialiser pareil.
+#[derive(Default)]
+struct Empreinte(sha2::Sha256);
+
+impl Empreinte {
+    fn octets(&mut self, b: &[u8]) {
+        self.0.update((b.len() as u64).to_le_bytes());
+        self.0.update(b);
+    }
+
+    fn texte(&mut self, t: Option<&str>) {
+        match t {
+            Some(t) => {
+                self.0.update([1]);
+                self.octets(t.as_bytes());
+            }
+            None => self.0.update([0]),
+        }
+    }
+
+    fn element(&mut self, e: &ElementApercu, instant: u64) {
+        self.octets(&e.index.to_le_bytes());
+        self.octets(&[match e.genre {
+            Genre::Etape => 1,
+            Genre::Repere => 2,
+            Genre::Probleme => 3,
+        }]);
+        self.octets(e.machine.as_bytes());
+        self.octets(&instant.to_le_bytes());
+        self.texte(e.commande.as_deref());
+        match e.code {
+            Some(c) => self.octets(&c.to_le_bytes()),
+            None => self.octets(&[]),
+        }
+        self.octets(&(e.sortie.len() as u64).to_le_bytes());
+        for l in &e.sortie {
+            self.octets(l.as_bytes());
+        }
+        match e.omises {
+            Some(n) => self.octets(&(n as u64).to_le_bytes()),
+            None => self.octets(&[]),
+        }
+        self.texte(e.repere.as_deref());
+    }
+
+    fn hex(self) -> String {
+        self.0
+            .finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut s, octet| {
+                let _ = write!(s, "{octet:02x}");
+                s
+            })
+    }
 }
 
 /// Une étape prête à écrire : déjà masquée (procédure, client), pas encore
 /// anonymisée (l'anonymisation suit l'ordre du document).
 struct Vue {
+    /// L'indice stable de l'élément (voir [`apercu`]).
+    index: u32,
     session: usize,
     /// Millisecondes depuis l'époque.
     instant: u64,
@@ -195,6 +374,19 @@ struct Rendu<'a> {
     anon: Anonymiseur,
     /// L'audit : rien de masqué.
     clair: bool,
+    /// Les indices des éléments que l'utilisateur a retirés à la relecture.
+    exclusions: &'a [u32],
+}
+
+impl<'a> Session<'a> {
+    fn de(s: &'a SessionEtapes) -> Self {
+        Session {
+            machine: machine_de(s),
+            ouverture: millis(s.resume.ouverture),
+            decalage: s.resume.decalage_min,
+            s,
+        }
+    }
 }
 
 fn millis(t: SystemTime) -> u64 {
@@ -217,7 +409,23 @@ fn machine_de(s: &SessionEtapes) -> String {
     )
 }
 
-impl Rendu<'_> {
+impl<'a> Rendu<'a> {
+    fn preparer(sessions: &[SessionEtapes], o: &'a Options, exclusions: &'a [u32]) -> Result<Self> {
+        valider(&o.mentions)?;
+        if sessions.is_empty() {
+            bail!("aucune session à mettre dans le document");
+        }
+        if o.profil == Profil::Audit && !exclusions.is_empty() {
+            bail!("l'audit garde tout : aucune étape ne s'en retire");
+        }
+        Ok(Rendu {
+            o,
+            anon: Anonymiseur::nouveau(sessions, o.reutilisable && o.profil != Profil::Audit),
+            clair: o.profil == Profil::Audit,
+            exclusions,
+        })
+    }
+
     fn tx(&self, cle: &'static str) -> &'static str {
         texte(self.o.langue, cle)
     }
@@ -265,16 +473,12 @@ impl Rendu<'_> {
     }
 
     fn document(&mut self, sessions: &[SessionEtapes]) -> DocumentRendu {
-        let sessions: Vec<Session<'_>> = sessions
-            .iter()
-            .map(|s| Session {
-                machine: machine_de(s),
-                ouverture: millis(s.resume.ouverture),
-                decalage: s.resume.decalage_min,
-                s,
-            })
-            .collect();
+        let sessions: Vec<Session<'_>> = sessions.iter().map(Session::de).collect();
         let (mut vues, mut problemes) = self.vues(&sessions);
+        // Les éléments retirés à la relecture ne comptent nulle part : ni
+        // dans la numérotation, ni dans les passages, ni dans l'en-tête.
+        vues.retain(|v| !self.exclusions.contains(&v.index));
+        problemes.retain(|v| !self.exclusions.contains(&v.index));
         vues.sort_by_key(|v| v.instant);
         problemes.sort_by_key(|v| v.instant);
         let mut numero = 0;
@@ -333,17 +537,25 @@ impl Rendu<'_> {
     }
 
     /// Les étapes et les problèmes de toutes les sessions, masqués selon le
-    /// profil.
+    /// profil. Chaque élément reçoit son indice stable dans l'ordre où il
+    /// naît ici (session par session, étapes puis problèmes) : l'aperçu et le
+    /// document appellent tous deux cette fonction sur les mêmes sessions.
     fn vues(&self, sessions: &[Session<'_>]) -> (Vec<Vue>, Vec<Vue>) {
         let mut vues = Vec::new();
         let mut problemes = Vec::new();
+        let mut index: u32 = 0;
+        let mut suivant = |mut v: Vue| {
+            v.index = index;
+            index = index.saturating_add(1);
+            v
+        };
         for (i, s) in sessions.iter().enumerate() {
             if self.clair {
                 let n = nettoyer(&s.s.etapes, Profil::Audit);
                 for e in &n.etapes {
-                    vues.push(self.vue(e, i, s, false));
+                    vues.push(suivant(self.vue(e, i, s, false)));
                     if e.commande.is_some() && e.code.is_some_and(|c| c != 0) {
-                        problemes.push(self.vue(e, i, s, false));
+                        problemes.push(suivant(self.vue(e, i, s, false)));
                     }
                 }
                 continue;
@@ -368,10 +580,10 @@ impl Rendu<'_> {
                 .iter()
                 .filter(|e| e.repere.is_some() || !e.retiree_secret)
             {
-                vues.push(self.vue(e, i, s, false));
+                vues.push(suivant(self.vue(e, i, s, false)));
             }
             for e in n.problemes.iter().filter(|e| !e.retiree_secret) {
-                problemes.push(self.vue(e, i, s, true));
+                problemes.push(suivant(self.vue(e, i, s, true)));
             }
         }
         (vues, problemes)
@@ -422,6 +634,7 @@ impl Rendu<'_> {
             }
         });
         Vue {
+            index: 0,
             session: rang,
             instant: s.ouverture.saturating_add(e.t),
             machine: e.machine.clone(),

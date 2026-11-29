@@ -60,6 +60,8 @@ pub struct ReglagesJournal {
     /// L'alerte des onglets qui s'ouvrent (index indisponible, par exemple),
     /// `None` si l'enregistrement va bien.
     pub alerte: Option<String>,
+    /// Les timbres Secret et Très Secret sont proposés (conception, 6.14).
+    pub classification_activee: bool,
 }
 
 /// Le nom de la provenance, tel que le front le reçoit.
@@ -83,16 +85,17 @@ pub(crate) async fn reglages_de(journal: &JournalSessions) -> Result<ReglagesJou
     let dir = racine(journal)?;
     let attente = journal.etat_des_cles();
     let cles = attente.await?;
-    let (retention_jours, espace_octets, sessions) = super::bloquant(move || {
+    let (r, espace_octets, sessions) = super::bloquant(move || {
         Ok((
-            reglages::lire(&dir).retention_jours,
+            reglages::lire(&dir),
             purge::espace_occupe(&dir),
             index::nombre_de_sessions(&dir),
         ))
     })
     .await?;
     Ok(ReglagesJournal {
-        retention_jours,
+        retention_jours: r.retention_jours,
+        classification_activee: r.classification_activee,
         espace_octets,
         provenance: nom_provenance(cles.provenance),
         sessions,
@@ -115,13 +118,11 @@ pub(crate) async fn retention_de(journal: &JournalSessions, jours: u32) -> Resul
     let dir = racine(journal)?;
     let jours = jours.clamp(reglages::RETENTION_MIN, reglages::RETENTION_MAX);
     super::bloquant(move || {
-        reglages::ecrire(
-            &dir,
-            &reglages::Reglages {
-                retention_jours: jours,
-            },
-        )
-        .map_err(|e| format!("{e:#}"))?;
+        // Relire d'abord : `journal.yaml` porte aussi la classification, qui
+        // ne doit pas revenir éteinte parce qu'on change la durée.
+        let mut r = reglages::lire(&dir);
+        r.retention_jours = jours;
+        reglages::ecrire(&dir, &r).map_err(|e| format!("{e:#}"))?;
         Ok(reglages::lire(&dir).retention_jours)
     })
     .await
@@ -130,6 +131,36 @@ pub(crate) async fn retention_de(journal: &JournalSessions, jours: u32) -> Resul
 #[tauri::command]
 pub async fn journal_retention<R: Runtime>(app: AppHandle<R>, jours: u32) -> Result<u32, String> {
     retention_de(&app.state::<JournalSessions>(), jours).await
+}
+
+/// Allume ou éteint les timbres de classification (conception, 6.14) et
+/// rend l'état écrit. Le rappel (réservé aux personnes autorisées, sur un
+/// système homologué) est confirmé dans la page avant l'appel ; la
+/// génération, elle, refuse Secret et Très Secret tant que le réglage est
+/// éteint, quoi que la page envoie.
+pub(crate) async fn classification_de(
+    journal: &JournalSessions,
+    activer: bool,
+) -> Result<bool, String> {
+    let dir = racine(journal)?;
+    super::bloquant(move || {
+        let mut r = reglages::lire(&dir);
+        r.classification_activee = activer;
+        reglages::ecrire(&dir, &r).map_err(|e| format!("{e:#}"))?;
+        if activer {
+            tracing::info!("journal : timbres de classification activés");
+        }
+        Ok(reglages::lire(&dir).classification_activee)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn journal_classification<R: Runtime>(
+    app: AppHandle<R>,
+    activer: bool,
+) -> Result<bool, String> {
+    classification_de(&app.state::<JournalSessions>(), activer).await
 }
 
 /// Le fichier choisi dans la boîte native d'enregistrement (`sauver`) ou
@@ -393,6 +424,38 @@ pub async fn journal_session_cmd(
     let journal = journal_de(&state, id)?;
     crate::journal_session::noter_commande(&journal, &ligne, cwd.as_deref());
     Ok(())
+}
+
+/// Ce que dit un repère dont le titre est vide une fois rogné.
+pub const REPERE_VIDE: &str = "le titre du repère est vide";
+
+/// Note le repère `titre` dans le journal de l'onglet.
+///
+/// # Errors
+/// [`REPERE_VIDE`], ou l'onglet n'enregistre pas (plus).
+pub(crate) fn repere_dans(journal: &JournalOnglet, titre: &str) -> Result<(), String> {
+    if titre.chars().all(|c| c.is_whitespace() || c.is_control()) {
+        return Err(REPERE_VIDE.to_owned());
+    }
+    if crate::journal_session::noter_repere(journal, titre) {
+        Ok(())
+    } else {
+        Err(crate::journal_session::ONGLET_NON_ENREGISTRE.to_owned())
+    }
+}
+
+/// Ctrl+Maj+M : un repère dans le journal de l'onglet `id_onglet`, le titre
+/// des étapes qui suivent dans les documents (conception, 6.3). File
+/// d'attente seulement, aucune E/S.
+#[tauri::command]
+pub async fn journal_repere(
+    state: tauri::State<'_, SessionStore>,
+    id_onglet: u64,
+    titre: String,
+) -> Result<(), String> {
+    let journal =
+        journal_de(&state, id_onglet).map_err(|_| format!("{ONGLET_INCONNU} ({id_onglet})"))?;
+    repere_dans(&journal, &titre)
 }
 
 /// Le code de retour de la dernière commande de l'onglet `id` (OSC 133 `D`).

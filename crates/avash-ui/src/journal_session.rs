@@ -207,6 +207,7 @@ fn taille(e: &Evenement) -> usize {
         Evenement::In { data, .. } | Evenement::Out { data, .. } => data.len() + 64,
         Evenement::Cmd { line, cwd, .. } => line.len() + cwd.as_ref().map_or(0, String::len) + 64,
         Evenement::Note { text, .. } => text.len() + 64,
+        Evenement::Marker { ts, title, .. } => ts.len() + title.len() + 64,
         Evenement::Meta {
             host,
             alias,
@@ -604,6 +605,37 @@ pub(crate) fn noter_commande(journal: &JournalOnglet, ligne: &str, cwd: Option<&
             cwd: cwd.and_then(|c| morceaux(c).next()).map(str::to_owned),
         });
     }
+}
+
+/// Longueur maximale d'un titre de repère, en caractères : un titre, pas un
+/// collage (un front fautif ou un collage par erreur ne remplit pas la file).
+pub const REPERE_MAX: usize = 200;
+
+/// Un repère posé à la main (Ctrl+Maj+M) : le titre des étapes qui suivent
+/// dans les documents (conception, 6.3 et 6.8). Rogné (blancs, touches de
+/// contrôle remplacées par une espace) et borné à [`REPERE_MAX`] caractères ;
+/// sans E/S, comme [`noter_commande`]. Rend `false` si l'onglet n'enregistre
+/// pas, ou si le titre est vide une fois rogné.
+pub(crate) fn noter_repere(journal: &JournalOnglet, titre: &str) -> bool {
+    let propre: String = titre
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let propre: String = propre.trim().chars().take(REPERE_MAX).collect();
+    let propre = propre.trim_end();
+    if propre.is_empty() {
+        return false;
+    }
+    let mut garde = journal.verrou();
+    let Some(v) = garde.as_mut() else {
+        return false;
+    };
+    let t = millis_depuis(v.depart);
+    v.mettre(Evenement::Marker {
+        t,
+        ts: journal::ts_iso(SystemTime::now()),
+        title: propre.to_owned(),
+    })
 }
 
 /// Le code de retour de la dernière commande (OSC 133 `D`).
@@ -1221,6 +1253,17 @@ impl JournalSessions {
         let mut rx = self.generation.clone();
         let g = rx.wait_for(Option::is_some).await.ok()?;
         g.clone()
+    }
+}
+
+/// Le répertoire où relire les sessions sous `provenance` : la racine du
+/// journal, ou, sous clé éphémère, le répertoire voisin des sessions de ce
+/// lancement (les seules que cette clé relit).
+pub(crate) fn repertoire_des_sessions(dir: &Path, provenance: Provenance) -> PathBuf {
+    if provenance == Provenance::Ephemere {
+        repertoire_ephemere(dir)
+    } else {
+        dir.to_owned()
     }
 }
 
