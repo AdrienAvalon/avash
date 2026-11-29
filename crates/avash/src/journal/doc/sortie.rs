@@ -8,7 +8,8 @@
 
 use super::nettoyage::Profil;
 use super::rendu::DocumentRendu;
-use crate::journal::export_asciicast::{ecrire_archive_chiffree, verifier_phrase_archive};
+use crate::journal::export_asciicast::{ecrire_archive_chiffree_neuve, verifier_phrase_archive};
+use crate::journal::format::synchroniser_repertoire;
 use anyhow::{bail, Context as _, Result};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -49,10 +50,19 @@ pub fn assainir_nom(nom: &str) -> String {
         sortie.pop();
     }
     if sortie.is_empty() {
-        "document".to_owned()
-    } else {
-        sortie
+        return "document".to_owned();
     }
+    // Noms réservés de Windows (radical avant le premier point, sans casse) :
+    // `CON.md` y désigne la console, pas un fichier.
+    let radical = sortie.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserve = matches!(radical.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (radical.len() == 4
+            && (radical.starts_with("COM") || radical.starts_with("LPT"))
+            && matches!(radical.as_bytes()[3], b'1'..=b'9'));
+    if reserve {
+        sortie.insert(0, '_');
+    }
+    sortie
 }
 
 /// Le nom proposé par défaut : `AAAA-MM-JJ-intervention-<machines>-<profil>`,
@@ -87,7 +97,7 @@ pub fn nom_par_defaut(date: &str, machines: &[String], profil: Profil) -> String
 fn nom_image(chemin: &str) -> Result<&str> {
     let simple = chemin
         .strip_prefix("images/")
-        .filter(|n| !n.is_empty() && *n != "." && *n != ".." && !n.contains(['/', '\\', '\0']))
+        .filter(|n| !n.is_empty() && *n != "." && *n != ".." && !n.contains(['/', '\\', '\0', ':']))
         .with_context(|| format!("nom d'image invalide : {chemin:?}"))?;
     Ok(simple)
 }
@@ -138,6 +148,8 @@ pub fn ecrire_dossier(parent: &Path, nom: &str, doc: &DocumentRendu) -> Result<P
         .collect::<Result<_>>()?;
     let dossier = parent.join(&nom);
     creer_dossier(&dossier)?;
+    // La création du dossier doit survivre à une coupure, comme son contenu.
+    synchroniser_repertoire(parent);
     let resultat = (|| {
         creer_fichier(&dossier.join(format!("{nom}.md")), doc.md.as_bytes())?;
         if !images.is_empty() {
@@ -158,22 +170,24 @@ pub fn ecrire_dossier(parent: &Path, nom: &str, doc: &DocumentRendu) -> Result<P
 
 /// Écrit l'audit dans une archive chiffrée (`audit.md` et `images/…`),
 /// construite en mémoire : rien de l'audit ne touche le disque en clair.
-/// Refuse d'écraser un fichier existant.
+/// Refuse d'écraser un fichier existant ; le dossier parent doit exister
+/// (il n'est pas créé).
 ///
 /// # Errors
-/// Phrase trop courte, `chemin` existant, nom d'image invalide, écriture refusée.
+/// Phrase trop courte, `chemin` existant, parent absent, nom d'image
+/// invalide, écriture refusée.
 pub fn ecrire_audit(chemin: &Path, doc: &DocumentRendu, phrase: &str) -> Result<()> {
     verifier_phrase_archive(phrase)?;
     for (n, _) in &doc.images {
         nom_image(n)?;
     }
-    // `ecrire_archive_chiffree` écrit par renommage, qui remplace : le refus
-    // est donc ici. Une fenêtre de course reste entre le test et le
-    // renommage ; le chemin vient d'une boîte native, pas d'un tiers.
+    // Simple message clair en amont : le refus réel est le `create_new` de
+    // `ecrire_archive_chiffree_neuve`, sans fenêtre de course (et un lien
+    // symbolique, même pendant, n'est jamais suivi).
     if std::fs::symlink_metadata(chemin).is_ok() {
         bail!("{} existe déjà : rien n'est écrasé", chemin.display());
     }
     let mut fichiers: Vec<(&str, &[u8])> = vec![("audit.md", doc.md.as_bytes())];
     fichiers.extend(doc.images.iter().map(|(n, c)| (n.as_str(), c.as_slice())));
-    ecrire_archive_chiffree(chemin, &fichiers, phrase)
+    ecrire_archive_chiffree_neuve(chemin, &fichiers, phrase)
 }
