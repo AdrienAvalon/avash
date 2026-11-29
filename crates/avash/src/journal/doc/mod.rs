@@ -12,6 +12,7 @@ pub mod mentions;
 pub mod modele;
 pub mod nettoyage;
 pub mod rendu;
+pub mod sortie;
 mod textes;
 
 #[cfg(test)]
@@ -26,3 +27,5 @@ mod tests_modele;
 mod tests_nettoyage;
 #[cfg(test)]
 mod tests_rendu;
+#[cfg(test)]
+mod tests_sortie;
