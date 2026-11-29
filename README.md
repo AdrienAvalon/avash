@@ -19,7 +19,7 @@ seule application, qui lit votre `~/.ssh/config` tel quel.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-rapport-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2759%20verts-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2782%20verts-brightgreen.svg)](docs/qualite.md)
 [![Couverture](https://img.shields.io/badge/couverture-84%25%20des%20lignes-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20attrap%C3%A9s-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -215,9 +215,11 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   marques), une **doc client** relue élément par élément avant d'être écrite,
   et un **audit** complet qui ne sort que dans une archive zip chiffrée. Les
   fautes de frappe corrigées et les doublons sont retirés, un repère posé par
-  `Ctrl+Maj+M` ouvre une étape, et ni la procédure ni la doc client ne
-  portent un mot de passe tapé ou un secret affiché par le serveur (masquage
-  heuristique, limites écrites dans [SECURITY.md](SECURITY.md)). Mentions
+  `Ctrl+Maj+M` ouvre une étape. Dans la procédure et la doc client, les mots
+  de passe tapés et les secrets affichés par le serveur sont masqués par des
+  heuristiques, qui ont leurs limites (écrites dans
+  [SECURITY.md](SECURITY.md)) : la doc client se relit avant d'être écrite,
+  la procédure aussi sur demande. Mentions
   Diffusion Restreinte, Spécial France ou texte libre ; Secret et Très Secret
   derrière un réglage, selon l'IGI 1300.
 - **Accessible** : navigation complète au clavier, contrastes vérifiés par
@@ -287,18 +289,18 @@ signaler une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**2759 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
+**2782 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
 conformité contre de vrais serveurs xrdp comprise) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 797 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 287 | commandes, magasin de sessions, clavier |
+| Cœur Rust et intégration contre un vrai sshd | 809 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 290 | commandes, magasin de sessions, clavier |
 | Processus RDP | 253 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements réels, fuzzing par mutation |
 | Serveurs de test | 33 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Paquets IronRDP et vnc-rs portés | 647 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Front (Vitest) | 648 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 94 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Front (Vitest) | 655 | logique pure, keysyms VNC, traductions |
+| Bout en bout (WebdriverIO) | 95 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 Plus `clippy` strict en debug et en release, ESLint, stylelint, knip, `cargo
 audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, le Scorecard de l'OpenSSF,

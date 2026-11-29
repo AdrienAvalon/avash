@@ -31,7 +31,7 @@
 use super::journal_session::{avec_extension, motif, CHEMIN_NON_ABSOLU};
 use crate::journal_session::{repertoire_des_sessions, JournalSessions, JOURNAL_INDISPONIBLE};
 use avash::journal::cles::{JeuDeCles, Provenance};
-use avash::journal::doc::lecture::{choisir, lister_annulable};
+use avash::journal::doc::lecture::{choisir, lister_recouvrant_annulable};
 use avash::journal::doc::mentions::{ChampsClassification, Classification, Mentions, Protection};
 use avash::journal::doc::modele::{etapes, SessionEtapes};
 use avash::journal::doc::nettoyage::Profil;
@@ -258,10 +258,14 @@ fn auteur_systeme() -> String {
         .unwrap_or_default()
 }
 
+/// Jusqu'où avant la période on cherche une session encore active : un mois,
+/// comme le journal des commandes.
+const RETOUR_MAX: Duration = Duration::from_hours(30 * 24);
+
 /// La dernière demande de liste de la fenêtre « Générer une doc ».
 static DEMANDE_SESSIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Les sessions dont l'ouverture tombe dans `[de_ms, a_ms]`.
+/// Les sessions qui recouvrent `[de_ms, a_ms]`.
 #[cfg(test)]
 pub(crate) async fn sessions_de(
     journal: &JournalSessions,
@@ -290,12 +294,16 @@ pub(crate) async fn sessions_de_avec(
     super::bloquant(move || {
         let de = UNIX_EPOCH + Duration::from_millis(de_ms);
         let a = UNIX_EPOCH + Duration::from_millis(a_ms);
-        let resumes = lister_annulable(
+        // Les sessions qui **recouvrent** la période, pas seulement celles
+        // qui s'y ouvrent : un SSH ouvert hier et encore actif aujourd'hui a
+        // des commandes dans la journée (relecture de la tâche 8).
+        let resumes = lister_recouvrant_annulable(
             &repertoire_des_sessions(&dir, provenance),
             &jeu,
             provenance,
             de,
             a,
+            RETOUR_MAX,
             &continuer,
         )
         .map_err(|e| format!("{e:#}"))?;

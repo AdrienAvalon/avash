@@ -57,6 +57,10 @@ describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
     // utilisateur les écarte d'un clic ; le scénario les retire.
     await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
     await poserLaPhraseDuJournalSiBesoin();
+    // Ce fichier tourne sous la panne simulée du trousseau
+    // (TROUSSEAU_DES_SPECS, wdio.conf.js) : la phrase se pose toujours, et le
+    // vrai trousseau de la machine n'est jamais touché.
+    expect(phrasePosee).toBe(true);
     await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
     const option = await $("#param-ctrl");
     if (!(await option.isSelected())) await option.click();
