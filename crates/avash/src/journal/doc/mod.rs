@@ -10,6 +10,8 @@ pub mod masquage;
 pub mod mentions;
 pub mod modele;
 pub mod nettoyage;
+pub mod rendu;
+mod textes;
 
 #[cfg(test)]
 mod tests_lecture;
@@ -21,3 +23,5 @@ mod tests_mentions;
 mod tests_modele;
 #[cfg(test)]
 mod tests_nettoyage;
+#[cfg(test)]
+mod tests_rendu;

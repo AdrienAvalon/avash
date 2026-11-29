@@ -192,6 +192,23 @@ pub struct SessionEtapes {
     pub resume: ResumeSession,
     pub etapes: Vec<Etape>,
     pub plages_secretes: Vec<PlageSecrete>,
+    /// Le texte tapé de chaque plage qui tombe dans les `in` relus, dans
+    /// l'ordre des plages : **pour l'audit seulement**, qui relève les
+    /// secrets saisis tels qu'enregistrés (le mot de passe tapé à `sudo`
+    /// n'est dans aucune étape). La procédure et la doc client ne le lisent
+    /// jamais.
+    pub saisies_secretes: Vec<SaisieSecrete>,
+}
+
+/// Un secret tapé, en clair, effacé de la mémoire à la libération.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaisieSecrete {
+    /// L'heure de son premier `in`, en millisecondes depuis l'ouverture.
+    pub t: u64,
+    pub origine: OrigineSecret,
+    /// Les octets de la plage tels qu'enregistrés (UTF-8 approché), touches
+    /// de contrôle comprises : l'audit les montre bruts.
+    pub texte: Zeroizing<String>,
 }
 
 /// Les plages que le détecteur trouve en rejouant les `in` et `out` de la
@@ -301,6 +318,11 @@ fn marquer_fins_de_ligne(entrees: &mut [Entree<'_>]) {
 /// qu'elle couvre, découpé en lignes éditées, et les événements où son écho
 /// a pu paraître.
 struct Secret {
+    /// L'heure du premier `in` de la plage.
+    t: u64,
+    origine: OrigineSecret,
+    /// Les octets de la plage, bruts (pour l'audit).
+    brut: Zeroizing<String>,
     rangs: Range<usize>,
     textes: Vec<Zeroizing<String>>,
     zone: Range<usize>,
@@ -398,6 +420,9 @@ fn couvrir(
     }
     let rangs = debut..fin;
     Some(Secret {
+        t: entrees[debut].t,
+        origine: plage.origine,
+        brut: Zeroizing::new(String::from_utf8_lossy(&octets).into_owned()),
         zone: zone_d_echo(evenements, entrees, &rangs),
         rangs,
         textes,
@@ -873,7 +898,20 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         resume: session.resume.clone(),
         etapes,
         plages_secretes: plages,
+        saisies_secretes: saisies(&secrets),
     }
+}
+
+/// Le texte tapé de chaque secret, pour l'audit.
+fn saisies(secrets: &[Secret]) -> Vec<SaisieSecrete> {
+    secrets
+        .iter()
+        .map(|s| SaisieSecrete {
+            t: s.t,
+            origine: s.origine,
+            texte: s.brut.clone(),
+        })
+        .collect()
 }
 
 /// Règle 2 : une étape dont la commande, la sortie ou le titre montre le

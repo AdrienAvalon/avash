@@ -399,6 +399,7 @@ async fn les_plages_relues_sont_celles_du_journal_vivant() {
             hote: "127.0.0.1".into(),
             utilisateur: COMPTE_TERMINAL.into(),
             alias: String::new(),
+            decalage_min: None,
             etat: r.etat.clone(),
         },
         evenements: r.evenements.clone(),

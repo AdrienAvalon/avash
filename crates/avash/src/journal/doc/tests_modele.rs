@@ -23,6 +23,7 @@ fn resume(alias: &str) -> ResumeSession {
         hote: "srv".into(),
         utilisateur: "ada".into(),
         alias: alias.into(),
+        decalage_min: None,
         etat: Etat::Intacte,
     }
 }
