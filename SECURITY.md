@@ -850,10 +850,11 @@ d'URL qui contient un `@`, un `/` ou un `"` non encodés ; un mot de passe de
 `htpasswd -b` qui contient un opérateur du shell sans guillemets ;
 `COMMAND=mysql -p…` sans chemin, ou `COMMAND=…` qui n'est pas en tête de
 commande (le journal de `sudo` écrit le chemin absolu en tête de son
-champ, c'est ce cas-là qui est couvert) ; dans la chaîne d'un lanceur
-poursuivie sur la ligne suivante, seules les reprises `'\''` et `'"'"'` sont
-reconnues (une autre façon de recoller la chaîne, `'…'$'…'` par exemple, la
-ferme au premier guillemet) ; la poursuite d'une valeur secrète entre
+champ, c'est ce cas-là qui est couvert) ; entre apostrophes, seules les
+apostrophes échappées `''` (YAML), `'\''` et `'"'"'` (shell) sont reconnues
+comme intérieures, sur une ligne comme d'une ligne à l'autre (une autre
+façon de recoller la chaîne, `'…'$'…'` par exemple, la ferme au premier
+guillemet) ; la poursuite d'une valeur secrète entre
 guillemets se décide par la place du guillemet ouvert dans la ligne, et
 quand un autre secret masqué la précède, elle a lieu par défaut. Le texte que le serveur affiche (sortie, répertoire
 annoncé par OSC 7) n'est pas fiable : un serveur hostile peut cacher ou

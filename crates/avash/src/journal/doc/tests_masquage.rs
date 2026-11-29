@@ -1252,3 +1252,35 @@ fn banc_ligne_enorme() {
     );
     assert!(duree < std::time::Duration::from_millis(200), "{duree:?}");
 }
+
+/// Vague 5 : dans une valeur entre apostrophes, une apostrophe échappée
+/// (`''` de YAML, `'\''` et `'"'"'` du shell) n'est pas la fin de la valeur,
+/// qu'un lanceur l'ouvre ou non. `password: 'don''t panic now'` montrait
+/// `•••• panic now'` (depuis avant la vague 1).
+#[test]
+fn une_apostrophe_echappee_ne_ferme_pas_une_valeur_entre_apostrophes() {
+    for l in [
+        "password: 'don''t panic now'",
+        "password: 'it''s a hidden phrase'",
+        "export PASS='it'\\''s a hidden phrase'",
+        "export PASS='it'\"'\"'s a hidden phrase'",
+    ] {
+        let s = un(l);
+        for mot in ["panic", "hidden", "phrase"] {
+            assert!(!s.contains(mot), "{l:?} → {s:?}");
+        }
+    }
+    for (l1, l2) in [
+        ("password: 'my pass", "phrase it''s hidden word'"),
+        ("export PASS='my pass", "phrase it'\\''s hidden word'"),
+    ] {
+        let s = masquer_sortie(&lignes(&[l1, l2, "fin"]));
+        assert!(!s[1].contains("hidden") && !s[1].contains("word"), "{s:?}");
+        assert_eq!(s[2], "fin", "{s:?}");
+    }
+    // Ce qui reste lisible le reste.
+    assert_eq!(un("password: 'ok'"), format!("password: '{MASQUE}'"));
+    let s = un("password: 'a' 'b'");
+    assert!(s.starts_with(&format!("password: '{MASQUE}'")), "{s:?}");
+    assert_eq!(un("x: 'a' 'b'"), "x: 'a' 'b'");
+}
