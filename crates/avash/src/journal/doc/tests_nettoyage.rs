@@ -89,7 +89,10 @@ fn echec_sans_reprise_va_dans_les_problemes_avec_cinq_lignes() {
     let n = nettoyer(&e, Profil::Procedure);
     assert_eq!(commandes(&n.etapes), ["uptime"]);
     assert_eq!(n.problemes.len(), 1);
-    assert_eq!(n.problemes[0].sortie.len(), 5);
+    assert_eq!(n.problemes[0].sortie.len(), 6);
+    assert_eq!(n.problemes[0].sortie[0], "… 4 lignes omises");
+    assert_eq!(n.problemes[0].sortie[1], "ligne 5");
+    assert_eq!(n.problemes[0].sortie[5], "ligne 9");
     assert_eq!(n.omises, 0);
 }
 
@@ -177,4 +180,59 @@ fn les_reperes_sont_toujours_gardes() {
     );
     assert_eq!(n.etapes.len(), 3);
     assert_eq!(n.etapes[1].repere.as_deref(), Some("Installation"));
+}
+
+#[test]
+fn les_commandes_composees_ne_sont_pas_de_la_consultation() {
+    let e = [
+        cmd(1, "cd /x && make", 0),
+        cmd(2, "ls > f", 0),
+        cmd(3, "ls; rm -rf build", 0),
+        cmd(4, "cat f | sh", 0),
+        cmd(5, "ls $(pwd)", 0),
+        cmd(6, "ls", 0),
+    ];
+    let n = nettoyer(&e, Profil::Client);
+    assert_eq!(n.etapes.len(), 5);
+    assert_eq!(n.omises, 1);
+}
+
+#[test]
+fn deux_machines_ne_fusionnent_pas_et_ne_se_reprennent_pas() {
+    let mut b = cmd(2, "make", 0);
+    b.machine = "autre".into();
+    let n = nettoyer(&[cmd(1, "make", 0), b.clone()], Profil::Procedure);
+    assert_eq!(n.etapes.len(), 2);
+    let mut b2 = cmd(2, "systemctl status x", 0);
+    b2.machine = "autre".into();
+    let n = nettoyer(&[cmd(1, "systemctl status x", 1), b2], Profil::Procedure);
+    assert_eq!(n.problemes.len(), 1);
+    assert_eq!(n.etapes.len(), 1);
+}
+
+#[test]
+fn sans_127_le_meme_programme_ne_suffit_pas() {
+    let e = [
+        cmd(1, "rsync -a /source/un /dest/un", 23),
+        cmd(2, "rsync --delete --dry-run /autre/chemin /ailleurs", 0),
+    ];
+    let n = nettoyer(&e, Profil::Procedure);
+    assert_eq!(n.problemes.len(), 1);
+    let e = [
+        cmd(1, "rsync -a /source/un /dest/un", 127),
+        cmd(2, "rsync --delete --dry-run /autre/chemin /ailleurs", 0),
+    ];
+    let n = nettoyer(&e, Profil::Procedure);
+    assert_eq!(n.problemes.len(), 0);
+}
+
+#[test]
+fn une_etape_secrete_coupe_les_doublons() {
+    let mut secret = cmd(2, "mysql -pHUNTER2", 0);
+    secret.retiree_secret = true;
+    let n = nettoyer(
+        &[cmd(1, "make", 0), secret, cmd(3, "make", 0)],
+        Profil::Procedure,
+    );
+    assert_eq!(n.etapes.len(), 2);
 }
