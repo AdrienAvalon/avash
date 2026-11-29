@@ -26,6 +26,8 @@ pub(super) const FR: &[(&str, &str)] = &[
     ("entete.machines", "Machines"),
     ("entete.auteur", "Auteur"),
     ("entete.chronologie", "Chronologie"),
+    ("entete.omises", "Étapes omises"),
+    ("entete.omises_secret", "{n}, dont {s} parce qu'elles touchent un secret"),
     (
         "audit.avertissement",
         "Attention : ce document contient des secrets en clair, ne pas diffuser.",
@@ -99,6 +101,8 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("entete.machines", "Machines"),
     ("entete.auteur", "Author"),
     ("entete.chronologie", "Timeline"),
+    ("entete.omises", "Steps left out"),
+    ("entete.omises_secret", "{n}, including {s} because they touch a secret"),
     (
         "audit.avertissement",
         "Warning: this document contains secrets in clear text, do not distribute.",

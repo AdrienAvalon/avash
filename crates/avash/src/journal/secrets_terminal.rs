@@ -150,6 +150,8 @@ enum Pas {
     Restaure,
     /// Curseur reculé de `n` colonnes (`ESC[nD`).
     Gauche(usize),
+    /// Curseur avancé de `n` colonnes (`ESC[nC`).
+    Droite(usize),
     /// Positionnement absolu du curseur (`CSI H`, `f`, `d`, `G`).
     Absolu,
 }
@@ -229,6 +231,7 @@ impl Echappement {
                             's' if !self.decoree => Pas::Sauve,
                             'u' if !self.decoree => Pas::Restaure,
                             'D' => Pas::Gauche(self.param.max(1)),
+                            'C' => Pas::Droite(self.param.max(1)),
                             'H' | 'f' | 'd' | 'G' => Pas::Absolu,
                             _ => Pas::Sequence,
                         };
@@ -352,6 +355,12 @@ impl DetecteurSecrets {
                 Pas::Gauche(n) => {
                     if !self.sauvegarde && !self.deplace {
                         self.reculer(n);
+                    }
+                    continue;
+                }
+                Pas::Droite(n) => {
+                    if !self.sauvegarde && !self.deplace {
+                        self.avancer_apres_cr(n);
                     }
                     continue;
                 }
@@ -507,6 +516,27 @@ impl DetecteurSecrets {
             }
             self.affichage.drain(..coupe);
         }
+    }
+
+    /// `CSI n C` juste après un CR : le curseur revient sur la ligne que le CR
+    /// a quittée, sans l'effacer. fish replace ainsi son curseur après chaque
+    /// redessin (CR, puis avancer jusqu'à la fin du texte tapé, la suggestion
+    /// grisée restant à droite) : la ligne affichée redevient ses `n`
+    /// premiers caractères, ce qui est à gauche du curseur. Prendre ce CR
+    /// pour un effacement faisait de toute commande tapée sous fish un secret
+    /// sans écho (signalé par le mainteneur sur la 0.18.0). Seul ce qui était
+    /// déjà affiché revient : un texte jamais écrit ne peut pas en sortir.
+    /// Ailleurs (curseur déjà au bout de la ligne), l'avance ne change rien
+    /// au texte, comme avant.
+    fn avancer_apres_cr(&mut self, n: usize) {
+        if !self.affichage.is_empty() || self.avant_cr.is_empty() {
+            return;
+        }
+        let mut ligne = std::mem::take(&mut self.avant_cr);
+        if let Some((coupe, _)) = ligne.char_indices().nth(n) {
+            ligne.truncate(coupe);
+        }
+        self.affichage = ligne;
     }
 
     fn reculer(&mut self, n: usize) {
@@ -1739,5 +1769,141 @@ mod tests {
         let plages = d.fin();
         assert_eq!(plages.len(), 1);
         assert_eq!((plages[0].from_byte, plages[0].to_byte), (5, 9));
+    }
+
+    /// Rejoue des frappes et des sorties (`true` : frappe) ; rend les
+    /// plages, `fin` comprise.
+    fn rejouer(pas: &[(bool, &str)]) -> Vec<PlageSecrete> {
+        let mut d = DetecteurSecrets::new();
+        let mut plages = Vec::new();
+        for (seq, &(frappe, data)) in pas.iter().enumerate() {
+            if frappe {
+                plages.extend(d.entree(seq as u64, data));
+            } else {
+                plages.extend(d.sortie(data));
+            }
+        }
+        plages.extend(d.fin());
+        plages
+    }
+
+    /// Octets exacts de fish 4.9.3 (pty 100 colonnes, configuration par
+    /// défaut) pour `cd /var/log` puis `ls -la` tapés lettre à lettre : fish
+    /// redessine après chaque frappe, puis replace le curseur par CR suivi de
+    /// `CSI n C` (avancer de n colonnes) ; la suggestion grisée (`/`, `1 `)
+    /// s'écrit après le curseur. Le détecteur prenait ce CR pour un
+    /// effacement de la ligne et ignorait `CSI C` : la ligne affichée restait
+    /// vide ou réduite à la dernière lettre, l'écho n'était jamais vu, et une
+    /// commande tapée sous fish passait pour un mot de passe tapé sans écho.
+    /// Signalé par le mainteneur sur la 0.18.0 : `cd /var/log` et `ls -la`
+    /// absents de la procédure (étapes retirées comme secrètes, sans mention).
+    const FISH_CD_VAR_LOG: &[(bool, &str)] = &[
+        (false, "\x1b[K\x1b]133;A;click_events=1\x1b\\\x1b[34m~\r\n\x1b[35m\u{276f}\x1b[m \x1b]133;B\x1b\\\x1b[K\r\x1b[2C"),
+        (true, "c"),
+        (false, "c\r\x1b[3C"),
+        (false, "\x08\x1b[91mc\x1b[39m\r\x1b[3C"),
+        (false, "\x1b[90m++ \x1b[39m\r\x1b[3C"),
+        (true, "d"),
+        (false, "\x1b[91md\x1b[39m\x1b[K\r\x1b[4C"),
+        (false, "\x1b[2Dcd\r\x1b[4C"),
+        (false, "\x1b[90m \x1b[39m\r\x1b[4C"),
+        (true, " "),
+        (false, " \r\x1b[5C"),
+        (false, "\x08 \r\x1b[5C"),
+        (true, "/"),
+        (false, "/\r\x1b[6C"),
+        (false, "\x08\x1b[36;4m/\x1b[39;24m\r\x1b[6C"),
+        (false, "\x1b[90mbin/\x1b[39m\r\x1b[6C"),
+        (true, "v"),
+        (false, "\x1b[36;4mv\x1b[39;24m\x1b[K\r\x1b[7C"),
+        (false, "\x1b[90mar/\x1b[39m\r\x1b[7C"),
+        (true, "a"),
+        (false, "\x1b[36;4ma\x1b[90;24mr/\x1b[39m\r\x1b[8C"),
+        (true, "r"),
+        (false, "\x1b[36;4mr\x1b[90;24m/\x1b[39m\r\x1b[9C"),
+        (true, "/"),
+        (false, "\x1b[36;4m/\x1b[39;24m\r\x1b[10C"),
+        (false, "\x1b[90mcache/\x1b[39m\r\x1b[10C"),
+        (true, "l"),
+        (false, "\x1b[36;4ml\x1b[39;24m\x1b[K\r\x1b[11C"),
+        (false, "\x1b[90mib/\x1b[39m\r\x1b[11C"),
+        (true, "o"),
+        (false, "\x1b[36;4mo\x1b[39;24m\x1b[K\r\x1b[12C"),
+        (false, "\x1b[90mcal/\x1b[39m\r\x1b[12C"),
+        (true, "g"),
+        (false, "\x1b[36;4mg\x1b[39;24m\x1b[K\r\x1b[13C"),
+        (false, "\x1b[90m/\x1b[39m\r\x1b[13C"),
+        (true, "\r"),
+        (false, "\x1b[?2004l\x1b[?2031l\x1b[>4;0m\x1b>"),
+        (false, "\x1b[K\r\x1b[13C\r\n\x1b[m"),
+        (false, "\x1b]133;C;cmdline_url=cd%20/var/log\x1b\\"),
+        (false, "\x1b]0;~: cd /var/log - cd\x1b\\\x1b[m\r"),
+        (false, "\x1b]7;file://localhost/var/log\x07"),
+        (false, "\x1b]133;D;0\x1b\\\x1b[?25h\x1b[2m\u{23ce}\x1b[m   \r\u{23ce} \r\x1b[K"),
+        (false, "\r\x1b[K\r\n"),
+        (false, "\x1b[K\x1b]133;A;click_events=1\x1b\\\x1b[34m/var/log\r\n\x1b[35m\u{276f}\x1b[m \x1b]133;B\x1b\\\x1b[K\r\x1b[2C"),
+        (true, "l"),
+        (false, "l\r\x1b[3C"),
+        (false, "\x1b[90ms\x1b[39m\r\x1b[3C\x08\x1b[91ml\x1b[90ms\x1b[39m\r\x1b[3C"),
+        (true, "s"),
+        (false, "\x1b[91ms\x1b[39m\r\x1b[4C\r\x1b[4C"),
+        (false, "\x1b[2Dls\r\x1b[4C"),
+        (true, " "),
+        (false, " \r\x1b[5C"),
+        (false, "\x08 \r\x1b[5C"),
+        (true, "-"),
+        (false, "-\r\x1b[6C"),
+        (false, "\x08\x1b[36m-\x1b[39m\r\x1b[6C"),
+        (false, "\x1b[90m1 \x1b[39m\r\x1b[6C"),
+        (true, "l"),
+        (false, "\x1b[36ml\x1b[39m\x1b[K\r\x1b[7C"),
+        (false, "\x1b[90m1 \x1b[39m\r\x1b[7C"),
+        (true, "a"),
+        (false, "\x1b[36ma\x1b[39m\x1b[K\r\x1b[8C"),
+        (false, "\x1b[90m1 \x1b[39m\r\x1b[8C"),
+        (true, "\r"),
+        (false, "\x1b[?2004l\x1b[?2031l\x1b[>4;0m\x1b>"),
+        (false, "\x1b[K\r\x1b[8C\r\n\x1b[m"),
+        (false, "\x1b]133;C;cmdline_url=ls%20-la\x1b\\"),
+        (false, "total 10436\r\n-rw-rw----  1 root   utmp      0  1 nov.  00:53 btmp\r\n"),
+        (false, "\x1b]133;D;0\x1b\\\x1b[?25h"),
+        (false, "\x1b[K\x1b]133;A;click_events=1\x1b\\\x1b[34m/var/log\r\n\x1b[35m\u{276f}\x1b[m \x1b]133;B\x1b\\\x1b[K\r\x1b[2C"),
+        (true, "p"),
+    ];
+
+    #[test]
+    fn les_commandes_tapees_sous_fish_ne_sont_pas_des_secrets() {
+        let plages = rejouer(FISH_CD_VAR_LOG);
+        // La seule plage : `p`, tapé sans Entrée à la fermeture et jamais
+        // revenu en écho (le rejeu s'arrête là).
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].from_seq, FISH_CD_VAR_LOG.len() as u64 - 1);
+    }
+
+    #[test]
+    fn un_mot_de_passe_sans_echo_sous_fish_reste_un_secret() {
+        // Le replacement du curseur de fish (CR puis `CSI n C`) ne doit pas
+        // faire passer pour un écho ce qui n'a pas été affiché : un secret
+        // tapé à une invite inconnue, sans écho, reste marqué.
+        let plages = rejouer(&[
+            (
+                false,
+                "\x1b[35m\u{276f}\x1b[m \x1b]133;B\x1b\\\x1b[K\r\x1b[2C",
+            ),
+            (true, "./outil\r"),
+            (false, "\x1b[K\r\x1b[9C\r\n"),
+            (false, "Code : "),
+            (true, "h"),
+            (false, "\r\x1b[7C"),
+            (true, "u"),
+            (false, "\r\x1b[7C"),
+            (true, "\r"),
+            (false, "\r\nok\r\n"),
+            (true, "x"),
+        ]);
+        let secret: Vec<_> = plages.iter().filter(|p| p.from_seq == 4).collect();
+        assert_eq!(secret.len(), 1, "{plages:?}");
+        assert_eq!((secret[0].from_byte, secret[0].to_byte), (0, 2));
+        assert_eq!(secret[0].origine, OrigineSecret::NoEcho);
     }
 }
