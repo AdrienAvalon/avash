@@ -513,6 +513,10 @@ run "garde sshd windows (e2e)" "$ROOT" node --test scripts/tests/sshd-windows-ga
 # l'autre et, sur un poste où XDG_DATA_HOME est exporté, écrivent dans les
 # données réelles de l'utilisateur.
 run "isolation stockage web (e2e)" "$ROOT" node --test scripts/tests/e2e-isolation-stockage-web.mjs
+# Le harnais e2e ne touche jamais le vrai trousseau : AVASH_TROUSSEAU=memoire
+# dans ENV_APP, dérogations simulées seulement (la suite écrivait les clés du
+# journal des sessions dans le Secret Service du poste, 28 novembre 2026).
+run "trousseau simulé (e2e)" "$ROOT" node --test scripts/tests/e2e-trousseau-isole.mjs
 # La relance du pilote WebDriver doit vivre dans le LANCEUR (onWorkerStart), pas
 # dans beforeSession (processus de travail) : là-bas la poignée tauriDriver vaut
 # undefined et relances repart de zéro, si bien qu'un pilote orphelin gardait le
