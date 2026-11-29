@@ -285,6 +285,9 @@ describe("Générer une doc (SSH)", () => {
   // le document le dit.
   it("génère depuis une session encore ouverte : dite « en cours », sa dernière commande comprise", async () => {
     for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
+    // Où commence, dans ce que les terminaux ont écrit, la sortie de cette
+    // session (diagnostic d'échec ci-dessous).
+    const debutSortie = await browser.execute(() => (window.__sortiePty ?? "").length);
     await doubleCliquerHote("test-ssh");
     await attendreSessionLive();
     await attendreShellCalme();
@@ -358,7 +361,10 @@ describe("Générer une doc (SSH)", () => {
           ancienJournal: Object.keys(localStorage).filter((k) => k.includes("journal")).map((k) => `${k}=${localStorage.getItem(k)}`),
         };
       });
-      throw new Error(`« echo ${ouverte} » absente de la procédure ; capteurs : ${JSON.stringify(capteurs)} ; sessions : ${JSON.stringify(liste)} ; cœur : ${JSON.stringify(coeur)} ; procédure : ${md}`);
+      // La sortie brute de la session ouverte, séquences comprises : ce que
+      // le repérage des secrets a vu (ConPTY repeint l'écran à sa façon).
+      const sortie = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).slice(-12000), debutSortie);
+      throw new Error(`« echo ${ouverte} » absente de la procédure ; capteurs : ${JSON.stringify(capteurs)} ; sessions : ${JSON.stringify(liste)} ; cœur : ${JSON.stringify(coeur)} ; sortie : ${JSON.stringify(sortie)} ; procédure : ${md}`);
     }
     expect(md).toContain("Session en cours (ouverte à");
     await browser.keys("Escape");
