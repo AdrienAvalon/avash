@@ -115,7 +115,10 @@ Prises dans la conversation du 28 novembre 2026.
 | Quand enregistrer | **toujours**, toutes les sessions |
 | Périmètre d'un document | une intervention : période et sessions choisies, fusionnées par ordre chronologique, une section par machine |
 | Approche | journal de session unique (approche 2) |
-| Doublons, fautes de frappe, erreurs | nettoyés dans la procédure et la doc client, gardés dans l'audit |
+| Doublons, fautes de frappe, erreurs | nettoyage **optionnel** (case « Nettoyer ») : coupé par défaut pour la procédure, qui garde tout dans l'ordre, allumé par défaut pour la doc client ; l'audit garde tout (décision du 30 novembre 2026, qui remplace « nettoyés dans la procédure et la doc client ») |
+| Mots de passe dans la procédure | **en clair par défaut** (case « Inclure les mots de passe (en clair) », cochée, confirmée par une boîte native à chaque génération), risque exposé au mainteneur ; jamais dans la doc client, toujours masqués ou retirés (décision du 30 novembre 2026) |
+| Sorties | entières par défaut dans la procédure, tronquées par défaut dans la doc client (case « Sorties complètes », décision du 30 novembre 2026) |
+| Mentions | aucune par défaut, pour tous les documents (décision du 30 novembre 2026) |
 | Frappes RDP | gardées **aussi** dans la procédure, avec trois garde-fous : repérage automatique des mots de passe, raccourci « secret », relecture avant la doc client |
 | Captures d'écran | automatiques et « intelligentes », sans IA |
 | Document d'audit | complet, secrets en clair, **uniquement dans une archive chiffrée** par une phrase de passe (choix 1b) |
@@ -320,6 +323,16 @@ et faux négatifs connus, sont dans `crates/avash/src/journal/
 secrets_terminal.rs` et `SECURITY.md`. `from_seq` est le rang de l'événement
 `in` parmi les `in` de la session.
 
+*Décision du 30 novembre 2026* : la procédure inclut par défaut les mots
+de passe en clair (case « Inclure les mots de passe (en clair) », cochée) :
+les étapes qui touchent un secret restent, les sorties ne sont pas masquées,
+et la section « Secrets saisis » de l'audit y figure. Une boîte native le
+confirme à chaque génération ; la page seule ne peut pas l'accepter, ni
+relire une telle procédure (l'aperçu passerait par elle). La doc client ne
+l'accepte jamais : ses secrets restent masqués ou retirés, et chaque étape
+retirée est comptée dans « Étapes omises ». Le repérage de fish (CR suivi de
+`CSI n C`) est corrigé à la 0.18.1.
+
 **Injectés par Avash** (choix du constructeur) : un mot de passe du
 trousseau, un snippet marqué secret, une phrase de passe saisie dans une boîte
 d'Avash, ou le mot de passe RDP passé au processus RDP. Avash sait qu'il
@@ -488,7 +501,10 @@ unique**, `2026-11-28-intervention-srv-web-audit.zip`. Elle contient
 Une session interrompue par une autre machine reprend sous le titre de sa
 machine, avec l'heure. L'ordre chronologique global reste visible.
 
-**Nettoyage** (procédure et client ; l'audit garde tout, dans l'ordre) :
+**Nettoyage** (optionnel, décision du 30 novembre 2026 : case « Nettoyer »,
+coupée par défaut pour la procédure, qui garde alors tout dans l'ordre,
+échecs compris à leur place, et cochée par défaut pour la doc client ;
+l'audit garde tout, dans l'ordre) :
 - une ligne éditée (retours arrière, flèches) compte pour la ligne finale
   envoyée, celle qui est lue à l'écran ;
 - une commande en échec suivie, dans les 3 commandes, d'une commande proche
@@ -498,8 +514,12 @@ machine, avec l'heure. L'ordre chronologique global reste visible.
 - une commande en échec qui n'est pas suivie d'une reprise va dans
   « Problèmes rencontrés », avec un extrait de sa sortie ;
 - un collage multiligne fait une seule étape ;
-- les sorties sont tronquées : 20 lignes dans la procédure, avec la mention
-  « … N lignes omises », et 5 dans la doc client ;
+- sauf « Sorties complètes » (cochée par défaut pour la procédure, décochée
+  pour la doc client), les sorties sont tronquées : 20 lignes dans la
+  procédure, avec la mention « … N lignes omises », et 5 dans la doc client ;
+  ce réglage est indépendant du nettoyage ;
+- les étapes retirées (nettoyage ou secret) sont comptées dans l'en-tête,
+  « Étapes omises : N, dont M parce qu'elles touchent un secret » ;
 - les commandes de consultation pure (`ls`, `cd`, `pwd`, `clear`, `history`,
   `cat` sans redirection, `less`, `top`) sont gardées dans la procédure et
   retirées de la doc client ;
@@ -680,8 +700,10 @@ guide ANSSI-PG-075 (§ 5.4).
      haut seulement), cadre et police réglementaires, timbre de couverture
      avec sa phrase légale pour Secret et Très Secret, pagination « page n / N »,
      et la mention dans les métadonnées du fichier.
-5. **Valeurs par défaut** : Diffusion Restreinte pour l'audit et la procédure,
-   aucune mention pour la doc client ; classification désactivée.
+5. **Valeurs par défaut** : aucune mention, pour tous les documents
+   (décision du 30 novembre 2026 ; la Diffusion Restreinte l'était pour
+   l'audit et la procédure) ; classification désactivée. La Diffusion
+   Restreinte, le texte libre et la classification restent au choix.
 
 ### 6.15 Décisions de réalisation de la phase 1 qui guident la phase 2
 

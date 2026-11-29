@@ -9,7 +9,7 @@
 use super::lecture::{ResumeSession, SessionLue};
 use super::mentions::{ChampsClassification, Classification, Mentions, Protection};
 use super::modele::{etapes, Etape, SessionEtapes};
-use super::nettoyage::Profil;
+use super::nettoyage::{Profil, Reglage};
 use super::rendu::{apercu, rendre, rendre_sans, DocumentRendu, Genre, Langue, Options};
 use super::textes::{EN, FR};
 use crate::journal::{Etat, Evenement};
@@ -213,6 +213,9 @@ fn options(profil: Profil, langue: Langue) -> Options {
         mentions: aucune_mention(),
         titre: String::new(),
         auteur: "Ada Lovelace".into(),
+        // Le nettoyage et la troncature d'avant les options : les tests
+        // existants les décrivent ; les options ont leurs propres tests.
+        reglage: Reglage::nettoye(),
     }
 }
 

@@ -80,7 +80,7 @@ use super::anonymisation::{Anonymiseur, Morceau};
 use super::masquage::masquer_sortie;
 use super::mentions::{libelle, timbre_couverture_svg, timbre_svg, valider, Mentions, Protection};
 use super::modele::{Etape, SessionEtapes};
-use super::nettoyage::{nettoyer, Profil};
+use super::nettoyage::{nettoyer, nettoyer_avec, Profil, Reglage};
 use super::textes::{texte, texte_avec};
 use crate::enregistrement::horodatage;
 use crate::journal::index::motif_d_alteration;
@@ -110,7 +110,22 @@ pub struct Options {
     /// Le titre ; vide, celui du profil.
     pub titre: String,
     pub auteur: String,
+    /// Nettoyage, sorties entières, mots de passe en clair (procédure
+    /// seulement) : voir [`Reglage`]. Sans effet sur l'audit.
+    pub reglage: Reglage,
 }
+
+/// Refus : des mots de passe en clair demandés pour la doc client (ou
+/// l'audit, qui les a déjà, chiffré). La doc client est remise à un tiers :
+/// ses secrets restent toujours masqués ou retirés (décision du 30 novembre
+/// 2026).
+pub const MOTS_DE_PASSE_PROCEDURE_SEULEMENT: &str =
+    "les mots de passe en clair ne vont que dans la procédure";
+
+/// Refus : l'aperçu d'une procédure aux mots de passe en clair. L'aperçu
+/// passe par la page, qui ne voit jamais un secret en clair.
+pub const APERCU_SANS_MOTS_DE_PASSE: &str =
+    "une procédure aux mots de passe en clair ne se relit pas dans la fenêtre";
 
 /// Un document rendu, en mémoire.
 ///
@@ -231,6 +246,9 @@ pub fn apercu(sessions: &[SessionEtapes], o: &Options) -> Result<Apercu> {
     if o.profil == Profil::Audit {
         bail!("l'audit n'a pas d'aperçu : il ne sort que dans son archive chiffrée");
     }
+    if o.reglage.garder_secrets {
+        bail!(APERCU_SANS_MOTS_DE_PASSE);
+    }
     let rendu = Rendu::preparer(sessions, o, &[])?;
     let sessions: Vec<Session<'_>> = sessions.iter().map(Session::de).collect();
     let (mut vues, mut problemes, _) = rendu.vues(&sessions);
@@ -238,6 +256,13 @@ pub fn apercu(sessions: &[SessionEtapes], o: &Options) -> Result<Apercu> {
     problemes.sort_by_key(|v| v.instant);
     let mut empreinte = Empreinte::default();
     empreinte.octets(&[profil_octet(o.profil)]);
+    // Le réglage aussi : un aperçu tronqué ou nettoyé ne valide pas une
+    // génération entière ou brute, dont les indices et le contenu diffèrent.
+    empreinte.octets(&[
+        u8::from(o.reglage.nettoyer),
+        u8::from(o.reglage.sorties_completes),
+        u8::from(o.reglage.garder_secrets),
+    ]);
     let mut elements = Vec::with_capacity(vues.len() + problemes.len());
     let suite = vues
         .iter()
@@ -436,10 +461,15 @@ impl<'a> Rendu<'a> {
         if o.profil == Profil::Audit && !exclusions.is_empty() {
             bail!("l'audit garde tout : aucune étape ne s'en retire");
         }
+        if o.reglage.garder_secrets && o.profil != Profil::Procedure {
+            bail!(MOTS_DE_PASSE_PROCEDURE_SEULEMENT);
+        }
         Ok(Rendu {
             o,
             anon: Anonymiseur::nouveau(sessions, o.reutilisable && o.profil != Profil::Audit),
-            clair: o.profil == Profil::Audit,
+            // L'audit, et la procédure aux mots de passe en clair (choix du
+            // mainteneur, 30 novembre 2026) : rien de masqué.
+            clair: o.profil == Profil::Audit || o.reglage.garder_secrets,
             exclusions,
         })
     }
@@ -544,7 +574,10 @@ impl<'a> Rendu<'a> {
         md.push_str("\n\n");
         if self.clair {
             md.push_str("> **");
-            md.push_str(self.tx("audit.avertissement"));
+            md.push_str(self.tx(match self.o.profil {
+                Profil::Audit => "audit.avertissement",
+                _ => "procedure.avertissement_mdp",
+            }));
             md.push_str("**\n\n");
         }
         self.table(&mut md);
@@ -569,7 +602,7 @@ impl<'a> Rendu<'a> {
             v
         };
         for (i, s) in sessions.iter().enumerate() {
-            if self.clair {
+            if self.o.profil == Profil::Audit {
                 let n = nettoyer(&s.s.etapes, Profil::Audit);
                 for e in &n.etapes {
                     vues.push(suivant(self.vue(e, i, s, false)));
@@ -579,31 +612,36 @@ impl<'a> Rendu<'a> {
                 }
                 continue;
             }
-            // Premier masquage, sur les sorties entières (voir le module).
-            let premasquees: Vec<Etape> =
-                s.s.etapes
-                    .iter()
-                    .map(|e| {
-                        let mut c = e.clone();
+            // Premier masquage, sur les sorties entières (voir le module) ;
+            // aucun pour la procédure aux mots de passe en clair.
+            let premasquees: Vec<Etape> = s
+                .s
+                .etapes
+                .iter()
+                .map(|e| {
+                    let mut c = e.clone();
+                    if !self.clair {
                         let mut brute = std::mem::replace(&mut c.sortie, masquer_sortie(&e.sortie));
                         brute.zeroize();
-                        c
-                    })
-                    .collect();
-            let n = nettoyer(&premasquees, self.o.profil);
+                    }
+                    c
+                })
+                .collect();
+            let n = nettoyer_avec(&premasquees, self.o.profil, self.o.reglage);
             omises.total += n.omises;
             omises.secret += n.omises_secret;
             // Par précaution : le nettoyage ne rend jamais une commande
             // marquée, mais rien de marqué ne passe ce point quoi qu'il en
             // soit (un repère marqué reste, titre masqué).
-            for e in n
-                .etapes
-                .iter()
-                .filter(|e| e.repere.is_some() || !e.retiree_secret)
-            {
+            let garder = |e: &&Etape| e.repere.is_some() || !e.retiree_secret || self.clair;
+            for e in n.etapes.iter().filter(garder) {
                 vues.push(suivant(self.vue(e, i, s, false)));
             }
-            for e in n.problemes.iter().filter(|e| !e.retiree_secret) {
+            for e in n
+                .problemes
+                .iter()
+                .filter(|e| !e.retiree_secret || self.clair)
+            {
                 problemes.push(suivant(self.vue(e, i, s, true)));
             }
         }
@@ -613,7 +651,7 @@ impl<'a> Rendu<'a> {
     fn vue(&self, e: &Etape, rang: usize, s: &Session<'_>, probleme: bool) -> Vue {
         let mut sortie: Vec<String> = e.sortie.clone();
         let mut omises = None;
-        if !self.clair {
+        if self.o.profil != Profil::Audit {
             // La mention du nettoyage : en fin pour une étape, en tête pour un
             // problème (il garde la fin de la sortie).
             let rang_mention = if probleme {
@@ -625,9 +663,11 @@ impl<'a> Rendu<'a> {
                 omises = Some(n);
                 sortie.remove(rang_mention);
             }
-            let masquee = masquer_sortie(&sortie);
-            let mut brute = std::mem::replace(&mut sortie, masquee);
-            brute.zeroize();
+            if !self.clair {
+                let masquee = masquer_sortie(&sortie);
+                let mut brute = std::mem::replace(&mut sortie, masquee);
+                brute.zeroize();
+            }
         }
         let masquer = |t: &str| -> Zeroizing<String> {
             if self.clair {
@@ -833,7 +873,10 @@ impl<'a> Rendu<'a> {
         }
         if self.clair && v.secret {
             tete.push_str(" · *");
-            tete.push_str(self.tx("etape.secret"));
+            tete.push_str(self.tx(match self.o.profil {
+                Profil::Audit => "etape.secret",
+                _ => "etape.secret_garde",
+            }));
             tete.push('*');
         }
         md.push_str(&tete);

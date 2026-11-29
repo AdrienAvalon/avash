@@ -189,3 +189,226 @@ fn les_codes_des_marqueurs_sont_ceux_des_commandes() {
         assert_eq!(code("cd var/log"), Some(0), "{nom}");
     }
 }
+
+// ---------- Le document tiré de ces sessions, selon les options ----------
+
+use super::mentions::{Mentions, Protection};
+use super::nettoyage::{Profil, Reglage};
+use super::rendu::{apercu, rendre, Langue, Options, MOTS_DE_PASSE_PROCEDURE_SEULEMENT};
+
+const SHELLS: [&str; 4] = ["bash", "bash133", "zsh", "fish"];
+
+fn options(profil: Profil, reglage: Reglage) -> Options {
+    Options {
+        profil,
+        langue: Langue::Fr,
+        reutilisable: false,
+        mentions: Mentions {
+            protection: Protection::Aucune,
+            classification: None,
+            special_france: false,
+        },
+        titre: String::new(),
+        auteur: "Ada".into(),
+        reglage,
+    }
+}
+
+fn md(nom: &str, profil: Profil, reglage: Reglage) -> String {
+    let s = session_rejouee(nom);
+    rendre(&[s], &options(profil, reglage))
+        .expect("rendu")
+        .md
+        .to_string()
+}
+
+/// Les valeurs par défaut de la fenêtre pour la procédure (décision du
+/// mainteneur, 30 novembre 2026) : rien de nettoyé, sorties entières, mots
+/// de passe en clair.
+fn procedure_par_defaut() -> Reglage {
+    Reglage {
+        garder_secrets: true,
+        ..Reglage::par_defaut(Profil::Procedure)
+    }
+}
+
+/// Le bloc de sortie d'une commande dans le Markdown : les lignes entre la
+/// clôture qui suit sa commande et la suivante.
+fn sortie_de(md: &str, commande: &str) -> Vec<String> {
+    let debut = md
+        .find(&format!("```sh\n{commande}\n```\n\n"))
+        .unwrap_or_else(|| panic!("« {commande} » absente :\n{md}"));
+    let reste = &md[debut..];
+    let Some(bloc) = reste.split("```text\n").nth(1) else {
+        return Vec::new();
+    };
+    // La sortie doit suivre sa commande, pas celle d'une étape plus loin.
+    let avant = &reste[..reste.find("```text\n").unwrap_or(0)];
+    if avant.matches("```sh\n").count() > 1 {
+        return Vec::new();
+    }
+    bloc.split("\n```")
+        .next()
+        .unwrap_or("")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn la_procedure_par_defaut_garde_tout_dans_l_ordre_pour_chaque_shell() {
+    for nom in SHELLS {
+        let d = md(nom, Profil::Procedure, procedure_par_defaut());
+        // Toutes les commandes, dans l'ordre, la faute de frappe comprise.
+        let mut depuis = 0;
+        for c in COMMANDES.iter().chain(["echo fin"].iter()) {
+            let i = d[depuis..]
+                .find(&format!("```sh\n{c}\n```"))
+                .unwrap_or_else(|| panic!("{nom} : « {c} » absente ou déplacée :\n{d}"));
+            depuis += i;
+        }
+        // Le `cat` en entier, sans mention de lignes omises.
+        let cat = sortie_de(&d, "cat notes.txt");
+        assert_eq!(cat.len(), 30, "{nom} : {cat:?}");
+        assert_eq!(cat[29], "ligne 30", "{nom}");
+        assert!(!d.contains("lignes omises"), "{nom}");
+        assert!(sortie_de(&d, "ls -la").len() > 40, "{nom}");
+        // Le mot de passe tapé à `read -s`, en clair, sous l'avertissement.
+        assert!(d.contains(MOT_DE_PASSE), "{nom} :\n{d}");
+        assert!(
+            d.contains("> **Attention : cette procédure contient des mots de passe en clair"),
+            "{nom}"
+        );
+        // Sans nettoyage, rien n'est omis ni déplacé en « problèmes ».
+        assert!(!d.contains("Étapes omises"), "{nom}");
+        assert!(d.contains("Aucun problème rencontré."), "{nom}");
+    }
+}
+
+#[test]
+fn sans_mots_de_passe_la_procedure_n_en_montre_aucun() {
+    for nom in SHELLS {
+        let d = md(
+            nom,
+            Profil::Procedure,
+            Reglage::par_defaut(Profil::Procedure),
+        );
+        assert!(!d.contains(MOT_DE_PASSE), "{nom} :\n{d}");
+        assert!(!d.contains("mots de passe en clair"), "{nom}");
+        // Le reste ne change pas : la ligne de `read -s` est là.
+        assert!(d.contains("```sh\nread -s"), "{nom}");
+    }
+}
+
+#[test]
+fn la_doc_client_par_defaut_est_nettoyee_tronquee_et_sans_secret() {
+    for nom in SHELLS {
+        let d = md(nom, Profil::Client, Reglage::par_defaut(Profil::Client));
+        assert!(!d.contains(MOT_DE_PASSE), "{nom}");
+        // La faute reprise est retirée là où le shell dit son code (OSC
+        // 133) ; sans code, rien ne dit qu'elle a échoué, elle reste.
+        let avec_codes = matches!(nom, "bash133" | "fish");
+        assert_eq!(!d.contains("ehco ok"), avec_codes, "{nom}");
+        // La consultation pure est retirée.
+        assert!(!d.contains("```sh\ncat notes.txt"), "{nom}");
+        assert!(d.contains("```sh\necho ok"), "{nom}");
+        assert!(d.contains("- Étapes omises : "), "{nom} :\n{d}");
+    }
+}
+
+#[test]
+fn la_doc_client_refuse_les_mots_de_passe_en_clair() {
+    let s = session_rejouee("fish");
+    let reglage = Reglage {
+        garder_secrets: true,
+        ..Reglage::par_defaut(Profil::Client)
+    };
+    for profil in [Profil::Client, Profil::Audit] {
+        let r = rendre(std::slice::from_ref(&s), &options(profil, reglage));
+        let e = r.err().map_or_else(String::new, |e| e.to_string());
+        assert_eq!(e, MOTS_DE_PASSE_PROCEDURE_SEULEMENT, "{profil:?}");
+    }
+    // Ni l'aperçu d'une procédure aux mots de passe en clair : il passe par
+    // la page.
+    assert!(apercu(&[s], &options(Profil::Procedure, procedure_par_defaut())).is_err());
+}
+
+#[test]
+fn sorties_tronquees_ou_entieres_selon_l_option() {
+    let tronquee = md(
+        "bash",
+        Profil::Procedure,
+        Reglage {
+            sorties_completes: false,
+            ..Reglage::par_defaut(Profil::Procedure)
+        },
+    );
+    let cat = sortie_de(&tronquee, "cat notes.txt");
+    assert_eq!(cat.len(), 20, "{cat:?}");
+    assert_eq!(cat[19], "ligne 20");
+    assert!(tronquee.contains("*… 10 lignes omises*"), "{tronquee}");
+    let entiere = md(
+        "bash",
+        Profil::Procedure,
+        Reglage::par_defaut(Profil::Procedure),
+    );
+    assert_eq!(sortie_de(&entiere, "cat notes.txt").len(), 30);
+    // La doc client aux sorties entières : le `ls -la` en entier (le `cat`,
+    // consultation pure, est retiré par le nettoyage).
+    let client = md(
+        "bash",
+        Profil::Client,
+        Reglage {
+            sorties_completes: true,
+            ..Reglage::par_defaut(Profil::Client)
+        },
+    );
+    assert!(!client.contains("lignes omises"), "{client}");
+}
+
+#[test]
+fn le_nettoyage_retire_la_faute_reprise_seulement_quand_il_est_demande() {
+    let brute = md(
+        "fish",
+        Profil::Procedure,
+        Reglage::par_defaut(Profil::Procedure),
+    );
+    assert!(brute.contains("```sh\nehco ok\n```"), "{brute}");
+    let nette = md(
+        "fish",
+        Profil::Procedure,
+        Reglage {
+            nettoyer: true,
+            ..Reglage::par_defaut(Profil::Procedure)
+        },
+    );
+    assert!(!nette.contains("ehco ok"), "{nette}");
+    assert!(nette.contains("```sh\necho ok\n```"), "{nette}");
+    // `false` échoue sans reprise : un problème, dans sa section.
+    let problemes = nette.split("## Problèmes rencontrés").nth(1).unwrap_or("");
+    assert!(problemes.contains("```sh\nfalse\n```"), "{nette}");
+}
+
+/// L'empreinte de l'aperçu porte le réglage : un aperçu tronqué ne valide
+/// pas une génération entière, ni un aperçu nettoyé une génération brute.
+#[test]
+fn l_empreinte_de_l_apercu_change_avec_le_reglage() {
+    let s = vec![session_rejouee("bash")];
+    let empreinte = |r: Reglage| {
+        apercu(&s, &options(Profil::Client, r))
+            .expect("aperçu")
+            .empreinte
+    };
+    let base = Reglage::par_defaut(Profil::Client);
+    let entiere = Reglage {
+        sorties_completes: true,
+        ..base
+    };
+    let brute = Reglage {
+        nettoyer: false,
+        ..base
+    };
+    assert_ne!(empreinte(base), empreinte(entiere));
+    assert_ne!(empreinte(base), empreinte(brute));
+    assert_eq!(empreinte(base), empreinte(base));
+}
