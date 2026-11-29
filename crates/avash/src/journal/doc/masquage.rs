@@ -301,15 +301,21 @@ impl Etat {
         if self.guillemet.is_some() {
             return;
         }
-        if let Some((q, lanceur)) = guillemet_ouvert(reste) {
+        if let Some(g) = guillemet_ouvert(reste) {
             // Vague 3 : pas sur 32 lignes de prose après une ligne qui finit
-            // sur un masque. Seulement après un lanceur, après la valeur
-            // secrète entre guillemets elle-même (`"••••` en fin de ligne),
-            // ou au bout d'une ligne pleine que le terminal a coupée.
+            // sur un masque. Après un lanceur ; sinon, une vraie chaîne (vue
+            // ouverte en prose aussi) dont la valeur secrète a été masquée
+            // (le texte qui suit son guillemet n'est plus dans la sortie :
+            // `"••••`, ou `••••` quand le masque a pris le guillemet), ou au
+            // bout d'une ligne pleine que le terminal a coupée.
             let fin = sortie_ligne.trim_end();
-            let valeur = fin.strip_suffix(MASQUE).is_some_and(|a| a.ends_with(q));
-            if lanceur || valeur || (pleine && fin.ends_with(MASQUE)) {
-                self.guillemet = Some((q, 1));
+            let apres = reste
+                .get(g.position + g.guillemet.len_utf8()..)
+                .unwrap_or("");
+            let valeur = fin.ends_with(MASQUE)
+                && (apres.trim().is_empty() || !sortie_ligne.contains(apres.trim()));
+            if g.lanceur || (g.en_prose && (valeur || (pleine && fin.ends_with(MASQUE)))) {
+                self.guillemet = Some((g.guillemet, 1));
             }
         }
     }

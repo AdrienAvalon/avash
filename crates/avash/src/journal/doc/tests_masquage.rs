@@ -1164,3 +1164,23 @@ fn un_guillemet_orphelin_en_sortie_ne_cache_pas_la_commande() {
         assert!(!s[0].contains(f), "{s:?}");
     }
 }
+
+/// Revue de sécurité automatique de 82dbde3 : le veto de la prose ne vaut
+/// pas après un lanceur (`can't stop: ssh h 'mysql -pAbcd` : l'apostrophe de
+/// `can't` est de la prose, celle de `'mysql` ouvre bien une chaîne), et la
+/// poursuite se perdait quand le masque avait remplacé une valeur entre
+/// guillemets jamais fermée, sur une ligne courte.
+#[test]
+fn une_chaine_ouverte_apres_un_lanceur_ou_une_valeur_secrete_se_poursuit() {
+    for (l1, l2, temoin) in [
+        ("can't stop: ssh h 'mysql -pAbcd", "efgh' ", "efgh"),
+        ("it's ok; bash -c 'mysql -pQz", "Yqwv' && ls", "Yqwv"),
+        ("export PGPASSWORD=\"a b", "c d\"", "c d"),
+        ("password: 'x y", "z9w8'", "z9w8"),
+    ] {
+        let s = masquer_sortie(&lignes(&[l1, l2, "fin"]));
+        assert!(!s[1].contains(temoin), "{s:?}");
+        assert!(s[1].starts_with(MASQUE), "{s:?}");
+        assert_eq!(s[2], "fin", "{s:?}");
+    }
+}
