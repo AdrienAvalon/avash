@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.0] - 2026-11-29
+
 ### Ajouté
 
 - **Le journal des sessions : chaque session SSH et série est enregistrée,
@@ -140,6 +142,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   commande qui touche un mot de passe tapé ; l'interrupteur ne commande plus
   que l'ancien journal en clair par jour, libellé comme tel, qui peut rester
   coupé.
+
+### Sécurité
+
+- **curve25519-dalek 5.1.0** (RUSTSEC-2026-0620, publié le 29 novembre
+  2026) : multiplication scalaire fausse dans le moteur AVX-512 sur un point
+  choisi par un attaquant. Avash n'active jamais ce moteur, mais l'espace de
+  travail monte en 5.1.0 ; le processus RDP reste en 5.0.0-rc.1, épinglée
+  par picky et non touchée sans option de compilation dédiée sur nightly
+  (exception justifiée dans sa liste d'audit, à lever avec picky).
 
 ### Corrigé
 
