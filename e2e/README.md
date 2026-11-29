@@ -102,6 +102,13 @@ La variable ne vaut jamais pour l'audit, dont l'archive passe toujours par sa
 boîte ; un binaire publié la lit aussi et ne doit jamais la voir posée
 (`SECURITY.md`).
 
+L'application pilotée ne touche jamais le trousseau réel de la machine :
+`ENV_APP` pose `AVASH_TROUSSEAU=memoire` (trousseau simulé, perdu à la
+fermeture). Un fichier qui veut un autre mode simulé le déclare dans
+`TROUSSEAU_DES_SPECS` (`parametres.spec.js` : `panne`, pour la phrase de passe
+du journal des sessions) ; le harnais relance alors le pilote avec cet
+environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
+
 ## Couverture (94 scénarios, 41 fichiers)
 
 | Fichier | Ce qui est vérifié |
@@ -136,7 +143,7 @@ boîte ; un binaire publié la lit aussi et ne doit jamais la voir posée
 | `enregistrer-et-connecter.spec.js` | « Enregistrer et connecter » depuis la modale de connexion directe, pour un hôte SSH, un bureau RDP et un bureau VNC : l'onglet porte le nom saisi et la ligne de la barre a sa pastille verte dès l'ouverture (serveurs RDP et VNC de test sur 33902 et 35905) |
 | `enregistrement.spec.js` | **enregistrement asciicast** sur la session SSH réelle : l'écran initial, la sortie, le fichier ; la liste dans la palette |
 | `collage.spec.js` | **copier-coller** sur la session SSH réelle : texte copié par un vrai geste, `Ctrl+Maj+V` puis « Coller » du menu collent une seule fois (lu dans le résultat d'un `echo`, fish redessinant sa ligne) et le terminal garde le focus |
-| `parametres.spec.js` | **paramètres** : la roue crantée ouvre la fenêtre (sans trousseau, la phrase du journal des sessions s'y pose, saisie deux fois, et l'onglet SSH ouvert ensuite a son voyant « enregistré »), la case de `Ctrl+C`/`Ctrl+V` s'active ; puis sur la session SSH réelle `Ctrl+V` colle une seule fois, `Ctrl+C` sans sélection interrompt toujours (`cat`), avec une sélection la copie |
+| `parametres.spec.js` | **paramètres** : la roue crantée ouvre la fenêtre (trousseau en panne simulée, la phrase du journal des sessions s'y pose, saisie deux fois, et l'onglet SSH ouvert ensuite a son voyant « enregistré »), la case de `Ctrl+C`/`Ctrl+V` s'active ; puis sur la session SSH réelle `Ctrl+V` colle une seule fois, `Ctrl+C` sans sélection interrompt toujours (`cat`), avec une sélection la copie |
 | `journal-commandes.spec.js` | **journal des commandes** sur la session SSH réelle : allumé à la palette, repère d'onglet, une commande notée, un secret lu sans écho (`read -s`) et une ligne précédée d'une espace jamais notés, ni dans la fenêtre ni sur le disque |
 | `journal-doc.spec.js` | **« Générer une doc »** sur la session SSH réelle (bash avec marqueurs OSC 133) : une commande, une faute de frappe (`127`) suivie de sa correction, un mot de passe tapé sans écho à l'invite `Password:` de `read -s`, un repère posé par `Ctrl+Maj+M` ; le journal des commandes montre la faute, puis la procédure et la doc client (relue) sortent sans le mot de passe ni la faute, avec le titre du repère, et la procédure porte son timbre Diffusion Restreinte (`images/timbre-1.svg`) |
 | `sante.spec.js`       | **santé des hôtes** : voyant vert sur le sshd local, rouge sur une adresse sans route, résultat retenu |

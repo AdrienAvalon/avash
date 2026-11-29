@@ -102,6 +102,15 @@ export const ENV_APP = {
   // remplace par ce dossier du bac à sable, vidé à chaque fichier de tests
   // (seedSandbox). Jamais pour l'audit, ni hors de la suite (SECURITY.md).
   AVASH_E2E_DOSSIER_DOC: join(sandbox, "documents-e2e"),
+  // Jamais le VRAI trousseau de la machine : trouvé le 28 novembre 2026, la
+  // suite complète écrivait les clés du journal des sessions
+  // (journal-keyring, journal-index-head) dans le Secret Service de
+  // l'utilisateur, sous le service « avash » de l'application installée. Le
+  // trousseau simulé en mémoire meurt avec l'application. Un fichier de
+  // scénarios qui a besoin d'un autre mode (la panne, pour la phrase du
+  // journal) le déclare dans TROUSSEAU_DES_SPECS, jamais en retirant cette
+  // ligne ; la garde scripts/tests/e2e-trousseau-isole.sh y veille.
+  AVASH_TROUSSEAU: "memoire",
   // Surtout pas WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ici : l'application
   // retire toute valeur héritée, et n'en a pas besoin — le serveur embarqué
   // n'ouvre aucun port de débogage Chromium.
@@ -115,10 +124,31 @@ export const ENV_APP = {
 // bureau : elle passait, et passe toujours, par Xvfb.
 delete ENV_APP.WAYLAND_DISPLAY;
 
+// Les fichiers de scénarios qui exigent un autre trousseau simulé que la
+// mémoire. `parametres.spec.js` pose la phrase de passe du journal des
+// sessions, qui ne se propose que sans trousseau : la panne simulée le
+// garantit partout, au lieu de dépendre du Secret Service de la machine.
+// Seules valeurs admises : les modes simulés de secrets.rs, jamais le vrai
+// trousseau.
+export const TROUSSEAU_DES_SPECS = { "parametres.spec.js": "panne" };
+const TROUSSEAUX_SIMULES = new Set(["memoire", "panne", "oublieux"]);
+
+/** L'environnement de l'application pour ces fichiers de scénarios : celui de
+ *  la suite, trousseau en mémoire, sauf dérogation de TROUSSEAU_DES_SPECS. */
+export function envAppPour(specs = []) {
+  const modes = new Set(
+    specs.map((s) => TROUSSEAU_DES_SPECS[s.split(/[\\/]/).pop()]).filter(Boolean),
+  );
+  if (modes.size > 1) throw new Error(`e2e : trousseaux contradictoires pour ${specs.join(", ")}`);
+  const mode = [...modes][0] ?? ENV_APP.AVASH_TROUSSEAU;
+  if (!TROUSSEAUX_SIMULES.has(mode)) throw new Error(`e2e : trousseau « ${mode} » non simulé`);
+  return { ...ENV_APP, AVASH_TROUSSEAU: mode };
+}
+
 /** Lance l'application compilée avec son serveur WebDriver, et attend qu'il réponde. */
-async function lancerAppEmbarquee() {
+async function lancerAppEmbarquee(specs) {
   const app = spawn(APP, [], {
-    env: { ...ENV_APP, TAURI_WEBDRIVER_PORT: String(PORT_EMBARQUE) },
+    env: { ...envAppPour(specs), TAURI_WEBDRIVER_PORT: String(PORT_EMBARQUE) },
     stdio: ["ignore", "inherit", "inherit"],
   });
   let sortie = null;
@@ -350,12 +380,16 @@ function copierCle(fichier) {
 // lanceur `onWorkerStart`, où la poignée existe et où `relances` persiste.
 const PORT_NATIF = 4445;
 let relances = 0;
+// Le trousseau simulé du tauri-driver en cours : l'application hérite de son
+// environnement, onWorkerStart le relance quand un fichier en veut un autre.
+let trousseauDuPilote = ENV_APP.AVASH_TROUSSEAU;
 
-function lancerTauriDriver() {
+function lancerTauriDriver(env = ENV_APP) {
   const args = relances ? ["--native-port", String(PORT_NATIF + relances)] : [];
+  trousseauDuPilote = env.AVASH_TROUSSEAU;
   tauriDriver = spawn("tauri-driver", args, {
     stdio: [null, process.stdout, process.stderr],
-    env: ENV_APP,
+    env,
   });
 }
 
@@ -521,16 +555,26 @@ export const config = {
   // et le compteur `relances` — sans quoi la relance ne pouvait ni tuer l'ancien
   // pilote ni persister d'un fichier à l'autre (cf. commentaire de relancer).
   // Le chemin embarqué n'a pas de tauri-driver : rien à faire ici pour lui.
-  onWorkerStart: async () => {
+  onWorkerStart: async (_cid, _caps, specs) => {
     if (EMBARQUE) return;
     await relancerPiloteSiMort();
+    // Un fichier qui veut un autre trousseau simulé (TROUSSEAU_DES_SPECS) :
+    // l'application hérite de l'environnement du pilote, on relance celui-ci
+    // avec le bon, sur un port natif neuf comme pour une relance après panne.
+    const env = envAppPour(specs);
+    if (env.AVASH_TROUSSEAU !== trousseauDuPilote) {
+      await arreterTauriDriver(tauriDriver);
+      relances += 1;
+      lancerTauriDriver(env);
+      for (let i = 0; i < 100 && !(await pilotePret()); i++) await new Promise((r) => setTimeout(r, 200));
+    }
   },
   // Avant CHAQUE fichier de spécifications : on remet le bac à sable dans son
   // état semé. L'application démarre ensuite et lit un état déterministe, quel
   // que soit ce qu'ont fait les fichiers précédents (spécification isolation).
-  beforeSession: async () => {
+  beforeSession: async (_config, _caps, specs) => {
     seedSandbox();
-    if (EMBARQUE) appEmbarquee = await lancerAppEmbarquee();
+    if (EMBARQUE) appEmbarquee = await lancerAppEmbarquee(specs);
   },
   afterSession: async () => {
     if (EMBARQUE) { await arreterAppEmbarquee(appEmbarquee); appEmbarquee = null; }
