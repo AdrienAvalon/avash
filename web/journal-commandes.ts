@@ -10,6 +10,7 @@ import { CapteurCommandes } from "./journal-capteur";
 import { notify, notifyErreur } from "./notifications";
 import { dureeJournal, journalActifPour, journalGlobal, setDureeJournal, setJournalGlobal } from "./prefs";
 
+type FenetreCommandes = { entrees: Entree[]; sessions_indisponibles: boolean };
 type Entree = { t: number; s: number; session: string; cible: string; commande: string; code?: number; cwd?: string };
 
 /** Au-delà, la fenêtre n'affiche plus : elle invite à filtrer. */
@@ -216,6 +217,7 @@ export function basculerJournal(): void {
 
 export async function journalOpen() {
   modal().classList.add("open");
+  $("journal-avertissement").hidden = true;
   rendreEtat();
   ($("journal-filtre") as HTMLInputElement).focus();
   try {
@@ -227,7 +229,10 @@ export async function journalOpen() {
   try {
     // La durée de conservation borne la lecture : seules les sessions de la
     // période sont déchiffrées.
-    entrees = await invoke<Entree[]>("journal_lister", { jours: dureeJournal() });
+    const f = await invoke<FenetreCommandes>("journal_lister", { jours: dureeJournal() });
+    entrees = f.entrees;
+    // Le journal de session illisible ne vide pas la fenêtre, mais elle le dit.
+    $("journal-avertissement").hidden = !f.sessions_indisponibles;
   } catch (e) {
     entrees = [];
     notifyErreur(t("journal-lecture-impossible", { e: String(e) }));

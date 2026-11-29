@@ -750,11 +750,13 @@ async fn sous_cle_ephemere_les_documents_lisent_les_sessions_du_lancement() {
     arreter(&app).await;
 }
 
-/// Tâche 9 (conception 6.11) : la fenêtre du journal des commandes lit les
-/// journaux de session. Les commandes d'une session journalisée y sont, le
-/// mot de passe tapé sans écho et le jeton non, le mot de passe écrit dans la
-/// ligne de commande masqué, et un ancien fichier du même jour reste lu, sans
-/// doublon avec la session quand c'est la même commande à la même seconde.
+/// Tâche 9 (conception 6.11) : la fenêtre du journal des commandes (le vrai
+/// chemin `fusionnees`, anciens fichiers du HOME compris) lit les journaux de
+/// session. Les commandes d'une session journalisée y sont, le mot de passe
+/// tapé sans écho et le jeton non, le mot de passe écrit dans la ligne de
+/// commande masqué ; un ancien fichier reste lu, sans doublon avec la session
+/// quand c'est la même commande à la même seconde ; la durée de conservation
+/// borne les deux sources.
 #[tokio::test]
 async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
     let g = with_ssh_config("");
@@ -762,54 +764,76 @@ async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
     let app = demarrer(&dir);
     intervention(&app).await;
 
-    // Un ancien fichier : une commande à part, et la copie d'`uptime` à la
-    // seconde exacte où la session l'a notée (l'ancien journal était allumé).
-    let lues = fusionnees(&journal(&app), 90).await;
-    let uptime = lues
+    let avant = fusionnees(&journal(&app), 90).await;
+    assert!(!avant.sessions_indisponibles);
+    let t_uptime = avant
+        .entrees
         .iter()
         .find(|e| e.commande == "uptime")
-        .expect("uptime de la session");
-    let t_uptime = uptime.t;
-    let anciens = g.dir.join("anciens-journaux");
-    avash::journal_commandes::noter_dans(
-        &anciens,
-        t_uptime,
-        9,
-        "web",
-        "moi@web:22",
-        "ancienne-commande",
-    )
-    .unwrap();
-    avash::journal_commandes::noter_dans(&anciens, t_uptime, 9, "web", "moi@web:22", "uptime")
-        .unwrap();
-    let ancien = avash::journal_commandes::lire_dans(&anciens);
-    assert_eq!(ancien.len(), 2);
-    let sessions = lues;
-    let fondues = avash::journal::doc::commandes::fusionner(sessions, ancien);
+        .expect("uptime de la session")
+        .t;
 
-    let commandes: Vec<&str> = fondues.iter().map(|e| e.commande.as_str()).collect();
+    // Les anciens fichiers du HOME : la copie d'`uptime` (l'ancien journal
+    // était allumé), une commande à part, une entrée masquée dont la commande
+    // de session a pu être retirée comme secret, et une commande trop
+    // vieille pour la durée de conservation d'un jour.
+    let anciens = avash::journal_commandes::repertoire().expect("répertoire des anciens fichiers");
+    let noter = |t: u64, c: &str| {
+        avash::journal_commandes::noter_dans(&anciens, t, 9, "web", "moi@web:22", c).unwrap();
+    };
+    noter(t_uptime, "uptime");
+    noter(t_uptime, "ancienne-commande");
+    noter(t_uptime, "mysql -p•••• base");
+    noter(t_uptime - 3 * 86_400, "trop-vieille");
+    assert!(avash::journal_commandes::existe_dans(&anciens));
+
+    let f = fusionnees(&journal(&app), 90).await;
+    let commandes: Vec<&str> = f.entrees.iter().map(|e| e.commande.as_str()).collect();
+    assert!(!f.sessions_indisponibles);
     assert!(
         commandes.contains(&"systemctl restart nginx"),
         "{commandes:?}"
     );
+    assert!(commandes.contains(&"sudo -v"), "{commandes:?}");
     assert!(commandes.contains(&"ancienne-commande"), "{commandes:?}");
+    assert!(commandes.contains(&"trop-vieille"), "{commandes:?}");
     assert_eq!(
         commandes.iter().filter(|c| **c == "uptime").count(),
         1,
         "doublon : {commandes:?}"
     );
-    let json = serde_json::to_string(&fondues).unwrap();
-    for t in [TEMOIN_MDP, TEMOIN_CMD, TEMOIN_INJECTE, &jeton()] {
-        assert!(!json.contains(t), "« {t} » dans la fenêtre : {json}");
-    }
-    // `sudo -v` précède un mot de passe tapé sans écho : la commande reste,
-    // le mot de passe n'est nulle part (vérifié ci-dessus).
-    assert!(commandes.contains(&"sudo -v"), "{commandes:?}");
-    // Le mot de passe de la ligne de commande est masqué, pas la commande.
+    // L'entrée masquée tombe dans la session lue sans équivalent : écartée.
+    assert!(!commandes.contains(&"mysql -p•••• base"), "{commandes:?}");
     assert!(
         commandes.iter().any(|c| c.starts_with("mysql -u root -p")),
         "{commandes:?}"
     );
-    // Une période qui ne couvre pas la session : rien venu des sessions.
+    let json = serde_json::to_string(&f).unwrap();
+    for t in [TEMOIN_MDP, TEMOIN_CMD, TEMOIN_INJECTE, &jeton()] {
+        assert!(!json.contains(t), "« {t} » dans la fenêtre : {json}");
+    }
+
+    // La durée de conservation d'un jour écarte l'ancienne entrée de trois
+    // jours ; les sessions du jour restent.
+    let court = fusionnees(&journal(&app), 1).await;
+    let c: Vec<&str> = court.entrees.iter().map(|e| e.commande.as_str()).collect();
+    assert!(!c.contains(&"trop-vieille"), "{c:?}");
+    assert!(c.contains(&"uptime"), "{c:?}");
     arreter(&app).await;
+}
+
+/// Sans journal de session lisible (pas de répertoire de données), la fenêtre
+/// montre quand même les anciens fichiers et le dit à la page.
+#[tokio::test]
+async fn sans_journal_de_session_la_fenetre_garde_les_anciens_fichiers_et_le_dit() {
+    let _g = with_ssh_config("");
+    let anciens = avash::journal_commandes::repertoire().expect("répertoire");
+    let t = avash::journal_commandes::maintenant();
+    avash::journal_commandes::noter_dans(&anciens, t, 9, "web", "moi@web:22", "ancienne").unwrap();
+    let f = fusionnees(&JournalSessions::nouveau(None), 90).await;
+    assert!(f.sessions_indisponibles);
+    assert_eq!(f.entrees.len(), 1, "{f:?}");
+    assert_eq!(f.entrees[0].commande, "ancienne");
+    let json = serde_json::to_string(&f).unwrap();
+    assert!(json.contains("\"sessions_indisponibles\":true"), "{json}");
 }
