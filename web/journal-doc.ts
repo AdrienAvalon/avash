@@ -14,6 +14,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { askText } from "./dialogues";
 import { $, state } from "./etat";
+import { journalAuRepos } from "./journal-en-vol";
 import { PAGE } from "./page";
 import { langue, t } from "./i18n";
 import { exportable, expliquer, phraseArchive } from "./journal-session";
@@ -400,6 +401,7 @@ export async function generer(): Promise<void> {
       // La doc client se relit toujours ; la procédure, sur demande
       // (conception 6.4) : même écran, même empreinte, que le cœur vérifie.
       if (profil === "client" || (profil === "procedure" && caseA("jdoc-relire-procedure").checked)) {
+        await journalAuRepos();
         etat(t("jdoc-relecture-preparation"), true);
         const a = await invoke<Apercu>("journal_doc_apercu", { ids, options });
         etat("");
@@ -418,6 +420,10 @@ export async function generer(): Promise<void> {
           continue;
         }
       }
+      // Ce que les onglets doivent encore au journal arrive au cœur avant
+      // qu'il vide leur file et relise les sessions (bout en bout Windows,
+      // PR #136 : la dernière commande d'une session ouverte manquait).
+      await journalAuRepos();
       etat(t("jdoc-generation"), true);
       const appel = invoke<string | null>("journal_doc_generer", { ids, options, exclusions, empreinte, phrase });
       phrase = null;

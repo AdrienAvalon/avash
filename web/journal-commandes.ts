@@ -8,6 +8,7 @@ import type { Terminal } from "@xterm/xterm";
 import { $, state, type Session } from "./etat";
 import { langue, t } from "./i18n";
 import { CapteurCommandes } from "./journal-capteur";
+import { suivre } from "./journal-en-vol";
 import { notify, notifyErreur } from "./notifications";
 import { dureeJournal, journalActifPour, journalGlobal, setDureeJournal, setJournalGlobal } from "./prefs";
 
@@ -60,11 +61,11 @@ function creerCapteur(s: Session, term: Terminal): CapteurCommandes {
       // Le journal de session (chiffré) reçoit toujours la commande, et c'est
       // lui que la fenêtre lit d'abord ; l'ancien journal en clair ne la reçoit
       // que s'il est allumé pour cet onglet (il disparaît avec ses fichiers).
-      invoke("journal_session_cmd", { id: s.id, ligne: commande, cwd }).catch(() => {});
+      suivre(invoke("journal_session_cmd", { id: s.id, ligne: commande, cwd }));
       if (journalActifPourOnglet(s)) invoke("journal_noter", { id: s.id, commande }).catch(signalerEchec);
     },
     (code) => {
-      invoke("journal_session_exit", { id: s.id, code }).catch(() => {});
+      suivre(invoke("journal_session_exit", { id: s.id, code }));
       if (journalActifPourOnglet(s)) invoke("journal_noter_code", { id: s.id, code }).catch(signalerEchec);
     },
     () => capteurActifPourOnglet(s),

@@ -296,6 +296,14 @@ export class CapteurCommandes {
     }
   }
 
+  /** Lit tout de suite la commande dont on attend encore l'écho : avant un
+   *  document tiré du journal, la dernière commande partie ne doit pas
+   *  rester dans le capteur (`ATTENTE_ECHO_MS`) pendant que le cœur relit la
+   *  session (bout en bout Windows, PR #136 : « echo ouverte » manquait). */
+  vider(): void {
+    this.verifierAttente(true);
+  }
+
   /** Lit la commande en attente si son écho est revenu, ou si `forcer`. */
   private verifierAttente(forcer: boolean): void {
     const a = this.attente;

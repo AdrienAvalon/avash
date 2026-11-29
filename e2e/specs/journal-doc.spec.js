@@ -10,7 +10,7 @@
 // le dossier du bac à sable que désigne AVASH_E2E_DOSSIER_DOC (wdio.conf.js,
 // SECURITY.md) ; l'audit, qui passe toujours par sa boîte, n'est pas joué
 // ici (ses garanties sont celles des tests de commands/journal_doc.rs).
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { attendreSessionLive, attendreShellCalme, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, sortiePty, taperDansLeTerminal } from "./helpers.js";
 
@@ -46,12 +46,30 @@ async function commande(ligne, attendu) {
   }
 }
 
+/** Le contenu d'un fichier, ou `null` s'il n'existe pas (encore) : lu
+ *  directement, sans test d'existence préalable entre lequel et la lecture
+ *  l'application pourrait écrire (CodeQL, js/file-system-race). */
+function lireSiPresent(p) {
+  try {
+    return readFileSync(p, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+}
+
 /** Tous les fichiers sous `dir`, chemin et contenu. */
 function fichiersSous(dir) {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((n) => {
-    const p = join(dir, n);
-    return statSync(p).isDirectory() ? fichiersSous(p) : [{ chemin: p, contenu: readFileSync(p, "utf8") }];
+  let entrees;
+  try {
+    entrees = readdirSync(dir, { withFileTypes: true });
+  } catch (e) {
+    if (e.code === "ENOENT") return [];
+    throw e;
+  }
+  return entrees.flatMap((e) => {
+    const p = join(dir, e.name);
+    return e.isDirectory() ? fichiersSous(p) : [{ chemin: p, contenu: lireSiPresent(p) ?? "" }];
   });
 }
 
@@ -59,8 +77,7 @@ function fichiersSous(dir) {
 function documentEcrit(suffixe) {
   const dossier = readdirSync(DOCUMENTS).find((n) => n.endsWith(`-${suffixe}`));
   if (!dossier) return null;
-  const md = join(DOCUMENTS, dossier, `${dossier}.md`);
-  return { dossier: join(DOCUMENTS, dossier), md: existsSync(md) ? readFileSync(md, "utf8") : null };
+  return { dossier: join(DOCUMENTS, dossier), md: lireSiPresent(join(DOCUMENTS, dossier, `${dossier}.md`)) };
 }
 
 // Les notifications, gardées après leur disparition : une génération refusée
@@ -223,8 +240,9 @@ describe("Générer une doc (SSH)", () => {
     // Le timbre Diffusion Restreinte, image SVG référencée par la procédure.
     expect(procedure.md).toContain("](images/timbre-1.svg)");
     const timbre = join(procedure.dossier, "images", "timbre-1.svg");
-    expect(existsSync(timbre)).toBe(true);
-    expect(readFileSync(timbre, "utf8")).toContain("DIFFUSION RESTREINTE");
+    const svg = lireSiPresent(timbre);
+    expect(svg).not.toBeNull();
+    expect(svg).toContain("DIFFUSION RESTREINTE");
 
     await browser.keys("Escape");
   });
