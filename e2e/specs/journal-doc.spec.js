@@ -292,7 +292,13 @@ describe("Générer une doc (SSH)", () => {
       throw new Error(`la procédure n'est pas écrite ; ${await constat()}`);
     }
     const { md } = documentEcrit("procedure");
-    expect(md).toContain(`echo ${ouverte}`);
+    if (!md.includes(`echo ${ouverte}`)) {
+      // De quoi comprendre un échec sur une autre plateforme (PR #136,
+      // Windows) : les capteurs des onglets et la liste des sessions.
+      const capteurs = await browser.execute(() => window.__journalDiagnostic?.() ?? "absent");
+      const liste = await browser.execute(() => [...document.querySelectorAll("#jdoc-sessions li")].map((l) => l.textContent));
+      throw new Error(`« echo ${ouverte} » absente de la procédure ; capteurs : ${JSON.stringify(capteurs)} ; sessions : ${JSON.stringify(liste)} ; procédure : ${md}`);
+    }
     expect(md).toContain("Session en cours (ouverte à");
     await browser.keys("Escape");
     await fermerOngletActif({ vivant: true });
