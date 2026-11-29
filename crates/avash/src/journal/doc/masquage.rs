@@ -66,8 +66,11 @@ struct Etat {
     /// : la suite, coupée par le retour à la ligne du terminal, est au début
     /// de celle-ci.
     suite: bool,
-    /// La ligne d'avant finissait par `schéma://utilisateur:débutdemotdepasse`.
-    url_coupee: bool,
+    /// Une URL à identifiants est peut-être coupée : nombre de lignes pleines
+    /// depuis celle qui finit par `schéma://utilisateur:début` (celle-ci
+    /// comprise), et si ce fragment portait déjà un `:`. Une ligne suivante
+    /// qui a un `@` en son premier mot tranche, et on masque en remontant.
+    url_attente: Option<(usize, bool)>,
     /// Un fichier `.netrc` est en cours (`machine` ouvre, une ligne blanche
     /// ou étrangère ferme).
     netrc: bool,
@@ -87,19 +90,23 @@ pub fn masquer_sortie(lignes: &[String]) -> Vec<String> {
 }
 
 /// Le début de `ligne` qui peut être la suite d'un jeton coupé : des
-/// caractères de jeton, puis rien ou seulement de quoi fermer (`"`, `}`…).
+/// caractères de jeton, suivis de la fin de la ligne ou de quoi fermer (`"`,
+/// `}`…), quoi qu'il vienne après (`","expires_in":300…` d'un JSON compact).
+/// Une prose (`Terminé.`, `Token saved`) n'en est pas une.
 fn suite_de_jeton(ligne: &str) -> Option<usize> {
     let n = ligne
         .bytes()
         .take_while(|&b| est_base64(b) || b == b'.')
         .count();
-    let reste = &ligne[n..];
-    (n > 0
-        && reste
-            .bytes()
-            .all(|b| matches!(b, b'"' | b'\'' | b'}' | b']' | b')' | b',' | b';' | b'>')))
-    .then_some(n)
+    let ferme = ligne[n..]
+        .bytes()
+        .next()
+        .is_none_or(|b| matches!(b, b'"' | b'\'' | b'}' | b']' | b')' | b',' | b';' | b'>'));
+    (n > 0 && ferme).then_some(n)
 }
+
+/// Le plus de lignes pleines qu'on garde pour une URL peut-être coupée.
+const URL_LIGNES_MAX: usize = 32;
 
 impl Etat {
     #[allow(clippy::too_many_lines)]
@@ -133,56 +140,85 @@ impl Etat {
             }
             if marge > indent {
                 self.suite = false;
+                self.url_attente = None;
                 return MASQUE.to_owned();
             }
             self.scalaire = None;
         }
-        // La suite d'un jeton coupé par le retour à la ligne du terminal.
-        if self.suite {
-            if let Some(n) = suite_de_jeton(ligne) {
-                self.suite = n == ligne.len() && ligne.chars().count() >= LARGEUR_PLEINE;
-                self.url_coupee = false;
-                return format!("{MASQUE}{}", &ligne[n..]);
-            }
-        }
+        let pleine = ligne.chars().count() >= LARGEUR_PLEINE;
+        // Ce qui, au début de la ligne, est la suite d'un secret coupé : déjà
+        // masqué (`tete`), le reste de la ligne reprend le chemin ordinaire.
+        let mut tete = "";
+        let mut corps = ligne;
+        let sans_blanc = !ligne.starts_with(char::is_whitespace);
         // La suite d'un mot de passe d'URL coupé : `…://u:déb` puis `ut@hôte`.
-        if self.url_coupee {
+        if let Some((n, deux)) = self.url_attente.take() {
             let mot = ligne.split(char::is_whitespace).next().unwrap_or("");
-            if let Some(a) = mot
+            let arobase = mot
                 .rfind('@')
-                .filter(|_| !ligne.starts_with(char::is_whitespace))
-            {
-                if let Some(precedente) = sortie.last_mut() {
-                    if let Some(p) = precedente.rfind("://") {
-                        precedente.truncate(p + 3);
-                        precedente.push_str(MASQUE);
+                .filter(|&a| sans_blanc && (deux || mot[..a].contains(':')));
+            if let Some(a) = arobase {
+                // On remonte : la ligne du fragment garde `schéma://`, celles
+                // du milieu sont toutes du mot de passe.
+                let long = sortie.len();
+                let premiere = long.saturating_sub(n);
+                for (i, l) in sortie[premiere..].iter_mut().enumerate() {
+                    if i == 0 {
+                        if let Some(p) = l.rfind("://") {
+                            l.truncate(p + 3);
+                            l.push_str(MASQUE);
+                        }
+                    } else {
+                        MASQUE.clone_into(l);
                     }
                 }
-                self.url_coupee = false;
+                tete = MASQUE;
+                corps = &ligne[a..];
                 self.suite = false;
-                return format!("{MASQUE}{}", masquer_ligne(&ligne[a..], false).0);
+            } else if sans_blanc
+                && !ligne.contains(char::is_whitespace)
+                && pleine
+                && n < URL_LIGNES_MAX
+            {
+                self.url_attente = Some((n + 1, deux));
+            }
+        }
+        // La suite d'un jeton coupé par le retour à la ligne du terminal.
+        if self.suite && tete.is_empty() {
+            if let Some(n) = suite_de_jeton(ligne) {
+                tete = MASQUE;
+                corps = &ligne[n..];
             }
         }
         self.scalaire = scalaire_secret(ligne);
         let netrc_ouvert = self.netrc;
         self.netrc = netrc_suite(ligne, netrc_ouvert);
-        let (l, fin_jeton) = masquer_ligne(ligne, netrc_ouvert);
-        let pleine = ligne.chars().count() >= LARGEUR_PLEINE;
-        self.suite = fin_jeton || (pleine && l.ends_with(MASQUE));
-        self.url_coupee = pleine && url_coupee(ligne);
-        l
+        let (l, fin_jeton) = masquer_ligne(corps, netrc_ouvert);
+        let sortie_ligne = format!("{tete}{l}");
+        self.suite = fin_jeton || (pleine && sortie_ligne.ends_with(MASQUE));
+        if self.url_attente.is_none() && pleine {
+            self.url_attente = url_coupee(ligne).map(|deux| (1, deux));
+        }
+        sortie_ligne
     }
 }
 
-/// La ligne finit par `schéma://utilisateur:début` sans `@` : un mot de passe
-/// d'URL que le terminal a coupé (ou un `hôte:port`, qu'on ne distingue pas
-/// d'ici : la ligne suivante tranche, par la présence d'un `@`).
-fn url_coupee(ligne: &str) -> bool {
+/// La ligne finit par `schéma://utilisateur:début` ou `schéma://début` sans
+/// `@` : un identifiant d'URL que le terminal a peut-être coupé (ou un
+/// `hôte:port`, qu'on ne distingue pas d'ici : la ligne suivante tranche, par
+/// la présence d'un `@`). Fermé par défaut : un `/` ne l'exclut pas. Rend si le
+/// fragment porte déjà un `:`.
+fn url_coupee(ligne: &str) -> Option<bool> {
     let mot = ligne.split(char::is_whitespace).next_back().unwrap_or("");
-    let Some((_, reste)) = mot.split_once("://") else {
-        return false;
-    };
-    !reste.contains(['@', '/']) && reste.split_once(':').is_some_and(|(_, m)| !m.is_empty())
+    let (_, reste) = mot.split_once("://")?;
+    if reste.contains('@') {
+        return None;
+    }
+    match reste.split_once(':') {
+        Some((_, m)) if !m.is_empty() => Some(true),
+        Some(_) => None,
+        None => (!reste.is_empty() && !reste.contains('/')).then_some(false),
+    }
 }
 
 /// Les mots (en tête de ligne) d'un fichier `.netrc`.
@@ -209,24 +245,29 @@ fn netrc_suite(ligne: &str, ouvert: bool) -> bool {
 /// Les noms qui ne sont jamais masqués dans `nom: valeur`, exacts : ils
 /// contiennent un fragment secret (`auth`, `api`) sans rien cacher
 /// (`apiVersion` de Kubernetes, `Author` d'un `git log`, la directive
-/// `AuthenticationMethods` de sshd). `Public key` s'y ajoute, géré à part.
-const NOMS_JAMAIS: &[&str] = &["apiVersion", "Author", "AuthenticationMethods"];
+/// `AuthenticationMethods` de sshd, `Passed` d'un bilan de tests). `Public key` s'y ajoute, géré à part.
+const NOMS_JAMAIS: &[&str] = &["apiVersion", "Author", "AuthenticationMethods", "Passed"];
 
-/// La valeur est-elle l'indicateur d'un scalaire de bloc YAML (`|`, `>-`) ?
+/// La valeur est-elle l'indicateur d'un scalaire de bloc YAML (`|`, `>-`),
+/// peut-être suivi d'un commentaire (`|  # note`) ?
 fn est_indicateur_de_bloc(valeur: &str) -> bool {
-    let mut c = valeur.trim().chars();
-    matches!(c.next(), Some('|' | '>')) && c.all(|x| matches!(x, '-' | '+' | '0'..='9'))
+    let v = valeur.trim();
+    let (indicateur, reste) = v.split_once(char::is_whitespace).unwrap_or((v, ""));
+    let mut c = indicateur.chars();
+    matches!(c.next(), Some('|' | '>'))
+        && c.all(|x| matches!(x, '-' | '+' | '0'..='9'))
+        && (reste.trim().is_empty() || reste.trim_start().starts_with('#'))
 }
 
 /// `password: |` (ou `>`) : le bloc de lignes plus indentées qui suit est la
 /// valeur. Rend l'indentation de la clé.
 fn scalaire_secret(ligne: &str) -> Option<usize> {
-    let t = ligne.trim_end();
-    let (nom, valeur) = t.rsplit_once(':')?;
-    if !est_indicateur_de_bloc(valeur) {
-        return None;
-    }
-    let nom_nu = nom.trim().trim_matches(['"', '\'', '-', ' ']);
+    // La clé est avant le premier `:` suivi de l'indicateur ; un commentaire
+    // peut porter d'autres `:`.
+    let (pos, _) = ligne
+        .match_indices(':')
+        .find(|(p, _)| est_indicateur_de_bloc(&ligne[p + 1..]))?;
+    let nom_nu = ligne[..pos].trim().trim_matches(['"', '\'', '-', ' ']);
     nom_secret(nom_nu, NOMS_SECRETS).then(|| ligne.len() - ligne.trim_start().len())
 }
 
