@@ -115,7 +115,39 @@ async function palette(recherche) {
   await premier.click();
 }
 
+/** Écarte les avis empilés en bas à droite (« Repère posé », document
+ *  écrit…), là où sont les boutons « Générer » et « Générer la doc client » :
+ *  sur une machine lente (la chaîne Linux, PR #136), ils y sont encore au
+ *  clic, qui tombait dessus (« element click intercepted »). Un utilisateur
+ *  les écarte d'un clic ; le scénario les retire, ils restent comptés par
+ *  retenirLesNotifications. */
+async function ecarterLesAvis() {
+  await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
+}
+
+/** Clique un bouton du bas de la fenêtre une fois les avis écartés. */
+async function cliquerEnBas(selecteur) {
+  await ecarterLesAvis();
+  await $(selecteur).click();
+}
+
 describe("Générer une doc (SSH)", () => {
+  // Un scénario qui échoue fenêtre ouverte ne doit pas faire échouer le
+  // suivant sur la liste des hôtes qu'elle couvre (PR #136 : le second
+  // scénario ne trouvait plus « test-ssh » à double-cliquer).
+  afterEach(async () => {
+    for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
+      if (await browser.execute((i) => document.getElementById(i)?.classList.contains("open") ?? false, id)) {
+        await browser.keys("Escape");
+        await browser.waitUntil(
+          () => browser.execute((i) => !document.getElementById(i)?.classList.contains("open"), id),
+          { timeout: 5000, timeoutMsg: `${id} reste ouverte après Échap` },
+        );
+      }
+    }
+    await ecarterLesAvis();
+  });
+
   it("tire du journal une procédure et une doc client sans mot de passe ni faute, avec le repère et le timbre", async () => {
     await ecouterSortiePty();
     await retenirLesNotifications();
@@ -212,14 +244,14 @@ describe("Générer une doc (SSH)", () => {
     await cocher("jdoc-procedure", true);
     await cocher("jdoc-client", true);
     await cocher("jdoc-audit", false);
-    await $("#jdoc-generer").click();
+    await cliquerEnBas("#jdoc-generer");
 
     // La relecture de la doc client : secrets déjà masqués, repère compris.
     await $("#jdoc-relecture-modal.open").waitForDisplayed({ timeout: 15000, timeoutMsg: `la relecture n'est pas venue ; ${await constat()}` });
     const relu = await browser.execute(() => document.getElementById("jdoc-relecture-liste").textContent);
     expect(relu).not.toContain(temoin);
     expect(relu).toContain(TITRE_REPERE);
-    await $("#jdoc-relecture-ok").click();
+    await cliquerEnBas("#jdoc-relecture-ok");
 
     try {
       await browser.waitUntil(() => documentEcrit("procedure")?.md && documentEcrit("client")?.md, { timeout: 15000 });
@@ -282,10 +314,7 @@ describe("Générer une doc (SSH)", () => {
     await cocher("jdoc-procedure", true);
     await cocher("jdoc-client", false);
     await cocher("jdoc-audit", false);
-    // Les avis du scénario précédent (documents écrits) s'empilent en bas à
-    // droite, sur le bouton : un utilisateur les écarte d'un clic.
-    await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
-    await $("#jdoc-generer").click();
+    await cliquerEnBas("#jdoc-generer");
     try {
       await browser.waitUntil(() => documentEcrit("procedure")?.md, { timeout: 15000 });
     } catch {
