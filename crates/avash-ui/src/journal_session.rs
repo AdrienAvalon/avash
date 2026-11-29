@@ -686,6 +686,16 @@ fn vider_le_disque<T>(
     Some((changement, relever(&d)))
 }
 
+/// L'identifiant de la session que l'onglet écrit, tant qu'elle est
+/// ouverte : la fenêtre « Générer une doc » reconnaît ainsi une session en
+/// cours (sans `end`, elle se relirait « tronquée ») et la vide avant de la
+/// relire.
+pub(crate) fn id_de_session(journal: &JournalOnglet) -> Option<String> {
+    let disque = journal.verrou().as_ref().map(|v| v.disque.clone())?;
+    let d = disque.verrou();
+    d.ecrivain.as_ref().map(|e| e.id().to_owned())
+}
+
 /// Le sceau atteint par l'écrivain d'un disque, s'il n'est pas clos.
 fn sceau_du(d: &Disque) -> Option<Sceau> {
     d.ecrivain.as_ref().map(Ecrivain::sceau)

@@ -94,6 +94,7 @@ fuzz_target!(|data: &[u8]| {
             alias: String::new(),
             decalage_min: None,
             etat: Etat::Intacte,
+            en_cours: false,
         },
         evenements,
     };

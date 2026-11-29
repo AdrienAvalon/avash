@@ -31,14 +31,16 @@
 use super::journal_session::{avec_extension, motif, CHEMIN_NON_ABSOLU};
 use crate::journal_session::{repertoire_des_sessions, JournalSessions, JOURNAL_INDISPONIBLE};
 use avash::journal::cles::{JeuDeCles, Provenance};
-use avash::journal::doc::lecture::{charger, lister};
+use avash::journal::doc::lecture::{choisir, lister_annulable};
 use avash::journal::doc::mentions::{ChampsClassification, Classification, Mentions, Protection};
 use avash::journal::doc::modele::{etapes, SessionEtapes};
 use avash::journal::doc::nettoyage::Profil;
 use avash::journal::doc::rendu::{apercu, rendre_sans, Apercu, DocumentRendu, Langue, Options};
 use avash::journal::doc::sortie::{assainir_nom, ecrire_audit, ecrire_dossier, nom_par_defaut};
 use avash::journal::{reglages, Etat};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager as _, Runtime};
 use zeroize::Zeroizing;
@@ -72,6 +74,21 @@ pub const DOC_EN_DOSSIER: &str = "la procédure et la doc client s'écrivent dan
 pub const AUDIT_SANS_EXCLUSION: &str = "l'audit garde tout : aucune étape ne s'en retire";
 /// Tous les noms proposés sont déjà pris dans le dossier choisi.
 pub const NOMS_EPUISES: &str = "trop de documents du même nom dans ce dossier";
+/// La sélection pèse plus que [`SELECTION_MAX_OCTETS`].
+pub const SELECTION_TROP_LOURDE: &str =
+    "sélection trop lourde pour un seul document : choisis moins de sessions";
+/// Le vidage d'une session en cours a échoué (disque plein).
+pub const VIDAGE_EN_PANNE: &str =
+    "écriture du journal refusée : la fin de la session n'est pas sur le disque, document refusé";
+
+/// Le plus de journal chiffré (octets des fichiers de session) qu'un
+/// document relit. Les étapes d'une session se construisent une à une et
+/// chaque session relue est libérée aussitôt, mais les étapes de toutes les
+/// sessions tiennent ensemble en mémoire jusqu'au rendu : sans borne, une
+/// sélection d'un an de sessions longues (sorties de `journalctl`, `find /`)
+/// faisait grossir l'application sans fin (revue finale de la phase 2).
+/// 64 Mio de journal font plusieurs dizaines de milliers de pages.
+pub const SELECTION_MAX_OCTETS: u64 = 64 * 1024 * 1024;
 
 /// Le profil, tel que la page l'envoie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -216,7 +233,8 @@ pub struct SessionDoc {
     pub hote: String,
     pub utilisateur: String,
     pub alias: String,
-    /// `intacte`, `tronquee` ou `alteree`.
+    /// `intacte`, `en_cours` (ouverte dans un onglet : sans `end`, elle se
+    /// relirait tronquée), `tronquee` ou `alteree`.
     pub etat: &'static str,
     /// Pour une session altérée, le motif que l'interface explique (voir
     /// `motif`).
@@ -238,27 +256,45 @@ fn auteur_systeme() -> String {
         .unwrap_or_default()
 }
 
+/// La dernière demande de liste de la fenêtre « Générer une doc ».
+static DEMANDE_SESSIONS: AtomicU64 = AtomicU64::new(0);
+
 /// Les sessions dont l'ouverture tombe dans `[de_ms, a_ms]`.
+#[cfg(test)]
 pub(crate) async fn sessions_de(
     journal: &JournalSessions,
     de_ms: u64,
     a_ms: u64,
 ) -> Result<SessionsDoc, String> {
+    sessions_de_avec(journal, de_ms, a_ms, None, HashSet::new()).await
+}
+
+/// [`sessions_de`], la demande numérotée par la page (une plus récente
+/// arrête celle-ci) et les sessions ouvertes dans un onglet (`en_cours`).
+pub(crate) async fn sessions_de_avec(
+    journal: &JournalSessions,
+    de_ms: u64,
+    a_ms: u64,
+    demande: Option<u64>,
+    en_cours: HashSet<String>,
+) -> Result<SessionsDoc, String> {
     if de_ms > a_ms {
         return Err(PERIODE_INVERSEE.to_owned());
     }
+    let continuer = super::journal::suivre_demande(&DEMANDE_SESSIONS, demande);
     let dir = racine(journal)?;
     let attente = journal.cles_pour_documenter();
     let (jeu, provenance) = attente.await?;
     super::bloquant(move || {
         let de = UNIX_EPOCH + Duration::from_millis(de_ms);
         let a = UNIX_EPOCH + Duration::from_millis(a_ms);
-        let resumes = lister(
+        let resumes = lister_annulable(
             &repertoire_des_sessions(&dir, provenance),
             &jeu,
             provenance,
             de,
             a,
+            &continuer,
         )
         .map_err(|e| format!("{e:#}"))?;
         drop(jeu);
@@ -267,6 +303,7 @@ pub(crate) async fn sessions_de(
             .map(|r| {
                 let (etat, motif) = match &r.etat {
                     Etat::Intacte => ("intacte", None),
+                    Etat::Tronquee if en_cours.contains(&r.id) => ("en_cours", None),
                     Etat::Tronquee => ("tronquee", None),
                     Etat::Alteree(raison) => ("alteree", Some(motif(&r.id, raison))),
                 };
@@ -291,6 +328,67 @@ pub(crate) async fn sessions_de(
     .await
 }
 
+/// Ce qui se fait avant de relire les sessions choisies : vider sur le
+/// disque la file des onglets qui les écrivent encore, et rendre les
+/// identifiants des sessions en cours. Revue finale de la phase 2 : une
+/// session ouverte était relue sans ce que sa file tenait encore (jusqu'à
+/// plusieurs secondes de commandes), et se disait « tronquée ».
+pub(crate) type Vider = Box<dyn FnOnce() -> Result<HashSet<String>, String> + Send + 'static>;
+
+/// Rien à vider : aucun onglet (tests, appel sans fenêtre).
+#[cfg(test)]
+pub(crate) fn sans_onglet() -> Vider {
+    Box::new(|| Ok(HashSet::new()))
+}
+
+/// Les onglets de ce lancement dont la session est encore ouverte.
+fn onglets_vivants<R: Runtime>(app: &AppHandle<R>) -> Vec<crate::journal_session::JournalOnglet> {
+    use avash::Verrou as _;
+    app.try_state::<super::SessionStore>().map_or_default(|s| {
+        s.inner
+            .verrou()
+            .values()
+            .map(|h| h.journal.clone())
+            .collect()
+    })
+}
+
+/// Les identifiants des sessions ouvertes dans un onglet.
+fn sessions_en_cours<R: Runtime>(app: &AppHandle<R>) -> HashSet<String> {
+    onglets_vivants(app)
+        .iter()
+        .filter_map(crate::journal_session::id_de_session)
+        .collect()
+}
+
+/// Vide la file des onglets dont la session est parmi `ids` (voir
+/// [`Vider`]) ; un vidage refusé (disque plein) refuse le document plutôt
+/// que de le rendre sans la fin de la session.
+fn vider_les_onglets<R: Runtime>(app: &AppHandle<R>, ids: &[String]) -> Vider {
+    let onglets = onglets_vivants(app);
+    let app = app.clone();
+    let ids = ids.to_vec();
+    Box::new(move || {
+        let mut en_cours = HashSet::new();
+        for j in onglets {
+            let Some(id) = crate::journal_session::id_de_session(&j) else {
+                continue;
+            };
+            if ids.contains(&id) {
+                crate::journal_session::vider_pour_export(&app, &j).map_err(|e| {
+                    if e == crate::journal_session::EXPORT_EN_PANNE {
+                        VIDAGE_EN_PANNE.to_owned()
+                    } else {
+                        e
+                    }
+                })?;
+            }
+            en_cours.insert(id);
+        }
+        Ok(en_cours)
+    })
+}
+
 /// « Générer une doc » : les sessions d'une période (`de_ms` à `a_ms`, en
 /// millisecondes depuis l'époque), sans contenu.
 #[tauri::command]
@@ -298,32 +396,73 @@ pub async fn journal_doc_sessions<R: Runtime>(
     app: AppHandle<R>,
     de_ms: u64,
     a_ms: u64,
+    demande: Option<u64>,
 ) -> Result<SessionsDoc, String> {
-    sessions_de(&app.state::<JournalSessions>(), de_ms, a_ms).await
+    let en_cours = sessions_en_cours(&app);
+    sessions_de_avec(
+        &app.state::<JournalSessions>(),
+        de_ms,
+        a_ms,
+        demande,
+        en_cours,
+    )
+    .await
 }
 
-/// Charge et met en étapes les sessions `ids` (hors des fils asynchrones).
+/// Charge et met en étapes les sessions `ids` (hors des fils asynchrones),
+/// **une à une** : chaque session relue est libérée dès ses étapes faites.
+/// La sélection est choisie sur l'index avant tout déchiffrement, et refusée
+/// au-delà de [`SELECTION_MAX_OCTETS`]. Une session tronquée qu'un onglet
+/// écrit encore (`en_cours`) est dite en cours.
 fn lire_sessions(
     dir: &Path,
     jeu: &JeuDeCles,
     provenance: Provenance,
     ids: &[String],
+    en_cours: &HashSet<String>,
 ) -> Result<Vec<SessionEtapes>, String> {
-    let lues = charger(
+    let choisies = choisir(
         &repertoire_des_sessions(dir, provenance),
         jeu,
         provenance,
         ids,
     )
     .map_err(|e| format!("{e:#}"))?;
-    Ok(lues.iter().map(etapes).collect())
+    let poids: u64 = choisies.iter().map(|s| s.octets).sum();
+    if poids > SELECTION_MAX_OCTETS {
+        return Err(format!(
+            "{SELECTION_TROP_LOURDE} ({} Mio de journal, {} Mio au plus)",
+            poids.div_ceil(1024 * 1024),
+            SELECTION_MAX_OCTETS / (1024 * 1024)
+        ));
+    }
+    Ok(choisies
+        .into_iter()
+        .map(|s| {
+            let mut lue = s.lire(jeu);
+            lue.resume.en_cours =
+                lue.resume.etat == Etat::Tronquee && en_cours.contains(&lue.resume.id);
+            etapes(&lue)
+        })
+        .collect())
 }
 
 /// L'aperçu de relecture de la procédure ou de la doc client, déjà masqué.
+#[cfg(test)]
 pub(crate) async fn apercu_de(
     journal: &JournalSessions,
     ids: Vec<String>,
     options: OptionsDoc,
+) -> Result<Apercu, String> {
+    apercu_de_avec(journal, ids, options, sans_onglet()).await
+}
+
+/// [`apercu_de`], après le vidage des onglets des sessions choisies.
+pub(crate) async fn apercu_de_avec(
+    journal: &JournalSessions,
+    ids: Vec<String>,
+    options: OptionsDoc,
+    vider: Vider,
 ) -> Result<Apercu, String> {
     if ids.is_empty() {
         return Err(SELECTION_VIDE.to_owned());
@@ -336,7 +475,8 @@ pub(crate) async fn apercu_de(
     let (jeu, provenance) = attente.await?;
     super::bloquant(move || {
         let o = options_coeur(options, reglages::lire(&dir).classification_activee)?;
-        let sessions = lire_sessions(&dir, &jeu, provenance, &ids)?;
+        let en_cours = vider()?;
+        let sessions = lire_sessions(&dir, &jeu, provenance, &ids, &en_cours)?;
         drop(jeu);
         apercu(&sessions, &o).map_err(|e| format!("{e:#}"))
     })
@@ -352,7 +492,8 @@ pub async fn journal_doc_apercu<R: Runtime>(
     ids: Vec<String>,
     options: OptionsDoc,
 ) -> Result<Apercu, String> {
-    apercu_de(&app.state::<JournalSessions>(), ids, options).await
+    let vider = vider_les_onglets(&app, &ids);
+    apercu_de_avec(&app.state::<JournalSessions>(), ids, options, vider).await
 }
 
 /// Un document rendu en mémoire, en attente de son chemin.
@@ -392,12 +533,25 @@ fn nom_du_document(sessions: &[SessionEtapes], profil: Profil, reutilisable: boo
 
 /// Relit les sessions, vérifie la relecture et rend le document en mémoire.
 /// Rien n'est écrit : le chemin vient ensuite (boîte native).
+#[cfg(test)]
 pub(crate) async fn preparer_document(
     journal: &JournalSessions,
     ids: Vec<String>,
     options: OptionsDoc,
     exclusions: Vec<u32>,
     empreinte: Option<String>,
+) -> Result<DocumentPrepare, String> {
+    preparer_document_avec(journal, ids, options, exclusions, empreinte, sans_onglet()).await
+}
+
+/// [`preparer_document`], après le vidage des onglets des sessions choisies.
+pub(crate) async fn preparer_document_avec(
+    journal: &JournalSessions,
+    ids: Vec<String>,
+    options: OptionsDoc,
+    exclusions: Vec<u32>,
+    empreinte: Option<String>,
+    vider: Vider,
 ) -> Result<DocumentPrepare, String> {
     if ids.is_empty() {
         return Err(SELECTION_VIDE.to_owned());
@@ -415,7 +569,8 @@ pub(crate) async fn preparer_document(
         if (o.profil == Profil::Client || !exclusions.is_empty()) && empreinte.is_none() {
             return Err(RELECTURE_EXIGEE.to_owned());
         }
-        let sessions = lire_sessions(&dir, &jeu, provenance, &ids)?;
+        let en_cours = vider()?;
+        let sessions = lire_sessions(&dir, &jeu, provenance, &ids, &en_cours)?;
         drop(jeu);
         if let Some(attendue) = &empreinte {
             let relu = apercu(&sessions, &o).map_err(|e| format!("{e:#}"))?;
@@ -613,12 +768,14 @@ pub async fn journal_doc_generer<R: Runtime>(
     } else {
         None
     };
-    let prepare = preparer_document(
+    let vider = vider_les_onglets(&app, &ids);
+    let prepare = preparer_document_avec(
         &app.state::<JournalSessions>(),
         ids,
         options,
         exclusions,
         empreinte,
+        vider,
     )
     .await?;
     let Some(cible) = choisir_cible(&app, &prepare.nom, audit).await? else {

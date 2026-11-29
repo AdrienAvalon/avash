@@ -83,6 +83,7 @@ use super::modele::{Etape, SessionEtapes};
 use super::nettoyage::{nettoyer, Profil};
 use super::textes::{texte, texte_avec};
 use crate::enregistrement::horodatage;
+use crate::journal::index::motif_d_alteration;
 use crate::journal::{Etat, OrigineSecret};
 use crate::journal_commandes::masquer_secrets;
 use anyhow::{bail, Result};
@@ -735,10 +736,17 @@ impl<'a> Rendu<'a> {
             let heure = heure(x.ouverture, x.decalage);
             let ligne = match &x.s.resume.etat {
                 Etat::Intacte => continue,
+                // Ouverte dans un onglet pendant la génération : sans `end`,
+                // elle se relit tronquée, mais elle n'est pas abîmée.
+                Etat::Tronquee if x.s.resume.en_cours => {
+                    self.tx_avec("session.en_cours", &[("heure", &heure)])
+                }
                 Etat::Tronquee => self.tx_avec("session.tronquee", &[("heure", &heure)]),
-                Etat::Alteree(motif) => {
-                    let motif = self.libre(motif);
-                    self.tx_avec("session.alteree", &[("motif", &motif), ("heure", &heure)])
+                // Un motif fixe et traduit, jamais la raison brute, qui peut
+                // porter un chemin local ou une erreur du système.
+                Etat::Alteree(raison) => {
+                    let motif = self.tx(cle_d_alteration(raison));
+                    self.tx_avec("session.alteree", &[("motif", motif), ("heure", &heure)])
                 }
             };
             md.push_str("> **");
@@ -1148,4 +1156,18 @@ fn controles_visibles(s: &str) -> String {
         }
     }
     r
+}
+
+/// Le libellé du motif d'une altération (voir [`motif_d_alteration`]).
+fn cle_d_alteration(raison: &str) -> &'static str {
+    match motif_d_alteration(raison) {
+        "manquante" => "alteration.manquante",
+        "renommee" => "alteration.renommee",
+        "hors_index" => "alteration.hors_index",
+        "cle_absente" => "alteration.cle_absente",
+        "sceau" => "alteration.sceau",
+        "entete" => "alteration.entete",
+        "nom" => "alteration.nom",
+        _ => "alteration.illisible",
+    }
 }

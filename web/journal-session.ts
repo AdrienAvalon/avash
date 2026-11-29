@@ -66,6 +66,9 @@ const ERREURS_CONNUES: [string, string][] = [
   ["clés fusionnées dans le trousseau, mais keys.avk", "jsess-err-fusion-inachevee"],
   ["phrase de passe exigée", "jsess-err-phrase-exigee"],
   ["cet onglet n'est pas enregistré dans le journal", "jsess-err-non-enregistre"],
+  // Avant l'export : le vidage d'une session en cours refusé pour un
+  // document (même début de texte que l'export, plus précis d'abord).
+  ["la fin de la session n'est pas sur le disque, document refusé", "jdoc-err-vidage-panne"],
   ["la fin de la session n'est pas sur le disque", "jsess-err-export-panne"],
   ["journal de session altéré", "jsess-err-alteree"],
   ["phrase d'archive trop courte", "jsess-err-archive-courte"],
@@ -85,6 +88,7 @@ const ERREURS_CONNUES: [string, string][] = [
   ["l'audit ne s'écrit que dans une archive", "jdoc-err-audit-archive"],
   ["la procédure et la doc client s'écrivent dans un dossier", "jdoc-err-doc-dossier"],
   ["trop de documents du même nom", "jdoc-err-noms-epuises"],
+  ["sélection trop lourde pour un seul document", "jdoc-err-selection-lourde"],
   ["le titre du repère est vide", "jdoc-err-repere-vide"],
   ["file du journal pleine (écriture en panne) : repère non noté", "jdoc-err-repere-file-pleine"],
   ["l'audit garde tout : aucune étape ne s'en retire", "jdoc-err-audit-exclusion"],

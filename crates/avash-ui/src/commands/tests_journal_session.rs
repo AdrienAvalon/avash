@@ -401,6 +401,7 @@ async fn les_plages_relues_sont_celles_du_journal_vivant() {
             alias: String::new(),
             decalage_min: None,
             etat: r.etat.clone(),
+            en_cours: false,
         },
         evenements: r.evenements.clone(),
     };

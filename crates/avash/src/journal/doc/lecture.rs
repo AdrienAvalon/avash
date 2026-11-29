@@ -16,14 +16,22 @@
 //! du répertoire sont listés directement, l'ouverture vient de la date du nom
 //! et l'état de la seule relecture du fichier (intacte, tronquée, altérée).
 //!
+//! **Une seule passe.** Les sessions se choisissent sur l'index (ouverture,
+//! clôture, identifiant) **avant** tout déchiffrement, et chaque fichier
+//! retenu ne se relit qu'une fois : la même relecture donne l'état et les
+//! événements. La revue finale de la phase 2 a trouvé une lecture
+//! quadratique : chaque liste passait par la vérification complète, qui
+//! déchiffre tout le journal, puis relisait les sessions retenues, et le
+//! journal des commandes recommençait à chaque lot de huit.
+//!
 //! **Rien en clair sur le disque.** Les événements ne vivent qu'en mémoire,
 //! dans les [`SessionLue`] rendues ; ce module n'écrit aucun fichier.
 
 use super::super::cles::{JeuDeCles, Provenance};
-use super::super::index::{self, analyser_nom, fichiers_de_session, ID_INDEX};
+use super::super::index::{self, analyser_nom, fichiers_de_session};
 use super::super::{relire, Etat, Evenement};
 use anyhow::{bail, Context as _, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Ce qu'on dit d'une session sans relire ses événements un par un.
@@ -49,6 +57,10 @@ pub struct ResumeSession {
     /// L'état vu par la vérification de l'index (plus sévère que la seule
     /// relecture du fichier : un fichier renommé ou raccourci est altéré).
     pub etat: Etat,
+    /// La session est encore ouverte dans un onglet de ce lancement : sans
+    /// `end`, elle se relit « tronquée », mais elle est **en cours**. Posé
+    /// par l'interface, qui connaît les onglets ; jamais par la lecture.
+    pub en_cours: bool,
 }
 
 /// Une session relue : son résumé et ses événements, en mémoire seulement.
@@ -58,76 +70,43 @@ pub struct SessionLue {
     pub evenements: Vec<Evenement>,
 }
 
-/// Une session à lire : l'état n'est connu d'avance que si l'index l'a
-/// vérifiée.
-struct Candidate {
-    id: String,
-    fichier: std::path::PathBuf,
-    ouverture: SystemTime,
-    etat: Option<Etat>,
+/// Une session du journal, choisie sur l'index sans avoir été déchiffrée.
+#[derive(Debug, Clone)]
+pub struct SessionAuJournal {
+    pub id: String,
+    /// L'ouverture notée par l'index (ou, en provenance éphémère, la date du
+    /// nom du fichier).
+    pub ouverture: SystemTime,
+    /// La clôture notée par l'index ; absente d'une session encore ouverte,
+    /// tronquée, ou éphémère (sans index).
+    pub fermee: Option<SystemTime>,
+    /// La taille du fichier chiffré.
+    pub octets: u64,
+    source: Source,
 }
 
-/// Les fichiers de session de `dir` : d'après l'index scellé, sauf pour la
-/// provenance éphémère, qui n'en a pas.
-fn candidates(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> Result<Vec<Candidate>> {
-    if provenance == Provenance::Ephemere {
-        let mut v = Vec::new();
-        for fichier in fichiers_de_session(dir).context("liste des sessions éphémères")? {
-            // Sans date ni identifiant dans le nom, on ne sait pas la citer.
-            let Some((secondes, id)) = analyser_nom(&fichier) else {
-                continue;
-            };
-            let id = id.to_owned();
-            v.push(Candidate {
-                id,
-                fichier,
-                ouverture: SystemTime::UNIX_EPOCH + Duration::from_secs(secondes),
-                etat: None,
-            });
-        }
-        return Ok(v);
-    }
-    let etats = index::verifier(dir, jeu, provenance).context("vérification du journal")?;
-    Ok(etats
-        .into_iter()
-        // Un fichier d'index en défaut ou un `.avj` au nom inattendu n'est
-        // pas une session qu'on peut citer.
-        .filter(|e| !e.id.is_empty() && e.id != ID_INDEX)
-        .map(|e| Candidate {
-            id: e.id,
-            fichier: e.fichier,
-            ouverture: e.ouverture,
-            etat: Some(e.etat),
-        })
-        .collect())
+#[derive(Debug, Clone)]
+enum Source {
+    Index(index::Candidate),
+    Ephemere(PathBuf),
 }
 
-/// Les sessions du journal (index et fichiers d'index exclus), triées par
-/// ouverture, avec leurs événements si le fichier se relit.
-fn lire_tout(
-    dir: &Path,
-    jeu: &JeuDeCles,
-    provenance: Provenance,
-    garder: impl Fn(&str, SystemTime) -> bool,
-    avec_evenements: bool,
-) -> Result<Vec<SessionLue>> {
-    let mut sessions = Vec::new();
-    for e in candidates(dir, jeu, provenance)? {
-        if !garder(&e.id, e.ouverture) {
-            continue;
-        }
-        // Un fichier qui ne se relit pas (manquant, en-tête illisible) reste
-        // listé, vide, avec l'état que la vérification lui a trouvé.
-        let relu = relire(&e.fichier, &jeu.cles);
-        let etat = match (e.etat, &relu) {
-            (Some(etat), _) => etat,
-            (None, Ok(r)) => r.etat.clone(),
-            (None, Err(err)) => Etat::Alteree(format!("{err:#}")),
+impl SessionAuJournal {
+    /// Déchiffre la session, une fois : l'état et les événements viennent de
+    /// la même relecture. Un fichier qui ne se relit pas (manquant, en-tête
+    /// illisible) rend une session vide, avec l'état qui le dit.
+    #[must_use]
+    pub fn lire(&self, jeu: &JeuDeCles) -> SessionLue {
+        let (etat, relu) = match &self.source {
+            Source::Index(c) => c.juger(jeu),
+            Source::Ephemere(fichier) => match relire(fichier, &jeu.cles) {
+                Ok(r) => (r.etat.clone(), Some(r)),
+                Err(err) => (Etat::Alteree(format!("{err:#}")), None),
+            },
         };
-        let relu = relu.ok();
         let mut resume = ResumeSession {
-            id: e.id,
-            ouverture: e.ouverture,
+            id: self.id.clone(),
+            ouverture: self.ouverture,
             fin: None,
             protocole: String::new(),
             hote: String::new(),
@@ -135,43 +114,89 @@ fn lire_tout(
             alias: String::new(),
             decalage_min: None,
             etat,
+            en_cours: false,
         };
-        let mut evenements = Vec::new();
-        if let Some(r) = relu {
-            for ev in &r.evenements {
-                match ev {
-                    Evenement::Meta {
-                        protocol,
-                        host,
-                        user,
-                        alias,
-                        tz_offset_min,
-                        ..
-                    } => {
-                        resume.decalage_min = Some(*tz_offset_min);
-                        resume.protocole.clone_from(protocol);
-                        resume.hote.clone_from(host);
-                        resume.utilisateur = user.clone().unwrap_or_default();
-                        resume.alias.clone_from(alias);
-                    }
-                    Evenement::End { t, .. } => {
-                        resume.fin = Some(e.ouverture + Duration::from_millis(*t));
-                    }
-                    _ => {}
+        let Some(r) = relu else {
+            return SessionLue {
+                resume,
+                evenements: Vec::new(),
+            };
+        };
+        for ev in &r.evenements {
+            match ev {
+                Evenement::Meta {
+                    protocol,
+                    host,
+                    user,
+                    alias,
+                    tz_offset_min,
+                    ..
+                } => {
+                    resume.decalage_min = Some(*tz_offset_min);
+                    resume.protocole.clone_from(protocol);
+                    resume.hote.clone_from(host);
+                    resume.utilisateur = user.clone().unwrap_or_default();
+                    resume.alias.clone_from(alias);
                 }
-            }
-            if avec_evenements {
-                evenements = r.evenements;
+                Evenement::End { t, .. } => {
+                    resume.fin = Some(self.ouverture + Duration::from_millis(*t));
+                }
+                _ => {}
             }
         }
-        sessions.push(SessionLue { resume, evenements });
+        SessionLue {
+            resume,
+            evenements: r.evenements,
+        }
     }
-    sessions.sort_by_key(|s| (s.resume.ouverture, s.resume.id.clone()));
-    Ok(sessions)
+}
+
+/// Les sessions de `dir`, triées par ouverture, **sans rien déchiffrer** :
+/// d'après l'index scellé, sauf pour la provenance éphémère, qui n'en a pas.
+/// Les fichiers d'index en défaut et les `.avj` au nom inattendu n'y sont
+/// pas : ce ne sont pas des sessions qu'on peut citer.
+///
+/// # Errors
+/// La racine du journal illisible.
+pub fn relever(
+    dir: &Path,
+    jeu: &JeuDeCles,
+    provenance: Provenance,
+) -> Result<Vec<SessionAuJournal>> {
+    let mut v = Vec::new();
+    if provenance == Provenance::Ephemere {
+        for fichier in fichiers_de_session(dir).context("liste des sessions éphémères")? {
+            // Sans date ni identifiant dans le nom, on ne sait pas la citer.
+            let Some((secondes, id)) = analyser_nom(&fichier) else {
+                continue;
+            };
+            v.push(SessionAuJournal {
+                id: id.to_owned(),
+                ouverture: SystemTime::UNIX_EPOCH + Duration::from_secs(secondes),
+                fermee: None,
+                octets: std::fs::metadata(&fichier).map_or(0, |m| m.len()),
+                source: Source::Ephemere(fichier),
+            });
+        }
+    } else {
+        let releve = index::relever(dir, jeu, provenance).context("vérification du journal")?;
+        for c in releve.candidates {
+            v.push(SessionAuJournal {
+                id: c.id.clone(),
+                ouverture: c.ouverture,
+                fermee: c.fermee,
+                octets: c.octets,
+                source: Source::Index(c),
+            });
+        }
+    }
+    v.sort_by(|a, b| (a.ouverture, &a.id).cmp(&(b.ouverture, &b.id)));
+    Ok(v)
 }
 
 /// Les sessions dont l'ouverture tombe dans `[de, a]`, triées par ouverture.
-/// Les altérées et les tronquées y sont avec leur état.
+/// Les altérées et les tronquées y sont avec leur état. Seules celles de la
+/// période se déchiffrent, une fois chacune.
 ///
 /// # Errors
 /// La racine du journal illisible.
@@ -182,17 +207,42 @@ pub fn lister(
     de: SystemTime,
     a: SystemTime,
 ) -> Result<Vec<ResumeSession>> {
-    Ok(lire_tout(
-        dir,
-        jeu,
-        provenance,
-        |_, ouverture| ouverture >= de && ouverture <= a,
-        false,
-    )?
-    .into_iter()
-    .map(|s| s.resume)
-    .collect())
+    lister_annulable(dir, jeu, provenance, de, a, &|| true)
 }
+
+/// [`lister`], et `continuer` consulté avant chaque session : une lecture
+/// qu'une demande plus récente a remplacée s'arrête.
+///
+/// # Errors
+/// La racine du journal illisible ; [`LECTURE_ANNULEE`] quand `continuer`
+/// répond non.
+pub fn lister_annulable(
+    dir: &Path,
+    jeu: &JeuDeCles,
+    provenance: Provenance,
+    de: SystemTime,
+    a: SystemTime,
+    continuer: &dyn Fn() -> bool,
+) -> Result<Vec<ResumeSession>> {
+    let mut v = Vec::new();
+    for s in relever(dir, jeu, provenance)?
+        .into_iter()
+        .filter(|s| s.ouverture >= de && s.ouverture <= a)
+    {
+        if !continuer() {
+            bail!(LECTURE_ANNULEE);
+        }
+        v.push(s.lire(jeu).resume);
+    }
+    Ok(v)
+}
+
+/// Ce que rend une lecture qu'une demande plus récente a rendue inutile.
+pub const LECTURE_ANNULEE: &str = "lecture annulée : une demande plus récente l'a remplacée";
+
+/// Marge entre la clôture notée par l'index (horloge murale, à la seconde)
+/// et la fin relue (`end.t`, en millisecondes depuis l'ouverture réelle).
+pub const MARGE_CLOTURE: Duration = Duration::from_secs(2);
 
 /// Les sessions qui **recouvrent** `[de, a]` : ouvertes avant `a` et
 /// finies après `de`, ou encore ouvertes (sans `end`). Une session ouverte
@@ -201,7 +251,8 @@ pub fn lister(
 ///
 /// Le travail reste borné : seules les sessions ouvertes depuis moins de
 /// `retour` avant `de` sont relues ; au-delà, une session sans fin connue
-/// (tronquée) n'est plus cherchée.
+/// (tronquée) n'est plus cherchée. Une session que l'index dit close avant
+/// `de` n'est pas déchiffrée.
 ///
 /// # Errors
 /// La racine du journal illisible.
@@ -213,18 +264,55 @@ pub fn lister_recouvrant(
     a: SystemTime,
     retour: Duration,
 ) -> Result<Vec<ResumeSession>> {
+    let mut v = Vec::new();
+    for s in recouvrantes(relever(dir, jeu, provenance)?, de, a, retour) {
+        let r = s.lire(jeu).resume;
+        if r.ouverture >= de || r.fin.is_none_or(|f| f >= de) {
+            v.push(r);
+        }
+    }
+    Ok(v)
+}
+
+/// Les sessions relevées qui peuvent recouvrir `[de, a]`, d'après l'index
+/// seul (voir [`lister_recouvrant`]).
+#[must_use]
+pub fn recouvrantes(
+    sessions: Vec<SessionAuJournal>,
+    de: SystemTime,
+    a: SystemTime,
+    retour: Duration,
+) -> Vec<SessionAuJournal> {
     let debut = de.checked_sub(retour).unwrap_or(SystemTime::UNIX_EPOCH);
-    Ok(lire_tout(
-        dir,
-        jeu,
-        provenance,
-        |_, ouverture| ouverture >= debut && ouverture <= a,
-        false,
-    )?
-    .into_iter()
-    .map(|s| s.resume)
-    .filter(|r| r.ouverture >= de || r.fin.is_none_or(|f| f >= de))
-    .collect())
+    sessions
+        .into_iter()
+        .filter(|s| s.ouverture >= debut && s.ouverture <= a)
+        .filter(|s| s.ouverture >= de || s.fermee.is_none_or(|f| f + MARGE_CLOTURE >= de))
+        .collect()
+}
+
+/// Les sessions `ids`, choisies sur l'index, dans l'ordre chronologique,
+/// sans rien déchiffrer : à lire une par une ([`SessionAuJournal::lire`]).
+///
+/// # Errors
+/// Un identifiant que le journal ne connaît pas (nommé dans l'erreur), ou la
+/// racine du journal illisible.
+pub fn choisir(
+    dir: &Path,
+    jeu: &JeuDeCles,
+    provenance: Provenance,
+    ids: &[String],
+) -> Result<Vec<SessionAuJournal>> {
+    let choisies: Vec<SessionAuJournal> = relever(dir, jeu, provenance)?
+        .into_iter()
+        .filter(|s| ids.iter().any(|i| i == &s.id))
+        .collect();
+    for id in ids {
+        if !choisies.iter().any(|s| &s.id == id) {
+            bail!("session inconnue du journal : {id}");
+        }
+    }
+    Ok(choisies)
 }
 
 /// Charge en mémoire les sessions `ids`, dans l'ordre chronologique.
@@ -238,17 +326,8 @@ pub fn charger(
     provenance: Provenance,
     ids: &[String],
 ) -> Result<Vec<SessionLue>> {
-    let sessions = lire_tout(
-        dir,
-        jeu,
-        provenance,
-        |id, _| ids.iter().any(|i| i == id),
-        true,
-    )?;
-    for id in ids {
-        if !sessions.iter().any(|s| &s.resume.id == id) {
-            bail!("session inconnue du journal : {id}");
-        }
-    }
-    Ok(sessions)
+    Ok(choisir(dir, jeu, provenance, ids)?
+        .iter()
+        .map(|s| s.lire(jeu))
+        .collect())
 }

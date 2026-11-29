@@ -83,6 +83,7 @@ fn resume(alias: &str, hote: &str, utilisateur: &str, ouverture: u64) -> ResumeS
         alias: alias.into(),
         decalage_min: Some(60),
         etat: Etat::Intacte,
+        en_cours: false,
     }
 }
 
@@ -505,17 +506,23 @@ fn l_audit_n_est_pas_reutilisable() {
 /// anglais.
 #[test]
 fn une_session_alteree_ou_tronquee_est_signalee_en_tete_de_section() {
+    // Revue finale de la phase 2 : la raison brute (`Etat::Alteree`) était
+    // recopiée dans le document, chemin local compris. Seul un motif fixe et
+    // traduit y entre.
     let mut web = etapes(&session_web());
-    web.resume.etat = Etat::Alteree("lot 4 non authentifié <b>".into());
+    web.resume.etat = Etat::Alteree(
+        "unreadable: /home/ada/.local/share/avash/journal/2026/x.avj : lot 4 <b>".into(),
+    );
     let mut base = etapes(&session_base());
     base.resume.etat = Etat::Tronquee;
     let sessions = [web, base];
     for profil in [Profil::Procedure, Profil::Audit, Profil::Client] {
         let d = md(&sessions, &options(profil, Langue::Fr));
+        assert!(!d.contains("/home/ada") && !d.contains("lot 4"), "{d}");
         let section = position(&d, "## srv-web\n");
         let alerte = position(
             &d,
-            "> **Session altérée : lot 4 non authentifié \\<b\\> (ouverte à 14:00).",
+            "> **Session altérée : un enregistrement ne se déchiffre pas ou la chaîne est rompue (ouverte à 14:00).",
         );
         assert!(section < alerte, "{d}");
         assert!(alerte < position(&d, "**Étape 1**"), "{d}");
@@ -525,11 +532,35 @@ fn une_session_alteree_ou_tronquee_est_signalee_en_tete_de_section() {
         assert!(!d.contains("<b>"), "{d}");
     }
     let en = md(&sessions, &options(Profil::Procedure, Langue::En));
-    assert!(en.contains("> **Altered session: lot 4"), "{en}");
+    assert!(
+        en.contains("> **Altered session: a record does not decrypt or the chain is broken"),
+        "{en}"
+    );
+    assert!(!en.contains("/home/ada"), "{en}");
     assert!(
         en.contains("> **Truncated session (opened at 14:05)"),
         "{en}"
     );
+}
+
+/// Revue finale de la phase 2 : une session ouverte dans un onglet pendant la
+/// génération se relit sans `end`. Elle est dite « en cours », pas tronquée,
+/// en français et en anglais.
+#[test]
+fn une_session_en_cours_est_dite_en_cours_pas_tronquee() {
+    let mut base = etapes(&session_base());
+    base.resume.etat = Etat::Tronquee;
+    base.resume.en_cours = true;
+    let sessions = [base];
+    let d = md(&sessions, &options(Profil::Procedure, Langue::Fr));
+    assert!(d.contains("> **Session en cours (ouverte à 14:05)"), "{d}");
+    assert!(!d.contains("tronquée"), "{d}");
+    let en = md(&sessions, &options(Profil::Client, Langue::En));
+    assert!(
+        en.contains("> **Session in progress (opened at 14:05)"),
+        "{en}"
+    );
+    assert!(!en.contains("Truncated"), "{en}");
 }
 
 /// Une session sans étape retenue garde sa section, pour que son état y

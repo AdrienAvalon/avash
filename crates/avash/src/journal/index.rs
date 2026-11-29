@@ -1264,13 +1264,16 @@ pub fn lire_evenements(dir: &Path, cles: &[CleMaitresse]) -> Result<Vec<Evenemen
 }
 
 /// Ce que l'index sait d'une session.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Trace {
     /// De `session_opened` : la date d'ouverture (secondes, `None` si son
     /// `ts` ne se lit pas) et le fichier relatif.
     pub(super) ouverte: Option<(Option<u64>, String)>,
     /// Le plus avancé des sceaux notés (`seal` et `session_closed`).
     pub(super) sceau: Option<(u64, String)>,
+    /// De `session_closed` : la date de clôture (secondes), la plus tardive
+    /// notée. Sert à écarter une session sans la déchiffrer.
+    pub(super) fermee: Option<u64>,
     pub(super) purgee: bool,
 }
 
@@ -1289,6 +1292,11 @@ fn noter_au_registre(r: &mut HashMap<String, Trace>, e: &Evenement) {
             let t = r.entry(id.clone()).or_default();
             if t.sceau.as_ref().is_none_or(|(s, _)| seq >= s) {
                 t.sceau = Some((*seq, chain.clone()));
+            }
+            if let Evenement::SessionClosed { ts, .. } = e {
+                if let Some(f) = secondes_iso(ts) {
+                    t.fermee = Some(t.fermee.map_or(f, |g| g.max(f)));
+                }
             }
         }
         Evenement::Purged { id, .. } => r.entry(id.clone()).or_default().purgee = true,
@@ -1320,6 +1328,9 @@ fn fusionner(ancien: &mut HashMap<String, Trace>, recent: HashMap<String, Trace>
             }
         }
         a.purgee |= t.purgee;
+        if let Some(f) = t.fermee {
+            a.fermee = Some(a.fermee.map_or(f, |g| g.max(f)));
+        }
     }
 }
 
@@ -1442,18 +1453,109 @@ fn est_nom_d_index(nom: &str) -> bool {
 /// # Errors
 /// La racine du journal illisible.
 pub fn verifier(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> Result<Vec<EtatSession>> {
+    let Releve {
+        candidates,
+        problemes: mut etats,
+    } = relever(dir, jeu, provenance)?;
+    for c in candidates {
+        let (etat, _) = c.juger(jeu);
+        etats.push(EtatSession {
+            id: c.id,
+            fichier: c.fichier,
+            ouverture: c.ouverture,
+            etat,
+            octets: c.octets,
+        });
+    }
+    etats.sort_by(|a, b| (a.ouverture, &a.fichier).cmp(&(b.ouverture, &b.fichier)));
+    Ok(etats)
+}
+
+/// Une session du journal telle que l'index et le disque la décrivent, **sans
+/// avoir déchiffré son fichier** : de quoi la retenir ou l'écarter par son
+/// ouverture, sa clôture ou son identifiant, puis la juger ([`Candidate::juger`])
+/// en ne relisant son fichier qu'une fois.
+///
+/// Revue finale de la phase 2 du journal : chaque liste (fenêtre des
+/// documents, journal des commandes, par lots de huit) passait par
+/// [`verifier`], qui déchiffre **tout** le journal, puis relisait les sessions
+/// retenues : quadratique sur un an de sessions.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub id: String,
+    pub fichier: PathBuf,
+    /// L'ouverture notée par l'index, à défaut la date du nom.
+    pub ouverture: SystemTime,
+    /// La clôture notée par l'index (`session_closed`), à la seconde ;
+    /// absente d'une session encore ouverte ou tronquée.
+    pub fermee: Option<SystemTime>,
+    /// La taille du fichier sur le disque.
+    pub octets: u64,
+    jugement: Jugement,
+}
+
+#[derive(Debug, Clone)]
+enum Jugement {
+    /// Connu sans relire : fichier manquant, en-tête incomplet.
+    Fixe(Etat),
+    /// À confronter à la relecture du fichier.
+    Relire {
+        trace: Option<Trace>,
+        rel: String,
+        date_nom: u64,
+    },
+}
+
+impl Candidate {
+    /// L'état de la session, et sa relecture quand le fichier se relit : la
+    /// même que celle qui a servi au jugement, à réutiliser.
+    #[must_use]
+    pub fn juger(&self, jeu: &JeuDeCles) -> (Etat, Option<Relecture>) {
+        match &self.jugement {
+            Jugement::Fixe(etat) => (etat.clone(), None),
+            Jugement::Relire {
+                trace,
+                rel,
+                date_nom,
+            } => match relire(&self.fichier, &jeu.cles) {
+                Ok(r) => (juger(&r, trace.as_ref(), rel, *date_nom), Some(r)),
+                Err(e) => (Etat::Alteree(format!("unreadable: {e:#}")), None),
+            },
+        }
+    }
+}
+
+/// Le relevé du journal : les sessions à juger, et ce qui est déjà en défaut
+/// sans rien relire (fichiers d'index, noms inattendus).
+#[derive(Debug, Clone)]
+pub struct Releve {
+    pub candidates: Vec<Candidate>,
+    pub problemes: Vec<EtatSession>,
+}
+
+/// Lit la chaîne des index et liste le disque, sans déchiffrer aucune
+/// session : voir [`Candidate`].
+///
+/// # Errors
+/// La racine du journal illisible.
+pub fn relever(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> Result<Releve> {
     let tete = lire_tete(provenance);
     let Chaine {
         registre,
-        problemes: mut etats,
+        problemes,
         ..
     } = lire_chaine(dir, &jeu.cles, tete.as_ref(), false);
+    let mut releve = Releve {
+        candidates: Vec::new(),
+        problemes,
+    };
+    let seconde = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
     let mut presents: HashSet<String> = HashSet::new();
     for chemin in fichiers_de_session(dir)? {
         let octets = std::fs::metadata(&chemin).map_or(0, |m| m.len());
         let rel = relatif(dir, &chemin);
         let Some((date_nom, id)) = analyser_nom(&chemin) else {
-            etats.push(EtatSession {
+            releve.problemes.push(EtatSession {
                 id: String::new(),
                 fichier: chemin,
                 ouverture: SystemTime::UNIX_EPOCH,
@@ -1465,32 +1567,35 @@ pub fn verifier(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> Result<V
         let id = id.to_owned();
         let trace = registre.get(&id);
         let ouverte = trace.and_then(|t| t.ouverte.as_ref());
-        let ouverture = SystemTime::UNIX_EPOCH
-            + Duration::from_secs(ouverte.and_then(|(s, _)| *s).unwrap_or(date_nom));
-        let etat = if octets < TAILLE_ENTETE as u64 {
+        let ouverture = seconde(ouverte.and_then(|(s, _)| *s).unwrap_or(date_nom));
+        let jugement = if octets < TAILLE_ENTETE as u64 {
             // Un plantage entre la création du fichier et l'écriture (ou la
             // synchronisation) de son en-tête : seulement « tronquée » si
             // l'index l'a vue s'ouvrir et n'a jamais rien scellé d'elle.
-            if ouverte.is_some() && trace.is_some_and(|t| t.sceau.is_none()) {
-                Etat::Tronquee
-            } else if octets == 0 {
-                Etat::Alteree("empty file".into())
-            } else {
-                Etat::Alteree("incomplete header".into())
-            }
+            Jugement::Fixe(
+                if ouverte.is_some() && trace.is_some_and(|t| t.sceau.is_none()) {
+                    Etat::Tronquee
+                } else if octets == 0 {
+                    Etat::Alteree("empty file".into())
+                } else {
+                    Etat::Alteree("incomplete header".into())
+                },
+            )
         } else {
-            match relire(&chemin, &jeu.cles) {
-                Ok(r) => juger(&r, trace, &rel, date_nom),
-                Err(e) => Etat::Alteree(format!("unreadable: {e:#}")),
+            Jugement::Relire {
+                trace: trace.cloned(),
+                rel: rel.clone(),
+                date_nom,
             }
         };
         presents.insert(rel);
-        etats.push(EtatSession {
+        releve.candidates.push(Candidate {
             id,
             fichier: chemin,
             ouverture,
-            etat,
+            fermee: trace.and_then(|t| t.fermee).map(seconde),
             octets,
+            jugement,
         });
     }
     for (id, t) in &registre {
@@ -1500,16 +1605,43 @@ pub fn verifier(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> Result<V
         if t.purgee || presents.contains(file) {
             continue;
         }
-        etats.push(EtatSession {
+        releve.candidates.push(Candidate {
             id: id.clone(),
             fichier: file.split('/').fold(dir.to_owned(), |p, c| p.join(c)),
-            ouverture: SystemTime::UNIX_EPOCH + Duration::from_secs(ts.unwrap_or(0)),
-            etat: Etat::Alteree("missing".into()),
+            ouverture: seconde(ts.unwrap_or(0)),
+            fermee: t.fermee.map(seconde),
             octets: 0,
+            jugement: Jugement::Fixe(Etat::Alteree("missing".into())),
         });
     }
-    etats.sort_by(|a, b| (a.ouverture, &a.fichier).cmp(&(b.ouverture, &b.fichier)));
-    Ok(etats)
+    Ok(releve)
+}
+
+/// La raison d'une altération (en anglais, écrite par la vérification) ramenée
+/// à un motif fixe : `manquante`, `renommee`, `hors_index`, `cle_absente`,
+/// `sceau`, `entete`, `nom` ou `illisible`. L'interface l'explique en clair,
+/// et les documents ne citent que lui : la raison brute peut porter un chemin
+/// local ou le texte d'une erreur du système (revue finale de la phase 2 du
+/// journal, `Etat::Alteree` recopié tel quel dans la doc client).
+#[must_use]
+pub fn motif_d_alteration(raison: &str) -> &'static str {
+    if raison == "missing" {
+        "manquante"
+    } else if raison == "renamed" || raison.contains("ne porte pas l'identifiant") {
+        "renommee"
+    } else if raison.starts_with("not in index") {
+        "hors_index"
+    } else if raison.contains("absente du trousseau") {
+        "cle_absente"
+    } else if raison.contains("seal") {
+        "sceau"
+    } else if raison == "empty file" || raison == "incomplete header" {
+        "entete"
+    } else if raison == "unexpected file name" {
+        "nom"
+    } else {
+        "illisible"
+    }
 }
 
 /// L'état d'une session relue, confronté à ce que l'index en a noté.

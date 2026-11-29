@@ -28,7 +28,9 @@ type SessionDoc = {
   hote: string;
   utilisateur: string;
   alias: string;
-  etat: "intacte" | "tronquee" | "alteree";
+  /** `en_cours` : ouverte dans un onglet de ce lancement (sans fin écrite,
+   *  elle se relirait tronquée). */
+  etat: "intacte" | "en_cours" | "tronquee" | "alteree";
   motif: string | null;
 };
 
@@ -150,8 +152,10 @@ function afficherSessions(): void {
     quand.textContent = heureLisible(s.ouverture_ms);
     const integrite = document.createElement("span");
     integrite.className = `jdoc-session-etat ${s.etat}`;
-    integrite.textContent = t(`jdoc-etat-${s.etat}`);
-    if (s.etat !== "intacte") integrite.title = s.etat === "tronquee" ? t("jsess-tronquee") : t(`jsess-motif-${s.motif ?? "illisible"}`);
+    integrite.textContent = t(s.etat === "en_cours" ? "jdoc-etat-en-cours" : `jdoc-etat-${s.etat}`);
+    if (s.etat === "tronquee") integrite.title = t("jsess-tronquee");
+    else if (s.etat === "en_cours") integrite.title = t("jdoc-etat-en-cours-detail");
+    else if (s.etat === "alteree") integrite.title = t(`jsess-motif-${s.motif ?? "illisible"}`);
     label.append(c, nom, quand, integrite);
     li.append(label);
     ul.append(li);
@@ -176,7 +180,8 @@ export async function chargerSessions(): Promise<void> {
   const zone = $("jdoc-sessions");
   zone.textContent = t("jdoc-sessions-chargement");
   try {
-    const r = await invoke<SessionsDoc>("journal_doc_sessions", b);
+    // Le numéro de la demande : le cœur arrête la lecture qu'elle remplace.
+    const r = await invoke<SessionsDoc>("journal_doc_sessions", { ...b, demande: tour });
     if (tour !== lecture) return;
     sessions = r.sessions;
     if (!champ("jdoc-auteur").value) champ("jdoc-auteur").value = r.auteur;
@@ -204,6 +209,7 @@ function majMentions(): void {
   choix("jdoc-protection").disabled = niveau !== "";
   $("jdoc-protection-texte-ligne").hidden = niveau !== "" || choix("jdoc-protection").value !== "libre";
   caseA("jdoc-reutilisable").disabled = !caseA("jdoc-procedure").checked;
+  caseA("jdoc-relire-procedure").disabled = !caseA("jdoc-procedure").checked;
 }
 
 function nombreOuNull(id: string): number | null {
@@ -321,7 +327,11 @@ function fermerRelecture(v: number[] | null): void {
 
 /** Montre l'aperçu masqué et rend les indices des éléments retirés, ou
  *  `null` si l'utilisateur renonce. */
-export function relire(a: Apercu): Promise<number[] | null> {
+export function relire(a: Apercu, profil: "client" | "procedure" = "client"): Promise<number[] | null> {
+  // Le même écran pour la doc client et, sur demande, la procédure : seuls
+  // ses titres changent.
+  const suffixe = profil === "procedure" ? "-procedure" : "";
+  for (const id of ["jdoc-relecture-titre", "jdoc-relecture-vide", "jdoc-relecture-ok"]) $(id).textContent = t(`${id}${suffixe}`);
   const liste = $("jdoc-relecture-liste");
   liste.replaceChildren(...a.elements.map(elementRelu));
   $("jdoc-relecture-vide").hidden = a.elements.length > 0;
@@ -369,13 +379,15 @@ export async function generer(): Promise<void> {
       // La phrase de l'audit n'est demandée qu'au moment de l'écrire (il
       // vient en dernier) et n'est gardée que le temps de l'appel.
       let phrase: string | null = null;
-      if (profil === "client") {
+      // La doc client se relit toujours ; la procédure, sur demande
+      // (conception 6.4) : même écran, même empreinte, que le cœur vérifie.
+      if (profil === "client" || (profil === "procedure" && caseA("jdoc-relire-procedure").checked)) {
         etat(t("jdoc-relecture-preparation"), true);
         const a = await invoke<Apercu>("journal_doc_apercu", { ids, options });
         etat("");
-        const retires = await relire(a);
+        const retires = await relire(a, profil);
         if (retires === null) {
-          notify(t("jdoc-client-abandonnee"), "info");
+          notify(t(profil === "client" ? "jdoc-client-abandonnee" : "jdoc-procedure-abandonnee"), "info");
           continue;
         }
         exclusions = retires;

@@ -342,22 +342,8 @@ pub struct SessionVerifiee {
 pub fn motif(id: &str, raison: &str) -> &'static str {
     if id == ID_INDEX {
         "index"
-    } else if raison == "missing" {
-        "manquante"
-    } else if raison == "renamed" || raison.contains("ne porte pas l'identifiant") {
-        "renommee"
-    } else if raison.starts_with("not in index") {
-        "hors_index"
-    } else if raison.contains("absente du trousseau") {
-        "cle_absente"
-    } else if raison.contains("seal") {
-        "sceau"
-    } else if raison == "empty file" || raison == "incomplete header" {
-        "entete"
-    } else if raison == "unexpected file name" {
-        "nom"
     } else {
-        "illisible"
+        avash::journal::index::motif_d_alteration(raison)
     }
 }
 
