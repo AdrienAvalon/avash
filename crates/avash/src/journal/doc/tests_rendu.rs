@@ -1319,3 +1319,66 @@ fn une_ipv6_de_45_caracteres_suivie_d_un_point_est_anonymisee() {
     assert!(!d.contains("255.255.255.254"), "{d}");
     assert!(d.contains("<IP_1>."), "{d}");
 }
+
+/// Signalé par le mainteneur sur la 0.18.0 : une étape retirée parce
+/// qu'elle touche un secret disparaissait sans un mot, et l'on croyait la
+/// commande perdue. L'en-tête dit combien d'étapes sont omises, et combien
+/// pour un secret ; l'étape elle-même ne sort pas.
+#[test]
+fn les_etapes_omises_pour_un_secret_sont_comptees_dans_l_en_tete() {
+    let invite = "ada@srv:~$ ";
+    let mut e = vec![sortie(0, invite)];
+    commande(&mut e, MINUTE, invite, "uptime", "up 3 days\r\n", 0);
+    // `export` : ses frappes (rangs 7 et suivants) sont une plage secrète
+    // enregistrée par le détecteur vivant.
+    commande(&mut e, 2 * MINUTE, invite, "export K=v", "", 0);
+    e.push(Evenement::Secret {
+        t: 2 * MINUTE + 5,
+        from_seq: 7,
+        from_byte: 0,
+        to_byte: 1,
+        origin: crate::journal::OrigineSecret::NoEcho,
+    });
+    let s = etapes(&SessionLue {
+        resume: resume("", "srv", "ada", T0),
+        evenements: e,
+    });
+    assert!(s.etapes.iter().any(|x| x.retiree_secret), "{:?}", s.etapes);
+    let md = rendre(
+        std::slice::from_ref(&s),
+        &options(Profil::Procedure, Langue::Fr),
+    )
+    .unwrap()
+    .md;
+    assert!(md.contains("uptime"), "{}", md.as_str());
+    assert!(!md.contains("export K=v"), "{}", md.as_str());
+    assert!(
+        md.contains("- Étapes omises : 1, dont 1 parce qu'elles touchent un secret\n"),
+        "{}",
+        md.as_str()
+    );
+    let en = rendre(&[s], &options(Profil::Client, Langue::En))
+        .unwrap()
+        .md;
+    assert!(
+        en.contains("- Steps left out: 1, including 1 because they touch a secret\n"),
+        "{}",
+        en.as_str()
+    );
+}
+
+/// Rien d'omis : pas de ligne dans l'en-tête.
+#[test]
+fn sans_etape_omise_l_en_tete_ne_dit_rien() {
+    let invite = "ada@srv:~$ ";
+    let mut e = vec![sortie(0, invite)];
+    commande(&mut e, MINUTE, invite, "uptime", "up 3 days\r\n", 0);
+    let s = etapes(&SessionLue {
+        resume: resume("", "srv", "ada", T0),
+        evenements: e,
+    });
+    let md = rendre(&[s], &options(Profil::Procedure, Langue::Fr))
+        .unwrap()
+        .md;
+    assert!(!md.contains("omises"), "{}", md.as_str());
+}

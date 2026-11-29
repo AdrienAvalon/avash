@@ -7,6 +7,23 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Sous fish, les commandes manquaient aux documents.** Signalé sur la
+  0.18.0 : `cd /var/log` et `ls -la` n'apparaissaient pas dans la procédure,
+  sans rien qui le dise. fish replace son curseur après chaque frappe par un
+  retour chariot suivi d'un « avancer de n colonnes » (`CSI n C`) ; le
+  repérage des mots de passe prenait ce retour chariot pour un effacement de
+  la ligne et ne voyait jamais l'écho de la commande : chaque commande tapée
+  sous fish passait pour un mot de passe tapé sans écho et sortait des
+  documents. L'avance du curseur rend maintenant à la ligne affichée ce qui
+  était à gauche du curseur, et rien d'autre : un mot de passe jamais
+  affiché reste repéré. Les sessions enregistrées avec la 0.18.0 gardent les
+  marques posées alors (le journal ne les efface pas : fermé par défaut).
+- **Les étapes retirées d'un document sont comptées.** L'en-tête de la
+  procédure et de la doc client dit « Étapes omises : N », et combien
+  touchaient un secret ; elles disparaissaient sans un mot.
+
 ## [0.18.0] - 2026-11-29
 
 ### Ajouté

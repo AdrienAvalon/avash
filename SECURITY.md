@@ -710,6 +710,11 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   au milieu de la ligne, la barre d'état de tmux qui se redessine, et surtout
   les serveurs SSH Windows (ConPTY), qui repeignent la ligne au lieu de
   l'écrire : une session vers Windows marque beaucoup de commandes.
+  Jusqu'à la 0.18.0, fish aussi (il replace son curseur par un retour
+  chariot suivi de `CSI n C`, que le repérage prenait pour un effacement) :
+  toutes ses commandes étaient marquées. Les sessions de cette version
+  gardent ces marques, et leurs étapes restent retirées des documents ;
+  l'en-tête de chaque document dit combien d'étapes il omet.
 
 Le journal lui-même ne masque rien : il garde le texte, chiffré. Ce sont
 les documents qui se servent de ces marques, et qui refont le repérage à la

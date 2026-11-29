@@ -31,6 +31,8 @@ mod tests_modele;
 #[cfg(test)]
 mod tests_nettoyage;
 #[cfg(test)]
+mod tests_rejeux;
+#[cfg(test)]
 mod tests_rendu;
 #[cfg(test)]
 mod tests_sortie;

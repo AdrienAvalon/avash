@@ -233,7 +233,7 @@ pub fn apercu(sessions: &[SessionEtapes], o: &Options) -> Result<Apercu> {
     }
     let rendu = Rendu::preparer(sessions, o, &[])?;
     let sessions: Vec<Session<'_>> = sessions.iter().map(Session::de).collect();
-    let (mut vues, mut problemes) = rendu.vues(&sessions);
+    let (mut vues, mut problemes, _) = rendu.vues(&sessions);
     vues.sort_by_key(|v| v.instant);
     problemes.sort_by_key(|v| v.instant);
     let mut empreinte = Empreinte::default();
@@ -339,6 +339,14 @@ impl Empreinte {
                 s
             })
     }
+}
+
+/// Les étapes retirées du document, toutes sessions comprises, et la part
+/// qui touche un secret.
+#[derive(Debug, Clone, Copy, Default)]
+struct Omises {
+    total: usize,
+    secret: usize,
 }
 
 /// Une étape prête à écrire : déjà masquée (procédure, client), pas encore
@@ -484,7 +492,7 @@ impl<'a> Rendu<'a> {
 
     fn document(&mut self, sessions: &[SessionEtapes]) -> DocumentRendu {
         let sessions: Vec<Session<'_>> = sessions.iter().map(Session::de).collect();
-        let (mut vues, mut problemes) = self.vues(&sessions);
+        let (mut vues, mut problemes, omises) = self.vues(&sessions);
         // Les éléments retirés à la relecture ne comptent nulle part : ni
         // dans la numérotation, ni dans les passages, ni dans l'en-tête.
         vues.retain(|v| !self.exclusions.contains(&v.index));
@@ -515,7 +523,7 @@ impl<'a> Rendu<'a> {
             self.o.titre.clone()
         };
         let titre = self.libre(&titre);
-        let entete = self.entete(&sessions, &vues, &passages, &machines);
+        let entete = self.entete(&sessions, &vues, &passages, &machines, omises);
         // Une chaîne qui grandit laisse son ancien tampon au tas sans
         // l'effacer : on réserve d'emblée large (l'audit y met des secrets).
         let mut corps = Zeroizing::new(String::with_capacity(capacite(&sessions)));
@@ -550,7 +558,8 @@ impl<'a> Rendu<'a> {
     /// profil. Chaque élément reçoit son indice stable dans l'ordre où il
     /// naît ici (session par session, étapes puis problèmes) : l'aperçu et le
     /// document appellent tous deux cette fonction sur les mêmes sessions.
-    fn vues(&self, sessions: &[Session<'_>]) -> (Vec<Vue>, Vec<Vue>) {
+    fn vues(&self, sessions: &[Session<'_>]) -> (Vec<Vue>, Vec<Vue>, Omises) {
+        let mut omises = Omises::default();
         let mut vues = Vec::new();
         let mut problemes = Vec::new();
         let mut index: u32 = 0;
@@ -582,6 +591,8 @@ impl<'a> Rendu<'a> {
                     })
                     .collect();
             let n = nettoyer(&premasquees, self.o.profil);
+            omises.total += n.omises;
+            omises.secret += n.omises_secret;
             // Par précaution : le nettoyage ne rend jamais une commande
             // marquée, mais rien de marqué ne passe ce point quoi qu'il en
             // soit (un repère marqué reste, titre masqué).
@@ -596,7 +607,7 @@ impl<'a> Rendu<'a> {
                 problemes.push(suivant(self.vue(e, i, s, true)));
             }
         }
-        (vues, problemes)
+        (vues, problemes, omises)
     }
 
     fn vue(&self, e: &Etape, rang: usize, s: &Session<'_>, probleme: bool) -> Vue {
@@ -666,6 +677,7 @@ impl<'a> Rendu<'a> {
         vues: &[Vue],
         passages: &[Passage],
         machines: &[String],
+        omises: Omises,
     ) -> Zeroizing<String> {
         let dp = self.deux_points();
         let mut s = Zeroizing::new(String::new());
@@ -699,7 +711,21 @@ impl<'a> Rendu<'a> {
             (self.tx("entete.machines"), noms.join(", ")),
             (self.tx("entete.auteur"), echapper(&self.o.auteur)),
         ];
-        for (cle, valeur) in lignes {
+        // Les étapes que le nettoyage a retirées, et celles qui touchent un
+        // secret : dites, jamais montrées (signalé sur la 0.18.0).
+        let omises = (omises.total > 0).then(|| {
+            let n = omises.total.to_string();
+            let valeur = if omises.secret > 0 {
+                self.tx_avec(
+                    "entete.omises_secret",
+                    &[("n", &n), ("s", &omises.secret.to_string())],
+                )
+            } else {
+                n
+            };
+            (self.tx("entete.omises"), valeur)
+        });
+        for (cle, valeur) in lignes.into_iter().chain(omises) {
             s.push_str("- ");
             s.push_str(cle);
             s.push_str(dp);

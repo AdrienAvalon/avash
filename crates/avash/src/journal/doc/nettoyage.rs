@@ -20,12 +20,16 @@ pub enum Profil {
 ///
 /// `omises` compte les étapes retirées (reprises, doublons, consultation pure
 /// du profil client, secrets) ; les échecs sans reprise ne sont pas omis, ils
-/// passent dans `problemes`.
+/// passent dans `problemes`. `omises_secret` est la part de `omises` retirée
+/// parce qu'elle touche un secret : le document dit les deux (0.18.0, les
+/// étapes secrètes disparaissaient sans un mot, et le mainteneur a cru à une
+/// commande perdue).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nettoye {
     pub etapes: Vec<Etape>,
     pub problemes: Vec<Etape>,
     pub omises: usize,
+    pub omises_secret: usize,
 }
 
 /// Lignes de sortie gardées pour une étape de la procédure.
@@ -55,9 +59,11 @@ pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
             etapes: e.to_vec(),
             problemes: Vec::new(),
             omises: 0,
+            omises_secret: 0,
         };
     }
     let mut omises = 0;
+    let mut omises_secret = 0;
     // 1. Secrets (les repères restent) et consultation pure du client ;
     //    2. commandes identiques consécutives, sur la même machine et au même
     //    code : une seule étape. Une étape secrète retirée coupe la suite :
@@ -68,6 +74,7 @@ pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
         let repere = etape.repere.is_some();
         if !repere && etape.retiree_secret {
             omises += 1;
+            omises_secret += 1;
             coupure = true;
             continue;
         }
@@ -110,6 +117,7 @@ pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
         etapes,
         problemes,
         omises,
+        omises_secret,
     }
 }
 
