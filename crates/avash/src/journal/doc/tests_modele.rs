@@ -2109,3 +2109,225 @@ fn une_ligne_tronquee_sans_sa_fin_rend_le_texte_inconnu() {
     // déjà documenté (on ne sait pas quelle `cmd` est la ligne du code).
     assert!(s.etapes.iter().all(|e| e.retiree_secret), "{:?}", s.etapes);
 }
+
+// ---- Relecture adverse du tour 4 (cas H1 à H3) ----
+
+/// H1 (relecture adverse du tour 4) : code court, espace, puis Ctrl+C :
+/// l'écran montre `PIN: 813 ^C`. L'écho de contrôle devait suivre le secret
+/// collé à lui.
+#[test]
+fn h1_un_espace_avant_l_echo_de_ctrl_c_ne_garde_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            (" ", " "),
+            ("\x03", "^C\r\nada@srv:~$ "),
+        ],
+    );
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+}
+
+/// H1b (relecture adverse du tour 4) : l'écho `^C` précédé d'un `ESC[0m`,
+/// au rendu identique.
+#[test]
+fn h1b_un_sgr_avant_l_echo_de_ctrl_c_ne_garde_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("\x03", "\x1b[0m^C\r\nada@srv:~$ "),
+        ],
+    );
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// Revue du tour 4 (N2) : le secret `121`, derrière `12` déjà affiché par
+/// le programme, s'écrit `PIN: 12121^C`. `match_indices` ne voit pas les
+/// occurrences qui se chevauchent : seule `121` en tête était examinée.
+#[test]
+fn un_echo_de_controle_derriere_une_occurrence_chevauchante_est_vu() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    evts.push(sortie(3, "12"));
+    taper_saisie(&mut evts, 4, &[("1", "1"), ("2", "2"), ("1", "1")]);
+    evts.push(secret(PlageSecrete {
+        from_seq: 9,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Injected,
+    }));
+    taper_saisie(&mut evts, 5, &[("\x03", "^C\r\nada@srv:~$ ")]);
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "12121");
+}
+
+/// H2 (relecture adverse du tour 4) : E1, mais `./pin.sh` retapée après
+/// l'échec avant que les `cmd` arrivent. La `cmd` de la première est
+/// rapprochée de la plus récente des deux lignes identiques, et ce qui suit
+/// sa ligne partait de là : le code, tapé entre les deux, n'était plus
+/// « juste avant » `813`.
+#[test]
+fn h2_une_commande_retapee_avant_les_cmd_ne_garde_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nFaux\r\nada@srv:~$ ")]);
+    for c in "./pin.sh".chars() {
+        evts.push(entree(6, &c.to_string()));
+        evts.push(sortie(6, &c.to_string()));
+    }
+    evts.push(entree(6, "\r"));
+    evts.push(sortie(6, "\r\nPIN: "));
+    evts.push(cmd(6, "./pin.sh", None));
+    evts.push(cmd(6, "813", None));
+    evts.push(cmd(6, "./pin.sh", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// H3 (relecture adverse du tour 4) : Ctrl+D au milieu d'une invite de code
+/// (mode canonique), puis Entrée.
+#[test]
+fn h3_un_ctrl_d_au_milieu_d_une_invite_ne_garde_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("\x04", ""),
+            ("3", "3"),
+            ("\r", "\r\nOK\r\nada@srv:~$ "),
+        ],
+    );
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    jamais_garde(&s, "81");
+}
+
+/// Mesure (revue du tour 4, N3) : 5 000 commandes, 50 secrets au texte
+/// inconnu. À lancer en release : `cargo test -p avash --release --lib
+/// mesure_ -- --ignored --nocapture`.
+#[test]
+#[ignore = "mesure de coût, à lancer à la main en release"]
+fn mesure_cout_de_5000_commandes_et_50_secrets_inconnus() {
+    for (nom, plein_ecran) in [("zone bornee", false), ("zone jusqu'a la fin", true)] {
+        let mut evts = vec![invite()];
+        let bloc = "x".repeat(60) + "\r\n";
+        let mut t = 1;
+        for k in 0..5000 {
+            let c = format!("cmd{k}");
+            taper(&mut evts, t, &c);
+            evts.push(cmd(t, &c, None));
+            if k % 100 == 50 {
+                evts.push(sortie(t, "[sudo] password for ada: "));
+                for c in ["h", "u", "n", "\t", "2"] {
+                    evts.push(entree(t, c));
+                }
+                evts.push(entree(t, "\r"));
+                if plein_ecran {
+                    for j in 0..2000 {
+                        evts.push(sortie(t, &format!("\x1b[{};1H\x1b[7mCPU {j}", j % 40 + 1)));
+                    }
+                    evts.push(entree(t, "q"));
+                    evts.push(sortie(t, "\x1b[?1049l\r\nada@srv:~$ "));
+                    t += 1;
+                    continue;
+                }
+                evts.push(sortie(t, "\r\n"));
+            }
+            for _ in 0..30 {
+                evts.push(sortie(t, &bloc));
+            }
+            evts.push(sortie(t, "ada@srv:~$ "));
+            t += 1;
+        }
+        let octets: usize = evts
+            .iter()
+            .map(|e| match e {
+                Evenement::Out { data, .. } => data.len(),
+                _ => 0,
+            })
+            .sum();
+        let debut = std::time::Instant::now();
+        let s = etapes(&session(evts));
+        eprintln!(
+            "{nom} : {} étapes, {} Mo de sortie, {} retirées, {:?}",
+            s.etapes.len(),
+            octets / 1_000_000,
+            s.etapes.iter().filter(|e| e.retiree_secret).count(),
+            debut.elapsed()
+        );
+    }
+}
+
+/// Mesure du pire cas (revue du tour 4, N3) : une longue fenêtre sans retour à la ligne (appli
+/// plein écran), puis 50 secrets inconnus tapés dedans sans `cmd`.
+#[test]
+#[ignore = "mesure de coût, à lancer à la main en release"]
+fn mesure_pire_cas_d_une_longue_fenetre_sans_retour() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "tmux");
+    evts.push(cmd(1, "tmux", None));
+    let mut octets = 0;
+    for k in 0..50 {
+        for j in 0..4000 {
+            let o = format!("\x1b[{};1H\x1b[7mCPU {j} {}", j % 40 + 1, "y".repeat(40));
+            octets += o.len();
+            evts.push(sortie(2, &o));
+        }
+        evts.push(sortie(2, "[sudo] password for ada: "));
+        for c in ["h", "u", "n", "\t", "2"] {
+            evts.push(entree(2, c));
+        }
+        evts.push(entree(2, "\r"));
+        let _ = k;
+    }
+    taper(&mut evts, 3, "ls");
+    evts.push(cmd(3, "ls", None));
+    let debut = std::time::Instant::now();
+    let s = etapes(&session(evts));
+    eprintln!(
+        "pire cas : {} Mo, {} étapes, {:?}",
+        octets / 1_000_000,
+        s.etapes.len(),
+        debut.elapsed()
+    );
+}
