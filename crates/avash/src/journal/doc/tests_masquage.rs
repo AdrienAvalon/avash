@@ -486,3 +486,102 @@ fn noms_jamais_masques() {
     );
     assert_eq!(un("apiKey: abc"), format!("apiKey: {MASQUE}"));
 }
+
+#[test]
+fn json_compact_coupe() {
+    let signature = "Zq9".repeat(20);
+    let l2 = format!(
+        "{signature}\",\"expires_in\":300,\"refresh_token\":\"eyJ{}",
+        "a1".repeat(30)
+    );
+    let sortie = masquer_sortie(&lignes(&[
+        &format!(
+            "{{\"access_token\":\"eyJ{}.eyJ{}.",
+            "a1".repeat(8),
+            "b2".repeat(8)
+        ),
+        &l2,
+    ]));
+    aucun_reste(&sortie, &signature);
+    aucun_reste(&sortie, &"a1".repeat(30));
+    assert!(sortie[1].contains("expires_in"), "{sortie:?}");
+    // GitHub : les six derniers caractères sont un CRC, on les cache aussi.
+    let fin = "Zq9".repeat(12);
+    let sortie = masquer_sortie(&lignes(&[
+        "{\"token\":\"ghs_Zq9Zq9",
+        &format!("{fin}\",\"expires_at\":\"2026-11-29T10:00:00Z\"}}"),
+    ]));
+    aucun_reste(&sortie, &fin);
+    assert!(sortie[1].contains("expires_at"), "{sortie:?}");
+    // La prose reste intacte.
+    let sortie = masquer_sortie(&lignes(&[
+        "{\"token\":\"ghs_Zq9Zq9",
+        "Token saved to disk",
+        "Terminé.",
+    ]));
+    assert_eq!(sortie[1], "Token saved to disk");
+}
+
+#[test]
+fn suite_d_url_garde_l_etat() {
+    // La ligne de suite finit elle-même par un jeton coupé.
+    let ligne = format!("{:<20}git clone https://alice:S3cretPa", "");
+    let ghp = format!("ghp_{}", "Zq9".repeat(12));
+    let suite = format!("ssw0rd@git.exemple.fr/o/r.git {}", &ghp[..30]);
+    let sortie = masquer_sortie(&lignes(&[&ligne, &suite, &ghp[30..]]));
+    assert!(sortie[0].ends_with(&format!("https://{MASQUE}")));
+    assert_eq!(sortie[2], MASQUE, "{sortie:?}");
+    // La ligne de suite ouvre un bloc netrc.
+    let suite = format!("ssw0rd@git.exemple.fr/o/r.git machine {:<30}", "h");
+    let sortie = masquer_sortie(&lignes(&[&ligne, &suite, "  password hunter2"]));
+    assert_eq!(sortie[2], format!("  password {MASQUE}"), "{sortie:?}");
+}
+
+#[test]
+fn url_coupee_sur_plusieurs_lignes_et_dans_l_utilisateur() {
+    let ligne = format!("{:<20}git clone https://alice:S3cr/etPa", "");
+    let milieu = "ssw0rdLongLongLongLongLongLongLongLongLong0123";
+    let sortie = masquer_sortie(&lignes(&[
+        &ligne,
+        milieu,
+        milieu,
+        "xyz@git.exemple.fr/o/r.git",
+    ]));
+    assert!(
+        sortie[0].ends_with(&format!("https://{MASQUE}")),
+        "{sortie:?}"
+    );
+    assert_eq!(sortie[1], MASQUE);
+    assert_eq!(sortie[2], MASQUE);
+    assert_eq!(sortie[3], format!("{MASQUE}@git.exemple.fr/o/r.git"));
+    // Coupée dans le nom d'utilisateur.
+    let ligne = format!("{:<30}git clone https://oau", "");
+    let sortie = masquer_sortie(&lignes(&[&ligne, "th2:S3cretPa@gitlab.exemple.fr/o/r.git"]));
+    assert!(
+        sortie[0].ends_with(&format!("https://{MASQUE}")),
+        "{sortie:?}"
+    );
+    assert_eq!(sortie[1], format!("{MASQUE}@gitlab.exemple.fr/o/r.git"));
+    // Une adresse de courriel qui suit n'est pas un secret d'URL.
+    let sortie = masquer_sortie(&lignes(&[&ligne, "bob@exemple.fr"]));
+    assert_eq!(sortie[1], "bob@exemple.fr");
+    // Une ligne ordinaire referme l'attente.
+    let sortie = masquer_sortie(&lignes(&[&ligne, "ok merci", "a:b@c"]));
+    assert_eq!(sortie[0], ligne);
+    assert_eq!(sortie[2], "a:b@c");
+}
+
+#[test]
+fn scalaire_yaml_avec_commentaire() {
+    let sortie = masquer_sortie(&lignes(&[
+        "  password: |  # note: x",
+        "    secret",
+        "  autre: 1",
+    ]));
+    assert_eq!(sortie, ["  password: |  # note: x", MASQUE, "  autre: 1"]);
+}
+
+#[test]
+fn passed_n_est_pas_un_secret() {
+    assert_eq!(un("Passed: 12"), "Passed: 12");
+}
