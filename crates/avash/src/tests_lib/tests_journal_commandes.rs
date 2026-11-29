@@ -349,6 +349,24 @@ fn une_apostrophe_entre_deux_lettres_n_ouvre_pas_de_chaine_dans_une_sortie() {
         assert!(!masquee.contains(FAUX), "{ligne} → {masquee}");
         assert!(masquee.contains(MASQUE), "{ligne} → {masquee}");
     }
+    // Revue de sécurité automatique : une vraie chaîne collée à des lettres
+    // se lisait comme de la prose. Les deux lectures sont unies.
+    for ligne in [
+        "can't connect: mysql -uroot -p{F}",
+        "+ mysql -p'{F}'",
+        "PASS='{F}' cmd",
+        "run --password='{F}' now",
+        "export API_TOKEN=a'{F} b' && make",
+        "sshpass -p ab'{F} x' ssh h",
+    ] {
+        let masquee = masquer_secrets_en_sortie(&avec(ligne));
+        assert!(!masquee.contains(FAUX), "{ligne} → {masquee}");
+    }
+    assert_eq!(masquer_secrets_en_sortie("don't panic"), "don't panic");
+    assert_eq!(
+        masquer_secrets_en_sortie("l'hôte n'a pas répondu"),
+        "l'hôte n'a pas répondu"
+    );
     // Une vraie chaîne entre apostrophes reste une chaîne.
     assert_eq!(
         masquer_secrets_en_sortie(&avec("PGPASSWORD='{F} {F}' psql")),

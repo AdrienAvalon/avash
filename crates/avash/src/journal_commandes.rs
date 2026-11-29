@@ -420,7 +420,10 @@ fn option_sans_valeur_secrete(nom: &str) -> bool {
 /// dernier argument, et le mot de passe passait en clair (revue finale de la
 /// phase 2 du journal). `prose` : une sortie, où une apostrophe entre deux
 /// lettres (`can't`, `l'hôte`) n'ouvre pas de chaîne ; elle avalait sinon
-/// tout le reste de la ligne en un seul mot, `--password=…` compris.
+/// tout le reste de la ligne en un seul mot, `--password=…` compris. Une
+/// sortie ne coupe pas aux opérateurs : un mot de passe affiché n'y est pas
+/// entre guillemets, et `-p 3)1#p;L,?b` coupé au `;` laissait `L,?b` en
+/// clair (banc des coupures) ; le mot entier est masqué, fermé par défaut.
 fn mots(commande: &str, prose: bool) -> Vec<(usize, usize)> {
     let mut v = Vec::new();
     let mut debut: Option<usize> = None;
@@ -453,7 +456,7 @@ fn mots(commande: &str, prose: bool) -> Vec<(usize, usize)> {
                 guillemet = Some(c);
                 debut.get_or_insert(i);
             }
-            (None, ';' | '&' | '|' | '<' | '>') => {
+            (None, ';' | '&' | '|' | '<' | '>') if !prose => {
                 // Un mot fait seulement de chiffres devant `<` ou `>` est le
                 // descripteur de la redirection (`2>`), comme pour bash.
                 let depart = match debut.take() {
@@ -526,6 +529,29 @@ fn redirection(mot: &str) -> Option<bool> {
     }
     // `>&2` porte sa cible ; `>&` seul (forme `>& fichier`) l'attend.
     Some(r.find('&').is_none_or(|p| p + 1 == r.len()))
+}
+
+/// `NOM=valeur`, en tête de commande ou après `export` ou `env`, quand le nom
+/// désigne un secret : le mot, valeur masquée.
+fn affectation_secrete(mot: &str, brut: &str) -> Option<String> {
+    let (nom, valeur) = brut.split_once('=')?;
+    let secret = !nom.is_empty()
+        && nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && nom_de_secret(nom)
+        && !valeur.is_empty();
+    let pos = mot.find('=').map_or(0, |p| p + 1);
+    secret.then(|| format!("{}{}", &mot[..pos], masquer_valeur(&mot[pos..])))
+}
+
+/// `-h`, `--host=db.exemple.fr`, `-uroot` : un mot qui ressemble à une
+/// option, pas à un mot de passe à symboles.
+fn allure_d_option(brut: &str) -> bool {
+    brut.strip_prefix('-').is_some_and(|r| {
+        !r.is_empty()
+            && r.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '-' | '=' | '_' | '.' | '/' | ':')
+            })
+    })
 }
 
 /// Masque une valeur en gardant ses guillemets : `"abc"` devient `"••••"`.
@@ -630,6 +656,12 @@ pub fn masquer_secrets(commande: &str) -> String {
 /// lettres (`can't`, `l'hôte`) n'y ouvre pas de chaîne. Dans une sortie
 /// `can't connect, use --password=…`, tout ce qui suivait l'apostrophe
 /// devenait un seul mot et l'option passait en clair.
+///
+/// Une vraie chaîne collée à des lettres (`-p'S3cret'`, `PASS=a'b c'`) se lit
+/// alors comme de la prose : revue de sécurité automatique de la revue finale.
+/// La ligne se lit donc deux fois, avec et sans la règle de prose, et l'on
+/// masque l'union des deux ([`union_des_plages`]) ; la lisibilité de la prose
+/// ne reste que là où les deux lectures s'accordent.
 #[must_use]
 pub fn masquer_secrets_en_sortie(ligne: &str) -> String {
     masquer(ligne, true, 0)
@@ -687,6 +719,19 @@ fn masquer_chaine_de_commande(
 }
 
 fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
+    let shell = plages_masquees(commande, false, profondeur);
+    if !prose {
+        return recoudre(commande, shell);
+    }
+    let lue_en_prose = plages_masquees(commande, true, profondeur);
+    if lue_en_prose == shell {
+        return recoudre(commande, shell);
+    }
+    recoudre(commande, union_des_plages(lue_en_prose, shell))
+}
+
+/// Les plages de `commande` à remplacer, et leur remplacement, dans l'ordre.
+fn plages_masquees(commande: &str, prose: bool, profondeur: usize) -> Vec<Plage> {
     let positions = mots(commande, prose);
     let textes: Vec<&str> = positions.iter().map(|&(d, f)| &commande[d..f]).collect();
     let mut remplacements: Vec<Option<String>> = vec![None; textes.len()];
@@ -698,7 +743,9 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
         |segment: &[String], noms: &[&str]| segment.iter().any(|p| noms.contains(&p.as_str()));
     // Le mot suivant est la valeur d'une option secrète ; `Some(true)` quand
     // c'est un `utilisateur:motdepasse` dont l'utilisateur reste lisible.
-    let mut valeur_suivante: Option<bool> = None;
+    // Le second booléen : la valeur est obligatoire (`sshpass -p`, `curl -u`),
+    // le mot suivant l'est même s'il commence par `-`.
+    let mut valeur_suivante: Option<(bool, bool)> = None;
     // `htpasswd -b fichier utilisateur SECRET` : le mot de passe est le
     // dernier argument du segment, connu seulement à sa fin.
     let mut htpasswd = Htpasswd::default();
@@ -715,9 +762,13 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
         // Avant tout `continue` : `htpasswd` compte ses arguments par rang,
         // un mot sauté décalerait le mot de passe.
         htpasswd.voir(mot, brut, i);
-        if let Some(utilisateur_lisible) = valeur_suivante.take() {
-            // Une option qui suit n'est pas la valeur attendue.
-            if !brut.starts_with('-') {
+        if let Some((utilisateur_lisible, obligatoire)) = valeur_suivante.take() {
+            // Une option qui suit n'est pas la valeur attendue (`mysql
+            // --password -h db` demande le mot de passe à l'invite), sauf si
+            // la valeur est obligatoire : `sshpass -p -{|x` passe `-{|x`. Un
+            // mot qui n'a pas l'allure d'une option est masqué : banc des
+            // coupures, un mot de passe qui commence par `-` passait en clair.
+            if obligatoire || !allure_d_option(brut) {
                 remplacements[i] = Some(match brut.split_once(':') {
                     Some((user, _)) if utilisateur_lisible => format!("{user}:{MASQUE}"),
                     _ => masquer_valeur(mot),
@@ -729,17 +780,9 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
             remplacements[i] = Some(m);
             continue;
         }
-        // `NOM=valeur`, en tête de commande ou après `export` ou `env`.
-        if let Some((nom, valeur)) = brut.split_once('=') {
-            if !nom.is_empty()
-                && nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && nom_de_secret(nom)
-                && !valeur.is_empty()
-            {
-                let pos = mot.find('=').map_or(0, |p| p + 1);
-                remplacements[i] = Some(format!("{}{}", &mot[..pos], masquer_valeur(&mot[pos..])));
-                continue;
-            }
+        if let Some(m) = affectation_secrete(mot, brut) {
+            remplacements[i] = Some(m);
+            continue;
         }
         if !brut.starts_with('-') && !brut.contains('=') {
             segment.push(brut.rsplit('/').next().unwrap_or(brut).to_ascii_lowercase());
@@ -767,11 +810,11 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
                     continue;
                 }
                 None if nom_de_secret(option) && !option_sans_valeur_secrete(option) => {
-                    valeur_suivante = Some(false);
+                    valeur_suivante = Some((false, false));
                     continue;
                 }
                 None if matches!(option, "user" | "proxy-user") && curl => {
-                    valeur_suivante = Some(true);
+                    valeur_suivante = Some((true, true));
                     continue;
                 }
                 _ => {}
@@ -786,7 +829,7 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
                 continue;
             }
             Some(Courte::ValeurSuivante(utilisateur_lisible)) => {
-                valeur_suivante = Some(utilisateur_lisible);
+                valeur_suivante = Some((utilisateur_lisible, true));
                 continue;
             }
             None => {}
@@ -800,7 +843,11 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
         }
     }
     htpasswd.masquer(&textes, &mut remplacements);
-    recoudre(commande, &positions, remplacements)
+    positions
+        .into_iter()
+        .zip(remplacements)
+        .filter_map(|((d, f), r)| r.map(|r| (d, f, r)))
+        .collect()
 }
 
 /// Les clients dont une option courte porte le mot de passe, hors MySQL,
@@ -965,22 +1012,41 @@ fn option_courte(brut: &str, mysql: bool, sshpass: bool, curl: bool) -> Option<C
 }
 
 /// La commande avec ses mots remplacés, le reste (espaces, séparateurs) tel quel.
-fn recoudre(
-    commande: &str,
-    positions: &[(usize, usize)],
-    remplacements: Vec<Option<String>>,
-) -> String {
+/// Une plage d'octets `[début, fin)` et ce qui la remplace.
+type Plage = (usize, usize, String);
+
+fn recoudre(commande: &str, plages: Vec<Plage>) -> String {
     let mut sortie = String::with_capacity(commande.len());
     let mut curseur = 0;
-    for ((debut, fin), r) in positions.iter().zip(remplacements) {
-        if let Some(r) = r {
-            sortie.push_str(&commande[curseur..*debut]);
-            sortie.push_str(&r);
-            curseur = *fin;
-        }
+    for (debut, fin, r) in plages {
+        sortie.push_str(&commande[curseur..debut]);
+        sortie.push_str(&r);
+        curseur = fin;
     }
     sortie.push_str(&commande[curseur..]);
     sortie
+}
+
+/// L'union de deux masquages de la même ligne : une plage que l'un masque
+/// et l'autre non est masquée ; deux plages qui se chevauchent sans être
+/// identiques deviennent un seul masque qui les couvre toutes deux (fermé par
+/// défaut : on ne sait pas laquelle garde en clair ce que l'autre cache).
+fn union_des_plages(a: Vec<Plage>, b: Vec<Plage>) -> Vec<Plage> {
+    let mut toutes: Vec<Plage> = a.into_iter().chain(b).collect();
+    toutes.sort_by_key(|p| (p.0, std::cmp::Reverse(p.1)));
+    let mut fusion: Vec<Plage> = Vec::with_capacity(toutes.len());
+    for p in toutes {
+        match fusion.last_mut() {
+            Some(d) if p.0 < d.1 => {
+                if (p.0, p.1, &p.2) != (d.0, d.1, &d.2) {
+                    d.1 = d.1.max(p.1);
+                    MASQUE.clone_into(&mut d.2);
+                }
+            }
+            _ => fusion.push(p),
+        }
+    }
+    fusion
 }
 
 #[cfg(test)]
