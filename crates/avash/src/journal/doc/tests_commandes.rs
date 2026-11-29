@@ -537,3 +537,18 @@ fn le_journal_des_commandes_s_arrete_des_que_la_borne_est_atteinte() {
     // Les sessions non lues couvrent ce que l'index en dit.
     assert_eq!(l.couvertures.len(), 5, "{:?}", l.couvertures);
 }
+
+/// Vague 4 : une borne nulle faisait paniquer `tout[max - 1]`.
+#[test]
+fn une_borne_nulle_rend_une_lecture_vide_sans_panique() {
+    use super::commandes::lire_les_plus_recentes;
+    let jeu = cles::ephemere();
+    let une = super::lecture::SessionAuJournal::pour_test(
+        "absente",
+        std::env::temp_dir().join("avash-session-absente.avj"),
+        UNIX_EPOCH,
+        None,
+    );
+    let l = lire_les_plus_recentes(vec![une], &jeu, UNIX_EPOCH, &|| true, 0).expect("lecture");
+    assert_eq!(l.entrees.len(), 0);
+}

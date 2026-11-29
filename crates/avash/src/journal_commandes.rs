@@ -700,11 +700,11 @@ const PROFONDEUR_MAX: usize = 4;
 /// texte brut.
 fn masquer_chaine_de_commande(
     mot: &str,
-    segment: &[String],
+    segment: &Segment,
     prose: bool,
     profondeur: usize,
 ) -> Option<String> {
-    if !mot.contains(['\'', '"']) || !segment.iter().any(|p| LANCEURS.contains(&p.as_str())) {
+    if !mot.contains(['\'', '"']) || !segment.contient(LANCEURS) {
         return None;
     }
     if profondeur >= PROFONDEUR_MAX {
@@ -827,11 +827,11 @@ pub struct GuillemetOuvert {
 #[must_use]
 pub fn guillemet_ouvert(ligne: &str) -> Option<GuillemetOuvert> {
     for lecture in [Lecture::Prose, Lecture::Shell] {
-        let mut segment: Vec<String> = Vec::new();
+        let mut segment = Segment::default();
         for (d, f) in mots(ligne, lecture) {
             let mot = &ligne[d..f];
             if matches!(mot, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&") {
-                segment.clear();
+                segment.vider();
                 continue;
             }
             let ouvert = if lecture == Lecture::Prose {
@@ -843,7 +843,7 @@ pub fn guillemet_ouvert(ligne: &str) -> Option<GuillemetOuvert> {
                 return Some(GuillemetOuvert {
                     guillemet,
                     position: d + decalage,
-                    lanceur: segment.iter().any(|p| LANCEURS.contains(&p.as_str())),
+                    lanceur: segment.contient(LANCEURS),
                     en_prose: lecture == Lecture::Prose,
                 });
             }
@@ -856,14 +856,41 @@ pub fn guillemet_ouvert(ligne: &str) -> Option<GuillemetOuvert> {
 /// Note le programme que nomme `brut` dans le segment : un mot qui n'est ni
 /// une option ni une affectation, ou le programme derrière l'affectation
 /// d'un chemin en tête de segment.
-fn pousser_programme(segment: &mut Vec<String>, brut: &str) {
+fn pousser_programme(segment: &mut Segment, brut: &str) {
     if brut.starts_with('-') {
         return;
     }
-    if let Some(p) = programme_d_affectation(brut, segment.is_empty()) {
-        segment.push(p);
+    if let Some(p) = programme_d_affectation(brut, segment.est_vide()) {
+        segment.noter(p);
     } else if !brut.contains('=') {
-        segment.push(brut.rsplit('/').next().unwrap_or(brut).to_ascii_lowercase());
+        segment.noter(brut.rsplit('/').next().unwrap_or(brut).to_ascii_lowercase());
+    }
+}
+
+/// Les programmes vus dans le segment en cours, en ensemble : une ligne
+/// énorme de mots tous différents (48 Kio de `x b `) rendait chaque
+/// question au segment linéaire, et le masquage quadratique (6,9 s ; vague 4
+/// de la revue finale).
+#[derive(Default)]
+struct Segment {
+    programmes: std::collections::HashSet<String>,
+}
+
+impl Segment {
+    fn noter(&mut self, p: String) {
+        self.programmes.insert(p);
+    }
+
+    fn contient(&self, noms: &[&str]) -> bool {
+        noms.iter().any(|n| self.programmes.contains(*n))
+    }
+
+    fn est_vide(&self) -> bool {
+        self.programmes.is_empty()
+    }
+
+    fn vider(&mut self) {
+        self.programmes.clear();
     }
 }
 
@@ -1055,9 +1082,8 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
     // Les programmes vus dans le segment en cours (jusqu'au prochain `|`, `;`,
     // `&&`, `||`) : `sudo -u root mysql -pX` est une commande mysql même si
     // son premier mot est `sudo`.
-    let mut segment: Vec<String> = Vec::new();
-    let dans =
-        |segment: &[String], noms: &[&str]| segment.iter().any(|p| noms.contains(&p.as_str()));
+    let mut segment = Segment::default();
+    let dans = |segment: &Segment, noms: &[&str]| segment.contient(noms);
     // Le mot suivant est la valeur d'une option secrète ; `Some(true)` quand
     // c'est un `utilisateur:motdepasse` dont l'utilisateur reste lisible.
     // Le second booléen : la valeur est obligatoire (`sshpass -p`, `curl -u`),
@@ -1072,7 +1098,7 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
         // est un argument, pas une fin de commande.
         if matches!(*mot, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&") {
             valeur_suivante = None;
-            segment.clear();
+            segment.vider();
             std::mem::take(&mut htpasswd).masquer(&textes, &mut remplacements);
             continue;
         }
@@ -1170,8 +1196,8 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
 /// `redis-cli -a`. Rend l'option et les options courtes qui prennent une
 /// valeur. Ailleurs, `-p` et `-a` veulent dire autre chose (`docker run -p
 /// 80:80`, `ls -a`). Revue de la phase 2 du journal (tâche 4, tour 5).
-fn option_secrete_du_programme(segment: &[String]) -> Option<(char, &'static str)> {
-    let a = |noms: &[&str]| segment.iter().any(|p| noms.contains(&p.as_str()));
+fn option_secrete_du_programme(segment: &Segment) -> Option<(char, &'static str)> {
+    let a = |noms: &[&str]| segment.contient(noms);
     if a(&["docker", "podman", "nerdctl"]) && a(&["login"]) {
         Some(('p', "u"))
     } else if a(&["redis-cli", "valkey-cli", "keydb-cli"]) {
@@ -1183,7 +1209,7 @@ fn option_secrete_du_programme(segment: &[String]) -> Option<(char, &'static str
 
 /// L'option secrète de [`option_secrete_du_programme`], seule (`-p`, la
 /// valeur suit) ou collée (`-pSECRET`).
-fn option_du_programme(segment: &[String], brut: &str) -> Option<Courte> {
+fn option_du_programme(segment: &Segment, brut: &str) -> Option<Courte> {
     let (cible, avec_valeur) = option_secrete_du_programme(segment)?;
     let pos = dans_le_groupe(brut, &[cible], avec_valeur)?;
     Some(if pos < brut.len() {

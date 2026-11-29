@@ -847,7 +847,15 @@ passée à `watch`, `tmux`, `screen`, `echo` ou un autre programme qui
 n'exécute pas forcément ce qu'on lui donne ; une sortie qui cite une
 commande sans lanceur (`Error: can't run "mysql -p…"`) ; un mot de passe
 d'URL qui contient un `@`, un `/` ou un `"` non encodés ; un mot de passe de
-`htpasswd -b` qui contient un opérateur du shell sans guillemets. Le texte que le serveur affiche (sortie, répertoire
+`htpasswd -b` qui contient un opérateur du shell sans guillemets ;
+`COMMAND=mysql -p…` sans chemin, ou `COMMAND=…` qui n'est pas en tête de
+commande (le journal de `sudo` écrit le chemin absolu en tête de son
+champ, c'est ce cas-là qui est couvert) ; dans la chaîne d'un lanceur
+poursuivie sur la ligne suivante, seules les reprises `'\''` et `'"'"'` sont
+reconnues (une autre façon de recoller la chaîne, `'…'$'…'` par exemple, la
+ferme au premier guillemet) ; la poursuite d'une valeur secrète entre
+guillemets se décide par la place du guillemet ouvert dans la ligne, et
+quand un autre secret masqué la précède, elle a lieu par défaut. Le texte que le serveur affiche (sortie, répertoire
 annoncé par OSC 7) n'est pas fiable : un serveur hostile peut cacher ou
 déguiser ce qu'il veut, et le répertoire n'est jamais employé comme chemin
 local, seulement affiché. Le masquage en fait trop plutôt que pas assez

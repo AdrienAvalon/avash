@@ -1233,8 +1233,29 @@ impl JournalSessions {
             });
         // Le fil n'a pas pu naître : son émetteur de génération est tombé
         // avec lui, et chaque ouverture de session le verra (alerte).
-        if let Err(e) = lance {
+        if let Err(e) = &lance {
             tracing::error!("journal de session : fil impossible à lancer : {e}");
+        }
+        #[cfg(test)]
+        if lance.is_ok() {
+            self.attendre_les_cles();
+        }
+    }
+
+    /// Sous les tests, les clés se chargent avant que `demarrer` rende la
+    /// main : un test court finissait sinon avant son fil, qui chargeait ou
+    /// créait ses clés plus tard sous le bac à sable et le trousseau simulé
+    /// du test suivant (variables d'environnement du processus), en
+    /// concurrence avec le fil de celui-ci. Deux jeux au même compte, le
+    /// dernier écrit gagnait, et les sessions de l'autre ne se relisaient
+    /// plus (« clé absente du trousseau », instabilité vue à la vague 3 de la
+    /// revue finale de la phase 2). L'application, elle, n'attend pas le
+    /// trousseau pour s'afficher.
+    #[cfg(test)]
+    fn attendre_les_cles(&self) {
+        let echeance = Instant::now() + Duration::from_secs(10);
+        while self.generation.borrow().is_none() && Instant::now() < echeance {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
