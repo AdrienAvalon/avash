@@ -1273,3 +1273,47 @@ fn l_apercu_montre_le_repertoire_tel_que_le_document_l_ecrit() {
     autre[0].etapes[0].cwd = Some("/var/www".into());
     assert_ne!(apercu(&autre, &o).unwrap().empreinte, a.empreinte);
 }
+
+/// Revue finale de la phase 2 : le titre et l'auteur viennent de la page ;
+/// le natif les borne (200 caractères), et aucun contrôle bidirectionnel
+/// n'entre dans le document, ni par eux ni par une sortie.
+#[test]
+fn titre_et_auteur_bornes_et_controles_bidirectionnels_neutralises() {
+    let sessions = [etapes(&session_web())];
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.titre = "t".repeat(201);
+    assert!(rendre(&sessions, &o).is_err());
+    o.titre = "t".repeat(200);
+    assert!(rendre(&sessions, &o).is_ok());
+    o.auteur = "Ada\u{202E}ecalevoL".into();
+    let d = md(&sessions, &o);
+    assert!(!d.contains('\u{202E}') && d.contains("Ada ecalevoL"), "{d}");
+    // Une sortie qui porte un contrôle bidirectionnel : remplacé dans le
+    // bloc de code.
+    let mut s = etapes(&session_web());
+    if let Some(e) = s.etapes.iter_mut().find(|e| !e.sortie.is_empty()) {
+        e.sortie[0] = "ok\u{202E}lmth.exe\u{2066}".to_owned();
+    }
+    let d = md(&[s], &options(Profil::Audit, Langue::Fr));
+    assert!(!d.contains('\u{202E}') && !d.contains('\u{2066}'), "{d}");
+}
+
+/// Relecture de la tâche 6, portée à la revue finale de la phase 2 : la plus
+/// longue écriture d'une IPv6 (45 caractères) suivie d'un point de fin de
+/// phrase restait en clair dans la procédure réutilisable.
+#[test]
+fn une_ipv6_de_45_caracteres_suivie_d_un_point_est_anonymisee() {
+    let longue = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.254";
+    assert_eq!(longue.len(), 45);
+    let lignes = [format!("joint {longue}."), longue.to_owned()];
+    let lignes: Vec<&str> = lignes.iter().map(String::as_str).collect();
+    let mut s = session_de(vec![etape(MINUTE, Some("true"), &lignes)]);
+    for e in &mut s.etapes {
+        e.machine = "srv-web".into();
+    }
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.reutilisable = true;
+    let d = md(&[s], &o);
+    assert!(!d.contains("255.255.255.254"), "{d}");
+    assert!(d.contains("<IP_1>."), "{d}");
+}

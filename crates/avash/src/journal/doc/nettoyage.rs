@@ -43,7 +43,9 @@ const CONSULTATION: [&str; 10] = [
     "ls", "cd", "pwd", "clear", "history", "cat", "less", "more", "top", "htop",
 ];
 
-const OPERATEURS: [&str; 8] = [";", "&&", "||", "|", ">", "<", "`", "$("];
+// `&` seul (arrière-plan) et le saut de ligne enchaînent une autre commande
+// (relecture de la tâche 3, revue finale de la phase 2) ; `&` couvre `&&`.
+const OPERATEURS: [&str; 9] = [";", "&", "||", "|", ">", "<", "`", "$(", "\n"];
 
 /// Nettoie les étapes selon le profil.
 #[must_use]

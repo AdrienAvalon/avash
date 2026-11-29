@@ -420,6 +420,8 @@ fn machine_de(s: &SessionEtapes) -> String {
 impl<'a> Rendu<'a> {
     fn preparer(sessions: &[SessionEtapes], o: &'a Options, exclusions: &'a [u32]) -> Result<Self> {
         valider(&o.mentions)?;
+        super::mentions::borner_longueur("titre", &o.titre)?;
+        super::mentions::borner_longueur("auteur", &o.auteur)?;
         if sessions.is_empty() {
             bail!("aucune session à mettre dans le document");
         }
@@ -1093,14 +1095,17 @@ const A_ECHAPPER: &[char] = &[
 
 /// Échappe un texte libre pour le Markdown, sur une seule ligne :
 /// [`A_ECHAPPER`] prend une barre oblique inverse (ce que `CommonMark`
-/// garantit littéral), toute touche de contrôle devient une espace.
+/// garantit littéral), tout caractère [`super::mentions::interdit`] devient
+/// une espace.
 pub(super) fn echapper(s: &str) -> String {
     let mut r = String::with_capacity(2 * s.len());
     for c in s.chars() {
         if A_ECHAPPER.contains(&c) {
             r.push('\\');
             r.push(c);
-        } else if c.is_control() {
+        } else if super::mentions::interdit(c) {
+            // Contrôles, contrôles bidirectionnels et non-caractères : une
+            // espace (revue finale de la phase 2).
             r.push(' ');
         } else {
             r.push(c);
@@ -1132,7 +1137,9 @@ pub(super) fn bloc<'s>(md: &mut String, info: &str, lignes: impl Iterator<Item =
     md.push('\n');
     for l in lignes {
         for c in l.chars() {
-            if c.is_control() && c != '\t' {
+            // Les contrôles bidirectionnels aussi : dans un bloc de code, ils
+            // retourneraient à l'affichage une commande ou une sortie.
+            if super::mentions::interdit(c) && c != '\t' {
                 md.push('\u{FFFD}');
             } else {
                 md.push(c);

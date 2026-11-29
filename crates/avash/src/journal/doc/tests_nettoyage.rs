@@ -198,6 +198,29 @@ fn les_commandes_composees_ne_sont_pas_de_la_consultation() {
 }
 
 #[test]
+fn une_commande_en_arriere_plan_ou_sur_deux_lignes_n_est_pas_de_la_consultation() {
+    // Relecture de la tâche 3, portée à la revue finale de la phase 2 : `&`
+    // seul et le saut de ligne enchaînent une autre commande, que la doc
+    // client aurait retirée avec la consultation qui la précède.
+    let e = [
+        cmd(1, "cat f & rm -rf build", 0),
+        cmd(2, "ls\nrm -rf build", 0),
+        cmd(3, "ls\r\nsystemctl restart nginx", 0),
+        cmd(4, "ls", 0),
+    ];
+    let n = nettoyer(&e, Profil::Client);
+    assert_eq!(
+        commandes(&n.etapes),
+        [
+            "cat f & rm -rf build",
+            "ls\nrm -rf build",
+            "ls\r\nsystemctl restart nginx"
+        ]
+    );
+    assert_eq!(n.omises, 1);
+}
+
+#[test]
 fn deux_machines_ne_fusionnent_pas_et_ne_se_reprennent_pas() {
     let mut b = cmd(2, "make", 0);
     b.machine = "autre".into();

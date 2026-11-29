@@ -247,7 +247,10 @@ export function optionsPour(profil: Profil): OptionsDoc {
       exemplaires: tresSecret ? nombreOuNull("jdoc-exemplaires") : null,
       reference: tresSecret ? champ("jdoc-reference").value : null,
     },
-    special_france: caseA("jdoc-special-france").checked,
+    // « Spécial France » complète une classification ou la Diffusion
+    // Restreinte (IGI 1300) ; seul, le cœur le refuse : il ne part qu'avec
+    // l'une ou l'autre (la doc client, sans mention par défaut, s'en passe).
+    special_france: caseA("jdoc-special-france").checked && (niveau !== "" || protection === "diffusion_restreinte"),
     titre: champ("jdoc-titre-doc").value,
     auteur: champ("jdoc-auteur").value,
   };

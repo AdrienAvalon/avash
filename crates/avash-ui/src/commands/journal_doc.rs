@@ -170,7 +170,9 @@ fn options_coeur(o: OptionsDoc, classification_activee: bool) -> Result<Options,
     let protection = match o.protection {
         ProtectionDoc::Aucune => Protection::Aucune,
         ProtectionDoc::DiffusionRestreinte => Protection::DiffusionRestreinte,
-        ProtectionDoc::Libre => Protection::Libre(o.protection_texte),
+        // Rogné : « Confidentiel » et «  Confidentiel  » sont le même
+        // timbre (relecture de la tâche 5).
+        ProtectionDoc::Libre => Protection::Libre(o.protection_texte.trim().to_owned()),
     };
     let classification = o.classification.map(|n| {
         let c = o.champs;
@@ -782,4 +784,24 @@ pub async fn journal_doc_generer<R: Runtime>(
         return Ok(None);
     };
     ecrire_document(prepare, cible, phrase).await.map(Some)
+}
+
+#[cfg(test)]
+mod tests_options {
+    use super::*;
+
+    #[test]
+    fn le_texte_de_protection_libre_est_rogne() {
+        // Relecture de la tâche 5, portée à la revue finale de la phase 2 :
+        // «  TLP:AMBER  » et « TLP:AMBER » sont le même timbre.
+        let o: OptionsDoc = serde_json::from_value(serde_json::json!({
+            "profil": "procedure",
+            "langue": "fr",
+            "protection": "libre",
+            "protection_texte": "  TLP:AMBER \t",
+        }))
+        .unwrap();
+        let c = options_coeur(o, false).unwrap();
+        assert_eq!(c.mentions.protection, Protection::Libre("TLP:AMBER".into()));
+    }
 }

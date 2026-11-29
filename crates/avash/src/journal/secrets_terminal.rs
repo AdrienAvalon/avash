@@ -39,9 +39,9 @@
 //!    été vue sur la ligne, sinon `NoEcho`) : un texte effacé ne peut plus
 //!    être blanchi par l'écho de ce qui le remplace. La ligne continue dans
 //!    une nouvelle plage.
-//! 3. **Fermeture de ligne** (Entrée, Alt+Entrée, Ctrl+C, Ctrl+D) : invite
-//!    reconnue = `Prompt` tout de suite, même avec des étoiles en écho ;
-//!    sinon écho vu = commande ordinaire ; sinon la ligne est « en attente »
+//! 3. **Fermeture de ligne** (Entrée, Alt+Entrée, Ctrl+C, Ctrl+D sur une
+//!    ligne vide) : invite reconnue = `Prompt` tout de suite, même avec des
+//!    étoiles en écho ; sinon écho vu = commande ordinaire ; sinon la ligne est « en attente »
 //!    et son verdict est différé jusqu'au prochain `entree`, à 4 Kio de
 //!    sortie, ou à `fin` : un écho tardif la blanchit seulement si, dans la
 //!    sortie venue après l'Entrée, la **première ligne affichée non vide** se
@@ -423,8 +423,13 @@ impl DetecteurSecrets {
             i += c.len_utf8();
             let octet = i as u64;
             match c {
-                // Entrée, Ctrl+C, Ctrl+D ferment la ligne en cours.
-                '\r' | '\n' | '\x03' | '\x04' => plages.extend(self.fermer_ligne(false)),
+                // Entrée et Ctrl+C ferment la ligne en cours ; Ctrl+D aussi,
+                // mais sur une ligne vide seulement (fin de fichier). En milieu
+                // de ligne, readline efface le caractère sous le curseur : la
+                // ligne continue, comme dans le modèle des documents
+                // (décision de la tâche 2, revue finale de la phase 2).
+                '\r' | '\n' | '\x03' => plages.extend(self.fermer_ligne(false)),
+                '\x04' if self.edite.is_empty() => plages.extend(self.fermer_ligne(false)),
                 // Retour arrière : le texte édité recule. Un texte effacé sans
                 // avoir été vu en écho est d'abord clos comme secret.
                 '\x7f' | '\x08' => {
@@ -852,6 +857,34 @@ mod tests {
         assert_eq!(plages[0].from_seq, 10);
         assert_eq!(plages[0].from_byte, 0);
         assert_eq!(plages[0].to_byte, 2);
+    }
+
+    #[test]
+    fn ctrl_d_en_milieu_de_ligne_ne_ferme_pas_la_ligne() {
+        // Décision de la phase 2 (tâche 2), appliquée au détecteur vivant à
+        // la revue finale : Ctrl+D ne ferme la ligne que sur une ligne vide
+        // (fin de fichier) ; en milieu de ligne, readline efface le
+        // caractère sous le curseur. Le modèle des documents le lit ainsi :
+        // le détecteur vivant coupait la plage en deux au `^D`, et la
+        // seconde moitié du mot de passe partait sous un autre verdict.
+        let mut d = DetecteurSecrets::new();
+        d.sortie("[sudo] password for ada: ");
+        assert_eq!(d.entree(10, "abc\x04def"), vec![]);
+        let plages = d.entree(11, "\r");
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(
+            (plages[0].from_seq, plages[0].from_byte, plages[0].to_byte),
+            (10, 0, 7)
+        );
+        // Sur une ligne vide, Ctrl+D ferme toujours la ligne.
+        let mut d = DetecteurSecrets::new();
+        d.sortie("[sudo] password for ada: ");
+        assert_eq!(d.entree(1, "\x04"), vec![]);
+        d.sortie("\r\nsudo: no password was provided\r\n$ ");
+        d.entree(2, "l");
+        d.sortie("l");
+        let plages = d.entree(3, "\r");
+        assert!(plages.is_empty(), "{plages:?}");
     }
 
     #[test]
