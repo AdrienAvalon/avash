@@ -79,9 +79,14 @@ async function palette(recherche) {
 describe("Journal des commandes (SSH)", () => {
   it("note les commandes à l'écran, jamais un secret non affiché ni une ligne sans trace", async () => {
     // Coupé par défaut : on l'allume à la palette, avant toute session.
+    // Depuis la phase 2 du journal de session, l'interrupteur ne commande
+    // plus que l'ancien journal en clair, et son entrée de palette le dit
+    // (« Activer l'ancien journal des commandes ») : la recherche d'avant ne
+    // trouvait plus rien. La fenêtre lit en plus les journaux de session ; ce
+    // scénario garde les fichiers en clair, que la fenêtre lit toujours.
     const reglage = () => browser.execute(() => localStorage.getItem("avash.journal.commandes"));
     expect(await reglage()).not.toBe("1");
-    await palette("Activer le journal");
+    await palette("Activer l'ancien journal");
     await browser.waitUntil(async () => (await reglage()) === "1",
       { timeout: 5000, timeoutMsg: "la palette n'a pas allumé le journal" });
 
