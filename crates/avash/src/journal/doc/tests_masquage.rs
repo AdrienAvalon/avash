@@ -1184,3 +1184,71 @@ fn une_chaine_ouverte_apres_un_lanceur_ou_une_valeur_secrete_se_poursuit() {
         assert_eq!(s[2], "fin", "{s:?}");
     }
 }
+
+/// Vague 4 (D1) : dans une chaîne d'un lanceur poursuivie sur la ligne
+/// suivante, `'\''` reprend la chaîne ; on la fermait au premier `'`, et la
+/// commande qui suivait passait en clair. Ligne courte comme ligne pleine.
+#[test]
+fn la_reprise_d_une_chaine_par_apostrophe_echappee_reste_dans_la_chaine() {
+    let f = "Qz7factice";
+    for l1 in [
+        "  42  ssh h 'cd /x &&".to_owned(),
+        format!("{:<40}ssh h 'cd /x &&", ""),
+    ] {
+        let l2 = format!("echo '\\''a'\\'' ; mysql -p{f}'");
+        let s = masquer_sortie(&lignes(&[&l1, &l2, "fin"]));
+        assert!(!s.join("\n").contains(f), "{s:?}");
+        assert_eq!(s[2], "fin", "{s:?}");
+    }
+}
+
+/// Vague 4 (D2, régression par rapport à 1f27cc6) : la poursuite se décidait
+/// en cherchant le texte qui suit le guillemet dans la sortie ; un premier
+/// morceau court (`"pass`, `"a`) s'y retrouvait ailleurs, et la suite d'une
+/// phrase de passe passait en clair.
+#[test]
+fn la_poursuite_se_decide_par_la_position_du_guillemet() {
+    for l1 in ["pa\u{73}sword: \"pass", "  pa\u{73}sword: \"a", "api_token: \"a b"] {
+        let s = masquer_sortie(&lignes(&[l1, "  horse Qz7battery staple\"", "fin"]));
+        assert!(!s[1].contains("Qz7battery"), "{l1:?} {s:?}");
+        assert_eq!(s[2], "fin", "{s:?}");
+    }
+}
+
+/// Vague 4 : le coût du masquage d'une ligne énorme était quadratique (une
+/// ligne de 48 Kio de `x b ` : 6,9 s en release). Banc ignoré, en release :
+/// `cargo test --release -p avash --lib banc_ligne_enorme -- --ignored --nocapture`.
+#[test]
+#[ignore = "banc : à lancer en release"]
+fn banc_ligne_enorme() {
+    for motif in ["x b ", "ab=c ", "mysql -p ", "'a' \"b\" ", "can't "] {
+        let ligne = motif.repeat(48 * 1024 / motif.len());
+        let t = std::time::Instant::now();
+        let s = masquer_sortie(&lignes(&[&ligne]));
+        let duree = t.elapsed();
+        eprintln!(
+            "banc ligne énorme « {motif} » ({} octets) : {duree:?}",
+            ligne.len()
+        );
+        assert_eq!(s.len(), 1);
+        assert!(
+            duree < std::time::Duration::from_millis(200),
+            "{motif:?} {duree:?}"
+        );
+    }
+    // Des mots tous différents : le segment grossit sans se répéter.
+    let mut ligne = String::new();
+    let mut i = 0u32;
+    while ligne.len() < 48 * 1024 {
+        let _ = std::fmt::Write::write_fmt(&mut ligne, format_args!("w{i} "));
+        i += 1;
+    }
+    let t = std::time::Instant::now();
+    let _ = masquer_sortie(&lignes(&[&ligne]));
+    let duree = t.elapsed();
+    eprintln!(
+        "banc ligne énorme, mots distincts ({} octets) : {duree:?}",
+        ligne.len()
+    );
+    assert!(duree < std::time::Duration::from_millis(200), "{duree:?}");
+}

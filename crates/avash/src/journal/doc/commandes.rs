@@ -240,7 +240,8 @@ pub(crate) fn lire_les_plus_recentes(
     for s in reste.by_ref() {
         // Assez de commandes plus récentes que tout ce que la suite peut
         // contenir : les sessions restantes ne changeraient rien.
-        if tout.len() >= max && tout[max - 1].t > borne(s.fermee) {
+        // `max` nul : rien à lire (vague 4, `tout[max - 1]` paniquait).
+        if max == 0 || (tout.len() >= max && tout[max - 1].t > borne(s.fermee)) {
             couvertures.push((secondes(s.ouverture), borne(s.fermee)));
             break;
         }

@@ -84,7 +84,7 @@ struct Etat {
     /// Une chaîne restée ouverte à la fin d'une ligne (son guillemet, et le
     /// nombre de lignes déjà prises) : la suite est masquée jusqu'au
     /// guillemet qui la ferme. Voir [`Etat::poursuivre_la_chaine`].
-    guillemet: Option<(char, usize)>,
+    guillemet: Option<(char, usize, bool)>,
     /// La ligne d'avant, brute, quelle que soit sa longueur : un en-tête de
     /// clé coupé (`-----BEGIN OPENSSH PRIV` puis `ATE KEY-----`) ne s'ouvre
     /// qu'à deux lignes.
@@ -234,11 +234,11 @@ impl Etat {
         // une autre chaîne reste ouverte (le guillemet fermant, relu seul,
         // en ouvrirait une).
         let mut ferme = false;
-        if let Some((q, n)) = self.guillemet.take() {
-            let Some(p) = fermeture(ligne, q) else {
+        if let Some((q, n, lanceur)) = self.guillemet.take() {
+            let Some(p) = fermeture(ligne, q, lanceur) else {
                 // Toute la ligne est dans la chaîne.
                 if n < URL_LIGNES_MAX {
-                    self.guillemet = Some((q, n + 1));
+                    self.guillemet = Some((q, n + 1, lanceur));
                 }
                 self.suite = false;
                 return MASQUE.to_owned();
@@ -309,13 +309,20 @@ impl Etat {
             // `"••••`, ou `••••` quand le masque a pris le guillemet), ou au
             // bout d'une ligne pleine que le terminal a coupée.
             let fin = sortie_ligne.trim_end();
-            let apres = reste
-                .get(g.position + g.guillemet.len_utf8()..)
-                .unwrap_or("");
+            // Vague 4 (D2) : par la place du guillemet, pas en cherchant le
+            // texte qui le suit (un premier morceau court, `"pass`, se
+            // retrouvait ailleurs dans la ligne). Le masque final de la sortie
+            // commence-t-il au guillemet ouvert ou avant ? Quand le début de
+            // la ligne n'est pas intact jusqu'au guillemet (un autre secret
+            // masqué avant), on suppose que oui : fermé par défaut.
+            let avant = &reste[..g.position.min(reste.len())];
             let valeur = fin.ends_with(MASQUE)
-                && (apres.trim().is_empty() || !sortie_ligne.contains(apres.trim()));
+                && (!sortie_ligne.starts_with(avant)
+                    || fin
+                        .rfind(MASQUE)
+                        .is_some_and(|m| m + MASQUE.len() > avant.len()));
             if g.lanceur || (g.en_prose && (valeur || (pleine && fin.ends_with(MASQUE)))) {
-                self.guillemet = Some((g.guillemet, 1));
+                self.guillemet = Some((g.guillemet, 1, g.lanceur));
             }
         }
     }
@@ -360,16 +367,31 @@ impl Etat {
 }
 
 /// La place du guillemet `q` qui ferme la chaîne venue de la ligne d'avant
-/// (un `"` précédé d'une barre oblique inverse est échappé).
-fn fermeture(ligne: &str, q: char) -> Option<usize> {
+/// (un `"` précédé d'une barre oblique inverse est échappé). Dans la chaîne
+/// d'un lanceur, `'\''` et `'"'"'` ferment puis reprennent aussitôt la
+/// chaîne : ce n'est pas sa fin (vague 4, D1 : `ssh h 'cd /x &&` puis
+/// `echo '\''a'\'' ; mysql -p…'` se fermait au premier `'`).
+fn fermeture(ligne: &str, q: char, lanceur: bool) -> Option<usize> {
     let mut echappe = false;
-    for (i, c) in ligne.char_indices() {
+    let mut it = ligne.char_indices();
+    while let Some((i, c)) = it.next() {
         if echappe {
             echappe = false;
         } else if c == '\\' && q == '"' {
             echappe = true;
         } else if c == q {
-            return Some(i);
+            let reprise = ["'\\''", "'\"'\"'"]
+                .into_iter()
+                .find(|r| lanceur && q == '\'' && ligne[i..].starts_with(r));
+            match reprise {
+                Some(r) => {
+                    // La reprise est sautée en entier.
+                    for _ in 1..r.len() {
+                        it.next();
+                    }
+                }
+                None => return Some(i),
+            }
         }
     }
     None

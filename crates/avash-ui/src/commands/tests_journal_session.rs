@@ -1543,3 +1543,31 @@ fn une_commande_demesuree_est_bornee() {
         .is_some_and(|c| c.len() <= journal_session::MORCEAU_MAX));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Vague 4 de la revue finale : cause de l'instabilité de
+/// `les_plages_relues_sont_celles_du_journal_vivant` (« clé du journal …
+/// absente du trousseau », vue une fois dans le hook). `demarrer` rendait la
+/// main avant que le fil du journal ait chargé ses clés ; un test court
+/// finissait avant, et son fil chargeait (ou créait) les clés plus tard, sous
+/// le bac à sable et le trousseau simulé du test SUIVANT (variables
+/// d'environnement du processus), en concurrence avec le fil de ce test :
+/// deux jeux rangés au même compte, le dernier écrit gagnait, et les
+/// sessions écrites sous l'autre ne se relisaient plus. Sous les tests,
+/// `demarrer` attend que les clés soient chargées : elles le sont dans le
+/// bac à sable du test qui l'appelle.
+#[tokio::test]
+async fn les_cles_sont_chargees_avant_que_demarrer_rende_la_main() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(JournalSessions::nouveau(Some(dir)));
+    let range =
+        avash::secrets::charger(avash::journal::cles::COMPTE_TROUSSEAU).expect("trousseau simulé");
+    assert!(
+        range.is_some(),
+        "les clés du journal ne sont pas encore rangées"
+    );
+    let h = app.handle().clone();
+    tokio::task::spawn_blocking(move || h.state::<JournalSessions>().arreter())
+        .await
+        .unwrap();
+}
