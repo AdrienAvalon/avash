@@ -15,6 +15,9 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 avash = { path = "../crates/avash" }
+# Cible journal_doc_rendu : construire des `SaisieSecrete` (texte en
+# `Zeroizing`), dans la version du cœur, déjà dans le verrou.
+zeroize = "1.7"
 # Le décodeur ClearCodec porté (sous-codec NSCodec) ; son parseur vient du
 # paquet ironrdp-pdu porté lui aussi (RLEX à une couleur), par le patch.
 # La cible rlgr compare le décodeur RLGR rapide à l'original, que la
@@ -105,6 +108,13 @@ bench = false
 [[bin]]
 name = "journal_doc_etapes"
 path = "fuzz_targets/journal_doc_etapes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_doc_rendu"
+path = "fuzz_targets/journal_doc_rendu.rs"
 test = false
 doc = false
 bench = false

@@ -5,6 +5,7 @@
 //! puis on les relit en mémoire. Rien de déchiffré n'est jamais écrit sur le
 //! disque par ce module.
 
+mod anonymisation;
 pub mod lecture;
 pub mod masquage;
 pub mod mentions;
