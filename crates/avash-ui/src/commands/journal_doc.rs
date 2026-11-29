@@ -511,6 +511,35 @@ fn dossier_par_defaut<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
         .or_else(|| app.path().home_dir().ok().filter(|d| d.is_dir()))
 }
 
+/// La variable de la suite bout en bout qui remplace la boîte native du
+/// dossier (procédure et doc client), qu'aucun pilote de la suite ne sait
+/// conduire. Elle ne vaut jamais pour l'audit, dont l'archive passe toujours
+/// par la boîte. Un binaire publié la lit, comme `AVASH_TROUSSEAU`, et ne
+/// doit jamais la voir posée (`SECURITY.md`).
+pub(crate) const DOSSIER_E2E: &str = "AVASH_E2E_DOSSIER_DOC";
+
+/// Refus d'une valeur de [`DOSSIER_E2E`] inutilisable.
+pub(crate) const DOSSIER_E2E_INVALIDE: &str =
+    "AVASH_E2E_DOSSIER_DOC ne désigne pas un dossier absolu existant";
+
+/// La cible imposée par [`DOSSIER_E2E`] (valeur `valeur`), s'il est posé :
+/// jamais pour l'audit. Fermé : une valeur vide, relative ou qui ne désigne
+/// pas un dossier existant est une erreur, pas un retour discret à la boîte
+/// (une variable de test mal posée doit se voir).
+pub(crate) fn cible_e2e(
+    audit: bool,
+    valeur: Option<&std::ffi::OsStr>,
+) -> Result<Option<Cible>, String> {
+    let Some(v) = valeur.filter(|_| !audit) else {
+        return Ok(None);
+    };
+    let chemin = PathBuf::from(v);
+    if !chemin.is_absolute() || !chemin.is_dir() {
+        return Err(DOSSIER_E2E_INVALIDE.to_owned());
+    }
+    Ok(Some(Cible::Dossier(chemin)))
+}
+
 /// Le dossier choisi pour la procédure ou la doc client, ou le fichier de
 /// l'archive de l'audit (proposé sous `nom.zip`) ; `None` si l'utilisateur
 /// renonce.
@@ -520,6 +549,10 @@ async fn choisir_cible<R: Runtime>(
     audit: bool,
 ) -> Result<Option<Cible>, String> {
     use tauri_plugin_dialog::DialogExt as _;
+    if let Some(c) = cible_e2e(audit, std::env::var_os(DOSSIER_E2E).as_deref())? {
+        tracing::warn!("{DOSSIER_E2E} posée : document écrit sans boîte native (variable de test)");
+        return Ok(Some(c));
+    }
     let h = app.clone();
     let defaut = super::bloquant(move || Ok(dossier_par_defaut(&h))).await?;
     let (tx, rx) = tokio::sync::oneshot::channel();

@@ -97,6 +97,11 @@ export const ENV_APP = {
   XDG_DATA_HOME: join(sandbox, ".local", "share"),
   XDG_CACHE_HOME: join(sandbox, ".cache"),
   XDG_STATE_HOME: join(sandbox, ".local", "state"),
+  // « Générer une doc » écrit la procédure et la doc client dans un dossier
+  // choisi par la boîte native, qu'aucun pilote ne conduit : la suite la
+  // remplace par ce dossier du bac à sable, vidé à chaque fichier de tests
+  // (seedSandbox). Jamais pour l'audit, ni hors de la suite (SECURITY.md).
+  AVASH_E2E_DOSSIER_DOC: join(sandbox, "documents-e2e"),
   // Surtout pas WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ici : l'application
   // retire toute valeur héritée, et n'en a pas besoin — le serveur embarqué
   // n'ouvre aucun port de débogage Chromium.
@@ -204,6 +209,10 @@ export function seedSandbox() {
   // le 26 novembre 2026 : les mesures du démarrage décrivaient un premier
   // lancement à chaque fois.
   mkdirSync(join(sandbox, ".cache"), { recursive: true, mode: 0o700 });
+  // Le dossier des documents (AVASH_E2E_DOSSIER_DOC) : vide, et présent,
+  // l'application refuse une variable qui ne désigne pas un dossier.
+  rmSync(join(sandbox, "documents-e2e"), { recursive: true, force: true });
+  mkdirSync(join(sandbox, "documents-e2e"), { recursive: true, mode: 0o700 });
 }
 
 function startSshd() {
@@ -406,7 +415,7 @@ export const config = {
         "./specs/rdp.spec.js", "./specs/rdp-reconnect.spec.js",
         "./specs/rdp-clipboard.spec.js", "./specs/rdp-fichiers.spec.js", "./specs/rdp-audio.spec.js", "./specs/rdp-lecteur.spec.js", "./specs/vnc.spec.js", "./specs/vnc-tls.spec.js",
         "./specs/onglets-mixtes.spec.js", "./specs/enregistrer-et-connecter.spec.js",
-        "./specs/enregistrement.spec.js", "./specs/journal-commandes.spec.js", "./specs/sante.spec.js",
+        "./specs/enregistrement.spec.js", "./specs/journal-commandes.spec.js", "./specs/journal-doc.spec.js", "./specs/sante.spec.js",
         "./specs/restauration.spec.js", "./specs/vue-partagee.spec.js", "./specs/serie.spec.js",
         "./specs/collage.spec.js", "./specs/parametres.spec.js",
       ],
