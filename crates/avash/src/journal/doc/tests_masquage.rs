@@ -30,7 +30,9 @@ fn affectation_garde_le_nom() {
         un("export aws_secret_key=\"a b c\""),
         format!("export aws_secret_key=\"{MASQUE}\"")
     );
-    assert_eq!(un("db_pwd = abc def"), format!("db_pwd = {MASQUE} def"));
+    // Un mot de passe peut contenir des espaces : avec des espaces autour du
+    // `=`, tout le reste de la ligne part.
+    assert_eq!(un("db_pwd = abc def"), format!("db_pwd = {MASQUE}"));
     assert_eq!(
         un("API_URL=https://exemple.fr"),
         format!("API_URL={MASQUE}")
@@ -41,6 +43,12 @@ fn affectation_garde_le_nom() {
 fn pwd_est_le_repertoire() {
     assert_eq!(un("PWD=/home/avalon"), "PWD=/home/avalon");
     assert_eq!(un("OLDPWD=/tmp"), "OLDPWD=/tmp");
+    // Casse mêlée ou valeur qui n'est pas un chemin : un secret.
+    assert_eq!(
+        un("Data Source=h;Pwd=hunter2;"),
+        format!("Data Source=h;Pwd={MASQUE}")
+    );
+    assert_eq!(un("PWD=hunter2"), format!("PWD={MASQUE}"));
 }
 
 #[test]
@@ -50,7 +58,30 @@ fn deux_points_yaml_et_json() {
         un("  \"api_token\": \"abc\","),
         format!("  \"api_token\": \"{MASQUE}\",")
     );
-    assert_eq!(un("Key: v2"), "Key: v2");
+    // Faux positif assumé : fermé par défaut.
+    assert_eq!(un("Key: v2"), format!("Key: {MASQUE}"));
+    assert_eq!(un("  apiKey: abc"), format!("  apiKey: {MASQUE}"));
+    assert_eq!(
+        un("  private_key: abc def"),
+        format!("  private_key: {MASQUE}")
+    );
+    assert_eq!(
+        un("{\"auth\":\"dXNlcjpwYXNz\"}"),
+        format!("{{\"auth\":\"{MASQUE}\"}}")
+    );
+    assert_eq!(
+        un("{\"password\":abc def,\"user\":\"bob\"}"),
+        format!("{{\"password\":{MASQUE},\"user\":\"bob\"}}")
+    );
+    assert_eq!(
+        un("  password: hunter two words"),
+        format!("  password: {MASQUE}")
+    );
+    // Guillemet échappée dans la valeur.
+    assert_eq!(
+        un("{\"password\": \"hun\\\"ter2\"}"),
+        format!("{{\"password\": \"{MASQUE}\"}}")
+    );
 }
 
 #[test]
@@ -64,6 +95,12 @@ fn jetons_connus() {
         format!("ASIA{}", "F".repeat(16)),
         format!("xoxb-{}", "1".repeat(20)),
         format!("xoxp-{}", "2".repeat(20)),
+        format!("xoxa-{}", "3".repeat(20)),
+        format!("xoxr-{}", "4".repeat(20)),
+        format!("hvs.{}", "m".repeat(24)),
+        format!("sk_live_{}", "n".repeat(24)),
+        format!("rk_live_{}", "o".repeat(24)),
+        format!("AIza{}", "p".repeat(35)),
         format!("sk-{}", "g".repeat(32)),
         format!("sk-proj-{}", "h".repeat(32)),
         format!(
@@ -155,8 +192,11 @@ fn entetes_authorization() {
 
 #[test]
 fn identifiants_dans_une_url() {
+    let mdp = format!("s3{}", "cr3t");
     assert_eq!(
-        un("remote https://alice\u{3a}s3cr3t@git.exemple.fr/a/b.git"),
+        un(&format!(
+            "remote https://alice:{mdp}@git.exemple.fr/a/b.git"
+        )),
         format!("remote https://{MASQUE}@git.exemple.fr/a/b.git")
     );
     let jeton = format!("ghp_{}", "x".repeat(36));
@@ -165,6 +205,12 @@ fn identifiants_dans_une_url() {
         format!("https://{MASQUE}@github.com/o/r")
     );
     assert_eq!(un("ssh://git@github.com/o/r"), "ssh://git@github.com/o/r");
+    // Un `/` dans le mot de passe ne sauve pas le secret.
+    assert_eq!(
+        un("https://u:pa/ss@h.fr/x"),
+        format!("https://{MASQUE}@h.fr/x")
+    );
+    assert_eq!(un("http://h.fr:8080/p@x"), "http://h.fr:8080/p@x");
     assert_eq!(un("https://exemple.fr/a@b"), "https://exemple.fr/a@b");
 }
 
@@ -218,4 +264,84 @@ fn multioctet_sans_panique() {
     ] {
         let _ = un(l);
     }
+}
+
+#[test]
+fn secrets_kubernetes_et_docker() {
+    let b64 = format!("LS0tLS1CRUdJTiBSU0Eg{}", "Q0FFRQ0K".repeat(4));
+    assert_eq!(
+        un(&format!("  tls.key: {b64}")),
+        format!("  tls.key: {MASQUE}")
+    );
+    // Sans nom parlant : c'est le préfixe base64 qui le trahit.
+    assert_eq!(
+        un(&format!("  fichier: {b64}/+==")),
+        format!("  fichier: {MASQUE}")
+    );
+    let json = format!("eyJhdXRocyI6{}", "e30K".repeat(4));
+    assert_eq!(
+        un(&format!("  .dockerconfigjson: {json}=")),
+        format!("  .dockerconfigjson: {MASQUE}")
+    );
+}
+
+#[test]
+fn bloc_ppk() {
+    let sortie = masquer_sortie(&lignes(&[
+        "PuTTY-User-Key-File-3: ssh-ed25519",
+        "Encryption: none",
+        "Private-Lines: 1",
+        "AAAA",
+        "Private-MAC: 0123",
+        "apres",
+    ]));
+    assert_eq!(sortie[..5], [MASQUE; 5]);
+    assert_eq!(sortie[5], "apres");
+    let sans_mac = masquer_sortie(&lignes(&["Private-Lines: 1", "AAAA", "z"]));
+    assert_eq!(sans_mac, [MASQUE; 3]);
+}
+
+#[test]
+fn jeton_coupe_par_le_terminal() {
+    let jeton = format!("ghp_{}", "x".repeat(36));
+    let (tete, queue) = jeton.split_at(30);
+    let sortie = masquer_sortie(&lignes(&[
+        &format!("token {tete}"),
+        &format!("{queue} fin"),
+        "{queue}",
+    ]));
+    assert_eq!(sortie[0], format!("token {MASQUE}"));
+    assert_eq!(sortie[1], format!("{MASQUE} fin"));
+    assert_eq!(sortie[2], "{queue}");
+    // Une ligne suivante qui commence par une espace n'est pas la suite.
+    let sortie = masquer_sortie(&lignes(&[&format!("token {jeton}"), " suite"]));
+    assert_eq!(sortie[1], " suite");
+}
+
+#[test]
+fn netrc_et_pgpass() {
+    assert_eq!(
+        un("machine h.fr login bob password hunter2"),
+        format!("machine h.fr login bob password {MASQUE}")
+    );
+    assert_eq!(
+        un("h.fr:5432:base:bob:hun:ter2"),
+        format!("h.fr:5432:base:bob:{MASQUE}")
+    );
+    assert_eq!(un("*:*:*:bob:hunter2"), format!("*:*:*:bob:{MASQUE}"));
+    // Pas un .pgpass : horodatage, adresse.
+    assert_eq!(un("12:30:45:10:ok"), "12:30:45:10:ok");
+    assert_eq!(un("a:b:c"), "a:b:c");
+}
+
+#[test]
+fn scalaire_de_bloc_yaml() {
+    let sortie = masquer_sortie(&lignes(&[
+        "  password: |",
+        "    ligne un",
+        "",
+        "    ligne deux",
+        "  user: bob",
+    ]));
+    assert_eq!(sortie, ["  password: |", MASQUE, "", MASQUE, "  user: bob"]);
 }
