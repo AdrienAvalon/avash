@@ -180,3 +180,71 @@ fn audit_existant_refuse_et_intact() {
     assert!(ecrire_audit(&chemin, &doc(&[]), PHRASE).is_err());
     assert_eq!(std::fs::read_to_string(&chemin).unwrap(), "avant");
 }
+
+#[test]
+fn noms_reserves_de_windows_prefixes() {
+    assert_eq!(assainir_nom("CON"), "_CON");
+    assert_eq!(assainir_nom("nul.md"), "_nul.md");
+    assert_eq!(assainir_nom("Com1"), "_Com1");
+    assert_eq!(assainir_nom("lpt9.txt"), "_lpt9.txt");
+    assert_eq!(assainir_nom("COM0"), "COM0");
+    assert_eq!(assainir_nom("console"), "console");
+}
+
+#[test]
+fn nom_d_image_avec_deux_points_refuse() {
+    let b = bac("image-ads");
+    assert!(ecrire_dossier(&b, "d", &doc(&["images/a:flux"])).is_err());
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 0);
+}
+
+#[test]
+fn audit_nom_d_image_invalide_refuse_sans_ecrire() {
+    let b = bac("audit-image");
+    let chemin = b.join("audit.zip");
+    assert!(ecrire_audit(&chemin, &doc(&["images/../x"]), PHRASE).is_err());
+    assert!(!chemin.exists());
+}
+
+#[test]
+fn audit_phrase_courte_laisse_un_chemin_existant_intact() {
+    let b = bac("audit-courte-existant");
+    let chemin = b.join("audit.zip");
+    std::fs::write(&chemin, "avant").unwrap();
+    assert!(ecrire_audit(&chemin, &doc(&[]), "courte").is_err());
+    assert_eq!(std::fs::read_to_string(&chemin).unwrap(), "avant");
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_lien_pendant_refuse_et_intact() {
+    let b = bac("audit-lien");
+    let cible = b.join("cible.zip");
+    let lien = b.join("lien.zip");
+    std::os::unix::fs::symlink(&cible, &lien).unwrap();
+    assert!(ecrire_audit(&lien, &doc(&[]), PHRASE).is_err());
+    assert!(!cible.exists(), "la cible du lien a été créée");
+    assert_eq!(std::fs::read_link(&lien).unwrap(), cible);
+}
+
+#[test]
+fn audit_parent_absent_erreur_claire_sans_creation() {
+    let b = bac("audit-sans-parent");
+    let chemin = b.join("absent").join("audit.zip");
+    let e = ecrire_audit(&chemin, &doc(&[]), PHRASE).unwrap_err();
+    assert!(format!("{e:#}").contains("audit.zip"));
+    assert!(!b.join("absent").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_archive_en_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = bac("audit-droits");
+    let chemin = b.join("audit.zip");
+    ecrire_audit(&chemin, &doc(&[]), PHRASE).unwrap();
+    assert_eq!(
+        std::fs::metadata(&chemin).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}

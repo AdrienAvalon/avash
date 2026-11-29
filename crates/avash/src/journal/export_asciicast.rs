@@ -289,6 +289,47 @@ pub fn ecrire_archive_chiffree(
     fichiers: &[(&str, &[u8])],
     phrase: &str,
 ) -> Result<()> {
+    let archive = construire_archive(fichiers, phrase)?;
+    crate::ecrire_atomiquement(chemin, &archive)
+}
+
+/// Comme [`ecrire_archive_chiffree`], mais **sans jamais remplacer** : le
+/// fichier est créé par `create_new` (0600 sous Unix) directement sur
+/// `chemin`, donc un fichier ou un lien symbolique (même pendant) déjà là fait
+/// échouer l'appel sans rien toucher, sans fenêtre de course entre un test
+/// d'existence et un renommage. Les parents ne sont **pas** créés : un
+/// répertoire absent est une erreur. Une écriture interrompue retire le
+/// fichier (au mieux) ; son contenu étant déjà chiffré, un reste ne livrerait
+/// rien.
+///
+/// # Errors
+/// Celles de [`ecrire_archive_chiffree`], plus `chemin` existant ou parent absent.
+pub fn ecrire_archive_chiffree_neuve(
+    chemin: &Path,
+    fichiers: &[(&str, &[u8])],
+    phrase: &str,
+) -> Result<()> {
+    let archive = construire_archive(fichiers, phrase)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut f = options
+        .open(chemin)
+        .with_context(|| format!("création de {}", chemin.display()))?;
+    if let Err(e) = f.write_all(&archive).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(chemin);
+        return Err(e).with_context(|| format!("écriture de {}", chemin.display()));
+    }
+    Ok(())
+}
+
+/// Les octets chiffrés de l'archive, construits en mémoire.
+fn construire_archive(fichiers: &[(&str, &[u8])], phrase: &str) -> Result<Vec<u8>> {
     verifier_phrase_archive(phrase)?;
     if fichiers.is_empty() {
         bail!("archive sans fichier");
@@ -308,11 +349,10 @@ pub fn ecrire_archive_chiffree(
         zip.write_all(contenu)
             .with_context(|| format!("archive : {nom}"))?;
     }
-    let archive = zip
+    Ok(zip
         .finish()
         .context("archive : répertoire central")?
-        .into_inner();
-    crate::ecrire_atomiquement(chemin, &archive)
+        .into_inner())
 }
 
 #[cfg(test)]
