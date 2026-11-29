@@ -1,0 +1,180 @@
+// Nettoyage des étapes par profil (phase 2, tâche 3).
+
+use super::modele::Etape;
+use super::nettoyage::{nettoyer, Profil};
+
+fn cmd(t: u64, c: &str, code: i32) -> Etape {
+    Etape {
+        t,
+        machine: "srv".into(),
+        commande: Some(c.into()),
+        cwd: None,
+        code: Some(code),
+        sortie: Vec::new(),
+        repere: None,
+        collage: false,
+        retiree_secret: false,
+    }
+}
+
+fn avec_sortie(mut e: Etape, n: usize) -> Etape {
+    e.sortie = (1..=n).map(|i| format!("ligne {i}")).collect();
+    e
+}
+
+fn commandes(v: &[Etape]) -> Vec<&str> {
+    v.iter().filter_map(|e| e.commande.as_deref()).collect()
+}
+
+#[test]
+fn faute_de_frappe_corrigee() {
+    let e = [
+        cmd(1, "sytemctl status nginx", 127),
+        cmd(2, "systemctl status nginx", 0),
+    ];
+    let n = nettoyer(&e, Profil::Procedure);
+    assert_eq!(commandes(&n.etapes), ["systemctl status nginx"]);
+    assert_eq!(n.problemes.len(), 0);
+    assert_eq!(n.omises, 1);
+}
+
+#[test]
+fn code_127_puis_meme_programme() {
+    let e = [
+        cmd(1, "sudo docker ps", 127),
+        cmd(2, "apt install docker.io", 0),
+        cmd(3, "env LANG=C docker images --all", 0),
+    ];
+    let n = nettoyer(&e, Profil::Procedure);
+    assert_eq!(
+        commandes(&n.etapes),
+        ["apt install docker.io", "env LANG=C docker images --all"]
+    );
+    assert_eq!(n.problemes.len(), 0);
+}
+
+#[test]
+fn reprise_hors_des_trois_commandes_ne_compte_pas() {
+    let e = [
+        cmd(1, "sytemctl status nginx", 1),
+        cmd(2, "uname -a", 0),
+        cmd(3, "df -h /var/log", 0),
+        cmd(4, "free -m total", 0),
+        cmd(5, "systemctl status nginx", 0),
+    ];
+    let n = nettoyer(&e, Profil::Procedure);
+    assert_eq!(n.problemes.len(), 1);
+    assert_eq!(n.etapes.len(), 4);
+}
+
+#[test]
+fn doublons_consecutifs_au_meme_code() {
+    let e = [
+        cmd(1, "make", 0),
+        cmd(2, "make", 0),
+        cmd(3, "make", 2),
+        cmd(4, "make", 0),
+    ];
+    let n = nettoyer(&e, Profil::Procedure);
+    assert_eq!(n.etapes.iter().map(|x| x.t).collect::<Vec<_>>(), [1, 4]);
+    assert_eq!(n.omises, 2);
+}
+
+#[test]
+fn echec_sans_reprise_va_dans_les_problemes_avec_cinq_lignes() {
+    let e = [
+        avec_sortie(cmd(1, "rsync -a /x /y", 23), 9),
+        cmd(2, "uptime", 0),
+    ];
+    let n = nettoyer(&e, Profil::Procedure);
+    assert_eq!(commandes(&n.etapes), ["uptime"]);
+    assert_eq!(n.problemes.len(), 1);
+    assert_eq!(n.problemes[0].sortie.len(), 5);
+    assert_eq!(n.omises, 0);
+}
+
+#[test]
+fn troncature_procedure_vingt_lignes() {
+    let n = nettoyer(&[avec_sortie(cmd(1, "dmesg", 0), 25)], Profil::Procedure);
+    let s = &n.etapes[0].sortie;
+    assert_eq!(s.len(), 21);
+    assert_eq!(s[19], "ligne 20");
+    assert_eq!(s[20], "… 5 lignes omises");
+}
+
+#[test]
+fn troncature_client_cinq_lignes() {
+    let n = nettoyer(&[avec_sortie(cmd(1, "dmesg", 0), 8)], Profil::Client);
+    let s = &n.etapes[0].sortie;
+    assert_eq!(s.len(), 6);
+    assert_eq!(s[5], "… 3 lignes omises");
+    let court = nettoyer(&[avec_sortie(cmd(1, "dmesg", 0), 5)], Profil::Client);
+    assert_eq!(court.etapes[0].sortie.len(), 5);
+}
+
+#[test]
+fn filtre_client_retire_la_consultation_pure() {
+    let e = [
+        cmd(1, "ls -la", 0),
+        cmd(2, "cd /etc", 0),
+        cmd(3, "cat /etc/hosts", 0),
+        cmd(4, "cat > a.conf", 0),
+        cmd(5, "sudo less /var/log/syslog", 0),
+        cmd(6, "htop", 0),
+        cmd(7, "pwd", 0),
+        cmd(8, "systemctl restart nginx", 0),
+    ];
+    let client = nettoyer(&e, Profil::Client);
+    assert_eq!(
+        commandes(&client.etapes),
+        ["cat > a.conf", "systemctl restart nginx"]
+    );
+    let procedure = nettoyer(&e, Profil::Procedure);
+    assert_eq!(procedure.etapes.len(), 8);
+}
+
+#[test]
+fn l_audit_ne_retire_rien() {
+    let mut secret = cmd(3, "mysql -pHUNTER2", 0);
+    secret.retiree_secret = true;
+    let e = [
+        cmd(1, "sytemctl x", 127),
+        cmd(2, "systemctl x", 0),
+        secret,
+        cmd(4, "ls", 0),
+        cmd(5, "ls", 0),
+        avec_sortie(cmd(6, "dmesg", 1), 30),
+    ];
+    let n = nettoyer(&e, Profil::Audit);
+    assert_eq!(n.etapes, e);
+    assert_eq!(n.problemes.len(), 0);
+    assert_eq!(n.omises, 0);
+    assert_eq!(n.etapes[5].sortie.len(), 30);
+}
+
+#[test]
+fn une_etape_secrete_n_est_jamais_reprise() {
+    let mut secret = cmd(1, "mysql -pHUNTER2", 1);
+    secret.retiree_secret = true;
+    let mut ok = cmd(2, "ls", 0);
+    ok.retiree_secret = true;
+    for p in [Profil::Procedure, Profil::Client] {
+        let n = nettoyer(&[secret.clone(), ok.clone(), cmd(3, "uptime", 0)], p);
+        assert_eq!(commandes(&n.etapes), ["uptime"]);
+        assert_eq!(n.problemes.len(), 0);
+    }
+}
+
+#[test]
+fn les_reperes_sont_toujours_gardes() {
+    let mut repere = cmd(2, "", 0);
+    repere.commande = None;
+    repere.code = None;
+    repere.repere = Some("Installation".into());
+    let n = nettoyer(
+        &[cmd(1, "make", 0), repere, cmd(3, "make", 0)],
+        Profil::Client,
+    );
+    assert_eq!(n.etapes.len(), 3);
+    assert_eq!(n.etapes[1].repere.as_deref(), Some("Installation"));
+}
