@@ -326,7 +326,25 @@ describe("Générer une doc (SSH)", () => {
       // Windows) : les capteurs des onglets et la liste des sessions.
       const capteurs = await browser.execute(() => window.__journalDiagnostic?.() ?? "absent");
       const liste = await browser.execute(() => [...document.querySelectorAll("#jdoc-sessions li")].map((l) => l.textContent));
-      throw new Error(`« echo ${ouverte} » absente de la procédure ; capteurs : ${JSON.stringify(capteurs)} ; sessions : ${JSON.stringify(liste)} ; procédure : ${md}`);
+      // Ce que le cœur relit, déjà masqué : l'aperçu de la seule session en
+      // cours (ses étapes retenues), et le journal des commandes (les `cmd`
+      // présentes dans les fichiers, sans vidage). L'un sans l'autre dit si
+      // la commande manque au fichier ou si le modèle l'écarte.
+      const coeur = await browser.execute(async () => {
+        const inv = window.__TAURI_INTERNALS__.invoke;
+        const de = new Date(); de.setHours(0, 0, 0, 0);
+        const l = await inv("journal_doc_sessions", { deMs: de.getTime(), aMs: Date.now() + 3600000 });
+        const enCours = l.sessions.filter((x) => x.etat === "en_cours").map((x) => x.id);
+        const options = { profil: "procedure", langue: "fr", protection: "aucune" };
+        const a = await inv("journal_doc_apercu", { ids: enCours, options }).catch((e) => String(e));
+        const j = await inv("journal_lister", { jours: 1 }).catch((e) => String(e));
+        return {
+          enCours,
+          apercu: typeof a === "string" ? a : a.elements.map((e) => `${e.genre}:${e.commande}`),
+          journal: typeof j === "string" ? j : j.entrees.map((e) => e.commande),
+        };
+      });
+      throw new Error(`« echo ${ouverte} » absente de la procédure ; capteurs : ${JSON.stringify(capteurs)} ; sessions : ${JSON.stringify(liste)} ; cœur : ${JSON.stringify(coeur)} ; procédure : ${md}`);
     }
     expect(md).toContain("Session en cours (ouverte à");
     await browser.keys("Escape");
