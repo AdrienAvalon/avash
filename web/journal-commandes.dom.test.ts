@@ -90,7 +90,32 @@ describe("fenêtre du journal des commandes", () => {
   it("borne la lecture à la durée de conservation", async () => {
     prefs.setDureeJournal(30);
     await mod.journalOpen();
-    expect(invoke).toHaveBeenCalledWith("journal_lister", { jours: 30 });
+    expect(invoke).toHaveBeenCalledWith("journal_lister", { jours: 30, demande: expect.any(Number) });
+  });
+
+  it("une lecture remplacée par une plus récente n'écrase pas la fenêtre", async () => {
+    // Revue finale de la phase 2 : rouvrir la fenêtre pendant une lecture
+    // longue empilait les lectures ; le cœur arrête l'ancienne (`annulee`),
+    // et la page ignore sa réponse.
+    let liberer: (v: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "journal_lister"
+        ? new Promise((r) => { liberer = r; })
+        : Promise.resolve(false),
+    );
+    const premiere = mod.journalOpen();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("journal_lister", expect.anything()));
+    const lente = liberer;
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "journal_lister" ? { entrees: ENTREES, sessions_indisponibles: false } : false),
+    );
+    await mod.journalOpen();
+    expect(lignes()).toHaveLength(2);
+    lente({ entrees: [], sessions_indisponibles: false, annulee: true });
+    await premiere;
+    expect(lignes()).toHaveLength(2);
+    const numeros = invoke.mock.calls.filter((c) => c[0] === "journal_lister").map((c) => (c[1] as { demande: number }).demande);
+    expect(numeros[1]).toBeGreaterThan(numeros[0]);
   });
 
   it("dit quand les journaux de session n'ont pas pu être lus, sans vider la fenêtre", async () => {

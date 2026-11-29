@@ -1,7 +1,7 @@
 // Le journal des commandes lu dans les journaux de session (phase 2,
 // tâche 9, conception 6.11).
 
-use super::commandes::{entrees_de, fusionner, lire_periode};
+use super::commandes::{entrees_de, fusionner, lire_periode, lire_periode_annulable};
 use super::lecture::{ResumeSession, SessionLue};
 use super::modele::etapes;
 use crate::journal::cles::{self, Provenance};
@@ -27,6 +27,7 @@ fn session(evenements: Vec<Evenement>) -> SessionLue {
             alias: "prod".into(),
             decalage_min: None,
             etat: Etat::Intacte,
+            en_cours: false,
         },
         evenements,
     }
@@ -450,4 +451,22 @@ fn une_session_ouverte_avant_la_periode_mais_active_est_lue() {
     assert!(!cmds.contains(&"finie-avant"), "{cmds:?}");
     assert_eq!(l.couvertures.len(), 1, "{:?}", l.couvertures);
     assert_eq!(l.couvertures[0].1, u64::MAX, "encore ouverte");
+    // Revue finale de la phase 2 : une lecture qu'une demande plus récente a
+    // remplacée s'arrête avant la session suivante, au lieu de tout
+    // déchiffrer pour rien. Ici, la seule session retenue n'est pas lue.
+    let lues = AtomicUsize::new(0);
+    let e = lire_periode_annulable(&d.0, &jeu, prov, de, a, &|| {
+        lues.fetch_add(1, SeqCst);
+        false
+    })
+    .expect_err("annulée");
+    assert!(
+        format!("{e:#}").starts_with(super::lecture::LECTURE_ANNULEE),
+        "{e:#}"
+    );
+    assert_eq!(
+        lues.load(SeqCst),
+        1,
+        "consultée une fois, avant la première session"
+    );
 }

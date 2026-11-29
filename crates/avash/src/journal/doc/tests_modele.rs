@@ -25,6 +25,7 @@ fn resume(alias: &str) -> ResumeSession {
         alias: alias.into(),
         decalage_min: None,
         etat: Etat::Intacte,
+        en_cours: false,
     }
 }
 

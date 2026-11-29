@@ -9,9 +9,11 @@
 
 use super::SessionStore;
 use crate::journal_session::{repertoire_des_sessions, JournalSessions};
-use avash::journal::doc::commandes::{fusionner, lire_periode};
+use avash::journal::doc::commandes::{fusionner, lire_periode_annulable};
+use avash::journal::doc::lecture::LECTURE_ANNULEE;
 use avash::journal_commandes as journal;
 use avash::Verrou as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn repertoire() -> Result<std::path::PathBuf, String> {
     journal::repertoire().ok_or_else(|| "répertoire de configuration introuvable".to_owned())
@@ -84,7 +86,28 @@ pub(crate) fn anciennes() -> Vec<journal::Entree> {
 pub struct FenetreCommandes {
     pub entrees: Vec<journal::Entree>,
     pub sessions_indisponibles: bool,
+    /// Une demande plus récente a remplacé celle-ci : la page l'ignore.
+    pub annulee: bool,
 }
+
+/// Une lecture longue que la page peut remplacer : la page numérote ses
+/// demandes, la dernière arrivée gagne, et celle qu'elle remplace s'arrête
+/// à la session suivante au lieu de déchiffrer pour rien (revue finale de la
+/// phase 2 : rouvrir la fenêtre ou changer de période empilait les
+/// lectures). La dernière **arrivée**, pas le plus grand numéro : la page
+/// rechargée repart de 1.
+pub(crate) fn suivre_demande(
+    compteur: &'static AtomicU64,
+    numero: Option<u64>,
+) -> impl Fn() -> bool + Send + Sync + 'static {
+    if let Some(n) = numero {
+        compteur.store(n, Ordering::SeqCst);
+    }
+    move || numero.is_none_or(|n| compteur.load(Ordering::SeqCst) == n)
+}
+
+/// La dernière demande de la fenêtre du journal des commandes.
+static DEMANDE_COMMANDES: AtomicU64 = AtomicU64::new(0);
 
 /// Les commandes de la fenêtre : les journaux de session des `jours` derniers
 /// jours (déchiffrés hors des fils asynchrones, rendus masqués, sans les
@@ -95,7 +118,12 @@ pub struct FenetreCommandes {
 /// en échec) ne vide pas la fenêtre : les anciens fichiers restent lisibles,
 /// l'échec est journalisé et signalé à la page. Aucune clé ne traverse :
 /// `cles_pour_documenter` reste dans le fil du journal.
-pub(crate) async fn fusionnees(journal_sessions: &JournalSessions, jours: u32) -> FenetreCommandes {
+pub(crate) async fn fusionnees(
+    journal_sessions: &JournalSessions,
+    jours: u32,
+    demande: Option<u64>,
+) -> FenetreCommandes {
+    let continuer = suivre_demande(&DEMANDE_COMMANDES, demande);
     let anciennes = super::bloquant(|| Ok(anciennes()))
         .await
         .unwrap_or_default();
@@ -111,17 +139,24 @@ pub(crate) async fn fusionnees(journal_sessions: &JournalSessions, jours: u32) -
     // Les anciens fichiers sont purgés par jour entier : seuls ceux de la
     // période comptent, comme pour les sessions.
     let anciennes: Vec<_> = anciennes.into_iter().filter(|e| e.t >= de_secs).collect();
-    let lecture = lire_sessions(journal_sessions, de, a).await;
+    let lecture = lire_sessions(journal_sessions, de, a, continuer).await;
     match lecture {
         Ok(l) => FenetreCommandes {
             entrees: fusionner(l.entrees, anciennes, &l.couvertures),
             sessions_indisponibles: false,
+            annulee: false,
+        },
+        Err(e) if e.starts_with(LECTURE_ANNULEE) => FenetreCommandes {
+            entrees: Vec::new(),
+            sessions_indisponibles: false,
+            annulee: true,
         },
         Err(e) => {
             tracing::warn!("journal des commandes : journaux de session illisibles : {e}");
             FenetreCommandes {
                 entrees: fusionner(Vec::new(), anciennes, &[]),
                 sessions_indisponibles: true,
+                annulee: false,
             }
         }
     }
@@ -132,6 +167,7 @@ async fn lire_sessions(
     journal_sessions: &JournalSessions,
     de: std::time::SystemTime,
     a: std::time::SystemTime,
+    continuer: impl Fn() -> bool + Send + 'static,
 ) -> Result<avash::journal::doc::commandes::LecturePeriode, String> {
     let racine = journal_sessions
         .racine()
@@ -142,7 +178,8 @@ async fn lire_sessions(
     let a = a + std::time::Duration::from_secs(3_600);
     super::bloquant(move || {
         let dir = repertoire_des_sessions(&racine, provenance);
-        lire_periode(&dir, &jeu, provenance, de, a).map_err(|e| format!("{e:#}"))
+        lire_periode_annulable(&dir, &jeu, provenance, de, a, &continuer)
+            .map_err(|e| format!("{e:#}"))
     })
     .await
 }
@@ -153,9 +190,10 @@ async fn lire_sessions(
 pub async fn journal_lister<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     jours: u32,
+    demande: Option<u64>,
 ) -> FenetreCommandes {
     use tauri::Manager as _;
-    fusionnees(&app.state::<JournalSessions>(), jours).await
+    fusionnees(&app.state::<JournalSessions>(), jours, demande).await
 }
 
 /// Reste-t-il des anciens fichiers de journal ? L'interrupteur de l'ancien
@@ -203,7 +241,7 @@ pub async fn journal_exporter<R: tauri::Runtime>(
         return Ok(None);
     };
     // Ce que la fenêtre montre, ni plus ni moins : déjà masqué.
-    let entrees = fusionnees(&app.state::<JournalSessions>(), jours)
+    let entrees = fusionnees(&app.state::<JournalSessions>(), jours, None)
         .await
         .entrees;
     super::bloquant(move || ecrire_export(&chemin, &entrees, decalage_minutes))

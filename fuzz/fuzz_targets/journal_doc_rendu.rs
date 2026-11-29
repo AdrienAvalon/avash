@@ -43,6 +43,7 @@ fn session(machine: &str, rang: u64, etat: Etat) -> SessionEtapes {
             alias: machine.into(),
             decalage_min: (rang % 2 == 0).then_some(60),
             etat,
+            en_cours: false,
         },
         etapes: Vec::new(),
         plages_secretes: Vec::new(),

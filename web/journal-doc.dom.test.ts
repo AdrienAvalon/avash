@@ -138,7 +138,7 @@ beforeEach(() => {
   i18n.setLangue("fr");
   $("jdoc-modal").classList.remove("open");
   $("jdoc-relecture-modal").classList.remove("open");
-  for (const id of ["jdoc-procedure", "jdoc-client", "jdoc-audit", "jdoc-reutilisable", "jdoc-special-france"]) caseA(id).checked = id === "jdoc-procedure";
+  for (const id of ["jdoc-procedure", "jdoc-client", "jdoc-audit", "jdoc-reutilisable", "jdoc-relire-procedure", "jdoc-special-france"]) caseA(id).checked = id === "jdoc-procedure";
   ($("jdoc-protection") as HTMLSelectElement).value = "defaut";
   ($("jdoc-classification") as HTMLSelectElement).value = "";
   caseA("jdoc-auteur").value = "";
@@ -424,11 +424,80 @@ describe("fenêtre « Générer une doc »", () => {
       "/tmp/a.zip existe déjà : rien n'est écrasé",
       "file du journal pleine (écriture en panne) : repère non noté",
       "l'audit garde tout : aucune étape ne s'en retire",
+      "sélection trop lourde pour un seul document : choisis moins de sessions (80 Mio de journal, 64 Mio au plus)",
+      "écriture du journal refusée : la fin de la session n'est pas sur le disque, document refusé",
     ];
     for (const langue of ["fr", "en"] as const) {
       i18n.setLangue(langue);
       for (const brut of cas) expect(js.expliquer(brut), brut).not.toBe(brut);
     }
+  });
+
+  it("chaque liste demandée porte son numéro, que le cœur suit pour arrêter la précédente", async () => {
+    // Revue finale de la phase 2 : changer de période relançait une lecture
+    // complète sans arrêter la précédente.
+    await ouvrir();
+    await jd.chargerSessions();
+    const demandes = (appels("journal_doc_sessions") as { demande: number }[]).map((a) => a.demande);
+    expect(demandes).toHaveLength(2);
+    expect(demandes[1]).toBeGreaterThan(demandes[0]);
+  });
+
+  it("une session ouverte dans un onglet se dit « en cours », pas tronquée", async () => {
+    // Revue finale de la phase 2 : sans `end`, elle se disait « tronquée ».
+    const enCours = { ...SESSIONS, sessions: [{ ...SESSIONS.sessions[0], etat: "en_cours" }] };
+    repondre({ journal_reglages: REGLAGES, journal_doc_sessions: enCours });
+    await jd.ouvrirGenerationDoc();
+    const etiquette = $("jdoc-sessions").querySelector(".jdoc-session-etat")!;
+    expect(etiquette.textContent).toBe("en cours");
+    expect(etiquette.getAttribute("title")).toContain("encore ouverte");
+    i18n.setLangue("en");
+    await jd.chargerSessions();
+    expect($("jdoc-sessions").querySelector(".jdoc-session-etat")!.textContent).toBe("in progress");
+  });
+
+  it("« Relire la procédure » la fait passer par le même écran, et son empreinte part avec elle", async () => {
+    // Conception 6.4, décision du contrôleur : relecture facultative de la
+    // procédure, même mécanisme que la doc client.
+    await ouvrir();
+    caseA("jdoc-relire-procedure").checked = true;
+    repondre({ journal_doc_apercu: APERCU, journal_doc_generer: "/tmp/procedure" });
+    const fini = jd.generer();
+    await vi.waitFor(() => expect($("jdoc-relecture-modal").classList.contains("open")).toBe(true));
+    expect($("jdoc-relecture-titre").textContent).toBe("Relire la procédure");
+    expect($("jdoc-relecture-ok").textContent).toBe("Générer la procédure");
+    const [apercu] = appels("journal_doc_apercu") as { options: { profil: string } }[];
+    expect(apercu.options.profil).toBe("procedure");
+    $("jdoc-relecture-liste").querySelectorAll<HTMLInputElement>("input")[1].click();
+    $("jdoc-relecture-ok").click();
+    await fini;
+    const [args] = appels("journal_doc_generer") as Record<string, unknown>[];
+    expect(args.exclusions).toEqual([1]);
+    expect(args.empreinte).toBe(APERCU.empreinte);
+  });
+
+  it("sans « Relire la procédure », la procédure part sans relecture ; la case suit la procédure", async () => {
+    await ouvrir();
+    repondre({ journal_doc_generer: "/tmp/procedure" });
+    await jd.generer();
+    expect(appels("journal_doc_apercu")).toHaveLength(0);
+    const [args] = appels("journal_doc_generer") as Record<string, unknown>[];
+    expect(args.empreinte).toBeNull();
+    caseA("jdoc-procedure").checked = false;
+    caseA("jdoc-procedure").dispatchEvent(new Event("change"));
+    expect(caseA("jdoc-relire-procedure").disabled).toBe(true);
+  });
+
+  it("renoncer à relire la procédure ne l'écrit pas, et le dit", async () => {
+    await ouvrir();
+    caseA("jdoc-relire-procedure").checked = true;
+    repondre({ journal_doc_apercu: APERCU, journal_doc_generer: "/tmp/procedure" });
+    const fini = jd.generer();
+    await vi.waitFor(() => expect($("jdoc-relecture-modal").classList.contains("open")).toBe(true));
+    $("jdoc-relecture-annuler").click();
+    await fini;
+    expect(appels("journal_doc_generer")).toHaveLength(0);
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Procédure abandonnée"), "info");
   });
 
   it("Échap ferme la fenêtre", async () => {

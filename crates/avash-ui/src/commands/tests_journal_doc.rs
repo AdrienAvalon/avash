@@ -764,7 +764,7 @@ async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
     let app = demarrer(&dir);
     intervention(&app).await;
 
-    let avant = fusionnees(&journal(&app), 90).await;
+    let avant = fusionnees(&journal(&app), 90, None).await;
     assert!(!avant.sessions_indisponibles);
     let t_uptime = avant
         .entrees
@@ -787,7 +787,7 @@ async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
     noter(t_uptime - 3 * 86_400, "trop-vieille");
     assert!(avash::journal_commandes::existe_dans(&anciens));
 
-    let f = fusionnees(&journal(&app), 90).await;
+    let f = fusionnees(&journal(&app), 90, None).await;
     let commandes: Vec<&str> = f.entrees.iter().map(|e| e.commande.as_str()).collect();
     assert!(!f.sessions_indisponibles);
     assert!(
@@ -815,7 +815,7 @@ async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
 
     // La durée de conservation d'un jour écarte l'ancienne entrée de trois
     // jours ; les sessions du jour restent.
-    let court = fusionnees(&journal(&app), 1).await;
+    let court = fusionnees(&journal(&app), 1, None).await;
     let c: Vec<&str> = court.entrees.iter().map(|e| e.commande.as_str()).collect();
     assert!(!c.contains(&"trop-vieille"), "{c:?}");
     assert!(c.contains(&"uptime"), "{c:?}");
@@ -830,7 +830,7 @@ async fn sans_journal_de_session_la_fenetre_garde_les_anciens_fichiers_et_le_dit
     let anciens = avash::journal_commandes::repertoire().expect("répertoire");
     let t = avash::journal_commandes::maintenant();
     avash::journal_commandes::noter_dans(&anciens, t, 9, "web", "moi@web:22", "ancienne").unwrap();
-    let f = fusionnees(&JournalSessions::nouveau(None), 90).await;
+    let f = fusionnees(&JournalSessions::nouveau(None), 90, None).await;
     assert!(f.sessions_indisponibles);
     assert_eq!(f.entrees.len(), 1, "{f:?}");
     assert_eq!(f.entrees[0].commande, "ancienne");
@@ -871,4 +871,124 @@ fn le_dossier_de_la_suite_e2e_ne_vaut_que_pour_un_dossier_absolu_existant() {
             "{v:?} accepté"
         );
     }
+}
+
+/// Revue finale de la phase 2 : une session encore ouverte dans un onglet se
+/// relisait sans ce que sa file tenait encore (les dernières commandes), et
+/// se disait « tronquée ». La file est vidée avant l'aperçu et la
+/// génération, et la session est dite « en cours », dans la liste comme dans
+/// le document.
+#[tokio::test]
+async fn une_session_ouverte_est_videe_avant_l_apercu_et_dite_en_cours() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let j = journal_session::ouvrir_journal(
+        app.handle(),
+        7,
+        journal_session::meta("ssh", "vivant.exemple", 22, Some("moi"), "vivant", None),
+    )
+    .await;
+    journal_session::noter_sortie(&j, "moi@vivant:~$ ");
+    taper(&j, "uptime", " 10:00:00 up 3 days\r\n", 0);
+    let id = journal_session::id_de_session(&j).expect("session ouverte");
+    let en_cours: std::collections::HashSet<String> = [id.clone()].into_iter().collect();
+    let liste = sessions_de_avec(
+        &journal(&app),
+        0,
+        maintenant_ms() + 3_600_000,
+        None,
+        en_cours.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(liste.sessions.len(), 1, "{liste:?}");
+    assert_eq!(liste.sessions[0].etat, "en_cours");
+    // Sans vidage, la commande attend encore dans la file : l'aperçu ne la
+    // voit pas. C'est le défaut que le vidage corrige.
+    let sans = apercu_de(&journal(&app), vec![id.clone()], options("procedure"))
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&sans).unwrap().contains("uptime"));
+    let vider = |app: &AppDeTest, j: &JournalOnglet| -> Vider {
+        let (h, j, en_cours) = (app.handle().clone(), j.clone(), en_cours.clone());
+        Box::new(move || {
+            journal_session::vider_pour_export(&h, &j)?;
+            Ok(en_cours)
+        })
+    };
+    let a = apercu_de_avec(
+        &journal(&app),
+        vec![id.clone()],
+        options("procedure"),
+        vider(&app, &j),
+    )
+    .await
+    .unwrap();
+    assert!(
+        serde_json::to_string(&a).unwrap().contains("uptime"),
+        "{a:?}"
+    );
+    // La génération vide aussi, et le document dit « en cours » : la
+    // relecture faite sur la session vidée reste valable (rien n'a écrit).
+    let prepare = preparer_document_avec(
+        &journal(&app),
+        vec![id.clone()],
+        options("procedure"),
+        Vec::new(),
+        Some(a.empreinte.clone()),
+        vider(&app, &j),
+    )
+    .await
+    .unwrap();
+    let sortie = g.dir.join("docs-en-cours");
+    std::fs::create_dir_all(&sortie).unwrap();
+    let ecrit = ecrire_document(prepare, Cible::Dossier(sortie), None)
+        .await
+        .unwrap();
+    let md = md_ecrit(&ecrit);
+    assert!(md.contains("uptime"), "{md}");
+    assert!(md.contains("Session en cours (ouverte à"), "{md}");
+    assert!(!md.contains("tronquée"), "{md}");
+    clore(&app, &j).await;
+    arreter(&app).await;
+}
+
+/// Revue finale de la phase 2 : une sélection sans borne gardait toutes ses
+/// sessions en mémoire. Au-delà de `SELECTION_MAX_OCTETS` de journal, le
+/// document est refusé, avec un message que la page traduit.
+#[tokio::test]
+async fn une_selection_trop_lourde_est_refusee_sans_rien_lire() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    intervention(&app).await;
+    let ids = ids(&app).await;
+    // Le fichier de la session gonflé au-delà de la borne (creux : rien n'est
+    // écrit sur le disque) : la borne se juge sur la taille, avant tout
+    // déchiffrement.
+    let fichier = fichiers_sous(&dir)
+        .into_iter()
+        .find(|p| {
+            p.extension().is_some_and(|x| x == "avj") && !p.to_string_lossy().contains("index")
+        })
+        .expect("fichier de session");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&fichier)
+        .unwrap()
+        .set_len(SELECTION_MAX_OCTETS + 1)
+        .unwrap();
+    for profil in ["procedure", "client"] {
+        let e = apercu_de(&journal(&app), ids.clone(), options(profil))
+            .await
+            .unwrap_err();
+        assert!(e.starts_with(SELECTION_TROP_LOURDE), "{e}");
+    }
+    let e = preparer_document(&journal(&app), ids, options("procedure"), Vec::new(), None)
+        .await
+        .err()
+        .expect("refus");
+    assert!(e.starts_with(SELECTION_TROP_LOURDE), "{e}");
+    arreter(&app).await;
 }

@@ -20,23 +20,22 @@
 //!
 //! # Borne du travail
 //!
-//! Seules les sessions qui recouvrent la période sont déchiffrées, par lots
-//! (la mémoire ne tient jamais toutes les sessions à la fois), et le
-//! résultat est borné à [`LECTURE_MAX`] entrées, les plus récentes. Une session
-//! ouverte avant la période mais encore active est lue aussi (recouvrement).
+//! Seules les sessions qui recouvrent la période sont déchiffrées, choisies
+//! sur l'index avant tout déchiffrement, une à une (la mémoire ne tient
+//! jamais qu'une session), de la plus récente à la plus ancienne par leur
+//! clôture : dès que [`LECTURE_MAX`] commandes plus récentes que la clôture
+//! de la suivante sont lues, la lecture s'arrête. Une session ouverte avant
+//! la période mais encore active est lue aussi (recouvrement).
 
-use super::lecture::{charger, lister_recouvrant, SessionLue};
+use super::lecture::{recouvrantes, relever, SessionLue, LECTURE_ANNULEE, MARGE_CLOTURE};
 use super::masquage::masquer_sortie;
 use super::modele::{etapes, SessionEtapes};
 use crate::journal::cles::{JeuDeCles, Provenance};
 use crate::journal_commandes::{masquer_secrets, preparer, Entree, LECTURE_MAX, MASQUE};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
-
-/// Combien de sessions se déchiffrent à la fois.
-const LOT: usize = 8;
 
 /// Le répertoire courant, masqué comme dans les documents : ni commande ni
 /// sortie, donc les deux heuristiques passent.
@@ -196,34 +195,63 @@ pub fn lire_periode(
     de: SystemTime,
     a: SystemTime,
 ) -> Result<LecturePeriode> {
+    lire_periode_annulable(dir, jeu, provenance, de, a, &|| true)
+}
+
+/// [`lire_periode`], et `continuer` consulté avant chaque session.
+///
+/// # Errors
+/// La racine du journal illisible ; [`LECTURE_ANNULEE`].
+pub fn lire_periode_annulable(
+    dir: &Path,
+    jeu: &JeuDeCles,
+    provenance: Provenance,
+    de: SystemTime,
+    a: SystemTime,
+    continuer: &dyn Fn() -> bool,
+) -> Result<LecturePeriode> {
     let secondes = |t: SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let de_s = secondes(de);
-    let resumes = lister_recouvrant(dir, jeu, provenance, de, a, RETOUR_MAX)?;
-    let couvertures = resumes
-        .iter()
-        .map(|r| (secondes(r.ouverture), r.fin.map_or(u64::MAX, secondes)))
-        .collect();
-    let ids: Vec<String> = resumes.into_iter().map(|r| r.id).collect();
+    let mut choisies = recouvrantes(relever(dir, jeu, provenance)?, de, a, RETOUR_MAX);
+    // La plus haute heure possible d'une commande de la session : sa clôture
+    // notée (avec la marge), sinon l'infini (encore ouverte, tronquée,
+    // éphémère).
+    let borne = |c: Option<SystemTime>| c.map_or(u64::MAX, |f| secondes(f + MARGE_CLOTURE));
+    choisies.sort_by_key(|s| std::cmp::Reverse((borne(s.fermee), s.ouverture)));
+    let mut couvertures: Vec<Couverture> = Vec::with_capacity(choisies.len());
     let mut tout: Vec<Entree> = Vec::new();
-    for lot in ids.chunks(LOT) {
-        // Une session qui disparaît entre la liste et le chargement (purge,
-        // clôture concurrente) ne doit pas vider la fenêtre : on la saute.
-        let lues = match charger(dir, jeu, provenance, lot) {
-            Ok(l) => l,
-            Err(_) => lot
-                .iter()
-                .filter_map(|id| charger(dir, jeu, provenance, std::slice::from_ref(id)).ok())
-                .flatten()
-                .collect(),
-        };
+    let mut reste = choisies.into_iter();
+    for s in reste.by_ref() {
+        // Assez de commandes plus récentes que tout ce que la suite peut
+        // contenir : les sessions restantes ne changeraient rien.
+        if tout.len() >= LECTURE_MAX && tout[LECTURE_MAX - 1].t > borne(s.fermee) {
+            couvertures.push((secondes(s.ouverture), borne(s.fermee)));
+            break;
+        }
+        if !continuer() {
+            bail!(LECTURE_ANNULEE);
+        }
+        let lue = s.lire(jeu);
+        let r = &lue.resume;
+        if r.ouverture < de && r.fin.is_some_and(|f| f < de) {
+            continue;
+        }
+        couvertures.push((secondes(r.ouverture), r.fin.map_or(u64::MAX, secondes)));
         tout.extend(
-            entrees_des_sessions(&lues)
+            entrees_de(&etapes(&lue))
                 .into_iter()
                 .filter(|e| e.t >= de_s),
         );
-        tout.sort_by_key(|e| std::cmp::Reverse(e.t));
-        tout.truncate(LECTURE_MAX);
+        drop(lue);
+        if tout.len() >= LECTURE_MAX {
+            tout.sort_by_key(|e| std::cmp::Reverse(e.t));
+            tout.truncate(LECTURE_MAX);
+        }
     }
+    // Les sessions non lues couvrent ce que l'index en dit.
+    couvertures.extend(reste.map(|s| (secondes(s.ouverture), borne(s.fermee))));
+    tout.sort_by_key(|e| std::cmp::Reverse(e.t));
+    tout.truncate(LECTURE_MAX);
     Ok(LecturePeriode {
         entrees: tout,
         couvertures,

@@ -10,7 +10,9 @@ import { CapteurCommandes } from "./journal-capteur";
 import { notify, notifyErreur } from "./notifications";
 import { dureeJournal, journalActifPour, journalGlobal, setDureeJournal, setJournalGlobal } from "./prefs";
 
-type FenetreCommandes = { entrees: Entree[]; sessions_indisponibles: boolean };
+/** `annulee` : une demande plus récente a remplacé celle-ci (le cœur arrête
+ *  la lecture qu'elle remplace) ; la réponse est ignorée. */
+type FenetreCommandes = { entrees: Entree[]; sessions_indisponibles: boolean; annulee?: boolean };
 type Entree = { t: number; s: number; session: string; cible: string; commande: string; code?: number; cwd?: string };
 
 /** Au-delà, la fenêtre n'affiche plus : elle invite à filtrer. */
@@ -191,6 +193,10 @@ export function interrupteurAncienVisible(anciensFichiers: boolean, actif: boole
 
 /** Y a-t-il encore d'anciens fichiers ? Relevé à l'ouverture de la fenêtre. */
 let anciensFichiers = false;
+/** Le numéro de la dernière lecture demandée : rouvrir la fenêtre pendant
+ *  une lecture longue ne laisse pas l'ancienne réponse écraser la nouvelle,
+ *  et le cœur arrête l'ancienne lecture (revue finale de la phase 2). */
+let lecture = 0;
 
 function rendreEtat() {
   const actif = journalGlobal();
@@ -229,7 +235,9 @@ export async function journalOpen() {
   try {
     // La durée de conservation borne la lecture : seules les sessions de la
     // période sont déchiffrées.
-    const f = await invoke<FenetreCommandes>("journal_lister", { jours: dureeJournal() });
+    const tour = ++lecture;
+    const f = await invoke<FenetreCommandes>("journal_lister", { jours: dureeJournal(), demande: tour });
+    if (tour !== lecture || f.annulee) return;
     entrees = f.entrees;
     // Le journal de session illisible ne vide pas la fenêtre, mais elle le dit.
     $("journal-avertissement").hidden = !f.sessions_indisponibles;

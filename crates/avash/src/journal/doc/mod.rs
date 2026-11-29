@@ -17,6 +17,8 @@ pub mod sortie;
 mod textes;
 
 #[cfg(test)]
+mod tests_banc_lecture;
+#[cfg(test)]
 mod tests_commandes;
 #[cfg(test)]
 mod tests_lecture;
