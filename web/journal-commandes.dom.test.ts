@@ -42,7 +42,11 @@ beforeEach(() => {
   stockage.clear();
   invoke.mockReset();
   invoke.mockImplementation((cmd: string) =>
-    Promise.resolve(cmd === "journal_lister" ? ENTREES : cmd === "journal_anciens_fichiers" ? true : null),
+    Promise.resolve(cmd === "journal_lister"
+      ? { entrees: ENTREES, sessions_indisponibles: false }
+      : cmd === "journal_anciens_fichiers"
+        ? true
+        : null),
   );
   document.getElementById("journal-modal")!.classList.remove("open");
   (document.getElementById("journal-filtre") as HTMLInputElement).value = "";
@@ -89,11 +93,31 @@ describe("fenêtre du journal des commandes", () => {
     expect(invoke).toHaveBeenCalledWith("journal_lister", { jours: 30 });
   });
 
+  it("dit quand les journaux de session n'ont pas pu être lus, sans vider la fenêtre", async () => {
+    const avert = document.getElementById("journal-avertissement") as HTMLElement;
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "journal_lister" ? { entrees: ENTREES, sessions_indisponibles: true } : false),
+    );
+    await mod.journalOpen();
+    expect(avert.hidden).toBe(false);
+    expect(avert.textContent).not.toBe("");
+    expect(lignes()).toHaveLength(2);
+    document.getElementById("journal-close")!.click();
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "journal_lister" ? { entrees: ENTREES, sessions_indisponibles: false } : false),
+    );
+    await mod.journalOpen();
+    expect(avert.hidden).toBe(true);
+  });
+
   it("montre le répertoire courant d'une commande de session, en texte", async () => {
     invoke.mockImplementation((cmd: string) =>
       Promise.resolve(
         cmd === "journal_lister"
-          ? [{ t: 1, s: 1, session: "p", cible: "a@h", commande: "ls", cwd: "/srv/<b>x</b>" }]
+          ? {
+              entrees: [{ t: 1, s: 1, session: "p", cible: "a@h", commande: "ls", cwd: "/srv/<b>x</b>" }],
+              sessions_indisponibles: false,
+            }
           : false,
       ),
     );
@@ -142,7 +166,7 @@ describe("interrupteur de l'ancien journal", () => {
   });
 
   it("caché sans ancien fichier quand il est coupé, montré s'il est allumé", async () => {
-    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "journal_lister" ? ENTREES : false));
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "journal_lister" ? { entrees: ENTREES, sessions_indisponibles: false } : false));
     await mod.journalOpen();
     expect(ligne().hidden).toBe(true);
     document.getElementById("journal-close")!.click();

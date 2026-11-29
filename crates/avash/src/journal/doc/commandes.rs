@@ -20,18 +20,19 @@
 //!
 //! # Borne du travail
 //!
-//! Seules les sessions ouvertes dans la période sont déchiffrées, par lots
+//! Seules les sessions qui recouvrent la période sont déchiffrées, par lots
 //! (la mémoire ne tient jamais toutes les sessions à la fois), et le
-//! résultat est borné à [`LECTURE_MAX`] entrées, les plus récentes.
+//! résultat est borné à [`LECTURE_MAX`] entrées, les plus récentes. Une session
+//! ouverte avant la période mais encore active est lue aussi (recouvrement).
 
-use super::lecture::{charger, lister, SessionLue};
+use super::lecture::{charger, lister_recouvrant, SessionLue};
 use super::masquage::masquer_sortie;
 use super::modele::{etapes, SessionEtapes};
 use crate::journal::cles::{JeuDeCles, Provenance};
-use crate::journal_commandes::{masquer_secrets, Entree, LECTURE_MAX};
+use crate::journal_commandes::{masquer_secrets, preparer, Entree, LECTURE_MAX, MASQUE};
 use anyhow::Result;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 /// Combien de sessions se déchiffrent à la fois.
@@ -55,6 +56,11 @@ fn numero(id: &str) -> u64 {
 }
 
 /// Les commandes d'une session mise en étapes, masquées, dans l'ordre.
+///
+/// Même préparation que l'ancien journal ([`preparer`]) : une ligne qui
+/// commence par une espace (`HISTCONTROL=ignorespace`) n'est pas montrée, ni
+/// une ligne vide ; le capteur de la page ne l'envoie déjà pas, mais un
+/// journal d'une autre origine pourrait la porter.
 #[must_use]
 pub fn entrees_de(session: &SessionEtapes) -> Vec<Entree> {
     let ouverture = session
@@ -74,7 +80,7 @@ pub fn entrees_de(session: &SessionEtapes) -> Vec<Entree> {
         .iter()
         .filter(|e| !e.retiree_secret)
         .filter_map(|e| {
-            let commande = masquer_secrets(e.commande.as_deref()?);
+            let commande = preparer(e.commande.as_deref()?)?;
             Some(Entree {
                 t: ouverture + e.t / 1000,
                 s,
@@ -88,27 +94,68 @@ pub fn entrees_de(session: &SessionEtapes) -> Vec<Entree> {
         .collect()
 }
 
+/// L'écart d'horloge toléré entre une commande de session et la même dans un
+/// ancien fichier, en secondes : la session date à la milliseconde depuis son
+/// ouverture (arrondie à la seconde), l'ancien journal à `maintenant()`.
+const ECART_MAX: u64 = 1;
+
+/// L'intervalle (en secondes depuis l'époque) que couvre une session lue ;
+/// `u64::MAX` à la fin d'une session encore ouverte.
+pub type Couverture = (u64, u64);
+
 /// L'union des commandes de session et des anciens fichiers : de la plus
-/// récente à la plus ancienne, [`LECTURE_MAX`] au plus. La même commande à la
-/// même seconde des deux côtés (l'ancien journal allumé pendant une session
-/// journalisée) ne compte qu'une fois : on garde celle de la session, qui a
-/// le répertoire, et le code de l'autre si elle n'en a pas.
+/// récente à la plus ancienne, [`LECTURE_MAX`] au plus.
+///
+/// - **Doublon** : la même commande des deux côtés à une seconde près (l'ancien
+///   journal allumé pendant une session journalisée) ne compte qu'une fois ; on
+///   garde celle de la session, qui a le répertoire, et le code de l'autre si
+///   elle n'en a pas. Chaque entrée de session ne sert qu'à **un** doublon :
+///   deux exécutions rapprochées de la même commande restent deux.
+/// - **Fermé par défaut** : une ancienne entrée masquée (elle contient
+///   [`MASQUE`]) tombant dans une session lue, sans équivalent côté session,
+///   y a peut-être été retirée comme secret : on ne la montre pas.
 #[must_use]
-pub fn fusionner(sessions: Vec<Entree>, anciennes: Vec<Entree>) -> Vec<Entree> {
+pub fn fusionner(
+    sessions: Vec<Entree>,
+    anciennes: Vec<Entree>,
+    couvertures: &[Couverture],
+) -> Vec<Entree> {
     let mut tout = sessions;
     let nb_sessions = tout.len();
+    // Les indices des entrées de session, par commande, triés par heure.
+    let mut par_commande: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, e) in tout.iter().enumerate() {
+        par_commande.entry(e.commande.clone()).or_default().push(i);
+    }
+    for v in par_commande.values_mut() {
+        v.sort_by_key(|&i| tout[i].t);
+    }
+    let mut prise = vec![false; nb_sessions];
     for ancienne in anciennes {
-        let doublon = tout[..nb_sessions]
-            .iter_mut()
-            .find(|e| e.t == ancienne.t && e.commande == ancienne.commande);
-        match doublon {
-            Some(e) => {
-                if e.code.is_none() {
-                    e.code = ancienne.code;
-                }
+        let candidat = par_commande.get(&ancienne.commande).and_then(|v| {
+            let debut = v.partition_point(|&i| tout[i].t + ECART_MAX < ancienne.t);
+            v[debut..]
+                .iter()
+                .take_while(|&&i| tout[i].t <= ancienne.t + ECART_MAX)
+                .filter(|&&i| !prise[i])
+                .min_by_key(|&&i| tout[i].t.abs_diff(ancienne.t))
+                .copied()
+        });
+        if let Some(i) = candidat {
+            prise[i] = true;
+            if tout[i].code.is_none() {
+                tout[i].code = ancienne.code;
             }
-            None => tout.push(ancienne),
+            continue;
         }
+        let couverte = couvertures.iter().any(|&(de, a)| {
+            ancienne.t + ECART_MAX >= de && ancienne.t <= a.saturating_add(ECART_MAX)
+        });
+        if couverte && ancienne.commande.contains(MASQUE) {
+            continue;
+        }
+        tout.push(ancienne);
     }
     // Stable : à la même seconde, l'ordre d'arrivée est conservé.
     tout.sort_by_key(|e| std::cmp::Reverse(e.t));
@@ -122,9 +169,23 @@ pub fn entrees_des_sessions(lues: &[SessionLue]) -> Vec<Entree> {
     lues.iter().flat_map(|l| entrees_de(&etapes(l))).collect()
 }
 
-/// Les commandes des sessions ouvertes dans `[de, a]`, de la plus récente à
-/// la plus ancienne, [`LECTURE_MAX`] au plus. Déchiffre : à appeler hors du fil
-/// de l'interface.
+/// Ce que la lecture des sessions d'une période rend.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LecturePeriode {
+    /// Les commandes de la période, de la plus récente à la plus ancienne,
+    /// [`LECTURE_MAX`] au plus.
+    pub entrees: Vec<Entree>,
+    /// Ce que les sessions lues couvrent (voir [`fusionner`]).
+    pub couvertures: Vec<Couverture>,
+}
+
+/// Jusqu'où avant la période on cherche une session encore active : un mois.
+const RETOUR_MAX: Duration = Duration::from_hours(30 * 24);
+
+/// Les commandes des sessions qui recouvrent `[de, a]` (celles ouvertes avant
+/// `de` mais encore actives comprises), de la plus récente à la plus ancienne,
+/// [`LECTURE_MAX`] au plus, et seulement celles dont l'heure tombe dans la
+/// période. Déchiffre : à appeler hors du fil de l'interface.
 ///
 /// # Errors
 /// La racine du journal illisible.
@@ -134,11 +195,15 @@ pub fn lire_periode(
     provenance: Provenance,
     de: SystemTime,
     a: SystemTime,
-) -> Result<Vec<Entree>> {
-    let ids: Vec<String> = lister(dir, jeu, provenance, de, a)?
-        .into_iter()
-        .map(|r| r.id)
+) -> Result<LecturePeriode> {
+    let secondes = |t: SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let de_s = secondes(de);
+    let resumes = lister_recouvrant(dir, jeu, provenance, de, a, RETOUR_MAX)?;
+    let couvertures = resumes
+        .iter()
+        .map(|r| (secondes(r.ouverture), r.fin.map_or(u64::MAX, secondes)))
         .collect();
+    let ids: Vec<String> = resumes.into_iter().map(|r| r.id).collect();
     let mut tout: Vec<Entree> = Vec::new();
     for lot in ids.chunks(LOT) {
         // Une session qui disparaît entre la liste et le chargement (purge,
@@ -151,9 +216,16 @@ pub fn lire_periode(
                 .flatten()
                 .collect(),
         };
-        tout.extend(entrees_des_sessions(&lues));
+        tout.extend(
+            entrees_des_sessions(&lues)
+                .into_iter()
+                .filter(|e| e.t >= de_s),
+        );
         tout.sort_by_key(|e| std::cmp::Reverse(e.t));
         tout.truncate(LECTURE_MAX);
     }
-    Ok(tout)
+    Ok(LecturePeriode {
+        entrees: tout,
+        couvertures,
+    })
 }

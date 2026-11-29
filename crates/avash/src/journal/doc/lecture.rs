@@ -194,6 +194,39 @@ pub fn lister(
     .collect())
 }
 
+/// Les sessions qui **recouvrent** `[de, a]` : ouvertes avant `a` et
+/// finies après `de`, ou encore ouvertes (sans `end`). Une session ouverte
+/// avant `de` mais toujours active (un SSH resté trois jours dans un `tmux`)
+/// a des commandes dans la période.
+///
+/// Le travail reste borné : seules les sessions ouvertes depuis moins de
+/// `retour` avant `de` sont relues ; au-delà, une session sans fin connue
+/// (tronquée) n'est plus cherchée.
+///
+/// # Errors
+/// La racine du journal illisible.
+pub fn lister_recouvrant(
+    dir: &Path,
+    jeu: &JeuDeCles,
+    provenance: Provenance,
+    de: SystemTime,
+    a: SystemTime,
+    retour: Duration,
+) -> Result<Vec<ResumeSession>> {
+    let debut = de.checked_sub(retour).unwrap_or(SystemTime::UNIX_EPOCH);
+    Ok(lire_tout(
+        dir,
+        jeu,
+        provenance,
+        |_, ouverture| ouverture >= debut && ouverture <= a,
+        false,
+    )?
+    .into_iter()
+    .map(|s| s.resume)
+    .filter(|r| r.ouverture >= de || r.fin.is_none_or(|f| f >= de))
+    .collect())
+}
+
 /// Charge en mémoire les sessions `ids`, dans l'ordre chronologique.
 ///
 /// # Errors
