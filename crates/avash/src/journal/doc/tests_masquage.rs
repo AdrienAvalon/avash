@@ -532,10 +532,16 @@ fn json_compact_coupe() {
         "Token saved to disk",
         "Terminé.",
     ]));
-    // Faux positif assumé (fermé par défaut) : la prose qui suit perd son
-    // premier mot.
-    assert_eq!(sortie[1], format!("{MASQUE} saved to disk"));
-    assert_eq!(sortie[2], "Terminé.");
+    // Faux positif assumé (fermé par défaut, vague 2 de la revue finale) : la
+    // valeur entre guillemets n'est pas fermée, la ligne suivante est dans la
+    // chaîne jusqu'au guillemet qui la ferme, ici jamais : elle part entière,
+    // et la suivante aussi.
+    assert_eq!(sortie[1], MASQUE);
+    assert_eq!(sortie[2], MASQUE);
+    // Fermée, la chaîne rend la main après le guillemet (et après tout le
+    // premier mot, que la suite du jeton coupé prend aussi).
+    let sortie = masquer_sortie(&lignes(&["{\"token\":\"ghs_Zq9Zq9", "Zq9\"} saved"]));
+    assert_eq!(sortie[1], format!("{MASQUE} saved"));
 }
 
 #[test]
@@ -667,6 +673,12 @@ fn suite_suivie_d_un_blanc_masquee() {
     // Faux positif assumé : la prose qui suit une ligne pleine masquée perd
     // son premier mot.
     let sortie = masquer_sortie(&lignes(&["{\"token\":\"ghs_Zq9Zq9", "Token saved to disk"]));
+    // Vague 2 : la chaîne ouverte (`"ghs_…`) prend toute la ligne suivante.
+    assert_eq!(sortie[1], MASQUE);
+    let sortie = masquer_sortie(&lignes(&[
+        "export TOKEN=ghs_Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9",
+        "Token saved to disk",
+    ]));
     assert_eq!(sortie[1], format!("{MASQUE} saved to disk"));
 }
 
@@ -818,11 +830,14 @@ fn suite_qui_commence_par_un_symbole() {
         for debut in 0..reste.len() {
             let suite = format!("{} path=/v1", &reste[debut..]);
             let sortie = masquer_sortie(&lignes(&[&avant, &suite]));
-            assert_eq!(
-                sortie[1],
-                format!("{MASQUE} path=/v1"),
-                "{avant:?} {sortie:?}"
-            );
+            // Après une chaîne ouverte (`"S3cr`, `'S3cr`), toute la ligne
+            // est dans la chaîne (vague 2 de la revue finale).
+            let attendu = if avant.ends_with("\"S3cr") || avant.ends_with("'S3cr") {
+                MASQUE.to_owned()
+            } else {
+                format!("{MASQUE} path=/v1")
+            };
+            assert_eq!(sortie[1], attendu, "{avant:?} {sortie:?}");
         }
     }
 }
@@ -985,4 +1000,119 @@ fn en_tete_de_cle_coupe_entre_deux_lignes() {
         ]));
         assert!(sortie.iter().all(|l| l == MASQUE), "{coupe} {sortie:?}");
     }
+}
+
+/// Vague 2 de la revue finale : une chaîne ouverte (guillemet jamais fermé)
+/// sur une ligne de sortie se poursuit sur la ligne suivante, jusqu'au
+/// guillemet qui la ferme : ligne d'historique coupée par le terminal après
+/// un lanceur (C2), mot de passe entre guillemets à espaces (C5).
+#[test]
+fn une_chaine_ouverte_se_masque_jusqu_au_guillemet_fermant() {
+    let f = "Qz7factice";
+    let cas: [(&str, String, &str); 3] = [
+        ("  42  ssh h 'mysql", format!(" -p{f}' && ls"), "' && ls"),
+        (
+            "+ bash -c 'cd /srv && mysql -u root",
+            format!(" -p{f} base'"),
+            "'",
+        ),
+        (
+            "  pa\u{73}sword: \"correct ho",
+            format!("rse {f} staple\" # prod"),
+            "\" # prod",
+        ),
+    ];
+    for (l1, l2, fin) in cas {
+        let s = masquer_sortie(&lignes(&[l1, &l2, "apres"]));
+        assert!(!s.join("\n").contains(f), "{s:?}");
+        assert_eq!(s[1], format!("{MASQUE}{fin}"), "{s:?}");
+        assert_eq!(s[2], "apres", "{s:?}");
+    }
+    // Sur plusieurs lignes, jusqu'au guillemet.
+    let s = masquer_sortie(&lignes(&["  password: \"a b", "c d", "e\"", "apres"]));
+    assert_eq!(s[1], MASQUE);
+    assert_eq!(s[2], format!("{MASQUE}\""));
+    assert_eq!(s[3], "apres");
+    // Une apostrophe de prose n'ouvre rien.
+    let s = masquer_sortie(&lignes(&["it's fine", "next line"]));
+    assert_eq!(s[1], "next line");
+}
+
+/// Vague 2 : `--token -6…` coupé juste après `-6` : `-6` avait l'allure d'une
+/// option et la suite passait en clair.
+#[test]
+fn une_valeur_qui_commence_par_tiret_chiffre_n_est_pas_une_option() {
+    let suite = format!("{}cret path=/v1", "Zq9".repeat(6));
+    let s = masquer_sortie(&lignes(&[&format!("{:<30}--token -6", "run"), &suite]));
+    assert!(!s.join("\n").contains("Zq9Zq9"), "{s:?}");
+}
+
+impl Alea {
+    /// Un mot de passe de 12 à 31 caractères ASCII imprimables, **espace
+    /// comprise** (une phrase de passe).
+    fn phrase(&mut self) -> String {
+        let n = 12 + usize::try_from(self.suivant() % 20).unwrap_or(0);
+        (0..n)
+            .map(|_| char::from(b' ' + u8::try_from(self.suivant() % 95).unwrap_or(0)))
+            .collect()
+    }
+}
+
+/// Les fuites d'une phrase de passe : chaque morceau de 3 caractères ou plus
+/// entre deux espaces, de part et d'autre de la coupure ou sans coupure, qui
+/// reste dans la sortie sans figurer dans le gabarit.
+fn fuites_d_une_phrase(gabarit: &str, mdp: &str) -> usize {
+    let texte = gabarit.replace("{P}", mdp);
+    let debut = gabarit.find("{P}").unwrap_or(0);
+    let sans = gabarit.replace("{P}", "");
+    let fuit = |fragment: &str, ligne: &str| {
+        fragment
+            .split(' ')
+            .any(|w| w.len() >= 3 && ligne.contains(w) && !sans.contains(w))
+    };
+    let mut n = 0;
+    for coupe in 1..mdp.len() {
+        let avant = format!("{:<40}{}", "", &texte[..debut + coupe]);
+        let sortie = masquer_sortie(&lignes(&[&avant, &texte[debut + coupe..]]));
+        n += usize::from(fuit(&mdp[..coupe], &sortie[0]));
+        n += usize::from(fuit(&mdp[coupe..], &sortie[1]));
+    }
+    n + usize::from(fuit(mdp, &masquer_sortie(&lignes(&[&texte]))[0]))
+}
+
+#[test]
+fn banc_des_phrases_de_passe_entre_guillemets_coupees() {
+    // Vague 2 de la revue finale (C5) : une phrase de passe à espaces, entre
+    // guillemets, coupée par le terminal (`password: "correct ho` puis
+    // `rse battery staple"`) : seul le premier mot de la suite était masqué.
+    // Le guillemet lui-même (et la barre oblique inverse) sont exclus des
+    // tirages : dans une valeur entre guillemets, ils s'échappent.
+    let gabarits = [
+        ("  password: \"{P}\"", "\"\\"),
+        ("  db_password: \"{P}\"  # prod", "\"\\"),
+        ("DB_PASSWORD='{P}'", "'"),
+        ("export DB_PASS=\"{P}\" && make", "\"\\$`"),
+        ("{\"password\":\"{P}\",\"user\":\"ada\"}", "\"\\"),
+        ("+ mysql -uroot -\u{70}'{P}' -h db", "'"),
+    ];
+    let mut alea = Alea(0x1234_5678_9abc_def1);
+    let tours = std::env::var("AVASH_BANC_PHRASES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(40);
+    let (mut fuites, mut essais) = (0, 0);
+    for _ in 0..tours {
+        let phrase = alea.phrase();
+        for (gabarit, interdits) in gabarits {
+            let mdp: String = phrase.chars().filter(|c| !interdits.contains(*c)).collect();
+            let mdp = mdp.trim().to_owned();
+            if mdp.len() < 4 {
+                continue;
+            }
+            essais += mdp.len();
+            fuites += fuites_d_une_phrase(gabarit, &mdp);
+        }
+    }
+    eprintln!("banc des phrases : {fuites} fuites sur {essais} coupures");
+    assert_eq!(fuites, 0, "{fuites} fuites sur {essais} coupures");
 }

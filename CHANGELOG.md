@@ -98,11 +98,16 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   élément qui va sortir, déjà masqué, et on retire d'un clic ce qui ne doit
   pas sortir ; la case « Relire la procédure » y fait passer la procédure
   aussi. Une commande exécutée par `ssh hôte '…'`, `sh -c`, `bash -c`,
-  `su -c` est masquée comme une commande, `htpasswd -b` prend son mot de
-  passe par rang (redirections ignorées), un mot de passe coupé par le
-  retour à la ligne du terminal est masqué en entier (banc : 0 fuite sur
-  608 391 coupures de mots de passe ASCII), un en-tête de clé privée coupé
-  entre deux lignes ouvre quand même le bloc.
+  `su -c` est masquée comme une commande, lue pour sa valeur pour le shell
+  (segments collés, `$'…'`, guillemet jamais fermé), `htpasswd -b` prend
+  son mot de passe par rang (redirections ignorées), `COMMAND=/usr/bin/…`
+  des journaux de `sudo` est reconnu, une chaîne laissée ouverte par le
+  retour à la ligne du terminal est masquée jusqu'à son guillemet, la suite
+  d'un mot de passe coupé jusqu'au premier blanc (bancs : 0 fuite sur
+  608 391 coupures de mots de passe ASCII sans espace, 0 sur 63 314
+  coupures de phrases de passe à espaces entre guillemets ; un mot de passe
+  à espaces sans guillemets n'est pas couvert), un en-tête de clé privée
+  coupé entre deux lignes ouvre quand même le bloc.
 - **L'audit garde tout, secrets compris, et ne sort que chiffré** : une
   archive zip AES-256, protégée par une phrase de 16 caractères au moins ou
   une phrase forte tirée au hasard, sans aucun fichier en clair sur le disque.

@@ -16,7 +16,7 @@
 //! les octets : les délimiteurs sont de l'ASCII, donc chaque coupure tombe
 //! sur une frontière de caractère.
 
-use crate::journal_commandes::{masquer_secrets_en_sortie, MASQUE};
+use crate::journal_commandes::{guillemet_ouvert, masquer_secrets_en_sortie, MASQUE};
 
 /// Fragments qui font d'un nom de variable un secret (`NOM=valeur`).
 const NOMS_SECRETS: &[&str] = &[
@@ -81,6 +81,10 @@ struct Etat {
     /// La ligne d'avant, brute, si elle était pleine : le terminal a peut-être
     /// coupé un nom de secret à sa fin.
     precedente: Option<String>,
+    /// Une chaîne restée ouverte à la fin d'une ligne (son guillemet, et le
+    /// nombre de lignes déjà prises) : la suite est masquée jusqu'au
+    /// guillemet qui la ferme. Voir [`Etat::poursuivre_la_chaine`].
+    guillemet: Option<(char, usize)>,
     /// La ligne d'avant, brute, quelle que soit sa longueur : un en-tête de
     /// clé coupé (`-----BEGIN OPENSSH PRIV` puis `ATE KEY-----`) ne s'ouvre
     /// qu'à deux lignes.
@@ -225,7 +229,34 @@ impl Etat {
         // masqué (`tete`), le reste de la ligne reprend le chemin ordinaire.
         let mut tete = "";
         let mut corps = ligne;
-        if let Some(a) = arobase {
+        // Ce qui reste de la ligne après le guillemet qui ferme une chaîne
+        // venue de la ligne d'avant : c'est lui qu'on relit pour savoir si
+        // une autre chaîne reste ouverte (le guillemet fermant, relu seul,
+        // en ouvrirait une).
+        let mut apres_fermeture: Option<usize> = None;
+        if let Some((q, n)) = self.guillemet.take() {
+            let Some(p) = fermeture(ligne, q) else {
+                // Toute la ligne est dans la chaîne.
+                if n < URL_LIGNES_MAX {
+                    self.guillemet = Some((q, n + 1));
+                }
+                self.suite = false;
+                return MASQUE.to_owned();
+            };
+            // Le premier mot, si la suite d'un jeton coupé le prend aussi.
+            let fin = if self.suite && sans_blanc {
+                suite_de_jeton(ligne).map_or(p, |n| n.max(p))
+            } else {
+                p
+            };
+            if fin > 0 {
+                tete = MASQUE;
+            }
+            corps = &ligne[fin..];
+            apres_fermeture = Some(usize::from(fin == p));
+            self.suite = false;
+        }
+        if let Some(a) = arobase.filter(|_| apres_fermeture.is_none()) {
             tete = MASQUE;
             corps = &ligne[a..];
             self.suite = false;
@@ -251,7 +282,31 @@ impl Etat {
         if self.url_attente.is_none() && pleine {
             self.url_attente = url_coupee(ligne).map(|deux| (1, deux));
         }
+        self.poursuivre_la_chaine(
+            &corps[apres_fermeture.unwrap_or(0).min(corps.len())..],
+            &sortie_ligne,
+        );
         sortie_ligne
+    }
+
+    /// Une chaîne reste-t-elle ouverte à la fin de la ligne ? Vague 2 de la
+    /// revue finale de la phase 2 : une ligne d'historique ou de `set -x`
+    /// coupée par le terminal après un lanceur (`ssh h 'mysql` puis
+    /// ` -pX' && ls`), ou un mot de passe entre guillemets à espaces coupé
+    /// (`password: "correct ho` puis `rse battery staple"`), laissaient la
+    /// suite en clair. On la masque jusqu'au guillemet fermant quand un
+    /// lanceur ouvre la chaîne, ou quand la ligne finit sur un masque (la
+    /// chaîne est la valeur d'un secret). Une apostrophe de prose seule
+    /// (`it's fine`) n'ouvre rien.
+    fn poursuivre_la_chaine(&mut self, reste: &str, sortie_ligne: &str) {
+        if self.guillemet.is_some() {
+            return;
+        }
+        if let Some((q, lanceur)) = guillemet_ouvert(reste) {
+            if lanceur || sortie_ligne.trim_end().ends_with(MASQUE) {
+                self.guillemet = Some((q, 1));
+            }
+        }
     }
 
     /// La suite d'un mot de passe d'URL coupé : `…://u:déb` puis `ut@hôte`.
@@ -291,6 +346,22 @@ impl Etat {
         }
         arobase
     }
+}
+
+/// La place du guillemet `q` qui ferme la chaîne venue de la ligne d'avant
+/// (un `"` précédé d'une barre oblique inverse est échappé).
+fn fermeture(ligne: &str, q: char) -> Option<usize> {
+    let mut echappe = false;
+    for (i, c) in ligne.char_indices() {
+        if echappe {
+            echappe = false;
+        } else if c == '\\' && q == '"' {
+            echappe = true;
+        } else if c == q {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// La ligne brute ouvre-t-elle un bloc de clé ?

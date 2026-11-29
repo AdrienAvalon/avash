@@ -643,3 +643,81 @@ fn l_export_donne_l_heure_locale_dans_l_ordre_chronologique() {
     );
     assert!(en_texte(&entrees, -300).starts_with("2026-11-24 01:00:00-05:00"));
 }
+
+// ---------- Vague 2 de la revue finale de la phase 2 ----------
+//
+// Sonde de la revue adverse ciblée : des entrées exactes qui fuyaient encore,
+// toutes antérieures à la vague 1.
+
+/// C1 : la récursion lisait le texte brut du mot, pas sa valeur pour le
+/// shell (segments collés `'a'"b"c`, `'\''`, `$'…'`, guillemet ouvert en
+/// milieu de mot, caractères après le guillemet fermant).
+#[test]
+fn la_valeur_shell_d_une_chaine_executee_est_masquee() {
+    let cas = [
+        "ssh h 'cd '\\''/srv/x'\\'' && mysql -p{F}'",
+        "bash -c 'ssh h \"bash -c '\\''mysql -p{F}'\\''\"'",
+        "ssh h 'mysql -p'\"{F}\"",
+        "ssh h mysql' -p{F}'",
+        "ssh h 'mysql -p{F}'x",
+        "sudo -u w bash -c $'mysql -p{F}'",
+    ];
+    for c in cas {
+        let m = masquer_secrets(&avec(c));
+        assert!(!m.contains(FAUX), "{c} → {m}");
+        assert!(m.contains(MASQUE), "{c} → {m}");
+    }
+}
+
+/// C2 : un guillemet jamais fermé après un lanceur (ligne d'historique ou
+/// de `set -x` coupée par le terminal) : le reste est une commande.
+#[test]
+fn une_chaine_executee_jamais_fermee_est_masquee() {
+    for c in [
+        "ssh h 'mysql -p{F}",
+        "bash -c \"cd /srv && mysql -p{F} base",
+    ] {
+        let m = masquer_secrets(&avec(c));
+        assert!(!m.contains(FAUX), "{c} → {m}");
+    }
+}
+
+/// C3 : le journal de `sudo` écrit `COMMAND=/usr/bin/mysql -p…` : le
+/// programme est derrière l'affectation d'un chemin, en tête de segment.
+#[test]
+fn le_programme_derriere_une_affectation_de_chemin_est_reconnu() {
+    let cas = [
+        "COMMAND=/usr/bin/bash -c 'mysql -p{F}'",
+        "COMMAND=/usr/bin/mysql -p{F}",
+        "Nov 29 10:00:00 h sudo:   ada : TTY=pts/0 ; PWD=/root ; USER=root ; COMMAND=/usr/bin/mysql -p{F}",
+    ];
+    for c in cas {
+        for m in [
+            masquer_secrets(&avec(c)),
+            masquer_secrets_en_sortie(&avec(c)),
+        ] {
+            assert!(!m.contains(FAUX), "{c} → {m}");
+        }
+    }
+}
+
+/// C4 : une apostrophe de prose suivie d'un opérateur collé : ni la lecture
+/// du shell (chaîne ouverte jusqu'au bout) ni la prose (mot `down;mysql`) ne
+/// voyaient le programme.
+#[test]
+fn une_apostrophe_suivie_d_un_operateur_colle_ne_cache_pas_le_programme() {
+    let cas = [
+        "it's down;mysql -p{F}",
+        "can't connect;mysql -uroot -p{F}",
+        "won't work|mysql -p{F}",
+        "can't: PASS=a'b {F}'",
+    ];
+    for c in cas {
+        let m = masquer_secrets_en_sortie(&avec(c));
+        assert!(!m.contains(FAUX), "{c} → {m}");
+    }
+    assert_eq!(
+        masquer_secrets_en_sortie("it's down; retry"),
+        "it's down; retry"
+    );
+}

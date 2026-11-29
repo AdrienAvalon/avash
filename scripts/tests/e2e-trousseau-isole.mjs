@@ -18,7 +18,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 
 const racine = join(import.meta.dirname, "..", "..");
 const sandbox = mkdtempSync(join(tmpdir(), "avash-e2e-trousseau-"));
@@ -68,4 +68,37 @@ test("chaque configuration WebdriverIO hérite du harnais, chaque env vient d'EN
         `${conf} : un environnement qui ne vient pas d'ENV_APP : « ${ligne.trim()} »`);
     }
   }
+});
+
+test("l'environnement entier du lanceur n'est repris qu'une fois, dans ENV_APP", () => {
+  // Vague 2 de la revue finale : `const env = process.env` (ou `{ ...process.env }`)
+  // puis `env,` en raccourci passait la garde ligne à ligne ci-dessus. Tout
+  // usage de `process.env` comme objet entier (ni `.NOM` ni `[…]` derrière),
+  // dans les configurations comme dans les scénarios, est refusé, sauf le
+  // `...process.env,` qui ouvre ENV_APP, avant AVASH_TROUSSEAU.
+  const fichiers = [];
+  const parcourir = (d) => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n);
+      if (n === "node_modules" || n.startsWith(".")) continue;
+      if (statSync(p).isDirectory()) parcourir(p);
+      else if (n.endsWith(".js") || n.endsWith(".mjs")) fichiers.push(p);
+    }
+  };
+  parcourir(join(racine, "e2e"));
+  let ouvertures = 0;
+  for (const f of fichiers) {
+    const lignes = readFileSync(f, "utf8").split("\n");
+    lignes.forEach((l, i) => {
+      if (!/process\.env(?![.\[\w])/.test(l) || /^\s*\/\//.test(l)) return;
+      const ouverture = f.endsWith(join("e2e", "wdio.conf.js")) && /^\s*\.\.\.process\.env,\s*$/.test(l);
+      assert.ok(ouverture, `${f}:${i + 1} reprend l'environnement entier hors d'ENV_APP : « ${l.trim()} »`);
+      ouvertures += 1;
+    });
+  }
+  assert.equal(ouvertures, 1, "ENV_APP doit s'ouvrir par ...process.env, une seule fois");
+  // Et la ligne d'AVASH_TROUSSEAU vient après, pour l'écraser.
+  const conf = readFileSync(join(racine, "e2e", "wdio.conf.js"), "utf8");
+  assert.ok(conf.indexOf("...process.env,") < conf.indexOf('AVASH_TROUSSEAU: "memoire"'),
+    "AVASH_TROUSSEAU doit suivre ...process.env dans ENV_APP");
 });

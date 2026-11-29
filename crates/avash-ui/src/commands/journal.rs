@@ -91,19 +91,21 @@ pub struct FenetreCommandes {
 }
 
 /// Une lecture longue que la page peut remplacer : la page numérote ses
-/// demandes, la dernière arrivée gagne, et celle qu'elle remplace s'arrête
-/// à la session suivante au lieu de déchiffrer pour rien (revue finale de la
-/// phase 2 : rouvrir la fenêtre ou changer de période empilait les
-/// lectures). La dernière **arrivée**, pas le plus grand numéro : la page
-/// rechargée repart de 1.
+/// demandes (un compteur parti de l'heure de son chargement, qui croît donc
+/// aussi d'un rechargement à l'autre), le plus grand numéro vu gagne, et
+/// une lecture dépassée s'arrête à la session suivante au lieu de
+/// déchiffrer pour rien (revue finale de la phase 2 : rouvrir la fenêtre ou
+/// changer de période empilait les lectures). Le plus grand numéro, pas la
+/// dernière arrivée : deux demandes qui se croisent sur le fil ne doivent
+/// pas laisser la plus ancienne gagner (vague 2).
 pub(crate) fn suivre_demande(
     compteur: &'static AtomicU64,
     numero: Option<u64>,
 ) -> impl Fn() -> bool + Send + Sync + 'static {
     if let Some(n) = numero {
-        compteur.store(n, Ordering::SeqCst);
+        compteur.fetch_max(n, Ordering::SeqCst);
     }
-    move || numero.is_none_or(|n| compteur.load(Ordering::SeqCst) == n)
+    move || numero.is_none_or(|n| compteur.load(Ordering::SeqCst) <= n)
 }
 
 /// La dernière demande de la fenêtre du journal des commandes.
@@ -284,4 +286,24 @@ pub async fn journal_ouvrir_dossier() -> Result<String, String> {
         Ok(dir.display().to_string())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests_demande {
+    use super::*;
+
+    #[test]
+    fn la_plus_recente_demande_gagne_meme_arrivee_la_premiere() {
+        // Vague 2 de la revue finale : la dernière arrivée gagnait ; deux
+        // demandes croisées sur le fil laissaient gagner la plus ancienne.
+        static C: AtomicU64 = AtomicU64::new(0);
+        let recente = suivre_demande(&C, Some(20));
+        let ancienne = suivre_demande(&C, Some(10));
+        assert!(recente());
+        assert!(!ancienne());
+        let sans = suivre_demande(&C, None);
+        assert!(sans());
+        let suivante = suivre_demande(&C, Some(21));
+        assert!(suivante() && !recente());
+    }
 }

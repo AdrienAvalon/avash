@@ -791,19 +791,45 @@ défaut :
 formes, pas une intention : un secret passé sans nom qui le désigne
 (argument positionnel, `echo motdepasse | sudo -S …`), un mot de passe dans
 un format maison ou dans une langue que les noms ne couvrent pas peut rester
-en clair. Ce qui a été corrigé à la revue finale de la phase 2 n'en fait
-plus partie : une commande passée entre guillemets à `ssh hôte '…'` ou
-`sh -c '…'` se masque comme une commande (jusqu'à quatre niveaux ; au-delà,
-ou avec des guillemets échappés, la chaîne part entière) ; `htpasswd -b`
-suivi d'une redirection ; un mot de passe coupé par le retour à la ligne du
-terminal, dont la suite est désormais masquée jusqu'au premier blanc
-(banc : aucune fuite sur 608 391 coupures de mots de passe tirés sur tout
-l'ASCII imprimable, dans des sorties logfmt, YAML, `sshpass`, `.env`,
-`mysql`, JSON) ; un en-tête de clé privée coupé entre deux lignes ; une
-apostrophe de prose (`can't`, `l'hôte`) qui avalait la fin d'une ligne de
-sortie (chaque ligne se lit avec et sans la règle des apostrophes, et l'on
-masque l'union). Le coût assumé : après une ligne pleine masquée, le premier
-mot de la ligne suivante part (un JSON compact, toute la ligne). Le texte que le serveur affiche (sortie, répertoire
+en clair. Ce qui a été corrigé aux deux vagues de la revue finale de la
+phase 2 n'en fait plus partie :
+
+- une commande passée à un programme qui l'exécute (`ssh hôte '…'`,
+  `sh -c`, `bash -c`, `su -c`, `sudo sh -c`, `eval`) se masque comme une
+  commande. Une chaîne simple (`'…'`, ou `"…"` sans échappement) se masque
+  en place, jusqu'à quatre niveaux d'emboîtement (au-delà, elle part
+  entière). Toute autre écriture (segments collés `'a'"b"c`, `'\''`,
+  `$'…'`, guillemet ouvert en milieu de mot ou jamais fermé, texte collé
+  après le guillemet fermant) est lue pour sa **valeur pour le shell** ; si
+  cette valeur cache un secret, le mot entier part ;
+- une chaîne laissée ouverte à la fin d'une ligne de sortie (historique ou
+  `set -x` coupé par le terminal après un lanceur, valeur secrète entre
+  guillemets coupée) est masquée sur les lignes suivantes jusqu'au guillemet
+  qui la ferme (32 lignes au plus) ;
+- le programme derrière l'affectation d'un chemin en tête de commande
+  (`COMMAND=/usr/bin/mysql -p…` des journaux de `sudo`) est reconnu ;
+- une ligne de sortie se lit de trois façons (shell, prose où l'apostrophe
+  entre deux lettres n'ouvre rien, prose coupée aux opérateurs :
+  `it's down;mysql -p…`), et l'on masque l'union ; après un `=`,
+  l'apostrophe est une vraie chaîne (`PASS=a'b c'`) ;
+- `htpasswd -b` suivi d'une redirection ; un en-tête de clé privée coupé
+  entre deux lignes ;
+- un mot de passe coupé par le retour à la ligne du terminal : la suite est
+  masquée jusqu'au premier blanc, ou jusqu'au guillemet fermant si la valeur
+  est entre guillemets.
+
+Ce que les bancs couvrent, exactement : des mots de passe de 12 à 31
+caractères tirés sur l'ASCII imprimable **sans espace**, coupés à chaque
+position dans des sorties logfmt, YAML, `sshpass`, `.env`, `export`,
+`mysql -p`, et entre guillemets (YAML, `.env`, JSON compact, le guillemet
+lui-même exclu des tirages) : aucune fuite sur 608 391 coupures ; des
+**phrases de passe à espaces** entre guillemets (YAML, `.env`, `export`,
+JSON, `mysql -p'…'`) : aucune fuite sur 63 314 coupures (4 989 avant la
+vague 2). Un mot de passe à espaces **sans** guillemets n'est pas couvert :
+pour le shell comme pour le lecteur, ses mots suivants sont d'autres mots.
+Le coût assumé : après une ligne pleine masquée, le premier mot de la ligne
+suivante part (un JSON compact, toute la ligne), et une valeur secrète entre
+guillemets jamais fermée emporte les lignes qui suivent jusqu'au guillemet. Le texte que le serveur affiche (sortie, répertoire
 annoncé par OSC 7) n'est pas fiable : un serveur hostile peut cacher ou
 déguiser ce qu'il veut, et le répertoire n'est jamais employé comme chemin
 local, seulement affiché. Le masquage en fait trop plutôt que pas assez

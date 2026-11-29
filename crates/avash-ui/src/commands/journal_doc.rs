@@ -272,7 +272,7 @@ pub(crate) async fn sessions_de(
     de_ms: u64,
     a_ms: u64,
 ) -> Result<SessionsDoc, String> {
-    sessions_de_avec(journal, de_ms, a_ms, None, HashSet::new()).await
+    sessions_de_avec(journal, de_ms, a_ms, None, HashSet::new).await
 }
 
 /// [`sessions_de`], la demande numérotée par la page (une plus récente
@@ -282,7 +282,7 @@ pub(crate) async fn sessions_de_avec(
     de_ms: u64,
     a_ms: u64,
     demande: Option<u64>,
-    en_cours: HashSet<String>,
+    en_cours: impl FnOnce() -> HashSet<String> + Send + 'static,
 ) -> Result<SessionsDoc, String> {
     if de_ms > a_ms {
         return Err(PERIODE_INVERSEE.to_owned());
@@ -292,6 +292,10 @@ pub(crate) async fn sessions_de_avec(
     let attente = journal.cles_pour_documenter();
     let (jeu, provenance) = attente.await?;
     super::bloquant(move || {
+        // Les verrous des onglets et de leur disque se prennent ici, hors
+        // des fils asynchrones : un vidage en cours tient celui du disque
+        // (vague 2 de la revue finale).
+        let en_cours = en_cours();
         let de = UNIX_EPOCH + Duration::from_millis(de_ms);
         let a = UNIX_EPOCH + Duration::from_millis(a_ms);
         // Les sessions qui **recouvrent** la période, pas seulement celles
@@ -371,6 +375,21 @@ fn sessions_en_cours<R: Runtime>(app: &AppHandle<R>) -> HashSet<String> {
         .collect()
 }
 
+/// Vide la file d'un onglet ; `false` si l'onglet s'est fermé entre le
+/// relevé et le vidage (sa clôture a écrit `end` : la session n'est plus en
+/// cours, rien à refuser ; vague 2 de la revue finale).
+fn vider_un_onglet<R: Runtime>(
+    app: &AppHandle<R>,
+    j: &crate::journal_session::JournalOnglet,
+) -> Result<bool, String> {
+    match crate::journal_session::vider_pour_export(app, j) {
+        Ok(_) => Ok(true),
+        Err(e) if e == crate::journal_session::ONGLET_NON_ENREGISTRE => Ok(false),
+        Err(e) if e == crate::journal_session::EXPORT_EN_PANNE => Err(VIDAGE_EN_PANNE.to_owned()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Vide la file des onglets dont la session est parmi `ids` (voir
 /// [`Vider`]) ; un vidage refusé (disque plein) refuse le document plutôt
 /// que de le rendre sans la fin de la session.
@@ -384,14 +403,8 @@ fn vider_les_onglets<R: Runtime>(app: &AppHandle<R>, ids: &[String]) -> Vider {
             let Some(id) = crate::journal_session::id_de_session(&j) else {
                 continue;
             };
-            if ids.contains(&id) {
-                crate::journal_session::vider_pour_export(&app, &j).map_err(|e| {
-                    if e == crate::journal_session::EXPORT_EN_PANNE {
-                        VIDAGE_EN_PANNE.to_owned()
-                    } else {
-                        e
-                    }
-                })?;
+            if ids.contains(&id) && !vider_un_onglet(&app, &j)? {
+                continue;
             }
             en_cours.insert(id);
         }
@@ -408,7 +421,8 @@ pub async fn journal_doc_sessions<R: Runtime>(
     a_ms: u64,
     demande: Option<u64>,
 ) -> Result<SessionsDoc, String> {
-    let en_cours = sessions_en_cours(&app);
+    let h = app.clone();
+    let en_cours = move || sessions_en_cours(&h);
     sessions_de_avec(
         &app.state::<JournalSessions>(),
         de_ms,
@@ -797,6 +811,13 @@ pub async fn journal_doc_generer<R: Runtime>(
 #[cfg(test)]
 mod tests_options {
     use super::*;
+
+    #[test]
+    fn un_onglet_ferme_avant_son_vidage_est_saute_pas_refuse() {
+        let app = tauri::test::mock_app();
+        let ferme = crate::journal_session::JournalOnglet::default();
+        assert_eq!(vider_un_onglet(app.handle(), &ferme), Ok(false));
+    }
 
     #[test]
     fn le_texte_de_protection_libre_est_rogne() {
