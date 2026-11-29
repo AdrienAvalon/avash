@@ -7,6 +7,33 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Modifié
+
+- **La procédure contient désormais par défaut les mots de passe en
+  clair.** Choix explicite du mainteneur (30 novembre 2026), fait après
+  exposé du risque : la case « Inclure les mots de passe (en clair) » de
+  « Générer une doc » est cochée, et la procédure garde alors les étapes qui
+  touchent un secret, ne masque plus les sorties et liste les secrets tapés,
+  dans un fichier Markdown **en clair** sur le disque. Une boîte native le
+  rappelle et le fait confirmer à chaque génération ; une telle procédure ne
+  se relit pas dans la fenêtre. **Décochez la case pour une procédure sans
+  mots de passe.** La doc client ne les accepte jamais : ses secrets restent
+  masqués ou retirés.
+- **Le nettoyage devient une option, coupé par défaut pour la procédure.**
+  Case « Nettoyer » (doublons, fautes de frappe reprises, erreurs corrigées,
+  et pour la doc client la consultation pure) : la procédure garde par
+  défaut tout, dans l'ordre, échecs compris à leur place ; la doc client
+  reste nettoyée par défaut.
+- **Sorties complètes.** Case « Sorties complètes », cochée par défaut pour
+  la procédure, décochée pour la doc client : décochée, la troncature reste
+  celle d'avant (20 lignes pour la procédure, 5 pour la doc client, « … N
+  lignes omises »). Le masquage s'applique à chaque ligne, et l'empreinte de
+  la relecture porte ces choix : un aperçu tronqué ne valide pas une
+  génération entière.
+- **Aucune mention de protection par défaut**, pour tous les documents (la
+  Diffusion Restreinte l'était pour la procédure et l'audit) ; elle reste au
+  choix, comme le texte libre et la classification.
+
 ### Corrigé
 
 - **Sous fish, les commandes manquaient aux documents.** Signalé sur la

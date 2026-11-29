@@ -2,14 +2,18 @@
 // session SSH réelle : une commande, une faute de frappe suivie de sa
 // correction, un mot de passe tapé sans écho à l'invite de `read -s`, un
 // repère posé par Ctrl+Maj+M, puis la procédure et la doc client tirées du
-// journal. Ce que la conception exige des deux documents : aucun mot de
-// passe, la faute retirée, le titre du repère, et le timbre Diffusion
-// Restreinte de la procédure (valeur par défaut, conception 6.14).
+// journal. Depuis les décisions du 30 novembre 2026, la procédure garde par
+// défaut tout, dans l'ordre (faute comprise) et le mot de passe en clair ;
+// la doc client reste nettoyée et sans mot de passe ; aucune mention par
+// défaut (le premier scénario choisit la Diffusion Restreinte pour voir son
+// timbre). La matrice des shells, en fin de fichier, rejoue l'intervention
+// sous bash, zsh et fish.
 //
 // La boîte native du dossier, qu'aucun pilote ne conduit, est remplacée par
 // le dossier du bac à sable que désigne AVASH_E2E_DOSSIER_DOC (wdio.conf.js,
 // SECURITY.md) ; l'audit, qui passe toujours par sa boîte, n'est pas joué
 // ici (ses garanties sont celles des tests de commands/journal_doc.rs).
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { attendreSessionLive, attendreShellCalme, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, sortiePty, taperDansLeTerminal } from "./helpers.js";
@@ -253,6 +257,8 @@ describe("Générer une doc (SSH)", () => {
     await cocher("jdoc-procedure", true);
     await cocher("jdoc-client", true);
     await cocher("jdoc-audit", false);
+    // La Diffusion Restreinte, choisie : plus posée par défaut.
+    await $("#jdoc-protection").selectByAttribute("value", "diffusion_restreinte");
     await cliquerEnBas("#jdoc-generer");
 
     // La relecture de la doc client : secrets déjà masqués, repère compris.
@@ -270,10 +276,14 @@ describe("Générer une doc (SSH)", () => {
     const procedure = documentEcrit("procedure");
     const client = documentEcrit("client");
 
-    // Aucun fichier écrit ne porte le mot de passe, images comprises.
-    for (const f of fichiersSous(DOCUMENTS)) expect(f.contenu).not.toContain(temoin);
+    // Aucun fichier de la doc client ne porte le mot de passe, images
+    // comprises ; la procédure, par défaut, l'a en clair (30 novembre 2026).
+    for (const f of fichiersSous(client.dossier)) expect(f.contenu).not.toContain(temoin);
+    expect(procedure.md).toContain(temoin);
+    expect(client.md).not.toContain(`ehco ${juste}`);
+    // La procédure n'est pas nettoyée par défaut : la faute reste, à sa place.
+    expect(procedure.md).toContain(`ehco ${juste}`);
     for (const md of [procedure.md, client.md]) {
-      expect(md).not.toContain(`ehco ${juste}`);
       expect(md).toContain(`echo ${juste}`);
       expect(md).toContain(TITRE_REPERE);
     }
@@ -284,6 +294,9 @@ describe("Générer une doc (SSH)", () => {
     const svg = lireSiPresent(timbre);
     expect(svg).not.toBeNull();
     expect(svg).toContain("DIFFUSION RESTREINTE");
+    // Rendue à sa valeur par défaut pour les scénarios suivants (la fenêtre,
+    // encore ouverte, garde ses choix d'une ouverture à l'autre).
+    await $("#jdoc-protection").selectByAttribute("value", "aucune");
 
     await browser.keys("Escape");
   });
@@ -376,7 +389,247 @@ describe("Générer une doc (SSH)", () => {
       throw new Error(`« echo ${ouverte} » absente de la procédure ; capteurs : ${JSON.stringify(capteurs)} ; sessions : ${JSON.stringify(liste)} ; cœur : ${JSON.stringify(coeur)} ; sortie : ${JSON.stringify(sortie)} ; procédure : ${md}`);
     }
     expect(md).toContain("Session en cours (ouverte à");
+    // Aucune mention par défaut (30 novembre 2026).
+    expect(md).not.toContain("](images/timbre");
     await browser.keys("Escape");
     await fermerOngletActif({ vivant: true });
   });
+});
+
+// ---------- Matrice des shells (correctif de la 0.18.1) ----------
+//
+// Signalé par le mainteneur sur la 0.18.0 : sous fish, `cd /var/log` et
+// `ls -la` manquaient à la procédure. Les scénarios ci-dessus passent tous
+// par `bash` : aucun ne voyait fish ni zsh. Chaque shell installé joue ici
+// la même intervention : des commandes dans le répertoire de départ, `cd
+// /var/log` et une longue liste, une sortie de 30 lignes, une faute de
+// frappe et sa correction, une commande en échec, un mot de passe tapé sans
+// écho, un repère ; puis la procédure par défaut (tout, dans l'ordre, en
+// entier, mot de passe compris, sans timbre) onglet encore ouvert, et, onglet
+// fermé, la procédure et la doc client (nettoyée, sans mot de passe).
+
+/** Ce que chaque shell tape pour démarrer sans fichier de configuration,
+ *  avec les marqueurs OSC 133 (codes de retour), et pour lire un mot de
+ *  passe sans écho. Aucun caractère doublé (règle de frappe ci-dessus) :
+ *  `$[7*19]` écrit 133, `${p}exec` écrit preexec. */
+const SHELLS = {
+  bash: {
+    lancer: "exec env HOME=/ bash",
+    preparer: "PS0='\\e]$[7*19];C\\a'; PS1='\\[\\e]$[7*19];D;$?\\a\\]> '; echo pret",
+    lire: "read -s -p Pas\"sword: \" x",
+    longueur: "echo lu-${#x}",
+  },
+  zsh: {
+    lancer: "exec env HOME=/ zsh -f",
+    preparer: "p=pre; eval \"${p}exec() { print -n '\\e]$[7*19];C\\a' }\"; precmd() { print -n \"\\e]$[7*19];D;$?\\a\" }; PS1='> '; echo pret",
+    lire: "read -s 'x?Pas'\"sword: \"",
+    longueur: "echo lu-${#x}",
+  },
+  // fish écrit ses marqueurs OSC 133 de lui-même (fish 4).
+  fish: {
+    // `-N -P` : `--no-config --private` sans tiret doublé (règle de frappe).
+    lancer: "exec fish -N -P",
+    preparer: "echo pret",
+    lire: "read -s -P Pas\"sword: \" x",
+    longueur: "echo lu-(string length $x)",
+  },
+};
+
+/** Le shell est-il installé ? Le sshd de la suite est local (wdio.conf.js) :
+ *  ce que la machine a, la session l'a. Windows : bash de Git seulement. */
+function installe(shell) {
+  if (process.platform === "win32") return shell === "bash";
+  try {
+    execFileSync("sh", ["-c", "command -v \"$1\"", "sh", shell], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Le bloc de sortie qui suit la commande `c` dans un document. */
+function sortieDe(md, c) {
+  const i = md.indexOf("```sh\n" + c + "\n```");
+  if (i < 0) return null;
+  const reste = md.slice(i + c.length + 12);
+  const prochaine = reste.indexOf("```sh\n");
+  const bloc = reste.indexOf("```text\n");
+  if (bloc < 0 || (prochaine >= 0 && prochaine < bloc)) return [];
+  return reste.slice(bloc + 8, reste.indexOf("\n```", bloc + 8)).split("\n");
+}
+
+/** Attend que la sortie ait grandi depuis `depuis`, puis qu'elle se calme :
+ *  la sortie de tous les onglets s'accumule, et un `attendreShellCalme`
+ *  seul se contente du calme des scénarios précédents, avant même que le
+ *  shell de ce nouvel onglet n'ait écrit son invite (fish perd alors ce
+ *  qu'on tape pendant son démarrage, vu au premier essai de cette matrice). */
+async function attendreNouvelleInvite(depuis) {
+  let avant = -1;
+  await browser.waitUntil(async () => {
+    const n = await browser.execute(() => (window.__sortiePty ?? "").length);
+    const calme = n > depuis && n === avant;
+    avant = n;
+    return calme;
+  }, { timeout: 20000, interval: 800, timeoutMsg: "le shell n'a rien écrit de nouveau" });
+}
+
+/** Tape une ligne qui n'affiche rien (ou trop pour l'attendre), l'envoie,
+ *  et attend que le shell ait répondu puis se soit calmé. */
+async function taperEtAttendre(ligne) {
+  const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
+  await taperDansLeTerminal(ligne);
+  await browser.keys("Enter");
+  await attendreNouvelleInvite(depuis + ligne.length);
+}
+
+async function genererDocuments(profils) {
+  await palette("Générer une doc");
+  await $("#jdoc-modal.open").waitForDisplayed({ timeout: 5000 });
+  await browser.waitUntil(async () => (await $$("#jdoc-sessions input[type=checkbox]")).length > 0,
+    { timeout: 10000, timeoutMsg: `aucune session du jour dans la fenêtre ; ${await constat()}` });
+  // Seule la dernière session : celle du scénario.
+  await browser.execute(() => {
+    const cases = [...document.querySelectorAll("#jdoc-sessions input[type=checkbox]")];
+    cases.forEach((c, i) => { c.checked = i === cases.length - 1; });
+  });
+  for (const p of ["procedure", "client", "audit"]) {
+    const c = await $(`#jdoc-${p}`);
+    if ((await c.isSelected()) !== profils.includes(p)) await c.click();
+  }
+  await cliquerEnBas("#jdoc-generer");
+  if (profils.includes("client")) {
+    await $("#jdoc-relecture-modal.open").waitForDisplayed({ timeout: 15000, timeoutMsg: `la relecture n'est pas venue ; ${await constat()}` });
+    await cliquerEnBas("#jdoc-relecture-ok");
+  }
+  try {
+    await browser.waitUntil(() => profils.every((p) => documentEcrit(p)?.md), { timeout: 20000 });
+  } catch {
+    throw new Error(`documents ${profils.join(", ")} non écrits ; ${await constat()}`);
+  }
+  const docs = Object.fromEntries(profils.map((p) => [p, documentEcrit(p).md]));
+  await browser.keys("Escape");
+  return docs;
+}
+
+describe("Générer une doc : matrice des shells", () => {
+  afterEach(async () => {
+    for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
+      if (await browser.execute((i) => document.getElementById(i)?.classList.contains("open") ?? false, id)) {
+        await browser.keys("Escape");
+      }
+    }
+    await ecarterLesAvis();
+  });
+
+  for (const [shell, s] of Object.entries(SHELLS)) {
+    it(`${shell} : procédure par défaut complète onglet ouvert, puis procédure et doc client onglet fermé`, async function () {
+      if (!installe(shell)) this.skip();
+      for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
+      await ecouterSortiePty();
+      await retenirLesNotifications();
+      const avantOnglet = await browser.execute(() => (window.__sortiePty ?? "").length);
+      await doubleCliquerHote("test-ssh");
+      await attendreSessionLive();
+      await attendreNouvelleInvite(avantOnglet);
+      // Le shell de connexion peut encore s'afficher (fastfetch d'un fish de
+      // poste) quand on tape : ce qui part avant son invite se perd. On
+      // relance, au plus trois fois ; un `exec` de trop ne fait que
+      // redémarrer le même shell.
+      for (let essai = 1; ; essai++) {
+        const avantLancer = await browser.execute(() => (window.__sortiePty ?? "").length);
+        await taperEtAttendre(s.lancer);
+        // fish 4 annonce son invite (OSC 133 B) : on l'attend, son démarrage
+        // pouvant durer plus que le calme mesuré (fish de poste et son
+        // fastfetch, qui vient même sans configuration). Un fish plus ancien
+        // n'en écrit pas : le calme suffit alors.
+        if (shell === "fish") {
+          await browser.waitUntil(
+            () => browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;B"), avantLancer),
+            { timeout: 15000 },
+          ).catch(() => {});
+          await attendreShellCalme();
+        }
+        try {
+          await commande(s.preparer, "pret");
+          break;
+        } catch (e) {
+          if (essai >= 3) throw e;
+        }
+      }
+
+      const maison = marqueur("maison");
+      await commande(`echo ${maison}`, maison);
+      await taperEtAttendre("cd /var/log");
+      await taperEtAttendre("ls -la");
+      await commande("seq 30", "30");
+      const juste = marqueur("juste");
+      await taperEtAttendre(`ehco ${juste}`);
+      await commande(`echo ${juste}`, juste);
+      await taperEtAttendre("false");
+
+      const temoin = marqueur("Temoin-Mdp");
+      const avantInvite = await browser.execute(() => (window.__sortiePty ?? "").length);
+      await taperDansLeTerminal(s.lire);
+      await browser.keys("Enter");
+      await browser.waitUntil(async () => (await lignesAffichees(avantInvite)).some((l) => l.endsWith("Password:")),
+        { timeout: 10000, timeoutMsg: `${shell} : l'invite « Password: » n'est pas venue` });
+      await browser.pause(300);
+      await taperDansLeTerminal(temoin);
+      await browser.keys("Enter");
+      await commande(s.longueur, `lu-${temoin.length}`);
+
+      await browser.keys(["Control", "Shift", "m"]);
+      const titre = await $("#ask-input");
+      await titre.waitForDisplayed({ timeout: 5000 });
+      await titre.setValue(TITRE_REPERE);
+      await $("#ask-submit").click();
+      await $("#ask-modal").waitForDisplayed({ reverse: true, timeout: 5000 });
+      await commande("echo fin", "fin");
+
+      const verifierProcedure = (md, quand) => {
+        const dire = (quoi) => `${shell}, ${quand} : ${quoi}\n${md}`;
+        // Tout, dans l'ordre : le cas du mainteneur (`cd /var/log`, `ls
+        // -la`), la faute de frappe et l'échec, gardés sans nettoyage.
+        let depuis = 0;
+        for (const c of [`echo ${maison}`, "cd /var/log", "ls -la", "seq 30", `ehco ${juste}`, `echo ${juste}`, "false", "echo fin"]) {
+          const i = md.indexOf("```sh\n" + c + "\n```", depuis);
+          if (i < 0) throw new Error(dire(`« ${c} » absente ou déplacée`));
+          depuis = i;
+        }
+        // Sorties entières : les 30 lignes de `seq`, la longue liste.
+        const seq = sortieDe(md, "seq 30");
+        expect(seq).toEqual(Array.from({ length: 30 }, (_, k) => String(k + 1)));
+        expect(sortieDe(md, "ls -la").length).toBeGreaterThan(5);
+        expect(md).not.toContain("lignes omises");
+        // Le mot de passe, en clair par défaut, sous l'avertissement.
+        if (!md.includes(temoin)) throw new Error(dire("mot de passe absent"));
+        expect(md).toContain("cette procédure contient des mots de passe en clair");
+        // Aucun timbre par défaut.
+        expect(md).not.toContain("](images/timbre");
+        expect(md).toContain(TITRE_REPERE);
+      };
+
+      // Onglet encore ouvert.
+      const ouvert = await genererDocuments(["procedure"]);
+      verifierProcedure(ouvert.procedure, "onglet ouvert");
+      expect(ouvert.procedure).toContain("Session en cours (ouverte à");
+
+      // Onglet fermé : la procédure et la doc client.
+      await fermerOngletActif({ vivant: true });
+      for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
+      const ferme = await genererDocuments(["procedure", "client"]);
+      verifierProcedure(ferme.procedure, "onglet fermé");
+      const client = ferme.client;
+      expect(client).not.toContain(temoin);
+      // La faute reprise sort de la doc client quand le shell dit son code
+      // (OSC 133 : bash et zsh tels que préparés ici, fish 4) ; un fish plus
+      // ancien ne le dit pas, et rien ne prouve alors qu'elle a échoué.
+      const codeDeLaFaute = /```sh\nehco [^\n]*\n```\n/.test(ferme.procedure)
+        && ferme.procedure.includes("code de retour 127");
+      if (codeDeLaFaute) expect(client).not.toContain(`ehco ${juste}`);
+      expect(client).toContain(`echo ${juste}`);
+      expect(client).not.toContain("](images/timbre");
+      for (const f of fichiersSous(DOCUMENTS).filter((x) => x.chemin.includes("-client"))) expect(f.contenu).not.toContain(temoin);
+    });
+  }
 });

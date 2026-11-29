@@ -74,6 +74,10 @@ export type OptionsDoc = {
   special_france: boolean;
   titre: string;
   auteur: string;
+  /** Absents pour l'audit : le cœur prend les valeurs du profil. */
+  nettoyer?: boolean;
+  sorties_completes?: boolean;
+  mots_de_passe: boolean;
 };
 
 const modale = () => $("jdoc-modal");
@@ -213,15 +217,23 @@ function majMentions(): void {
   // en plus (le cœur le refuse) : la protection se retire d'elle-même.
   choix("jdoc-protection").disabled = niveau !== "";
   $("jdoc-protection-texte-ligne").hidden = niveau !== "" || choix("jdoc-protection").value !== "libre";
-  caseA("jdoc-reutilisable").disabled = !caseA("jdoc-procedure").checked;
-  caseA("jdoc-relire-procedure").disabled = !caseA("jdoc-procedure").checked;
+  const procedure = caseA("jdoc-procedure").checked;
+  caseA("jdoc-reutilisable").disabled = !procedure;
+  for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-mdp"]) caseA(id).disabled = !procedure;
+  for (const id of ["jdoc-client-nettoyer", "jdoc-client-completes"]) caseA(id).disabled = !caseA("jdoc-client").checked;
+  // L'aperçu passe par la page, qui ne voit jamais un secret en clair : une
+  // procédure aux mots de passe ne se relit pas (le cœur le refuse aussi).
+  const mdp = caseA("jdoc-procedure-mdp").checked;
+  const relire = caseA("jdoc-relire-procedure");
+  relire.disabled = !procedure || mdp;
+  if (mdp) relire.checked = false;
+  relire.title = mdp ? t("jdoc-relire-mdp") : "";
   // « Spécial France » complète une classification ou la Diffusion
   // Restreinte (IGI 1300) : la case se désactive, en le disant, quand aucun
   // document coché ne peut le porter (vague 2 de la revue finale ; la page
   // le décochait avant sans rien dire).
   const choixProtection = choix("jdoc-protection").value;
-  const permis = niveau !== "" || choixProtection === "diffusion_restreinte"
-    || (choixProtection === "defaut" && (caseA("jdoc-procedure").checked || caseA("jdoc-audit").checked));
+  const permis = niveau !== "" || choixProtection === "diffusion_restreinte";
   const sf = caseA("jdoc-special-france");
   sf.disabled = !permis;
   if (!permis) sf.checked = false;
@@ -239,12 +251,10 @@ function nombreOuNull(id: string): number | null {
 export function optionsPour(profil: Profil): OptionsDoc {
   const niveau = classificationActivee ? choix("jdoc-classification").value : "";
   const choixProtection = choix("jdoc-protection").value;
-  // Valeurs par défaut de la conception (6.14, point 5) : Diffusion
-  // Restreinte pour l'audit et la procédure, aucune mention pour la doc client.
-  let protection: OptionsDoc["protection"];
-  if (niveau !== "") protection = "aucune";
-  else if (choixProtection === "defaut") protection = profil === "client" ? "aucune" : "diffusion_restreinte";
-  else protection = choixProtection as OptionsDoc["protection"];
+  // Aucune mention par défaut, pour tous les documents (décision du
+  // mainteneur, 30 novembre 2026 ; la Diffusion Restreinte l'était pour la
+  // procédure et l'audit).
+  const protection: OptionsDoc["protection"] = niveau !== "" ? "aucune" : (choixProtection as OptionsDoc["protection"]);
   const tresSecret = niveau === "tres_secret";
   return {
     profil,
@@ -269,6 +279,14 @@ export function optionsPour(profil: Profil): OptionsDoc {
     special_france: caseA("jdoc-special-france").checked && (niveau !== "" || protection === "diffusion_restreinte"),
     titre: champ("jdoc-titre-doc").value,
     auteur: champ("jdoc-auteur").value,
+    // Nettoyage et sorties entières, document par document (décisions du
+    // 30 novembre 2026) ; l'audit garde tout, le cœur l'ignore.
+    ...(profil === "audit"
+      ? {}
+      : { nettoyer: caseA(`jdoc-${profil}-nettoyer`).checked, sorties_completes: caseA(`jdoc-${profil}-completes`).checked }),
+    // La procédure seulement ; le cœur le refuse ailleurs, et le confirme
+    // par une boîte native avant d'écrire.
+    mots_de_passe: profil === "procedure" && caseA("jdoc-procedure-mdp").checked,
   };
 }
 
@@ -400,7 +418,8 @@ export async function generer(): Promise<void> {
       let phrase: string | null = null;
       // La doc client se relit toujours ; la procédure, sur demande
       // (conception 6.4) : même écran, même empreinte, que le cœur vérifie.
-      if (profil === "client" || (profil === "procedure" && caseA("jdoc-relire-procedure").checked)) {
+      const relireProcedure = caseA("jdoc-relire-procedure").checked && !caseA("jdoc-procedure-mdp").checked;
+      if (profil === "client" || (profil === "procedure" && relireProcedure)) {
         await journalAuRepos();
         etat(t("jdoc-relecture-preparation"), true);
         const a = await invoke<Apercu>("journal_doc_apercu", { ids, options });
@@ -492,7 +511,7 @@ export function brancherGenerationDoc(): void {
   $("jdoc-generer").addEventListener("click", () => void generer());
   champ("jdoc-de").addEventListener("change", () => void chargerSessions());
   champ("jdoc-a").addEventListener("change", () => void chargerSessions());
-  for (const id of ["jdoc-protection", "jdoc-classification", "jdoc-procedure", "jdoc-audit"]) $(id).addEventListener("change", majMentions);
+  for (const id of ["jdoc-protection", "jdoc-classification", "jdoc-procedure", "jdoc-client", "jdoc-audit", "jdoc-procedure-mdp"]) $(id).addEventListener("change", majMentions);
   $("jdoc-relecture-ok").addEventListener("click", () => fermerRelecture(retenus()));
   $("jdoc-relecture-annuler").addEventListener("click", () => fermerRelecture(null));
   window.addEventListener(

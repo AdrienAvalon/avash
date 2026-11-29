@@ -139,7 +139,12 @@ beforeEach(() => {
   $("jdoc-modal").classList.remove("open");
   $("jdoc-relecture-modal").classList.remove("open");
   for (const id of ["jdoc-procedure", "jdoc-client", "jdoc-audit", "jdoc-reutilisable", "jdoc-relire-procedure", "jdoc-special-france"]) caseA(id).checked = id === "jdoc-procedure";
-  ($("jdoc-protection") as HTMLSelectElement).value = "defaut";
+  // Les cases des options, à leur état de la page (décisions du 30 novembre
+  // 2026) : un scénario qui les change ne déteint pas sur le suivant.
+  for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-mdp", "jdoc-client-nettoyer", "jdoc-client-completes"]) {
+    caseA(id).checked = caseA(id).defaultChecked;
+  }
+  ($("jdoc-protection") as HTMLSelectElement).value = "aucune";
   ($("jdoc-classification") as HTMLSelectElement).value = "";
   caseA("jdoc-auteur").value = "";
 });
@@ -203,7 +208,7 @@ describe("fenêtre « Générer une doc »", () => {
     expect(b.deMs).toBe(new Date(2026, 10, 1).getTime());
   });
 
-  it("la procédure part avec les sessions cochées, Diffusion Restreinte par défaut, et l'état dit « Génération… »", async () => {
+  it("la procédure part avec les sessions cochées, sans mention par défaut, et l'état dit « Génération… »", async () => {
     await ouvrir();
     let liberer: (v: string) => void = () => {};
     repondre({ journal_doc_generer: () => new Promise((r) => (liberer = r)) });
@@ -219,7 +224,7 @@ describe("fenêtre « Générer une doc »", () => {
     expect(args.exclusions).toEqual([]);
     expect(args.empreinte).toBeNull();
     expect(args.phrase).toBeNull();
-    expect(args.options).toMatchObject({ profil: "procedure", protection: "diffusion_restreinte", classification: null, auteur: "ada" });
+    expect(args.options).toMatchObject({ profil: "procedure", protection: "aucune", classification: null, auteur: "ada" });
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Procédure écrit dans /home/ada/Documents/Avash"), "succes");
   });
 
@@ -308,7 +313,8 @@ describe("fenêtre « Générer une doc »", () => {
       ["procedure", null],
       ["audit", PHRASE_ARCHIVE],
     ]);
-    expect(args[1].options.protection).toBe("diffusion_restreinte");
+    // Aucune mention par défaut, l'audit compris (30 novembre 2026).
+    expect(args[1].options.protection).toBe("aucune");
   });
 
   it("renoncer à la phrase de l'audit n'écrit pas l'audit, et le dit", async () => {
@@ -429,6 +435,8 @@ describe("fenêtre « Générer une doc »", () => {
       "« Spécial France » accompagne une classification ou la Diffusion Restreinte",
       "le champ « titre » dépasse 200 caractères",
       "le champ « auteur » contient un caractère de contrôle",
+      "les mots de passe en clair ne vont que dans la procédure",
+      "une procédure aux mots de passe en clair ne se relit pas dans la fenêtre",
     ];
     for (const langue of ["fr", "en"] as const) {
       i18n.setLangue(langue);
@@ -466,6 +474,8 @@ describe("fenêtre « Générer une doc »", () => {
     // Conception 6.4, décision du contrôleur : relecture facultative de la
     // procédure, même mécanisme que la doc client.
     await ouvrir();
+    // Une procédure aux mots de passe en clair ne se relit pas : sans eux.
+    caseA("jdoc-procedure-mdp").checked = false;
     caseA("jdoc-relire-procedure").checked = true;
     repondre({ journal_doc_apercu: APERCU, journal_doc_generer: "/tmp/procedure" });
     const fini = jd.generer();
@@ -496,6 +506,8 @@ describe("fenêtre « Générer une doc »", () => {
 
   it("renoncer à relire la procédure ne l'écrit pas, et le dit", async () => {
     await ouvrir();
+    // Une procédure aux mots de passe en clair ne se relit pas : sans eux.
+    caseA("jdoc-procedure-mdp").checked = false;
     caseA("jdoc-relire-procedure").checked = true;
     repondre({ journal_doc_apercu: APERCU, journal_doc_generer: "/tmp/procedure" });
     const fini = jd.generer();
@@ -504,6 +516,53 @@ describe("fenêtre « Générer une doc »", () => {
     await fini;
     expect(appels("journal_doc_generer")).toHaveLength(0);
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Procédure abandonnée"), "info");
+  });
+
+  it("par défaut, la procédure garde tout et ses mots de passe, la doc client est nettoyée et tronquée, sans mention", async () => {
+    // Décisions du mainteneur du 30 novembre 2026.
+    await ouvrir();
+    expect(jd.optionsPour("procedure")).toMatchObject({ protection: "aucune", nettoyer: false, sorties_completes: true, mots_de_passe: true });
+    expect(jd.optionsPour("client")).toMatchObject({ protection: "aucune", nettoyer: true, sorties_completes: false, mots_de_passe: false });
+    // L'audit garde tout : ni nettoyage ni troncature à demander, jamais de
+    // mots de passe « en clair » (il les a, chiffré).
+    const audit = jd.optionsPour("audit");
+    expect(audit.mots_de_passe).toBe(false);
+    expect(audit).not.toHaveProperty("nettoyer");
+    expect(audit).not.toHaveProperty("sorties_completes");
+    expect(($("jdoc-protection") as HTMLSelectElement).value).toBe("aucune");
+  });
+
+  it("chaque case d'option part avec son document, et la doc client n'emporte jamais les mots de passe", async () => {
+    await ouvrir();
+    caseA("jdoc-procedure-nettoyer").checked = true;
+    caseA("jdoc-procedure-completes").checked = false;
+    caseA("jdoc-procedure-mdp").checked = false;
+    caseA("jdoc-client-nettoyer").checked = false;
+    caseA("jdoc-client-completes").checked = true;
+    expect(jd.optionsPour("procedure")).toMatchObject({ nettoyer: true, sorties_completes: false, mots_de_passe: false });
+    expect(jd.optionsPour("client")).toMatchObject({ nettoyer: false, sorties_completes: true, mots_de_passe: false });
+    caseA("jdoc-procedure-mdp").checked = true;
+    expect(jd.optionsPour("client").mots_de_passe).toBe(false);
+  });
+
+  it("les mots de passe en clair empêchent de relire la procédure, en le disant ; les options suivent leur document", async () => {
+    await ouvrir();
+    const relire = caseA("jdoc-relire-procedure");
+    caseA("jdoc-procedure-mdp").checked = true;
+    relire.checked = true;
+    caseA("jdoc-procedure-mdp").dispatchEvent(new Event("change"));
+    expect(relire.disabled).toBe(true);
+    expect(relire.checked).toBe(false);
+    expect(relire.title).toContain("mots de passe");
+    caseA("jdoc-procedure-mdp").checked = false;
+    caseA("jdoc-procedure-mdp").dispatchEvent(new Event("change"));
+    expect(relire.disabled).toBe(false);
+    caseA("jdoc-procedure").checked = false;
+    caseA("jdoc-procedure").dispatchEvent(new Event("change"));
+    for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-mdp"]) expect(caseA(id).disabled, id).toBe(true);
+    caseA("jdoc-client").checked = true;
+    caseA("jdoc-client").dispatchEvent(new Event("change"));
+    for (const id of ["jdoc-client-nettoyer", "jdoc-client-completes"]) expect(caseA(id).disabled, id).toBe(false);
   });
 
   it("« Spécial France » se désactive, en le disant, quand aucun document coché ne peut le porter", async () => {
@@ -522,12 +581,14 @@ describe("fenêtre « Générer une doc »", () => {
 
   it("« Spécial France » ne part qu'avec une classification ou la Diffusion Restreinte", async () => {
     // Décision du contrôleur (revue finale de la phase 2) : seul, le cœur le
-    // refuse ; la doc client, sans mention par défaut, s'en passe.
+    // refuse. Aucune mention par défaut (30 novembre 2026) : il ne part
+    // qu'une fois la Diffusion Restreinte choisie.
     await ouvrir();
     caseA("jdoc-special-france").checked = true;
-    expect(jd.optionsPour("procedure").special_france).toBe(true);
+    expect(jd.optionsPour("procedure").special_france).toBe(false);
     expect(jd.optionsPour("client").special_france).toBe(false);
     ($("jdoc-protection") as HTMLSelectElement).value = "diffusion_restreinte";
+    expect(jd.optionsPour("procedure").special_france).toBe(true);
     expect(jd.optionsPour("client").special_france).toBe(true);
   });
 

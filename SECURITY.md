@@ -761,16 +761,37 @@ phase 3.
 
 - **Procédure** : une section par machine dans l'ordre de sa première
   activité, une étape par commande (sous le repère posé par `Ctrl+Maj+M`
-  qui la précède), sa sortie tronquée à 20 lignes, le répertoire annoncé
-  par le serveur, et « Problèmes rencontrés » pour une commande en échec
-  sans reprise. Le nettoyage retire les fautes de frappe suivies de leur
-  correction et les doublons. En option, la **procédure réutilisable**
+  qui la précède), sa sortie entière (tronquée à 20 lignes si « Sorties
+  complètes » est décochée), le répertoire annoncé par le serveur. Le
+  nettoyage, coupé par défaut pour la procédure, retire les fautes de frappe
+  suivies de leur correction et les doublons, et met dans « Problèmes
+  rencontrés » une commande en échec sans reprise ; coupé, tout reste à sa
+  place, dans l'ordre. En option, la **procédure réutilisable**
   remplace les hôtes, alias, adresses IP et utilisateurs par `<SERVER_1>`,
   `<IP_1>`, `<USER_1>`…, avec la table de correspondance en tête : cette
   table remet dans le document les noms qu'elle remplace.
 - **Doc client** : le même nettoyage, sans les commandes de pure
   consultation (`ls`, `cd`, `cat` sans redirection…), sorties tronquées à
   5 lignes. Elle ne s'écrit qu'après l'écran de relecture (plus bas).
+  Elle n'accepte jamais les mots de passe en clair.
+
+**La procédure contient par défaut les mots de passe en clair.** C'est le
+choix explicite du mainteneur (30 novembre 2026), fait après exposé du
+risque : la case « Inclure les mots de passe (en clair) » est cochée, la
+procédure garde alors les étapes qui touchent un secret, ne masque pas les
+sorties et liste les secrets tapés, comme l'audit, mais dans un fichier
+Markdown **en clair** sur le disque (0600, `create_new`, dans le dossier
+choisi par la boîte native), lisible par quiconque y accède. Une boîte
+**native** le rappelle et le fait confirmer à chaque génération : un
+script de la page ne peut pas l'accepter seul, ni relire une telle
+procédure (son aperçu passerait par la page, qui ne voit jamais un secret
+en clair ; le natif refuse). La suite bout en bout, qui ne pilote aucune
+boîte native, la passe sous `AVASH_E2E_DOSSIER_DOC`, variable de test
+qu'un binaire publié ne doit jamais voir posée. **Pour une procédure sans
+mots de passe, décochez la case** : tout ce qui suit (« Ce qui ne sort
+jamais ») s'applique alors. Par défaut aussi, la procédure n'est pas
+nettoyée (case « Nettoyer ») et ses sorties sont entières (case « Sorties
+complètes ») ; la doc client est nettoyée et tronquée.
 - **Audit** : tout, dans l'ordre, sans nettoyage, **secrets en clair**
   compris (les mots de passe tapés sont listés à part), sous un
   avertissement en tête. Il ne sort que dans une archive chiffrée.
@@ -779,8 +800,9 @@ Une session tronquée ou altérée reste dans les documents, signalée en tête
 de sa section : un document ne fait pas d'une session abîmée une session
 intacte.
 
-**Ce qui ne sort jamais de la procédure ni de la doc client**, fermé par
-défaut :
+**Ce qui ne sort jamais de la doc client, ni de la procédure sans mots de
+passe**, fermé par défaut (chaque étape retirée est comptée dans l'en-tête,
+« Étapes omises ») :
 
 - une commande dont la ligne touche un secret tapé. Les plages sont celles
   du journal **et** celles que la génération recalcule en rejouant le
@@ -921,8 +943,9 @@ documentent que pendant le lancement qui les a écrites.
 9 août 2021 (§ 7.1.2 et annexe 37) et l'II 901, appliquée aux fichiers
 bureautiques par le guide ANSSI-PG-075 : timbres en SVG, rouges, Spécial
 France en bleu, en tête du document et le niveau rappelé à la fin.
-**Diffusion Restreinte** est proposée par défaut pour la procédure et
-l'audit, aucune mention pour la doc client ; un texte libre (« Confidentiel
+Aucune mention n'est posée par défaut, pour aucun document (décision du
+mainteneur du 30 novembre 2026 ; la **Diffusion Restreinte** l'était pour la
+procédure et l'audit, elle reste au choix) ; un texte libre (« Confidentiel
 client », TLP…) de 60 caractères au plus est rendu comme un timbre rouge.
 **Secret** et **Très Secret** ne sont proposés qu'une fois le réglage
 « Timbres de classification » allumé dans les Paramètres, après un rappel

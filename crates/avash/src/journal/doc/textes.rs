@@ -77,6 +77,11 @@ pub(super) const FR: &[(&str, &str)] = &[
         "touche un secret : absente de la procédure et de la doc client",
     ),
     ("etape.omises", "… {n} lignes omises"),
+    ("etape.secret_garde", "touche un secret, gardé en clair"),
+    (
+        "procedure.avertissement_mdp",
+        "Attention : cette procédure contient des mots de passe en clair, ne pas diffuser.",
+    ),
     ("repere", "Repère"),
     ("repere.masque", "titre masqué"),
     ("problemes.titre", "Problèmes rencontrés"),
@@ -152,6 +157,11 @@ pub(super) const EN: &[(&str, &str)] = &[
         "touches a secret: left out of the procedure and the client documentation",
     ),
     ("etape.omises", "… {n} lines omitted"),
+    ("etape.secret_garde", "touches a secret, kept in clear text"),
+    (
+        "procedure.avertissement_mdp",
+        "Warning: this procedure contains passwords in clear text, do not distribute.",
+    ),
     ("repere", "Marker"),
     ("repere.masque", "title hidden"),
     ("problemes.titre", "Issues encountered"),

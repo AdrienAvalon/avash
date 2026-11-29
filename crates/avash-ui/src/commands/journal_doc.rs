@@ -34,8 +34,10 @@ use avash::journal::cles::{JeuDeCles, Provenance};
 use avash::journal::doc::lecture::{choisir, lister_recouvrant_annulable};
 use avash::journal::doc::mentions::{ChampsClassification, Classification, Mentions, Protection};
 use avash::journal::doc::modele::{etapes, SessionEtapes};
-use avash::journal::doc::nettoyage::Profil;
-use avash::journal::doc::rendu::{apercu, rendre_sans, Apercu, DocumentRendu, Langue, Options};
+use avash::journal::doc::nettoyage::{Profil, Reglage};
+use avash::journal::doc::rendu::{
+    apercu, rendre_sans, Apercu, DocumentRendu, Langue, Options, MOTS_DE_PASSE_PROCEDURE_SEULEMENT,
+};
 use avash::journal::doc::sortie::{assainir_nom, ecrire_audit, ecrire_dossier, nom_par_defaut};
 use avash::journal::{reglages, Etat};
 use std::collections::HashSet;
@@ -159,6 +161,19 @@ pub struct OptionsDoc {
     pub titre: String,
     #[serde(default)]
     pub auteur: String,
+    /// Nettoyer (doublons, fautes reprises…). Absent : la valeur par défaut
+    /// du profil (procédure non, doc client oui).
+    #[serde(default)]
+    pub nettoyer: Option<bool>,
+    /// Sorties entières. Absent : la valeur par défaut du profil (procédure
+    /// oui, doc client non).
+    #[serde(default)]
+    pub sorties_completes: Option<bool>,
+    /// Procédure : mots de passe en clair. Absent : non (la fenêtre le coche
+    /// par défaut, mais rien ne le suppose) ; refusé pour les autres profils,
+    /// et confirmé par une boîte native avant l'écriture.
+    #[serde(default)]
+    pub mots_de_passe: bool,
 }
 
 /// Les options du cœur ; refuse la classification si le réglage est éteint.
@@ -190,12 +205,22 @@ fn options_coeur(o: OptionsDoc, classification_activee: bool) -> Result<Options,
         };
         (niveau, champs)
     });
+    let profil = match o.profil {
+        ProfilDoc::Procedure => Profil::Procedure,
+        ProfilDoc::Audit => Profil::Audit,
+        ProfilDoc::Client => Profil::Client,
+    };
+    if o.mots_de_passe && profil != Profil::Procedure {
+        return Err(MOTS_DE_PASSE_PROCEDURE_SEULEMENT.to_owned());
+    }
+    let defaut = Reglage::par_defaut(profil);
+    let reglage = Reglage {
+        nettoyer: o.nettoyer.unwrap_or(defaut.nettoyer),
+        sorties_completes: o.sorties_completes.unwrap_or(defaut.sorties_completes),
+        garder_secrets: o.mots_de_passe,
+    };
     Ok(Options {
-        profil: match o.profil {
-            ProfilDoc::Procedure => Profil::Procedure,
-            ProfilDoc::Audit => Profil::Audit,
-            ProfilDoc::Client => Profil::Client,
-        },
+        profil,
         langue: match o.langue {
             LangueDoc::Fr => Langue::Fr,
             LangueDoc::En => Langue::En,
@@ -208,6 +233,7 @@ fn options_coeur(o: OptionsDoc, classification_activee: bool) -> Result<Options,
         },
         titre: o.titre,
         auteur: o.auteur,
+        reglage,
     })
 }
 
@@ -769,6 +795,59 @@ async fn choisir_cible<R: Runtime>(
     }))
 }
 
+/// Le texte de la boîte qui confirme une procédure aux mots de passe en
+/// clair, dans la langue du document.
+pub(crate) fn avertissement_mots_de_passe(
+    langue: LangueDoc,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    match langue {
+        LangueDoc::Fr => (
+            "Mots de passe en clair",
+            "Ce document contiendra vos mots de passe en clair, sur le disque, dans un fichier Markdown lisible par quiconque y accède. Ne le diffusez pas. Pour une procédure sans mots de passe, décochez « Inclure les mots de passe (en clair) ».",
+            "Écrire avec les mots de passe",
+            "Annuler",
+        ),
+        LangueDoc::En => (
+            "Passwords in clear text",
+            "This document will contain your passwords in clear text, on disk, in a Markdown file readable by anyone who can access it. Do not distribute it. For a procedure without passwords, untick “Include passwords (in clear text)”.",
+            "Write with the passwords",
+            "Cancel",
+        ),
+    }
+}
+
+/// La boîte native qui confirme, à chaque génération, une procédure aux
+/// mots de passe en clair (décision du mainteneur, 30 novembre 2026). Native
+/// et non dans la page : un script de la page seul ne peut pas l'accepter,
+/// comme il ne peut pas choisir le dossier (contrat K13). La suite bout en
+/// bout, qu'aucun pilote ne fait cliquer dans une boîte native, la passe
+/// quand [`DOSSIER_E2E`] est posée (variable de test, jamais dans un binaire
+/// publié : `SECURITY.md`).
+async fn confirmer_mots_de_passe<R: Runtime>(
+    app: &AppHandle<R>,
+    langue: LangueDoc,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+    if std::env::var_os(DOSSIER_E2E).is_some() {
+        tracing::warn!("{DOSSIER_E2E} posée : procédure aux mots de passe écrite sans confirmation native (variable de test)");
+        return Ok(true);
+    }
+    let (titre, texte, oui, non) = avertissement_mots_de_passe(langue);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(texte)
+        .title(titre)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            oui.to_owned(),
+            non.to_owned(),
+        ))
+        .show(move |ok| {
+            let _ = tx.send(ok);
+        });
+    Ok(rx.await.unwrap_or(false))
+}
+
 /// « Générer » : rend le document en mémoire, puis ouvre la boîte native
 /// (un dossier pour la procédure et la doc client, une archive `.zip` pour
 /// l'audit) et l'écrit. `exclusions` et `empreinte` viennent de l'écran de
@@ -797,6 +876,9 @@ pub async fn journal_doc_generer<R: Runtime>(
     } else {
         None
     };
+    if options.mots_de_passe && !confirmer_mots_de_passe(&app, options.langue).await? {
+        return Ok(None);
+    }
     let vider = vider_les_onglets(&app, &ids);
     let prepare = preparer_document_avec(
         &app.state::<JournalSessions>(),
@@ -837,5 +919,88 @@ mod tests_options {
         .unwrap();
         let c = options_coeur(o, false).unwrap();
         assert_eq!(c.mentions.protection, Protection::Libre("TLP:AMBER".into()));
+    }
+
+    fn lire(v: serde_json::Value) -> OptionsDoc {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Décisions du mainteneur du 30 novembre 2026 : sans case envoyée, la
+    /// procédure n'est ni nettoyée ni tronquée, la doc client l'est ; les
+    /// mots de passe en clair ne se supposent jamais.
+    #[test]
+    fn sans_option_chaque_profil_prend_ses_valeurs_par_defaut() {
+        let procedure = options_coeur(
+            lire(
+                serde_json::json!({"profil": "procedure", "langue": "fr", "protection": "aucune"}),
+            ),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            procedure.reglage,
+            Reglage {
+                nettoyer: false,
+                sorties_completes: true,
+                garder_secrets: false
+            }
+        );
+        let client = options_coeur(
+            lire(serde_json::json!({"profil": "client", "langue": "fr", "protection": "aucune"})),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            client.reglage,
+            Reglage {
+                nettoyer: true,
+                sorties_completes: false,
+                garder_secrets: false
+            }
+        );
+        let choisi = options_coeur(
+            lire(serde_json::json!({
+                "profil": "procedure", "langue": "fr", "protection": "aucune",
+                "nettoyer": true, "sorties_completes": false, "mots_de_passe": true,
+            })),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            choisi.reglage,
+            Reglage {
+                nettoyer: true,
+                sorties_completes: false,
+                garder_secrets: true
+            }
+        );
+    }
+
+    /// La doc client est remise à un tiers : ses secrets restent masqués,
+    /// quoi que la page envoie ; l'audit les a déjà, chiffré.
+    #[test]
+    fn les_mots_de_passe_en_clair_sont_refuses_hors_de_la_procedure() {
+        for profil in ["client", "audit"] {
+            let r = options_coeur(
+                lire(serde_json::json!({
+                    "profil": profil, "langue": "fr", "protection": "aucune", "mots_de_passe": true,
+                })),
+                false,
+            );
+            assert_eq!(
+                r.err().as_deref(),
+                Some(MOTS_DE_PASSE_PROCEDURE_SEULEMENT),
+                "{profil}"
+            );
+        }
+    }
+
+    #[test]
+    fn la_boite_des_mots_de_passe_parle_la_langue_du_document() {
+        let (_, fr, oui, _) = avertissement_mots_de_passe(LangueDoc::Fr);
+        assert!(fr.contains("mots de passe en clair"), "{fr}");
+        assert!(oui.contains("mots de passe"));
+        let (_, en, _, _) = avertissement_mots_de_passe(LangueDoc::En);
+        assert!(en.contains("passwords in clear text"), "{en}");
     }
 }

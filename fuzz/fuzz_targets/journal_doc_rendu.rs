@@ -5,7 +5,8 @@
 //! (clôtures d'accents graves, HTML, retours à la ligne, adresses à
 //! anonymiser).
 //!
-//! L'entrée : un premier octet d'options (langue, réutilisable, mention),
+//! L'entrée : un premier octet d'options (langue, réutilisable, mention,
+//! nettoyage, sorties entières, mots de passe en clair),
 //! puis une suite d'étapes. Un octet de contrôle `b` dit le genre (`b % 4` :
 //! 0 commande, 1 repère, 2 commande qui touche un secret, 3 changement de
 //! machine) et la longueur (`b >> 2`, de 0 à 62 ; 63 annonce une longueur sur
@@ -24,7 +25,7 @@
 use avash::journal::doc::lecture::ResumeSession;
 use avash::journal::doc::mentions::{Mentions, Protection};
 use avash::journal::doc::modele::{Etape, SaisieSecrete, SessionEtapes};
-use avash::journal::doc::nettoyage::Profil;
+use avash::journal::doc::nettoyage::{Profil, Reglage};
 use avash::journal::doc::rendu::{rendre, Langue, Options};
 use avash::journal::{Etat, OrigineSecret};
 use libfuzzer_sys::fuzz_target;
@@ -162,6 +163,14 @@ fuzz_target!(|data: &[u8]| {
             mentions: mentions.clone(),
             titre: String::new(),
             auteur: "auteur".into(),
+            // Les options de la fenêtre (30 novembre 2026) : nettoyage,
+            // sorties entières, mots de passe en clair (procédure seulement,
+            // refusés ailleurs).
+            reglage: Reglage {
+                nettoyer: options & 16 != 0,
+                sorties_completes: options & 32 != 0,
+                garder_secrets: options & 64 != 0 && profil == Profil::Procedure,
+            },
         };
         let d = rendre(&sessions, &o).expect("des mentions valides et une session au moins");
         verifier(&d.md);

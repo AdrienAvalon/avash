@@ -81,6 +81,8 @@ const ERREURS_CONNUES: [string, string][] = [
   ["aucune session à mettre dans le document", "jdoc-err-selection-vide"],
   ["les timbres de classification sont désactivés", "jdoc-err-classification"],
   ["la doc client se relit avant", "jdoc-err-relecture-exigee"],
+  ["les mots de passe en clair ne vont que dans la procédure", "jdoc-err-mdp-procedure"],
+  ["une procédure aux mots de passe en clair ne se relit pas", "jdoc-err-apercu-mdp"],
   ["les sessions ont changé depuis la relecture", "jdoc-err-relecture-perimee"],
   ["la période se termine avant de commencer", "jdoc-err-periode"],
   ["l'audit n'a pas d'aperçu", "jdoc-err-apercu-audit"],

@@ -19,7 +19,7 @@ application, which reads your `~/.ssh/config` as it is.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-report-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2808%20passing-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2833%20passing-brightgreen.svg)](docs/qualite.md)
 [![Coverage](https://img.shields.io/badge/coverage-84%25%20of%20lines-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20caught-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -209,14 +209,17 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   sessions, Avash writes in Markdown a **procedure** (to redo later, or
   reusable on another machine, names and addresses replaced by placeholders),
   a **customer report** reviewed item by item before it is written, and a full
-  **audit** that only leaves in an encrypted zip archive. Corrected typos and
-  duplicates are removed, a marker set with `Ctrl+Shift+M` opens a step. In
-  the procedure and the customer report, typed passwords and secrets
-  displayed by the server are masked by heuristics, which have their limits
-  (written in [SECURITY.md](SECURITY.md)): the customer report is reviewed
-  before it is written, the procedure too on request. Diffusion Restreinte, Spécial France or free
-  text markings; Secret and Très Secret behind a setting, per the French
-  IGI 1300.
+  **audit** that only leaves in an encrypted zip archive. A marker set with
+  `Ctrl+Shift+M` opens a step. By default, the procedure keeps
+  **everything**, in order: full outputs, typos, and **passwords in clear
+  text** (confirmed at every generation; untick “Include passwords” for a
+  procedure without them). The customer report is cleaned up (retried
+  typos, duplicates, look-only commands), truncated, and its typed passwords
+  and displayed secrets are always masked by heuristics, which have their
+  limits (written in [SECURITY.md](SECURITY.md)): it is reviewed before it is
+  written. “Clean up” and “Full outputs” are chosen per document. No marking
+  by default; Diffusion Restreinte, Spécial France or free text on request;
+  Secret and Très Secret behind a setting, per the French IGI 1300.
 - **Accessible**: full keyboard navigation, contrasts checked by `axe-core` on
   both themes.
 - **Last time's tabs**: on launch, the home screen offers to reopen what was
@@ -281,18 +284,18 @@ vulnerability: [SECURITY.md](SECURITY.md).
 
 ## Quality
 
-**2808 tests** on every commit, on GitHub Actions (Linux, Windows and macOS,
+**2833 tests** on every commit, on GitHub Actions (Linux, Windows and macOS,
 including conformance against real xrdp servers):
 
 | Level | Tests | In a word |
 |---|---:|---|
-| Rust core and integration against a real sshd | 830 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
-| Tauri interface | 293 | commands, session store, keyboard |
+| Rust core and integration against a real sshd | 848 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
+| Tauri interface | 296 | commands, session store, keyboard |
 | RDP process | 253 | negotiation, graphics pipeline, VNC session, clipboard files, replay of real recordings, mutation fuzzing |
 | Test servers | 33 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the client channel) and the VNC server |
 | Vendored IronRDP and vnc-rs crates | 647 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
-| Front (Vitest) | 657 | pure logic, VNC keysyms, translations |
-| End to end (WebdriverIO) | 95 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
+| Front (Vitest) | 660 | pure logic, VNC keysyms, translations |
+| End to end (WebdriverIO) | 96 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 
 Plus strict `clippy` in debug and release, ESLint, stylelint, knip, `cargo
 audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, the OpenSSF Scorecard, nineteen

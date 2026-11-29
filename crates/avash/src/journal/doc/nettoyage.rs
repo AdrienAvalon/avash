@@ -51,9 +51,61 @@ const CONSULTATION: [&str; 10] = [
 // (relecture de la tâche 3, revue finale de la phase 2) ; `&` couvre `&&`.
 const OPERATEURS: [&str; 9] = [";", "&", "||", "|", ">", "<", "`", "$(", "\n"];
 
-/// Nettoie les étapes selon le profil.
+/// Ce que le nettoyage fait, choisi dans la fenêtre « Générer une doc »
+/// (décisions du mainteneur du 30 novembre 2026). Par défaut, la procédure
+/// garde tout, dans l'ordre et en entier ; la doc client est nettoyée et
+/// tronquée (voir [`Reglage::par_defaut`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reglage {
+    /// Retirer les doublons, les fautes reprises, les échecs repris et (doc
+    /// client) la consultation pure ; les échecs sans reprise passent dans
+    /// les problèmes. Sans lui, tout reste à sa place, échecs compris.
+    pub nettoyer: bool,
+    /// Garder les sorties entières (sans lui : 20 lignes pour la procédure,
+    /// 5 pour la doc client et les problèmes, « … N lignes omises »).
+    pub sorties_completes: bool,
+    /// Procédure avec les mots de passe en clair : les étapes qui touchent
+    /// un secret restent. Jamais pour la doc client (refusé au rendu).
+    pub garder_secrets: bool,
+}
+
+impl Reglage {
+    /// Les valeurs par défaut de la fenêtre : la procédure ni nettoyée ni
+    /// tronquée, la doc client nettoyée et tronquée ; aucun secret gardé
+    /// (l'option se demande, elle n'est jamais supposée).
+    #[must_use]
+    pub fn par_defaut(profil: Profil) -> Self {
+        let client = profil == Profil::Client;
+        Reglage {
+            nettoyer: client,
+            sorties_completes: !client,
+            garder_secrets: false,
+        }
+    }
+
+    /// Le comportement d'avant les options : nettoyé et tronqué.
+    #[must_use]
+    pub fn nettoye() -> Self {
+        Reglage {
+            nettoyer: true,
+            sorties_completes: false,
+            garder_secrets: false,
+        }
+    }
+}
+
+/// Nettoie les étapes selon le profil, nettoyage complet et sorties
+/// tronquées (voir [`nettoyer_avec`]).
 #[must_use]
 pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
+    nettoyer_avec(e, profil, Reglage::nettoye())
+}
+
+/// Nettoie les étapes selon le profil et le réglage. Une étape secrète est
+/// toujours retirée (et comptée) sauf `garder_secrets`, quel que soit le
+/// reste du réglage.
+#[must_use]
+pub fn nettoyer_avec(e: &[Etape], profil: Profil, r: Reglage) -> Nettoye {
     if profil == Profil::Audit {
         return Nettoye {
             etapes: e.to_vec(),
@@ -72,10 +124,14 @@ pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
     let mut coupure = false;
     for etape in e {
         let repere = etape.repere.is_some();
-        if !repere && etape.retiree_secret {
+        if !repere && etape.retiree_secret && !r.garder_secrets {
             omises += 1;
             omises_secret += 1;
             coupure = true;
+            continue;
+        }
+        if !r.nettoyer {
+            sans_doublon.push(etape);
             continue;
         }
         if !repere && profil == Profil::Client && est_consultation(etape) {
@@ -97,20 +153,29 @@ pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
         coupure = false;
     }
     // 3. Échecs repris (retirés) ou non (problèmes).
-    let limite = if profil == Profil::Client {
+    let limite = if r.sorties_completes {
+        usize::MAX
+    } else if profil == Profil::Client {
         LIGNES_CLIENT
     } else {
         LIGNES_PROCEDURE
     };
+    let limite_probleme = if r.sorties_completes {
+        usize::MAX
+    } else {
+        LIGNES_PROBLEME
+    };
     let mut etapes = Vec::new();
     let mut problemes = Vec::new();
     for (i, etape) in sans_doublon.iter().enumerate() {
-        if !est_echec(etape) {
+        // Sans nettoyage, un échec reste à sa place, dans l'ordre : rien
+        // n'est déplacé ni retiré.
+        if !r.nettoyer || !est_echec(etape) {
             etapes.push(tronquee(etape, limite, true));
         } else if est_reprise(&sans_doublon, i) {
             omises += 1;
         } else {
-            problemes.push(tronquee(etape, LIGNES_PROBLEME, false));
+            problemes.push(tronquee(etape, limite_probleme, false));
         }
     }
     Nettoye {
