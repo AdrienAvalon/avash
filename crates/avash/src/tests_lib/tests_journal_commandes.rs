@@ -158,6 +158,52 @@ fn les_formes_collees_de_sshpass_et_curl_sont_masquees() {
 }
 
 #[test]
+fn docker_redis_et_htpasswd_perdent_leur_secret() {
+    // Revue de la phase 2 du journal (tâche 4, tour 5) : `docker login -p`,
+    // `redis-cli -a` et le dernier argument de `htpasswd -b` passaient en
+    // clair, dans la commande comme dans une sortie rejouée par `history`.
+    assert_eq!(
+        masquer_secrets(&avec("docker login -u bob -p {F} registre.exemple.fr")),
+        "docker login -u bob -p •••• registre.exemple.fr"
+    );
+    assert_eq!(
+        masquer_secrets(&avec("docker login -p{F} r.fr")),
+        format!("docker login -p{MASQUE} r.fr")
+    );
+    assert_eq!(
+        masquer_secrets(&avec("docker login --password {F} r.fr")),
+        "docker login --password •••• r.fr"
+    );
+    assert_eq!(
+        masquer_secrets(&avec("redis-cli -h h -a {F} ping")),
+        "redis-cli -h h -a •••• ping"
+    );
+    assert_eq!(
+        masquer_secrets(&avec("redis-cli -a{F} ping")),
+        format!("redis-cli -a{MASQUE} ping")
+    );
+    assert_eq!(
+        masquer_secrets(&avec("htpasswd -b /etc/nginx/.htpasswd bob {F}")),
+        "htpasswd -b /etc/nginx/.htpasswd bob ••••"
+    );
+    assert_eq!(
+        masquer_secrets(&avec("sudo htpasswd -nbB bob {F} && ls")),
+        "sudo htpasswd -nbB bob •••• && ls"
+    );
+    // Ailleurs, `-p` et `-a` ne portent pas de secret ; `htpasswd` sans `-b`
+    // demande le mot de passe à l'invite.
+    assert_eq!(
+        masquer_secrets("docker run -p 80:80 img"),
+        "docker run -p 80:80 img"
+    );
+    assert_eq!(masquer_secrets("ls -a /tmp"), "ls -a /tmp");
+    assert_eq!(
+        masquer_secrets("htpasswd -c /etc/.htpasswd bob"),
+        "htpasswd -c /etc/.htpasswd bob"
+    );
+}
+
+#[test]
 fn les_options_groupees_et_le_mandataire_de_curl_sont_masques() {
     // Revue de sécurité automatique de la PR #113 : `-su u:p`, `-U` et
     // `--proxy-user` passaient en clair, comme `-vpSECRET` d'un client MySQL.
