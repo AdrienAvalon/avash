@@ -74,9 +74,17 @@ struct Etat {
     /// Un fichier `.netrc` est en cours (`machine` ouvre, une ligne blanche
     /// ou étrangère ferme).
     netrc: bool,
+    /// La ligne d'avant, pleine, finissait par l'indicateur d'un scalaire de
+    /// bloc secret (`password: |-4`) : si rien de plus indenté ne suit, ce
+    /// n'était pas un bloc mais le début d'un mot de passe coupé.
+    entete_de_bloc_pleine: bool,
     /// La ligne d'avant, brute, si elle était pleine : le terminal a peut-être
     /// coupé un nom de secret à sa fin.
     precedente: Option<String>,
+    /// La ligne d'avant, brute, quelle que soit sa longueur : un en-tête de
+    /// clé coupé (`-----BEGIN OPENSSH PRIV` puis `ATE KEY-----`) ne s'ouvre
+    /// qu'à deux lignes.
+    avant: Option<String>,
 }
 
 /// Masque les secrets d'une sortie, ligne par ligne, sans changer le nombre de
@@ -92,43 +100,18 @@ pub fn masquer_sortie(lignes: &[String]) -> Vec<String> {
     sortie
 }
 
-/// Le début de `ligne` qui peut être la suite d'un secret coupé : des
-/// caractères de jeton, suivis de la fin de la ligne, d'un blanc ou de quoi
-/// fermer (`"`, `}`…), quoi qu'il vienne après (`","expires_in":300…` d'un
-/// JSON compact, ` path=/v1` d'un logfmt, ` https://…` d'un `curl -u` rejoué
-/// par `history`). Suivis d'une autre ponctuation ASCII (`ce:S3cret` d'un
-/// `curl -u ali` coupé), tout le mot part. Fermé par défaut : la prose qui
-/// suit une ligne pleine masquée perd son premier mot (`•••• saved to disk`) ;
-/// seule celle dont le premier mot porte un caractère non ASCII (`Terminé.`)
-/// reste intacte.
+/// Le début de `ligne` qui peut être la suite d'un secret coupé : tout le
+/// premier mot, jusqu'au premier blanc, quoi qu'il contienne. On s'arrêtait
+/// au premier fermant (`"`, `}`, `;`…) pour garder lisible la suite d'un JSON
+/// compact (`","expires_in":300…`) : un mot de passe ASCII complet coupé par
+/// le terminal fuyait alors dans 15 à 20 % des coupures, par ses symboles
+/// (revue du tour 5 de la tâche 4, arbitrage de la revue finale de la phase
+/// 2 ; banc `banc_des_coupures_aucun_mot_de_passe_ascii_ne_fuit`). Fermé par
+/// défaut : la prose qui suit une ligne pleine masquée perd son premier mot
+/// (`•••• saved to disk`), un JSON compact toute la ligne.
 fn suite_de_jeton(ligne: &str) -> Option<usize> {
-    let n = ligne
-        .bytes()
-        .take_while(|&b| est_base64(b) || b == b'.')
-        .count();
-    let fermant = |b: u8| matches!(b, b'"' | b'\'' | b'}' | b']' | b')' | b',' | b';' | b'>');
-    let jusqu_au_blanc = |depuis: usize| {
-        ligne[depuis..]
-            .find(char::is_whitespace)
-            .map_or(ligne.len(), |f| depuis + f)
-    };
-    if n == 0 {
-        // La coupure tombe juste avant un symbole du mot de passe (`!x#Y`,
-        // `$z%W`) : revue du tour 5, 5 à 10 % des coupures d'un mot de passe
-        // à symboles laissaient le reste en clair. Un fermant ouvre la ligne
-        // quand la valeur est finie (`"` d'un YAML) : rien à cacher.
-        return ligne
-            .bytes()
-            .next()
-            .filter(|&b| b.is_ascii_punctuation() && !fermant(b))
-            .map(|_| jusqu_au_blanc(0));
-    }
-    match ligne.as_bytes().get(n) {
-        None => Some(n),
-        Some(&b) if b.is_ascii_whitespace() || fermant(b) => Some(n),
-        Some(&b) if b.is_ascii_punctuation() => Some(jusqu_au_blanc(n)),
-        Some(_) => None,
-    }
+    let n = ligne.find(char::is_whitespace).unwrap_or(ligne.len());
+    (n > 0).then_some(n)
 }
 
 /// La ligne s'arrête-t-elle là où commence (ou continue) une valeur secrète ?
@@ -156,6 +139,22 @@ impl Etat {
         // la ligne brute : recollée à `DB_PASSWORD=`, la ligne `-----BEGIN…`
         // devenait `••••` et toute la clé passait (revue du tour 5).
         let precedente = self.precedente.take();
+        let avant = self.avant.replace(brute.to_owned());
+        // Revue finale de la phase 2 : un en-tête de clé coupé entre deux
+        // lignes n'ouvrait aucun bloc, et toute la clé passait. On teste la
+        // ligne d'avant recollée telle quelle à celle-ci ; si l'en-tête y
+        // est, la ligne d'avant est masquée en remontant et le bloc s'ouvre.
+        if self.bloc.is_none() && ouvre_un_bloc(brute).is_none() {
+            if let Some(genre) = avant
+                .filter(|a| ouvre_un_bloc(a).is_none())
+                .and_then(|a| ouvre_un_bloc(&format!("{a}{brute}")))
+            {
+                if let Some(l) = sortie.last_mut() {
+                    MASQUE.clone_into(l);
+                }
+                self.bloc = Some(genre);
+            }
+        }
         let recollee = precedente
             .filter(|_| self.bloc.is_none() && ouvre_un_bloc(brute).is_none())
             .and_then(|p| recoller(&p, brute, self.netrc));
@@ -193,6 +192,7 @@ impl Etat {
             };
             return MASQUE.to_owned();
         }
+        let entete_pleine = std::mem::take(&mut self.entete_de_bloc_pleine);
         if let Some(indent) = self.scalaire {
             let marge = brute.len() - t.len();
             if t.is_empty() {
@@ -206,6 +206,20 @@ impl Etat {
                 return MASQUE.to_owned();
             }
             self.scalaire = None;
+            // `password: |-4` au bout d'une ligne pleine, puis une ligne qui
+            // n'est pas plus indentée : un mot de passe qui commence par
+            // `|-4`, coupé par le terminal (banc des coupures). On masque
+            // l'indicateur en remontant, et la suite ici.
+            if entete_pleine {
+                if let Some(l) = sortie.last_mut() {
+                    if let Some(p) = l.rfind(':') {
+                        l.truncate(p + 1);
+                        l.push(' ');
+                        l.push_str(MASQUE);
+                    }
+                }
+                self.suite = true;
+            }
         }
         // Ce qui, au début de la ligne, est la suite d'un secret coupé : déjà
         // masqué (`tete`), le reste de la ligne reprend le chemin ordinaire.
@@ -224,12 +238,16 @@ impl Etat {
             }
         }
         self.scalaire = scalaire_secret(brute);
+        self.entete_de_bloc_pleine = self.scalaire.is_some() && pleine;
         let netrc_ouvert = self.netrc;
         self.netrc = netrc_suite(ligne, netrc_ouvert);
         let (l, fin_jeton) = masquer_ligne(corps, netrc_ouvert);
         let sortie_ligne = format!("{tete}{l}");
-        self.suite = fin_jeton
-            || (pleine && (sortie_ligne.ends_with(MASQUE) || valeur_au_bout(corps, netrc_ouvert)));
+        // Un masque suivi seulement d'un guillemet (`'••••'`) peut aussi être
+        // coupé : le guillemet fermant faisait partie du mot de passe
+        // (`'OS+H…og'L?gj/`, banc des coupures).
+        let finit_masque = sortie_ligne.trim_end_matches(['"', '\'']).ends_with(MASQUE);
+        self.suite = fin_jeton || (pleine && (finit_masque || valeur_au_bout(corps, netrc_ouvert)));
         if self.url_attente.is_none() && pleine {
             self.url_attente = url_coupee(ligne).map(|deux| (1, deux));
         }
@@ -428,8 +446,17 @@ fn est_indicateur_de_bloc(valeur: &str) -> bool {
     let v = valeur.trim();
     let (indicateur, reste) = v.split_once(char::is_whitespace).unwrap_or((v, ""));
     let mut c = indicateur.chars();
+    // YAML : au plus un chiffre d'indentation (1 à 9) et un indicateur de
+    // fin (`+`, `-`). `>72` n'en est pas un : c'était un mot de passe coupé
+    // par le terminal, gardé en clair comme l'en-tête d'un bloc (banc des
+    // coupures).
+    let reste_ind: Vec<char> = indicateur.chars().skip(1).collect();
+    let chiffres = reste_ind.iter().filter(|x| x.is_ascii_digit()).count();
+    let fins = reste_ind.iter().filter(|x| matches!(x, '-' | '+')).count();
     matches!(c.next(), Some('|' | '>'))
-        && c.all(|x| matches!(x, '-' | '+' | '0'..='9'))
+        && c.all(|x| matches!(x, '-' | '+' | '1'..='9'))
+        && chiffres <= 1
+        && fins <= 1
         && (reste.trim().is_empty() || reste.trim_start().starts_with('#'))
 }
 
@@ -752,7 +779,32 @@ fn fin_de_valeur(
             if oct[k] == b'\\' {
                 k += 2;
             } else if oct[k] == premier {
-                return (k + 1, Some((premier as char, true)));
+                // Collé à la suite (`'a'b`, une seule valeur pour le shell,
+                // ou un guillemet qui faisait partie du mot de passe) : tout
+                // le mot part, banc des coupures.
+                let apres = k + 1;
+                // Un fermant de structure (`"}`, `",`) ne clôt la valeur que
+                // suivi d'une fin, d'un blanc ou d'une autre structure :
+                // `"…"}v9EK` est encore le mot de passe.
+                let structure = |c: &u8| matches!(c, b',' | b'}' | b']' | b';' | b')');
+                let fin_nette = |c: Option<&u8>| {
+                    c.is_none_or(|c| {
+                        c.is_ascii_whitespace()
+                            || structure(c)
+                            || matches!(c, b'"' | b'\'' | b'{' | b'[')
+                    })
+                };
+                let colle = oct.get(apres).is_some_and(|c| {
+                    !c.is_ascii_whitespace() && (!structure(c) || !fin_nette(oct.get(apres + 1)))
+                });
+                if colle {
+                    let fin = oct[apres..]
+                        .iter()
+                        .position(u8::is_ascii_whitespace)
+                        .map_or(oct.len(), |r| apres + r);
+                    return (fin, None);
+                }
+                return (apres, Some((premier as char, true)));
             } else {
                 k += 1;
             }

@@ -419,8 +419,18 @@ fn mot_de_passe_d_url_coupe() {
 fn la_suite_ne_mange_pas_la_prose() {
     let jeton = format!("ghp_{}", "x".repeat(36));
     let longue = format!("jeton affiché ici : {jeton}");
-    let sortie = masquer_sortie(&lignes(&[&longue, "Terminé.", "  indenté", "suite"]));
-    assert_eq!(sortie[1], "Terminé.");
+    // Arbitrage de la revue finale de la phase 2 : la suite d'une ligne
+    // pleine masquée perd tout son premier mot, même de la prose non ASCII ;
+    // le reste de la ligne et les lignes d'après restent intacts.
+    let sortie = masquer_sortie(&lignes(&[
+        &longue,
+        "Terminé. Rien à faire.",
+        "  indenté",
+        "suite",
+    ]));
+    assert_eq!(sortie[1], format!("{MASQUE} Rien à faire."));
+    assert_eq!(sortie[2], "  indenté");
+    assert_eq!(sortie[3], "suite");
     // Une ligne qui n'est pas pleine ne se prolonge pas.
     let sortie = masquer_sortie(&lignes(&["export TOKEN=abc", "ls"]));
     assert_eq!(sortie[1], "ls");
@@ -504,7 +514,10 @@ fn json_compact_coupe() {
     ]));
     aucun_reste(&sortie, &signature);
     aucun_reste(&sortie, &"a1".repeat(30));
-    assert!(sortie[1].contains("expires_in"), "{sortie:?}");
+    // Coût assumé de l'arbitrage (revue finale de la phase 2) : la suite
+    // d'un secret coupé masque tout son premier mot, et un JSON compact n'a
+    // pas de blanc. La ligne entière part.
+    assert_eq!(sortie[1], MASQUE, "{sortie:?}");
     // GitHub : les six derniers caractères sont un CRC, on les cache aussi.
     let fin = "Zq9".repeat(12);
     let sortie = masquer_sortie(&lignes(&[
@@ -512,7 +525,7 @@ fn json_compact_coupe() {
         &format!("{fin}\",\"expires_at\":\"2026-11-29T10:00:00Z\"}}"),
     ]));
     aucun_reste(&sortie, &fin);
-    assert!(sortie[1].contains("expires_at"), "{sortie:?}");
+    assert_eq!(sortie[1], MASQUE, "{sortie:?}");
     // La prose reste intacte.
     let sortie = masquer_sortie(&lignes(&[
         "{\"token\":\"ghs_Zq9Zq9",
@@ -842,5 +855,134 @@ fn le_recollage_ne_demasque_rien() {
         let sortie = masquer_sortie(&lignes(&[&avant, ligne]));
         assert!(!sortie[1].contains("hunter2"), "{avant:?} {sortie:?}");
         assert!(seule[0].contains(MASQUE));
+    }
+}
+
+/// Un générateur déterministe (xorshift) : le banc rejoue les mêmes mots de
+/// passe à chaque passage, un échec se reproduit.
+struct Alea(u64);
+
+impl Alea {
+    fn suivant(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// Un mot de passe de 12 à 31 caractères ASCII imprimables, sans blanc.
+    fn mot_de_passe(&mut self) -> String {
+        let n = 12 + usize::try_from(self.suivant() % 20).unwrap_or(0);
+        (0..n)
+            .map(|_| char::from(b'!' + u8::try_from(self.suivant() % 94).unwrap_or(0)))
+            .collect()
+    }
+}
+
+/// Les fuites d'un mot de passe coupé : chaque morceau de 3 caractères ou
+/// plus, de part et d'autre de la coupure, qui reste dans la ligne où il
+/// est, sans figurer dans le gabarit lui-même.
+fn fuites_a_la_coupure(gabarit: &str, mdp: &str) -> Vec<String> {
+    let texte = gabarit.replace("{P}", mdp);
+    let debut = gabarit.find("{P}").unwrap_or(0);
+    let sans = gabarit.replace("{P}", "");
+    let mut fuites = Vec::new();
+    for coupe in 1..mdp.len() {
+        // La ligne d'avant est pleine (40 colonnes au moins) : le terminal
+        // l'a coupée là.
+        let avant = format!("{:<40}{}", "", &texte[..debut + coupe]);
+        let apres = &texte[debut + coupe..];
+        let sortie = masquer_sortie(&lignes(&[&avant, apres]));
+        let (debut_mdp, fin_mdp) = (&mdp[..coupe], &mdp[coupe..]);
+        if debut_mdp.len() >= 3 && sortie[0].contains(debut_mdp) && !sans.contains(debut_mdp) {
+            fuites.push(format!("{gabarit} | {mdp} | {coupe} : {:?}", sortie[0]));
+        }
+        if fin_mdp.len() >= 3 && sortie[1].contains(fin_mdp) && !sans.contains(fin_mdp) {
+            fuites.push(format!("{gabarit} | {mdp} | {coupe} : {:?}", sortie[1]));
+        }
+    }
+    fuites
+}
+
+#[test]
+fn banc_des_coupures_aucun_mot_de_passe_ascii_ne_fuit() {
+    // Revue de la tâche 4 (tour 5), puis arbitrage : un mot de passe ASCII
+    // complet, coupé par le terminal, fuyait dans 15 à 20 % des coupures,
+    // parce que la suite du secret s'arrêtait au premier fermant (`"`, `)`,
+    // `;`…) qu'il contenait. La suite masque désormais tout le premier mot.
+    let gabarits = [
+        "ts=2026-11-29T10:00:00Z lvl=debug caller=auth.go:42 api_key={P} path=/v1",
+        "  password: {P}",
+        "  db_password: {P}  # prod",
+        "  813  sshpass -p {P} ssh root@srv",
+        "DB_PASSWORD={P}",
+        "export API_TOKEN={P} && make",
+        "+ mysql -uroot -\u{70}{P} -h db.exemple.fr -e 'select 1'",
+    ];
+    // Entre guillemets, le guillemet lui-même (et la barre oblique inverse
+    // en YAML) s'échappe : ces gabarits tirent des mots de passe sans eux.
+    let entre_guillemets = [
+        ("  password: \"{P}\"", "\"\\"),
+        ("DB_PASSWORD='{P}'", "'"),
+        ("{\"token\":\"{P}\",\"expires_in\":300}", "\"\\"),
+    ];
+    let mut alea = Alea(0x9e37_79b9_7f4a_7c15);
+    let mut fuites = Vec::new();
+    let mut essais = 0;
+    let tours = std::env::var("AVASH_BANC_COUPURES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(60);
+    for _ in 0..tours {
+        let mdp = alea.mot_de_passe();
+        for gabarit in gabarits {
+            essais += mdp.len() - 1;
+            fuites.extend(fuites_a_la_coupure(gabarit, &mdp));
+        }
+        for (gabarit, interdits) in entre_guillemets {
+            let mdp: String = mdp.chars().filter(|c| !interdits.contains(*c)).collect();
+            essais += mdp.len() - 1;
+            fuites.extend(fuites_a_la_coupure(gabarit, &mdp));
+        }
+    }
+    assert!(
+        fuites.is_empty(),
+        "{} fuites sur {essais} coupures, dont : {:#?}",
+        fuites.len(),
+        &fuites[..fuites.len().min(8)]
+    );
+}
+
+#[test]
+fn en_tete_de_cle_coupe_entre_deux_lignes() {
+    // Revue finale de la phase 2 : `-----BEGIN OPENSSH PRIV` puis `ATE
+    // KEY-----` n'ouvrait aucun bloc, et toute la clé passait en clair.
+    let entete = pem("BEGIN", "OPENSSH PRIVATE KEY");
+    let corps = format!("b3Blbn{}", "Nzc2gta2V5LXYx".repeat(4));
+    for coupe in 1..entete.len() {
+        let sortie = masquer_sortie(&lignes(&[
+            "$ cat ~/.ssh/id_ed25519",
+            &entete[..coupe],
+            &entete[coupe..],
+            &corps,
+            &pem("END", "OPENSSH PRIVATE KEY"),
+            "apres",
+        ]));
+        assert!(
+            sortie[1..5].iter().all(|l| l == MASQUE),
+            "{coupe} {sortie:?}"
+        );
+        assert_eq!(sortie[5], "apres", "{coupe} {sortie:?}");
+    }
+    let entete = "PuTTY-User-Key-File-3: ssh-ed25519";
+    for coupe in 1..entete.len() {
+        let sortie = masquer_sortie(&lignes(&[
+            &entete[..coupe],
+            &entete[coupe..],
+            "Encryption: none",
+            "Comment: poste",
+            "Public-Lines: 2",
+        ]));
+        assert!(sortie.iter().all(|l| l == MASQUE), "{coupe} {sortie:?}");
     }
 }
