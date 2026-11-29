@@ -36,8 +36,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   Ce que l'intégrité ne garantit pas, notamment face à qui détient aussi la
   clé, est écrit dans `SECURITY.md`.
 - **Les mots de passe tapés sans écho sont repérés** (`sudo`, `passwd`, une
-  invite « Password: ») et marqués dans le journal, pour que les documents de
-  la prochaine étape les masquent. C'est une heuristique qui préfère marquer
+  invite « Password: ») et marqués dans le journal, pour que la procédure et
+  la doc client les taisent. C'est une heuristique qui préfère marquer
   trop que pas assez ; ses faux positifs et faux négatifs connus sont décrits.
 - **La clé du journal se sauvegarde.** « Exporter la clé… » l'écrit chiffrée
   par une phrase de passe (Argon2id), « Importer une clé… » ajoute celles d'un
@@ -66,6 +66,55 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   bornant la mémoire du repérage des mots de passe, la cible a montré qu'un
   grand collage fait de lignes courtes laissait près de 2 Mo retenus par
   onglet jusqu'à sa fermeture : la place est désormais rendue.
+- **« Générer une doc » : une procédure, une doc client et un audit tirés du
+  journal des sessions**, sans IA et sans rien envoyer hors du poste
+  (Paramètres › Journal des sessions, ou la palette). On choisit une période,
+  les sessions de l'intervention (avec leur état d'intégrité), les documents
+  et leur langue, français ou anglais. Chaque document est un `.md` avec ses
+  images, une section par machine dans l'ordre de sa première activité, une
+  étape par commande avec sa sortie tronquée, et « Problèmes rencontrés » pour
+  un échec resté sans reprise ; une session tronquée ou altérée le dit en tête
+  de sa section. La procédure et la doc client retirent les fautes de frappe
+  suivies de leur correction et les doublons ; la doc client retire aussi les
+  commandes de pure consultation. La **procédure réutilisable** remplace
+  hôtes, adresses IP et utilisateurs par `<SERVER_1>`, `<IP_1>`, `<USER_1>`,
+  avec la table de correspondance en tête.
+- **Aucun mot de passe dans la procédure ni dans la doc client.** Une commande
+  dont la ligne touche un mot de passe tapé est retirée, et le repérage est
+  refait à la génération : un mot de passe tapé juste avant un plantage, dont
+  le verdict n'avait jamais été écrit, reste tu. Les secrets qu'une sortie
+  affiche (`cat .env`, `export GITHUB_TOKEN=…`, clés privées PEM, OpenSSH et
+  PuTTY, jetons connus, mots de passe d'URL, `.netrc`, y compris coupés par le
+  retour à la ligne du terminal) sont masqués. C'est une heuristique, qui en
+  fait trop plutôt que pas assez ; ses limites sont écrites dans
+  `SECURITY.md`. Avant la doc client, un **écran de relecture** montre chaque
+  élément qui va sortir, déjà masqué, et on retire d'un clic ce qui ne doit
+  pas sortir.
+- **L'audit garde tout, secrets compris, et ne sort que chiffré** : une
+  archive zip AES-256, protégée par une phrase de 16 caractères au moins ou
+  une phrase forte tirée au hasard, sans aucun fichier en clair sur le disque.
+- **Repères** : `Ctrl+Maj+M` dans un terminal demande le titre de l'étape qui
+  commence, et les documents rangent les étapes suivantes sous lui.
+- **Mentions de protection et de classification** selon l'IGI 1300 et
+  l'II 901 : Diffusion Restreinte par défaut pour la procédure et l'audit,
+  aucune pour la doc client, texte libre ou Spécial France au choix, en
+  timbres SVG. Secret et Très Secret, avec les champs de première page, ne
+  sont proposés qu'une fois le réglage « Timbres de classification » allumé,
+  après un rappel : réservés aux personnes autorisées, sur un système
+  homologué, ce que ni Avash ni ce poste ne sont. Un timbre ne protège rien
+  par lui-même.
+- **Trois cibles de fuzzing pour les documents** (`journal_doc_etapes`,
+  `journal_masquage`, `journal_doc_rendu`), avec leurs graines, et un
+  scénario bout en bout sur la session SSH réelle : faute corrigée, mot de
+  passe tapé sans écho, repère, puis procédure et doc client vérifiées.
+
+### Modifié
+
+- **Le journal des commandes lit les journaux de session.** Sa fenêtre
+  montre aussi les commandes des sessions enregistrées, sans jamais une
+  commande qui touche un mot de passe tapé ; l'interrupteur ne commande plus
+  que l'ancien journal en clair par jour, libellé comme tel, qui peut rester
+  coupé.
 
 ### Corrigé
 

@@ -19,7 +19,7 @@ seule application, qui lit votre `~/.ssh/config` tel quel.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-rapport-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2484%20verts-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2759%20verts-brightgreen.svg)](docs/qualite.md)
 [![Couverture](https://img.shields.io/badge/couverture-84%25%20des%20lignes-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20attrap%C3%A9s-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -43,7 +43,7 @@ seule application, qui lit votre `~/.ssh/config` tel quel.
 | **SFTP** | panneau de fichiers sur la session du terminal : parcourir, envoyer et télécharger fichiers ou dossiers entiers, reprendre un transfert coupé, file de transferts avec vitesse, copie d'un hôte à l'autre sans passer par le disque du poste |
 | **Série** | la console d'un commutateur, d'un routeur ou d'une carte dans un onglet de terminal, ports du poste détectés, vitesse au choix |
 | **Tunnels** | locaux (`-L`), distants (`-R`) et SOCKS (`-D`), avec leur état en direct |
-| **Organisation** | dossiers par glisser-déposer, étiquettes, recherche instantanée, palette de commandes, snippets, santé des hôtes, enregistrement de session, journal des commandes |
+| **Organisation** | dossiers par glisser-déposer, étiquettes, recherche instantanée, palette de commandes, snippets, santé des hôtes, enregistrement de session, journal des commandes, journal des sessions chiffré et documents d'intervention (procédure, doc client, audit) |
 | **Import** | PuTTY (fichiers ou registre) et MobaXterm, bureaux RDP et dossiers compris |
 | **Sécurité** | mots de passe dans le trousseau du système, clés d'hôte vérifiées en SSH **et** en RDP avant le moindre identifiant, aucune télémétrie |
 
@@ -191,11 +191,13 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   voyant sur chaque ligne.
 - **Enregistrement de session** au format asciicast v2, rejouable avec
   `asciinema play` ; la sortie, jamais les frappes.
-- **Journal des commandes** passées en SSH, coupé par défaut : la ligne telle
-  qu'elle était à l'écran quand elle est partie, donc jamais un mot de passe
-  tapé à une invite ; secrets écrits dans une commande masqués, recherche,
-  export, conservation réglable (90 jours par défaut). Les marqueurs OSC 133 du
-  shell distant, quand il les envoie, ajoutent le code de retour.
+- **Journal des commandes** passées en SSH, lu dans les journaux de session
+  (et dans l'ancien journal en clair par jour, coupé par défaut) : la ligne
+  telle qu'elle était à l'écran quand elle est partie, donc jamais un mot de
+  passe tapé à une invite ; secrets écrits dans une commande masqués,
+  recherche, export, conservation réglable (90 jours par défaut). Les
+  marqueurs OSC 133 du shell distant, quand il les envoie, ajoutent le code
+  de retour.
 - **Journal des sessions**, toujours actif : chaque session SSH et série est
   enregistrée sur le poste, sorties, frappes (mots de passe compris),
   commandes et codes de retour, dans un fichier **chiffré** (AES-256-GCM) et
@@ -204,9 +206,20 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   altérée ; un voyant sur chaque onglet dit qu'il est enregistré. La clé
   s'exporte et s'importe sous phrase de passe, la conservation se règle (un
   an par défaut), et une session s'exporte en asciicast, les frappes
-  seulement dans une archive zip chiffrée. C'est la première étape de la
-  documentation d'intervention (procédure, audit, doc client) ; ce qu'il
-  garde et ce qu'il garantit est dans [SECURITY.md](SECURITY.md).
+  seulement dans une archive zip chiffrée. Ce qu'il garde et ce qu'il
+  garantit est dans [SECURITY.md](SECURITY.md).
+- **Générer une doc** d'intervention à partir du journal des sessions, sans
+  IA et sans rien envoyer hors du poste : choisissez une période et ses
+  sessions, Avash écrit en Markdown une **procédure** (à refaire plus tard,
+  ou réutilisable sur une autre machine, noms et adresses remplacés par des
+  marques), une **doc client** relue élément par élément avant d'être écrite,
+  et un **audit** complet qui ne sort que dans une archive zip chiffrée. Les
+  fautes de frappe corrigées et les doublons sont retirés, un repère posé par
+  `Ctrl+Maj+M` ouvre une étape, et ni la procédure ni la doc client ne
+  portent un mot de passe tapé ou un secret affiché par le serveur (masquage
+  heuristique, limites écrites dans [SECURITY.md](SECURITY.md)). Mentions
+  Diffusion Restreinte, Spécial France ou texte libre ; Secret et Très Secret
+  derrière un réglage, selon l'IGI 1300.
 - **Accessible** : navigation complète au clavier, contrastes vérifiés par
   `axe-core` sur les deux thèmes.
 - **Les onglets de la dernière fois** : au lancement, l'accueil propose de
@@ -274,22 +287,22 @@ signaler une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**2484 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
+**2759 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
 conformité contre de vrais serveurs xrdp comprise) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 575 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 271 | commandes, magasin de sessions, clavier |
+| Cœur Rust et intégration contre un vrai sshd | 797 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 287 | commandes, magasin de sessions, clavier |
 | Processus RDP | 253 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements réels, fuzzing par mutation |
 | Serveurs de test | 33 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Paquets IronRDP et vnc-rs portés | 647 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Front (Vitest) | 612 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 93 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Front (Vitest) | 648 | logique pure, keysyms VNC, traductions |
+| Bout en bout (WebdriverIO) | 94 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 Plus `clippy` strict en debug et en release, ESLint, stylelint, knip, `cargo
 audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, le Scorecard de l'OpenSSF,
-seize cibles cargo-fuzz et un parc RDP en conteneurs. Une règle tient lieu de
+dix-neuf cibles cargo-fuzz et un parc RDP en conteneurs. Une règle tient lieu de
 discipline : **un nouveau test doit avoir été vu échouer.** Le détail, avec ce
 que chaque dispositif a réellement trouvé : [docs/qualite.md](docs/qualite.md).
 

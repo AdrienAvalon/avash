@@ -401,6 +401,15 @@ journal des commandes ») ; une connexion peut en être exclue, ou être la seul
 journalisée, par son menu. Un onglet journalisé porte un repère. Une console
 série ne l'est jamais.
 
+Depuis la phase 2 du journal de session, sa fenêtre lit **aussi** les
+commandes des journaux de session, toujours actifs et chiffrés (plus bas) :
+l'interrupteur ne commande plus que cet ancien journal en clair, un fichier
+par jour, qu'on peut laisser coupé. Ce que la fenêtre tire des sessions est
+déchiffré hors du fil de l'interface et passe par les mêmes règles que les
+documents : jamais les frappes, jamais une commande dont la ligne touche un
+secret tapé, et la commande comme le répertoire masqués avant d'atteindre
+la page.
+
 **Ce qui est noté** : la ligne de commande telle qu'elle était à l'écran quand
 elle est partie, avec l'heure, le libellé de la connexion et sa cible
 (`utilisateur@adresse:port`), et son code de retour quand le shell distant envoie
@@ -465,8 +474,9 @@ commande relue ne peut jouer ni séquence de terminal ni HTML.
 Depuis la phase 1 du journal de session (conception du 28 novembre 2026,
 `docs/superpowers/specs/2026-11-28-journal-de-session-design.md`), chaque
 session **SSH et série** est enregistrée sur le poste pour relire une
-intervention et, plus tard, en tirer une procédure, un audit ou une doc
-client. L'enregistrement est **toujours actif** (décision du mainteneur) :
+intervention et en tirer une procédure, un audit ou une doc client
+(phase 2, voir « Les documents tirés du journal » ci-dessous).
+L'enregistrement est **toujours actif** (décision du mainteneur) :
 il n'a pas d'interrupteur, et chaque onglet enregistré porte un voyant. Les
 bureaux RDP et VNC ne sont pas encore enregistrés (phase 3).
 
@@ -477,8 +487,8 @@ compris les mots de passe tapés à l'invite de `sudo`, de `passwd` ou d'un
 (`cmd`), leur code de retour (`exit`), les redimensionnements, l'ouverture
 (hôte, port ou débit, utilisateur, alias, empreinte de la clé d'hôte, version
 d'Avash, heure UTC et décalage local) et la fermeture. Un mot de passe repéré
-n'est pas retiré : il est **marqué** (`secret`, voir plus bas) pour que les
-documents de la phase 2 le masquent. Le journal est donc une donnée plus
+n'est pas retiré : il est **marqué** (`secret`, voir plus bas) pour que la
+procédure et la doc client le taisent. Le journal est donc une donnée plus
 sensible que le journal des commandes, et c'est pourquoi rien n'y est jamais
 écrit en clair.
 
@@ -694,8 +704,9 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   les serveurs SSH Windows (ConPTY), qui repeignent la ligne au lieu de
   l'écrire : une session vers Windows marque beaucoup de commandes.
 
-Ces marques ne masquent encore rien dans la phase 1 : elles serviront aux
-documents de la phase 2, et le journal garde de toute façon le texte, chiffré.
+Le journal lui-même ne masque rien : il garde le texte, chiffré. Ce sont
+les documents qui se servent de ces marques, et qui refont le repérage à la
+génération (voir « Les documents tirés du journal »).
 
 **L'export asciicast** (menu du terminal) relit le journal de l'onglet. Sans
 les frappes, il écrit un `.cast` **en clair** : tout ce qui s'est affiché y
@@ -717,6 +728,125 @@ presse-papiers du système (Windows, KDE Klipper) peut en garder une trace :
 désactivez-le, ou recopiez la phrase à la main. Les phrases de
 passe saisies arrivent elles aussi de la page, seul chemin qui existe, et
 sont aussitôt tenues dans des tampons effacés côté natif.
+
+### Les documents tirés du journal : procédure, doc client, audit
+
+Depuis la phase 2 du journal de session, la fenêtre « Générer une doc »
+(Paramètres › Journal des sessions, ou la palette) tire des sessions
+choisies sur une période trois documents en Markdown, sans intelligence
+artificielle et sans rien envoyer hors du poste. Une procédure et une doc
+client sont faites pour être remises à quelqu'un ; l'audit est la preuve
+complète. Le PDF viendra avec la phase 4 ; les bureaux RDP et VNC avec la
+phase 3.
+
+**Ce que chaque document contient.**
+
+- **Procédure** : une section par machine dans l'ordre de sa première
+  activité, une étape par commande (sous le repère posé par `Ctrl+Maj+M`
+  qui la précède), sa sortie tronquée à 20 lignes, le répertoire annoncé
+  par le serveur, et « Problèmes rencontrés » pour une commande en échec
+  sans reprise. Le nettoyage retire les fautes de frappe suivies de leur
+  correction et les doublons. En option, la **procédure réutilisable**
+  remplace les hôtes, alias, adresses IP et utilisateurs par `<SERVER_1>`,
+  `<IP_1>`, `<USER_1>`…, avec la table de correspondance en tête : cette
+  table remet dans le document les noms qu'elle remplace.
+- **Doc client** : le même nettoyage, sans les commandes de pure
+  consultation (`ls`, `cd`, `cat` sans redirection…), sorties tronquées à
+  5 lignes. Elle ne s'écrit qu'après l'écran de relecture (plus bas).
+- **Audit** : tout, dans l'ordre, sans nettoyage, **secrets en clair**
+  compris (les mots de passe tapés sont listés à part), sous un
+  avertissement en tête. Il ne sort que dans une archive chiffrée.
+
+Une session tronquée ou altérée reste dans les documents, signalée en tête
+de sa section : un document ne fait pas d'une session abîmée une session
+intacte.
+
+**Ce qui ne sort jamais de la procédure ni de la doc client**, fermé par
+défaut :
+
+- une commande dont la ligne touche un secret tapé. Les plages sont celles
+  du journal **et** celles que la génération recalcule en rejouant le
+  repérage sur les frappes et la sortie relues : un mot de passe tapé juste
+  avant un plantage, dont le verdict n'a jamais été écrit, est retiré quand
+  même. Une commande qui montre le texte d'un secret (réaffiché par
+  `history`) part aussi, et un faux positif du repérage retire une commande
+  légitime : c'est voulu ;
+- les secrets écrits dans une commande (règles du journal des commandes,
+  plus haut) et ceux qu'une sortie affiche : `NOM=valeur` et `nom: valeur`
+  quand le nom évoque un secret, jetons au format connu (GitHub, GitLab,
+  AWS, Slack, Stripe, Google, Vault, JWT…), blocs de clé privée PEM,
+  OpenSSH et PuTTY, en-têtes `Authorization`, mot de passe d'une URL,
+  `.netrc`, `.pgpass`, scalaires YAML d'un nom secret, y compris coupés par
+  le retour à la ligne du terminal. Le titre d'un repère et le répertoire
+  passent par les deux masques ; un repère dont le titre montre un secret
+  garde sa place, titre remplacé par « titre masqué ».
+
+**Le masquage est une heuristique, et il a des limites.** Il reconnaît des
+formes, pas une intention : un secret passé sans nom qui le désigne
+(argument positionnel, `echo motdepasse | sudo -S …`), un mot de passe dans
+un format maison, dans une langue que les noms ne couvrent pas, ou dans une
+commande entière passée entre guillemets à `ssh hôte '…'` ou `sh -c '…'`,
+peut rester en clair. Le texte que le serveur affiche (sortie, répertoire
+annoncé par OSC 7) n'est pas fiable : un serveur hostile peut cacher ou
+déguiser ce qu'il veut, et le répertoire n'est jamais employé comme chemin
+local, seulement affiché. Le masquage en fait trop plutôt que pas assez
+(`•••• saved to disk`), mais rien ne garantit qu'il prend tout.
+
+**L'écran de relecture est le dernier filet.** Avant la doc client, Avash
+montre chaque élément qui va sortir, étape, repère, répertoire et problème,
+**déjà masqué** : la page ne reçoit jamais rien d'autre. On en retire d'un
+clic ce qui ne doit pas sortir. Le natif refuse une doc client sans
+relecture, et refuse aussi si les sessions ont changé depuis l'aperçu relu
+(une session encore ouverte qui a écrit) : les éléments retirés pourraient
+alors viser d'autres étapes. La procédure, elle, ne passe pas par cet
+écran : relisez son `.md` avant de la remettre, il est fait pour être lu
+et retouché.
+
+**L'audit ne sort que chiffré.** Il est construit en mémoire et écrit dans
+une **archive zip AES-256 (WinZip AE-2)**, jamais dans un dossier, sans
+aucun fichier en clair sur le disque. La phrase de l'archive compte
+**16 caractères au moins**, ou c'est une **phrase forte** de 120 bits
+qu'Avash tire au hasard et montre une seule fois ; elle n'est jamais
+retenue. La raison est celle de l'export asciicast avec les frappes
+(plus haut) : ce format dérive sa clé par PBKDF2-HMAC-SHA1 à 1 000 tours,
+la phrase est la seule barrière. L'archive s'ouvre avec 7-Zip, PeaZip ou
+le gestionnaire d'archives de GNOME, pas avec l'Explorateur de Windows ni
+l'Utilitaire d'archive de macOS. L'audit n'a pas d'aperçu : rien de son
+contenu ne passe par la page.
+
+**L'écriture.** Les chemins viennent des boîtes natives, jamais de la page
+(contrat K13). La procédure et la doc client prennent chacune un dossier
+neuf sous le dossier choisi (`-2`, `-3`… si le nom est pris), leurs
+fichiers naissent par `create_new` en 0600 dans des répertoires 0700 :
+rien n'est jamais écrasé. Les noms sont assainis, et ceux des images ne
+peuvent sortir de `images/`. Les sessions sous clé éphémère ne se
+documentent que pendant le lancement qui les a écrites.
+
+**Les mentions de protection et de classification** suivent l'IGI 1300 du
+9 août 2021 (§ 7.1.2 et annexe 37) et l'II 901, appliquée aux fichiers
+bureautiques par le guide ANSSI-PG-075 : timbres en SVG, rouges, Spécial
+France en bleu, en tête du document et le niveau rappelé à la fin.
+**Diffusion Restreinte** est proposée par défaut pour la procédure et
+l'audit, aucune mention pour la doc client ; un texte libre (« Confidentiel
+client », TLP…) de 60 caractères au plus est rendu comme un timbre rouge.
+**Secret** et **Très Secret** ne sont proposés qu'une fois le réglage
+« Timbres de classification » allumé dans les Paramètres, après un rappel
+à confirmer : ces timbres sont réservés aux personnes autorisées, et une
+information classifiée ne se traite que sur un système homologué pour son
+niveau. **Avash et ce poste ne le sont pas.** Le natif refuse une
+classification tant que le réglage est éteint, quoi que la page envoie,
+et refuse un document qui cumulerait classification et protection ; un
+document classifié reçoit les champs de première page (échéance, autorité
+émettrice, auteur, date d'émission, numéro d'enregistrement, et en Très
+Secret exemplaire, nombre d'exemplaires et référence).
+
+**Une mention ne protège rien par elle-même.** Le timbre est une
+étiquette, pas un chiffrement ni un contrôle d'accès : le `.md` qui le
+porte se lit, se copie et se transmet comme n'importe quel fichier, et
+quiconque peut retirer l'image ou la ligne. Ce qui protège un document,
+c'est l'endroit où on le range et à qui on le remet ; un timbre de
+classification posé sur un poste non homologué ne rend pas ce poste apte
+à traiter l'information qu'il désigne.
 
 ### Les mots de passe ne traversent pas l'interface
 

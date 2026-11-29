@@ -41,7 +41,7 @@ défaut n'est pas livrée, même terminée.
 
 | Indicateur | Valeur au 11/09/2026 |
 |---|---|
-| Tests | 1132 Rust (474 cœur, 101 intégration, 271 interface, 253 processus RDP, 33 serveurs de test) · 647 dans les paquets IronRDP et vnc-rs portés · 612 front · 93 scénarios bout en bout dans 40 fichiers, tous en intégration continue, sous Linux et sous Windows (serveurs locaux compris depuis le 05/09/2026), et hors serveurs locaux sous macOS |
+| Tests | 1370 Rust (696 cœur, 101 intégration, 287 interface, 253 processus RDP, 33 serveurs de test) · 647 dans les paquets IronRDP et vnc-rs portés · 648 front · 94 scénarios bout en bout dans 41 fichiers, tous en intégration continue, sous Linux et sous Windows (serveurs locaux compris depuis le 05/09/2026), et hors serveurs locaux sous macOS |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage publiée 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes livrées | Linux (AppImage) et Windows (NSIS + portable), éprouvées sur machine réelle ; macOS (image disque) construite et testée en CI, pas encore éprouvée |
@@ -581,10 +581,18 @@ Par ordre de valeur décroissante :
        export asciicast, les frappes seulement dans un zip chiffré. Trois
        cibles de fuzzing (`journal_relire`, `journal_cles`,
        `journal_secrets_terminal`) ; garanties et limites dans `SECURITY.md`.
-    2. **Documents du terminal** : génération en `.md` de la procédure, de
-       l'audit et de la doc client, nettoyage, secrets masqués dans les
-       sorties, repères, procédure réutilisable, fenêtre « Générer une doc » ;
-       le journal des commandes passe sur le journal de session.
+    2. **Documents du terminal** — **fait** (29/11/2026) : génération en
+       `.md` de la procédure, de l'audit et de la doc client, une section par
+       machine, nettoyage (fautes corrigées, doublons, consultation pure),
+       secrets tapés recalculés à la génération et secrets masqués dans les
+       commandes et les sorties, repères (`Ctrl+Maj+M`), procédure
+       réutilisable, timbres de protection et de classification (IGI 1300,
+       II 901), fenêtre « Générer une doc » avec relecture avant la doc
+       client, audit dans une archive zip AES-256 seulement ; le journal des
+       commandes lit les journaux de session. Trois cibles de fuzzing
+       (`journal_doc_etapes`, `journal_masquage`, `journal_doc_rendu`), un
+       scénario bout en bout sur la session SSH réelle ; garanties et limites
+       du masquage dans `SECURITY.md`.
     3. **RDP, xrdp et VNC** : capture dans le processus RDP (touches, texte,
        clics, presse-papiers, captures d'écran intelligentes), garde-fous des
        frappes, relecture avant la doc client.
@@ -602,7 +610,7 @@ Ces mesures sont à relever à chaque version :
 | Indicateur | Aujourd'hui | Cap |
 |---|---|---|
 | Plateformes réellement livrées | 2, plus macOS construite mais non éprouvée | 3 éprouvées |
-| Scénarios bout en bout | 93 | en hausse à chaque fonctionnalité |
+| Scénarios bout en bout | 94 | en hausse à chaque fonctionnalité |
 | Couverture des tests | 84 % des lignes (cœur + interface), 81 % (processus RDP), unitaires et bout en bout confondus | en hausse à chaque version |
 | Latence à la frappe (SSH local) | 1 ms jusqu'à l'écho, 9 ms jusqu'à l'image (médianes, 22/11/2026, 0.14.0 ; 11 et 18 ms le 04/09/2026) | < 16 ms, tenue |
 | Régressions arrivées à l'utilisateur | — | zéro |
