@@ -840,6 +840,31 @@ que la suite touchait le trousseau réel du poste alors que l'isolation de
 `AVASH_TROUSSEAU=memoire` en même temps qu'`AVASH_HOME`. Un binaire publié ne la
 pose jamais : sans elle, le vrai trousseau du système reste seul en usage.
 
+### `AVASH_E2E_DOSSIER_DOC` : le dossier des documents pour la suite bout en bout
+
+« Générer une doc » écrit la procédure et la doc client dans un dossier
+choisi par une boîte native (contrat K13 : aucun chemin ne vient de la
+page), et aucun pilote WebDriver ne sait conduire cette boîte. Posée à un
+dossier absolu existant, la variable `AVASH_E2E_DOSSIER_DOC` la remplace :
+le document y prend son dossier neuf, sans écrasement, comme sous la boîte,
+et le journal de l'application note un avertissement à chaque usage. Elle
+n'existe que pour la suite bout en bout (`e2e/wdio.conf.js` la pose sur le
+bac à sable) ; un binaire publié la lit aussi, et ne doit jamais la voir
+posée. Ses bornes :
+
+- elle ne vaut **jamais pour l'audit**, dont l'archive chiffrée passe
+  toujours par sa boîte ;
+- une valeur vide, relative ou qui ne désigne pas un dossier existant est
+  refusée avec une erreur, plutôt que d'ouvrir la boîte en silence ;
+- ce qu'elle permet à un script de la page, une fois posée, se borne à
+  écrire une procédure ou une doc client, déjà masquées, dans ce dossier-là,
+  sans geste de l'utilisateur.
+
+Comme pour `AVASH_HOME` et `AVASH_TROUSSEAU`, qui peut poser une variable
+d'environnement au lancement d'Avash contrôle déjà le compte ; elle est
+écrite ici pour qu'un réglage de test oublié dans un lanceur ne passe pas
+inaperçu.
+
 ### Aucune télémétrie
 
 Avash **ne collecte et n'envoie aucune donnée d'usage**. Les seules connexions

@@ -94,7 +94,15 @@ VNC sur `35900` (`vnc.spec.js`, mot de passe `test`, image connue qui réagit
 aux entrées) et `35903`/`35904` (`vnc-tls`, VeNCrypt derrière son terminateur
 TLS).
 
-## Couverture (93 scénarios, 40 fichiers)
+« Générer une doc » écrit la procédure et la doc client dans un dossier que
+choisit une boîte native, qu'aucun pilote ne conduit : `ENV_APP` pose
+`AVASH_E2E_DOSSIER_DOC` sur `<bac à sable>/documents-e2e`, que `seedSandbox`
+recrée vide à chaque fichier, et l'application y écrit sans ouvrir la boîte.
+La variable ne vaut jamais pour l'audit, dont l'archive passe toujours par sa
+boîte ; un binaire publié la lit aussi et ne doit jamais la voir posée
+(`SECURITY.md`).
+
+## Couverture (94 scénarios, 41 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -130,6 +138,7 @@ TLS).
 | `collage.spec.js` | **copier-coller** sur la session SSH réelle : texte copié par un vrai geste, `Ctrl+Maj+V` puis « Coller » du menu collent une seule fois (lu dans le résultat d'un `echo`, fish redessinant sa ligne) et le terminal garde le focus |
 | `parametres.spec.js` | **paramètres** : la roue crantée ouvre la fenêtre (sans trousseau, la phrase du journal des sessions s'y pose, saisie deux fois, et l'onglet SSH ouvert ensuite a son voyant « enregistré »), la case de `Ctrl+C`/`Ctrl+V` s'active ; puis sur la session SSH réelle `Ctrl+V` colle une seule fois, `Ctrl+C` sans sélection interrompt toujours (`cat`), avec une sélection la copie |
 | `journal-commandes.spec.js` | **journal des commandes** sur la session SSH réelle : allumé à la palette, repère d'onglet, une commande notée, un secret lu sans écho (`read -s`) et une ligne précédée d'une espace jamais notés, ni dans la fenêtre ni sur le disque |
+| `journal-doc.spec.js` | **« Générer une doc »** sur la session SSH réelle (bash avec marqueurs OSC 133) : une commande, une faute de frappe (`127`) suivie de sa correction, un mot de passe tapé sans écho à l'invite `Password:` de `read -s`, un repère posé par `Ctrl+Maj+M` ; le journal des commandes montre la faute, puis la procédure et la doc client (relue) sortent sans le mot de passe ni la faute, avec le titre du repère, et la procédure porte son timbre Diffusion Restreinte (`images/timbre-1.svg`) |
 | `sante.spec.js`       | **santé des hôtes** : voyant vert sur le sshd local, rouge sur une adresse sans route, résultat retenu |
 | `import.spec.js`      | **import PuTTY** : sessions semées dans `.putty/sessions`, aperçu, application (hors Windows) |
 | `langue.spec.js`      | **langue** imposée par `AVASH_LANGUE`, bascule à la palette, retenue |

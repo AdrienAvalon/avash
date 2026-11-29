@@ -837,3 +837,38 @@ async fn sans_journal_de_session_la_fenetre_garde_les_anciens_fichiers_et_le_dit
     let json = serde_json::to_string(&f).unwrap();
     assert!(json.contains("\"sessions_indisponibles\":true"), "{json}");
 }
+
+/// `AVASH_E2E_DOSSIER_DOC` (tâche 10 de la phase 2) : la suite bout en bout
+/// remplace la boîte du dossier, qu'aucun pilote ne conduit. Jamais pour
+/// l'audit, dont l'archive passe toujours par la boîte ; une valeur relative,
+/// vide ou qui ne désigne pas un dossier est refusée plutôt que d'ouvrir la
+/// boîte en silence.
+#[test]
+fn le_dossier_de_la_suite_e2e_ne_vaut_que_pour_un_dossier_absolu_existant() {
+    use std::ffi::OsStr;
+    let g = with_ssh_config("");
+    let bac = g.dir.join("documents-e2e");
+    std::fs::create_dir_all(&bac).unwrap();
+    let absolu = bac.as_os_str();
+    assert!(matches!(cible_e2e(false, None), Ok(None)));
+    match cible_e2e(false, Some(absolu)) {
+        Ok(Some(Cible::Dossier(d))) => assert_eq!(d, bac),
+        _ => panic!("un dossier absolu existant doit être retenu"),
+    }
+    // L'audit ignore la variable : sa boîte s'ouvre quand même.
+    assert!(matches!(cible_e2e(true, Some(absolu)), Ok(None)));
+    let fichier = bac.join("un-fichier");
+    std::fs::write(&fichier, b"x").unwrap();
+    let absent = bac.join("absent");
+    for v in [
+        OsStr::new(""),
+        OsStr::new("relatif/dossier"),
+        fichier.as_os_str(),
+        absent.as_os_str(),
+    ] {
+        assert!(
+            matches!(cible_e2e(false, Some(v)), Err(ref e) if e == DOSSIER_E2E_INVALIDE),
+            "{v:?} accepté"
+        );
+    }
+}

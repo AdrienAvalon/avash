@@ -1,0 +1,231 @@
+// « Générer une doc » (journal de session, phase 2, 28 novembre 2026) sur la
+// session SSH réelle : une commande, une faute de frappe suivie de sa
+// correction, un mot de passe tapé sans écho à l'invite de `read -s`, un
+// repère posé par Ctrl+Maj+M, puis la procédure et la doc client tirées du
+// journal. Ce que la conception exige des deux documents : aucun mot de
+// passe, la faute retirée, le titre du repère, et le timbre Diffusion
+// Restreinte de la procédure (valeur par défaut, conception 6.14).
+//
+// La boîte native du dossier, qu'aucun pilote ne conduit, est remplacée par
+// le dossier du bac à sable que désigne AVASH_E2E_DOSSIER_DOC (wdio.conf.js,
+// SECURITY.md) ; l'audit, qui passe toujours par sa boîte, n'est pas joué
+// ici (ses garanties sont celles des tests de commands/journal_doc.rs).
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { attendreSessionLive, attendreShellCalme, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, sortiePty, taperDansLeTerminal } from "./helpers.js";
+
+const DOCUMENTS = join(process.env.AVASH_E2E_SANDBOX, "documents-e2e");
+// Un marqueur unique, sans deux caractères identiques consécutifs : la frappe
+// synthétique en perd parfois un (voir enregistrement.spec.js). Tout ce qui
+// est tapé dans ce scénario suit la même règle.
+const marqueur = (base) => `${base}-${String(Date.now()).replace(/(.)(?=\1)/g, "$1x")}`;
+// Le titre du repère, saisi dans un champ ordinaire.
+const TITRE_REPERE = "Étape de contrôle";
+
+/** Les lignes telles qu'un terminal les montre (voir journal-commandes.spec.js). */
+async function lignesAffichees() {
+  const brut = String(await browser.execute(() => window.__sortiePty ?? ""));
+  /* eslint-disable no-control-regex */
+  const nu = brut
+    .replace(/\x1b\][\s\S]*?(\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b[()][\s\S]|\x1b[=>78]/g, "");
+  /* eslint-enable no-control-regex */
+  return nu.split("\n").map((l) => l.split("\r").filter((m) => m.trim() !== "").at(-1)?.trim() ?? "");
+}
+
+/** Tape une ligne, l'envoie, et attend que le terminal affiche `attendu`
+ *  seul sur une ligne (le résultat, pas l'écho de la commande). */
+async function commande(ligne, attendu) {
+  await taperDansLeTerminal(ligne);
+  await browser.keys("Enter");
+  try {
+    await browser.waitUntil(async () => (await lignesAffichees()).includes(attendu), { timeout: 10000 });
+  } catch {
+    throw new Error(`« ${ligne} » n'a pas affiché « ${attendu} » ; le terminal montre : ${JSON.stringify((await lignesAffichees()).slice(-8))}`);
+  }
+}
+
+/** Tous les fichiers sous `dir`, chemin et contenu. */
+function fichiersSous(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n);
+    return statSync(p).isDirectory() ? fichiersSous(p) : [{ chemin: p, contenu: readFileSync(p, "utf8") }];
+  });
+}
+
+/** Le dossier d'un document (`…-procedure`, `…-client`) et son `.md`. */
+function documentEcrit(suffixe) {
+  const dossier = readdirSync(DOCUMENTS).find((n) => n.endsWith(`-${suffixe}`));
+  if (!dossier) return null;
+  const md = join(DOCUMENTS, dossier, `${dossier}.md`);
+  return { dossier: join(DOCUMENTS, dossier), md: existsSync(md) ? readFileSync(md, "utf8") : null };
+}
+
+// Les notifications, gardées après leur disparition : une génération refusée
+// le dit par l'une d'elles et par l'état de la fenêtre.
+async function retenirLesNotifications() {
+  await browser.execute(() => {
+    if (window.__toastsVus) return;
+    window.__toastsVus = [];
+    const zone = document.getElementById("toasts");
+    new MutationObserver(() => {
+      for (const t of zone.querySelectorAll(".toast")) {
+        if (!window.__toastsVus.includes(t.textContent)) window.__toastsVus.push(t.textContent);
+      }
+    }).observe(zone, { childList: true, subtree: true, characterData: true });
+  });
+}
+async function constat() {
+  const toasts = await browser.execute(() => window.__toastsVus ?? []);
+  const etat = await browser.execute(() => document.getElementById("jdoc-etat")?.textContent ?? "");
+  return `notifications : ${JSON.stringify(toasts)} ; état de la fenêtre : ${JSON.stringify(etat)} ; `
+    + `documents : ${JSON.stringify(fichiersSous(DOCUMENTS).map((f) => f.chemin))}`;
+}
+
+async function palette(recherche) {
+  await browser.keys(["Control", "Shift", "k"]);
+  const input = await $("#palette-input");
+  await input.waitForDisplayed({ timeout: 5000 });
+  await input.setValue(recherche);
+  await browser.waitUntil(async () => (await $$("#palette-results .item")).length > 0, { timeout: 5000 });
+  const [premier] = await $$("#palette-results .item");
+  const nom = await premier.getText();
+  if (!nom.toLowerCase().includes(recherche.toLowerCase())) {
+    throw new Error(`palette : « ${recherche} » donne d'abord « ${nom} »`);
+  }
+  await premier.click();
+}
+
+describe("Générer une doc (SSH)", () => {
+  it("tire du journal une procédure et une doc client sans mot de passe ni faute, avec le repère et le timbre", async () => {
+    await ecouterSortiePty();
+    await retenirLesNotifications();
+    await doubleCliquerHote("test-ssh");
+    await attendreSessionLive();
+    await attendreShellCalme();
+
+    // Un bash sans fichier de démarrage, le même partout (fish en local, bash
+    // sur la chaîne Linux, bash de Git sous Windows) : `HOME=/` écarte le
+    // ~/.bashrc de l'utilisateur sans `--norc`, dont les deux tirets se
+    // perdraient à la frappe. Les marqueurs OSC 133 donnent le code de
+    // retour, sans lequel le nettoyage ne sait pas qu'une commande a échoué
+    // ni qu'elle est une faute corrigée : `C` (PS0, bash 4.4 et plus) quand la
+    // commande part, `D;code` à l'invite suivante. Sans `C`, le code arrivait
+    // avant que le capteur n'ait lu la commande et se perdait (vu au premier
+    // essai de ce scénario). `$[7*19]` écrit 133 sans deux chiffres
+    // identiques à la suite.
+    await taperDansLeTerminal("exec env HOME=/ bash");
+    await browser.keys("Enter");
+    await attendreShellCalme();
+    await commande("PS0='\\e]$[7*19];C\\a'; PS1='\\[\\e]$[7*19];D;$?\\a\\]> '; echo pret", "pret");
+
+    const vue = marqueur("vue");
+    await commande(`echo ${vue}`, vue);
+
+    // Le repère ouvre l'étape suivante.
+    await browser.keys(["Control", "Shift", "m"]);
+    const titre = await $("#ask-input");
+    await titre.waitForDisplayed({ timeout: 5000 });
+    await titre.setValue(TITRE_REPERE);
+    await $("#ask-submit").click();
+    await $("#ask-modal").waitForDisplayed({ reverse: true, timeout: 5000 });
+    await browser.waitUntil(
+      () => browser.execute(() => (window.__toastsVus ?? []).some((t) => t.includes("Repère posé"))),
+      { timeout: 5000, timeoutMsg: "le repère n'a pas été posé" },
+    );
+
+    // Une faute de frappe (127), puis la commande juste : distance 2.
+    const juste = marqueur("juste");
+    await taperDansLeTerminal(`ehco ${juste}`);
+    await browser.keys("Enter");
+    await attendreShellCalme();
+    await commande(`echo ${juste}`, juste);
+
+    // Un mot de passe tapé sans écho, à une invite « Password: ». Les deux
+    // « s » de l'invite sont tapés séparés par un guillemet (règle de frappe
+    // ci-dessus) ; bash les recolle. La longueur relue dit que rien ne s'est
+    // perdu : un témoin amputé rendrait le contrôle d'absence sans objet.
+    const temoin = marqueur("Temoin-Mdp");
+    await taperDansLeTerminal("read -s -p Pas\"sword: \" x");
+    await browser.keys("Enter");
+    try {
+      await browser.waitUntil(async () => (await lignesAffichees()).some((l) => l.endsWith("Password:")), { timeout: 10000 });
+    } catch {
+      throw new Error(`l'invite « Password: » n'est pas venue ; le terminal montre : ${JSON.stringify((await lignesAffichees()).slice(-8))}`);
+    }
+    await browser.pause(300);
+    await taperDansLeTerminal(temoin);
+    await browser.keys("Enter");
+    await commande("echo lu-${#x}", `lu-${temoin.length}`);
+    expect(await sortiePty()).not.toContain(temoin);
+
+    // L'onglet fermé, la session finit « intacte », verdicts écrits.
+    await fermerOngletActif({ vivant: true });
+
+    // La faute est bien dans le journal, hors de toute plage secrète : le
+    // journal des commandes, qui lit les mêmes sessions, la montre. Son
+    // absence des documents tient donc au nettoyage, et à rien d'autre.
+    await palette("Journal des commandes");
+    let journalLu = "";
+    try {
+      await browser.waitUntil(async () => {
+        journalLu = await browser.execute(() => document.getElementById("journal-liste").textContent);
+        return journalLu.includes(`ehco ${juste}`) && journalLu.includes(`echo ${juste}`);
+      }, { timeout: 10000 });
+    } catch {
+      throw new Error(`la faute et sa correction ne sont pas dans le journal des commandes : ${JSON.stringify(journalLu)}`);
+    }
+    expect(journalLu).not.toContain(temoin);
+    await browser.keys("Escape");
+    await browser.waitUntil(
+      () => browser.execute(() => !document.getElementById("journal-modal").classList.contains("open")),
+      { timeout: 5000, timeoutMsg: "Échap n'a pas fermé le journal des commandes" },
+    );
+
+    await palette("Générer une doc");
+    await $("#jdoc-modal.open").waitForDisplayed({ timeout: 5000 });
+    await browser.waitUntil(async () => (await $$("#jdoc-sessions input[type=checkbox]")).length > 0,
+      { timeout: 10000, timeoutMsg: `aucune session du jour dans la fenêtre ; ${await constat()}` });
+    const cocher = async (id, oui) => {
+      const c = await $(`#${id}`);
+      if ((await c.isSelected()) !== oui) await c.click();
+    };
+    await cocher("jdoc-procedure", true);
+    await cocher("jdoc-client", true);
+    await cocher("jdoc-audit", false);
+    await $("#jdoc-generer").click();
+
+    // La relecture de la doc client : secrets déjà masqués, repère compris.
+    await $("#jdoc-relecture-modal.open").waitForDisplayed({ timeout: 15000, timeoutMsg: `la relecture n'est pas venue ; ${await constat()}` });
+    const relu = await browser.execute(() => document.getElementById("jdoc-relecture-liste").textContent);
+    expect(relu).not.toContain(temoin);
+    expect(relu).toContain(TITRE_REPERE);
+    await $("#jdoc-relecture-ok").click();
+
+    try {
+      await browser.waitUntil(() => documentEcrit("procedure")?.md && documentEcrit("client")?.md, { timeout: 15000 });
+    } catch {
+      throw new Error(`les deux documents ne sont pas écrits ; ${await constat()}`);
+    }
+    const procedure = documentEcrit("procedure");
+    const client = documentEcrit("client");
+
+    // Aucun fichier écrit ne porte le mot de passe, images comprises.
+    for (const f of fichiersSous(DOCUMENTS)) expect(f.contenu).not.toContain(temoin);
+    for (const md of [procedure.md, client.md]) {
+      expect(md).not.toContain(`ehco ${juste}`);
+      expect(md).toContain(`echo ${juste}`);
+      expect(md).toContain(TITRE_REPERE);
+    }
+    expect(procedure.md).toContain(`echo ${vue}`);
+    // Le timbre Diffusion Restreinte, image SVG référencée par la procédure.
+    expect(procedure.md).toContain("](images/timbre-1.svg)");
+    const timbre = join(procedure.dossier, "images", "timbre-1.svg");
+    expect(existsSync(timbre)).toBe(true);
+    expect(readFileSync(timbre, "utf8")).toContain("DIFFUSION RESTREINTE");
+
+    await browser.keys("Escape");
+  });
+});
