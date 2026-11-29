@@ -338,10 +338,24 @@ describe("Générer une doc (SSH)", () => {
         const options = { profil: "procedure", langue: "fr", protection: "aucune" };
         const a = await inv("journal_doc_apercu", { ids: enCours, options }).catch((e) => String(e));
         const j = await inv("journal_lister", { jours: 1 }).catch((e) => String(e));
+        // Le numéro de session d'une entrée du journal des commandes
+        // (FNV-1a de l'identifiant, commandes.rs) : sépare les commandes lues
+        // dans le fichier de la session en cours de celles de l'ancien
+        // journal en clair.
+        const fnv = (id) => {
+          let h = 0xcbf29ce484222325n;
+          for (const c of new TextEncoder().encode(id)) h = ((h ^ BigInt(c)) * 0x100000001b3n) & 0xffffffffffffffffn;
+          return h;
+        };
+        // Le numéro arrive en nombre JSON, arrondi au double : on compare
+        // l'arrondi.
+        const numeros = enCours.map((id) => Number(fnv(id)));
         return {
           enCours,
           apercu: typeof a === "string" ? a : a.elements.map((e) => `${e.genre}:${e.commande}`),
-          journal: typeof j === "string" ? j : j.entrees.map((e) => e.commande),
+          journal: typeof j === "string" ? j : j.entrees.map((e) => `${numeros.includes(e.s) ? "EN-COURS" : e.s}:${e.code ?? "-"}:${e.commande}`),
+          sessions: l.sessions.map((x) => `${x.id}:${x.etat}:${x.fin_ms ?? "-"}`),
+          ancienJournal: Object.keys(localStorage).filter((k) => k.includes("journal")).map((k) => `${k}=${localStorage.getItem(k)}`),
         };
       });
       throw new Error(`« echo ${ouverte} » absente de la procédure ; capteurs : ${JSON.stringify(capteurs)} ; sessions : ${JSON.stringify(liste)} ; cœur : ${JSON.stringify(coeur)} ; procédure : ${md}`);
