@@ -900,7 +900,10 @@ async fn une_session_ouverte_est_videe_avant_l_apercu_et_dite_en_cours() {
         maintenant_ms() + 60_000,
         maintenant_ms() + 3_600_000,
         None,
-        en_cours.clone(),
+        {
+            let e = en_cours.clone();
+            move || e
+        },
     )
     .await
     .unwrap();

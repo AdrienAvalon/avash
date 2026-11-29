@@ -424,7 +424,8 @@ fn option_sans_valeur_secrete(nom: &str) -> bool {
 /// sortie ne coupe pas aux opérateurs : un mot de passe affiché n'y est pas
 /// entre guillemets, et `-p 3)1#p;L,?b` coupé au `;` laissait `L,?b` en
 /// clair (banc des coupures) ; le mot entier est masqué, fermé par défaut.
-fn mots(commande: &str, prose: bool) -> Vec<(usize, usize)> {
+fn mots(commande: &str, lecture: Lecture) -> Vec<(usize, usize)> {
+    let (prose, operateurs) = (lecture != Lecture::Shell, lecture != Lecture::Prose);
     let mut v = Vec::new();
     let mut debut: Option<usize> = None;
     let mut guillemet: Option<char> = None;
@@ -445,10 +446,14 @@ fn mots(commande: &str, prose: bool) -> Vec<(usize, usize)> {
             }
             (Some(g), c) if c == g => guillemet = None,
             (Some(_), _) => {}
+            // Après un `=` du même mot (`PASS=a'b c'`), l'apostrophe est une
+            // vraie chaîne : la règle de prose la laissait ouverte sur la
+            // fin du mot de passe (vague 2 de la revue finale).
             (None, '\'')
                 if prose
                     && avant.is_some_and(char::is_alphanumeric)
-                    && iter.peek().is_some_and(|&(_, d)| d.is_alphanumeric()) =>
+                    && iter.peek().is_some_and(|&(_, d)| d.is_alphanumeric())
+                    && !debut.is_some_and(|d| commande[d..i].contains('=')) =>
             {
                 debut.get_or_insert(i);
             }
@@ -456,7 +461,7 @@ fn mots(commande: &str, prose: bool) -> Vec<(usize, usize)> {
                 guillemet = Some(c);
                 debut.get_or_insert(i);
             }
-            (None, ';' | '&' | '|' | '<' | '>') if !prose => {
+            (None, ';' | '&' | '|' | '<' | '>') if operateurs => {
                 // Un mot fait seulement de chiffres devant `<` ou `>` est le
                 // descripteur de la redirection (`2>`), comme pour bash.
                 let depart = match debut.take() {
@@ -546,8 +551,11 @@ fn affectation_secrete(mot: &str, brut: &str) -> Option<String> {
 /// `-h`, `--host=db.exemple.fr`, `-uroot` : un mot qui ressemble à une
 /// option, pas à un mot de passe à symboles.
 fn allure_d_option(brut: &str) -> bool {
+    // La première lettre après les tirets : `-6…` d'un jeton coupé juste
+    // après `-6` passait pour une option (vague 2 de la revue finale).
     brut.strip_prefix('-').is_some_and(|r| {
-        !r.is_empty()
+        r.trim_start_matches('-')
+            .starts_with(|c: char| c.is_ascii_alphabetic())
             && r.chars().all(|c| {
                 c.is_ascii_alphanumeric() || matches!(c, '-' | '=' | '_' | '.' | '/' | ':')
             })
@@ -678,61 +686,205 @@ const LANCEURS: &[&str] = &[
 /// quadratique.
 const PROFONDEUR_MAX: usize = 4;
 
-/// La chaîne entre guillemets `mot`, passée à un [`LANCEURS`] du segment,
-/// masquée comme une commande.
+/// Le mot `mot`, passé à un [`LANCEURS`] du segment et qui porte des
+/// guillemets, masqué comme une commande. Une chaîne simple (`'…'`, ou
+/// `"…"` sans échappement) se masque en place. Sinon, on lit la **valeur du
+/// mot pour le shell** ([`valeur_shell`] : segments collés `'a'"b"c`,
+/// `'\''`, `$'…'`, guillemet ouvert en milieu de mot ou jamais fermé) ; si
+/// elle cache quelque chose, le mot entier est masqué (fermé par défaut,
+/// faute de pouvoir remettre les guillemets à leur place). La revue adverse
+/// de la vague 2 lisait sept formes qui passaient : la récursion regardait le
+/// texte brut.
 fn masquer_chaine_de_commande(
     mot: &str,
     segment: &[String],
     prose: bool,
     profondeur: usize,
 ) -> Option<String> {
-    let q = mot.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-    if mot.len() < 2 || !mot.ends_with(q) || !segment.iter().any(|p| LANCEURS.contains(&p.as_str()))
-    {
+    if !mot.contains(['\'', '"']) || !segment.iter().any(|p| LANCEURS.contains(&p.as_str())) {
         return None;
     }
-    let dedans = &mot[1..mot.len() - 1];
     if profondeur >= PROFONDEUR_MAX {
         return Some(masquer_valeur(mot));
     }
-    // Entre guillemets doubles, `\"` et `\\` sont des échappements : la
-    // commande exécutée est la chaîne sans eux (`bash -c "ssh h \"mysql
-    // -pX\""`). On masque cette forme-là ; si elle cache quelque chose, la
-    // chaîne entière est masquée, faute de pouvoir remettre les échappements
-    // à leur place.
-    if q == '"' && dedans.contains('\\') {
-        let mut nu = String::with_capacity(dedans.len());
-        let mut car = dedans.chars();
-        while let Some(c) = car.next() {
-            match (c, car.clone().next()) {
-                ('\\', Some(d @ ('"' | '\\' | '$' | '`'))) => {
-                    nu.push(d);
-                    car.next();
-                }
-                _ => nu.push(c),
-            }
+    let q = mot.chars().next().filter(|c| matches!(c, '\'' | '"'));
+    if let Some(q) = q {
+        let dedans = mot.get(1..mot.len() - 1).unwrap_or("");
+        let simple = mot.len() >= 2
+            && mot.ends_with(q)
+            && !dedans.contains(q)
+            && !(q == '"' && dedans.contains('\\'));
+        if simple {
+            let m = masquer(dedans, prose, profondeur + 1);
+            return (m != dedans).then(|| format!("{q}{m}{q}"));
         }
-        return (masquer(&nu, prose, profondeur + 1) != nu).then(|| masquer_valeur(mot));
     }
-    let m = masquer(dedans, prose, profondeur + 1);
-    (m != dedans).then(|| format!("{q}{m}{q}"))
+    let valeur = valeur_shell(mot);
+    (masquer(&valeur, prose, profondeur + 1) != valeur).then(|| masquer_valeur(mot))
+}
+
+/// La valeur d'un mot pour le shell : guillemets simples littéraux,
+/// guillemets doubles avec `\"`, `\\`, `\$`, `` \` ``, `$'…'` à la manière de
+/// bash (`\n`, `\t`, `\'`, `\\`), barre oblique inverse hors guillemets. Un
+/// guillemet jamais fermé court jusqu'au bout du mot.
+fn valeur_shell(mot: &str) -> String {
+    let mut v = String::with_capacity(mot.len());
+    let mut it = mot.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => v.extend(it.next()),
+            '\'' => {
+                for d in it.by_ref() {
+                    if d == '\'' {
+                        break;
+                    }
+                    v.push(d);
+                }
+            }
+            '"' => {
+                while let Some(d) = it.next() {
+                    match d {
+                        '"' => break,
+                        '\\' if it
+                            .peek()
+                            .is_some_and(|e| matches!(e, '"' | '\\' | '$' | '`')) =>
+                        {
+                            v.extend(it.next());
+                        }
+                        _ => v.push(d),
+                    }
+                }
+            }
+            '$' if it.peek() == Some(&'\'') => {
+                it.next();
+                while let Some(d) = it.next() {
+                    match d {
+                        '\'' => break,
+                        '\\' => match it.next() {
+                            Some('n') => v.push('\n'),
+                            Some('t') => v.push('\t'),
+                            Some(e) => v.push(e),
+                            None => {}
+                        },
+                        _ => v.push(d),
+                    }
+                }
+            }
+            _ => v.push(c),
+        }
+    }
+    v
+}
+
+/// Le guillemet que le mot laisse ouvert, s'il y en a un (même règles que
+/// [`valeur_shell`]).
+fn guillemet_laisse_ouvert(mot: &str) -> Option<char> {
+    let mut ouvert: Option<char> = None;
+    let mut it = mot.chars().peekable();
+    while let Some(c) = it.next() {
+        match (ouvert, c) {
+            (None | Some('"' | '$'), '\\') => {
+                it.next();
+            }
+            (None, '$') if it.peek() == Some(&'\'') => {
+                it.next();
+                ouvert = Some('$');
+            }
+            (None, '\'' | '"') => ouvert = Some(c),
+            (Some('$'), '\'') => ouvert = None,
+            (Some(q), d) if q == d => ouvert = None,
+            _ => {}
+        }
+    }
+    ouvert.map(|q| if q == '$' { '\'' } else { q })
+}
+
+/// Le guillemet qu'une ligne laisse ouvert à sa fin (lecture du shell), et si
+/// un [`LANCEURS`] le précède dans son segment : une ligne d'historique ou de
+/// `set -x` coupée par le terminal (`ssh h 'mysql` puis ` -pX'`) ou un mot de
+/// passe entre guillemets à espaces coupé (`password: "correct ho`). Les
+/// documents masquent la suite jusqu'au guillemet fermant (vague 2 de la
+/// revue finale).
+#[must_use]
+pub fn guillemet_ouvert(ligne: &str) -> Option<(char, bool)> {
+    let mut segment: Vec<String> = Vec::new();
+    for (d, f) in mots(ligne, Lecture::Shell) {
+        let mot = &ligne[d..f];
+        if matches!(mot, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&") {
+            segment.clear();
+            continue;
+        }
+        if let Some(q) = guillemet_laisse_ouvert(mot) {
+            return Some((q, segment.iter().any(|p| LANCEURS.contains(&p.as_str()))));
+        }
+        let brut = nu(mot);
+        pousser_programme(&mut segment, brut);
+    }
+    None
+}
+
+/// Note le programme que nomme `brut` dans le segment : un mot qui n'est ni
+/// une option ni une affectation, ou le programme derrière l'affectation
+/// d'un chemin en tête de segment.
+fn pousser_programme(segment: &mut Vec<String>, brut: &str) {
+    if brut.starts_with('-') {
+        return;
+    }
+    if let Some(p) = programme_d_affectation(brut, segment.is_empty()) {
+        segment.push(p);
+    } else if !brut.contains('=') {
+        segment.push(brut.rsplit('/').next().unwrap_or(brut).to_ascii_lowercase());
+    }
+}
+
+/// `COMMAND=/usr/bin/mysql` en tête de segment (journal de `sudo`) : le
+/// programme derrière l'affectation d'un chemin (vague 2 de la revue finale).
+fn programme_d_affectation(brut: &str, en_tete: bool) -> Option<String> {
+    let (nom, valeur) = brut.split_once('=')?;
+    let nom_ok = !nom.is_empty()
+        && nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !nom.starts_with(|c: char| c.is_ascii_digit());
+    (en_tete && nom_ok && valeur.starts_with('/')).then(|| {
+        valeur
+            .rsplit('/')
+            .next()
+            .unwrap_or(valeur)
+            .to_ascii_lowercase()
+    })
+}
+
+/// Les lectures d'une ligne : celle du shell (apostrophes = chaînes, coupure
+/// aux opérateurs), la prose (apostrophe entre deux lettres = texte, pas de
+/// coupure : un mot de passe affiché n'est pas entre guillemets), et la prose
+/// coupée aux opérateurs (`it's down;mysql -pX` : ni le shell, qui ouvre une
+/// chaîne à l'apostrophe, ni la prose, qui lit `down;mysql`, ne voyaient le
+/// programme ; vague 2 de la revue finale).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lecture {
+    Shell,
+    Prose,
+    ProseAuxOperateurs,
 }
 
 fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
-    let shell = plages_masquees(commande, false, profondeur);
+    let shell = plages_masquees(commande, Lecture::Shell, profondeur);
     if !prose {
         return recoudre(commande, shell);
     }
-    let lue_en_prose = plages_masquees(commande, true, profondeur);
-    if lue_en_prose == shell {
-        return recoudre(commande, shell);
+    let mut union = shell;
+    for lecture in [Lecture::Prose, Lecture::ProseAuxOperateurs] {
+        let autre = plages_masquees(commande, lecture, profondeur);
+        if autre != union {
+            union = union_des_plages(union, autre);
+        }
     }
-    recoudre(commande, union_des_plages(lue_en_prose, shell))
+    recoudre(commande, union)
 }
 
 /// Les plages de `commande` à remplacer, et leur remplacement, dans l'ordre.
-fn plages_masquees(commande: &str, prose: bool, profondeur: usize) -> Vec<Plage> {
-    let positions = mots(commande, prose);
+fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<Plage> {
+    let prose = lecture != Lecture::Shell;
+    let positions = mots(commande, lecture);
     let textes: Vec<&str> = positions.iter().map(|&(d, f)| &commande[d..f]).collect();
     let mut remplacements: Vec<Option<String>> = vec![None; textes.len()];
     // Les programmes vus dans le segment en cours (jusqu'au prochain `|`, `;`,
@@ -784,9 +936,7 @@ fn plages_masquees(commande: &str, prose: bool, profondeur: usize) -> Vec<Plage>
             remplacements[i] = Some(m);
             continue;
         }
-        if !brut.starts_with('-') && !brut.contains('=') {
-            segment.push(brut.rsplit('/').next().unwrap_or(brut).to_ascii_lowercase());
-        }
+        pousser_programme(&mut segment, brut);
         let curl = dans(&segment, &["curl"]);
         // Options longues : `--password=x`, `--password x`, `--user u:p`.
         if let Some(option) = brut.strip_prefix("--") {

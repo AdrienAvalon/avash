@@ -166,7 +166,9 @@ function afficherSessions(): void {
 /** Le numéro de la dernière lecture demandée : deux changements de période
  *  rapprochés ne laissent pas la réponse la plus lente écraser la plus
  *  récente. */
-let lecture = 0;
+// Parti de l'heure du chargement : le cœur garde le plus grand numéro vu, et
+// une page rechargée ne doit pas repartir sous lui (vague 2).
+let lecture = Date.now();
 
 /** Relit les sessions de la période choisie. */
 export async function chargerSessions(): Promise<void> {
@@ -210,6 +212,17 @@ function majMentions(): void {
   $("jdoc-protection-texte-ligne").hidden = niveau !== "" || choix("jdoc-protection").value !== "libre";
   caseA("jdoc-reutilisable").disabled = !caseA("jdoc-procedure").checked;
   caseA("jdoc-relire-procedure").disabled = !caseA("jdoc-procedure").checked;
+  // « Spécial France » complète une classification ou la Diffusion
+  // Restreinte (IGI 1300) : la case se désactive, en le disant, quand aucun
+  // document coché ne peut le porter (vague 2 de la revue finale ; la page
+  // le décochait avant sans rien dire).
+  const choixProtection = choix("jdoc-protection").value;
+  const permis = niveau !== "" || choixProtection === "diffusion_restreinte"
+    || (choixProtection === "defaut" && (caseA("jdoc-procedure").checked || caseA("jdoc-audit").checked));
+  const sf = caseA("jdoc-special-france");
+  sf.disabled = !permis;
+  if (!permis) sf.checked = false;
+  sf.title = permis ? "" : t("jdoc-special-france-interdit");
 }
 
 function nombreOuNull(id: string): number | null {
@@ -471,7 +484,7 @@ export function brancherGenerationDoc(): void {
   $("jdoc-generer").addEventListener("click", () => void generer());
   champ("jdoc-de").addEventListener("change", () => void chargerSessions());
   champ("jdoc-a").addEventListener("change", () => void chargerSessions());
-  for (const id of ["jdoc-protection", "jdoc-classification", "jdoc-procedure"]) $(id).addEventListener("change", majMentions);
+  for (const id of ["jdoc-protection", "jdoc-classification", "jdoc-procedure", "jdoc-audit"]) $(id).addEventListener("change", majMentions);
   $("jdoc-relecture-ok").addEventListener("click", () => fermerRelecture(retenus()));
   $("jdoc-relecture-annuler").addEventListener("click", () => fermerRelecture(null));
   window.addEventListener(

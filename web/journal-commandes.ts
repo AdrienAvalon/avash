@@ -196,7 +196,9 @@ let anciensFichiers = false;
 /** Le numéro de la dernière lecture demandée : rouvrir la fenêtre pendant
  *  une lecture longue ne laisse pas l'ancienne réponse écraser la nouvelle,
  *  et le cœur arrête l'ancienne lecture (revue finale de la phase 2). */
-let lecture = 0;
+// Parti de l'heure du chargement : le cœur garde le plus grand numéro vu, et
+// une page rechargée ne doit pas repartir sous lui (vague 2).
+let lecture = Date.now();
 
 function rendreEtat() {
   const actif = journalGlobal();

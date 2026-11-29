@@ -109,7 +109,7 @@ export const ENV_APP = {
   // trousseau simulé en mémoire meurt avec l'application. Un fichier de
   // scénarios qui a besoin d'un autre mode (la panne, pour la phrase du
   // journal) le déclare dans TROUSSEAU_DES_SPECS, jamais en retirant cette
-  // ligne ; la garde scripts/tests/e2e-trousseau-isole.sh y veille.
+  // ligne ; la garde scripts/tests/e2e-trousseau-isole.mjs y veille.
   AVASH_TROUSSEAU: "memoire",
   // Surtout pas WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ici : l'application
   // retire toute valeur héritée, et n'en a pas besoin — le serveur embarqué

@@ -503,6 +503,20 @@ describe("fenêtre « Générer une doc »", () => {
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Procédure abandonnée"), "info");
   });
 
+  it("« Spécial France » se désactive, en le disant, quand aucun document coché ne peut le porter", async () => {
+    // Vague 2 de la revue finale : la page le décochait sans rien dire.
+    await ouvrir();
+    caseA("jdoc-procedure").checked = false;
+    caseA("jdoc-client").checked = true;
+    caseA("jdoc-procedure").dispatchEvent(new Event("change"));
+    const sf = caseA("jdoc-special-france");
+    expect(sf.disabled).toBe(true);
+    expect(sf.title).toContain("Diffusion Restreinte");
+    ($("jdoc-protection") as HTMLSelectElement).value = "diffusion_restreinte";
+    $("jdoc-protection").dispatchEvent(new Event("change"));
+    expect(sf.disabled).toBe(false);
+  });
+
   it("« Spécial France » ne part qu'avec une classification ou la Diffusion Restreinte", async () => {
     // Décision du contrôleur (revue finale de la phase 2) : seul, le cœur le
     // refuse ; la doc client, sans mention par défaut, s'en passe.

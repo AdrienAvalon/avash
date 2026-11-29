@@ -1,0 +1,8 @@
+  42  ssh h 'mysql
+ -pXXXX' && ls
+Nov 29 h sudo: ada : TTY=pts/0 ; PWD=/root ; USER=root ; COMMAND=/usr/bin/mysql -pXXXX
+it's down;mysql -pXXXX
+won't work|mysql -pXXXX
+can't: PASS=a'b XXXX'
+  password: "correct ho
+rse battery staple" # prod
