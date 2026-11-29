@@ -781,53 +781,74 @@ fn valeur_shell(mot: &str) -> String {
 
 /// Le guillemet que le mot laisse ouvert, s'il y en a un (même règles que
 /// [`valeur_shell`]).
-fn guillemet_laisse_ouvert(mot: &str) -> Option<char> {
-    let mut ouvert: Option<char> = None;
-    let mut it = mot.chars().peekable();
-    while let Some(c) = it.next() {
-        match (ouvert, c) {
+fn guillemet_laisse_ouvert(mot: &str) -> Option<(char, usize)> {
+    let mut ouvert: Option<(char, usize)> = None;
+    let mut it = mot.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        match (ouvert.map(|o| o.0), c) {
             (None | Some('"' | '$'), '\\') => {
                 it.next();
             }
-            (None, '$') if it.peek() == Some(&'\'') => {
+            (None, '$') if it.peek().is_some_and(|&(_, d)| d == '\'') => {
                 it.next();
-                ouvert = Some('$');
+                ouvert = Some(('$', i));
             }
-            (None, '\'' | '"') => ouvert = Some(c),
+            (None, '\'' | '"') => ouvert = Some((c, i)),
             (Some('$'), '\'') => ouvert = None,
             (Some(q), d) if q == d => ouvert = None,
             _ => {}
         }
     }
-    ouvert.map(|q| if q == '$' { '\'' } else { q })
+    ouvert.map(|(q, i)| (if q == '$' { '\'' } else { q }, i))
 }
 
-/// Le guillemet qu'une ligne laisse ouvert à sa fin (lecture du shell), et si
-/// un [`LANCEURS`] le précède dans son segment : une ligne d'historique ou de
-/// `set -x` coupée par le terminal (`ssh h 'mysql` puis ` -pX'`) ou un mot de
-/// passe entre guillemets à espaces coupé (`password: "correct ho`). Les
-/// documents masquent la suite jusqu'au guillemet fermant (vague 2 de la
-/// revue finale).
+/// Une chaîne laissée ouverte à la fin d'une ligne.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuillemetOuvert {
+    /// Le guillemet qui la fermera.
+    pub guillemet: char,
+    /// Sa place dans la ligne (octets).
+    pub position: usize,
+    /// Un [`LANCEURS`] la précède dans son segment.
+    pub lanceur: bool,
+    /// La lecture en prose la voit ouverte aussi : ce n'est pas une
+    /// apostrophe entre deux lettres (`can't`).
+    pub en_prose: bool,
+}
+
+/// La chaîne qu'une ligne laisse ouverte à sa fin : une ligne d'historique
+/// ou de `set -x` coupée par le terminal (`ssh h 'mysql` puis ` -pX'`), un
+/// mot de passe entre guillemets à espaces coupé (`password: "correct ho`).
+/// Les documents masquent la suite jusqu'au guillemet fermant (vague 2 de
+/// la revue finale). Lue en prose d'abord (`can't stop: ssh h 'mysql -pX` :
+/// pour le shell, l'apostrophe de `can't` ferme à `'mysql`, et rien ne
+/// reste ouvert ; revue de sécurité automatique de la vague 3), puis par le
+/// shell.
 #[must_use]
-pub fn guillemet_ouvert(ligne: &str) -> Option<(char, bool)> {
-    // Vague 3 : une apostrophe de prose (`can't login, password: x`) ouvrait
-    // pour le shell une chaîne qu'on poursuivait sur la ligne suivante. La
-    // lecture en prose doit la voir ouverte aussi.
-    if !ouverte_en_prose(ligne) {
-        return None;
-    }
-    let mut segment: Vec<String> = Vec::new();
-    for (d, f) in mots(ligne, Lecture::Shell) {
-        let mot = &ligne[d..f];
-        if matches!(mot, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&") {
-            segment.clear();
-            continue;
+pub fn guillemet_ouvert(ligne: &str) -> Option<GuillemetOuvert> {
+    for lecture in [Lecture::Prose, Lecture::Shell] {
+        let mut segment: Vec<String> = Vec::new();
+        for (d, f) in mots(ligne, lecture) {
+            let mot = &ligne[d..f];
+            if matches!(mot, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&") {
+                segment.clear();
+                continue;
+            }
+            let ouvert = if lecture == Lecture::Prose {
+                ouverte_en_prose(mot)
+            } else {
+                guillemet_laisse_ouvert(mot)
+            };
+            if let Some((guillemet, decalage)) = ouvert {
+                return Some(GuillemetOuvert {
+                    guillemet,
+                    position: d + decalage,
+                    lanceur: segment.iter().any(|p| LANCEURS.contains(&p.as_str())),
+                    en_prose: lecture == Lecture::Prose,
+                });
+            }
+            pousser_programme(&mut segment, nu(mot));
         }
-        if let Some(q) = guillemet_laisse_ouvert(mot) {
-            return Some((q, segment.iter().any(|p| LANCEURS.contains(&p.as_str()))));
-        }
-        let brut = nu(mot);
-        pousser_programme(&mut segment, brut);
     }
     None
 }
@@ -846,11 +867,12 @@ fn pousser_programme(segment: &mut Vec<String>, brut: &str) {
     }
 }
 
-/// Une chaîne reste-t-elle ouverte en fin de ligne, quand une apostrophe
-/// entre deux lettres (hors d'une affectation) n'ouvre rien ?
-fn ouverte_en_prose(ligne: &str) -> bool {
+/// La chaîne qui reste ouverte en fin de texte, quand une apostrophe entre
+/// deux lettres (hors d'une affectation ou d'une option) n'ouvre rien : son
+/// guillemet et sa place.
+fn ouverte_en_prose(ligne: &str) -> Option<(char, usize)> {
     let car: Vec<(usize, char)> = ligne.char_indices().collect();
-    let mut ouvert: Option<char> = None;
+    let mut ouvert: Option<(char, usize)> = None;
     let mut echappe = false;
     let mut debut_mot = 0;
     for (k, &(i, c)) in car.iter().enumerate() {
@@ -859,7 +881,7 @@ fn ouverte_en_prose(ligne: &str) -> bool {
             continue;
         }
         let avant = k.checked_sub(1).map(|a| car[a].1);
-        match (ouvert, c) {
+        match (ouvert.map(|o| o.0), c) {
             (None | Some('"'), '\\') => echappe = true,
             (Some(g), d) if d == g => ouvert = None,
             (Some(_), _) => {}
@@ -868,12 +890,12 @@ fn ouverte_en_prose(ligne: &str) -> bool {
                     && car.get(k + 1).is_some_and(|&(_, d)| d.is_alphanumeric())
                     && !ligne[debut_mot..i].contains('=')
                     && !ligne[debut_mot..i].starts_with('-') => {}
-            (None, '\'' | '"') => ouvert = Some(c),
+            (None, '\'' | '"') => ouvert = Some((c, i)),
             (None, w) if w.is_whitespace() => debut_mot = i + w.len_utf8(),
             _ => {}
         }
     }
-    ouvert.is_some()
+    ouvert
 }
 
 /// `COMMAND=/usr/bin/mysql` en tête de segment (journal de `sudo`) : le
