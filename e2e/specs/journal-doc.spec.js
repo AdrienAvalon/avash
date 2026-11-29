@@ -22,9 +22,10 @@ const marqueur = (base) => `${base}-${String(Date.now()).replace(/(.)(?=\1)/g, "
 // Le titre du repère, saisi dans un champ ordinaire.
 const TITRE_REPERE = "Étape de contrôle";
 
-/** Les lignes telles qu'un terminal les montre (voir journal-commandes.spec.js). */
-async function lignesAffichees() {
-  const brut = String(await browser.execute(() => window.__sortiePty ?? ""));
+/** Les lignes telles qu'un terminal les montre (voir journal-commandes.spec.js),
+ *  écrites depuis le caractère `depuis` de ce que les terminaux ont écrit. */
+async function lignesAffichees(depuis = 0) {
+  const brut = String(await browser.execute((d) => (window.__sortiePty ?? "").slice(d), depuis));
   /* eslint-disable no-control-regex */
   const nu = brut
     .replace(/\x1b\][\s\S]*?(\x07|\x1b\\)/g, "")
@@ -37,12 +38,19 @@ async function lignesAffichees() {
 /** Tape une ligne, l'envoie, et attend que le terminal affiche `attendu`
  *  seul sur une ligne (le résultat, pas l'écho de la commande). */
 async function commande(ligne, attendu) {
+  // Seulement ce qui s'affiche après la frappe : la sortie de tous les
+  // onglets s'accumule, et le « pret » de la session du premier scénario
+  // satisfaisait aussitôt l'attente du second. La commande suivante partait
+  // alors avant la fin de celle-ci, en avance sur son écho, et le repérage
+  // des secrets la retirait à juste titre (fermé par défaut ; PR #136,
+  // bout en bout Windows, diagnostiqué par la sortie brute de l'onglet).
+  const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
   await taperDansLeTerminal(ligne);
   await browser.keys("Enter");
   try {
-    await browser.waitUntil(async () => (await lignesAffichees()).includes(attendu), { timeout: 10000 });
+    await browser.waitUntil(async () => (await lignesAffichees(depuis)).includes(attendu), { timeout: 10000 });
   } catch {
-    throw new Error(`« ${ligne} » n'a pas affiché « ${attendu} » ; le terminal montre : ${JSON.stringify((await lignesAffichees()).slice(-8))}`);
+    throw new Error(`« ${ligne} » n'a pas affiché « ${attendu} » ; le terminal montre : ${JSON.stringify((await lignesAffichees(depuis)).slice(-8))}`);
   }
 }
 
@@ -197,12 +205,13 @@ describe("Générer une doc (SSH)", () => {
     // ci-dessus) ; bash les recolle. La longueur relue dit que rien ne s'est
     // perdu : un témoin amputé rendrait le contrôle d'absence sans objet.
     const temoin = marqueur("Temoin-Mdp");
+    const avantInvite = await browser.execute(() => (window.__sortiePty ?? "").length);
     await taperDansLeTerminal("read -s -p Pas\"sword: \" x");
     await browser.keys("Enter");
     try {
-      await browser.waitUntil(async () => (await lignesAffichees()).some((l) => l.endsWith("Password:")), { timeout: 10000 });
+      await browser.waitUntil(async () => (await lignesAffichees(avantInvite)).some((l) => l.endsWith("Password:")), { timeout: 10000 });
     } catch {
-      throw new Error(`l'invite « Password: » n'est pas venue ; le terminal montre : ${JSON.stringify((await lignesAffichees()).slice(-8))}`);
+      throw new Error(`l'invite « Password: » n'est pas venue ; le terminal montre : ${JSON.stringify((await lignesAffichees(avantInvite)).slice(-8))}`);
     }
     await browser.pause(300);
     await taperDansLeTerminal(temoin);
