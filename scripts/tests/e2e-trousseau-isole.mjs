@@ -64,8 +64,10 @@ test("chaque configuration WebdriverIO hérite du harnais, chaque env vient d'EN
       continue;
     }
     for (const ligne of texte.split("\n").filter((l) => /^\s*env[:,]|[{,]\s*env:/.test(l))) {
-      assert.match(ligne, /ENV_APP|envAppPour\(|^\s*env,\s*$/,
-        `${conf} : un environnement qui ne vient pas d'ENV_APP : « ${ligne.trim()} »`);
+      // Deux motifs séparés : une alternance où seule la dernière branche
+      // est ancrée se lit mal (CodeQL, js/regex/missing-regexp-anchor).
+      const vientDEnvApp = /ENV_APP|envAppPour\(/.test(ligne) || /^\s*env,\s*$/.test(ligne);
+      assert.ok(vientDEnvApp, `${conf} : un environnement qui ne vient pas d'ENV_APP : « ${ligne.trim()} »`);
     }
   }
 });

@@ -531,6 +531,27 @@ describe("fenêtre « Générer une doc »", () => {
     expect(jd.optionsPour("client").special_france).toBe(true);
   });
 
+  it("la génération attend que les commandes en route soient arrivées au journal", async () => {
+    // Bout en bout Windows (PR #136) : la dernière commande d'une session
+    // ouverte, lue par le capteur puis envoyée par une commande Tauri,
+    // arrivait au cœur après le vidage de l'onglet et manquait au document.
+    const enVol = await import("./journal-en-vol");
+    await ouvrir();
+    const vider = vi.fn();
+    etat.state.sessions.set(99, { id: 99, capteur: { vider } } as unknown as import("./etat").Session);
+    let arrivee: (v?: unknown) => void = () => {};
+    enVol.suivre(new Promise((r) => (arrivee = r)));
+    repondre({ journal_doc_generer: "/tmp/procedure" });
+    const fini = jd.generer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(vider).toHaveBeenCalled();
+    expect(appels("journal_doc_generer")).toHaveLength(0);
+    arrivee();
+    await fini;
+    expect(appels("journal_doc_generer")).toHaveLength(1);
+    etat.state.sessions.delete(99);
+  });
+
   it("Échap ferme la fenêtre", async () => {
     await ouvrir();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

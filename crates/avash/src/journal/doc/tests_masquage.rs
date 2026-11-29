@@ -1208,7 +1208,11 @@ fn la_reprise_d_une_chaine_par_apostrophe_echappee_reste_dans_la_chaine() {
 /// phrase de passe passait en clair.
 #[test]
 fn la_poursuite_se_decide_par_la_position_du_guillemet() {
-    for l1 in ["pa\u{73}sword: \"pass", "  pa\u{73}sword: \"a", "api_token: \"a b"] {
+    for l1 in [
+        "pa\u{73}sword: \"pass",
+        "  pa\u{73}sword: \"a",
+        "api_token: \"a b",
+    ] {
         let s = masquer_sortie(&lignes(&[l1, "  horse Qz7battery staple\"", "fin"]));
         assert!(!s[1].contains("Qz7battery"), "{l1:?} {s:?}");
         assert_eq!(s[2], "fin", "{s:?}");
