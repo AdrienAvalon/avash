@@ -22,4 +22,16 @@ ignore = [
     # dès que picky et sspi acceptent rsa 0.10.0. Même justification que
     # rdp-sidecar/deny.toml.
     "RUSTSEC-2023-0071",
+    # RUSTSEC-2026-0620 : curve25519-dalek, multiplication scalaire fausse dans
+    # le moteur AVX-512. Côté sidecar, picky 7.0.0-rc.25 (tiré par
+    # ironrdp-connector) épingle ed25519-dalek 3.0.0-rc.1, donc
+    # curve25519-dalek 5.0.0-rc.1, et la correction (5.1.0) est hors de portée.
+    # Pour 4.2.0 à 5.0.0-rc.1, l'avis précise que le moteur fautif ne s'active
+    # qu'avec `--cfg curve25519_dalek_backend="unstable_avx512"` sur nightly :
+    # le sidecar se construit sur stable, sans ce cfg ni `target-cpu=native`
+    # (vérifié le 29 novembre 2026, aucune occurrence dans .cargo/ ni les
+    # workflows), donc il tourne sur le moteur serial ou simd (AVX2), non touchés.
+    # L'espace de travail est monté en 5.1.0. À lever dès que picky accepte
+    # ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0.
+    "RUSTSEC-2026-0620",
 ]

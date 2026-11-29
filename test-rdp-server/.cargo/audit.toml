@@ -15,6 +15,13 @@ ignore = [
     # privée RSA, mais c'est une clé jetable, générée pour la durée d'un test
     # et servie sur la boucle locale. À lever avec l'exception du sidecar.
     "RUSTSEC-2023-0071",
+    # RUSTSEC-2026-0620 : curve25519-dalek, moteur AVX-512. Même cause que pour
+    # le processus RDP (rdp-sidecar/.cargo/audit.toml) : picky épingle
+    # ed25519-dalek 3.0.0-rc.1, donc curve25519-dalek 5.0.0-rc.1, que l'avis
+    # ne touche qu'avec `--cfg curve25519_dalek_backend="unstable_avx512"` sur
+    # nightly, jamais posé ici. Serveur de test seulement. À lever avec
+    # l'exception du sidecar.
+    "RUSTSEC-2026-0620",
     # RUSTSEC-2026-0574 à 0582 : heapless 0.7.17, neuf avis « unsound ». Absent
     # du serveur lui-même depuis qu'il passe par le connecteur porté sans carte
     # à puce (Cargo.toml, [patch.crates-io]). Reste dans le seul verrou autonome
