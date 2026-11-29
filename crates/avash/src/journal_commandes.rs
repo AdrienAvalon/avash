@@ -541,6 +541,9 @@ pub fn masquer_secrets(commande: &str) -> String {
     // Le mot suivant est la valeur d'une option secrète ; `Some(true)` quand
     // c'est un `utilisateur:motdepasse` dont l'utilisateur reste lisible.
     let mut valeur_suivante: Option<bool> = None;
+    // `htpasswd -b fichier utilisateur SECRET` : le mot de passe est le
+    // dernier argument du segment, connu seulement à sa fin.
+    let mut htpasswd = Htpasswd::default();
     for (i, mot) in textes.iter().enumerate() {
         let brut = nu(mot);
         if let Some(utilisateur_lisible) = valeur_suivante.take() {
@@ -555,6 +558,7 @@ pub fn masquer_secrets(commande: &str) -> String {
         }
         if matches!(brut, "|" | ";" | "&&" | "||" | "&") {
             segment.clear();
+            std::mem::take(&mut htpasswd).masquer(&textes, &mut remplacements);
             continue;
         }
         // `NOM=valeur`, en tête de commande ou après `export` ou `env`.
@@ -605,8 +609,11 @@ pub fn masquer_secrets(commande: &str) -> String {
                 _ => {}
             }
         }
+        htpasswd.voir(brut, i);
         let (mysql, sshpass) = (dans(&segment, CLIENTS_MYSQL), dans(&segment, &["sshpass"]));
-        match option_courte(brut, mysql, sshpass, curl) {
+        let courte = option_du_programme(&segment, brut)
+            .or_else(|| option_courte(brut, mysql, sshpass, curl));
+        match courte {
             Some(Courte::Masquer(r)) => {
                 remplacements[i] = Some(r);
                 continue;
@@ -625,7 +632,69 @@ pub fn masquer_secrets(commande: &str) -> String {
             remplacements[i] = Some(m);
         }
     }
+    htpasswd.masquer(&textes, &mut remplacements);
     recoudre(commande, &positions, remplacements)
+}
+
+/// Les clients dont une option courte porte le mot de passe, hors MySQL,
+/// `sshpass` et `curl` : `docker login -p` (et `podman`, `nerdctl`) et
+/// `redis-cli -a`. Rend l'option et les options courtes qui prennent une
+/// valeur. Ailleurs, `-p` et `-a` veulent dire autre chose (`docker run -p
+/// 80:80`, `ls -a`). Revue de la phase 2 du journal (tâche 4, tour 5).
+fn option_secrete_du_programme(segment: &[String]) -> Option<(char, &'static str)> {
+    let a = |noms: &[&str]| segment.iter().any(|p| noms.contains(&p.as_str()));
+    if a(&["docker", "podman", "nerdctl"]) && a(&["login"]) {
+        Some(('p', "u"))
+    } else if a(&["redis-cli", "valkey-cli", "keydb-cli"]) {
+        Some(('a', "hpsunridD"))
+    } else {
+        None
+    }
+}
+
+/// L'option secrète de [`option_secrete_du_programme`], seule (`-p`, la
+/// valeur suit) ou collée (`-pSECRET`).
+fn option_du_programme(segment: &[String], brut: &str) -> Option<Courte> {
+    let (cible, avec_valeur) = option_secrete_du_programme(segment)?;
+    let pos = dans_le_groupe(brut, &[cible], avec_valeur)?;
+    Some(if pos < brut.len() {
+        Courte::Masquer(format!("{}{MASQUE}", &brut[..pos]))
+    } else {
+        Courte::ValeurSuivante(false)
+    })
+}
+
+/// `htpasswd -b` (`-nb`, `-bB`…) prend le mot de passe en dernier argument.
+#[derive(Default)]
+struct Htpasswd {
+    /// `htpasswd` est vu dans le segment.
+    vu: bool,
+    /// Une option du groupe porte `b`.
+    lot: bool,
+    /// Le dernier argument qui n'est pas une option, après `htpasswd`.
+    dernier: Option<usize>,
+}
+
+impl Htpasswd {
+    fn voir(&mut self, brut: &str, i: usize) {
+        if !self.vu {
+            self.vu = brut.rsplit('/').next() == Some("htpasswd");
+            return;
+        }
+        match brut.strip_prefix('-') {
+            Some(g) if !g.starts_with('-') && g.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                self.lot |= g.contains('b');
+            }
+            Some(_) => {}
+            None => self.dernier = Some(i),
+        }
+    }
+
+    fn masquer(self, textes: &[&str], remplacements: &mut [Option<String>]) {
+        if let (true, Some(d)) = (self.lot, self.dernier) {
+            remplacements[d] = Some(masquer_valeur(textes[d]));
+        }
+    }
 }
 
 /// Ce qu'une option courte demande au masquage.

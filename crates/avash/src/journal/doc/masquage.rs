@@ -106,22 +106,27 @@ fn suite_de_jeton(ligne: &str) -> Option<usize> {
         .bytes()
         .take_while(|&b| est_base64(b) || b == b'.')
         .count();
+    let fermant = |b: u8| matches!(b, b'"' | b'\'' | b'}' | b']' | b')' | b',' | b';' | b'>');
+    let jusqu_au_blanc = |depuis: usize| {
+        ligne[depuis..]
+            .find(char::is_whitespace)
+            .map_or(ligne.len(), |f| depuis + f)
+    };
     if n == 0 {
-        return None;
+        // La coupure tombe juste avant un symbole du mot de passe (`!x#Y`,
+        // `$z%W`) : revue du tour 5, 5 à 10 % des coupures d'un mot de passe
+        // à symboles laissaient le reste en clair. Un fermant ouvre la ligne
+        // quand la valeur est finie (`"` d'un YAML) : rien à cacher.
+        return ligne
+            .bytes()
+            .next()
+            .filter(|&b| b.is_ascii_punctuation() && !fermant(b))
+            .map(|_| jusqu_au_blanc(0));
     }
     match ligne.as_bytes().get(n) {
         None => Some(n),
-        Some(&b)
-            if b.is_ascii_whitespace()
-                || matches!(b, b'"' | b'\'' | b'}' | b']' | b')' | b',' | b';' | b'>') =>
-        {
-            Some(n)
-        }
-        Some(&b) if b.is_ascii_punctuation() => Some(
-            ligne[n..]
-                .find(char::is_whitespace)
-                .map_or(ligne.len(), |f| n + f),
-        ),
+        Some(&b) if b.is_ascii_whitespace() || fermant(b) => Some(n),
+        Some(&b) if b.is_ascii_punctuation() => Some(jusqu_au_blanc(n)),
         Some(_) => None,
     }
 }
@@ -143,12 +148,16 @@ impl Etat {
     fn ligne(&mut self, brute: &str, sortie: &mut [String]) -> String {
         // Le nom coupé (`api_ke` puis `y=…`) : la ligne se lit recollée à la
         // fin de la précédente, et la suite du traitement part de ce qui en
-        // revient à cette ligne (déjà en partie masqué). Masquer ne fait que
-        // remplacer, donc repasser sur un texte en partie masqué ne rend
-        // jamais rien en clair.
-        let recollee = self
-            .precedente
-            .take()
+        // revient à cette ligne (déjà en partie masqué). Le recollage peut
+        // aussi manger un contexte (`--password` recollé à `  password:
+        // hunter2` prend `password:` pour sa valeur) : `recoller` compare avec
+        // la ligne masquée seule et ne garde en clair que ce que les deux
+        // laissent en clair. Les blocs de clé et les scalaires se lisent sur
+        // la ligne brute : recollée à `DB_PASSWORD=`, la ligne `-----BEGIN…`
+        // devenait `••••` et toute la clé passait (revue du tour 5).
+        let precedente = self.precedente.take();
+        let recollee = precedente
+            .filter(|_| self.bloc.is_none() && ouvre_un_bloc(brute).is_none())
             .and_then(|p| recoller(&p, brute, self.netrc));
         let ligne = recollee.as_deref().unwrap_or(brute);
         let sortie_ligne = self.ligne_seule(brute, ligne, sortie);
@@ -168,19 +177,12 @@ impl Etat {
         // ligne du milieu la referme, et le compte des lignes reste juste pour
         // remonter.
         let arobase = self.trancher_url(ligne, sortie, pleine, sans_blanc);
-        let t = ligne.trim_start();
+        let t = brute.trim_start();
         // Blocs de clé : tout, du début à la fin compris. Sans fin, jusqu'à
         // la fin de la sortie.
-        let debut = if ligne.contains("-----BEGIN") && ligne.contains("PRIVATE KEY") {
-            Some(Bloc::Pem)
-        } else if t.starts_with("PuTTY-User-Key-File-") || t.starts_with("Private-Lines:") {
-            Some(Bloc::Ppk)
-        } else {
-            None
-        };
-        if let Some(genre) = self.bloc.or(debut) {
+        if let Some(genre) = self.bloc.or_else(|| ouvre_un_bloc(brute)) {
             let fin = match genre {
-                Bloc::Pem => ligne.contains("-----END") && ligne.contains("PRIVATE KEY"),
+                Bloc::Pem => brute.contains("-----END") && brute.contains("PRIVATE KEY"),
                 Bloc::Ppk => t.starts_with("Private-MAC:"),
             };
             self.bloc = if fin { None } else { Some(genre) };
@@ -192,7 +194,7 @@ impl Etat {
             return MASQUE.to_owned();
         }
         if let Some(indent) = self.scalaire {
-            let marge = ligne.len() - t.len();
+            let marge = brute.len() - t.len();
             if t.is_empty() {
                 self.suite = false;
                 return String::new();
@@ -221,7 +223,7 @@ impl Etat {
                 corps = &ligne[n..];
             }
         }
-        self.scalaire = scalaire_secret(ligne);
+        self.scalaire = scalaire_secret(brute);
         let netrc_ouvert = self.netrc;
         self.netrc = netrc_suite(ligne, netrc_ouvert);
         let (l, fin_jeton) = masquer_ligne(corps, netrc_ouvert);
@@ -273,14 +275,27 @@ impl Etat {
     }
 }
 
-/// Le plus de mots de la ligne d'avant qu'on recolle : assez pour
-/// `sshpass -p` ou `curl -u`, pas tout un paragraphe.
+/// La ligne brute ouvre-t-elle un bloc de clé ?
+fn ouvre_un_bloc(brute: &str) -> Option<Bloc> {
+    let t = brute.trim_start();
+    if brute.contains("-----BEGIN") && brute.contains("PRIVATE KEY") {
+        Some(Bloc::Pem)
+    } else if t.starts_with("PuTTY-User-Key-File-") || t.starts_with("Private-Lines:") {
+        Some(Bloc::Ppk)
+    } else {
+        None
+    }
+}
+
+/// Le plus de mots de la ligne d'avant qu'on recolle quand la ligne entière
+/// mord sur le masque : assez pour `sshpass -p` ou `curl -u`.
 const MOTS_RECOLLES: usize = 3;
 
-/// La ligne d'avant était pleine : on masque `ligne` recollée à ses derniers
-/// mots (trois au plus, puis moins si le masque mord sur eux) et on rend ce qui
-/// revient à `ligne`, s'il y a du nouveau. `api_ke` + `y=Zq9…` donne `y=••••`,
-/// `--token` + ` glrt-…` donne ` ••••`.
+/// La ligne d'avant était pleine : on masque `ligne` recollée à toute la
+/// précédente (le programme, `mysqldump`, peut être au début), puis à ses
+/// trois derniers mots, puis moins, tant que le masque mord sur le début
+/// recollé, et on rend ce qui revient à `ligne`, s'il y a du nouveau.
+/// `api_ke` + `y=Zq9…` donne `y=••••`, `--token` + ` glrt-…` donne ` ••••`.
 fn recoller(precedente: &str, ligne: &str, netrc: bool) -> Option<String> {
     // Une ligne qui ouvre sur un nom de la liste fermée (`Author:` d'un `git
     // log` après la ligne `commit <empreinte>`) commence un champ : recollée
@@ -305,14 +320,60 @@ fn recoller(precedente: &str, ligne: &str, netrc: bool) -> Option<String> {
         })
         .map(|(i, _)| i)
         .collect();
-    for k in (1..=MOTS_RECOLLES.min(debuts.len())).rev() {
-        let prefixe = &precedente[debuts[debuts.len() - k]..];
+    let mut essais = vec![0];
+    essais.extend(
+        (1..=MOTS_RECOLLES.min(debuts.len()))
+            .rev()
+            .map(|k| debuts[debuts.len() - k]),
+    );
+    essais.dedup();
+    for debut in essais {
+        let prefixe = &precedente[debut..];
         let (m, _) = masquer_ligne(&format!("{prefixe}{ligne}"), netrc);
         if let Some(reste) = m.strip_prefix(prefixe) {
-            return (reste != ligne).then(|| reste.to_owned());
+            if reste == ligne {
+                return None;
+            }
+            let seule = masquer_ligne(ligne, netrc).0;
+            return Some(intersection_en_clair(reste, &seule));
         }
     }
     None
+}
+
+/// Les morceaux en clair d'un texte masqué : ses mots, coupés aux masques.
+fn morceaux_en_clair(texte: &str) -> impl Iterator<Item = &str> {
+    texte
+        .split_whitespace()
+        .flat_map(|m| m.split(MASQUE))
+        .filter(|m| !m.is_empty())
+}
+
+/// Deux masquages de la même ligne (`recollee` à la précédente, `seule`) : si
+/// le recollé ne montre rien que la ligne seule ne montre, on le garde (il
+/// masque plus). Sinon, fermé par défaut, on part de la ligne seule et on
+/// masque chacun de ses mots dont un morceau n'est pas en clair dans le
+/// recollé : ne reste en clair que ce que les deux laissent en clair.
+fn intersection_en_clair(recollee: &str, seule: &str) -> String {
+    if morceaux_en_clair(recollee).all(|m| seule.contains(m)) {
+        return recollee.to_owned();
+    }
+    let mut sortie = String::with_capacity(seule.len());
+    let mut reste = seule;
+    while !reste.is_empty() {
+        let blancs = reste.len() - reste.trim_start().len();
+        sortie.push_str(&reste[..blancs]);
+        reste = &reste[blancs..];
+        let n = reste.find(char::is_whitespace).unwrap_or(reste.len());
+        let mot = &reste[..n];
+        if morceaux_en_clair(mot).all(|m| recollee.contains(m)) {
+            sortie.push_str(mot);
+        } else {
+            sortie.push_str(MASQUE);
+        }
+        reste = &reste[n..];
+    }
+    sortie
 }
 
 /// La ligne finit par `schéma://utilisateur:début` ou `schéma://début` sans

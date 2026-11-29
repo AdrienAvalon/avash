@@ -759,3 +759,88 @@ fn git_log_apres_une_ligne_pleine() {
     ]));
     assert_eq!(sortie[1], "Author: Jean <j@exemple.fr>");
 }
+
+#[test]
+fn bloc_de_cle_apres_une_ligne_pleine_masquee() {
+    // Revue de sécurité automatique (tour 5) : recollée à `DB_PASSWORD=`, la
+    // ligne d'ouverture du bloc devenait `••••`, le bloc n'était plus vu et
+    // toute la clé passait en clair.
+    let avant = format!("{:<30}export DB_PASSWORD=", "");
+    let sortie = masquer_sortie(&lignes(&[
+        &avant,
+        &pem("BEGIN", "OPENSSH PRIVATE KEY"),
+        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtz",
+        "c2gtZWQyNTUxOQAAACCQ0mK1bZ9w2yYxkq",
+        &pem("END", "OPENSSH PRIVATE KEY"),
+        "apres",
+    ]));
+    assert!(sortie[1..5].iter().all(|l| l == MASQUE), "{sortie:?}");
+    assert_eq!(sortie[5], "apres");
+    let sortie = masquer_sortie(&lignes(&[
+        &avant,
+        "PuTTY-User-Key-File-3: ssh-ed25519",
+        "Encryption: none",
+        "Private-Lines: 1",
+        "AAAAIBq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9",
+        "Private-MAC: 0123",
+        "apres",
+    ]));
+    assert!(sortie[1..6].iter().all(|l| l == MASQUE), "{sortie:?}");
+    assert_eq!(sortie[6], "apres");
+}
+
+#[test]
+fn suite_qui_commence_par_un_symbole() {
+    // Revue (tour 5) : la coupure tombe juste avant un symbole d'un mot de
+    // passe (`!`, `#`, `$`, `%`, `&`, `*`, `@`, `^`) et le reste passait en
+    // clair, pour 5 à 10 % des coupures.
+    let reste = "!x#Y$z%W&v*U@t^S";
+    for avant in [
+        format!("{:<30}lvl=info api_key=S3cr", ""),
+        format!("{:<30}  pa\u{73}sword: \"S3cr", ""),
+        format!("{:<30}sshpass -p S3cr", ""),
+        format!("{:<30}DB_PA\u{53}SWORD=S3cr", ""),
+        format!("{:<30}mysql -uroot -p'S3cr", ""),
+    ] {
+        for debut in 0..reste.len() {
+            let suite = format!("{} path=/v1", &reste[debut..]);
+            let sortie = masquer_sortie(&lignes(&[&avant, &suite]));
+            assert_eq!(
+                sortie[1],
+                format!("{MASQUE} path=/v1"),
+                "{avant:?} {sortie:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recollage_a_toute_la_ligne_d_avant() {
+    // `mysqldump` est au début de la ligne d'avant : trois mots ne le voient
+    // pas, et `-pS3cret` coupé après `-` ne se lit qu'avec lui.
+    let avant = format!(
+        "mysqldump --single-transaction --routines --databases base {:<5}-",
+        ""
+    );
+    let sortie = masquer_sortie(&lignes(&[&avant, "pS3cretPassw0rd > base.sql"]));
+    aucune_fenetre(&sortie, "S3cretPassw0rd", 4);
+    assert!(sortie[1].ends_with(" > base.sql"), "{sortie:?}");
+}
+
+#[test]
+fn le_recollage_ne_demasque_rien() {
+    // Revue (tour 5) : recollée à `--password`, la ligne `  password:
+    // hunter2` perdait son `password:` (pris pour la valeur de l'option) et
+    // `hunter2` restait en clair, alors que seule elle était masquée.
+    let ligne = "  password: hunter2";
+    let seule = masquer_sortie(&lignes(&[ligne]));
+    for avant in [
+        format!("{:<30}--password", "run"),
+        format!("{:<30}--token", "run"),
+        format!("{:<30}--password ", "run"),
+    ] {
+        let sortie = masquer_sortie(&lignes(&[&avant, ligne]));
+        assert!(!sortie[1].contains("hunter2"), "{avant:?} {sortie:?}");
+        assert!(seule[0].contains(MASQUE));
+    }
+}
