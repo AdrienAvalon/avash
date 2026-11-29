@@ -150,7 +150,9 @@ fuzz_target!(|data: &[u8]| {
             Protection::DiffusionRestreinte
         },
         classification: None,
-        special_france: options & 8 != 0,
+        // « Spécial France » seul est refusé (revue finale de la phase 2) :
+        // il ne vient qu'avec la Diffusion Restreinte.
+        special_france: options & 8 != 0 && options & 4 != 0,
     };
     for profil in [Profil::Procedure, Profil::Client, Profil::Audit] {
         let o = Options {
