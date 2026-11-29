@@ -121,12 +121,14 @@ fn jetons_connus() {
 
 #[test]
 fn jeton_court_ou_banal_intact() {
-    assert_eq!(un("ghp_court"), "ghp_court");
+    assert_eq!(un("ghp_court suite"), "ghp_court suite");
+    // Au bout d'une ligne, c'est peut-être un début de jeton coupé : masqué.
+    assert_eq!(un("ghp_court"), MASQUE);
     assert_eq!(
         un("task-manager-service-running-fine"),
         "task-manager-service-running-fine"
     );
-    assert_eq!(un("sk-court"), "sk-court");
+    assert_eq!(un("sk-court encore"), "sk-court encore");
 }
 
 #[test]
@@ -210,7 +212,12 @@ fn identifiants_dans_une_url() {
         un("https://u:pa/ss@h.fr/x"),
         format!("https://{MASQUE}@h.fr/x")
     );
-    assert_eq!(un("http://h.fr:8080/p@x"), "http://h.fr:8080/p@x");
+    // Ambigu : fermé par défaut.
+    assert_eq!(
+        un("https://u:123/abc@h.fr/x"),
+        format!("https://{MASQUE}@h.fr/x")
+    );
+    assert_eq!(un("http://h.fr:8080/p@x"), format!("http://{MASQUE}@x"));
     assert_eq!(un("https://exemple.fr/a@b"), "https://exemple.fr/a@b");
 }
 
@@ -307,12 +314,12 @@ fn jeton_coupe_par_le_terminal() {
     let (tete, queue) = jeton.split_at(30);
     let sortie = masquer_sortie(&lignes(&[
         &format!("token {tete}"),
-        &format!("{queue} fin"),
-        "{queue}",
+        queue,
+        "ok pas la suite",
     ]));
     assert_eq!(sortie[0], format!("token {MASQUE}"));
-    assert_eq!(sortie[1], format!("{MASQUE} fin"));
-    assert_eq!(sortie[2], "{queue}");
+    assert_eq!(sortie[1], MASQUE);
+    assert_eq!(sortie[2], "ok pas la suite");
     // Une ligne suivante qui commence par une espace n'est pas la suite.
     let sortie = masquer_sortie(&lignes(&[&format!("token {jeton}"), " suite"]));
     assert_eq!(sortie[1], " suite");
@@ -344,4 +351,138 @@ fn scalaire_de_bloc_yaml() {
         "  user: bob",
     ]));
     assert_eq!(sortie, ["  password: |", MASQUE, "", MASQUE, "  user: bob"]);
+}
+
+/// Ce qu'un terminal de 40 colonnes fait d'un secret : des lignes pleines.
+fn coupe(texte: &str, largeur: usize) -> Vec<String> {
+    texte
+        .as_bytes()
+        .chunks(largeur)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect()
+}
+
+fn aucun_reste(sortie: &[String], secret: &str) {
+    let tout = sortie.join("\n");
+    for morceau in secret.as_bytes().chunks(8) {
+        let m = String::from_utf8_lossy(morceau);
+        assert!(!tout.contains(m.as_ref()), "reste {m:?} dans {sortie:?}");
+    }
+}
+
+#[test]
+fn secrets_coupes_par_le_terminal() {
+    let jwt = format!(
+        "eyJ{}.eyJ{}.{}",
+        "a1".repeat(30),
+        "b2".repeat(30),
+        "c3".repeat(30)
+    );
+    let pat = format!("github_pat_{}", "Zq9".repeat(20));
+    let ghp = format!("ghp_{}", "Zq9".repeat(12));
+    let cas = [
+        (format!("GITHUB_TOKEN={pat}"), pat.clone()),
+        (format!("Authorization: Bearer {jwt}"), jwt.clone()),
+        (format!("{{\"access_token\":\"{jwt}\"}}"), jwt.clone()),
+        (format!("Votre jeton : {jwt}"), jwt.clone()),
+        (format!("token {ghp}"), ghp.clone()),
+    ];
+    for (texte, secret) in cas {
+        for largeur in [40, 47, 60] {
+            let sortie = masquer_sortie(&coupe(&texte, largeur));
+            aucun_reste(&sortie, &secret);
+        }
+    }
+    // Début de jeton court au bout de la ligne, reste sur la suivante.
+    let sortie = masquer_sortie(&lignes(&["token ghp_Zq9Zq9", &ghp[10..]]));
+    assert_eq!(sortie[0], format!("token {MASQUE}"));
+    assert_eq!(sortie[1], MASQUE);
+    let sortie = masquer_sortie(&lignes(&[
+        &format!("{:<30}GITHUB_TOKEN=ghp_", ""),
+        &ghp[4..],
+    ]));
+    assert_eq!(sortie[1], MASQUE);
+}
+
+#[test]
+fn mot_de_passe_d_url_coupe() {
+    let ligne = format!("{:<20}git clone https://alice:S3cretPa", "");
+    let sortie = masquer_sortie(&lignes(&[&ligne, "ssw0rd@git.exemple.fr/o/r.git"]));
+    assert!(
+        sortie[0].ends_with(&format!("https://{MASQUE}")),
+        "{sortie:?}"
+    );
+    assert_eq!(sortie[1], format!("{MASQUE}@git.exemple.fr/o/r.git"));
+}
+
+#[test]
+fn la_suite_ne_mange_pas_la_prose() {
+    let jeton = format!("ghp_{}", "x".repeat(36));
+    let longue = format!("jeton affiché ici : {jeton}");
+    let sortie = masquer_sortie(&lignes(&[&longue, "Terminé.", "  indenté", "suite"]));
+    assert_eq!(sortie[1], "Terminé.");
+    // Une ligne qui n'est pas pleine ne se prolonge pas.
+    let sortie = masquer_sortie(&lignes(&["export TOKEN=abc", "ls"]));
+    assert_eq!(sortie[1], "ls");
+    // Une ligne qui commence par une espace n'est pas la suite d'un jeton.
+    let sortie = masquer_sortie(&lignes(&[&longue, " suite"]));
+    assert_eq!(sortie[1], " suite");
+}
+
+#[test]
+fn netrc_sur_plusieurs_lignes() {
+    for sep in ["  ", "\t"] {
+        let sortie = masquer_sortie(&lignes(&[
+            "machine h.fr",
+            &format!("{sep}login bob"),
+            &format!("{sep}password 0123hunter"),
+            "",
+            "total 8",
+        ]));
+        assert_eq!(sortie[1], format!("{sep}login bob"));
+        assert_eq!(sortie[2], format!("{sep}password {MASQUE}"), "{sortie:?}");
+        assert_eq!(sortie[4], "total 8");
+    }
+    // Un `password` en tête de ligne, sans `machine` avant.
+    assert_eq!(un("   passwd\tabc123"), format!("   passwd\t{MASQUE}"));
+    // Après une ligne étrangère, le fichier est refermé.
+    let sortie = masquer_sortie(&lignes(&["machine h", "echo", "login x"]));
+    assert_eq!(sortie[2], "login x");
+}
+
+#[test]
+fn pgpass_avec_blancs_dans_le_mot_de_passe() {
+    assert_eq!(
+        un("h.fr:5432:db:bob:mot de passe"),
+        format!("h.fr:5432:db:bob:{MASQUE}")
+    );
+    assert_eq!(
+        un("h.fr:*:db:bob:a\\:b c"),
+        format!("h.fr:*:db:bob:{MASQUE}")
+    );
+    assert_eq!(un("Note: 5432: voir db:bob:x"), "Note: 5432: voir db:bob:x");
+}
+
+#[test]
+fn scalaire_yaml_valeur_ordinaire_masquee() {
+    assert_eq!(un("password: | x"), format!("password: {MASQUE}"));
+    assert_eq!(un("password: >-"), "password: >-");
+}
+
+#[test]
+fn noms_jamais_masques() {
+    assert_eq!(un("apiVersion: v1"), "apiVersion: v1");
+    assert_eq!(
+        un("Author: Jean <j@exemple.fr>"),
+        "Author: Jean <j@exemple.fr>"
+    );
+    assert_eq!(
+        un("AuthenticationMethods: publickey"),
+        "AuthenticationMethods: publickey"
+    );
+    assert_eq!(
+        un("Public key: ssh-ed25519 AAAA"),
+        "Public key: ssh-ed25519 AAAA"
+    );
+    assert_eq!(un("apiKey: abc"), format!("apiKey: {MASQUE}"));
 }

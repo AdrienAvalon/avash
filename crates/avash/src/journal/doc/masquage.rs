@@ -51,64 +51,171 @@ enum Bloc {
     Ppk,
 }
 
+/// Un terminal coupe un jeton à sa largeur : une ligne plus courte n'est pas
+/// une ligne pleine, donc pas le début d'un jeton coupé.
+const LARGEUR_PLEINE: usize = 40;
+
+/// Ce qu'on retient d'une ligne à l'autre.
+#[derive(Default)]
+struct Etat {
+    bloc: Option<Bloc>,
+    /// Indentation de la clé d'un scalaire de bloc YAML secret
+    /// (`password: |`).
+    scalaire: Option<usize>,
+    /// La ligne d'avant finissait par un secret masqué (ou un début de jeton)
+    /// : la suite, coupée par le retour à la ligne du terminal, est au début
+    /// de celle-ci.
+    suite: bool,
+    /// La ligne d'avant finissait par `schéma://utilisateur:débutdemotdepasse`.
+    url_coupee: bool,
+    /// Un fichier `.netrc` est en cours (`machine` ouvre, une ligne blanche
+    /// ou étrangère ferme).
+    netrc: bool,
+}
+
 /// Masque les secrets d'une sortie, ligne par ligne, sans changer le nombre de
 /// lignes.
 #[must_use]
 pub fn masquer_sortie(lignes: &[String]) -> Vec<String> {
-    let mut bloc: Option<Bloc> = None;
-    // Indentation de la clé d'un scalaire de bloc YAML secret (`password: |`).
-    let mut scalaire: Option<usize> = None;
-    // Le dernier mot de la ligne d'avant était un jeton coupé par le retour
-    // à la ligne du terminal : son début de ligne suivante en fait partie.
-    let mut suite_jeton = false;
-    lignes
-        .iter()
-        .map(|ligne| {
-            // Blocs de clé : tout, du début à la fin compris. Sans fin,
-            // jusqu'à la fin de la sortie.
-            let t = ligne.trim_start();
-            let debut = if ligne.contains("-----BEGIN") && ligne.contains("PRIVATE KEY") {
-                Some(Bloc::Pem)
-            } else if t.starts_with("PuTTY-User-Key-File-") || t.starts_with("Private-Lines:") {
-                Some(Bloc::Ppk)
-            } else {
-                None
+    let mut etat = Etat::default();
+    let mut sortie: Vec<String> = Vec::with_capacity(lignes.len());
+    for ligne in lignes {
+        let l = etat.ligne(ligne, &mut sortie);
+        sortie.push(l);
+    }
+    sortie
+}
+
+/// Le début de `ligne` qui peut être la suite d'un jeton coupé : des
+/// caractères de jeton, puis rien ou seulement de quoi fermer (`"`, `}`…).
+fn suite_de_jeton(ligne: &str) -> Option<usize> {
+    let n = ligne
+        .bytes()
+        .take_while(|&b| est_base64(b) || b == b'.')
+        .count();
+    let reste = &ligne[n..];
+    (n > 0
+        && reste
+            .bytes()
+            .all(|b| matches!(b, b'"' | b'\'' | b'}' | b']' | b')' | b',' | b';' | b'>')))
+    .then_some(n)
+}
+
+impl Etat {
+    #[allow(clippy::too_many_lines)]
+    fn ligne(&mut self, ligne: &str, sortie: &mut [String]) -> String {
+        let t = ligne.trim_start();
+        // Blocs de clé : tout, du début à la fin compris. Sans fin, jusqu'à
+        // la fin de la sortie.
+        let debut = if ligne.contains("-----BEGIN") && ligne.contains("PRIVATE KEY") {
+            Some(Bloc::Pem)
+        } else if t.starts_with("PuTTY-User-Key-File-") || t.starts_with("Private-Lines:") {
+            Some(Bloc::Ppk)
+        } else {
+            None
+        };
+        if let Some(genre) = self.bloc.or(debut) {
+            let fin = match genre {
+                Bloc::Pem => ligne.contains("-----END") && ligne.contains("PRIVATE KEY"),
+                Bloc::Ppk => t.starts_with("Private-MAC:"),
             };
-            let en_cours = bloc.or(debut);
-            if let Some(genre) = en_cours {
-                let fin = match genre {
-                    Bloc::Pem => ligne.contains("-----END") && ligne.contains("PRIVATE KEY"),
-                    Bloc::Ppk => t.starts_with("Private-MAC:"),
-                };
-                bloc = if fin { None } else { Some(genre) };
-                suite_jeton = false;
+            self.bloc = if fin { None } else { Some(genre) };
+            *self = Etat {
+                bloc: self.bloc,
+                ..Etat::default()
+            };
+            return MASQUE.to_owned();
+        }
+        if let Some(indent) = self.scalaire {
+            let marge = ligne.len() - t.len();
+            if t.is_empty() {
+                return String::new();
+            }
+            if marge > indent {
+                self.suite = false;
                 return MASQUE.to_owned();
             }
-            if let Some(indent) = scalaire {
-                let marge = ligne.len() - t.len();
-                if t.is_empty() || marge > indent {
-                    return if t.is_empty() {
-                        String::new()
-                    } else {
-                        MASQUE.to_owned()
-                    };
+            self.scalaire = None;
+        }
+        // La suite d'un jeton coupé par le retour à la ligne du terminal.
+        if self.suite {
+            if let Some(n) = suite_de_jeton(ligne) {
+                self.suite = n == ligne.len() && ligne.chars().count() >= LARGEUR_PLEINE;
+                self.url_coupee = false;
+                return format!("{MASQUE}{}", &ligne[n..]);
+            }
+        }
+        // La suite d'un mot de passe d'URL coupé : `…://u:déb` puis `ut@hôte`.
+        if self.url_coupee {
+            let mot = ligne.split(char::is_whitespace).next().unwrap_or("");
+            if let Some(a) = mot
+                .rfind('@')
+                .filter(|_| !ligne.starts_with(char::is_whitespace))
+            {
+                if let Some(precedente) = sortie.last_mut() {
+                    if let Some(p) = precedente.rfind("://") {
+                        precedente.truncate(p + 3);
+                        precedente.push_str(MASQUE);
+                    }
                 }
-                scalaire = None;
+                self.url_coupee = false;
+                self.suite = false;
+                return format!("{MASQUE}{}", masquer_ligne(&ligne[a..], false).0);
             }
-            scalaire = scalaire_secret(ligne);
-            let (mut l, fin_jeton) = masquer_ligne(ligne);
-            let mut fin_jeton = fin_jeton;
-            if suite_jeton && !ligne.starts_with([' ', '\t']) && !ligne.is_empty() {
-                let mot = ligne.find([' ', '\t']).unwrap_or(ligne.len());
-                // `l` a la même tête que `ligne` tant qu'aucun masque ne
-                // l'a touchée : on recalcule depuis l'original en cas de doute.
-                l = format!("{MASQUE}{}", masquer_ligne(&ligne[mot..]).0);
-                fin_jeton = mot == ligne.len() || fin_jeton;
-            }
-            suite_jeton = fin_jeton;
-            l
-        })
-        .collect()
+        }
+        self.scalaire = scalaire_secret(ligne);
+        let netrc_ouvert = self.netrc;
+        self.netrc = netrc_suite(ligne, netrc_ouvert);
+        let (l, fin_jeton) = masquer_ligne(ligne, netrc_ouvert);
+        let pleine = ligne.chars().count() >= LARGEUR_PLEINE;
+        self.suite = fin_jeton || (pleine && l.ends_with(MASQUE));
+        self.url_coupee = pleine && url_coupee(ligne);
+        l
+    }
+}
+
+/// La ligne finit par `schéma://utilisateur:début` sans `@` : un mot de passe
+/// d'URL que le terminal a coupé (ou un `hôte:port`, qu'on ne distingue pas
+/// d'ici : la ligne suivante tranche, par la présence d'un `@`).
+fn url_coupee(ligne: &str) -> bool {
+    let mot = ligne.split(char::is_whitespace).next_back().unwrap_or("");
+    let Some((_, reste)) = mot.split_once("://") else {
+        return false;
+    };
+    !reste.contains(['@', '/']) && reste.split_once(':').is_some_and(|(_, m)| !m.is_empty())
+}
+
+/// Les mots (en tête de ligne) d'un fichier `.netrc`.
+const MOTS_NETRC: &[&str] = &[
+    "machine", "default", "login", "password", "passwd", "account", "macdef", "port",
+];
+
+fn premier_mot_netrc(ligne: &str) -> String {
+    ligne
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// Le fichier `.netrc` est-il ouvert après cette ligne ?
+fn netrc_suite(ligne: &str, ouvert: bool) -> bool {
+    let a_machine = ligne
+        .split_whitespace()
+        .any(|m| matches!(m, "machine" | "default"));
+    a_machine || (ouvert && MOTS_NETRC.contains(&premier_mot_netrc(ligne).as_str()))
+}
+
+/// Les noms qui ne sont jamais masqués dans `nom: valeur`, exacts : ils
+/// contiennent un fragment secret (`auth`, `api`) sans rien cacher
+/// (`apiVersion` de Kubernetes, `Author` d'un `git log`, la directive
+/// `AuthenticationMethods` de sshd). `Public key` s'y ajoute, géré à part.
+const NOMS_JAMAIS: &[&str] = &["apiVersion", "Author", "AuthenticationMethods"];
+
+/// La valeur est-elle l'indicateur d'un scalaire de bloc YAML (`|`, `>-`) ?
+fn est_indicateur_de_bloc(valeur: &str) -> bool {
+    let mut c = valeur.trim().chars();
+    matches!(c.next(), Some('|' | '>')) && c.all(|x| matches!(x, '-' | '+' | '0'..='9'))
 }
 
 /// `password: |` (ou `>`) : le bloc de lignes plus indentées qui suit est la
@@ -116,22 +223,21 @@ pub fn masquer_sortie(lignes: &[String]) -> Vec<String> {
 fn scalaire_secret(ligne: &str) -> Option<usize> {
     let t = ligne.trim_end();
     let (nom, valeur) = t.rsplit_once(':')?;
-    let v = valeur.trim();
-    let mut c = v.chars();
-    if !matches!(c.next(), Some('|' | '>')) || !c.all(|x| matches!(x, '-' | '+' | '0'..='9')) {
+    if !est_indicateur_de_bloc(valeur) {
         return None;
     }
     let nom_nu = nom.trim().trim_matches(['"', '\'', '-', ' ']);
     nom_secret(nom_nu, NOMS_SECRETS).then(|| ligne.len() - ligne.trim_start().len())
 }
 
-/// Rend la ligne masquée, et si son dernier mot est un jeton masqué qui
-/// touche la fin de la ligne (donc peut-être coupé par le terminal).
-fn masquer_ligne(ligne: &str) -> (String, bool) {
+/// Rend la ligne masquée, et si son dernier mot est un jeton (ou un début de
+/// jeton) masqué qui touche la fin de la ligne : peut-être coupé par le
+/// terminal.
+fn masquer_ligne(ligne: &str, netrc: bool) -> (String, bool) {
     let l = masquer_secrets(ligne);
     let l = masquer_entetes(&l);
     let l = masquer_urls(&l);
-    let l = masquer_netrc(&l);
+    let l = masquer_netrc(&l, netrc);
     let l = masquer_pgpass(&l);
     let (l, fin) = masquer_jetons(&l);
     (masquer_affectations(&l), fin)
@@ -171,9 +277,9 @@ fn masquer_entetes(ligne: &str) -> String {
     format!("{}{}{MASQUE}", &ligne[..apres + espaces], &valeur[..garde])
 }
 
-/// `schéma://utilisateur:motdepasse@hôte` devient `schéma://••••@hôte`. Le mot
-/// de passe peut contenir un `/` : on prend le dernier `@` du mot, sauf si ce
-/// qui précède ressemble à `hôte:port/chemin` ou à un chemin.
+/// `schéma://utilisateur:motdepasse@hôte` devient `schéma://••••@hôte`. Fermé
+/// par défaut : dès que le texte entre `://` et le dernier `@` du mot contient
+/// un `:`, c'est des identifiants, même si le mot de passe porte un `/`.
 fn masquer_urls(ligne: &str) -> String {
     let mut sortie = String::with_capacity(ligne.len());
     let mut reste = ligne;
@@ -185,17 +291,9 @@ fn masquer_urls(ligne: &str) -> String {
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
             .unwrap_or(suite.len());
         let segment = &suite[..fin];
-        let creds = segment.rfind('@').filter(|&a| {
-            let Some(d) = segment[..a].find(':') else {
-                return false;
-            };
-            let utilisateur = &segment[..d];
-            let apres = &segment[d + 1..a];
-            let port = apres.split('/').next().unwrap_or("");
-            let est_port =
-                !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit()) && apres.contains('/');
-            !utilisateur.contains(['/', '?', '#']) && !est_port && d + 1 < a
-        });
+        let creds = segment
+            .rfind('@')
+            .filter(|&a| segment[..a].find(':').is_some_and(|d| d + 1 < a));
         if let Some(a) = creds {
             sortie.push_str(MASQUE);
             sortie.push_str(&segment[a..]);
@@ -208,11 +306,17 @@ fn masquer_urls(ligne: &str) -> String {
     sortie
 }
 
-/// `.netrc` : `machine h login bob password hunter2`. Le mot de passe (et le
-/// compte) est le mot qui suit `password`, `passwd` ou `account`.
-fn masquer_netrc(ligne: &str) -> String {
-    let mots: Vec<&str> = ligne.split_whitespace().collect();
-    if !mots.iter().any(|m| matches!(*m, "machine" | "default")) {
+/// `.netrc` : `machine h login bob password hunter2`, sur une ligne ou sur
+/// plusieurs (`netrc` dit qu'un fichier est ouvert). Le mot de passe (et le
+/// compte) est le mot qui suit `password`, `passwd` ou `account` ; hors d'un
+/// `.netrc` reconnu, seulement quand ce mot ouvre la ligne.
+fn masquer_netrc(ligne: &str, netrc: bool) -> String {
+    let premier = premier_mot_netrc(ligne);
+    let actif = netrc
+        || ligne
+            .split_whitespace()
+            .any(|m| matches!(m, "machine" | "default"));
+    if !actif && !matches!(premier.as_str(), "password" | "passwd" | "account") {
         return ligne.to_owned();
     }
     let mut sortie = String::with_capacity(ligne.len());
@@ -222,7 +326,7 @@ fn masquer_netrc(ligne: &str) -> String {
         let blancs = reste.len() - reste.trim_start().len();
         sortie.push_str(&reste[..blancs]);
         reste = &reste[blancs..];
-        let n = reste.find([' ', '\t']).unwrap_or(reste.len());
+        let n = reste.find(char::is_whitespace).unwrap_or(reste.len());
         let mot = &reste[..n];
         if masquer_le_suivant && !mot.is_empty() {
             sortie.push_str(MASQUE);
@@ -242,9 +346,6 @@ fn masquer_netrc(ligne: &str) -> String {
 /// `.pgpass` : `hôte:port:base:utilisateur:motdepasse`, le mot de passe pouvant
 /// porter des `:` protégés par `\`. On masque tout après le quatrième `:`.
 fn masquer_pgpass(ligne: &str) -> String {
-    if ligne.contains([' ', '\t']) {
-        return ligne.to_owned();
-    }
     let mut vus = 0;
     let mut precedent_echappe = false;
     let mut seps = [0usize; 4];
@@ -261,9 +362,13 @@ fn masquer_pgpass(ligne: &str) -> String {
     if vus < 4 || seps[3] + 1 >= ligne.len() {
         return ligne.to_owned();
     }
+    // La forme se lit sur les quatre premiers champs ; le cinquième, le mot
+    // de passe, peut porter des blancs et des `\:`.
+    let tete = &ligne[..seps[3]];
     let hote = &ligne[..seps[0]];
     let port = &ligne[seps[0] + 1..seps[1]];
-    if hote.is_empty()
+    if tete.contains(char::is_whitespace)
+        || hote.is_empty()
         || hote.bytes().all(|c| c.is_ascii_digit())
         || !(port == "*" || (!port.is_empty() && port.bytes().all(|c| c.is_ascii_digit())))
     {
@@ -324,11 +429,41 @@ fn est_jeton(mot: &str) -> bool {
     if mot.starts_with("eyJ") {
         let mut p = mot.split('.');
         if let (Some(_), Some(c), Some(_), None) = (p.next(), p.next(), p.next(), p.next()) {
-            return c.starts_with("eyJ");
+            if c.starts_with("eyJ") {
+                return true;
+            }
         }
+        // Un JWT dont la charge est sur la ligne suivante n'a que deux
+        // segments, voire un : c'est quand même du base64 de JSON.
+        return mot.len() >= 20;
     }
     false
 }
+
+/// Les débuts de jetons : un mot qui en commence un et touche la fin de la
+/// ligne est peut-être un jeton coupé par le terminal.
+const DEBUTS_JETONS: &[&str] = &[
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "AKIA",
+    "ASIA",
+    "xoxa-",
+    "xoxb-",
+    "xoxp-",
+    "xoxr-",
+    "sk-",
+    "sk_live_",
+    "rk_live_",
+    "hvs.",
+    "AIza",
+    "eyJ",
+    "LS0tLS1CRUdJTi",
+];
 
 /// Un caractère de base64 (standard ou URL), `=` compris.
 fn est_base64(b: u8) -> bool {
@@ -359,7 +494,8 @@ fn masquer_jetons(ligne: &str) -> (String, bool) {
                     j += 1;
                 }
             }
-            if base64 || est_jeton(mot) {
+            let debut_coupe = j == b.len() && DEBUTS_JETONS.iter().any(|d| mot.starts_with(d));
+            if base64 || debut_coupe || est_jeton(mot) {
                 sortie.push_str(MASQUE);
                 fin_masquee = j == b.len();
             } else {
@@ -450,7 +586,11 @@ fn masquer_affectations(ligne: &str) -> String {
             debut_nom -= 1;
         }
         let nom = &ligne[debut_nom..fin_nom];
-        if debut_nom == fin_nom || !nom_secret(nom, NOMS_SECRETS) {
+        let public = ligne[..debut_nom].to_ascii_lowercase().ends_with("public ");
+        if debut_nom == fin_nom
+            || !nom_secret(nom, NOMS_SECRETS)
+            || (sep == b':' && (NOMS_JAMAIS.contains(&nom) || (nom == "key" && public)))
+        {
             pos += 1;
             continue;
         }
@@ -464,7 +604,7 @@ fn masquer_affectations(ligne: &str) -> String {
         }
         // Indicateur de scalaire de bloc YAML : la valeur est sur les lignes
         // suivantes (`scalaire_secret`).
-        if sep == b':' && scalaire_secret(ligne).is_some() {
+        if sep == b':' && est_indicateur_de_bloc(&ligne[debut_val..]) {
             break;
         }
         // Le schéma d'un en-tête reste lisible : `Authorization: Bearer ••••`.
