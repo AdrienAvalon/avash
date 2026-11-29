@@ -893,9 +893,11 @@ async fn une_session_ouverte_est_videe_avant_l_apercu_et_dite_en_cours() {
     taper(&j, "uptime", " 10:00:00 up 3 days\r\n", 0);
     let id = journal_session::id_de_session(&j).expect("session ouverte");
     let en_cours: std::collections::HashSet<String> = [id.clone()].into_iter().collect();
+    // La période commence après l'ouverture : la session la recouvre, encore
+    // ouverte, elle est dans la liste (relecture de la tâche 8).
     let liste = sessions_de_avec(
         &journal(&app),
-        0,
+        maintenant_ms() + 60_000,
         maintenant_ms() + 3_600_000,
         None,
         en_cours.clone(),

@@ -434,8 +434,14 @@ l'écriture, par le cœur : `NOM=valeur` quand le nom désigne un secret
 apparentées, `-pSECRET` des clients MySQL, `sshpass -p`, `curl -u
 utilisateur:motdepasse`, `-U` et `--proxy-user` (formes collées et groupées
 comprises : `-pSECRET`, `-vpSECRET`, `-su u:p`), les en-têtes `Authorization:`,
-`PRIVATE-TOKEN:`, `Cookie:`, et le mot de passe d'une URL
-`schéma://utilisateur:motdepasse@hôte`.
+`PRIVATE-TOKEN:`, `Cookie:`, le mot de passe d'une URL
+`schéma://utilisateur:motdepasse@hôte`, celui de `docker login -p`,
+`redis-cli -a` et `htpasswd -b` (pris par rang : fichier, utilisateur, mot de
+passe, ou utilisateur et mot de passe avec `-n` ; redirections et leur cible
+ignorées, opérateurs du shell collés à un mot coupés comme le fait bash), et
+ce qui précède dans une commande passée entre guillemets à un programme qui
+l'exécute (`ssh hôte '…'`, `sh -c '…'`, `bash -c`, `su -c`, `sudo sh -c`),
+masquée comme une commande.
 C'est une heuristique, et elle a des limites que nous ne cachons pas : un
 secret passé sans nom qui le désigne (argument positionnel, `echo motdepasse |
 sudo -S …`) ressemble à n'importe quel mot et reste dans le journal, comme il
@@ -784,9 +790,20 @@ défaut :
 **Le masquage est une heuristique, et il a des limites.** Il reconnaît des
 formes, pas une intention : un secret passé sans nom qui le désigne
 (argument positionnel, `echo motdepasse | sudo -S …`), un mot de passe dans
-un format maison, dans une langue que les noms ne couvrent pas, ou dans une
-commande entière passée entre guillemets à `ssh hôte '…'` ou `sh -c '…'`,
-peut rester en clair. Le texte que le serveur affiche (sortie, répertoire
+un format maison ou dans une langue que les noms ne couvrent pas peut rester
+en clair. Ce qui a été corrigé à la revue finale de la phase 2 n'en fait
+plus partie : une commande passée entre guillemets à `ssh hôte '…'` ou
+`sh -c '…'` se masque comme une commande (jusqu'à quatre niveaux ; au-delà,
+ou avec des guillemets échappés, la chaîne part entière) ; `htpasswd -b`
+suivi d'une redirection ; un mot de passe coupé par le retour à la ligne du
+terminal, dont la suite est désormais masquée jusqu'au premier blanc
+(banc : aucune fuite sur 608 391 coupures de mots de passe tirés sur tout
+l'ASCII imprimable, dans des sorties logfmt, YAML, `sshpass`, `.env`,
+`mysql`, JSON) ; un en-tête de clé privée coupé entre deux lignes ; une
+apostrophe de prose (`can't`, `l'hôte`) qui avalait la fin d'une ligne de
+sortie (chaque ligne se lit avec et sans la règle des apostrophes, et l'on
+masque l'union). Le coût assumé : après une ligne pleine masquée, le premier
+mot de la ligne suivante part (un JSON compact, toute la ligne). Le texte que le serveur affiche (sortie, répertoire
 annoncé par OSC 7) n'est pas fiable : un serveur hostile peut cacher ou
 déguiser ce qu'il veut, et le répertoire n'est jamais employé comme chemin
 local, seulement affiché. Le masquage en fait trop plutôt que pas assez
@@ -796,11 +813,24 @@ local, seulement affiché. Le masquage en fait trop plutôt que pas assez
 montre chaque élément qui va sortir, étape, repère, répertoire et problème,
 **déjà masqué** : la page ne reçoit jamais rien d'autre. On en retire d'un
 clic ce qui ne doit pas sortir. Le natif refuse une doc client sans
-relecture, et refuse aussi si les sessions ont changé depuis l'aperçu relu
-(une session encore ouverte qui a écrit) : les éléments retirés pourraient
-alors viser d'autres étapes. La procédure, elle, ne passe pas par cet
-écran : relisez son `.md` avant de la remettre, il est fait pour être lu
-et retouché.
+l'empreinte d'un aperçu qu'il a calculé : il ne sait pas si l'écran a été
+lu, seulement que l'aperçu des mêmes sessions, avec les mêmes options, a été
+calculé et rendu à la page ; il refuse aussi si les sessions ont changé
+depuis (une session encore ouverte qui a écrit) : les éléments retirés
+pourraient alors viser d'autres étapes. La procédure passe par le même écran
+et la même empreinte quand la case « Relire la procédure » est cochée ;
+sinon, relisez son `.md` avant de la remettre, il est fait pour être lu et
+retouché.
+
+**Une session encore ouverte** dans un onglet est vidée sur le disque avant
+l'aperçu et avant la génération (la file de l'onglet tient jusqu'à quelques
+secondes de frappes et de sorties), et le document la dit « en cours », pas
+« tronquée ». Un vidage refusé (disque plein) refuse le document. Les
+sessions se choisissent sur l'index avant tout déchiffrement, se lisent une
+à une et sont libérées dès leurs étapes faites ; une sélection de plus de
+64 Mio de journal est refusée. Une session altérée n'est dite que par un
+motif fixe et traduit, jamais par la raison brute, qui peut porter un chemin
+local.
 
 **L'audit ne sort que chiffré.** Il est construit en mémoire et écrit dans
 une **archive zip AES-256 (WinZip AE-2)**, jamais dans un dossier, sans
@@ -838,7 +868,14 @@ classification tant que le réglage est éteint, quoi que la page envoie,
 et refuse un document qui cumulerait classification et protection ; un
 document classifié reçoit les champs de première page (échéance, autorité
 émettrice, auteur, date d'émission, numéro d'enregistrement, et en Très
-Secret exemplaire, nombre d'exemplaires et référence).
+Secret exemplaire, nombre d'exemplaires et référence). **Spécial France**
+seul est refusé : il complète un niveau de classification ou la Diffusion
+Restreinte. Le natif borne ces champs, le titre et l'auteur à 200
+caractères, refuse dans les champs du timbre les caractères de contrôle, les
+contrôles bidirectionnels (U+202A à U+202E, U+2066 à U+2069, U+200E,
+U+200F, U+061C : ils retournent à l'affichage le texte qui suit) et les
+non-caractères U+FFFE et U+FFFF, et les neutralise partout ailleurs dans le
+document (texte, blocs de code, SVG).
 
 **Une mention ne protège rien par elle-même.** Le timbre est une
 étiquette, pas un chiffrement ni un contrôle d'accès : le `.md` qui le

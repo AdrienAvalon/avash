@@ -368,12 +368,12 @@ documents tirés du journal ») passe par une chaîne de modules purs du cœur,
 
 | Module | Rôle |
 |---|---|
-| `lecture` | les sessions d'une période d'après l'index scellé (`index::verifier`), puis leur chargement sous le jeu de clés ; tronquées et altérées gardées avec leur état ; le répertoire est passé par l'appelant (`journal-sessions/` ou `journal-ephemere/`) |
+| `lecture` | les sessions choisies sur l'index scellé **sans rien déchiffrer** (`index::relever` : ouverture, clôture notée, identifiant, taille), puis lues une par une, une fois chacune (`SessionAuJournal::lire` : la même relecture donne l'état et les événements) ; tronquées et altérées gardées avec leur état ; lecture annulable par une demande plus récente ; le répertoire est passé par l'appelant (`journal-sessions/` ou `journal-ephemere/`) |
 | `modele` | les étapes d'une session (`cmd` et sa sortie, `exit`, `marker`), et les plages secrètes **recalculées** : le détecteur des secrets tapés est rejoué sur les `in` et `out` relus et ses plages unies aux `secret` écrits ; une étape dont la ligne touche une plage, ou qui montre le texte d'un secret, est marquée `retiree_secret` |
 | `nettoyage` | selon le profil : fautes suivies de leur reprise, doublons, consultation pure (doc client), troncature des sorties (20 ou 5 lignes), « Problèmes rencontrés » ; l'audit garde tout ; aucune étape marquée ne passe en procédure ni en doc client |
 | `masquage` | `masquer_sortie` : les secrets qu'une sortie affiche, ligne par ligne sans en changer le nombre, avec l'état d'une ligne à l'autre (secret coupé par le terminal, blocs PEM et PuTTY, `.netrc`, scalaires YAML) ; les commandes passent par `masquer_secrets` du journal des commandes |
 | `anonymisation` | la procédure réutilisable : hôtes, alias, adresses IP et utilisateurs en `<SERVER_n>`, `<IP_n>`, `<USER_n>`, après le masquage |
-| `mentions` | les timbres de l'IGI 1300 et de l'II 901, en SVG, et la validation des choix (classification refusée avec une protection, champs de première page) |
+| `mentions` | les timbres de l'IGI 1300 et de l'II 901, en SVG, et la validation des choix (classification refusée avec une protection, Spécial France seul refusé, champs de première page bornés, contrôles bidirectionnels refusés) |
 | `rendu` et `textes` | le Markdown des trois profils, en français ou en anglais ; l'aperçu de relecture de la doc client passe par le même chemin (`Rendu::vues`), avec son empreinte SHA-256 |
 | `sortie` | un dossier neuf par document, fichiers en `create_new` (0600, 0700), ou l'archive zip AES-256 de l'audit écrite sans fichier en clair |
 
@@ -382,7 +382,10 @@ résumés de sessions et l'aperçu déjà masqué (jamais celui de l'audit), et
 déchiffre et rend hors des fils asynchrones (`bloquant`), sous les clés que
 lui confie le fil du journal (`cles_pour_documenter`). La génération
 recalcule l'aperçu et refuse si son empreinte diffère de celle relue,
-refuse la doc client sans relecture et la classification tant que le
+refuse la doc client sans l'empreinte d'un aperçu (la procédure passe par le
+même écran sur demande), vide d'abord la file des onglets qui écrivent
+encore une session choisie (la session est dite « en cours »), refuse une
+sélection de plus de 64 Mio de journal, et la classification tant que le
 réglage natif (`classification_activee`, `journal.yaml`) est éteint, puis
 ouvre la boîte native (dossier, ou archive `.zip` pour l'audit). La suite
 bout en bout remplace la boîte du dossier par `AVASH_E2E_DOSSIER_DOC`

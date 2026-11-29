@@ -443,10 +443,15 @@ dans un répertoire choisi par l'utilisateur, par défaut `~/Documents/Avash` :
 
 ```
 2026-11-28-intervention-srv-web-procedure/
-  procedure.md
-  procedure.pdf
+  2026-11-28-intervention-srv-web-procedure.md
+  2026-11-28-intervention-srv-web-procedure.pdf
   images/01-srv-win-connexion.png
 ```
+
+*Décision de réalisation* (revue finale de la phase 2, contrôleur) : le
+`.md` porte le nom de son dossier (`<nom>.md`, comme le plan de la phase 2),
+pas `procedure.md` : un fichier sorti de son dossier (pièce jointe, ticket)
+garde sa date, ses machines et son profil.
 
 **Sortie de l'audit** (décision 1b du mainteneur) : une **archive chiffrée
 unique**, `2026-11-28-intervention-srv-web-audit.zip`. Elle contient

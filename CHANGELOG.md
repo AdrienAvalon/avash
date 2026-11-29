@@ -74,12 +74,19 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   images, une section par machine dans l'ordre de sa première activité, une
   étape par commande avec sa sortie tronquée, et « Problèmes rencontrés » pour
   un échec resté sans reprise ; une session tronquée ou altérée le dit en tête
-  de sa section. La procédure et la doc client retirent les fautes de frappe
+  de sa section (par un motif fixe et traduit, jamais la raison brute), et une
+  session encore ouverte dans un onglet, vidée sur le disque avant la
+  lecture, se dit « en cours ». Les sessions se choisissent sur l'index avant
+  tout déchiffrement et se lisent une fois chacune (un an de sessions : la
+  liste d'un mois en 64 ms, le journal des commandes en 0,8 s, contre 174 s
+  avant la revue finale) ; une sélection de plus de 64 Mio de journal est
+  refusée. La procédure et la doc client retirent les fautes de frappe
   suivies de leur correction et les doublons ; la doc client retire aussi les
   commandes de pure consultation. La **procédure réutilisable** remplace
   hôtes, adresses IP et utilisateurs par `<SERVER_1>`, `<IP_1>`, `<USER_1>`,
   avec la table de correspondance en tête.
-- **Aucun mot de passe dans la procédure ni dans la doc client.** Une commande
+- **Secrets masqués dans la procédure et la doc client, par des
+  heuristiques, puis relus.** Une commande
   dont la ligne touche un mot de passe tapé est retirée, et le repérage est
   refait à la génération : un mot de passe tapé juste avant un plantage, dont
   le verdict n'avait jamais été écrit, reste tu. Les secrets qu'une sortie
@@ -89,7 +96,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   fait trop plutôt que pas assez ; ses limites sont écrites dans
   `SECURITY.md`. Avant la doc client, un **écran de relecture** montre chaque
   élément qui va sortir, déjà masqué, et on retire d'un clic ce qui ne doit
-  pas sortir.
+  pas sortir ; la case « Relire la procédure » y fait passer la procédure
+  aussi. Une commande exécutée par `ssh hôte '…'`, `sh -c`, `bash -c`,
+  `su -c` est masquée comme une commande, `htpasswd -b` prend son mot de
+  passe par rang (redirections ignorées), un mot de passe coupé par le
+  retour à la ligne du terminal est masqué en entier (banc : 0 fuite sur
+  608 391 coupures de mots de passe ASCII), un en-tête de clé privée coupé
+  entre deux lignes ouvre quand même le bloc.
 - **L'audit garde tout, secrets compris, et ne sort que chiffré** : une
   archive zip AES-256, protégée par une phrase de 16 caractères au moins ou
   une phrase forte tirée au hasard, sans aucun fichier en clair sur le disque.
@@ -97,8 +110,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   commence, et les documents rangent les étapes suivantes sous lui.
 - **Mentions de protection et de classification** selon l'IGI 1300 et
   l'II 901 : Diffusion Restreinte par défaut pour la procédure et l'audit,
-  aucune pour la doc client, texte libre ou Spécial France au choix, en
-  timbres SVG. Secret et Très Secret, avec les champs de première page, ne
+  aucune pour la doc client, texte libre, et Spécial France avec une
+  classification ou la Diffusion Restreinte (seul, il est refusé), en
+  timbres SVG ; champs bornés à 200 caractères, contrôles bidirectionnels
+  refusés ou neutralisés. Secret et Très Secret, avec les champs de première page, ne
   sont proposés qu'une fois le réglage « Timbres de classification » allumé,
   après un rappel : réservés aux personnes autorisées, sur un système
   homologué, ce que ni Avash ni ce poste ne sont. Un timbre ne protège rien
@@ -106,7 +121,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Trois cibles de fuzzing pour les documents** (`journal_doc_etapes`,
   `journal_masquage`, `journal_doc_rendu`), avec leurs graines, et un
   scénario bout en bout sur la session SSH réelle : faute corrigée, mot de
-  passe tapé sans écho, repère, puis procédure et doc client vérifiées.
+  passe tapé sans écho, repère, puis procédure et doc client vérifiées, et
+  une procédure tirée d'une session laissée ouverte. La suite bout en bout
+  ne touche plus jamais le trousseau réel du poste (`AVASH_TROUSSEAU=memoire`
+  par défaut, garde `scripts/tests/e2e-trousseau-isole.mjs`).
 
 ### Modifié
 

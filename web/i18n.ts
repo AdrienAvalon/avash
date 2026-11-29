@@ -641,7 +641,7 @@ export const FR: Record<string, string> = {
   // « Générer une doc », relecture et repères (phase 2, tâche 8).
   "jdoc-ouvrir": "Générer une doc…",
   "jdoc-titre": "Générer une doc",
-  "jdoc-aide": "Choisis une période, coche les sessions de l'intervention, puis les documents à en tirer. La procédure et la doc client ne contiennent aucun secret ; l'audit garde tout, dans une archive chiffrée.",
+  "jdoc-aide": "Choisis une période, coche les sessions de l'intervention, puis les documents à en tirer. Dans la procédure et la doc client, les secrets sont masqués par des heuristiques, et la doc client se relit avant d'être écrite (la procédure aussi, sur demande) ; l'audit garde tout, dans une archive chiffrée.",
   "jdoc-periode": "Période",
   "jdoc-du": "Du",
   "jdoc-au": "Au",
@@ -1370,7 +1370,7 @@ export const EN: Record<string, string> = {
   // "Generate a document", review and markers (phase 2, task 8).
   "jdoc-ouvrir": "Generate a document…",
   "jdoc-titre": "Generate a document",
-  "jdoc-aide": "Choose a period, tick the sessions of the intervention, then the documents to draw from them. The procedure and the client document contain no secret; the audit keeps everything, in an encrypted archive.",
+  "jdoc-aide": "Choose a period, tick the sessions of the intervention, then the documents to draw from them. In the procedure and the client document, secrets are masked by heuristics, and the client document is reviewed before it is written (the procedure too, on request); the audit keeps everything, in an encrypted archive.",
   "jdoc-periode": "Period",
   "jdoc-du": "From",
   "jdoc-au": "To",

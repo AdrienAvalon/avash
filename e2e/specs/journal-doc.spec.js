@@ -10,7 +10,7 @@
 // le dossier du bac à sable que désigne AVASH_E2E_DOSSIER_DOC (wdio.conf.js,
 // SECURITY.md) ; l'audit, qui passe toujours par sa boîte, n'est pas joué
 // ici (ses garanties sont celles des tests de commands/journal_doc.rs).
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { attendreSessionLive, attendreShellCalme, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, sortiePty, taperDansLeTerminal } from "./helpers.js";
 
@@ -227,5 +227,56 @@ describe("Générer une doc (SSH)", () => {
     expect(readFileSync(timbre, "utf8")).toContain("DIFFUSION RESTREINTE");
 
     await browser.keys("Escape");
+  });
+
+  // Revue finale de la phase 2 : une session encore ouverte se relisait sans
+  // ce que la file de son onglet tenait encore, et se disait « tronquée ».
+  // La fenêtre la dit « en cours », la génération vide sa file d'abord, et
+  // le document le dit.
+  it("génère depuis une session encore ouverte : dite « en cours », sa dernière commande comprise", async () => {
+    for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
+    await doubleCliquerHote("test-ssh");
+    await attendreSessionLive();
+    await attendreShellCalme();
+    await taperDansLeTerminal("exec env HOME=/ bash");
+    await browser.keys("Enter");
+    await attendreShellCalme();
+    await commande("PS0='\\e]$[7*19];C\\a'; PS1='\\[\\e]$[7*19];D;$?\\a\\]> '; echo pret", "pret");
+    const ouverte = marqueur("ouverte");
+    await commande(`echo ${ouverte}`, ouverte);
+
+    // L'onglet reste ouvert.
+    await palette("Générer une doc");
+    await $("#jdoc-modal.open").waitForDisplayed({ timeout: 5000 });
+    try {
+      await browser.waitUntil(
+        () => browser.execute(() => [...document.querySelectorAll("#jdoc-sessions .jdoc-session-etat")].some((e) => e.textContent === "en cours")),
+        { timeout: 10000 },
+      );
+    } catch {
+      const etats = await browser.execute(() => [...document.querySelectorAll("#jdoc-sessions .jdoc-session-etat")].map((e) => e.textContent));
+      throw new Error(`aucune session « en cours » dans la fenêtre : ${JSON.stringify(etats)} ; ${await constat()}`);
+    }
+    const cocher = async (id, oui) => {
+      const c = await $(`#${id}`);
+      if ((await c.isSelected()) !== oui) await c.click();
+    };
+    await cocher("jdoc-procedure", true);
+    await cocher("jdoc-client", false);
+    await cocher("jdoc-audit", false);
+    // Les avis du scénario précédent (documents écrits) s'empilent en bas à
+    // droite, sur le bouton : un utilisateur les écarte d'un clic.
+    await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
+    await $("#jdoc-generer").click();
+    try {
+      await browser.waitUntil(() => documentEcrit("procedure")?.md, { timeout: 15000 });
+    } catch {
+      throw new Error(`la procédure n'est pas écrite ; ${await constat()}`);
+    }
+    const { md } = documentEcrit("procedure");
+    expect(md).toContain(`echo ${ouverte}`);
+    expect(md).toContain("Session en cours (ouverte à");
+    await browser.keys("Escape");
+    await fermerOngletActif({ vivant: true });
   });
 });

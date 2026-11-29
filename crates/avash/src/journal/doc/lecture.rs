@@ -264,8 +264,27 @@ pub fn lister_recouvrant(
     a: SystemTime,
     retour: Duration,
 ) -> Result<Vec<ResumeSession>> {
+    lister_recouvrant_annulable(dir, jeu, provenance, de, a, retour, &|| true)
+}
+
+/// [`lister_recouvrant`], et `continuer` consulté avant chaque session.
+///
+/// # Errors
+/// La racine du journal illisible ; [`LECTURE_ANNULEE`].
+pub fn lister_recouvrant_annulable(
+    dir: &Path,
+    jeu: &JeuDeCles,
+    provenance: Provenance,
+    de: SystemTime,
+    a: SystemTime,
+    retour: Duration,
+    continuer: &dyn Fn() -> bool,
+) -> Result<Vec<ResumeSession>> {
     let mut v = Vec::new();
     for s in recouvrantes(relever(dir, jeu, provenance)?, de, a, retour) {
+        if !continuer() {
+            bail!(LECTURE_ANNULEE);
+        }
         let r = s.lire(jeu).resume;
         if r.ouverture >= de || r.fin.is_none_or(|f| f >= de) {
             v.push(r);
