@@ -235,7 +235,7 @@ impl Etat {
         // en ouvrirait une).
         let mut ferme = false;
         if let Some((q, n, lanceur)) = self.guillemet.take() {
-            let Some(p) = fermeture(ligne, q, lanceur) else {
+            let Some(p) = fermeture(ligne, q) else {
                 // Toute la ligne est dans la chaîne.
                 if n < URL_LIGNES_MAX {
                     self.guillemet = Some((q, n + 1, lanceur));
@@ -367,34 +367,45 @@ impl Etat {
 }
 
 /// La place du guillemet `q` qui ferme la chaîne venue de la ligne d'avant
-/// (un `"` précédé d'une barre oblique inverse est échappé). Dans la chaîne
-/// d'un lanceur, `'\''` et `'"'"'` ferment puis reprennent aussitôt la
-/// chaîne : ce n'est pas sa fin (vague 4, D1 : `ssh h 'cd /x &&` puis
-/// `echo '\''a'\'' ; mysql -p…'` se fermait au premier `'`).
-fn fermeture(ligne: &str, q: char, lanceur: bool) -> Option<usize> {
+/// (un `"` précédé d'une barre oblique inverse est échappé). Entre
+/// apostrophes, `''` (YAML), `'\''` et `'"'"'` (shell) ferment puis
+/// reprennent aussitôt : ce n'est pas la fin (vagues 4 et 5, D1 : `ssh h 'cd
+/// /x &&` puis `echo '\''a'\'' ; mysql -p…'` se fermait au premier `'` ; et
+/// sans lanceur, `password: 'my pass` puis `phrase it''s hidden word'`).
+/// Le pire cas est un léger excès de masque.
+fn fermeture(ligne: &str, q: char) -> Option<usize> {
+    let oct = ligne.as_bytes();
     let mut echappe = false;
-    let mut it = ligne.char_indices();
-    while let Some((i, c)) = it.next() {
+    let mut i = 0;
+    while i < oct.len() {
+        let c = oct[i];
         if echappe {
             echappe = false;
-        } else if c == '\\' && q == '"' {
+        } else if c == b'\\' && q == '"' {
             echappe = true;
-        } else if c == q {
-            let reprise = ["'\\''", "'\"'\"'"]
-                .into_iter()
-                .find(|r| lanceur && q == '\'' && ligne[i..].starts_with(r));
-            match reprise {
-                Some(r) => {
-                    // La reprise est sautée en entier.
-                    for _ in 1..r.len() {
-                        it.next();
-                    }
+        } else if q == '\'' && c == b'\'' {
+            match reprise_d_apostrophe(&oct[i..]) {
+                Some(n) => {
+                    i += n;
+                    continue;
                 }
                 None => return Some(i),
             }
+        } else if q == '"' && c == b'"' {
+            return Some(i);
         }
+        i += 1;
     }
     None
+}
+
+/// La longueur d'une apostrophe échappée qui commence à `o[0]` (une
+/// apostrophe) : `'\''` et `'"'"'` du shell, `''` de YAML.
+fn reprise_d_apostrophe(o: &[u8]) -> Option<usize> {
+    [&b"'\\''"[..], &b"'\"'\"'"[..], &b"''"[..]]
+        .into_iter()
+        .find(|r| o.starts_with(r))
+        .map(<[u8]>::len)
 }
 
 /// La ligne brute ouvre-t-elle un bloc de clé ?
@@ -882,6 +893,14 @@ fn fin_de_valeur(
         while k < oct.len() {
             if oct[k] == b'\\' {
                 k += 2;
+            } else if let Some(n) = (premier == b'\'')
+                .then(|| reprise_d_apostrophe(&oct[k..]))
+                .flatten()
+            {
+                // `''` (YAML), `'\''` et `'"'"'` (shell) : une apostrophe
+                // dans la valeur, pas sa fin (vague 5 de la revue finale :
+                // `password: 'don''t panic now'` montrait `panic now'`).
+                k += n;
             } else if oct[k] == premier {
                 // Collé à la suite (`'a'b`, une seule valeur pour le shell,
                 // ou un guillemet qui faisait partie du mot de passe) : tout
