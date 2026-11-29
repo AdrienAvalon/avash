@@ -63,6 +63,10 @@ Le fichier `Cargo.toml` à la racine définit un workspace de deux crates, et en
     `secrets_terminal.rs` (repérage des mots de passe tapés sans écho, machine
     à états pure), `export_asciicast.rs` (`.cast`, et zip AES-256 quand les
     frappes y sont) ;
+  - `journal/doc/` — **documents tirés du journal** (phase 2) : la chaîne
+    `lecture` → `modele` → `nettoyage` → `masquage` → `anonymisation` →
+    `mentions` → `rendu` → `sortie`, détaillée plus bas, et `commandes.rs`
+    (les commandes des sessions pour la fenêtre du journal des commandes) ;
   - `folders.rs` — arborescence de dossiers (annotations `#Folder:`) ;
   - `secrets.rs` — stockage des mots de passe dans le trousseau (`keyring`),
     et sa sonde pour le diagnostic ;
@@ -77,7 +81,9 @@ Le fichier `Cargo.toml` à la racine définit un workspace de deux crates, et en
   - `commands/` — les commandes Tauri, un fichier par domaine : `sessions`
     (magasin, cible, connexion, relais, PTY), `sftp`, `tunnels`, `snippets`,
     `enregistrement`, `journal` (noter, relire, purger, exporter le journal
-    des commandes), `cles`, `secrets`, `dossiers`, `import`, `sante`,
+    des commandes, dont la fenêtre lit aussi les journaux de session),
+    `journal_doc` (« Générer une doc » : sessions d'une période, aperçu de
+    relecture, génération), `cles`, `secrets`, `dossiers`, `import`, `sante`,
     `serie` (une session série est une session du magasin comme les autres,
     sans SFTP ni commande à distance), `onglets` (la mémoire de ce qui était
     ouvert, `onglets.json`), `diagnostic` (le texte exporté pour un ticket) ;
@@ -134,7 +140,8 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   asciicast), `journal-capteur.ts` (relève la ligne de commande à l'écran quand
   elle part, ou par les marqueurs OSC 133 ; jamais les frappes) et
   `journal-commandes.ts` (capteur de chaque onglet, repère, fenêtre du
-  journal), `i18n.ts` (dictionnaires français et anglais, `t()`, application
+  journal), `journal-doc.ts` (fenêtre « Générer une doc », écran de
+  relecture de la doc client, repère posé par `Ctrl+Maj+M`), `i18n.ts` (dictionnaires français et anglais, `t()`, application
   à la page), `collage.ts` (décision de collage sûr, testée sans terminal),
   `vue-partagee.ts` (le seul endroit qui décide ce que la zone centrale
   montre : l'onglet actif, ou deux volets), `onglets-memoire.ts` (pur : ce
@@ -311,6 +318,7 @@ partagent le relais :
 | `secret` | le détecteur (`secrets_terminal`), nourri de chaque `in` et de chaque `out` ; ses verdicts peuvent venir d'un appel ultérieur |
 | `resize` | `pty_resize`, et la taille initiale à l'ouverture |
 | `cmd`, `exit` | `web/journal-capteur.ts` (la ligne lue à l'écran, les marqueurs OSC 133), relayé par `web/journal-commandes.ts` vers `journal_session_cmd` et `journal_session_exit` |
+| `marker` | `journal_repere` (`commands/journal_session.rs`), sur `Ctrl+Maj+M` capté par `web/journal-doc.ts` : le titre est rogné, sans caractère de contrôle, et va dans la file de l'onglet sans entrée-sortie |
 | `note` | l'écrivain (« N events lost ») et l'application (« keystrokes not delivered ») |
 | `end` | `journal_session::clore`, à la fermeture de l'onglet, à la déconnexion, au rechargement de la page et à l'arrêt (`journal_arreter`, appelé aussi avant une mise à jour) |
 
@@ -350,6 +358,37 @@ avant une mise à jour, fermeture d'Avash), qui touche tous les onglets à la
 fois et que le voyant seul dit. Une écriture refusée passe l'onglet en
 alerte, le vidage suivant reprend le lot interrompu là où il s'était arrêté,
 et l'onglet revient à son état quand l'écriture reprend.
+
+### Les documents
+
+« Générer une doc » (phase 2 ; garanties et limites : `SECURITY.md`, « Les
+documents tirés du journal ») passe par une chaîne de modules purs du cœur,
+`crates/avash/src/journal/doc/`, tous en mémoire, rien de déchiffré n'étant
+écrit sur le disque avant `sortie` :
+
+| Module | Rôle |
+|---|---|
+| `lecture` | les sessions d'une période d'après l'index scellé (`index::verifier`), puis leur chargement sous le jeu de clés ; tronquées et altérées gardées avec leur état ; le répertoire est passé par l'appelant (`journal-sessions/` ou `journal-ephemere/`) |
+| `modele` | les étapes d'une session (`cmd` et sa sortie, `exit`, `marker`), et les plages secrètes **recalculées** : le détecteur des secrets tapés est rejoué sur les `in` et `out` relus et ses plages unies aux `secret` écrits ; une étape dont la ligne touche une plage, ou qui montre le texte d'un secret, est marquée `retiree_secret` |
+| `nettoyage` | selon le profil : fautes suivies de leur reprise, doublons, consultation pure (doc client), troncature des sorties (20 ou 5 lignes), « Problèmes rencontrés » ; l'audit garde tout ; aucune étape marquée ne passe en procédure ni en doc client |
+| `masquage` | `masquer_sortie` : les secrets qu'une sortie affiche, ligne par ligne sans en changer le nombre, avec l'état d'une ligne à l'autre (secret coupé par le terminal, blocs PEM et PuTTY, `.netrc`, scalaires YAML) ; les commandes passent par `masquer_secrets` du journal des commandes |
+| `anonymisation` | la procédure réutilisable : hôtes, alias, adresses IP et utilisateurs en `<SERVER_n>`, `<IP_n>`, `<USER_n>`, après le masquage |
+| `mentions` | les timbres de l'IGI 1300 et de l'II 901, en SVG, et la validation des choix (classification refusée avec une protection, champs de première page) |
+| `rendu` et `textes` | le Markdown des trois profils, en français ou en anglais ; l'aperçu de relecture de la doc client passe par le même chemin (`Rendu::vues`), avec son empreinte SHA-256 |
+| `sortie` | un dossier neuf par document, fichiers en `create_new` (0600, 0700), ou l'archive zip AES-256 de l'audit écrite sans fichier en clair |
+
+Côté interface, `commands/journal_doc.rs` ne rend à la page que des
+résumés de sessions et l'aperçu déjà masqué (jamais celui de l'audit), et
+déchiffre et rend hors des fils asynchrones (`bloquant`), sous les clés que
+lui confie le fil du journal (`cles_pour_documenter`). La génération
+recalcule l'aperçu et refuse si son empreinte diffère de celle relue,
+refuse la doc client sans relecture et la classification tant que le
+réglage natif (`classification_activee`, `journal.yaml`) est éteint, puis
+ouvre la boîte native (dossier, ou archive `.zip` pour l'audit). La suite
+bout en bout remplace la boîte du dossier par `AVASH_E2E_DOSSIER_DOC`
+(jamais pour l'audit ; voir `SECURITY.md`). Trois cibles de fuzzing
+couvrent la chaîne : `journal_doc_etapes` (le modèle), `journal_masquage`
+et `journal_doc_rendu`.
 
 ## Choix techniques notables
 
@@ -531,6 +570,7 @@ et l'onglet revient à son état quand l'écriture reprend.
 | Port série | `crates/avash/src/serie.rs`, `crates/avash-ui/src/commands/serie.rs` |
 | Journal des commandes | `crates/avash/src/journal_commandes.rs`, `crates/avash-ui/src/commands/journal.rs`, `web/journal-capteur.ts`, `web/journal-commandes.ts` |
 | Journal de session (format, clés, index, purge, secrets tapés, export) | `crates/avash/src/journal/`, `crates/avash-ui/src/journal_session.rs`, `crates/avash-ui/src/commands/journal_session.rs`, `web/journal-session.ts` |
+| Documents tirés du journal (procédure, doc client, audit, mentions) | `crates/avash/src/journal/doc/`, `crates/avash-ui/src/commands/journal_doc.rs`, `web/journal-doc.ts` |
 | Diagnostic exporté | `crates/avash-ui/src/commands/diagnostic.rs` |
 | Mémoire des onglets | `crates/avash-ui/src/commands/onglets.rs`, `web/onglets-memoire.ts`, `web/onglets-restauration.ts` |
 | Vue partagée | `web/vue-partagee.ts` |
