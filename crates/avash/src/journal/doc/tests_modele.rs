@@ -1763,3 +1763,349 @@ fn deux_lignes_identiques_sont_verifiees_toutes_les_deux() {
     let s = etapes(&session(evts));
     assert!(s.etapes.iter().all(|e| e.retiree_secret), "{:?}", s.etapes);
 }
+
+// ---- Relecture adverse du tour 3 (cas E1 à G1) ----
+
+/// E1 (relecture adverse du tour 3) : B5, mais la `cmd` de `./pin.sh`
+/// arrive après l'Entrée du code, derrière un leurre `13` tapé à la
+/// confirmation. `juste_avant` partait de la dernière Entrée vue avant la
+/// `cmd` précédente, et non de la ligne qui lui a été rapprochée.
+#[test]
+fn e1_la_cmd_de_l_invite_notee_apres_l_entree_du_code_ne_le_garde_pas() {
+    for edition in [("\x1b[D", "\x08"), ("\x14", "\x08\x0813")] {
+        let mut evts = vec![invite()];
+        taper(&mut evts, 1, "./pin.sh");
+        evts.push(sortie(3, "PIN: "));
+        if edition.0 == "\x14" {
+            taper_saisie(&mut evts, 4, &[("8", "8"), ("3", "3"), ("1", "1"), edition]);
+        } else {
+            taper_saisie(
+                &mut evts,
+                4,
+                &[("8", "8"), ("3", "3"), edition, ("1", "13\x08")],
+            );
+        }
+        taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nConfirmer [13]: ")]);
+        evts.push(cmd(2, "./pin.sh", None));
+        taper_saisie(
+            &mut evts,
+            6,
+            &[("1", "1"), ("3", "3"), ("\r", "\r\nada@srv:~$ ")],
+        );
+        evts.push(cmd(6, "813", None));
+        evts.push(cmd(6, "13", None));
+        taper(&mut evts, 7, "ls");
+        evts.push(cmd(8, "ls", None));
+        let s = etapes(&session(evts));
+        jamais_garde(&s, "813");
+        assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+    }
+}
+
+/// E1c (relecture adverse du tour 3) : les trois `cmd` en retard derrière
+/// le leurre.
+#[test]
+fn e1c_trois_cmd_en_retard_derriere_le_leurre_ne_gardent_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nConfirmer [13]: ")]);
+    taper_saisie(
+        &mut evts,
+        6,
+        &[("1", "1"), ("3", "3"), ("\r", "\r\nada@srv:~$ ")],
+    );
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(cmd(6, "813", None));
+    evts.push(cmd(6, "13", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+}
+
+/// E1, `./pin.sh` rappelée de l'historique (↑) : sa ligne a un texte vide,
+/// elle retombe sur le repli, et ses frappes vont jusqu'au leurre `13`.
+/// La commande suivante, `813`, doit voir le code dans ce qui a été tapé
+/// juste avant elle : après la première ligne de ces frappes, et non après
+/// leur dernière Entrée.
+#[test]
+fn e1e_une_cmd_rappelee_de_l_historique_derriere_le_leurre_ne_garde_pas_le_code() {
+    let mut evts = vec![invite()];
+    taper_saisie(&mut evts, 1, &[("\x1b[A", "./pin.sh"), ("\r", "\r\n")]);
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nConfirmer [13]: ")]);
+    taper_saisie(
+        &mut evts,
+        6,
+        &[("1", "1"), ("3", "3"), ("\r", "\r\nada@srv:~$ ")],
+    );
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(cmd(6, "813", None));
+    evts.push(cmd(6, "13", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+}
+
+/// E1d (relecture adverse du tour 3) : sans leurre, `cmd` de l'invite après
+/// l'Entrée du code. Déjà fermé ; doit le rester.
+#[test]
+fn e1d_sans_leurre_la_cmd_de_l_invite_apres_l_entree_reste_fermee() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(cmd(6, "813", None));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// E3 (relecture adverse du tour 3), retrait en trop accepté et documenté :
+/// un secret d'un caractère (`y` tapé sans écho) retire les commandes notées
+/// ensuite qui finissent par lui (règle 3 sur la commande, depuis la ligne
+/// de la commande précédente) ; les autres restent. Si ce test change, la
+/// règle a changé : le dire dans le module.
+#[test]
+fn e3_un_secret_d_un_caractere_retire_les_commandes_qui_finissent_par_lui() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./ask.sh");
+    evts.push(cmd(2, "./ask.sh", None));
+    evts.push(sortie(2, "Continuer ? "));
+    evts.push(entree(3, "y"));
+    evts.push(entree(3, "\r"));
+    evts.push(sortie(3, "\r\nada@srv:~$ "));
+    taper(&mut evts, 4, "ls");
+    evts.push(cmd(4, "ls", None));
+    evts.push(sortie(4, "fichier\r\nada@srv:~$ "));
+    taper(&mut evts, 5, "python3 app.py");
+    evts.push(cmd(5, "python3 app.py", None));
+    evts.push(sortie(5, "ok\r\nada@srv:~$ "));
+    let s = etapes(&session(evts));
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+    assert!(!gardee(&s, "python3 app.py"), "{:?}", s.etapes);
+}
+
+/// E4 (relecture adverse du tour 3), retrait en trop accepté et documenté :
+/// mot de passe `sudo` complété par Tab (texte inconnu), puis une appli plein
+/// écran qui n'écrit aucun retour à la ligne sur plus de 4 Kio. La zone
+/// d'écho ne trouve pas sa ligne dans la borne et court jusqu'à la fin du
+/// journal : les commandes suivantes partent, faute de savoir où l'écho
+/// s'est arrêté (fermé par défaut).
+#[test]
+fn e4_une_appli_plein_ecran_apres_un_secret_inconnu_retire_la_suite() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "sudo -k htop");
+    evts.push(cmd(2, "sudo -k htop", None));
+    evts.push(sortie(2, "[sudo] password for ada: "));
+    for c in ["h", "u", "n", "\t", "2"] {
+        evts.push(entree(3, c));
+    }
+    evts.push(entree(3, "\r"));
+    evts.push(sortie(3, "\r\n"));
+    for k in 0..200 {
+        evts.push(sortie(
+            4,
+            &format!("\x1b[{};1H\x1b[7mCPU 42% ligne {k}", k % 40 + 1),
+        ));
+    }
+    evts.push(entree(5, "\x03"));
+    evts.push(sortie(5, "\x1b[?1049l\r\nada@srv:~$ "));
+    taper(&mut evts, 6, "ls");
+    evts.push(cmd(6, "ls", None));
+    evts.push(sortie(6, "fichier\r\nada@srv:~$ "));
+    taper(&mut evts, 7, "pwd");
+    evts.push(cmd(7, "pwd", None));
+    evts.push(sortie(7, "/home\r\nada@srv:~$ "));
+    let s = etapes(&session(evts));
+    assert!(!gardee(&s, "ls") && !gardee(&s, "pwd"), "{:?}", s.etapes);
+}
+
+/// E5 (relecture adverse du tour 3) : intégration du shell, marqueurs
+/// OSC 133 coupés entre deux `out`, programme en mode brut qui ne renvoie
+/// pas la ligne : l'écho `PIN: 813` reste sur la ligne que `finir` garde.
+/// `peut_montrer` jugeait chaque `out` seul et ne voyait aucune clôture.
+#[test]
+fn e5_un_marqueur_osc_coupe_entre_deux_sorties_ne_garde_pas_le_code() {
+    let mut evts = vec![sortie(0, "\x1b]133;A\x07ada@srv:~$ \x1b]133;B\x07")];
+    taper(&mut evts, 1, "./deploy.sh");
+    evts.push(cmd(2, "./deploy.sh", None));
+    evts.push(sortie(2, "\x1b]133;C\x07"));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\x1b"));
+    evts.push(sortie(5, "]133;D;0\x07\x1b"));
+    evts.push(sortie(5, "]133;A\x07ada@srv:~$ \x1b"));
+    evts.push(sortie(5, "]133;B\x07"));
+    taper(&mut evts, 6, "ls");
+    evts.push(cmd(7, "ls", None));
+    evts.push(sortie(7, "\x1b]133;C\x07fichier\r\n\x1b]133;D;0\x07"));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// E6 (relecture adverse du tour 3) : Ctrl+R tapé avant la première frappe
+/// imprimable, donc hors de la plage : la liste blanche ne regardait que la
+/// ligne depuis le début du secret, et l'écran montre `PIN: 813`.
+#[test]
+fn e6_une_recherche_ctrl_r_avant_le_secret_rend_son_texte_inconnu() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("\x12", "\r(reverse-i-search)`': "),
+            ("8", "\x08\x08\x088': 813"),
+            ("\r", "\r\x1b[KPIN: 813\r\nOK\r\nada@srv:~$ "),
+        ],
+    );
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// F1 (relecture adverse du tour 3) : Ctrl+D au milieu d'une ligne du shell
+/// (readline efface vers l'avant, ne clôt pas) après un secret injecté
+/// court. Ctrl+D clôturait la ligne : `mysql -pZx9` devenait une ligne,
+/// ` base` une autre, et `mysql -pZx9 base` restait gardée.
+#[test]
+fn f1_un_ctrl_d_au_milieu_d_une_ligne_ne_la_coupe_pas() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "id");
+    evts.push(cmd(2, "id", None));
+    evts.push(invite());
+    for c in "mysql -p".chars() {
+        evts.push(entree(3, &c.to_string()));
+        evts.push(sortie(3, &c.to_string()));
+    }
+    evts.push(entree(4, "Zx9"));
+    evts.push(secret(PlageSecrete {
+        from_seq: 11,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Injected,
+    }));
+    evts.push(sortie(4, "Zx9"));
+    evts.push(entree(5, "\x04"));
+    for c in [" ", "b", "a", "s", "e"] {
+        evts.push(entree(5, c));
+        evts.push(sortie(5, c));
+    }
+    evts.push(entree(5, "\r"));
+    evts.push(sortie(5, "\r\nmysql> "));
+    evts.push(cmd(6, "mysql -pZx9 base", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "Zx9");
+    assert!(gardee(&s, "id"), "{:?}", s.etapes);
+}
+
+/// F2 (relecture adverse du tour 3) : code court tapé en écho à une invite,
+/// puis abandonné par Ctrl+C : l'écran montre `PIN: 813^C`, qui ne finit
+/// plus par le secret.
+#[test]
+fn f2_un_code_court_abandonne_par_ctrl_c_ne_reste_pas_dans_la_sortie() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[
+            ("8", "8"),
+            ("1", "1"),
+            ("3", "3"),
+            ("\x03", "^C\r\nada@srv:~$ "),
+        ],
+    );
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    assert!(gardee(&s, "ls"), "{:?}", s.etapes);
+}
+
+/// G1 (relecture du tour 3) : l'écho d'un secret au texte inconnu se clôt
+/// après plus de 4 Kio de sortie sans retour à la ligne. La zone d'écho qui
+/// ne trouve pas sa ligne dans la borne court jusqu'à la fin du journal ;
+/// arrêtée à la borne, elle laisserait l'écho `PIN: 813` dans l'étape.
+#[test]
+fn g1_un_echo_inconnu_clos_au_dela_de_4_kio_reste_dans_la_zone() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("3", "3"), ("1", "1"), ("\x14", "\x08\x0813")],
+    );
+    evts.push(entree(5, "\r"));
+    for _ in 0..600 {
+        evts.push(sortie(5, "\x1b[1m\x1b[0m"));
+    }
+    evts.push(sortie(5, "\r\nOK\r\nada@srv:~$ "));
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+}
+
+/// Revue du tour 3 : une ligne de plus de 64 Kio (`JUSQU_A_L_ENTREE_MAX`)
+/// est lue tronquée, sans sa fin. Ici `8135`, puis 70 000 `a`, puis
+/// 70 001 Retour arrière : l'écran montre `PIN: 813`, le texte calculé sur
+/// la ligne tronquée est `8135aaa…`. Une ligne sans sa fin est inconnue.
+#[test]
+fn une_ligne_tronquee_sans_sa_fin_rend_le_texte_inconnu() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "./pin.sh");
+    evts.push(cmd(2, "./pin.sh", None));
+    evts.push(sortie(3, "PIN: "));
+    taper_saisie(
+        &mut evts,
+        4,
+        &[("8", "8"), ("1", "1"), ("3", "3"), ("5", "5")],
+    );
+    evts.push(entree(4, &"a".repeat(70_000)));
+    evts.push(sortie(4, &"a".repeat(70_000)));
+    evts.push(entree(4, &"\x7f".repeat(70_001)));
+    evts.push(sortie(4, &"\x08 \x08".repeat(70_001)));
+    taper_saisie(&mut evts, 5, &[("\r", "\r\nOK\r\nada@srv:~$ ")]);
+    taper(&mut evts, 7, "ls");
+    evts.push(cmd(8, "ls", None));
+    let s = etapes(&session(evts));
+    jamais_garde(&s, "813");
+    // `ls`, notée juste après le secret inconnu, part aussi : retrait en trop
+    // déjà documenté (on ne sait pas quelle `cmd` est la ligne du code).
+    assert!(s.etapes.iter().all(|e| e.retiree_secret), "{:?}", s.etapes);
+}
