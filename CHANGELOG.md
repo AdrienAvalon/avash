@@ -18,7 +18,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   sous fish passait pour un mot de passe tapé sans écho et sortait des
   documents. L'avance du curseur rend maintenant à la ligne affichée ce qui
   était à gauche du curseur, et rien d'autre : un mot de passe jamais
-  affiché reste repéré. Les sessions enregistrées avec la 0.18.0 gardent les
+  affiché reste repéré. Et fish 4 demande au terminal, à chaque invite, sa
+  couleur de fond, la position du curseur et ses attributs : les réponses,
+  qui passent par le même canal que les frappes, comptaient comme tapées
+  devant la commande. Elles sont reconnues sous leurs formes exactes, et
+  seulement elles. Les sessions enregistrées avec la 0.18.0 gardent les
   marques posées alors (le journal ne les efface pas : fermé par défaut).
 - **Les étapes retirées d'un document sont comptées.** L'en-tête de la
   procédure et de la doc client dit « Étapes omises : N », et combien

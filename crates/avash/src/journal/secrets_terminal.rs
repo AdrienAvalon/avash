@@ -87,8 +87,12 @@
 //!   OpenSSH pour Windows (`ConPTY`), qui repeint la ligne par `CSI H` au
 //!   lieu de l'écrire : une session vers Windows marque beaucoup de
 //!   commandes ;
-//! - les réponses du terminal passées par l'entrée (couleur OSC 11, souris
-//!   SGR, focus `CSI I`/`CSI O`) : leurs octets comptent comme tapés ;
+//! - les réponses du terminal passées par l'entrée hors de leurs formes
+//!   exactes (souris SGR, toute chaîne `ESC ]` ou `ESC P` autre qu'une
+//!   couleur) : leurs octets comptent comme tapés. La couleur OSC 10/11/12
+//!   et 4, la position, DA1, DA2, DECRPM et l'état sont avalés depuis la
+//!   0.18.1 (fish 4 les demande à chaque invite, et toutes ses commandes
+//!   partaient en secret) ;
 //! - la deuxième commande d'un collage séparée de la première par une ligne
 //!   de sortie ;
 //! - un caractère effacé reste dans la plage d'octets.
@@ -766,8 +770,8 @@ fn texte_comparable(edite: &str, tronque: bool) -> Option<&str> {
 /// CSI de paramètres `0-9;` (8 au plus) et de finale `A B C D E F H P Q R S
 /// Z ~ u` (flèches, Origine, Fin, F1 à F12, Suppr, Maj+Tab, clavier kitty),
 /// et SS3 (`ESC O` suivi de `A-D F H P-S`). Une chaîne (`ESC ]`, `ESC P`)
-/// n'est jamais une touche : ses octets comptent comme tapés, une réponse du
-/// terminal (couleur OSC 11) n'est alors qu'un faux positif.
+/// n'est jamais une touche : ses octets comptent comme tapés, sauf les
+/// réponses exactes du terminal (`longueur_reponse_terminal`).
 ///
 /// Relectures des tours 3 et 4 : une CSI acceptée sur toute finale avalait
 /// la lettre qui suit Alt+[, ou un code PIN (`ESC [ 1234 a`), et une chaîne
@@ -785,6 +789,9 @@ pub(crate) fn longueur_sequence_entree(s: &[u8]) -> Option<usize> {
     if est_signalement_de_focus(s) {
         return Some(3);
     }
+    if let Some(n) = longueur_reponse_terminal(s) {
+        return Some(n);
+    }
     match *s.get(1)? {
         b'[' => {
             let mut j = 2;
@@ -798,6 +805,109 @@ pub(crate) fn longueur_sequence_entree(s: &[u8]) -> Option<usize> {
             .then_some(j + 1)
         }
         b'O' => matches!(s.get(2)?, b'A'..=b'D' | b'F' | b'H' | b'P'..=b'S').then_some(3),
+        _ => None,
+    }
+}
+
+/// Longueur d'une réponse de xterm.js à une question du serveur, au début de
+/// `s`, dans sa forme exacte ; `None` sinon.
+///
+/// Bout en bout, matrice des shells (0.18.1) : fish 4 demande à chaque
+/// invite la couleur du fond (OSC 11), la position du curseur et les
+/// attributs du terminal (DA1). xterm.js répond par le canal des frappes, et
+/// la couleur et les attributs comptaient comme tapés devant chaque
+/// commande : toutes partaient en secret sans écho. Seules les formes que
+/// xterm.js 6 écrit sont reconnues, sans texte libre (chiffres, `;`, et des
+/// chiffres hexadécimaux pour une couleur), paramètres bornés :
+///
+/// - attributs : `CSI ? n;… c` (DA1), `CSI > n;… c` (DA2) ;
+/// - état : `CSI 0 n` ; position étendue : `CSI ? l;c R` ; mode :
+///   `CSI [?] n;m $ y` (DECRPM) ; fenêtre : `CSI 4|6|8 ; h ; l t` ;
+/// - couleur : `ESC ] 10|11|12 ; rgb:h/h/h` et `ESC ] 4 ; n ; rgb:h/h/h`
+///   (1 à 4 chiffres hexadécimaux par composante), finie par BEL ou `ESC \`.
+///
+/// La position simple (`CSI l;c R`) est déjà une forme de touche. Limite
+/// connue : un code fait de chiffres tapé juste après Alt+[ ou Alt+] sous
+/// l'une de ces formes exactes est avalé (`SECURITY.md`).
+pub(crate) fn longueur_reponse_terminal(s: &[u8]) -> Option<usize> {
+    const PARAMETRES_MAX: usize = 24;
+    // `[0-9;]` à partir de `j`, au plus `PARAMETRES_MAX` : l'indice qui suit.
+    let parametres = |mut j: usize| {
+        let debut = j;
+        while j < debut + PARAMETRES_MAX
+            && s.get(j).is_some_and(|b| b.is_ascii_digit() || *b == b';')
+        {
+            j += 1;
+        }
+        (j > debut).then_some(j)
+    };
+    if *s.first()? != 0x1b {
+        return None;
+    }
+    match *s.get(1)? {
+        b'[' => match *s.get(2)? {
+            p @ (b'?' | b'>') => {
+                let j = parametres(3)?;
+                match (p, *s.get(j)?) {
+                    (_, b'c') | (b'?', b'R') => Some(j + 1),
+                    (b'?', b'$') => (s.get(j + 1) == Some(&b'y')).then_some(j + 2),
+                    _ => None,
+                }
+            }
+            b'0' if s.get(3) == Some(&b'n') => Some(4),
+            b'4' | b'6' | b'8' if s.get(3) == Some(&b';') => {
+                let j = parametres(4)?;
+                (s.get(j) == Some(&b't')).then_some(j + 1)
+            }
+            _ => {
+                let j = parametres(2)?;
+                (s.get(j) == Some(&b'$') && s.get(j + 1) == Some(&b'y')).then_some(j + 2)
+            }
+        },
+        b']' => {
+            let mut j = 2;
+            if s[j..].starts_with(b"4;") {
+                j = 4;
+                while j < 7 && s.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+                if s.get(j) != Some(&b';') || j == 4 {
+                    return None;
+                }
+                j += 1;
+            } else if s[j..].starts_with(b"10;")
+                || s[j..].starts_with(b"11;")
+                || s[j..].starts_with(b"12;")
+            {
+                j += 3;
+            } else {
+                return None;
+            }
+            if !s[j..].starts_with(b"rgb:") {
+                return None;
+            }
+            j += 4;
+            for k in 0..3 {
+                let debut = j;
+                while j < debut + 4 && s.get(j).is_some_and(u8::is_ascii_hexdigit) {
+                    j += 1;
+                }
+                if j == debut {
+                    return None;
+                }
+                if k < 2 {
+                    if s.get(j) != Some(&b'/') {
+                        return None;
+                    }
+                    j += 1;
+                }
+            }
+            match (s.get(j), s.get(j + 1)) {
+                (Some(0x07), _) => Some(j + 1),
+                (Some(0x1b), Some(b'\\')) => Some(j + 2),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -1905,5 +2015,93 @@ mod tests {
         assert_eq!(secret.len(), 1, "{plages:?}");
         assert_eq!((secret[0].from_byte, secret[0].to_byte), (0, 2));
         assert_eq!(secret[0].origine, OrigineSecret::NoEcho);
+    }
+
+    /// Bout en bout, matrice des shells (correctif de la 0.18.1) : sous fish 4,
+    /// dans Avash, toutes les étapes partaient encore comme secrètes. fish
+    /// interroge le terminal à chaque invite (couleur du fond OSC 11, position
+    /// du curseur, attributs DA1) et xterm.js répond par le même canal que
+    /// les frappes. La position (`CSI r;c R`) passait pour une touche, mais la
+    /// couleur (`ESC ] 11 ; rgb:… ESC \`) et les attributs (`ESC [ ? 1 ; 2 c`)
+    /// comptaient comme tapés devant la commande, qui ne finissait donc jamais
+    /// la ligne affichée : `NoEcho`.
+    #[test]
+    fn les_reponses_du_terminal_aux_questions_de_fish_ne_sont_pas_tapees() {
+        let reponses = "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[3;3R\x1b[?1;2c";
+        let mut pas: Vec<(bool, &str)> = vec![
+            (false, "\x1b]11;?\x1b\\\x1b[6n\x1b[0c"),
+            (true, reponses),
+            (false, "\x1b]133;A\x1b\\> \x1b]133;B\x1b\\\x1b[K\r\x1b[2C"),
+        ];
+        for (c, echo) in [
+            ("e", "e\r\x1b[3C"),
+            ("c", "c\r\x1b[4C"),
+            ("h", "h\r\x1b[5C"),
+            ("o", "o\r\x1b[6C"),
+        ] {
+            pas.push((true, c));
+            pas.push((false, echo));
+        }
+        pas.extend([
+            (true, "\r"),
+            (
+                false,
+                "\x1b[K\r\x1b[6C\r\n\x1b]133;C\x1b\\\r\n\x1b]133;D;0\x1b\\",
+            ),
+            (false, "\x1b]11;?\x1b\\\x1b[6n\x1b[0c"),
+            (true, reponses),
+            (false, "> \x1b]133;B\x1b\\"),
+            (true, "x"),
+        ]);
+        let plages = rejouer(&pas);
+        // Seule la frappe `x`, jamais revenue en écho, reste.
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].from_seq, pas.len() as u64 - 1);
+    }
+
+    /// Les seules formes exactes des réponses de xterm.js sont avalées : un
+    /// texte libre derrière `ESC ]` ou `ESC [ ?` compte toujours comme tapé.
+    #[test]
+    fn seules_les_formes_exactes_des_reponses_sont_avalees() {
+        // Chaque réponse est avalée en entier, et rien de ce qui la suit.
+        for r in [
+            "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\",
+            "\x1b]10;rgb:ff/ff/ff\x07",
+            "\x1b]4;12;rgb:1/2/3\x07",
+            "\x1b[?1;2c",
+            "\x1b[>0;276;0c",
+            "\x1b[0n",
+            "\x1b[?2026;2$y",
+            "\x1b[?12;4R",
+            "\x1b[4;600;800t",
+        ] {
+            let suivi = format!("{r}ls");
+            assert_eq!(
+                longueur_sequence_entree(suivi.as_bytes()),
+                Some(r.len()),
+                "{r:?}"
+            );
+        }
+        for r in [
+            "\x1b]11;hunter2\x07",
+            "\x1b]11;rgb:zz/00/00\x07",
+            "\x1b]11;rgb:1/2/3",
+            "\x1b]2;titre\x07",
+            "\x1b[?secretc",
+            "\x1bP1$rhunter\x1b\\",
+            "\x1b[1234n",
+        ] {
+            assert_eq!(longueur_sequence_entree(r.as_bytes()), None, "{r:?}");
+        }
+        // Un mot de passe tapé derrière une réponse reste un secret.
+        let plages = rejouer(&[
+            (false, "Code : "),
+            (true, "\x1b[?1;2c4242"),
+            (true, "\r"),
+            (false, "\r\n$ "),
+            (true, "x"),
+        ]);
+        let p = plages.iter().find(|p| p.from_seq == 1).expect("le code");
+        assert_eq!((p.from_byte, p.to_byte), (7, 11), "{plages:?}");
     }
 }

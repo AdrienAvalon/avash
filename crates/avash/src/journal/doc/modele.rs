@@ -131,7 +131,8 @@
 
 use super::super::export_asciicast::est_une_perte;
 use super::super::secrets_terminal::{
-    est_signalement_de_focus, longueur_sequence_entree, DetecteurSecrets, PlageSecrete,
+    est_signalement_de_focus, longueur_reponse_terminal, longueur_sequence_entree,
+    DetecteurSecrets, PlageSecrete,
 };
 use super::super::{Evenement, OrigineSecret};
 use super::lecture::{ResumeSession, SessionLue};
@@ -573,8 +574,9 @@ fn texte_inconnu(ligne: &[u8]) -> bool {
 
 /// Des octets tapés contiennent-ils autre chose que des caractères
 /// imprimables, Retour arrière (`^H`, DEL), Ctrl+U, Ctrl+W, les marques de
-/// collage entre crochets (`ESC[200~`, `ESC[201~`) et les signalements de
-/// focus (`ESC[I`, `ESC[O`, que `ConPTY` demande : PR #136) ?
+/// collage entre crochets (`ESC[200~`, `ESC[201~`), les signalements de
+/// focus (`ESC[I`, `ESC[O`, que `ConPTY` demande : PR #136) et les réponses
+/// exactes du terminal (`longueur_reponse_terminal`, 0.18.1) ?
 fn hors_liste_blanche(octets: &[u8]) -> bool {
     let texte = Zeroizing::new(String::from_utf8_lossy(octets).into_owned());
     let mut reste: &str = &texte;
@@ -588,6 +590,12 @@ fn hors_liste_blanche(octets: &[u8]) -> bool {
         }
         if est_signalement_de_focus(reste.as_bytes()) {
             reste = &reste[3..];
+            continue;
+        }
+        // Les réponses du terminal aux questions du serveur (fish 4 : couleur,
+        // position, attributs à chaque invite), comme au repérage.
+        if let Some(n) = longueur_reponse_terminal(reste.as_bytes()) {
+            reste = &reste[n..];
             continue;
         }
         reste = &reste[c.len_utf8()..];
