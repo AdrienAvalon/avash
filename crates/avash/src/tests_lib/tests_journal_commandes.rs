@@ -289,6 +289,8 @@ fn une_chaine_executee_par_ssh_ou_un_shell_est_masquee_comme_une_commande() {
             "ssh -p 2222 web-1 \"export GITHUB_TOKEN=••••; make\"".to_owned(),
         ),
         (
+            // `\x3a` est le `:` : écrite en clair, la paire fait lever la
+            // règle `curl-auth-user` de gitleaks sur les sources (revue finale).
             "sh -c 'curl -u ada\x3a{F} https://h'",
             "sh -c 'curl -u ada:•••• https://h'".to_owned(),
         ),

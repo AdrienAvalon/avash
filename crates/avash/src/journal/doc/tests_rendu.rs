@@ -730,6 +730,8 @@ fn un_repere_qui_montre_un_secret_est_masque_hors_de_l_audit() {
 #[test]
 fn la_fin_d_une_cle_dans_un_probleme_reste_masquee() {
     let corps = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+    // `\x2d` est le premier tiret : écrit d'un bloc, l'en-tête fait lever la
+    // règle `private-key` de gitleaks sur les sources (revue finale).
     let mut lignes = vec!["\x2d----BEGIN PRIVATE KEY-----".to_owned()];
     lignes.extend((0..30).map(|i| format!("{corps}{i:02}")));
     lignes.push("-----END PRIVATE KEY-----".into());
