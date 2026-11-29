@@ -2371,3 +2371,75 @@ fn les_signalements_de_focus_ne_sont_pas_des_frappes() {
     assert!(s.etapes.iter().all(|e| !e.retiree_secret), "{:?}", s.etapes);
     assert_eq!(plages_recalculees(&evts), vec![]);
 }
+
+/// PR #136, bout en bout Windows, rejoué avec les octets que `ConPTY` a
+/// écrits sur l'exécuteur (noms anonymisés). La suite attendait le « pret »
+/// de la ligne PS0 dans la sortie cumulée de tous les onglets, où celui du
+/// scénario précédent la satisfaisait aussitôt : « echo ouverte » partait
+/// avant la fin de PS0. La première ligne affichée après son Entrée était
+/// alors l'écho de PS0, pas le sien : en avance sur son écho, elle est
+/// retirée (fermé par défaut, faux positif voulu de `SECURITY.md`). Tapée
+/// après la fin de PS0, comme la suite le fait désormais, elle est gardée,
+/// même repeinte par `ConPTY` (`>`, `ESC[K`, `ESC[1C` au lieu de l'espace).
+#[test]
+fn la_sortie_conpty_de_l_executeur_garde_une_commande_tapee_a_son_tour() {
+    const AVANT_PS0: &str = "\x1b[?2004l\r\n\x1b[?2004h\x1b[32m\r\nada@srv \x1b[35mUCRT64 \x1b[33m/c/Users/ada\x1b[m\r\n$ ";
+    const APRES_PS0: &str = "\x1b[?2004l\x1b[?2004h\r\npret\r\n";
+    const INVITE: &str = "\x1b]133;D;0\x07>\x1b[K\x1b[1C";
+    const ECHO: &str = "\x1b[?2004lecho ouverte-42\r\n";
+    const FIN: &str = "\x1b]133;C\x07\x1b[?2004houverte-42\r\n\x1b]133;D;0\x07>\x1b[K\x1b[1C";
+    const PS0: &str = "PS0='\\e]$[7*19];C\\a'; PS1='\\[\\e]$[7*19];D;$?\\a\\]> '; echo pret";
+    let ouverte = "echo ouverte-42";
+    let rejouer = |en_avance: bool| {
+        let mut e = vec![
+            sortie(1, "\x1b[?1004h$ "),
+            entree(2, "\x1b[I"),
+            entree(3, "exec env HOME=/ bash"),
+            sortie(4, "exec env HOME=/ bash"),
+            entree(5, "\r"),
+            sortie(6, AVANT_PS0),
+            cmd(7, "exec env HOME=/ bash", None),
+            entree(8, PS0),
+            sortie(9, PS0),
+            entree(10, "\r"),
+        ];
+        if en_avance {
+            e.extend([entree(11, ouverte), entree(12, "\r"), sortie(13, APRES_PS0)]);
+        } else {
+            e.extend([sortie(11, APRES_PS0), entree(12, ouverte), entree(13, "\r")]);
+        }
+        e.extend([
+            sortie(14, INVITE),
+            code(15, 0),
+            sortie(16, ECHO),
+            sortie(17, FIN),
+            cmd(18, ouverte, None),
+            code(19, 0),
+            entree(20, "\x1b[O"),
+        ]);
+        etapes(&session(e))
+    };
+    let a_son_tour = rejouer(false);
+    assert_eq!(
+        commandes(&a_son_tour),
+        [Some("exec env HOME=/ bash"), Some(ouverte)],
+        "{:?}",
+        a_son_tour.etapes
+    );
+    assert!(
+        a_son_tour.etapes.iter().all(|e| !e.retiree_secret),
+        "{:?}",
+        a_son_tour.etapes
+    );
+    let en_avance = rejouer(true);
+    assert!(
+        en_avance.etapes[1].retiree_secret,
+        "tapée avant la fin de PS0, la ligne reste retirée : {:?}",
+        en_avance.etapes
+    );
+    assert!(
+        !en_avance.etapes[0].retiree_secret,
+        "{:?}",
+        en_avance.etapes
+    );
+}
