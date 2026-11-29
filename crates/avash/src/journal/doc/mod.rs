@@ -6,11 +6,14 @@
 //! disque par ce module.
 
 pub mod lecture;
+pub mod masquage;
 pub mod modele;
 pub mod nettoyage;
 
 #[cfg(test)]
 mod tests_lecture;
+#[cfg(test)]
+mod tests_masquage;
 #[cfg(test)]
 mod tests_modele;
 #[cfg(test)]

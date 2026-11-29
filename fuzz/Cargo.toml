@@ -150,3 +150,10 @@ path = "fuzz_targets/rlgr.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "journal_masquage"
+path = "fuzz_targets/journal_masquage.rs"
+test = false
+doc = false
+bench = false
