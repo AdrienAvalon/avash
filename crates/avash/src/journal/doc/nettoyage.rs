@@ -43,6 +43,8 @@ const CONSULTATION: [&str; 10] = [
     "ls", "cd", "pwd", "clear", "history", "cat", "less", "more", "top", "htop",
 ];
 
+const OPERATEURS: [&str; 8] = [";", "&&", "||", "|", ">", "<", "`", "$("];
+
 /// Nettoie les étapes selon le profil.
 #[must_use]
 pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
@@ -54,29 +56,36 @@ pub fn nettoyer(e: &[Etape], profil: Profil) -> Nettoye {
         };
     }
     let mut omises = 0;
-    // 1. Secrets (les repères restent) et consultation pure du client.
-    let mut gardees: Vec<&Etape> = Vec::new();
+    // 1. Secrets (les repères restent) et consultation pure du client ;
+    //    2. commandes identiques consécutives, sur la même machine et au même
+    //    code : une seule étape. Une étape secrète retirée coupe la suite :
+    //    on ne fusionne jamais de part et d'autre.
+    let mut sans_doublon: Vec<&Etape> = Vec::new();
+    let mut coupure = false;
     for etape in e {
         let repere = etape.repere.is_some();
-        let retire = !repere
-            && (etape.retiree_secret || (profil == Profil::Client && est_consultation(etape)));
-        if retire {
+        if !repere && etape.retiree_secret {
             omises += 1;
-        } else {
-            gardees.push(etape);
+            coupure = true;
+            continue;
         }
-    }
-    // 2. Commandes identiques consécutives au même code : une seule étape.
-    let mut sans_doublon: Vec<&Etape> = Vec::new();
-    for etape in gardees {
-        let doublon = sans_doublon.last().is_some_and(|prec| {
-            etape.commande.is_some() && prec.commande == etape.commande && prec.code == etape.code
-        });
+        if !repere && profil == Profil::Client && est_consultation(etape) {
+            omises += 1;
+            continue;
+        }
+        let doublon = !coupure
+            && sans_doublon.last().is_some_and(|prec| {
+                etape.commande.is_some()
+                    && prec.commande == etape.commande
+                    && prec.machine == etape.machine
+                    && prec.code == etape.code
+            });
         if doublon {
             omises += 1;
         } else {
             sans_doublon.push(etape);
         }
+        coupure = false;
     }
     // 3. Échecs repris (retirés) ou non (problèmes).
     let limite = if profil == Profil::Client {
@@ -115,6 +124,7 @@ fn est_reprise(suite: &[&Etape], i: usize) -> bool {
     let est_127 = suite[i].code == Some(127);
     suite[i + 1..]
         .iter()
+        .filter(|s| s.machine == suite[i].machine)
         .filter_map(|s| s.commande.as_deref())
         .take(FENETRE_REPRISE)
         .any(|suivante| {
@@ -130,23 +140,28 @@ fn est_consultation(e: &Etape) -> bool {
     let Some(cmd) = e.commande.as_deref() else {
         return false;
     };
-    let prog = programme(cmd);
-    if !CONSULTATION.contains(&prog.as_str()) {
+    // Un opérateur du shell cache une autre action (`cd /x && make`) ou une
+    // écriture (`cat > f`) : ce n'est plus de la consultation pure.
+    if OPERATEURS.iter().any(|o| cmd.contains(o)) {
         return false;
     }
-    // `cat` redirigé crée ou complète un fichier : ce n'est pas une lecture.
-    !(prog == "cat" && cmd.contains('>'))
+    CONSULTATION.contains(&programme(cmd).as_str())
 }
 
 /// Copie l'étape avec la sortie tronquée à `limite` lignes ; `mention`
-/// ajoute « … N lignes omises ».
+/// garde le début et ajoute « … N lignes omises » à la fin ; sinon garde la
+/// fin, la mention en tête.
 fn tronquee(e: &Etape, limite: usize, mention: bool) -> Etape {
     let mut c = e.clone();
     if c.sortie.len() > limite {
         let omises = c.sortie.len() - limite;
-        c.sortie.truncate(limite);
         if mention {
+            c.sortie.truncate(limite);
             c.sortie.push(format!("… {omises} lignes omises"));
+        } else {
+            // Problème : l'erreur est le plus souvent en fin de sortie.
+            c.sortie.drain(..omises);
+            c.sortie.insert(0, format!("… {omises} lignes omises"));
         }
     }
     c
