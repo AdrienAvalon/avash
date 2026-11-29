@@ -92,6 +92,7 @@ fuzz_target!(|data: &[u8]| {
             hote: "h".into(),
             utilisateur: "u".into(),
             alias: String::new(),
+            decalage_min: None,
             etat: Etat::Intacte,
         },
         evenements,

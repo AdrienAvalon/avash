@@ -6,8 +6,9 @@
 //!
 //! - **Procédure et doc client** : les étapes passent d'abord par
 //!   [`nettoyer`] (qui ne reprend jamais une étape `retiree_secret`), puis
-//!   chaque commande, titre de repère et répertoire par
-//!   [`masquer_secrets`], et chaque sortie par [`masquer_sortie`]. Les
+//!   chaque commande par [`masquer_secrets`], chaque sortie par
+//!   [`masquer_sortie`], et chaque titre de repère et répertoire par les
+//!   deux. Les
 //!   sorties sont même masquées **deux fois** : en entier avant le
 //!   nettoyage, puis une fois tronquées. Le nettoyage garde la **fin** de la
 //!   sortie d'un problème ; sans le premier passage, les lignes de base64
@@ -22,14 +23,11 @@
 //!
 //! # Procédure réutilisable
 //!
-//! Les noms d'hôtes, les alias, les adresses IP (v4 et v6, celles des
-//! sessions et toute adresse écrite dans une commande ou une sortie) et les
-//! noms d'utilisateurs sont remplacés par `<SERVER_n>`, `<IP_n>`,
-//! `<USER_n>`, numérotés dans l'ordre de leur première apparition dans le
-//! document, **après** le masquage, avec une table de correspondance en
-//! tête. Un nom n'est remplacé qu'en mot entier (`ada` n'est pas touché dans
-//! `adapter`) ; le point n'est pas une frontière de mot pour cette règle,
-//! pour que `srv-web.local` devienne `<SERVER_1>.local`. L'audit n'est
+//! Voir [`super::anonymisation`] : hôtes, alias, adresses IP et
+//! utilisateurs deviennent `<SERVER_n>`, `<IP_n>`, `<USER_n>`, **après** le
+//! masquage, numérotés dans l'ordre du document, avec une table de
+//! correspondance en tête. Dans le texte libre, une marque est écrite en
+//! code (`` `<SERVER_1>` ``) ; dans les blocs, telle quelle. L'audit n'est
 //! jamais anonymisé : c'est le relevé exact.
 //!
 //! # Plan du document
@@ -55,12 +53,16 @@
 //!
 //! Commandes et sorties vont dans des blocs de code délimités par une
 //! clôture plus longue que toute suite d'accents graves qu'elles
-//! contiennent ; une sortie qui affiche trois accents graves ne ferme donc pas son bloc.
-//! Le reste du texte venu de l'utilisateur ou du serveur (titres, repères,
-//! alias, motifs, champs de classification) est échappé : toute ponctuation
-//! ASCII est précédée d'une barre oblique inverse, ce qui neutralise le HTML
-//! brut, les liens, les images et les titres injectés.
+//! contiennent ; une sortie qui affiche trois accents graves ne ferme donc
+//! pas son bloc. Le reste du texte venu de l'utilisateur ou du serveur (titres, repères,
+//! alias, motifs, répertoires, champs de classification) est échappé (voir
+//! [`A_ECHAPPER`]) : ni HTML brut, ni lien, ni image, ni emphase, ni titre
+//! injectés. Un repère est un titre de niveau 3 sous sa section, de niveau 4
+//! sous une reprise, et un repère dont le titre montre un secret garde sa
+//! place, titre remplacé par « titre masqué » (décision du contrôleur,
+//! relecture de la tâche 6) : la structure reste, le secret non.
 
+use super::anonymisation::{Anonymiseur, Morceau};
 use super::masquage::masquer_sortie;
 use super::mentions::{libelle, timbre_couverture_svg, timbre_svg, valider, Mentions, Protection};
 use super::modele::{Etape, SessionEtapes};
@@ -71,9 +73,8 @@ use crate::journal::{Etat, OrigineSecret};
 use crate::journal_commandes::masquer_secrets;
 use anyhow::{bail, Result};
 use std::fmt::Write as _;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{SystemTime, UNIX_EPOCH};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// La langue du document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,10 +234,22 @@ impl Rendu<'_> {
         }
     }
 
-    /// Texte libre anonymisé (procédure réutilisable) puis échappé.
+    /// Texte libre anonymisé (procédure réutilisable) puis échappé ; les
+    /// marques sont écrites en code (`` `<SERVER_1>` ``), lisibles telles
+    /// quelles dans le `.md` brut.
     fn libre(&mut self, s: &str) -> Zeroizing<String> {
-        let a = self.anon.appliquer(s);
-        Zeroizing::new(echapper(&a))
+        let mut r = Zeroizing::new(String::with_capacity(2 * s.len() + 16));
+        for m in self.anon.morceaux(s) {
+            match m {
+                Morceau::Texte(t) => r.push_str(&echapper(&t)),
+                Morceau::Marque(m) => {
+                    r.push('`');
+                    r.push_str(&m);
+                    r.push('`');
+                }
+            }
+        }
+        r
     }
 
     fn document(&mut self, sessions: &[SessionEtapes]) -> DocumentRendu {
@@ -329,7 +342,8 @@ impl Rendu<'_> {
                     .iter()
                     .map(|e| {
                         let mut c = e.clone();
-                        c.sortie = masquer_sortie(&e.sortie);
+                        let mut brute = std::mem::replace(&mut c.sortie, masquer_sortie(&e.sortie));
+                        brute.zeroize();
                         c
                     })
                     .collect();
@@ -366,7 +380,9 @@ impl Rendu<'_> {
                 omises = Some(n);
                 sortie.remove(rang_mention);
             }
-            sortie = masquer_sortie(&sortie);
+            let masquee = masquer_sortie(&sortie);
+            let mut brute = std::mem::replace(&mut sortie, masquee);
+            brute.zeroize();
         }
         let masquer = |t: &str| -> Zeroizing<String> {
             if self.clair {
@@ -375,11 +391,22 @@ impl Rendu<'_> {
                 Zeroizing::new(masquer_secrets(t))
             }
         };
+        // Titre de repère et répertoire : ni commande ni sortie, les deux
+        // heuristiques passent (fermé par défaut : `NOM=valeur`, jetons).
+        let masquer_libre = |t: &str| -> Zeroizing<String> {
+            if self.clair {
+                Zeroizing::new(t.to_owned())
+            } else {
+                let c = Zeroizing::new(masquer_secrets(t));
+                let mut v = masquer_sortie(std::slice::from_ref(&*c));
+                Zeroizing::new(v.pop().unwrap_or_default())
+            }
+        };
         let repere = e.repere.as_deref().map(|t| {
             if !self.clair && e.retiree_secret {
                 Repere::Masque
             } else {
-                Repere::Titre(masquer(t))
+                Repere::Titre(masquer_libre(t))
             }
         });
         Vue {
@@ -387,7 +414,7 @@ impl Rendu<'_> {
             instant: s.ouverture.saturating_add(e.t),
             machine: e.machine.clone(),
             commande: e.commande.as_deref().map(masquer),
-            cwd: e.cwd.as_deref().map(masquer),
+            cwd: e.cwd.as_deref().map(masquer_libre),
             code: e.code,
             sortie: sortie.into_iter().map(Zeroizing::new).collect(),
             omises,
@@ -501,20 +528,23 @@ impl Rendu<'_> {
                 md.push_str(&titre);
                 md.push_str("\n\n");
             }
+            // Un repère est un titre de niveau 3 sous la section, de niveau 4
+            // sous une reprise : aucun niveau sauté.
+            let niveau = if k == 0 { "### " } else { "#### " };
             for v in &vues[p.debut..p.fin] {
-                self.etape(md, v, sessions[v.session].decalage);
+                self.etape(md, v, sessions[v.session].decalage, niveau);
             }
         }
     }
 
-    fn etape(&mut self, md: &mut String, v: &Vue, decalage: Option<i32>) {
+    fn etape(&mut self, md: &mut String, v: &Vue, decalage: Option<i32>, niveau: &str) {
         let heure = heure(v.instant, decalage);
         if let Some(r) = &v.repere {
             let titre = match r {
                 Repere::Titre(t) => self.libre(t),
                 Repere::Masque => Zeroizing::new(format!("*{}*", self.tx("repere.masque"))),
             };
-            md.push_str("#### ");
+            md.push_str(niveau);
             md.push_str(self.tx("repere"));
             md.push_str(self.deux_points());
             md.push_str(&titre);
@@ -692,7 +722,7 @@ impl Rendu<'_> {
 
     /// La table de correspondance de la procédure réutilisable.
     fn table(&self, md: &mut String) {
-        if !self.anon.actif {
+        if !self.anon.actif() {
             return;
         }
         md.push_str("## ");
@@ -700,7 +730,7 @@ impl Rendu<'_> {
         md.push_str("\n\n");
         md.push_str(self.tx("reutilisable.intro"));
         md.push_str("\n\n");
-        if self.anon.ordre.is_empty() {
+        if self.anon.table().next().is_none() {
             return;
         }
         let _ = writeln!(
@@ -709,14 +739,10 @@ impl Rendu<'_> {
             self.tx("reutilisable.marque"),
             self.tx("reutilisable.valeur")
         );
-        for &i in &self.anon.ordre {
-            let e = &self.anon.entites[i];
-            let _ = writeln!(
-                md,
-                "| {} | {} |",
-                echapper(e.marque.as_deref().unwrap_or("")),
-                echapper(&e.valeur)
-            );
+        // La marque en code (`<` et `>` y sont littéraux), la valeur
+        // échappée, `|` compris.
+        for (marque, valeur) in self.anon.table() {
+            let _ = writeln!(md, "| `{marque}` | {} |", echapper(valeur));
         }
         md.push('\n');
     }
@@ -807,20 +833,27 @@ fn duree(ms: u64) -> String {
     }
 }
 
-/// La ponctuation ASCII qui n'ouvre aucune construction Markdown, laissée
-/// telle quelle pour la lisibilité (`d'intervention`).
-const PONCTUATION_INERTE: &[char] = &['\'', '"', ',', ';', '?', '%'];
+/// La ponctuation qui ouvre une construction Markdown en milieu de ligne
+/// (emphase, code, lien, image, HTML, entité, tableau, barré, maths de
+/// GitLab, notes, attributs) : elle prend une barre oblique inverse.
+/// `- . : @ / ( ) + =` restent lisibles : aucun texte libre n'est posé en
+/// début de ligne (toujours derrière `# `, `- `, `> **`, `| `…, donc ni
+/// liste ni titre), et `(` n'ouvre une cible de lien qu'après un `]`, qui
+/// est échappé (relecture de la tâche 6 : `srv-web.client.fr` et
+/// `/var/www/html` doivent se lire tels quels dans le `.md`). Les liens
+/// automatiques de GFM (`https://…`) restent possibles : leur texte est
+/// l'adresse elle-même, rien n'y est caché.
+const A_ECHAPPER: &[char] = &[
+    '\\', '`', '*', '_', '[', ']', '<', '>', '!', '&', '|', '#', '~', '$', '^', '{', '}',
+];
 
-/// Échappe un texte libre pour le Markdown, sur une seule ligne : la
-/// ponctuation ASCII prend une barre oblique inverse (ce que `CommonMark`
-/// garantit littéral : ni HTML, ni lien, ni emphase, ni titre ; `:`, `.` et
-/// `@` compris, contre les liens automatiques de GFM, `https://…`, `www.…`
-/// et les adresses de courriel), sauf [`PONCTUATION_INERTE`] ; toute touche
-/// de contrôle devient une espace.
+/// Échappe un texte libre pour le Markdown, sur une seule ligne :
+/// [`A_ECHAPPER`] prend une barre oblique inverse (ce que `CommonMark`
+/// garantit littéral), toute touche de contrôle devient une espace.
 pub(super) fn echapper(s: &str) -> String {
     let mut r = String::with_capacity(2 * s.len());
     for c in s.chars() {
-        if c.is_ascii_punctuation() && !PONCTUATION_INERTE.contains(&c) {
+        if A_ECHAPPER.contains(&c) {
             r.push('\\');
             r.push(c);
         } else if c.is_control() {
@@ -879,257 +912,4 @@ fn controles_visibles(s: &str) -> String {
         }
     }
     r
-}
-
-// ---------------------------------------------------------------------------
-// Procédure réutilisable
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Genre {
-    Serveur,
-    Ip,
-    Utilisateur,
-}
-
-impl Genre {
-    fn prefixe(self) -> &'static str {
-        match self {
-            Genre::Serveur => "SERVER",
-            Genre::Ip => "IP",
-            Genre::Utilisateur => "USER",
-        }
-    }
-
-    fn rang(self) -> usize {
-        match self {
-            Genre::Serveur => 0,
-            Genre::Ip => 1,
-            Genre::Utilisateur => 2,
-        }
-    }
-}
-
-struct Entite {
-    genre: Genre,
-    valeur: String,
-    marque: Option<String>,
-}
-
-/// Remplace hôtes, adresses et utilisateurs par des marques numérotées à leur
-/// première apparition (voir le module).
-struct Anonymiseur {
-    actif: bool,
-    entites: Vec<Entite>,
-    /// Textes cherchés et leur entité, du plus long au plus court.
-    cherches: Vec<(String, usize)>,
-    compteurs: [usize; 3],
-    /// Les entités dans l'ordre où leur marque a été donnée.
-    ordre: Vec<usize>,
-}
-
-impl Anonymiseur {
-    fn nouveau(sessions: &[SessionEtapes], actif: bool) -> Self {
-        let mut a = Anonymiseur {
-            actif,
-            entites: Vec::new(),
-            cherches: Vec::new(),
-            compteurs: [0; 3],
-            ordre: Vec::new(),
-        };
-        if !actif {
-            return a;
-        }
-        for s in sessions {
-            a.connaitre_hote(&s.resume.hote);
-            a.connaitre_hote(&s.resume.alias);
-            let u = s.resume.utilisateur.trim();
-            if !u.is_empty() {
-                let e = a.entite(Genre::Utilisateur, u);
-                a.chercher(u, e);
-                // `DOMAINE\compte` (RDP) et `compte@domaine` : le compte seul
-                // paraît aussi (invite, chemins).
-                for partie in [u.rsplit('\\').next(), u.split('@').next()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if partie != u && !partie.is_empty() {
-                        a.chercher(partie, e);
-                    }
-                }
-            }
-        }
-        a.cherches
-            .sort_by(|x, y| y.0.len().cmp(&x.0.len()).then_with(|| x.1.cmp(&y.1)));
-        a
-    }
-
-    fn connaitre_hote(&mut self, hote: &str) {
-        let h = hote.trim();
-        if h.is_empty() {
-            return;
-        }
-        if let Some(ip) = ip_seule(h) {
-            self.entite(Genre::Ip, &ip.to_string());
-            return;
-        }
-        let e = self.entite(Genre::Serveur, h);
-        self.chercher(h, e);
-        // `web01.client.fr` : l'invite montre `web01`.
-        if let Some((court, _)) = h.split_once('.') {
-            if court.chars().count() >= 2 && !court.chars().all(|c| c.is_ascii_digit()) {
-                self.chercher(court, e);
-            }
-        }
-    }
-
-    fn entite(&mut self, genre: Genre, valeur: &str) -> usize {
-        if let Some(i) = self
-            .entites
-            .iter()
-            .position(|e| e.genre == genre && e.valeur.eq_ignore_ascii_case(valeur))
-        {
-            return i;
-        }
-        self.entites.push(Entite {
-            genre,
-            valeur: valeur.to_owned(),
-            marque: None,
-        });
-        self.entites.len() - 1
-    }
-
-    fn chercher(&mut self, texte: &str, entite: usize) {
-        if !self
-            .cherches
-            .iter()
-            .any(|(t, _)| t.eq_ignore_ascii_case(texte))
-        {
-            self.cherches.push((texte.to_owned(), entite));
-        }
-    }
-
-    fn marque(&mut self, i: usize) -> String {
-        if let Some(m) = &self.entites[i].marque {
-            return m.clone();
-        }
-        let genre = self.entites[i].genre;
-        self.compteurs[genre.rang()] += 1;
-        let m = format!("<{}_{}>", genre.prefixe(), self.compteurs[genre.rang()]);
-        self.entites[i].marque = Some(m.clone());
-        self.ordre.push(i);
-        m
-    }
-
-    fn appliquer(&mut self, texte: &str) -> Zeroizing<String> {
-        if !self.actif {
-            return Zeroizing::new(texte.to_owned());
-        }
-        let mut r = Zeroizing::new(String::with_capacity(texte.len()));
-        let mut i = 0;
-        let mut precedent: Option<char> = None;
-        while i < texte.len() {
-            let reste = &texte[i..];
-            if !precedent.is_some_and(est_mot) {
-                if let Some((n, e)) = self.connu(reste) {
-                    let m = self.marque(e);
-                    r.push_str(&m);
-                    precedent = reste[..n].chars().next_back();
-                    i += n;
-                    continue;
-                }
-                if !precedent.is_some_and(|c| c == '.' || c == ':') {
-                    if let Some((n, ip)) = ip_en_tete(reste) {
-                        let e = self.entite(Genre::Ip, &ip.to_string());
-                        let m = self.marque(e);
-                        r.push_str(&m);
-                        precedent = reste[..n].chars().next_back();
-                        i += n;
-                        continue;
-                    }
-                }
-            }
-            let Some(c) = reste.chars().next() else {
-                break;
-            };
-            r.push(c);
-            precedent = Some(c);
-            i += c.len_utf8();
-        }
-        r
-    }
-
-    /// Le plus long nom connu en tête de `reste`, en mot entier.
-    fn connu(&self, reste: &str) -> Option<(usize, usize)> {
-        self.cherches.iter().find_map(|(t, e)| {
-            let n = t.len();
-            let tete = reste.as_bytes().get(..n)?;
-            if !tete.eq_ignore_ascii_case(t.as_bytes()) {
-                return None;
-            }
-            // Les octets égaux (à la casse ASCII près) à une chaîne UTF-8
-            // valide finissent sur une frontière de caractère.
-            let apres = reste.get(n..)?.chars().next();
-            (!apres.is_some_and(est_mot)).then_some((n, *e))
-        })
-    }
-}
-
-/// Un caractère qui prolonge un nom (pour la frontière de mot).
-fn est_mot(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '-'
-}
-
-/// `texte` est une adresse IP, entre crochets ou non.
-fn ip_seule(texte: &str) -> Option<IpAddr> {
-    let t = texte
-        .strip_prefix('[')
-        .and_then(|t| t.strip_suffix(']'))
-        .unwrap_or(texte);
-    t.parse().ok()
-}
-
-/// Une adresse IP en tête de `reste`, en mot entier : sa longueur en octets.
-fn ip_en_tete(reste: &str) -> Option<(usize, IpAddr)> {
-    let fin_de_mot = |n: usize| {
-        !reste[n..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-    };
-    // IPv6 : la plus longue suite de chiffres hexadécimaux, `:` et `.`
-    // (forme `::ffff:10.0.0.1`), raccourcie des `:` et `.` qui la finissent.
-    let n6 = reste
-        .bytes()
-        .take_while(|b| b.is_ascii_hexdigit() || *b == b':' || *b == b'.')
-        .count();
-    let entier = &reste[..n6];
-    let raccourci = entier.trim_end_matches([':', '.']);
-    for c in [entier, raccourci] {
-        if c.matches(':').count() >= 2 && c.bytes().any(|b| b.is_ascii_hexdigit()) {
-            if let Ok(ip) = c.parse::<Ipv6Addr>() {
-                if fin_de_mot(c.len()) {
-                    return Some((c.len(), IpAddr::V6(ip)));
-                }
-            }
-        }
-    }
-    // IPv4 : chiffres et points, sans le point final d'une phrase.
-    let n4 = reste
-        .bytes()
-        .take_while(|b| b.is_ascii_digit() || *b == b'.')
-        .count();
-    let c = reste[..n4].trim_end_matches('.');
-    if let Ok(ip) = c.parse::<Ipv4Addr>() {
-        let suite = &reste[c.len()..];
-        // `10.0.0.1.5` n'est pas une adresse suivie de `.5`.
-        let prolonge = suite.starts_with('.')
-            && suite[1..]
-                .chars()
-                .next()
-                .is_some_and(|x| x.is_ascii_digit());
-        if fin_de_mot(c.len()) && !prolonge {
-            return Some((c.len(), IpAddr::V4(ip)));
-        }
-    }
-    None
 }

@@ -89,7 +89,8 @@ fn resume(alias: &str, hote: &str, utilisateur: &str, ouverture: u64) -> ResumeS
 /// La session sur `srv-web` (10.0.0.5, `ada`), ouverte à 14:00 heure de
 /// Paris : une faute de frappe corrigée, un repère, `sudo` avec mot de passe
 /// sans écho, puis, après un passage sur l'autre machine, un `cat .env` qui
-/// affiche un jeton et un mot de passe, et un `ping` vers l'autre machine.
+/// affiche un jeton et un mot de passe, un `ping` vers l'autre machine, et
+/// des adresses dans les sorties d'`ifconfig` et de `netstat`.
 fn session_web() -> SessionLue {
     let invite = "ada@srv-web:~$ ";
     let mut e = vec![sortie(0, invite)];
@@ -146,6 +147,24 @@ fn session_web() -> SessionLue {
         invite,
         "ping -c1 10.0.0.6",
         "PING 10.0.0.6 (10.0.0.6) 56(84) bytes of data.\r\n",
+        0,
+    );
+    // Des adresses collées à un deux-points (relecture de la tâche 6) :
+    // `ifconfig` à l'ancienne et `netstat` en IPv4 dans IPv6.
+    commande(
+        &mut e,
+        14 * MINUTE,
+        invite,
+        "ifconfig eth0",
+        "inet addr:10.0.0.5  Bcast:10.0.0.255  Mask:255.255.255.0\r\n",
+        0,
+    );
+    commande(
+        &mut e,
+        14 * MINUTE + 10,
+        invite,
+        "netstat -tn",
+        "tcp6  0  0 ::ffff:10.0.0.5:22  ::ffff:10.0.0.6:51234  ESTABLISHED\r\n",
         0,
     );
     SessionLue {
@@ -273,27 +292,23 @@ fn la_procedure_type_en_francais() {
     let d = md(&intervention(), &options(Profil::Procedure, Langue::Fr));
     assert!(d.starts_with("# Procédure d'intervention\n\n"), "{d}");
     assert!(d.contains("- Document : Procédure\n"), "{d}");
+    assert!(d.contains("- Date : 2026-11-28, 14:00\n"), "{d}");
+    assert!(d.contains("- Durée : 14 min\n"), "{d}");
     assert!(
-        d.contains("- Date : 2026\\-11\\-28, 14:00\n")
-            || d.contains("- Date : 2026-11-28, 14:00\n"),
-        "{d}"
-    );
-    assert!(d.contains("- Durée : 13 min\n"), "{d}");
-    assert!(
-        d.contains("- Machines : srv\\-web, bob\\@db01\\.client\\.fr\n"),
+        d.contains("- Machines : srv-web, bob@db01.client.fr\n"),
         "{d}"
     );
     assert!(d.contains("- Auteur : Ada Lovelace\n"), "{d}");
     // Chronologie : web, base, web.
     let chrono = position(&d, "**Chronologie**");
-    let c1 = position(&d, "- 14:02, srv\\-web\n");
-    let c2 = position(&d, "- 14:06, bob\\@db01\\.client\\.fr\n");
-    let c3 = position(&d, "- 14:12, srv\\-web\n");
+    let c1 = position(&d, "- 14:02, srv-web\n");
+    let c2 = position(&d, "- 14:06, bob@db01.client.fr\n");
+    let c3 = position(&d, "- 14:12, srv-web\n");
     assert!(chrono < c1 && c1 < c2 && c2 < c3, "{d}");
     // Sections : web d'abord, sa reprise dans sa section, puis la base.
-    let web = position(&d, "## srv\\-web\n");
-    let reprise = position(&d, "### srv\\-web (reprise, 14:12)\n");
-    let base = position(&d, "## bob\\@db01\\.client\\.fr\n");
+    let web = position(&d, "## srv-web\n");
+    let reprise = position(&d, "### srv-web (reprise, 14:12)\n");
+    let base = position(&d, "## bob@db01.client.fr\n");
     let problemes = position(&d, "## Problèmes rencontrés\n");
     assert!(web < reprise && reprise < base && base < problemes, "{d}");
     // La faute de frappe reprise ne figure pas.
@@ -305,7 +320,7 @@ fn la_procedure_type_en_francais() {
         "{d}"
     );
     assert!(
-        d.contains("#### Repère : Redémarrage du service (14:03)\n"),
+        d.contains("### Repère : Redémarrage du service (14:03)\n"),
         "{d}"
     );
     assert!(
@@ -326,7 +341,7 @@ fn la_procedure_type_en_francais() {
     // le nettoyage le sort des étapes et le met dans les problèmes.
     let pb = &d[problemes..];
     assert!(
-        pb.contains("### bob\\@db01\\.client\\.fr, 14:08\n\ncode de retour 2\n"),
+        pb.contains("### bob@db01.client.fr, 14:08\n\ncode de retour 2\n"),
         "{pb}"
     );
     assert!(pb.contains("pg_isready -h db01"), "{pb}");
@@ -342,12 +357,12 @@ fn la_procedure_type_en_anglais() {
     let d = md(&intervention(), &options(Profil::Procedure, Langue::En));
     assert!(d.starts_with("# Intervention procedure\n\n"), "{d}");
     assert!(d.contains("- Document: Procedure\n"), "{d}");
-    assert!(d.contains("- Duration: 13 min\n"), "{d}");
+    assert!(d.contains("- Duration: 14 min\n"), "{d}");
     assert!(d.contains("- Author: Ada Lovelace\n"), "{d}");
     assert!(d.contains("**Timeline**"), "{d}");
-    assert!(d.contains("### srv\\-web (resumed, 14:12)\n"), "{d}");
+    assert!(d.contains("### srv-web (resumed, 14:12)\n"), "{d}");
     assert!(
-        d.contains("#### Marker: Redémarrage du service (14:03)\n"),
+        d.contains("### Marker: Redémarrage du service (14:03)\n"),
         "{d}"
     );
     assert!(d.contains("**Step 1** · 14:02\n"), "{d}");
@@ -434,30 +449,25 @@ fn la_procedure_reutilisable_remplace_hotes_adresses_et_utilisateurs() {
     assert!(
         tete.contains(
             "| Marque | Valeur |\n|---|---|\n\
-             | \\<SERVER\\_1\\> | srv\\-web |\n\
-             | \\<USER\\_1\\> | bob |\n\
-             | \\<SERVER\\_2\\> | db01\\.client\\.fr |\n\
-             | \\<USER\\_2\\> | ada |\n\
-             | \\<IP\\_1\\> | 10\\.0\\.0\\.6 |\n"
+             | `<SERVER_1>` | srv-web |\n\
+             | `<USER_1>` | bob |\n\
+             | `<SERVER_2>` | db01.client.fr |\n\
+             | `<USER_2>` | ada |\n\
+             | `<IP_1>` | 10.0.0.6 |\n\
+             | `<IP_2>` | 10.0.0.5 |\n\
+             | `<IP_3>` | 10.0.0.255 |\n\
+             | `<IP_4>` | 255.255.255.0 |\n\n"
         ),
         "{tete}"
     );
-    for reel in [
-        "srv-web",
-        "srv\\-web",
-        "db01",
-        "bob",
-        "ada",
-        "10.0.0.6",
-        "10\\.0\\.0\\.6",
-    ] {
+    for reel in ["srv-web", "db01", "bob", "ada", "10.0.0", "ffff", "255.255"] {
         assert!(
             !corps.contains(reel),
             "« {reel} » hors de la table :\n{corps}"
         );
     }
     assert!(
-        corps.contains("- Machines : \\<SERVER\\_1\\>, \\<USER\\_1\\>\\@\\<SERVER\\_2\\>\n"),
+        corps.contains("- Machines : `<SERVER_1>`, `<USER_1>`@`<SERVER_2>`\n"),
         "{corps}"
     );
     assert!(corps.contains("ping -c1 <IP_1>"), "{corps}");
@@ -465,6 +475,15 @@ fn la_procedure_reutilisable_remplace_hotes_adresses_et_utilisateurs() {
     // `db01` seul (l'invite, l'hôte de `pg_isready`) est le même serveur.
     assert!(corps.contains("pg_isready -h <SERVER_2>"), "{corps}");
     assert!(corps.contains("[sudo] password for <USER_2>:"), "{corps}");
+    assert!(corps.contains("## `<SERVER_1>`\n"), "{corps}");
+    assert!(
+        corps.contains("inet addr:<IP_2>  Bcast:<IP_3>  Mask:<IP_4>\n"),
+        "{corps}"
+    );
+    assert!(
+        corps.contains("tcp6  0  0 <IP_2>:22  <IP_1>:51234  ESTABLISHED\n"),
+        "{corps}"
+    );
     // L'auteur n'est pas un texte de l'intervention : il n'est pas
     // anonymisé, bien que « Ada » soit `ada` à la casse près.
     assert!(corps.contains("- Auteur : Ada Lovelace\n"), "{corps}");
@@ -493,14 +512,14 @@ fn une_session_alteree_ou_tronquee_est_signalee_en_tete_de_section() {
     let sessions = [web, base];
     for profil in [Profil::Procedure, Profil::Audit, Profil::Client] {
         let d = md(&sessions, &options(profil, Langue::Fr));
-        let section = position(&d, "## srv\\-web\n");
+        let section = position(&d, "## srv-web\n");
         let alerte = position(
             &d,
             "> **Session altérée : lot 4 non authentifié \\<b\\> (ouverte à 14:00).",
         );
         assert!(section < alerte, "{d}");
         assert!(alerte < position(&d, "**Étape 1**"), "{d}");
-        let base = position(&d, "## bob\\@db01\\.client\\.fr\n");
+        let base = position(&d, "## bob@db01.client.fr\n");
         let tronquee = position(&d, "> **Session tronquée (ouverte à 14:05)");
         assert!(base < tronquee, "{d}");
         assert!(!d.contains("<b>"), "{d}");
@@ -649,7 +668,7 @@ fn les_textes_libres_sont_echappes() {
         assert_eq!(nus.count(), 0, "« {interdit} » nu dans\n{d}");
     }
     assert!(
-        d.starts_with("# Titre \\<script\\>alert\\(1\\)\\<\\/script\\> \\# injecté\n"),
+        d.starts_with("# Titre \\<script\\>alert(1)\\</script\\> \\# injecté\n"),
         "{d}"
     );
 }
@@ -668,7 +687,7 @@ fn un_repere_qui_montre_un_secret_est_masque_hors_de_l_audit() {
         &options(Profil::Procedure, Langue::Fr),
     );
     assert!(!d.contains("Sup3rS3cret"), "{d}");
-    assert!(d.contains("#### Repère : *titre masqué* (14:01)\n"), "{d}");
+    assert!(d.contains("### Repère : *titre masqué* (14:01)\n"), "{d}");
     // L'audit le montre, échappé comme tout titre (`!` devient `\!`).
     let a = md(&[s], &options(Profil::Audit, Langue::Fr));
     assert!(a.contains("mot de passe Sup3rS3cret\\! (14:01)"), "{a}");
@@ -808,7 +827,7 @@ fn un_texte_libre_de_protection_est_echappe() {
     o.mentions.protection = Protection::Libre("TLP:AMBER](x)".into());
     let d = md(&s, &o);
     assert!(
-        d.starts_with("![TLP\\:AMBER\\]\\(x\\)](images/timbre-1.svg)\n"),
+        d.starts_with("![TLP:AMBER\\](x)](images/timbre-1.svg)\n"),
         "{d}"
     );
 }
@@ -830,12 +849,12 @@ fn une_classification_porte_sa_couverture_et_ses_champs() {
         d.starts_with(
             "![TRÈS SECRET](images/timbre-couverture.svg)\n\n\
              ![SPÉCIAL FRANCE](images/timbre-2.svg)\n\n\
-             - Échéance de la classification : 2036\\-11\\-28\n\
+             - Échéance de la classification : 2036-11-28\n\
              - Autorité émettrice : Préfecture \\[test\\]\n\
-             - Auteur : A\\. Lovelace\n\
-             - Date d'émission : 2026\\-11\\-28\n\
-             - Numéro d'enregistrement : N° 42\\/2026\n\
-             - Référence du document : REF\\-001\n\
+             - Auteur : A. Lovelace\n\
+             - Date d'émission : 2026-11-28\n\
+             - Numéro d'enregistrement : N° 42/2026\n\
+             - Référence du document : REF-001\n\
              - Exemplaire n° 2 sur 3\n\n# "
         ),
         "{d}"
@@ -939,14 +958,106 @@ fn la_procedure_reutilisable_reconnait_noms_et_adresses_en_mot_entier() {
         "<SERVER_1>.local et <SERVER_2> et <SERVER_2> et web010",
         "<USER_2> <USER_2>",
         "<IP_2>:22 <IP_2>/24 <IP_2>. 1.2.3.4.5 v10.1.2.3",
-        "[<IP_3>]:22 <IP_4> <IP_3> <IP_5>",
+        "[<IP_3>]:22 <IP_4> <IP_3> <IP_2>",
         "12:34:56 aa:bb:cc:dd:ee:ff std::fmt nginx 1.24.0",
     ]
     .join("\n");
     assert_eq!(bloc, attendu, "{d}");
     // L'en-tête a numéroté `srv-web` puis `ada@10.9.9.9`.
     assert!(
-        d.contains("- Machines : \\<SERVER\\_1\\>, \\<USER\\_1\\>\\@\\<IP\\_1\\>\n"),
+        d.contains("- Machines : `<SERVER_1>`, `<USER_1>`@`<IP_1>`\n"),
         "{d}"
     );
+}
+
+/// Le répertoire annoncé par le serveur (OSC 7) est une donnée non fiable :
+/// échappé (ni lien, ni HTML), sur une ligne, et masqué hors de l'audit.
+#[test]
+fn le_repertoire_annonce_est_echappe_et_masque() {
+    let piege = format!(
+        "/srv/[x](javascript:alert(1))<img src=x>\n# titre/GITHUB_TOKEN={}",
+        jeton()
+    );
+    let mut e = etape(MINUTE, Some("make"), &[]);
+    e.cwd = Some(piege);
+    let s = session_de(vec![e]);
+    for profil in [Profil::Procedure, Profil::Client] {
+        let d = md(std::slice::from_ref(&s), &options(profil, Langue::Fr));
+        let ligne = d
+            .lines()
+            .find(|l| l.starts_with("*Répertoire annoncé par le serveur*"))
+            .unwrap_or_else(|| panic!("répertoire absent :\n{d}"));
+        assert!(
+            ligne.starts_with("*Répertoire annoncé par le serveur* : /srv/\\[x\\](javascript:alert(1))\\<img src=x\\> \\# titre/"),
+            "{ligne}"
+        );
+        assert!(!d.contains("Zq9"), "{d}");
+        assert!(!d.contains("\n# titre"), "{d}");
+    }
+    // L'audit le montre, échappé comme tout texte libre (`ghp\_…`).
+    let a = md(&[s], &options(Profil::Audit, Langue::Fr));
+    assert!(
+        a.contains(&format!("GITHUB\\_TOKEN=ghp\\_{}", "Zq9".repeat(12))),
+        "{a}"
+    );
+}
+
+/// Le `.md` brut reste lisible : noms, chemins et adresses tels quels.
+#[test]
+fn le_markdown_brut_garde_noms_chemins_et_adresses_lisibles() {
+    let mut r = etape(MINUTE, None, &[]);
+    r.repere = Some("bascule vers 10.0.0.6 (secours)".into());
+    r.code = None;
+    let mut e = etape(2 * MINUTE, Some("ls"), &[]);
+    e.cwd = Some("/var/www/html".into());
+    let mut s = session_de(vec![r, e]);
+    s.resume.alias = "srv-web.client.fr".into();
+    for x in &mut s.etapes {
+        x.machine = s.resume.alias.clone();
+    }
+    let d = md(&[s], &options(Profil::Procedure, Langue::Fr));
+    assert!(d.contains("## srv-web.client.fr\n"), "{d}");
+    assert!(
+        d.contains("### Repère : bascule vers 10.0.0.6 (secours) (14:01)\n"),
+        "{d}"
+    );
+    assert!(
+        d.contains("*Répertoire annoncé par le serveur* : /var/www/html\n"),
+        "{d}"
+    );
+}
+
+/// Un repère sous une reprise est un titre de niveau 4, sous la sous-section
+/// de niveau 3 ; sous la section, de niveau 3 : aucun niveau sauté.
+#[test]
+fn un_repere_sous_une_reprise_est_de_niveau_quatre() {
+    let mut a1 = etape(MINUTE, Some("uptime"), &[]);
+    a1.machine = "srv-a".into();
+    let mut r = etape(3 * MINUTE, None, &[]);
+    r.repere = Some("retour".into());
+    r.code = None;
+    r.machine = "srv-a".into();
+    let mut a2 = etape(4 * MINUTE, Some("df"), &[]);
+    a2.machine = "srv-a".into();
+    let mut b = etape(2 * MINUTE, Some("free"), &[]);
+    b.machine = "srv-b".into();
+    let mut sa = session_de(vec![a1, r, a2]);
+    sa.resume.alias = "srv-a".into();
+    let mut sb = session_de(vec![b]);
+    sb.resume.alias = "srv-b".into();
+    let d = md(&[sa, sb], &options(Profil::Procedure, Langue::Fr));
+    let reprise = position(&d, "### srv-a (reprise, 14:03)\n");
+    let repere = position(&d, "#### Repère : retour (14:03)\n");
+    assert!(reprise < repere, "{d}");
+}
+
+/// Un `{:?}` du modèle (trace, assertion ratée) ne montre pas le mot de
+/// passe tapé : `SaisieSecrete` le tait.
+#[test]
+fn le_debug_du_modele_tait_les_saisies_secretes() {
+    let s = etapes(&session_web());
+    assert_ne!(s.saisies_secretes.len(), 0);
+    let trace = format!("{s:?}");
+    assert!(!trace.contains(MOT_DE_PASSE), "{trace}");
+    assert!(trace.contains("octets masqués"), "{trace}");
 }

@@ -357,6 +357,7 @@ dependencies = [
  "serde-saphyr",
  "tokio",
  "vnc-rs",
+ "zeroize",
 ]
 
 [[package]]

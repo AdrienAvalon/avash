@@ -201,7 +201,13 @@ pub struct SessionEtapes {
 }
 
 /// Un secret tapé, en clair, effacé de la mémoire à la libération.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Calculé pour chaque session, quel que soit le document demandé : le
+/// modèle ne connaît pas le profil, et la génération (tâche 7) rend
+/// plusieurs profils à partir des mêmes étapes. Ces octets sont déjà en
+/// mémoire, en clair, dans les événements relus ; ils ne sortent que par
+/// l'audit, et jamais par `Debug` (voir son implémentation).
+#[derive(Clone, PartialEq, Eq)]
 pub struct SaisieSecrete {
     /// L'heure de son premier `in`, en millisecondes depuis l'ouverture.
     pub t: u64,
@@ -209,6 +215,21 @@ pub struct SaisieSecrete {
     /// Les octets de la plage tels qu'enregistrés (UTF-8 approché), touches
     /// de contrôle comprises : l'audit les montre bruts.
     pub texte: Zeroizing<String>,
+}
+
+/// Le texte n'est jamais écrit : une trace, un `{:?}` dans un message
+/// d'erreur ou une assertion ratée ne doivent pas montrer un mot de passe.
+impl std::fmt::Debug for SaisieSecrete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaisieSecrete")
+            .field("t", &self.t)
+            .field("origine", &self.origine)
+            .field(
+                "texte",
+                &format_args!("<{} octets masqués>", self.texte.len()),
+            )
+            .finish()
+    }
 }
 
 /// Les plages que le détecteur trouve en rejouant les `in` et `out` de la
