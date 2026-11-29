@@ -742,7 +742,19 @@ fn texte_comparable(edite: &str, tronque: bool) -> Option<&str> {
 /// Relectures des tours 3 et 4 : une CSI acceptée sur toute finale avalait
 /// la lettre qui suit Alt+[, ou un code PIN (`ESC [ 1234 a`), et une chaîne
 /// `ESC ] … BEL` tapée d'un bloc avalait tout ce qu'elle contenait.
+///
+/// Les signalements de focus (`ESC [ I`, `ESC [ O`, sans paramètre) sont
+/// avalés aussi : ce ne sont pas des touches, mais la page les envoie au
+/// serveur qui les a demandés (`ESC [ ? 1004 h`). PR #136, bout en bout
+/// Windows : `ConPTY` les demande, le `[I` du focus passait pour tapé devant
+/// la commande suivante, qui partait en secret au texte inconnu et emportait
+/// la commande notée ensuite. Seule la forme exacte, sans paramètre : une
+/// lettre `I` ou `O` tapée juste après Alt+[ dans le même événement est
+/// avalée, comme les finales de touche (limite connue, `SECURITY.md`).
 pub(crate) fn longueur_sequence_entree(s: &[u8]) -> Option<usize> {
+    if est_signalement_de_focus(s) {
+        return Some(3);
+    }
     match *s.get(1)? {
         b'[' => {
             let mut j = 2;
@@ -758,6 +770,11 @@ pub(crate) fn longueur_sequence_entree(s: &[u8]) -> Option<usize> {
         b'O' => matches!(s.get(2)?, b'A'..=b'D' | b'F' | b'H' | b'P'..=b'S').then_some(3),
         _ => None,
     }
+}
+
+/// `s` commence-t-il par un signalement de focus (`ESC [ I` ou `ESC [ O`) ?
+pub(crate) fn est_signalement_de_focus(s: &[u8]) -> bool {
+    matches!(s, [0x1b, b'[', b'I' | b'O', ..])
 }
 
 /// Mots qui annoncent une saisie secrète, en minuscules.
@@ -1463,6 +1480,36 @@ mod tests {
         d.sortie("s");
         assert_eq!(d.entree(4, "\r"), vec![]);
         assert_eq!(d.fin(), vec![]);
+    }
+
+    #[test]
+    fn un_signalement_de_focus_n_est_pas_tape() {
+        // PR #136, bout en bout Windows : ConPTY demande le focus, la page
+        // répond `ESC[I` avant la commande ; `[I` passait pour tapé et la
+        // ligne, dont l'écho ne finissait plus par le texte édité, devenait
+        // un secret.
+        let mut d = DetecteurSecrets::new();
+        d.sortie("\x1b[?1004hPS C:\\> ");
+        let mut plages = d.entree(1, "\x1b[I");
+        plages.extend(d.entree(2, "exec env HOME=/ bash"));
+        plages.extend(d.entree(3, "\r"));
+        d.sortie("exec env HOME=/ bash\r\n> ");
+        plages.extend(d.entree(4, "\x1b[O"));
+        plages.extend(d.fin());
+        assert_eq!(plages, vec![]);
+        // La forme exacte seulement : avec un paramètre, ou une autre
+        // lettre derrière Alt+[, la suite reste tapée (un secret sans écho
+        // le reste).
+        for frappes in ["\x1b[1Ipw\r", "\x1b[Jpw\r"] {
+            let mut d = DetecteurSecrets::new();
+            d.sortie("> ");
+            let mut plages = d.entree(1, frappes);
+            plages.extend(d.fin());
+            assert_eq!(plages.len(), 1, "{frappes:?}");
+        }
+        assert_eq!(longueur_sequence_entree(b"\x1b[I"), Some(3));
+        assert_eq!(longueur_sequence_entree(b"\x1b[Oab"), Some(3));
+        assert_eq!(longueur_sequence_entree(b"\x1b[1I"), None);
     }
 
     #[test]

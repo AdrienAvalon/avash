@@ -702,8 +702,9 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   langue non reconnue est pris pour une commande si, par coïncidence, la
   ligne affichée ou la première ligne qui suit l'Entrée se termine par les
   mêmes caractères (compteur, horloge) ; quelques caractères qui suivent
-  Alt+[ ou Alt+Maj+O et forment exactement une touche de fonction sont
-  avalés comme touche ;
+  Alt+[ ou Alt+Maj+O et forment exactement une touche de fonction, ou un
+  signalement de focus (`I` ou `O` juste après Alt+[, dans le même
+  événement), sont avalés comme touche ;
 - **faux positifs** (voulus) : une frappe en avance sur son écho ou corrigée
   avant lui, une commande tapée en plein écran (`vim`, `less`), une édition
   au milieu de la ligne, la barre d'état de tmux qui se redessine, et surtout

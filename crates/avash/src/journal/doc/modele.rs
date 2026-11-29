@@ -130,7 +130,9 @@
 //! ici (tâche 3).
 
 use super::super::export_asciicast::est_une_perte;
-use super::super::secrets_terminal::{longueur_sequence_entree, DetecteurSecrets, PlageSecrete};
+use super::super::secrets_terminal::{
+    est_signalement_de_focus, longueur_sequence_entree, DetecteurSecrets, PlageSecrete,
+};
 use super::super::{Evenement, OrigineSecret};
 use super::lecture::{ResumeSession, SessionLue};
 use std::ops::Range;
@@ -570,8 +572,9 @@ fn texte_inconnu(ligne: &[u8]) -> bool {
 }
 
 /// Des octets tapés contiennent-ils autre chose que des caractères
-/// imprimables, Retour arrière (`^H`, DEL), Ctrl+U, Ctrl+W et les marques de
-/// collage entre crochets (`ESC[200~`, `ESC[201~`) ?
+/// imprimables, Retour arrière (`^H`, DEL), Ctrl+U, Ctrl+W, les marques de
+/// collage entre crochets (`ESC[200~`, `ESC[201~`) et les signalements de
+/// focus (`ESC[I`, `ESC[O`, que `ConPTY` demande : PR #136) ?
 fn hors_liste_blanche(octets: &[u8]) -> bool {
     let texte = Zeroizing::new(String::from_utf8_lossy(octets).into_owned());
     let mut reste: &str = &texte;
@@ -581,6 +584,10 @@ fn hors_liste_blanche(octets: &[u8]) -> bool {
             .or_else(|| reste.strip_prefix("\x1b[201~"))
         {
             reste = apres;
+            continue;
+        }
+        if est_signalement_de_focus(reste.as_bytes()) {
+            reste = &reste[3..];
             continue;
         }
         reste = &reste[c.len_utf8()..];

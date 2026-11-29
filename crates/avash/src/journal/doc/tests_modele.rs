@@ -2333,3 +2333,41 @@ fn mesure_pire_cas_d_une_longue_fenetre_sans_retour() {
         debut.elapsed()
     );
 }
+
+/// PR #136, bout en bout Windows (cause établie par les formes des frappes
+/// du capteur) : le sshd de Windows passe par `ConPTY`, qui demande les
+/// signalements de focus (`ESC[?1004h`). La page répond `ESC[I` quand le
+/// terminal prend le focus, puis `ESC[O` quand une fenêtre de la page le
+/// lui prend. Le repérage des secrets n'avalait pas ces réponses : `[I`
+/// passait pour tapé, la ligne suivante ne revenait plus en écho telle
+/// quelle et partait en secret au texte inconnu, qui emportait la commande
+/// notée ensuite.
+#[test]
+fn les_signalements_de_focus_ne_sont_pas_des_frappes() {
+    let ouverte = "echo ouverte-42";
+    let evts = vec![
+        sortie(1, "\x1b[?1004hPS C:\\> "),
+        entree(2, "\x1b[I"),
+        entree(3, "exec env HOME=/ bash"),
+        entree(4, "\r"),
+        sortie(5, "exec env HOME=/ bash\r\n"),
+        cmd(6, "exec env HOME=/ bash", None),
+        sortie(7, "> "),
+        entree(8, "\x1b[O"),
+        entree(9, "\x1b[I"),
+        entree(10, ouverte),
+        entree(11, "\r"),
+        sortie(12, "echo ouverte-42\r\nouverte-42\r\n> "),
+        cmd(13, ouverte, None),
+        entree(14, "\x1b[O"),
+    ];
+    let s = etapes(&session(evts.clone()));
+    assert_eq!(
+        commandes(&s),
+        [Some("exec env HOME=/ bash"), Some(ouverte)],
+        "{:?}",
+        s.etapes
+    );
+    assert!(s.etapes.iter().all(|e| !e.retiree_secret), "{:?}", s.etapes);
+    assert_eq!(plages_recalculees(&evts), vec![]);
+}
