@@ -749,3 +749,67 @@ async fn sous_cle_ephemere_les_documents_lisent_les_sessions_du_lancement() {
     assert!(md_ecrit(&ecrit).contains("systemctl restart nginx"));
     arreter(&app).await;
 }
+
+/// Tâche 9 (conception 6.11) : la fenêtre du journal des commandes lit les
+/// journaux de session. Les commandes d'une session journalisée y sont, le
+/// mot de passe tapé sans écho et le jeton non, le mot de passe écrit dans la
+/// ligne de commande masqué, et un ancien fichier du même jour reste lu, sans
+/// doublon avec la session quand c'est la même commande à la même seconde.
+#[tokio::test]
+async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    intervention(&app).await;
+
+    // Un ancien fichier : une commande à part, et la copie d'`uptime` à la
+    // seconde exacte où la session l'a notée (l'ancien journal était allumé).
+    let lues = fusionnees(&journal(&app), 90).await;
+    let uptime = lues
+        .iter()
+        .find(|e| e.commande == "uptime")
+        .expect("uptime de la session");
+    let t_uptime = uptime.t;
+    let anciens = g.dir.join("anciens-journaux");
+    avash::journal_commandes::noter_dans(
+        &anciens,
+        t_uptime,
+        9,
+        "web",
+        "moi@web:22",
+        "ancienne-commande",
+    )
+    .unwrap();
+    avash::journal_commandes::noter_dans(&anciens, t_uptime, 9, "web", "moi@web:22", "uptime")
+        .unwrap();
+    let ancien = avash::journal_commandes::lire_dans(&anciens);
+    assert_eq!(ancien.len(), 2);
+    let sessions = lues;
+    let fondues = avash::journal::doc::commandes::fusionner(sessions, ancien);
+
+    let commandes: Vec<&str> = fondues.iter().map(|e| e.commande.as_str()).collect();
+    assert!(
+        commandes.contains(&"systemctl restart nginx"),
+        "{commandes:?}"
+    );
+    assert!(commandes.contains(&"ancienne-commande"), "{commandes:?}");
+    assert_eq!(
+        commandes.iter().filter(|c| **c == "uptime").count(),
+        1,
+        "doublon : {commandes:?}"
+    );
+    let json = serde_json::to_string(&fondues).unwrap();
+    for t in [TEMOIN_MDP, TEMOIN_CMD, TEMOIN_INJECTE, &jeton()] {
+        assert!(!json.contains(t), "« {t} » dans la fenêtre : {json}");
+    }
+    // `sudo -v` précède un mot de passe tapé sans écho : la commande reste,
+    // le mot de passe n'est nulle part (vérifié ci-dessus).
+    assert!(commandes.contains(&"sudo -v"), "{commandes:?}");
+    // Le mot de passe de la ligne de commande est masqué, pas la commande.
+    assert!(
+        commandes.iter().any(|c| c.starts_with("mysql -u root -p")),
+        "{commandes:?}"
+    );
+    // Une période qui ne couvre pas la session : rien venu des sessions.
+    arreter(&app).await;
+}

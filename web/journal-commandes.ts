@@ -10,7 +10,7 @@ import { CapteurCommandes } from "./journal-capteur";
 import { notify, notifyErreur } from "./notifications";
 import { dureeJournal, journalActifPour, journalGlobal, setDureeJournal, setJournalGlobal } from "./prefs";
 
-type Entree = { t: number; s: number; session: string; cible: string; commande: string; code?: number };
+type Entree = { t: number; s: number; session: string; cible: string; commande: string; code?: number; cwd?: string };
 
 /** Au-delà, la fenêtre n'affiche plus : elle invite à filtrer. */
 const AFFICHAGE_MAX = 500;
@@ -53,9 +53,9 @@ function creerCapteur(s: Session, term: Terminal): CapteurCommandes {
   return new CapteurCommandes(
     term,
     (commande, cwd) => {
-      // Le journal de session (chiffré) reçoit toujours la commande ; l'ancien
-      // journal en clair ne la reçoit que s'il est allumé pour cet onglet
-      // (son remplacement par le journal de session est en phase 2).
+      // Le journal de session (chiffré) reçoit toujours la commande, et c'est
+      // lui que la fenêtre lit d'abord ; l'ancien journal en clair ne la reçoit
+      // que s'il est allumé pour cet onglet (il disparaît avec ses fichiers).
       invoke("journal_session_cmd", { id: s.id, ligne: commande, cwd }).catch(() => {});
       if (journalActifPourOnglet(s)) invoke("journal_noter", { id: s.id, commande }).catch(signalerEchec);
     },
@@ -164,6 +164,12 @@ function rendre() {
     cmd.className = "commande";
     cmd.textContent = e.commande;
     row.append(tete, cmd);
+    if (e.cwd) {
+      const cwd = document.createElement("span");
+      cwd.className = "cwd";
+      cwd.textContent = e.cwd;
+      row.append(cwd);
+    }
     zone.appendChild(row);
   }
   if (retenues.length > AFFICHAGE_MAX) {
@@ -174,8 +180,21 @@ function rendre() {
   }
 }
 
+/** L'interrupteur de l'ancien journal en clair ne se montre que tant qu'il
+ *  reste d'anciens fichiers à lire, ou qu'il est encore allumé (il faut
+ *  pouvoir le couper) : le journal de session, lui, est toujours actif
+ *  (conception 6.11). */
+export function interrupteurAncienVisible(anciensFichiers: boolean, actif: boolean): boolean {
+  return anciensFichiers || actif;
+}
+
+/** Y a-t-il encore d'anciens fichiers ? Relevé à l'ouverture de la fenêtre. */
+let anciensFichiers = false;
+
 function rendreEtat() {
   const actif = journalGlobal();
+  const visible = interrupteurAncienVisible(anciensFichiers, actif);
+  $("journal-etat-ligne").hidden = !visible;
   $("journal-etat").textContent = t(actif ? "journal-etat-actif" : "journal-etat-coupe");
   $("journal-bascule").textContent = t(actif ? "journal-couper" : "journal-activer");
   const choix = $("journal-duree") as HTMLSelectElement;
@@ -200,7 +219,15 @@ export async function journalOpen() {
   rendreEtat();
   ($("journal-filtre") as HTMLInputElement).focus();
   try {
-    entrees = await invoke<Entree[]>("journal_lister");
+    anciensFichiers = (await invoke<boolean | null>("journal_anciens_fichiers")) === true;
+  } catch {
+    anciensFichiers = false;
+  }
+  rendreEtat();
+  try {
+    // La durée de conservation borne la lecture : seules les sessions de la
+    // période sont déchiffrées.
+    entrees = await invoke<Entree[]>("journal_lister", { jours: dureeJournal() });
   } catch (e) {
     entrees = [];
     notifyErreur(t("journal-lecture-impossible", { e: String(e) }));
@@ -225,7 +252,7 @@ $("journal-dossier").addEventListener("click", () => {
 });
 $("journal-exporter").addEventListener("click", () => {
   // L'heure locale de l'export : minutes à ajouter au temps universel.
-  invoke<string | null>("journal_exporter", { decalageMinutes: -new Date().getTimezoneOffset() }).then(
+  invoke<string | null>("journal_exporter", { decalageMinutes: -new Date().getTimezoneOffset(), jours: dureeJournal() }).then(
     (chemin) => { if (chemin) notify(t("journal-exporte", { chemin }), "succes"); },
     (e) => notifyErreur(t("journal-export-impossible", { e: String(e) })),
   );

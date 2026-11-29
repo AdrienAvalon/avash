@@ -41,7 +41,9 @@ beforeAll(async () => {
 beforeEach(() => {
   stockage.clear();
   invoke.mockReset();
-  invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "journal_lister" ? ENTREES : null));
+  invoke.mockImplementation((cmd: string) =>
+    Promise.resolve(cmd === "journal_lister" ? ENTREES : cmd === "journal_anciens_fichiers" ? true : null),
+  );
   document.getElementById("journal-modal")!.classList.remove("open");
   (document.getElementById("journal-filtre") as HTMLInputElement).value = "";
   state.sessions.clear();
@@ -81,6 +83,25 @@ describe("fenêtre du journal des commandes", () => {
     expect(bascule.textContent).not.toBe(avant);
   });
 
+  it("borne la lecture à la durée de conservation", async () => {
+    prefs.setDureeJournal(30);
+    await mod.journalOpen();
+    expect(invoke).toHaveBeenCalledWith("journal_lister", { jours: 30 });
+  });
+
+  it("montre le répertoire courant d'une commande de session, en texte", async () => {
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(
+        cmd === "journal_lister"
+          ? [{ t: 1, s: 1, session: "p", cible: "a@h", commande: "ls", cwd: "/srv/<b>x</b>" }]
+          : false,
+      ),
+    );
+    await mod.journalOpen();
+    expect(lignes()[0].querySelector(".cwd")!.textContent).toBe("/srv/<b>x</b>");
+    expect(document.querySelector("#journal-liste b")).toBeNull();
+  });
+
   it("purge selon la durée choisie", async () => {
     await mod.journalOpen();
     const duree = document.getElementById("journal-duree") as HTMLSelectElement;
@@ -94,7 +115,52 @@ describe("fenêtre du journal des commandes", () => {
   it("exporte avec le décalage horaire du poste, sans chemin venu de la page", async () => {
     await mod.journalOpen();
     document.getElementById("journal-exporter")!.click();
-    expect(invoke).toHaveBeenCalledWith("journal_exporter", { decalageMinutes: -new Date().getTimezoneOffset() });
+    expect(invoke).toHaveBeenCalledWith("journal_exporter", {
+      decalageMinutes: -new Date().getTimezoneOffset(),
+      jours: prefs.dureeJournal(),
+    });
+  });
+});
+
+describe("interrupteur de l'ancien journal", () => {
+  const ligne = () => document.getElementById("journal-etat-ligne") as HTMLElement;
+
+  it("la logique : visible tant qu'il y a d'anciens fichiers ou qu'il est allumé", () => {
+    expect(mod.interrupteurAncienVisible(true, false)).toBe(true);
+    expect(mod.interrupteurAncienVisible(false, true)).toBe(true);
+    expect(mod.interrupteurAncienVisible(true, true)).toBe(true);
+    expect(mod.interrupteurAncienVisible(false, false)).toBe(false);
+  });
+
+  it("visible avec d'anciens fichiers, étiqueté comme l'ancien journal (FR)", async () => {
+    const i18n = await import("./i18n");
+    i18n.setLangue("fr");
+    await mod.journalOpen();
+    expect(ligne().hidden).toBe(false);
+    expect(document.getElementById("journal-etat")!.textContent).toMatch(/ancien journal/i);
+    expect(document.getElementById("journal-bascule")!.textContent).toBe("Activer l'ancien journal");
+  });
+
+  it("caché sans ancien fichier quand il est coupé, montré s'il est allumé", async () => {
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "journal_lister" ? ENTREES : false));
+    await mod.journalOpen();
+    expect(ligne().hidden).toBe(true);
+    document.getElementById("journal-close")!.click();
+    prefs.setJournalGlobal(true);
+    await mod.journalOpen();
+    expect(ligne().hidden).toBe(false);
+  });
+
+  it("dit l'ancien journal en anglais aussi", async () => {
+    const i18n = await import("./i18n");
+    i18n.setLangue("en");
+    try {
+      await mod.journalOpen();
+      expect(document.getElementById("journal-etat")!.textContent).toMatch(/old plain-text log/i);
+      expect(document.getElementById("journal-bascule")!.textContent).toBe("Turn the old log on");
+    } finally {
+      i18n.setLangue("fr");
+    }
   });
 });
 

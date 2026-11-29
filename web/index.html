@@ -1029,12 +1029,14 @@
     .enregistrement-row .meta { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
 
     /* Journal des commandes */
+    .journal-etat-ligne[hidden] { display: none; }
     .journal-etat-ligne { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; font-size: 13px; color: var(--text-dim); }
     .journal-filtre { width: 100%; margin-bottom: 8px; }
     .journal-liste { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow: auto; }
     .journal-row { display: flex; flex-direction: column; gap: 4px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
     .journal-tete { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-dim); }
     .journal-tete .code.echec { color: var(--err); }
+    .journal-row .cwd { font-size: 11px; color: var(--text-dim); overflow-wrap: anywhere; }
     .journal-row .commande { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .journal-duree-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-dim); }
 
@@ -1500,7 +1502,7 @@
       <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="journal-modal-title">
         <h2 id="journal-modal-title" data-i18n="journal-commandes">Journal des commandes</h2>
         <p class="modal-hint" data-i18n="journal-hint">Les commandes passées dans les sessions SSH, telles qu'elles étaient à l'écran quand elles sont parties. Ce qui ne s'affiche pas (un mot de passe tapé à une invite) n'est jamais noté, ni une commande qui commence par une espace ; les secrets écrits dans une commande sont masqués.</p>
-        <div class="journal-etat-ligne">
+        <div class="journal-etat-ligne" id="journal-etat-ligne">
           <span id="journal-etat" aria-live="polite"></span>
           <button type="button" class="btn-ghost" id="journal-bascule"></button>
         </div>

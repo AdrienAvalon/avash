@@ -450,6 +450,7 @@ fn l_export_donne_l_heure_locale_dans_l_ordre_chronologique() {
             cible: "a@w:22".into(),
             commande: "false".into(),
             code: Some(1),
+            cwd: None,
         },
         Entree {
             t: 1_795_500_000,
@@ -458,6 +459,7 @@ fn l_export_donne_l_heure_locale_dans_l_ordre_chronologique() {
             cible: "a@w:22".into(),
             commande: "ls".into(),
             code: None,
+            cwd: None,
         },
     ];
     // 1_795_500_000 = 2026-11-24 06:00:00 UTC.

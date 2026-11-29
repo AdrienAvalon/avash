@@ -6,6 +6,7 @@
 //! disque par ce module.
 
 mod anonymisation;
+pub mod commandes;
 pub mod lecture;
 pub mod masquage;
 pub mod mentions;
@@ -15,6 +16,8 @@ pub mod rendu;
 pub mod sortie;
 mod textes;
 
+#[cfg(test)]
+mod tests_commandes;
 #[cfg(test)]
 mod tests_lecture;
 #[cfg(test)]
