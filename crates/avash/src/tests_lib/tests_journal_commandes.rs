@@ -204,6 +204,159 @@ fn docker_redis_et_htpasswd_perdent_leur_secret() {
 }
 
 #[test]
+fn htpasswd_prend_le_mot_de_passe_par_rang_pas_le_dernier_mot() {
+    // Revue de sécurité automatique (tâche 4, tour 5) puis revue finale de la
+    // phase 2 : `htpasswd -b f bob MOT > /dev/null` masquait `/dev/null` et
+    // laissait le mot de passe en clair ; `MOT;` ou `MOT&` collés aussi.
+    let cas = [
+        (
+            "htpasswd -b /etc/.htpasswd bob {F} > /dev/null",
+            "htpasswd -b /etc/.htpasswd bob •••• > /dev/null",
+        ),
+        (
+            "htpasswd -b /etc/.htpasswd bob {F}>/dev/null",
+            "htpasswd -b /etc/.htpasswd bob ••••>/dev/null",
+        ),
+        (
+            "htpasswd -b f bob {F} >> journal 2>&1",
+            "htpasswd -b f bob •••• >> journal 2>&1",
+        ),
+        (
+            "htpasswd -b f bob {F} 2> erreurs",
+            "htpasswd -b f bob •••• 2> erreurs",
+        ),
+        (
+            "htpasswd -b f bob {F} &> tout",
+            "htpasswd -b f bob •••• &> tout",
+        ),
+        (
+            "htpasswd -b f bob {F} < /dev/null",
+            "htpasswd -b f bob •••• < /dev/null",
+        ),
+        (
+            "htpasswd > sortie -b f bob {F}",
+            "htpasswd > sortie -b f bob ••••",
+        ),
+        ("htpasswd -b f bob {F};ls", "htpasswd -b f bob ••••;ls"),
+        ("htpasswd -b f bob {F}; ls", "htpasswd -b f bob ••••; ls"),
+        ("htpasswd -b f bob {F}&", "htpasswd -b f bob ••••&"),
+        (
+            "htpasswd -b f bob {F}&&ls -l",
+            "htpasswd -b f bob ••••&&ls -l",
+        ),
+        (
+            "htpasswd -nb bob {F} > ligne",
+            "htpasswd -nb bob •••• > ligne",
+        ),
+        (
+            "htpasswd -n -b bob {F} | tee x",
+            "htpasswd -n -b bob •••• | tee x",
+        ),
+        ("htpasswd -bC 12 f bob {F}", "htpasswd -bC 12 f bob ••••"),
+        (
+            "htpasswd -bB -C 12 f bob {F}",
+            "htpasswd -bB -C 12 f bob ••••",
+        ),
+        // Un argument de trop est masqué lui aussi : fermé par défaut.
+        ("htpasswd -b f bob {F} {F}", "htpasswd -b f bob •••• ••••"),
+    ];
+    for (commande, attendu) in cas {
+        assert_eq!(masquer_secrets(&avec(commande)), attendu, "{commande}");
+    }
+    // Sans `-b`, l'invite demande le mot de passe : rien à cacher, et un `;`
+    // entre guillemets n'est pas une fin de commande.
+    assert_eq!(
+        masquer_secrets("htpasswd -c f bob > /dev/null"),
+        "htpasswd -c f bob > /dev/null"
+    );
+    assert_eq!(
+        masquer_secrets(&avec("htpasswd -b f bob \";\" ; ls")),
+        "htpasswd -b f bob \"••••\" ; ls"
+    );
+}
+
+#[test]
+fn une_chaine_executee_par_ssh_ou_un_shell_est_masquee_comme_une_commande() {
+    // Revue finale de la phase 2 du journal : la chaîne entière était un seul
+    // mot, que rien ne regardait ; `ssh h 'mysql -pX'` passait en clair.
+    let cas = [
+        (
+            "ssh web-1 'mysql -p{F} base'",
+            format!("ssh web-1 'mysql -p{MASQUE} base'"),
+        ),
+        (
+            "ssh -p 2222 web-1 \"export GITHUB_TOKEN={F}; make\"",
+            "ssh -p 2222 web-1 \"export GITHUB_TOKEN=••••; make\"".to_owned(),
+        ),
+        (
+            "sh -c 'curl -u ada\x3a{F} https://h'",
+            "sh -c 'curl -u ada:•••• https://h'".to_owned(),
+        ),
+        (
+            "bash -c \"sshpass -p {F} ssh h\"",
+            "bash -c \"sshpass -p •••• ssh h\"".to_owned(),
+        ),
+        (
+            "su -c 'htpasswd -b f bob {F}' root",
+            "su -c 'htpasswd -b f bob ••••' root".to_owned(),
+        ),
+        (
+            "sudo sh -c 'PGPASSWORD={F} psql -h db'",
+            "sudo sh -c 'PGPASSWORD=•••• psql -h db'".to_owned(),
+        ),
+        // Une chaîne dans une chaîne.
+        (
+            "ssh bastion \"ssh web-1 'mysql -p{F}'\"",
+            format!("ssh bastion \"ssh web-1 'mysql -p{MASQUE}'\""),
+        ),
+    ];
+    for (commande, attendu) in cas {
+        assert_eq!(masquer_secrets(&avec(commande)), attendu, "{commande}");
+    }
+    // Rien à cacher : la chaîne reste telle quelle.
+    assert_eq!(
+        masquer_secrets("ssh web-1 'uptime && df -h'"),
+        "ssh web-1 'uptime && df -h'"
+    );
+    // Des guillemets échappés dans des guillemets doubles : la chaîne
+    // entière est masquée, et à toute profondeur le secret disparaît.
+    assert_eq!(
+        masquer_secrets(&avec("bash -c \"ssh h \\\"mysql -p{F}\\\"\" && ls")),
+        "bash -c \"••••\" && ls"
+    );
+    let mut profond = avec("mysql -p{F}");
+    for _ in 0..8 {
+        profond = format!(
+            "sh -c \"{}\"",
+            profond.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let masquee = masquer_secrets(&profond);
+        assert!(!masquee.contains(FAUX), "{profond} → {masquee}");
+    }
+}
+
+#[test]
+fn une_apostrophe_entre_deux_lettres_n_ouvre_pas_de_chaine_dans_une_sortie() {
+    // Revue finale de la phase 2 du journal : dans une sortie, `can't`
+    // ouvrait une chaîne qui avalait la fin de la ligne en un seul mot.
+    let cas = [
+        "error: can't connect, retry with --password={F}",
+        "l'hôte refuse : export GITHUB_TOKEN={F}",
+        "don't use mysql -p{F} here",
+    ];
+    for ligne in cas {
+        let masquee = masquer_secrets_en_sortie(&avec(ligne));
+        assert!(!masquee.contains(FAUX), "{ligne} → {masquee}");
+        assert!(masquee.contains(MASQUE), "{ligne} → {masquee}");
+    }
+    // Une vraie chaîne entre apostrophes reste une chaîne.
+    assert_eq!(
+        masquer_secrets_en_sortie(&avec("PGPASSWORD='{F} {F}' psql")),
+        "PGPASSWORD='••••' psql"
+    );
+}
+
+#[test]
 fn les_options_groupees_et_le_mandataire_de_curl_sont_masques() {
     // Revue de sécurité automatique de la PR #113 : `-su u:p`, `-U` et
     // `--proxy-user` passaient en clair, comme `-vpSECRET` d'un client MySQL.
