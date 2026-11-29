@@ -710,9 +710,15 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   au milieu de la ligne, la barre d'état de tmux qui se redessine, et surtout
   les serveurs SSH Windows (ConPTY), qui repeignent la ligne au lieu de
   l'écrire : une session vers Windows marque beaucoup de commandes.
-  Jusqu'à la 0.18.0, fish aussi (il replace son curseur par un retour
-  chariot suivi de `CSI n C`, que le repérage prenait pour un effacement) :
-  toutes ses commandes étaient marquées. Les sessions de cette version
+  Jusqu'à la 0.18.0, fish aussi : il replace son curseur par un retour
+  chariot suivi de `CSI n C`, que le repérage prenait pour un effacement, et
+  fish 4 interroge le terminal à chaque invite (couleur, position,
+  attributs), dont les réponses comptaient comme tapées devant la commande.
+  Toutes ses commandes étaient marquées. Les réponses ne sont avalées que
+  sous leurs formes exactes, sans texte libre (chiffres, `;`, et chiffres
+  hexadécimaux d'une couleur) : un code fait de chiffres tapé juste après
+  Alt+[ ou Alt+] sous l'une de ces formes le serait aussi, comme une touche
+  de fonction. Les sessions de cette version
   gardent ces marques, et leurs étapes restent retirées des documents ;
   l'en-tête de chaque document dit combien d'étapes il omet.
 
