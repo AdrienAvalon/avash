@@ -63,9 +63,11 @@ test("chaque configuration WebdriverIO hérite du harnais, chaque env vient d'EN
       assert.doesNotMatch(texte, /\bspawn\(|\benv:/, `${conf} lance un processus hors du harnais`);
       continue;
     }
-    for (const ligne of texte.split("\n").filter((l) => /^\s*env[:,]|[{,]\s*env:/.test(l))) {
-      // Deux motifs séparés : une alternance où seule la dernière branche
-      // est ancrée se lit mal (CodeQL, js/regex/missing-regexp-anchor).
+    // Deux motifs séparés, ici comme plus bas : une alternance dont une
+    // seule branche est ancrée se lit mal (CodeQL,
+    // js/regex/missing-regexp-anchor).
+    const declareEnv = (l) => /^\s*env[:,]/.test(l) || /[{,]\s*env:/.test(l);
+    for (const ligne of texte.split("\n").filter(declareEnv)) {
       const vientDEnvApp = /ENV_APP|envAppPour\(/.test(ligne) || /^\s*env,\s*$/.test(ligne);
       assert.ok(vientDEnvApp, `${conf} : un environnement qui ne vient pas d'ENV_APP : « ${ligne.trim()} »`);
     }
