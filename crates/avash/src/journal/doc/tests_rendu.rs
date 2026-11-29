@@ -1,0 +1,952 @@
+// Rendu Markdown de la procédure, de la doc client et de l'audit (phase 2,
+// tâche 6).
+//
+// L'intervention type est construite événement par événement, dans la forme
+// que `avash-ui::journal_session` donne au journal (voir `tests_modele.rs`),
+// puis mise en étapes par le vrai modèle : le mot de passe tapé à `sudo`
+// n'a pas de verdict `secret` écrit, il est recalculé (Review Focus 1).
+
+use super::lecture::{ResumeSession, SessionLue};
+use super::mentions::{ChampsClassification, Classification, Mentions, Protection};
+use super::modele::{etapes, Etape, SessionEtapes};
+use super::nettoyage::Profil;
+use super::rendu::{rendre, DocumentRendu, Langue, Options};
+use super::textes::{EN, FR};
+use crate::journal::{Etat, Evenement};
+use std::collections::BTreeSet;
+use std::time::{Duration, UNIX_EPOCH};
+
+/// 2026-11-28 13:00:00 UTC.
+const T0: u64 = 1_795_870_800;
+/// Le mot de passe tapé sans écho à l'invite de `sudo`.
+const MOT_DE_PASSE: &str = "Sup3rS3cret!";
+/// Le mot de passe de base de données affiché par `cat .env`.
+const MDP_BASE: &str = "Hunter2Hunter2";
+const MINUTE: u64 = 60_000;
+
+fn jeton() -> String {
+    format!("ghp_{}", "Zq9".repeat(12))
+}
+
+fn entree(t: u64, data: &str) -> Evenement {
+    Evenement::In {
+        t,
+        data: data.into(),
+        paste: false,
+    }
+}
+
+fn sortie(t: u64, data: &str) -> Evenement {
+    Evenement::Out {
+        t,
+        data: data.into(),
+    }
+}
+
+fn cmd(t: u64, line: &str) -> Evenement {
+    Evenement::Cmd {
+        t,
+        line: line.into(),
+        cwd: None,
+    }
+}
+
+fn code(t: u64, code: i32) -> Evenement {
+    Evenement::Exit { t, code }
+}
+
+/// Une commande tapée avec son écho, sa sortie, sa `cmd` et son code, puis
+/// l'invite suivante.
+fn commande(evts: &mut Vec<Evenement>, t: u64, invite: &str, texte: &str, out: &str, c: i32) {
+    for ch in texte.chars() {
+        evts.push(entree(t, &ch.to_string()));
+        evts.push(sortie(t, &ch.to_string()));
+    }
+    evts.push(entree(t, "\r"));
+    evts.push(sortie(t, "\r\n"));
+    if !out.is_empty() {
+        evts.push(sortie(t + 1, out));
+    }
+    evts.push(cmd(t + 2, texte));
+    evts.push(code(t + 3, c));
+    evts.push(sortie(t + 4, invite));
+}
+
+fn resume(alias: &str, hote: &str, utilisateur: &str, ouverture: u64) -> ResumeSession {
+    ResumeSession {
+        id: format!("{hote}-{ouverture}"),
+        ouverture: UNIX_EPOCH + Duration::from_secs(ouverture),
+        fin: None,
+        protocole: "ssh".into(),
+        hote: hote.into(),
+        utilisateur: utilisateur.into(),
+        alias: alias.into(),
+        decalage_min: Some(60),
+        etat: Etat::Intacte,
+    }
+}
+
+/// La session sur `srv-web` (10.0.0.5, `ada`), ouverte à 14:00 heure de
+/// Paris : une faute de frappe corrigée, un repère, `sudo` avec mot de passe
+/// sans écho, puis, après un passage sur l'autre machine, un `cat .env` qui
+/// affiche un jeton et un mot de passe, et un `ping` vers l'autre machine.
+fn session_web() -> SessionLue {
+    let invite = "ada@srv-web:~$ ";
+    let mut e = vec![sortie(0, invite)];
+    commande(
+        &mut e,
+        MINUTE,
+        invite,
+        "sytemctl status nginx",
+        "sytemctl: command not found\r\n",
+        127,
+    );
+    commande(
+        &mut e,
+        2 * MINUTE,
+        invite,
+        "systemctl status nginx",
+        "nginx.service - A high performance web server\r\n   Active: failed\r\n",
+        0,
+    );
+    e.push(Evenement::Marker {
+        t: 3 * MINUTE,
+        ts: "2026-11-28T13:03:00.000Z".into(),
+        title: "Redémarrage du service".into(),
+    });
+    // `sudo` : la commande, l'invite de mot de passe, la saisie sans écho.
+    let t = 4 * MINUTE;
+    let texte = "sudo systemctl restart nginx";
+    for ch in texte.chars() {
+        e.push(entree(t, &ch.to_string()));
+        e.push(sortie(t, &ch.to_string()));
+    }
+    e.push(entree(t, "\r"));
+    e.push(sortie(t, "\r\n"));
+    e.push(cmd(t + 1, texte));
+    e.push(sortie(t + 2, "[sudo] password for ada: "));
+    e.push(entree(t + 3, &format!("{MOT_DE_PASSE}\r")));
+    e.push(sortie(t + 4, "\r\n"));
+    e.push(code(t + 5, 0));
+    e.push(sortie(t + 6, invite));
+    commande(
+        &mut e,
+        12 * MINUTE,
+        invite,
+        "cat .env",
+        &format!(
+            "GITHUB_TOKEN={}\r\nDB_PASSWORD={MDP_BASE}\r\nAPP_ENV=prod\r\n",
+            jeton()
+        ),
+        0,
+    );
+    commande(
+        &mut e,
+        13 * MINUTE,
+        invite,
+        "ping -c1 10.0.0.6",
+        "PING 10.0.0.6 (10.0.0.6) 56(84) bytes of data.\r\n",
+        0,
+    );
+    SessionLue {
+        resume: resume("srv-web", "10.0.0.5", "ada", T0),
+        evenements: e,
+    }
+}
+
+/// La session sur `db01.client.fr` (`bob`, sans alias), ouverte à 14:05 :
+/// deux commandes, dont un échec sans reprise.
+fn session_base() -> SessionLue {
+    let invite = "bob@db01:~$ ";
+    let mut e = vec![sortie(0, invite)];
+    commande(
+        &mut e,
+        MINUTE,
+        invite,
+        "df -h",
+        "Filesystem Size\r\n/dev/sda1 20G\r\n",
+        0,
+    );
+    commande(
+        &mut e,
+        3 * MINUTE,
+        invite,
+        "pg_isready -h db01",
+        "db01:5432 - no response\r\n",
+        2,
+    );
+    SessionLue {
+        resume: resume("", "db01.client.fr", "bob", T0 + 5 * 60),
+        evenements: e,
+    }
+}
+
+fn intervention() -> Vec<SessionEtapes> {
+    vec![etapes(&session_web()), etapes(&session_base())]
+}
+
+fn options(profil: Profil, langue: Langue) -> Options {
+    Options {
+        profil,
+        langue,
+        reutilisable: false,
+        mentions: aucune_mention(),
+        titre: String::new(),
+        auteur: "Ada Lovelace".into(),
+    }
+}
+
+fn aucune_mention() -> Mentions {
+    Mentions {
+        protection: Protection::Aucune,
+        classification: None,
+        special_france: false,
+    }
+}
+
+fn rendu(sessions: &[SessionEtapes], o: &Options) -> DocumentRendu {
+    rendre(sessions, o).expect("rendu")
+}
+
+fn md(sessions: &[SessionEtapes], o: &Options) -> String {
+    rendu(sessions, o).md.as_str().to_owned()
+}
+
+fn position(md: &str, motif: &str) -> usize {
+    md.find(motif)
+        .unwrap_or_else(|| panic!("« {motif} » absent de :\n{md}"))
+}
+
+/// Le témoin du cas : le mot de passe a bien été vu comme un secret, sans
+/// verdict écrit (sinon le test ne prouverait rien).
+#[test]
+fn le_mot_de_passe_de_sudo_est_recalcule() {
+    let s = etapes(&session_web());
+    assert!(
+        s.saisies_secretes
+            .iter()
+            .any(|x| x.texte.contains(MOT_DE_PASSE)),
+        "{:?}",
+        s.plages_secretes
+    );
+}
+
+/// Review Focus 1 et 2 : ni le mot de passe tapé, ni le jeton, ni le mot de
+/// passe affichés ne sortent dans la procédure ni la doc client, en français
+/// comme en anglais, réutilisable ou non ; l'audit les garde tous.
+#[test]
+fn aucun_secret_hors_de_l_audit_et_tous_dans_l_audit() {
+    let sessions = intervention();
+    let temoins = [MOT_DE_PASSE.to_owned(), MDP_BASE.to_owned(), jeton()];
+    for langue in [Langue::Fr, Langue::En] {
+        for profil in [Profil::Procedure, Profil::Client] {
+            for reutilisable in [false, true] {
+                let mut o = options(profil, langue);
+                o.reutilisable = reutilisable;
+                let d = md(&sessions, &o);
+                for t in &temoins {
+                    assert!(
+                        !d.contains(t.as_str()),
+                        "{profil:?} {langue:?} : « {t} » dans\n{d}"
+                    );
+                }
+                // Même un morceau du jeton.
+                assert!(!d.contains("Zq9Zq9"), "{d}");
+            }
+        }
+        let d = md(&sessions, &options(Profil::Audit, langue));
+        for t in &temoins {
+            assert!(
+                d.contains(t.as_str()),
+                "audit {langue:?} : « {t} » absent de\n{d}"
+            );
+        }
+    }
+}
+
+/// La procédure en français : deux machines dans l'ordre de leur première
+/// activité, la reprise datée, la faute corrigée retirée, le repère, le
+/// `cat .env` gardé mais masqué, les étapes numérotées dans l'ordre global,
+/// l'échec sans reprise dans « Problèmes rencontrés ».
+#[test]
+fn la_procedure_type_en_francais() {
+    let d = md(&intervention(), &options(Profil::Procedure, Langue::Fr));
+    assert!(d.starts_with("# Procédure d'intervention\n\n"), "{d}");
+    assert!(d.contains("- Document : Procédure\n"), "{d}");
+    assert!(
+        d.contains("- Date : 2026\\-11\\-28, 14:00\n")
+            || d.contains("- Date : 2026-11-28, 14:00\n"),
+        "{d}"
+    );
+    assert!(d.contains("- Durée : 13 min\n"), "{d}");
+    assert!(
+        d.contains("- Machines : srv\\-web, bob\\@db01\\.client\\.fr\n"),
+        "{d}"
+    );
+    assert!(d.contains("- Auteur : Ada Lovelace\n"), "{d}");
+    // Chronologie : web, base, web.
+    let chrono = position(&d, "**Chronologie**");
+    let c1 = position(&d, "- 14:02, srv\\-web\n");
+    let c2 = position(&d, "- 14:06, bob\\@db01\\.client\\.fr\n");
+    let c3 = position(&d, "- 14:12, srv\\-web\n");
+    assert!(chrono < c1 && c1 < c2 && c2 < c3, "{d}");
+    // Sections : web d'abord, sa reprise dans sa section, puis la base.
+    let web = position(&d, "## srv\\-web\n");
+    let reprise = position(&d, "### srv\\-web (reprise, 14:12)\n");
+    let base = position(&d, "## bob\\@db01\\.client\\.fr\n");
+    let problemes = position(&d, "## Problèmes rencontrés\n");
+    assert!(web < reprise && reprise < base && base < problemes, "{d}");
+    // La faute de frappe reprise ne figure pas.
+    assert!(!d.contains("sytemctl"), "{d}");
+    // Numérotation chronologique : la base (14:06, 14:08) passe avant la
+    // reprise du web (14:12).
+    assert!(
+        d.contains("**Étape 1** · 14:02\n\n```sh\nsystemctl status nginx\n```\n"),
+        "{d}"
+    );
+    assert!(
+        d.contains("#### Repère : Redémarrage du service (14:03)\n"),
+        "{d}"
+    );
+    assert!(
+        d.contains("**Étape 2** · 14:04\n\n```sh\nsudo systemctl restart nginx\n```\n"),
+        "{d}"
+    );
+    assert!(
+        d.contains("**Étape 3** · 14:06\n\n```sh\ndf -h\n```\n"),
+        "{d}"
+    );
+    assert!(
+        d.contains("**Étape 4** · 14:12\n\n```sh\ncat .env\n```\n"),
+        "{d}"
+    );
+    assert!(d.contains("GITHUB_TOKEN=••••"), "{d}");
+    assert!(d.contains("APP_ENV=prod"), "{d}");
+    // L'échec sans reprise : dans sa section et dans les problèmes ? Non :
+    // le nettoyage le sort des étapes et le met dans les problèmes.
+    let pb = &d[problemes..];
+    assert!(
+        pb.contains("### bob\\@db01\\.client\\.fr, 14:08\n\ncode de retour 2\n"),
+        "{pb}"
+    );
+    assert!(pb.contains("pg_isready -h db01"), "{pb}");
+    assert!(pb.contains("no response"), "{pb}");
+    // Ni avertissement d'audit, ni table, ni secrets saisis.
+    assert!(!d.contains("secrets en clair"), "{d}");
+    assert!(!d.contains("Table de correspondance"), "{d}");
+    assert!(!d.contains("Secrets saisis"), "{d}");
+}
+
+#[test]
+fn la_procedure_type_en_anglais() {
+    let d = md(&intervention(), &options(Profil::Procedure, Langue::En));
+    assert!(d.starts_with("# Intervention procedure\n\n"), "{d}");
+    assert!(d.contains("- Document: Procedure\n"), "{d}");
+    assert!(d.contains("- Duration: 13 min\n"), "{d}");
+    assert!(d.contains("- Author: Ada Lovelace\n"), "{d}");
+    assert!(d.contains("**Timeline**"), "{d}");
+    assert!(d.contains("### srv\\-web (resumed, 14:12)\n"), "{d}");
+    assert!(
+        d.contains("#### Marker: Redémarrage du service (14:03)\n"),
+        "{d}"
+    );
+    assert!(d.contains("**Step 1** · 14:02\n"), "{d}");
+    assert!(d.contains("## Issues encountered\n"), "{d}");
+    assert!(d.contains("exit code 2\n"), "{d}");
+    // Aucun libellé français ne reste.
+    for fr in ["Étape", "Repère", "reprise", "Problèmes", "Durée", "Auteur"] {
+        assert!(!d.contains(fr), "« {fr} » dans\n{d}");
+    }
+}
+
+/// La doc client retire la consultation pure (`cat .env`, `df` n'en est pas)
+/// et garde le reste.
+#[test]
+fn la_doc_client_type() {
+    for (langue, titre) in [
+        (Langue::Fr, "# Compte rendu d'intervention\n"),
+        (Langue::En, "# Intervention report\n"),
+    ] {
+        let d = md(&intervention(), &options(Profil::Client, langue));
+        assert!(d.starts_with(titre), "{d}");
+        assert!(!d.contains("cat .env"), "{d}");
+        assert!(!d.contains("GITHUB_TOKEN"), "{d}");
+        assert!(d.contains("sudo systemctl restart nginx"), "{d}");
+        assert!(d.contains("df -h"), "{d}");
+        assert!(!d.contains("sytemctl"), "{d}");
+    }
+}
+
+/// L'audit : tout dans l'ordre (la faute de frappe comprise), l'étape qui
+/// touche un secret signalée, l'avertissement en tête, les secrets saisis
+/// relevés tels qu'enregistrés.
+#[test]
+fn l_audit_type() {
+    let d = md(&intervention(), &options(Profil::Audit, Langue::Fr));
+    let titre = position(&d, "# Audit d'intervention\n");
+    let alerte = position(
+        &d,
+        "> **Attention : ce document contient des secrets en clair, ne pas diffuser.**\n",
+    );
+    assert!(
+        titre < alerte && alerte < position(&d, "- Document : Audit"),
+        "{d}"
+    );
+    assert!(d.contains("```sh\nsytemctl status nginx\n```"), "{d}");
+    assert!(d.contains("code de retour 127"), "{d}");
+    assert!(d.contains(&format!("GITHUB_TOKEN={}", jeton())), "{d}");
+    let secrets = position(&d, "## Secrets saisis\n");
+    assert!(d[secrets..].contains(MOT_DE_PASSE), "{d}");
+    // L'échec sans reprise est dans sa section et relevé dans les problèmes.
+    let problemes = position(&d, "## Problèmes rencontrés\n");
+    assert!(d[..problemes].contains("pg_isready"), "{d}");
+    assert!(d[problemes..secrets].contains("pg_isready"), "{d}");
+
+    let en = md(&intervention(), &options(Profil::Audit, Langue::En));
+    assert!(en.contains(
+        "> **Warning: this document contains secrets in clear text, do not distribute.**\n"
+    ));
+    assert!(en.contains("## Typed secrets\n"), "{en}");
+}
+
+/// Sans décalage connu, les heures sont en UTC, et le disent.
+#[test]
+fn sans_decalage_les_heures_sont_en_utc() {
+    let mut s = session_web();
+    s.resume.decalage_min = None;
+    let d = md(&[etapes(&s)], &options(Profil::Procedure, Langue::Fr));
+    assert!(d.contains("**Étape 1** · 13:02 UTC\n"), "{d}");
+    assert!(d.contains("- Date : 2026-11-28, 13:00 UTC\n"), "{d}");
+}
+
+/// Procédure réutilisable : hôtes, alias, adresses et utilisateurs remplacés,
+/// numérotés à leur première apparition, avec la table en tête ; rien des
+/// vraies valeurs hors de la table.
+#[test]
+fn la_procedure_reutilisable_remplace_hotes_adresses_et_utilisateurs() {
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.reutilisable = true;
+    let d = md(&intervention(), &o);
+    let table = position(&d, "## Table de correspondance\n");
+    let entete = position(&d, "- Document : Procédure");
+    assert!(table < entete, "{d}");
+    let (tete, corps) = d.split_at(entete);
+    assert!(
+        tete.contains(
+            "| Marque | Valeur |\n|---|---|\n\
+             | \\<SERVER\\_1\\> | srv\\-web |\n\
+             | \\<USER\\_1\\> | bob |\n\
+             | \\<SERVER\\_2\\> | db01\\.client\\.fr |\n\
+             | \\<USER\\_2\\> | ada |\n\
+             | \\<IP\\_1\\> | 10\\.0\\.0\\.6 |\n"
+        ),
+        "{tete}"
+    );
+    for reel in [
+        "srv-web",
+        "srv\\-web",
+        "db01",
+        "bob",
+        "ada",
+        "10.0.0.6",
+        "10\\.0\\.0\\.6",
+    ] {
+        assert!(
+            !corps.contains(reel),
+            "« {reel} » hors de la table :\n{corps}"
+        );
+    }
+    assert!(
+        corps.contains("- Machines : \\<SERVER\\_1\\>, \\<USER\\_1\\>\\@\\<SERVER\\_2\\>\n"),
+        "{corps}"
+    );
+    assert!(corps.contains("ping -c1 <IP_1>"), "{corps}");
+    assert!(corps.contains("PING <IP_1> (<IP_1>) 56(84)"), "{corps}");
+    // `db01` seul (l'invite, l'hôte de `pg_isready`) est le même serveur.
+    assert!(corps.contains("pg_isready -h <SERVER_2>"), "{corps}");
+    assert!(corps.contains("[sudo] password for <USER_2>:"), "{corps}");
+    // L'auteur n'est pas un texte de l'intervention : il n'est pas
+    // anonymisé, bien que « Ada » soit `ada` à la casse près.
+    assert!(corps.contains("- Auteur : Ada Lovelace\n"), "{corps}");
+}
+
+/// L'audit n'est jamais anonymisé, même si l'option est cochée.
+#[test]
+fn l_audit_n_est_pas_reutilisable() {
+    let mut o = options(Profil::Audit, Langue::Fr);
+    o.reutilisable = true;
+    let d = md(&intervention(), &o);
+    assert!(!d.contains("Table de correspondance"), "{d}");
+    assert!(!d.contains("<SERVER_"), "{d}");
+    assert!(d.contains("ping -c1 10.0.0.6"), "{d}");
+}
+
+/// Review Focus 4 : une session tronquée ou altérée est signalée en tête de
+/// sa section, dans la procédure comme dans l'audit, en français et en
+/// anglais.
+#[test]
+fn une_session_alteree_ou_tronquee_est_signalee_en_tete_de_section() {
+    let mut web = etapes(&session_web());
+    web.resume.etat = Etat::Alteree("lot 4 non authentifié <b>".into());
+    let mut base = etapes(&session_base());
+    base.resume.etat = Etat::Tronquee;
+    let sessions = [web, base];
+    for profil in [Profil::Procedure, Profil::Audit, Profil::Client] {
+        let d = md(&sessions, &options(profil, Langue::Fr));
+        let section = position(&d, "## srv\\-web\n");
+        let alerte = position(
+            &d,
+            "> **Session altérée : lot 4 non authentifié \\<b\\> (ouverte à 14:00).",
+        );
+        assert!(section < alerte, "{d}");
+        assert!(alerte < position(&d, "**Étape 1**"), "{d}");
+        let base = position(&d, "## bob\\@db01\\.client\\.fr\n");
+        let tronquee = position(&d, "> **Session tronquée (ouverte à 14:05)");
+        assert!(base < tronquee, "{d}");
+        assert!(!d.contains("<b>"), "{d}");
+    }
+    let en = md(&sessions, &options(Profil::Procedure, Langue::En));
+    assert!(en.contains("> **Altered session: lot 4"), "{en}");
+    assert!(
+        en.contains("> **Truncated session (opened at 14:05)"),
+        "{en}"
+    );
+}
+
+/// Une session sans étape retenue garde sa section, pour que son état y
+/// soit dit.
+#[test]
+fn une_session_sans_etape_a_sa_section() {
+    let mut s = SessionLue {
+        resume: resume("vide", "10.0.0.9", "root", T0),
+        evenements: Vec::new(),
+    };
+    s.resume.etat = Etat::Tronquee;
+    let d = md(&[etapes(&s)], &options(Profil::Procedure, Langue::Fr));
+    let section = position(&d, "## vide\n");
+    assert!(section < position(&d, "> **Session tronquée"), "{d}");
+    assert!(d.contains("Aucune étape retenue."), "{d}");
+}
+
+fn etape(t: u64, commande: Option<&str>, sortie: &[&str]) -> Etape {
+    Etape {
+        t,
+        machine: "srv".into(),
+        commande: commande.map(str::to_owned),
+        cwd: None,
+        code: Some(0),
+        sortie: sortie.iter().map(|&l| l.to_owned()).collect(),
+        repere: None,
+        collage: false,
+        retiree_secret: false,
+    }
+}
+
+fn session_de(etapes: Vec<Etape>) -> SessionEtapes {
+    SessionEtapes {
+        resume: resume("srv", "srv", "ada", T0),
+        etapes,
+        plages_secretes: Vec::new(),
+        saisies_secretes: Vec::new(),
+    }
+}
+
+/// Le document attendu en entier, pour une session d'une commande : il fige
+/// la forme (l'ordre des blocs, les lignes vides, les clôtures).
+#[test]
+fn le_document_attendu_d_une_session_simple() {
+    let s = session_de(vec![etape(MINUTE, Some("uname -a"), &["Linux srv 6.1"])]);
+    let d = md(&[s], &options(Profil::Procedure, Langue::Fr));
+    assert_eq!(
+        d,
+        "# Procédure d'intervention\n\n\
+         - Document : Procédure\n\
+         - Date : 2026-11-28, 14:00\n\
+         - Durée : 1 min\n\
+         - Machines : srv\n\
+         - Auteur : Ada Lovelace\n\
+         \n\
+         **Chronologie**\n\n\
+         - 14:01, srv\n\
+         \n\
+         ## srv\n\n\
+         **Étape 1** · 14:01\n\n\
+         ```sh\nuname -a\n```\n\n\
+         ```text\nLinux srv 6.1\n```\n\n\
+         ## Problèmes rencontrés\n\n\
+         Aucun problème rencontré.\n\n"
+    );
+}
+
+/// Une sortie qui affiche des clôtures de bloc ne ferme pas le sien : la
+/// clôture est plus longue que la plus longue suite d'accents graves.
+#[test]
+fn une_sortie_avec_des_clotures_ne_ferme_pas_son_bloc() {
+    let s = session_de(vec![etape(
+        MINUTE,
+        Some("cat README.md"),
+        &["```", "# pas un titre", "````rust", "<script>x</script>"],
+    )]);
+    for profil in [Profil::Procedure, Profil::Audit] {
+        let d = md(std::slice::from_ref(&s), &options(profil, Langue::Fr));
+        assert!(
+            d.contains("`````text\n```\n# pas un titre\n````rust\n<script>x</script>\n`````\n"),
+            "{d}"
+        );
+        // Aucune ligne hors bloc ne commence par `# pas`.
+        let mut dans_bloc: Option<usize> = None;
+        for l in d.lines() {
+            let n = l.chars().take_while(|&c| c == '`').count();
+            match dans_bloc {
+                None if n >= 3 => dans_bloc = Some(n),
+                Some(m) if n >= m && l.trim_start_matches('`').is_empty() => dans_bloc = None,
+                None => assert!(!l.starts_with("# pas") && !l.contains("<script>"), "{l}"),
+                Some(_) => {}
+            }
+        }
+        assert!(dans_bloc.is_none(), "bloc non fermé :\n{d}");
+    }
+}
+
+/// Titres, repères, alias et auteur sont échappés : ni HTML brut, ni lien,
+/// ni image, ni titre injecté.
+#[test]
+fn les_textes_libres_sont_echappes() {
+    let mut repere = etape(MINUTE, None, &[]);
+    repere.repere = Some("<img src=x onerror=alert(1)> [clic](https://piege.example)".into());
+    repere.code = None;
+    let mut s = session_de(vec![repere, etape(2 * MINUTE, Some("true"), &[])]);
+    s.resume.alias = "# faux titre ![x](https://piege.example/y.png)".into();
+    for e in &mut s.etapes {
+        e.machine = s.resume.alias.clone();
+    }
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.titre = "Titre <script>alert(1)</script>\n# injecté".into();
+    o.auteur = "[moi](javascript:alert(1))".into();
+    let d = md(&[s], &o);
+    // Hors des blocs de code, aucun caractère qui ouvre une construction
+    // n'est laissé nu : `\<img` s'affiche `<img`, il n'est pas du HTML.
+    let mut dans_bloc = false;
+    for l in d.lines() {
+        if l.starts_with("```") {
+            dans_bloc = !dans_bloc;
+            continue;
+        }
+        if dans_bloc {
+            continue;
+        }
+        let c: Vec<char> = l.chars().collect();
+        for (i, x) in c.iter().enumerate() {
+            if matches!(x, '<' | '>' | '[' | ']' | '!') {
+                assert!(i > 0 && c[i - 1] == '\\', "« {x} » nu dans « {l} »");
+            }
+        }
+    }
+    for interdit in ["\n# injecté", "\n# faux", "](", "<img", "<script"] {
+        let nus = d
+            .match_indices(interdit)
+            .filter(|(i, _)| !d[..*i].ends_with('\\'));
+        assert_eq!(nus.count(), 0, "« {interdit} » nu dans\n{d}");
+    }
+    assert!(
+        d.starts_with("# Titre \\<script\\>alert\\(1\\)\\<\\/script\\> \\# injecté\n"),
+        "{d}"
+    );
+}
+
+/// Un repère dont le titre montre un secret reste à sa place, titre masqué,
+/// dans la procédure ; l'audit le montre.
+#[test]
+fn un_repere_qui_montre_un_secret_est_masque_hors_de_l_audit() {
+    let mut r = etape(MINUTE, None, &[]);
+    r.repere = Some(format!("mot de passe {MOT_DE_PASSE}"));
+    r.code = None;
+    r.retiree_secret = true;
+    let s = session_de(vec![r, etape(2 * MINUTE, Some("true"), &[])]);
+    let d = md(
+        std::slice::from_ref(&s),
+        &options(Profil::Procedure, Langue::Fr),
+    );
+    assert!(!d.contains("Sup3rS3cret"), "{d}");
+    assert!(d.contains("#### Repère : *titre masqué* (14:01)\n"), "{d}");
+    // L'audit le montre, échappé comme tout titre (`!` devient `\!`).
+    let a = md(&[s], &options(Profil::Audit, Langue::Fr));
+    assert!(a.contains("mot de passe Sup3rS3cret\\! (14:01)"), "{a}");
+}
+
+/// La fin d'une clé privée dans la sortie d'un échec : le nettoyage ne garde
+/// que les dernières lignes, sans l'en-tête `BEGIN`, mais la sortie a été
+/// masquée en entier avant (voir le module de rendu).
+#[test]
+fn la_fin_d_une_cle_dans_un_probleme_reste_masquee() {
+    let corps = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+    let mut lignes = vec!["\x2d----BEGIN PRIVATE KEY-----".to_owned()];
+    lignes.extend((0..30).map(|i| format!("{corps}{i:02}")));
+    lignes.push("-----END PRIVATE KEY-----".into());
+    lignes.push("erreur : clé refusée".into());
+    let mut e = etape(MINUTE, Some("ssh-add /tmp/cle"), &[]);
+    e.sortie = lignes;
+    e.code = Some(1);
+    let s = session_de(vec![e]);
+    for profil in [Profil::Procedure, Profil::Client] {
+        let d = md(std::slice::from_ref(&s), &options(profil, Langue::Fr));
+        assert!(d.contains("## Problèmes rencontrés"), "{d}");
+        assert!(d.contains("ssh-add /tmp/cle"), "{d}");
+        assert!(!d.contains(corps), "{d}");
+    }
+}
+
+/// La troncature du nettoyage est dite hors du bloc, dans la langue du
+/// document.
+#[test]
+fn les_lignes_omises_sont_dites_dans_la_langue_du_document() {
+    let lignes: Vec<String> = (1..=30).map(|i| format!("ligne {i}")).collect();
+    let mut e = etape(MINUTE, Some("journalctl -u nginx"), &[]);
+    e.sortie = lignes;
+    let s = session_de(vec![e]);
+    let fr = md(
+        std::slice::from_ref(&s),
+        &options(Profil::Procedure, Langue::Fr),
+    );
+    assert!(
+        fr.contains("ligne 20\n```\n\n*… 10 lignes omises*\n"),
+        "{fr}"
+    );
+    let en = md(&[s], &options(Profil::Procedure, Langue::En));
+    assert!(
+        en.contains("ligne 20\n```\n\n*… 10 lines omitted*\n"),
+        "{en}"
+    );
+}
+
+/// Mentions invalides : refusées avant tout rendu.
+#[test]
+fn des_mentions_invalides_sont_refusees() {
+    let s = [session_de(vec![etape(MINUTE, Some("true"), &[])])];
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.mentions.protection = Protection::Libre("  ".into());
+    assert!(rendre(&s, &o).is_err());
+    o.mentions.protection = Protection::DiffusionRestreinte;
+    o.mentions.classification = Some((Classification::Secret, champs()));
+    assert!(rendre(&s, &o).is_err());
+    o.mentions.protection = Protection::Aucune;
+    let mut c = champs();
+    c.autorite = String::new();
+    o.mentions.classification = Some((Classification::Secret, c));
+    assert!(rendre(&s, &o).is_err());
+    o.mentions.classification = Some((Classification::TresSecret, champs()));
+    assert!(rendre(&s, &o).is_err(), "Très Secret sans exemplaire");
+}
+
+#[test]
+fn une_selection_vide_est_refusee() {
+    assert!(rendre(&[], &options(Profil::Procedure, Langue::Fr)).is_err());
+}
+
+fn champs() -> ChampsClassification {
+    ChampsClassification {
+        echeance: "2036-11-28".into(),
+        autorite: "Préfecture [test]".into(),
+        auteur: "A. Lovelace".into(),
+        date_emission: "2026-11-28".into(),
+        enregistrement: "N° 42/2026".into(),
+        exemplaire: None,
+        reference: None,
+    }
+}
+
+/// Diffusion Restreinte et Spécial France : timbres en tête (niveau puis
+/// Spécial France), le niveau seul rappelé en fin.
+#[test]
+fn les_timbres_de_protection_en_tete_et_le_niveau_en_fin() {
+    let s = [session_de(vec![etape(MINUTE, Some("true"), &[])])];
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.mentions.protection = Protection::DiffusionRestreinte;
+    o.mentions.special_france = true;
+    let r = rendu(&s, &o);
+    let d = r.md.as_str();
+    assert!(
+        d.starts_with(
+            "![DIFFUSION RESTREINTE](images/timbre-1.svg)\n\n\
+             ![SPÉCIAL FRANCE](images/timbre-2.svg)\n\n# "
+        ),
+        "{d}"
+    );
+    assert!(
+        d.ends_with("---\n\n![DIFFUSION RESTREINTE](images/timbre-1.svg)\n"),
+        "{d}"
+    );
+    assert_eq!(d.matches("timbre-2.svg").count(), 1, "{d}");
+    let noms: Vec<&str> = r.images.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(noms, ["images/timbre-1.svg", "images/timbre-2.svg"]);
+    let svg = String::from_utf8(r.images[0].1.clone()).expect("utf-8");
+    assert!(
+        svg.starts_with("<svg") && svg.contains("DIFFUSION RESTREINTE"),
+        "{svg}"
+    );
+    assert!(svg.contains("#E30613"), "{svg}");
+    let svg = String::from_utf8(r.images[1].1.clone()).expect("utf-8");
+    assert!(svg.contains("#1F3FBF"), "{svg}");
+}
+
+/// Sans mention, ni timbre ni image.
+#[test]
+fn sans_mention_ni_timbre_ni_image() {
+    let s = [session_de(vec![etape(MINUTE, Some("true"), &[])])];
+    let r = rendu(&s, &options(Profil::Client, Langue::Fr));
+    assert_eq!(r.images.len(), 0);
+    assert!(r.md.starts_with("# "));
+    assert!(!r.md.contains("!["));
+}
+
+/// Un texte libre de protection est échappé dans le texte de remplacement de
+/// l'image.
+#[test]
+fn un_texte_libre_de_protection_est_echappe() {
+    let s = [session_de(vec![etape(MINUTE, Some("true"), &[])])];
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.mentions.protection = Protection::Libre("TLP:AMBER](x)".into());
+    let d = md(&s, &o);
+    assert!(
+        d.starts_with("![TLP\\:AMBER\\]\\(x\\)](images/timbre-1.svg)\n"),
+        "{d}"
+    );
+}
+
+/// Très Secret : timbre de couverture (avec sa phrase légale), champs de
+/// première page, exemplaire et référence, niveau rappelé en fin.
+#[test]
+fn une_classification_porte_sa_couverture_et_ses_champs() {
+    let s = [session_de(vec![etape(MINUTE, Some("true"), &[])])];
+    let mut o = options(Profil::Audit, Langue::Fr);
+    let mut champs = champs();
+    champs.exemplaire = Some((2, 3));
+    champs.reference = Some("REF-001".into());
+    o.mentions.classification = Some((Classification::TresSecret, champs));
+    o.mentions.special_france = true;
+    let r = rendu(&s, &o);
+    let d = r.md.as_str();
+    assert!(
+        d.starts_with(
+            "![TRÈS SECRET](images/timbre-couverture.svg)\n\n\
+             ![SPÉCIAL FRANCE](images/timbre-2.svg)\n\n\
+             - Échéance de la classification : 2036\\-11\\-28\n\
+             - Autorité émettrice : Préfecture \\[test\\]\n\
+             - Auteur : A\\. Lovelace\n\
+             - Date d'émission : 2026\\-11\\-28\n\
+             - Numéro d'enregistrement : N° 42\\/2026\n\
+             - Référence du document : REF\\-001\n\
+             - Exemplaire n° 2 sur 3\n\n# "
+        ),
+        "{d}"
+    );
+    assert!(d.ends_with("![TRÈS SECRET](images/timbre-1.svg)\n"), "{d}");
+    let couverture = r
+        .images
+        .iter()
+        .find(|(n, _)| n == "images/timbre-couverture.svg")
+        .expect("couverture");
+    let svg = String::from_utf8(couverture.1.clone()).expect("utf-8");
+    assert!(svg.contains("TRÈS SECRET") && svg.contains("secret de la défense nationale"));
+    // Les champs en anglais.
+    o.langue = Langue::En;
+    let en = md(&s, &o);
+    assert!(en.contains("- Issuing authority: Préfecture"), "{en}");
+    assert!(en.contains("- Copy no. 2 of 3\n"), "{en}");
+}
+
+/// Les deux tables de libellés ont les mêmes clés, sans doublon, et chaque
+/// clé appelée par le rendu existe.
+#[test]
+fn les_libelles_francais_et_anglais_ont_les_memes_cles() {
+    let fr: Vec<&str> = FR.iter().map(|(k, _)| *k).collect();
+    let en: Vec<&str> = EN.iter().map(|(k, _)| *k).collect();
+    let fr_set: BTreeSet<&str> = fr.iter().copied().collect();
+    let en_set: BTreeSet<&str> = en.iter().copied().collect();
+    assert_eq!(fr.len(), fr_set.len(), "doublon dans FR");
+    assert_eq!(en.len(), en_set.len(), "doublon dans EN");
+    assert_eq!(fr_set, en_set);
+    let source = include_str!("rendu.rs");
+    let mut appelees = BTreeSet::new();
+    // L'appel peut être coupé par rustfmt : `tx_avec(\n    "clé"`.
+    for motif in ["tx(", "tx_avec(", "champ("] {
+        for (i, _) in source.match_indices(motif) {
+            let reste = source[i + motif.len()..].trim_start();
+            if let Some(reste) = reste.strip_prefix('"') {
+                let fin = reste.find('"').expect("guillemet fermant");
+                appelees.insert(&reste[..fin]);
+            }
+        }
+    }
+    // Les clés choisies dans un `match` (`self.tx(match … { … => "clé" })`).
+    for (i, _) in source.match_indices("=> \"") {
+        let reste = &source[i + 4..];
+        let fin = reste.find('"').expect("guillemet fermant");
+        let cle = &reste[..fin];
+        if cle.contains('.') {
+            appelees.insert(cle);
+        }
+    }
+    assert!(appelees.len() > 20, "{appelees:?}");
+    for cle in &appelees {
+        assert!(fr_set.contains(cle), "clé « {cle} » absente des libellés");
+    }
+    // Et aucune clé morte.
+    for cle in &fr_set {
+        assert!(appelees.contains(cle), "clé « {cle} » jamais appelée");
+    }
+}
+
+/// Les règles fines de la procédure réutilisable : mot entier (`ada` reste
+/// dans `adapter`), le point n'arrête pas un nom (`srv-web.local`), le nom
+/// court d'un hôte complet, le compte d'un `DOMAINE\compte`, IPv4 avec port
+/// ou masque, IPv6 (complète, abrégée, entre crochets, `::ffff:` + IPv4),
+/// et ce qui ressemble à une adresse sans en être une.
+#[test]
+fn la_procedure_reutilisable_reconnait_noms_et_adresses_en_mot_entier() {
+    let lignes = [
+        "adapter ada ADA ada-backup ada_x",
+        "srv-web.local et web01 et web01.client.fr et web010",
+        "CORP\\jdupont jdupont",
+        "10.1.2.3:22 10.1.2.3/24 10.1.2.3. 1.2.3.4.5 v10.1.2.3",
+        "[2001:db8::1]:22 fe80::1 2001:0db8:0000:0000:0000:0000:0000:0001 ::ffff:10.1.2.3",
+        "12:34:56 aa:bb:cc:dd:ee:ff std::fmt nginx 1.24.0",
+    ];
+    let mut s = session_de(vec![etape(MINUTE, Some("true"), &lignes)]);
+    s.resume.alias = "srv-web".into();
+    s.resume.hote = "web01.client.fr".into();
+    s.resume.utilisateur = "CORP\\jdupont".into();
+    for e in &mut s.etapes {
+        e.machine = "srv-web".into();
+    }
+    let ada = SessionEtapes {
+        // Ouverte après l'étape de la première : sa section vient ensuite.
+        resume: resume("", "10.9.9.9", "ada", T0 + 600),
+        etapes: Vec::new(),
+        plages_secretes: Vec::new(),
+        saisies_secretes: Vec::new(),
+    };
+    let mut o = options(Profil::Procedure, Langue::Fr);
+    o.reutilisable = true;
+    let d = md(&[s, ada], &o);
+    let bloc = &d[position(&d, "```text\n")..];
+    let bloc = &bloc[..position(bloc, "\n```\n")];
+    let attendu = [
+        "```text",
+        // `ada` a reçu sa marque dans l'en-tête (`ada@10.9.9.9`), avant
+        // `jdupont`, qui n'y paraît pas.
+        "adapter <USER_1> <USER_1> ada-backup ada_x",
+        "<SERVER_1>.local et <SERVER_2> et <SERVER_2> et web010",
+        "<USER_2> <USER_2>",
+        "<IP_2>:22 <IP_2>/24 <IP_2>. 1.2.3.4.5 v10.1.2.3",
+        "[<IP_3>]:22 <IP_4> <IP_3> <IP_5>",
+        "12:34:56 aa:bb:cc:dd:ee:ff std::fmt nginx 1.24.0",
+    ]
+    .join("\n");
+    assert_eq!(bloc, attendu, "{d}");
+    // L'en-tête a numéroté `srv-web` puis `ada@10.9.9.9`.
+    assert!(
+        d.contains("- Machines : \\<SERVER\\_1\\>, \\<USER\\_1\\>\\@\\<IP\\_1\\>\n"),
+        "{d}"
+    );
+}

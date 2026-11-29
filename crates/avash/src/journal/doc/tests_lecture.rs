@@ -185,6 +185,8 @@ fn charger_rend_les_evenements_dans_l_ordre_chronologique() {
     assert_eq!(lues.len(), 2);
     assert_eq!(lues[0].resume.hote, "a.example");
     assert_eq!(lues[1].resume.hote, "c.example");
+    // Le décalage horaire de `meta` date les étapes des documents (tâche 6).
+    assert_eq!(lues[0].resume.decalage_min, Some(0));
     assert!(lues[0]
         .evenements
         .iter()

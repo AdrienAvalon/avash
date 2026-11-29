@@ -41,6 +41,11 @@ pub struct ResumeSession {
     pub hote: String,
     pub utilisateur: String,
     pub alias: String,
+    /// Le décalage de l'heure locale du poste sur UTC à l'ouverture, en
+    /// minutes (`tz_offset_min` de `meta`) : absent si la session ne se relit
+    /// pas. Les documents datent les étapes à l'heure locale de la session,
+    /// sinon en UTC, dit comme tel.
+    pub decalage_min: Option<i32>,
     /// L'état vu par la vérification de l'index (plus sévère que la seule
     /// relecture du fichier : un fichier renommé ou raccourci est altéré).
     pub etat: Etat,
@@ -128,6 +133,7 @@ fn lire_tout(
             hote: String::new(),
             utilisateur: String::new(),
             alias: String::new(),
+            decalage_min: None,
             etat,
         };
         let mut evenements = Vec::new();
@@ -139,8 +145,10 @@ fn lire_tout(
                         host,
                         user,
                         alias,
+                        tz_offset_min,
                         ..
                     } => {
+                        resume.decalage_min = Some(*tz_offset_min);
                         resume.protocole.clone_from(protocol);
                         resume.hote.clone_from(host);
                         resume.utilisateur = user.clone().unwrap_or_default();
