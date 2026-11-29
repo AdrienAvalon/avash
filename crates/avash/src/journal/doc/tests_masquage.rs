@@ -519,7 +519,10 @@ fn json_compact_coupe() {
         "Token saved to disk",
         "Terminé.",
     ]));
-    assert_eq!(sortie[1], "Token saved to disk");
+    // Faux positif assumé (fermé par défaut) : la prose qui suit perd son
+    // premier mot.
+    assert_eq!(sortie[1], format!("{MASQUE} saved to disk"));
+    assert_eq!(sortie[2], "Terminé.");
 }
 
 #[test]
@@ -584,4 +587,175 @@ fn scalaire_yaml_avec_commentaire() {
 #[test]
 fn passed_n_est_pas_un_secret() {
     assert_eq!(un("Passed: 12"), "Passed: 12");
+}
+
+/// Aucun morceau de `k` caractères du secret ne reste : `aucun_reste` coupe
+/// le secret en tranches alignées et laisse passer une queue courte
+/// (`9Zq9Z`).
+fn aucune_fenetre(sortie: &[String], secret: &str, k: usize) {
+    let tout = sortie.join("\n");
+    for f in secret.as_bytes().windows(k) {
+        let m = String::from_utf8_lossy(f);
+        assert!(!tout.contains(m.as_ref()), "reste {m:?} dans {sortie:?}");
+    }
+}
+
+#[test]
+fn suite_suivie_d_un_blanc_masquee() {
+    let cle = "Zq9".repeat(14)[..40].to_owned();
+    let mdp = format!("S3cretPassw0rd{}", &"Zq9".repeat(4)[..10]);
+    // logfmt d'un `docker logs`, `history` (curl -u, sshpass -p), `set -x`
+    // (mysql -p), `gitlab-runner register` : la suite du secret est suivie
+    // d'un blanc puis d'autre chose.
+    let cas = [
+        (
+            format!("ts=2026-11-29T10:00:00Z lvl=debug caller=auth.go:42 api_key={cle} path=/v1"),
+            cle.clone(),
+            vec![60, 80],
+        ),
+        (
+            // Option assemblée : la règle de gitleaks sur l'utilisateur d'une
+            // commande de transfert lit les sources, sur plusieurs lignes.
+            format!("  812  curl {} alice:{mdp} https://api.exemple.fr/v1/users", "-u"),
+            mdp.clone(),
+            vec![40],
+        ),
+        (
+            format!("  813  sshpass -p {mdp} ssh root@srv"),
+            mdp.clone(),
+            vec![40],
+        ),
+        (
+            format!("+ mysql -uroot -\u{70}{mdp} -h db.exemple.fr -e 'select 1'"),
+            mdp.clone(),
+            vec![40],
+        ),
+        (
+            format!(
+                "gitlab-runner register --non-interactive --token glrt-{} --url https://gitlab.exemple.fr",
+                "Zq9".repeat(7)
+            ),
+            format!("glrt-{}", "Zq9".repeat(7)),
+            vec![40, 60],
+        ),
+    ];
+    for (texte, secret, largeurs) in cas {
+        for largeur in largeurs {
+            let sortie = masquer_sortie(&coupe(&texte, largeur));
+            aucune_fenetre(&sortie, &secret, 4);
+        }
+    }
+    // Ce qui suit le blanc repasse par le chemin ordinaire.
+    let sortie = masquer_sortie(&coupe(
+        &format!("ts=2026-11-29T10:00:00Z lvl=debug caller=auth.go:42 api_key={cle} path=/v1"),
+        80,
+    ));
+    assert_eq!(sortie[1], format!("{MASQUE} path=/v1"));
+    // Faux positif assumé : la prose qui suit une ligne pleine masquée perd
+    // son premier mot.
+    let sortie = masquer_sortie(&lignes(&["{\"token\":\"ghs_Zq9Zq9", "Token saved to disk"]));
+    assert_eq!(sortie[1], format!("{MASQUE} saved to disk"));
+}
+
+#[test]
+fn valeur_vide_au_bout_d_une_ligne_pleine() {
+    // `api_key=` touche la fin de la ligne : la valeur est toute sur la
+    // suivante.
+    let cle = "Zq9".repeat(14)[..40].to_owned();
+    let sortie = masquer_sortie(&lignes(&[
+        "ts=2026-11-29T10:00:00Z lvl=debug api_key=",
+        &format!("{cle} path=/v1"),
+    ]));
+    assert_eq!(sortie[1], format!("{MASQUE} path=/v1"), "{sortie:?}");
+    // Coupée dans l'utilisateur de `curl -u` : la suite porte un `:`.
+    let sortie = masquer_sortie(&lignes(&[
+        &format!("{:<30}curl -u ali", "  812"),
+        "ce:S3cretPassw0rd https://api.exemple.fr",
+    ]));
+    aucune_fenetre(&sortie, "S3cretPassw0rd", 4);
+    assert_eq!(sortie[1], format!("{MASQUE} https://api.exemple.fr"));
+}
+
+#[test]
+fn url_coupee_juste_apres_les_deux_points() {
+    let ligne = format!("{:<30}git clone https://oauth2:", "");
+    let sortie = masquer_sortie(&lignes(&[
+        &ligne,
+        "S3cretPassw0rdLong@gitlab.exemple.fr/o/r.git",
+    ]));
+    assert!(
+        sortie[0].ends_with(&format!("https://{MASQUE}")),
+        "{sortie:?}"
+    );
+    assert_eq!(sortie[1], format!("{MASQUE}@gitlab.exemple.fr/o/r.git"));
+    // Un `hôte:` sans `@` ensuite reste lisible.
+    let ligne = format!("{:<30}curl http://localhost:", "");
+    let sortie = masquer_sortie(&lignes(&[&ligne, "8080/sante ok"]));
+    assert_eq!(sortie[0], ligne);
+}
+
+#[test]
+fn blocs_et_attente_d_url() {
+    // Un bloc PEM juste après un fragment d'URL : ses lignes ne sont pas la
+    // suite, et le `@` d'après ne remonte pas sur une ligne du bloc.
+    let ligne = format!("{:<20}git clone https://alice:S3cretPa", "");
+    let sortie = masquer_sortie(&lignes(&[
+        &ligne,
+        &pem("BEGIN", "RSA PRIVATE KEY"),
+        "MIIEowIBAAKCAQEAvZq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9Zq9",
+        &pem("END", "RSA PRIVATE KEY"),
+        "ssw0rd@git.exemple.fr",
+    ]));
+    assert!(sortie[1..4].iter().all(|l| l == MASQUE), "{sortie:?}");
+    assert_eq!(sortie[4], "ssw0rd@git.exemple.fr");
+    // Une ligne vide dans un scalaire YAML referme l'attente comme toute
+    // ligne qui n'est pas pleine : le `@` d'après ne vise pas la ligne vide.
+    let ligne = format!("{:<10}password: |  # voir https://alice:S3cretPa", "");
+    let sortie = masquer_sortie(&lignes(&[&ligne, "", "ssw0rd@git.exemple.fr"]));
+    assert_eq!(sortie[1], "");
+    assert_eq!(sortie[2], "ssw0rd@git.exemple.fr", "{sortie:?}");
+    // Une ligne pleine d'un scalaire YAML secret que le terminal coupe : la
+    // suite revient en colonne 0.
+    let sortie = masquer_sortie(&lignes(&[
+        "  password: |",
+        &format!("    {}", "Zq9".repeat(14)),
+        "Zq9Zq9Z",
+        "  user: bob",
+    ]));
+    assert_eq!(sortie[2], MASQUE, "{sortie:?}");
+    assert_eq!(sortie[3], "  user: bob");
+}
+
+#[test]
+fn nom_de_secret_coupe() {
+    // Le terminal coupe le nom (`api_ke` puis `y=…`) ou entre l'option et sa
+    // valeur (`--token` puis ` glrt-…`) : la ligne se lit recollée à la fin
+    // de la précédente.
+    let cle = "Zq9".repeat(14)[..40].to_owned();
+    let jeton = format!("glrt-{}", "Zq9".repeat(7));
+    let logfmt = format!("ts=2026-11-29T10:00:00Z lvl=debug api_key={cle} path=/v1");
+    let runner = format!(
+        "gitlab-runner register --non-interactive --token {jeton} --url https://gitlab.exemple.fr"
+    );
+    for (texte, secret, largeurs) in [(&logfmt, &cle, 40..=42), (&runner, &jeton, 42..=48)] {
+        for largeur in largeurs {
+            let sortie = masquer_sortie(&coupe(texte, largeur));
+            aucune_fenetre(&sortie, secret, 4);
+        }
+    }
+    let sortie = masquer_sortie(&coupe(&logfmt, 40));
+    assert_eq!(sortie[0], "ts=2026-11-29T10:00:00Z lvl=debug api_ke");
+    assert_eq!(sortie[1], format!("y={MASQUE}"));
+    assert_eq!(sortie[2], format!("{MASQUE} path=/v1"));
+}
+
+#[test]
+fn git_log_apres_une_ligne_pleine() {
+    // `commit <empreinte>` fait 47 caractères : une ligne pleine, mais
+    // `Author:` qui suit ouvre un champ, ce n'est pas la fin d'un nom coupé.
+    let sortie = masquer_sortie(&lignes(&[
+        &format!("commit {}", "7c3e64".repeat(7)[..40].to_owned()),
+        "Author: Jean <j@exemple.fr>",
+    ]));
+    assert_eq!(sortie[1], "Author: Jean <j@exemple.fr>");
 }
