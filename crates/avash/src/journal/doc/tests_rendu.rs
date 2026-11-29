@@ -1211,3 +1211,34 @@ fn les_exclusions_retirent_les_elements_designes() {
         complet
     );
 }
+
+/// Relecture de la tâche 8 : le répertoire annoncé (OSC 7) sort dans la doc
+/// client ; l'aperçu le montre tel que le document l'écrira, masqué, et un
+/// répertoire qui change change l'empreinte.
+#[test]
+fn l_apercu_montre_le_repertoire_tel_que_le_document_l_ecrit() {
+    let mut sessions = vec![session_de(vec![etape(
+        MINUTE,
+        Some("uptime"),
+        &["up 3 days"],
+    )])];
+    sessions[0].etapes[0].cwd = Some(format!("/srv/TOKEN={}", jeton()));
+    let o = options(Profil::Client, Langue::Fr);
+    let a = apercu(&sessions, &o).unwrap();
+    let cwd = a.elements[0]
+        .cwd
+        .clone()
+        .expect("le répertoire dans l'aperçu");
+    assert!(!cwd.contains("Zq9Zq9"), "{cwd}");
+    assert!(cwd.starts_with("/srv/"), "{cwd}");
+    let d = md(&sessions, &o);
+    assert!(!d.contains("Zq9Zq9"), "{d}");
+    // Le document écrit ce que l'aperçu a montré (échappé pour le Markdown).
+    assert!(
+        d.contains(&super::rendu::echapper(&cwd)),
+        "« {cwd} » absent de :\n{d}"
+    );
+    let mut autre = sessions.clone();
+    autre[0].etapes[0].cwd = Some("/var/www".into());
+    assert_ne!(apercu(&autre, &o).unwrap().empreinte, a.empreinte);
+}

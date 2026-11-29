@@ -197,6 +197,11 @@ pub struct ElementApercu {
     /// `HH:MM`, à l'heure du poste de la session (sinon suivie de « UTC »).
     pub heure: String,
     pub commande: Option<String>,
+    /// Le répertoire annoncé par le serveur (OSC 7), tel que le document
+    /// l'écrira : texte du serveur, non fiable, masqué comme le reste
+    /// (relecture de la tâche 8 : il sortait dans la doc client sans être
+    /// relu).
+    pub cwd: Option<String>,
     pub code: Option<i32>,
     pub sortie: Vec<String>,
     /// Lignes de sortie omises par le nettoyage.
@@ -253,6 +258,7 @@ pub fn apercu(sessions: &[SessionEtapes], o: &Options) -> Result<Apercu> {
             machine: vue.machine.clone(),
             heure: heure(vue.instant, sessions[vue.session].decalage),
             commande: vue.commande.as_ref().map(|c| c.to_string()),
+            cwd: vue.cwd.as_ref().map(|c| c.to_string()),
             code: vue.code,
             sortie: vue.sortie.iter().map(|l| l.to_string()).collect(),
             omises: vue.omises,
@@ -307,6 +313,7 @@ impl Empreinte {
         self.octets(e.machine.as_bytes());
         self.octets(&instant.to_le_bytes());
         self.texte(e.commande.as_deref());
+        self.texte(e.cwd.as_deref());
         match e.code {
             Some(c) => self.octets(&c.to_le_bytes()),
             None => self.octets(&[]),

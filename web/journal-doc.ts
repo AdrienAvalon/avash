@@ -40,6 +40,7 @@ type ElementApercu = {
   machine: string;
   heure: string;
   commande: string | null;
+  cwd: string | null;
   code: number | null;
   sortie: string[];
   omises: number | null;
@@ -289,6 +290,14 @@ function elementRelu(e: ElementApercu): HTMLElement {
     r.textContent = e.repere;
     li.append(r);
   }
+  if (e.cwd !== null) {
+    // Le répertoire vient du serveur (OSC 7) et sort dans le document : il
+    // se relit comme le reste.
+    const c = document.createElement("p");
+    c.className = "jdoc-element-cwd";
+    c.textContent = t("jdoc-cwd", { cwd: e.cwd });
+    li.append(c);
+  }
   if (e.commande !== null) li.append(bloc([e.commande], "jdoc-element-commande"));
   if (e.sortie.length > 0) li.append(bloc(e.sortie, "jdoc-element-sortie"));
   if (e.omises !== null) {
@@ -332,7 +341,10 @@ function retenus(): number[] {
 
 // ---------- Génération ----------
 
-/** Génère les documents cochés, l'un après l'autre. */
+/** Génère les documents cochés, l'un après l'autre. Un document écrit est
+ *  décoché : si la suite échoue (les sessions ont changé depuis la
+ *  relecture, par exemple), un nouveau clic ne refait que les documents
+ *  restants, et l'état le dit. */
 export async function generer(): Promise<void> {
   if (enCours) return;
   const ids = idsCoches();
@@ -345,19 +357,18 @@ export async function generer(): Promise<void> {
     etat(t("jdoc-aucun-document"));
     return;
   }
-  let phrase: string | null = null;
-  if (profils.includes("audit")) {
-    phrase = await phraseArchive(t("jdoc-audit-phrase-cible"));
-    if (phrase === null) return;
-  }
   enCours = true;
   const bouton = $("jdoc-generer") as HTMLButtonElement;
   bouton.disabled = true;
+  const ecrits: Profil[] = [];
   try {
     for (const profil of profils) {
       const options = optionsPour(profil);
       let exclusions: number[] = [];
       let empreinte: string | null = null;
+      // La phrase de l'audit n'est demandée qu'au moment de l'écrire (il
+      // vient en dernier) et n'est gardée que le temps de l'appel.
+      let phrase: string | null = null;
       if (profil === "client") {
         etat(t("jdoc-relecture-preparation"), true);
         const a = await invoke<Apercu>("journal_doc_apercu", { ids, options });
@@ -369,25 +380,38 @@ export async function generer(): Promise<void> {
         }
         exclusions = retires;
         empreinte = a.empreinte;
+      } else if (profil === "audit") {
+        etat("");
+        phrase = await phraseArchive(t("jdoc-audit-phrase-cible"));
+        if (phrase === null) {
+          notify(t("jdoc-audit-abandonne"), "info");
+          continue;
+        }
       }
       etat(t("jdoc-generation"), true);
-      const chemin = await invoke<string | null>("journal_doc_generer", {
-        ids,
-        options,
-        exclusions,
-        empreinte,
-        phrase: profil === "audit" ? phrase : null,
-      });
-      if (chemin) notify(t("jdoc-ecrit", { document: t(`jdoc-nom-${profil}`), chemin }), "succes");
+      const appel = invoke<string | null>("journal_doc_generer", { ids, options, exclusions, empreinte, phrase });
+      phrase = null;
+      const chemin = await appel;
+      if (chemin) {
+        ecrits.push(profil);
+        caseA(`jdoc-${profil}`).checked = false;
+        notify(t("jdoc-ecrit", { document: t(`jdoc-nom-${profil}`), chemin }), "succes");
+      }
     }
     etat("");
   } catch (e) {
-    const message = expliquer(e);
+    let message = expliquer(e);
+    const restants = PROFILS.filter((p) => caseA(`jdoc-${p}`).checked);
+    if (ecrits.length > 0 && restants.length > 0) {
+      const noms = (l: Profil[]) => l.map((p) => t(`jdoc-nom-${p}`)).join(", ");
+      message = `${message} ${t("jdoc-reprise", { ecrits: noms(ecrits), restants: noms(restants) })}`;
+    }
     etat(message);
     notifyErreur(message);
   } finally {
     enCours = false;
     bouton.disabled = false;
+    majMentions();
   }
 }
 
@@ -399,6 +423,9 @@ export async function ouvrirGenerationDoc(): Promise<void> {
   champ("jdoc-de").value = aujourdhui;
   champ("jdoc-a").value = aujourdhui;
   choix("jdoc-langue").value = langue();
+  // Une génération réussie décoche ses documents : la fenêtre rouverte en
+  // repropose au moins la procédure.
+  if (!PROFILS.some((p) => caseA(`jdoc-${p}`).checked)) caseA("jdoc-procedure").checked = true;
   etat("");
   modale().classList.add("open");
   try {

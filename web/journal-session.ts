@@ -86,6 +86,8 @@ const ERREURS_CONNUES: [string, string][] = [
   ["la procédure et la doc client s'écrivent dans un dossier", "jdoc-err-doc-dossier"],
   ["trop de documents du même nom", "jdoc-err-noms-epuises"],
   ["le titre du repère est vide", "jdoc-err-repere-vide"],
+  ["file du journal pleine (écriture en panne) : repère non noté", "jdoc-err-repere-file-pleine"],
+  ["l'audit garde tout : aucune étape ne s'en retire", "jdoc-err-audit-exclusion"],
   ["session inconnue du journal", "jdoc-err-session-inconnue"],
   ["est obligatoire pour un document classifié", "jdoc-err-champ-obligatoire"],
   ["est obligatoire en Très Secret", "jdoc-err-champ-obligatoire"],

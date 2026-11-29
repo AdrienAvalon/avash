@@ -89,10 +89,10 @@ const SESSIONS = {
 const APERCU = {
   empreinte: "e".repeat(64),
   elements: [
-    { index: 0, genre: "repere", machine: "srv-web", heure: "14:06", commande: null, code: null, sortie: [], omises: null, repere: "Mise à jour" },
-    { index: 1, genre: "etape", machine: "srv-web", heure: "14:07", commande: "printenv | grep TOKEN", code: 0, sortie: ["GITHUB_TOKEN=•••"], omises: null, repere: null },
-    { index: 2, genre: "etape", machine: "srv-web", heure: "14:08", commande: "echo '<img src=x onerror=piege()>'", code: 0, sortie: ["<b>gras</b>"], omises: 3, repere: null },
-    { index: 3, genre: "probleme", machine: "db01", heure: "15:31", commande: "pg_isready", code: 2, sortie: ["no response"], omises: null, repere: null },
+    { index: 0, genre: "repere", machine: "srv-web", heure: "14:06", commande: null, cwd: null, code: null, sortie: [], omises: null, repere: "Mise à jour" },
+    { index: 1, genre: "etape", machine: "srv-web", heure: "14:07", commande: "printenv | grep TOKEN", cwd: "/srv/www", code: 0, sortie: ["GITHUB_TOKEN=•••"], omises: null, repere: null },
+    { index: 2, genre: "etape", machine: "srv-web", heure: "14:08", commande: "echo '<img src=x onerror=piege()>'", cwd: null, code: 0, sortie: ["<b>gras</b>"], omises: 3, repere: null },
+    { index: 3, genre: "probleme", machine: "db01", heure: "15:31", commande: "pg_isready", cwd: null, code: 2, sortie: ["no response"], omises: null, repere: null },
   ],
 };
 
@@ -245,6 +245,9 @@ describe("fenêtre « Générer une doc »", () => {
     expect(items[0].textContent).toContain("Repère");
     expect(items[0].textContent).toContain("Mise à jour");
     expect(items[1].textContent).toContain("GITHUB_TOKEN=•••");
+    // Le répertoire annoncé par le serveur sort dans le document : il se relit.
+    expect(items[1].querySelector(".jdoc-element-cwd")?.textContent).toBe("Répertoire : /srv/www");
+    expect(items[0].querySelector(".jdoc-element-cwd")).toBeNull();
     expect(items[3].textContent).toContain("Problème");
     expect(items[3].textContent).toContain("code 2");
     expect(items[2].textContent).toContain("… 3 lignes omises");
@@ -282,12 +285,23 @@ describe("fenêtre « Générer une doc »", () => {
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Doc client abandonnée"), "info");
   });
 
-  it("l'audit demande d'abord une phrase d'archive de 16 caractères, et elle ne part qu'avec lui", async () => {
+  it("l'audit demande sa phrase d'archive de 16 caractères au moment de l'écrire, et elle ne part qu'avec lui", async () => {
     await ouvrir();
     caseA("jdoc-audit").checked = true;
-    repondre({ journal_doc_generer: "/tmp/x" });
+    const ordre: string[] = [];
+    tauri.invoke.mockImplementation((cmd: string) => {
+      ordre.push(cmd);
+      return Promise.resolve(cmd === "journal_doc_generer" ? "/tmp/x" : undefined);
+    });
+    dialogues.askPassword.mockImplementation(() => {
+      ordre.push("phrase");
+      const r = dialogues.reponses.shift();
+      return Promise.resolve(r ? { password: r, remember: false } : null);
+    });
     dialogues.reponses = [PHRASE_ARCHIVE, PHRASE_ARCHIVE];
     await jd.generer();
+    // La procédure d'abord, puis la phrase, juste avant l'audit.
+    expect(ordre).toEqual(["journal_doc_generer", "phrase", "phrase", "journal_doc_generer"]);
     expect(dialogues.askPassword.mock.calls[0][0]).toContain("16 caractères");
     const args = appels("journal_doc_generer") as { options: { profil: string; protection: string }; phrase: string | null }[];
     expect(args.map((a) => [a.options.profil, a.phrase])).toEqual([
@@ -297,13 +311,53 @@ describe("fenêtre « Générer une doc »", () => {
     expect(args[1].options.protection).toBe("diffusion_restreinte");
   });
 
-  it("renoncer à la phrase de l'audit ne génère rien", async () => {
+  it("renoncer à la phrase de l'audit n'écrit pas l'audit, et le dit", async () => {
     await ouvrir();
     caseA("jdoc-audit").checked = true;
     repondre({ journal_doc_generer: "/tmp/x" });
     dialogues.reponses = [null];
     await jd.generer();
-    expect(appels("journal_doc_generer")).toEqual([]);
+    const profils = (appels("journal_doc_generer") as { options: { profil: string } }[]).map((a) => a.options.profil);
+    expect(profils).toEqual(["procedure"]);
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Audit abandonné"), "info");
+  });
+
+  it("après une relecture périmée, seuls les documents restants se refont, et l'état le dit", async () => {
+    await ouvrir();
+    caseA("jdoc-client").checked = true;
+    let generations = 0;
+    repondre({
+      journal_doc_apercu: APERCU,
+      journal_doc_generer: () => {
+        generations++;
+        return generations === 2 ? refus("les sessions ont changé depuis la relecture : relis-les de nouveau") : "/tmp/doc";
+      },
+    });
+    const premier = jd.generer();
+    await vi.waitFor(() => expect($("jdoc-relecture-modal").classList.contains("open")).toBe(true));
+    $("jdoc-relecture-ok").click();
+    await premier;
+    expect(caseA("jdoc-procedure").checked).toBe(false);
+    expect(caseA("jdoc-client").checked).toBe(true);
+    expect($("jdoc-etat").textContent).toContain("ce document n'est pas écrit");
+    expect($("jdoc-etat").textContent).toContain("Déjà écrit : Procédure");
+    expect($("jdoc-etat").textContent).toContain("(Doc client)");
+    tauri.invoke.mockClear();
+    const second = jd.generer();
+    await vi.waitFor(() => expect($("jdoc-relecture-modal").classList.contains("open")).toBe(true));
+    $("jdoc-relecture-ok").click();
+    await second;
+    const profils = (appels("journal_doc_generer") as { options: { profil: string } }[]).map((a) => a.options.profil);
+    expect(profils).toEqual(["client"]);
+  });
+
+  it("une fenêtre rouverte après une génération complète repropose la procédure", async () => {
+    await ouvrir();
+    repondre({ journal_doc_generer: "/tmp/doc" });
+    await jd.generer();
+    expect(caseA("jdoc-procedure").checked).toBe(false);
+    await ouvrir();
+    expect(caseA("jdoc-procedure").checked).toBe(true);
   });
 
   it("la classification n'est proposée que réglage allumé, avec ses champs, et retire la protection", async () => {
@@ -368,6 +422,8 @@ describe("fenêtre « Générer une doc »", () => {
       "le champ « échéance » est obligatoire pour un document classifié",
       "la référence du document est obligatoire en Très Secret",
       "/tmp/a.zip existe déjà : rien n'est écrasé",
+      "file du journal pleine (écriture en panne) : repère non noté",
+      "l'audit garde tout : aucune étape ne s'en retire",
     ];
     for (const langue of ["fr", "en"] as const) {
       i18n.setLangue(langue);

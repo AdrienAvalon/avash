@@ -117,9 +117,12 @@ pub async fn journal_reglages<R: Runtime>(app: AppHandle<R>) -> Result<ReglagesJ
 pub(crate) async fn retention_de(journal: &JournalSessions, jours: u32) -> Result<u32, String> {
     let dir = racine(journal)?;
     let jours = jours.clamp(reglages::RETENTION_MIN, reglages::RETENTION_MAX);
+    let verrou = journal.verrou_reglages();
     super::bloquant(move || {
         // Relire d'abord : `journal.yaml` porte aussi la classification, qui
-        // ne doit pas revenir éteinte parce qu'on change la durée.
+        // ne doit pas revenir éteinte parce qu'on change la durée. Sous le
+        // verrou, une écriture simultanée de la classification non plus.
+        let _seul = verrou.verrou();
         let mut r = reglages::lire(&dir);
         r.retention_jours = jours;
         reglages::ecrire(&dir, &r).map_err(|e| format!("{e:#}"))?;
@@ -143,7 +146,9 @@ pub(crate) async fn classification_de(
     activer: bool,
 ) -> Result<bool, String> {
     let dir = racine(journal)?;
+    let verrou = journal.verrou_reglages();
     super::bloquant(move || {
+        let _seul = verrou.verrou();
         let mut r = reglages::lire(&dir);
         r.classification_activee = activer;
         reglages::ecrire(&dir, &r).map_err(|e| format!("{e:#}"))?;
@@ -429,18 +434,22 @@ pub async fn journal_session_cmd(
 /// Ce que dit un repère dont le titre est vide une fois rogné.
 pub const REPERE_VIDE: &str = "le titre du repère est vide";
 
+/// Ce que dit un repère jeté parce que la file de l'onglet est pleine (le
+/// disque ne la vide plus) : l'onglet enregistre encore, autre chose que
+/// « non enregistré ».
+pub const REPERE_FILE_PLEINE: &str = "file du journal pleine (écriture en panne) : repère non noté";
+
 /// Note le repère `titre` dans le journal de l'onglet.
 ///
 /// # Errors
 /// [`REPERE_VIDE`], ou l'onglet n'enregistre pas (plus).
 pub(crate) fn repere_dans(journal: &JournalOnglet, titre: &str) -> Result<(), String> {
-    if titre.chars().all(|c| c.is_whitespace() || c.is_control()) {
-        return Err(REPERE_VIDE.to_owned());
-    }
-    if crate::journal_session::noter_repere(journal, titre) {
-        Ok(())
-    } else {
-        Err(crate::journal_session::ONGLET_NON_ENREGISTRE.to_owned())
+    use crate::journal_session::Repere;
+    match crate::journal_session::noter_repere(journal, titre) {
+        Repere::Note => Ok(()),
+        Repere::Vide => Err(REPERE_VIDE.to_owned()),
+        Repere::SansJournal => Err(crate::journal_session::ONGLET_NON_ENREGISTRE.to_owned()),
+        Repere::FilePleine => Err(REPERE_FILE_PLEINE.to_owned()),
     }
 }
 

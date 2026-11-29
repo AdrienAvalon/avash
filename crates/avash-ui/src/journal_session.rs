@@ -611,12 +611,24 @@ pub(crate) fn noter_commande(journal: &JournalOnglet, ligne: &str, cwd: Option<&
 /// collage (un front fautif ou un collage par erreur ne remplit pas la file).
 pub const REPERE_MAX: usize = 200;
 
+/// Ce qu'est devenu un repère.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repere {
+    Note,
+    /// Le titre est vide une fois rogné.
+    Vide,
+    /// L'onglet n'enregistre pas, ou plus.
+    SansJournal,
+    /// La file de l'onglet est pleine (disque en panne qui ne la vide plus) :
+    /// le repère est jeté et compté, comme tout événement de trop.
+    FilePleine,
+}
+
 /// Un repère posé à la main (Ctrl+Maj+M) : le titre des étapes qui suivent
 /// dans les documents (conception, 6.3 et 6.8). Rogné (blancs, touches de
 /// contrôle remplacées par une espace) et borné à [`REPERE_MAX`] caractères ;
-/// sans E/S, comme [`noter_commande`]. Rend `false` si l'onglet n'enregistre
-/// pas, ou si le titre est vide une fois rogné.
-pub(crate) fn noter_repere(journal: &JournalOnglet, titre: &str) -> bool {
+/// sans E/S, comme [`noter_commande`].
+pub(crate) fn noter_repere(journal: &JournalOnglet, titre: &str) -> Repere {
     let propre: String = titre
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -624,18 +636,23 @@ pub(crate) fn noter_repere(journal: &JournalOnglet, titre: &str) -> bool {
     let propre: String = propre.trim().chars().take(REPERE_MAX).collect();
     let propre = propre.trim_end();
     if propre.is_empty() {
-        return false;
+        return Repere::Vide;
     }
     let mut garde = journal.verrou();
     let Some(v) = garde.as_mut() else {
-        return false;
+        return Repere::SansJournal;
     };
     let t = millis_depuis(v.depart);
-    v.mettre(Evenement::Marker {
+    let mis = v.mettre(Evenement::Marker {
         t,
         ts: journal::ts_iso(SystemTime::now()),
         title: propre.to_owned(),
-    })
+    });
+    if mis {
+        Repere::Note
+    } else {
+        Repere::FilePleine
+    }
 }
 
 /// Le code de retour de la dernière commande (OSC 133 `D`).
@@ -1055,6 +1072,10 @@ pub struct JournalSessions {
     periodes: Periodes,
     horloge: Horloge,
     decalage: Arc<Mutex<Option<(Instant, i32)>>>,
+    /// Tenu pendant chaque relecture-écriture de `journal.yaml` (rétention,
+    /// classification) : deux commandes simultanées ne doivent pas se
+    /// reprendre l'une l'autre ce qu'elles viennent d'écrire.
+    reglages: Arc<Mutex<()>>,
     #[cfg(test)]
     sortie_injectee: Mutex<Option<FabriqueDeSortie>>,
 }
@@ -1115,6 +1136,7 @@ impl JournalSessions {
             },
             horloge: Arc::new(SystemTime::now),
             decalage: Arc::new(Mutex::new(None)),
+            reglages: Arc::new(Mutex::new(())),
             #[cfg(test)]
             sortie_injectee: Mutex::new(None),
         }
@@ -1229,6 +1251,12 @@ impl JournalSessions {
                 );
             }
         }
+    }
+
+    /// Le verrou des relectures-écritures de `journal.yaml`, à prendre hors
+    /// des fils asynchrones (dans `bloquant`).
+    pub(crate) fn verrou_reglages(&self) -> Arc<Mutex<()>> {
+        self.reglages.clone()
     }
 
     /// Attend que le fil ait traité tout ce qu'on lui a envoyé (tests).
