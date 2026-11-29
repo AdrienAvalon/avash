@@ -14,6 +14,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { askText } from "./dialogues";
 import { $, state } from "./etat";
+import { PAGE } from "./page";
 import { langue, t } from "./i18n";
 import { exportable, expliquer, phraseArchive } from "./journal-session";
 import { notify, notifyErreur } from "./notifications";
@@ -166,9 +167,10 @@ function afficherSessions(): void {
 /** Le numéro de la dernière lecture demandée : deux changements de période
  *  rapprochés ne laissent pas la réponse la plus lente écraser la plus
  *  récente. */
-// Parti de l'heure du chargement : le cœur garde le plus grand numéro vu, et
-// une page rechargée ne doit pas repartir sous lui (vague 2).
-let lecture = Date.now();
+// Le numéro de la dernière lecture demandée, propre à cette page ; le cœur
+// garde le plus grand vu pour l'identifiant de page (vague 3 : un numéro
+// tiré de l'horloge devenait périmé quand l'horloge reculait).
+let lecture = 0;
 
 /** Relit les sessions de la période choisie. */
 export async function chargerSessions(): Promise<void> {
@@ -183,7 +185,7 @@ export async function chargerSessions(): Promise<void> {
   zone.textContent = t("jdoc-sessions-chargement");
   try {
     // Le numéro de la demande : le cœur arrête la lecture qu'elle remplace.
-    const r = await invoke<SessionsDoc>("journal_doc_sessions", { ...b, demande: tour });
+    const r = await invoke<SessionsDoc>("journal_doc_sessions", { ...b, page: PAGE, demande: tour });
     if (tour !== lecture) return;
     sessions = r.sessions;
     if (!champ("jdoc-auteur").value) champ("jdoc-auteur").value = r.auteur;

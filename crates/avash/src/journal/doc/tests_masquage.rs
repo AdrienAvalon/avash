@@ -832,7 +832,7 @@ fn suite_qui_commence_par_un_symbole() {
             let sortie = masquer_sortie(&lignes(&[&avant, &suite]));
             // Après une chaîne ouverte (`"S3cr`, `'S3cr`), toute la ligne
             // est dans la chaîne (vague 2 de la revue finale).
-            let attendu = if avant.ends_with("\"S3cr") || avant.ends_with("'S3cr") {
+            let attendu = if avant.ends_with("\"S3cr") || avant.ends_with("p'S3cr") {
                 MASQUE.to_owned()
             } else {
                 format!("{MASQUE} path=/v1")
@@ -1010,16 +1010,16 @@ fn en_tete_de_cle_coupe_entre_deux_lignes() {
 fn une_chaine_ouverte_se_masque_jusqu_au_guillemet_fermant() {
     let f = "Qz7factice";
     let cas: [(&str, String, &str); 3] = [
-        ("  42  ssh h 'mysql", format!(" -p{f}' && ls"), "' && ls"),
+        ("  42  ssh h 'mysql", format!(" -p{f}' && ls"), " && ls"),
         (
             "+ bash -c 'cd /srv && mysql -u root",
             format!(" -p{f} base'"),
-            "'",
+            "",
         ),
         (
             "  pa\u{73}sword: \"correct ho",
             format!("rse {f} staple\" # prod"),
-            "\" # prod",
+            " # prod",
         ),
     ];
     for (l1, l2, fin) in cas {
@@ -1031,7 +1031,8 @@ fn une_chaine_ouverte_se_masque_jusqu_au_guillemet_fermant() {
     // Sur plusieurs lignes, jusqu'au guillemet.
     let s = masquer_sortie(&lignes(&["  password: \"a b", "c d", "e\"", "apres"]));
     assert_eq!(s[1], MASQUE);
-    assert_eq!(s[2], format!("{MASQUE}\""));
+    // Le guillemet fermant compte dans le masque (vague 3).
+    assert_eq!(s[2], MASQUE);
     assert_eq!(s[3], "apres");
     // Une apostrophe de prose n'ouvre rien.
     let s = masquer_sortie(&lignes(&["it's fine", "next line"]));
@@ -1115,4 +1116,51 @@ fn banc_des_phrases_de_passe_entre_guillemets_coupees() {
     }
     eprintln!("banc des phrases : {fuites} fuites sur {essais} coupures");
     assert_eq!(fuites, 0, "{fuites} fuites sur {essais} coupures");
+}
+
+/// Vague 3 (régression de la vague 2) : le guillemet qui ferme une chaîne
+/// venue de la ligne d'avant était relu comme une nouvelle ouverture, et une
+/// apostrophe de prose (`can't`, `it's`) suffisait à poursuivre une chaîne
+/// sur la ligne suivante : la commande qui suivait passait en clair.
+#[test]
+fn une_apostrophe_de_prose_ne_poursuit_aucune_chaine() {
+    let f = "Qz7factice";
+    let premiere = "can't login, password: hunter2";
+    for suite in [
+        format!("Then it's time; mysql -p{f}"),
+        format!("can't connect;mysql -p{f}"),
+        format!("it's>mysql -p{f}"),
+        format!("can't: PASS=a'b {f}'"),
+    ] {
+        let s = masquer_sortie(&lignes(&[premiere, &suite, "note: x", "y"]));
+        assert!(!s.join("\n").contains(f), "{s:?}");
+        assert!(!s[0].contains("hunter2"), "{s:?}");
+        // La prose qui suit reste lisible (pas de masque reporté sur
+        // 32 lignes).
+        assert_eq!(s[2], "note: x", "{s:?}");
+        assert_eq!(s[3], "y", "{s:?}");
+    }
+    // Après une chaîne fermée sur la ligne suivante, la lecture reprend
+    // après le guillemet fermant.
+    let s = masquer_sortie(&lignes(&[
+        "  42  ssh h 'mysql",
+        &format!(" -p{f}' ; mysql -p{f}"),
+        "fin",
+    ]));
+    assert!(!s.join("\n").contains(f), "{s:?}");
+    assert_eq!(s[2], "fin");
+}
+
+/// Vague 3 : une ligne qui commence par un guillemet orphelin, en sortie.
+#[test]
+fn un_guillemet_orphelin_en_sortie_ne_cache_pas_la_commande() {
+    let f = "Qz7factice";
+    for l in [
+        format!("' && sshpass -p {f} ssh x"),
+        format!("\" ; mysql -p{f}"),
+        format!("…\"' && sshpass -p {f}"),
+    ] {
+        let s = masquer_sortie(&lignes(&[&l]));
+        assert!(!s[0].contains(f), "{s:?}");
+    }
 }

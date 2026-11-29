@@ -446,14 +446,17 @@ fn mots(commande: &str, lecture: Lecture) -> Vec<(usize, usize)> {
             }
             (Some(g), c) if c == g => guillemet = None,
             (Some(_), _) => {}
-            // Après un `=` du même mot (`PASS=a'b c'`), l'apostrophe est une
-            // vraie chaîne : la règle de prose la laissait ouverte sur la
-            // fin du mot de passe (vague 2 de la revue finale).
+            // Après un `=` du même mot (`PASS=a'b c'`), ou dans une option
+            // (`-p'a b'`), l'apostrophe est une vraie chaîne : la règle de
+            // prose la laissait ouverte sur la fin du mot de passe (vagues 2
+            // et 3 de la revue finale).
             (None, '\'')
                 if prose
                     && avant.is_some_and(char::is_alphanumeric)
                     && iter.peek().is_some_and(|&(_, d)| d.is_alphanumeric())
-                    && !debut.is_some_and(|d| commande[d..i].contains('=')) =>
+                    && !debut.is_some_and(|d| {
+                        commande[d..i].contains('=') || commande[d..i].starts_with('-')
+                    }) =>
             {
                 debut.get_or_insert(i);
             }
@@ -807,6 +810,12 @@ fn guillemet_laisse_ouvert(mot: &str) -> Option<char> {
 /// revue finale).
 #[must_use]
 pub fn guillemet_ouvert(ligne: &str) -> Option<(char, bool)> {
+    // Vague 3 : une apostrophe de prose (`can't login, password: x`) ouvrait
+    // pour le shell une chaîne qu'on poursuivait sur la ligne suivante. La
+    // lecture en prose doit la voir ouverte aussi.
+    if !ouverte_en_prose(ligne) {
+        return None;
+    }
     let mut segment: Vec<String> = Vec::new();
     for (d, f) in mots(ligne, Lecture::Shell) {
         let mot = &ligne[d..f];
@@ -835,6 +844,36 @@ fn pousser_programme(segment: &mut Vec<String>, brut: &str) {
     } else if !brut.contains('=') {
         segment.push(brut.rsplit('/').next().unwrap_or(brut).to_ascii_lowercase());
     }
+}
+
+/// Une chaîne reste-t-elle ouverte en fin de ligne, quand une apostrophe
+/// entre deux lettres (hors d'une affectation) n'ouvre rien ?
+fn ouverte_en_prose(ligne: &str) -> bool {
+    let car: Vec<(usize, char)> = ligne.char_indices().collect();
+    let mut ouvert: Option<char> = None;
+    let mut echappe = false;
+    let mut debut_mot = 0;
+    for (k, &(i, c)) in car.iter().enumerate() {
+        if echappe {
+            echappe = false;
+            continue;
+        }
+        let avant = k.checked_sub(1).map(|a| car[a].1);
+        match (ouvert, c) {
+            (None | Some('"'), '\\') => echappe = true,
+            (Some(g), d) if d == g => ouvert = None,
+            (Some(_), _) => {}
+            (None, '\'')
+                if avant.is_some_and(char::is_alphanumeric)
+                    && car.get(k + 1).is_some_and(|&(_, d)| d.is_alphanumeric())
+                    && !ligne[debut_mot..i].contains('=')
+                    && !ligne[debut_mot..i].starts_with('-') => {}
+            (None, '\'' | '"') => ouvert = Some(c),
+            (None, w) if w.is_whitespace() => debut_mot = i + w.len_utf8(),
+            _ => {}
+        }
+    }
+    ouvert.is_some()
 }
 
 /// `COMMAND=/usr/bin/mysql` en tête de segment (journal de `sudo`) : le
@@ -867,18 +906,122 @@ enum Lecture {
 }
 
 fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
-    let shell = plages_masquees(commande, Lecture::Shell, profondeur);
-    if !prose {
-        return recoudre(commande, shell);
-    }
-    let mut union = shell;
-    for lecture in [Lecture::Prose, Lecture::ProseAuxOperateurs] {
-        let autre = plages_masquees(commande, lecture, profondeur);
-        if autre != union {
-            union = union_des_plages(union, autre);
+    let lectures: &[Lecture] = if prose {
+        &[Lecture::Shell, Lecture::Prose, Lecture::ProseAuxOperateurs]
+    } else {
+        &[Lecture::Shell]
+    };
+    // Chaque lecture se fait aussi sur la ligne dont les guillemets jamais
+    // fermés sont blanchis : une ligne qui commence par un guillemet
+    // orphelin (fin d'une chaîne sur plusieurs lignes, guillemet égaré du
+    // serveur : `' && sshpass -p X`) ouvrait une chaîne qui avalait le reste,
+    // programme compris (vague 3 de la revue finale). Les positions sont
+    // les mêmes (un guillemet devient une espace) : les plages s'unissent.
+    let sans = sans_guillemets_orphelins(commande);
+    let mut union: Option<Vec<Plage>> = None;
+    for texte in std::iter::once(commande).chain(sans.as_deref()) {
+        for &lecture in lectures {
+            let autre = plages_masquees(texte, lecture, profondeur);
+            union = Some(match union {
+                Some(u) if u == autre => u,
+                Some(u) => union_des_plages(u, autre),
+                None => autre,
+            });
         }
     }
-    recoudre(commande, union)
+    let mut plages = union.unwrap_or_default();
+    let distantes = plages_de_ssh(commande, prose, profondeur);
+    if !distantes.is_empty() {
+        plages = union_des_plages(plages, distantes);
+    }
+    recoudre(commande, plages)
+}
+
+/// La place du guillemet qu'une ligne laisse ouvert (règles du shell), s'il
+/// y en a un.
+fn position_guillemet_ouvert(ligne: &str) -> Option<usize> {
+    let mut ouvert: Option<(char, usize)> = None;
+    let mut echappe = false;
+    for (i, c) in ligne.char_indices() {
+        if echappe {
+            echappe = false;
+            continue;
+        }
+        match (ouvert, c) {
+            (None | Some(('"', _)), '\\') => echappe = true,
+            (None, '\'' | '"') => ouvert = Some((c, i)),
+            (Some((q, _)), d) if d == q => ouvert = None,
+            _ => {}
+        }
+    }
+    ouvert.map(|(_, i)| i)
+}
+
+/// La ligne, ses guillemets jamais fermés remplacés par des espaces ; `None`
+/// si elle n'en a pas.
+fn sans_guillemets_orphelins(ligne: &str) -> Option<String> {
+    let mut b = ligne.to_owned();
+    let mut change = false;
+    for _ in 0..8 {
+        let Some(p) = position_guillemet_ouvert(&b) else {
+            break;
+        };
+        b.replace_range(p..=p, " ");
+        change = true;
+    }
+    change.then_some(b)
+}
+
+/// Les options de `ssh` qui prennent une valeur.
+const SSH_AVEC_VALEUR: &str = "BbcDEeFIiJLlmOopQRSWw";
+
+/// `ssh` recolle ses arguments par des espaces et le shell distant relit le
+/// tout : `ssh h "my"'sql' -pX` exécute `mysql -pX`, `ssh h 'echo a; mysql'
+/// -pX` aussi (vague 3 de la revue finale). Quand un mot de la commande
+/// distante porte un guillemet ou une barre oblique inverse, la commande
+/// distante est recomposée (valeurs pour le shell, jointes par une espace)
+/// et masquée comme une commande ; si elle cache un secret, toute la
+/// commande distante part.
+fn plages_de_ssh(commande: &str, prose: bool, profondeur: usize) -> Vec<Plage> {
+    let positions = mots(commande, Lecture::Shell);
+    let texte = |k: usize| &commande[positions[k].0..positions[k].1];
+    let separateur = |m: &str| matches!(m, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&");
+    let mut plages = Vec::new();
+    let mut i = 0;
+    while i < positions.len() {
+        if nu(texte(i)).rsplit('/').next() != Some("ssh") {
+            i += 1;
+            continue;
+        }
+        // Les options, puis l'hôte.
+        let mut j = i + 1;
+        while j < positions.len() && texte(j).starts_with('-') && texte(j).len() > 1 {
+            let options = &texte(j)[1..];
+            let valeur_suit = options
+                .char_indices()
+                .find(|&(_, c)| SSH_AVEC_VALEUR.contains(c))
+                .is_some_and(|(k, c)| k + c.len_utf8() == options.len());
+            j += if valeur_suit { 2 } else { 1 };
+        }
+        let debut = j + 1;
+        let mut fin = debut;
+        while fin < positions.len() && !separateur(texte(fin)) {
+            fin += 1;
+        }
+        // Un seul mot : `masquer_chaine_de_commande` le lit déjà (en place
+        // quand c'est une chaîne simple).
+        if fin >= debut + 2 && (debut..fin).any(|k| texte(k).contains(['\'', '"', '\\'])) {
+            let distante: Vec<String> = (debut..fin).map(|k| valeur_shell(texte(k))).collect();
+            let distante = distante.join(" ");
+            let cache = profondeur >= PROFONDEUR_MAX
+                || masquer(&distante, prose, profondeur + 1) != distante;
+            if cache {
+                plages.push((positions[debut].0, positions[fin - 1].1, MASQUE.to_owned()));
+            }
+        }
+        i = fin.max(i + 1);
+    }
+    plages
 }
 
 /// Les plages de `commande` à remplacer, et leur remplacement, dans l'ordre.

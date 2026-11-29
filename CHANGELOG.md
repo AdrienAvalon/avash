@@ -101,7 +101,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   `su -c` est masquée comme une commande, lue pour sa valeur pour le shell
   (segments collés, `$'…'`, guillemet jamais fermé), `htpasswd -b` prend
   son mot de passe par rang (redirections ignorées), `COMMAND=/usr/bin/…`
-  des journaux de `sudo` est reconnu, une chaîne laissée ouverte par le
+  des journaux de `sudo` est reconnu, une ligne qui commence par un
+  guillemet orphelin se relit guillemets blanchis, les mots d'une commande
+  `ssh` se relisent comme le shell distant les recolle, une chaîne laissée ouverte par le
   retour à la ligne du terminal est masquée jusqu'à son guillemet, la suite
   d'un mot de passe coupé jusqu'au premier blanc (bancs : 0 fuite sur
   608 391 coupures de mots de passe ASCII sans espace, 0 sur 63 314

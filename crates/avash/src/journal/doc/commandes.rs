@@ -27,7 +27,9 @@
 //! de la suivante sont lues, la lecture s'arrête. Une session ouverte avant
 //! la période mais encore active est lue aussi (recouvrement).
 
-use super::lecture::{recouvrantes, relever, SessionLue, LECTURE_ANNULEE, MARGE_CLOTURE};
+use super::lecture::{
+    recouvrantes, relever, SessionAuJournal, SessionLue, LECTURE_ANNULEE, MARGE_CLOTURE,
+};
 use super::masquage::masquer_sortie;
 use super::modele::{etapes, SessionEtapes};
 use crate::journal::cles::{JeuDeCles, Provenance};
@@ -210,9 +212,23 @@ pub fn lire_periode_annulable(
     a: SystemTime,
     continuer: &dyn Fn() -> bool,
 ) -> Result<LecturePeriode> {
+    let choisies = recouvrantes(relever(dir, jeu, provenance)?, de, a, RETOUR_MAX);
+    lire_les_plus_recentes(choisies, jeu, de, continuer, LECTURE_MAX)
+}
+
+/// Le cœur de [`lire_periode_annulable`] : les sessions déjà choisies, lues
+/// de la plus récente à la plus ancienne par leur borne haute, jusqu'à
+/// `max` commandes. Séparé pour que l'arrêt anticipé se teste sur des
+/// clôtures choisies (l'index les date à l'horloge murale).
+pub(crate) fn lire_les_plus_recentes(
+    mut choisies: Vec<SessionAuJournal>,
+    jeu: &JeuDeCles,
+    de: SystemTime,
+    continuer: &dyn Fn() -> bool,
+    max: usize,
+) -> Result<LecturePeriode> {
     let secondes = |t: SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let de_s = secondes(de);
-    let mut choisies = recouvrantes(relever(dir, jeu, provenance)?, de, a, RETOUR_MAX);
     // La plus haute heure possible d'une commande de la session : sa clôture
     // notée (avec la marge), sinon l'infini (encore ouverte, tronquée,
     // éphémère).
@@ -224,7 +240,7 @@ pub fn lire_periode_annulable(
     for s in reste.by_ref() {
         // Assez de commandes plus récentes que tout ce que la suite peut
         // contenir : les sessions restantes ne changeraient rien.
-        if tout.len() >= LECTURE_MAX && tout[LECTURE_MAX - 1].t > borne(s.fermee) {
+        if tout.len() >= max && tout[max - 1].t > borne(s.fermee) {
             couvertures.push((secondes(s.ouverture), borne(s.fermee)));
             break;
         }
@@ -243,15 +259,15 @@ pub fn lire_periode_annulable(
                 .filter(|e| e.t >= de_s),
         );
         drop(lue);
-        if tout.len() >= LECTURE_MAX {
+        if tout.len() >= max {
             tout.sort_by_key(|e| std::cmp::Reverse(e.t));
-            tout.truncate(LECTURE_MAX);
+            tout.truncate(max);
         }
     }
     // Les sessions non lues couvrent ce que l'index en dit.
     couvertures.extend(reste.map(|s| (secondes(s.ouverture), borne(s.fermee))));
     tout.sort_by_key(|e| std::cmp::Reverse(e.t));
-    tout.truncate(LECTURE_MAX);
+    tout.truncate(max);
     Ok(LecturePeriode {
         entrees: tout,
         couvertures,

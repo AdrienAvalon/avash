@@ -470,3 +470,70 @@ fn une_session_ouverte_avant_la_periode_mais_active_est_lue() {
         "consultée une fois, avant la première session"
     );
 }
+
+/// Vague 3 de la revue finale : l'arrêt anticipé à la borne n'avait pas de
+/// test (l'index date la clôture à l'horloge murale). Cinq sessions closes
+/// une minute après leur ouverture, à mille secondes d'écart, deux commandes
+/// chacune ; borne de trois commandes : après les deux plus récentes, la
+/// troisième commande la plus récente est plus récente que tout ce que la
+/// suivante peut contenir, et la lecture s'arrête sans la déchiffrer.
+#[test]
+fn le_journal_des_commandes_s_arrete_des_que_la_borne_est_atteinte() {
+    use super::commandes::lire_les_plus_recentes;
+    use super::lecture::SessionAuJournal;
+    let d = bac();
+    let jeu = cles::ephemere();
+    let cle = jeu.cle_courante().expect("clé");
+    let t0 = UNIX_EPOCH + Duration::from_secs(OUVERTURE);
+    let mut choisies = Vec::new();
+    for k in 0..5u64 {
+        let quand = t0 + Duration::from_secs(1_000 * k);
+        let mut e = Ecrivain::creer_fichier(&d.0, cle, quand).expect("session");
+        e.noter(Evenement::Meta {
+            ts: crate::journal::ts_iso(quand),
+            protocol: "ssh".into(),
+            host: format!("h{k}"),
+            port: 22,
+            user: Some("root".into()),
+            alias: String::new(),
+            host_key: None,
+            app_version: "0.0.0".into(),
+            tz_offset_min: 0,
+        });
+        e.noter(sortie(0, "root@h:~# "));
+        for (n, t) in [(1, 10_000), (2, 20_000)] {
+            let ligne = format!("echo s{k}-{n}");
+            taper_dans(&mut e, t, &ligne);
+            e.noter(cmd(t + 1, &ligne, None));
+            e.noter(sortie(t + 2, "root@h:~# "));
+        }
+        e.vider().expect("vidage");
+        let id = e.id().to_owned();
+        let fin = e.clore("closed").expect("clôture");
+        choisies.push(SessionAuJournal::pour_test(
+            &id,
+            fin.chemin,
+            quand,
+            Some(quand + Duration::from_secs(60)),
+        ));
+    }
+    let lues = AtomicUsize::new(0);
+    let l = lire_les_plus_recentes(
+        choisies,
+        &jeu,
+        t0,
+        &|| {
+            lues.fetch_add(1, SeqCst);
+            true
+        },
+        3,
+    )
+    .expect("lecture");
+    assert_eq!(lues.load(SeqCst), 2, "deux sessions déchiffrées, pas cinq");
+    assert_eq!(
+        commandes(&l.entrees),
+        ["echo s4-2", "echo s4-1", "echo s3-2"]
+    );
+    // Les sessions non lues couvrent ce que l'index en dit.
+    assert_eq!(l.couvertures.len(), 5, "{:?}", l.couvertures);
+}

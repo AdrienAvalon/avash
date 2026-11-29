@@ -2,6 +2,7 @@
 // repère d'onglet et la fenêtre du journal (recherche, export, conservation).
 // Voir `journal-capteur.ts` pour ce qui est noté et pourquoi.
 
+import { PAGE } from "./page";
 import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import { $, state, type Session } from "./etat";
@@ -196,9 +197,9 @@ let anciensFichiers = false;
 /** Le numéro de la dernière lecture demandée : rouvrir la fenêtre pendant
  *  une lecture longue ne laisse pas l'ancienne réponse écraser la nouvelle,
  *  et le cœur arrête l'ancienne lecture (revue finale de la phase 2). */
-// Parti de l'heure du chargement : le cœur garde le plus grand numéro vu, et
-// une page rechargée ne doit pas repartir sous lui (vague 2).
-let lecture = Date.now();
+// Le numéro de la dernière lecture demandée, propre à cette page (voir
+// web/page.ts).
+let lecture = 0;
 
 function rendreEtat() {
   const actif = journalGlobal();
@@ -238,7 +239,7 @@ export async function journalOpen() {
     // La durée de conservation borne la lecture : seules les sessions de la
     // période sont déchiffrées.
     const tour = ++lecture;
-    const f = await invoke<FenetreCommandes>("journal_lister", { jours: dureeJournal(), demande: tour });
+    const f = await invoke<FenetreCommandes>("journal_lister", { jours: dureeJournal(), page: PAGE, demande: tour });
     if (tour !== lecture || f.annulee) return;
     entrees = f.entrees;
     // Le journal de session illisible ne vide pas la fenêtre, mais elle le dit.

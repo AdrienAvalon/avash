@@ -90,7 +90,7 @@ describe("fenêtre du journal des commandes", () => {
   it("borne la lecture à la durée de conservation", async () => {
     prefs.setDureeJournal(30);
     await mod.journalOpen();
-    expect(invoke).toHaveBeenCalledWith("journal_lister", { jours: 30, demande: expect.any(Number) });
+    expect(invoke).toHaveBeenCalledWith("journal_lister", { jours: 30, page: expect.any(Number), demande: expect.any(Number) });
   });
 
   it("une lecture remplacée par une plus récente n'écrase pas la fenêtre", async () => {

@@ -764,7 +764,7 @@ async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
     let app = demarrer(&dir);
     intervention(&app).await;
 
-    let avant = fusionnees(&journal(&app), 90, None).await;
+    let avant = fusionnees(&journal(&app), 90, None, None).await;
     assert!(!avant.sessions_indisponibles);
     let t_uptime = avant
         .entrees
@@ -787,7 +787,7 @@ async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
     noter(t_uptime - 3 * 86_400, "trop-vieille");
     assert!(avash::journal_commandes::existe_dans(&anciens));
 
-    let f = fusionnees(&journal(&app), 90, None).await;
+    let f = fusionnees(&journal(&app), 90, None, None).await;
     let commandes: Vec<&str> = f.entrees.iter().map(|e| e.commande.as_str()).collect();
     assert!(!f.sessions_indisponibles);
     assert!(
@@ -815,7 +815,7 @@ async fn le_journal_des_commandes_lit_les_sessions_et_les_anciens_fichiers() {
 
     // La durée de conservation d'un jour écarte l'ancienne entrée de trois
     // jours ; les sessions du jour restent.
-    let court = fusionnees(&journal(&app), 1, None).await;
+    let court = fusionnees(&journal(&app), 1, None, None).await;
     let c: Vec<&str> = court.entrees.iter().map(|e| e.commande.as_str()).collect();
     assert!(!c.contains(&"trop-vieille"), "{c:?}");
     assert!(c.contains(&"uptime"), "{c:?}");
@@ -830,7 +830,7 @@ async fn sans_journal_de_session_la_fenetre_garde_les_anciens_fichiers_et_le_dit
     let anciens = avash::journal_commandes::repertoire().expect("répertoire");
     let t = avash::journal_commandes::maintenant();
     avash::journal_commandes::noter_dans(&anciens, t, 9, "web", "moi@web:22", "ancienne").unwrap();
-    let f = fusionnees(&JournalSessions::nouveau(None), 90, None).await;
+    let f = fusionnees(&JournalSessions::nouveau(None), 90, None, None).await;
     assert!(f.sessions_indisponibles);
     assert_eq!(f.entrees.len(), 1, "{f:?}");
     assert_eq!(f.entrees[0].commande, "ancienne");
