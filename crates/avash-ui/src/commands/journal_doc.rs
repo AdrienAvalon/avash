@@ -68,6 +68,8 @@ pub const AUDIT_PHRASE_EXIGEE: &str =
 pub const AUDIT_EN_ARCHIVE: &str = "l'audit ne s'écrit que dans une archive chiffrée";
 /// La procédure ou la doc client vers une archive.
 pub const DOC_EN_DOSSIER: &str = "la procédure et la doc client s'écrivent dans un dossier";
+/// Des exclusions demandées pour l'audit (même texte que le cœur).
+pub const AUDIT_SANS_EXCLUSION: &str = "l'audit garde tout : aucune étape ne s'en retire";
 /// Tous les noms proposés sont déjà pris dans le dossier choisi.
 pub const NOMS_EPUISES: &str = "trop de documents du même nom dans ce dossier";
 
@@ -405,6 +407,11 @@ pub(crate) async fn preparer_document(
     let (jeu, provenance) = attente.await?;
     super::bloquant(move || {
         let o = options_coeur(options, reglages::lire(&dir).classification_activee)?;
+        // L'audit d'abord : il n'a ni relecture ni exclusion, le refus doit
+        // dire pourquoi plutôt que réclamer une relecture qui n'existe pas.
+        if o.profil == Profil::Audit && !exclusions.is_empty() {
+            return Err(AUDIT_SANS_EXCLUSION.to_owned());
+        }
         if (o.profil == Profil::Client || !exclusions.is_empty()) && empreinte.is_none() {
             return Err(RELECTURE_EXIGEE.to_owned());
         }
@@ -493,19 +500,15 @@ pub(crate) async fn ecrire_document(
     .await
 }
 
-/// Le dossier proposé par les boîtes : `~/Documents/Avash` (conception
-/// 6.8), créé s'il manque et si `~/Documents` existe ; sinon `~/Documents`.
+/// Le dossier où les boîtes s'ouvrent : `~/Documents/Avash` (conception
+/// 6.8) s'il existe, sinon le dossier personnel. Rien n'est créé à
+/// l'ouverture d'une boîte (relecture de la tâche 8) : l'utilisateur crée
+/// son dossier s'il le veut, depuis la boîte même.
 fn dossier_par_defaut<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    let documents = app.path().document_dir().ok()?;
-    if !documents.is_dir() {
-        return None;
-    }
-    let avash = documents.join("Avash");
-    match std::fs::create_dir(&avash) {
-        Ok(()) => Some(avash),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && avash.is_dir() => Some(avash),
-        Err(_) => Some(documents),
-    }
+    let avash = app.path().document_dir().ok().map(|d| d.join("Avash"));
+    avash
+        .filter(|d| d.is_dir())
+        .or_else(|| app.path().home_dir().ok().filter(|d| d.is_dir()))
 }
 
 /// Le dossier choisi pour la procédure ou la doc client, ou le fichier de

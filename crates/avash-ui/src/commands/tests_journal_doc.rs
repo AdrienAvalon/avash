@@ -87,7 +87,10 @@ async fn intervention(app: &AppDeTest) {
     )
     .await;
     journal_session::noter_sortie(&j, "moi@hote:~$ ");
-    assert!(journal_session::noter_repere(&j, "Mise à jour de nginx"));
+    assert_eq!(
+        journal_session::noter_repere(&j, "Mise à jour de nginx"),
+        journal_session::Repere::Note
+    );
     // `sudo` : l'invite, puis la saisie sans écho.
     for c in "sudo -v".chars() {
         journal_session::noter_entree(&j, &c.to_string(), false, false);
@@ -183,6 +186,18 @@ fn fichiers_sous(dir: &Path) -> Vec<PathBuf> {
     tout
 }
 
+/// Les fichiers de document (`.md`, `.zip`, images) sous `dir` : ni le
+/// journal (`.avj`) ni ses réglages.
+fn documents_sous(dir: &Path) -> Vec<PathBuf> {
+    fichiers_sous(dir)
+        .into_iter()
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x == "md" || x == "zip" || x == "svg")
+        })
+        .collect()
+}
+
 /// Le `.md` écrit dans le dossier rendu par la génération.
 fn md_ecrit(dossier: &str) -> String {
     let d = PathBuf::from(dossier);
@@ -252,9 +267,10 @@ async fn une_selection_vide_est_refusee_sans_rien_ecrire() {
     .err()
     .unwrap();
     assert!(refus.contains("session inconnue du journal"), "{refus}");
-    let sortie = g.dir.join("documents");
-    std::fs::create_dir_all(&sortie).unwrap();
-    assert_eq!(fichiers_sous(&sortie), Vec::<PathBuf>::new());
+    // Rien d'écrit, ni sous le journal, ni dans le dossier personnel (où se
+    // trouve le dossier des documents par défaut), qui n'est pas créé.
+    assert_eq!(documents_sous(&g.dir), Vec::<PathBuf>::new());
+    assert!(!g.dir.join("Documents").join("Avash").exists());
     arreter(&app).await;
 }
 
@@ -383,6 +399,12 @@ async fn une_relecture_absente_ou_perimee_est_refusee() {
     .err()
     .unwrap();
     assert_eq!(refus, RELECTURE_PERIMEE);
+    // L'audit n'a ni relecture ni exclusion : le refus le dit.
+    let refus = preparer_document(&journal(&app), ids.clone(), options("audit"), vec![0], None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refus, AUDIT_SANS_EXCLUSION);
     // Des exclusions sans relecture, même en procédure : refusées.
     let refus = preparer_document(&journal(&app), ids, options("procedure"), vec![0], None)
         .await
@@ -574,5 +596,156 @@ async fn les_reglages_restent_compatibles_et_independants() {
         avash::journal::reglages::lire(&dir).classification_activee,
         "changer la rétention garde la classification"
     );
+    // Simultanées, sous le verrou des réglages : aucune ne perd l'autre.
+    let etat = journal(&app);
+    for _ in 0..20 {
+        let (r, c) = tokio::join!(retention_de(&etat, 90), classification_de(&etat, true));
+        assert_eq!((r, c), (Ok(90), Ok(true)));
+        let lu = avash::journal::reglages::lire(&dir);
+        assert_eq!((lu.retention_jours, lu.classification_activee), (90, true));
+        let (r, c) = tokio::join!(retention_de(&etat, 180), classification_de(&etat, false));
+        assert_eq!((r, c), (Ok(180), Ok(false)));
+        let lu = avash::journal::reglages::lire(&dir);
+        assert_eq!(
+            (lu.retention_jours, lu.classification_activee),
+            (180, false)
+        );
+    }
+    arreter(&app).await;
+}
+
+/// Un repère jeté parce que la file est pleine (disque en panne) ne se dit
+/// pas « onglet non enregistré » : l'onglet enregistre encore.
+#[tokio::test]
+async fn un_repere_sur_une_file_pleine_le_dit() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let j = journal_session::ouvrir_journal(
+        app.handle(),
+        5,
+        journal_session::meta("ssh", "hote.exemple", 22, Some("moi"), "hote", None),
+    )
+    .await;
+    // Rien ne vide la file ici (pas de relais) : 10 000 événements la
+    // remplissent.
+    for _ in 0..10_000 {
+        journal_session::noter_sortie(&j, "x");
+    }
+    assert_eq!(repere_dans(&j, "Étape"), Err(REPERE_FILE_PLEINE.to_owned()));
+    clore(&app, &j).await;
+    arreter(&app).await;
+}
+
+fn tres_secret() -> OptionsDoc {
+    serde_json::from_value(serde_json::json!({
+        "profil": "procedure",
+        "langue": "fr",
+        "protection": "aucune",
+        "special_france": true,
+        "classification": "tres_secret",
+        "champs": {
+            "echeance": "2036-11-28",
+            "autorite": "Autorité du test",
+            "auteur": "Ada",
+            "date_emission": "2026-11-28",
+            "enregistrement": "N° 7",
+            "exemplaire": 2,
+            "exemplaires": 5,
+            "reference": "REF-TS-0042",
+        },
+    }))
+    .unwrap()
+}
+
+/// Très Secret de bout en bout : exemplaire et référence passent de la page
+/// au document ; sans eux, le refus le dit.
+#[tokio::test]
+async fn un_document_tres_secret_porte_exemplaire_et_reference() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    intervention(&app).await;
+    let ids = ids(&app).await;
+    assert_eq!(classification_de(&journal(&app), true).await, Ok(true));
+    let doc = preparer_document(&journal(&app), ids.clone(), tres_secret(), vec![], None)
+        .await
+        .unwrap();
+    let sortie = g.dir.join("documents");
+    std::fs::create_dir_all(&sortie).unwrap();
+    let ecrit = ecrire_document(doc, Cible::Dossier(sortie), None)
+        .await
+        .unwrap();
+    let md = md_ecrit(&ecrit);
+    assert!(md.contains("REF-TS-0042"), "{md}");
+    assert!(md.contains("Exemplaire n° 2 sur 5"), "{md}");
+    assert!(md.contains("images/timbre-couverture.svg"), "{md}");
+    let nom = PathBuf::from(&ecrit);
+    assert!(
+        nom.join("images").join("timbre-2.svg").exists(),
+        "Spécial France"
+    );
+    let mut sans = tres_secret();
+    sans.champs.reference = None;
+    let refus = preparer_document(&journal(&app), ids.clone(), sans, vec![], None)
+        .await
+        .err()
+        .unwrap();
+    assert!(refus.contains("obligatoire en Très Secret"), "{refus}");
+    let mut incoherent = tres_secret();
+    incoherent.champs.exemplaire = Some(6);
+    let refus = preparer_document(&journal(&app), ids, incoherent, vec![], None)
+        .await
+        .err()
+        .unwrap();
+    assert!(refus.contains("incohérent"), "{refus}");
+    arreter(&app).await;
+}
+
+/// Sans trousseau, les sessions de ce lancement vivent sous clé éphémère
+/// dans `journal-ephemere`, sans index : la liste, l'aperçu et la
+/// génération les lisent là.
+#[tokio::test]
+async fn sous_cle_ephemere_les_documents_lisent_les_sessions_du_lancement() {
+    let g = with_ssh_config("");
+    super::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    assert_eq!(
+        reglages_de(&journal(&app)).await.unwrap().provenance,
+        "ephemere"
+    );
+    intervention(&app).await;
+    let ids = ids(&app).await;
+    assert_eq!(ids.len(), 1, "la session éphémère est listée");
+    assert_eq!(
+        fichiers_sous(&g.dir.join("journal-ephemere"))
+            .iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "avj"))
+            .count(),
+        1,
+        "la session vit dans le répertoire éphémère"
+    );
+    let a = apercu_de(&journal(&app), ids.clone(), options("client"))
+        .await
+        .unwrap();
+    let json = serde_json::to_string(&a).unwrap();
+    assert!(json.contains("systemctl restart nginx"), "{json}");
+    assert!(!json.contains(TEMOIN_CMD), "{json}");
+    let doc = preparer_document(
+        &journal(&app),
+        ids,
+        options("client"),
+        vec![],
+        Some(a.empreinte),
+    )
+    .await
+    .unwrap();
+    let sortie = g.dir.join("documents");
+    std::fs::create_dir_all(&sortie).unwrap();
+    let ecrit = ecrire_document(doc, Cible::Dossier(sortie), None)
+        .await
+        .unwrap();
+    assert!(md_ecrit(&ecrit).contains("systemctl restart nginx"));
     arreter(&app).await;
 }
