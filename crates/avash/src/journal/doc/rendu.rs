@@ -239,13 +239,25 @@ impl Rendu<'_> {
     /// quelles dans le `.md` brut.
     fn libre(&mut self, s: &str) -> Zeroizing<String> {
         let mut r = Zeroizing::new(String::with_capacity(2 * s.len() + 16));
+        let mut apres_marque = false;
         for m in self.anon.morceaux(s) {
             match m {
-                Morceau::Texte(t) => r.push_str(&echapper(&t)),
+                Morceau::Texte(t) => {
+                    r.push_str(&echapper(&t));
+                    apres_marque = false;
+                }
                 Morceau::Marque(m) => {
-                    r.push('`');
+                    // Deux marques collées (`web (prod)ada`) partagent un
+                    // seul code : deux codes accolés, `` `a``b` ``, se
+                    // liraient comme un seul code qui contient `` `` ``.
+                    if apres_marque {
+                        r.pop();
+                    } else {
+                        r.push('`');
+                    }
                     r.push_str(&m);
                     r.push('`');
+                    apres_marque = true;
                 }
             }
         }
@@ -842,7 +854,11 @@ fn duree(ms: u64) -> String {
 /// est échappé (relecture de la tâche 6 : `srv-web.client.fr` et
 /// `/var/www/html` doivent se lire tels quels dans le `.md`). Les liens
 /// automatiques de GFM (`https://…`) restent possibles : leur texte est
-/// l'adresse elle-même, rien n'y est caché.
+/// l'adresse elle-même, rien n'y est caché. `@` n'est pas échappé non plus
+/// (décision du contrôleur, tour 2) : le document est un fichier ou un PDF,
+/// pas un message de forge ; collé tel quel dans un ticket ou un commentaire
+/// GitHub ou GitLab, un `@nom` (`ada@srv-web`, `bob@db01`) y notifierait le
+/// compte de ce nom, s'il existe.
 const A_ECHAPPER: &[char] = &[
     '\\', '`', '*', '_', '[', ']', '<', '>', '!', '&', '|', '#', '~', '$', '^', '{', '}',
 ];
