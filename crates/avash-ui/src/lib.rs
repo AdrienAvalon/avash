@@ -303,6 +303,7 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::journal_noter,
         commands::journal_noter_code,
         commands::journal_lister,
+        commands::journal_anciens_fichiers,
         commands::journal_purger,
         commands::journal_exporter,
         commands::journal_ouvrir_dossier,

@@ -1,0 +1,289 @@
+// Le journal des commandes lu dans les journaux de session (phase 2,
+// tâche 9, conception 6.11).
+
+use super::commandes::{entrees_de, fusionner, lire_periode};
+use super::lecture::{ResumeSession, SessionLue};
+use super::modele::etapes;
+use crate::journal::cles::{self, Provenance};
+use crate::journal::index::Index;
+use crate::journal::{Ecrivain, Etat, Evenement};
+use crate::journal_commandes::{Entree, LECTURE_MAX};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Le 28 novembre 2026 à 14:30:12 UTC.
+const OUVERTURE: u64 = 1_795_876_212;
+
+fn session(evenements: Vec<Evenement>) -> SessionLue {
+    SessionLue {
+        resume: ResumeSession {
+            id: "0123456789abcdef".into(),
+            ouverture: UNIX_EPOCH + Duration::from_secs(OUVERTURE),
+            fin: None,
+            protocole: "ssh".into(),
+            hote: "srv".into(),
+            utilisateur: "ada".into(),
+            alias: "prod".into(),
+            decalage_min: None,
+            etat: Etat::Intacte,
+        },
+        evenements,
+    }
+}
+
+fn entree(t: u64, data: &str) -> Evenement {
+    Evenement::In {
+        t,
+        data: data.into(),
+        paste: false,
+    }
+}
+
+fn sortie(t: u64, data: &str) -> Evenement {
+    Evenement::Out {
+        t,
+        data: data.into(),
+    }
+}
+
+fn cmd(t: u64, line: &str, cwd: Option<&str>) -> Evenement {
+    Evenement::Cmd {
+        t,
+        line: line.into(),
+        cwd: cwd.map(str::to_owned),
+    }
+}
+
+fn taper(evts: &mut Vec<Evenement>, t: u64, texte: &str) {
+    for c in texte.chars() {
+        evts.push(entree(t, &c.to_string()));
+        evts.push(sortie(t, &c.to_string()));
+    }
+    evts.push(entree(t, "\r"));
+    evts.push(sortie(t, "\r\n"));
+}
+
+fn ancienne(t: u64, commande: &str, code: Option<i32>) -> Entree {
+    Entree {
+        t,
+        s: 7,
+        session: "web".into(),
+        cible: "ada@web:22".into(),
+        commande: commande.into(),
+        code,
+        cwd: None,
+    }
+}
+
+fn commandes(v: &[Entree]) -> Vec<&str> {
+    v.iter().map(|e| e.commande.as_str()).collect()
+}
+
+/// Une commande de session journalisée apparaît, datée à la seconde, avec sa
+/// machine, sa cible, son code et son répertoire.
+#[test]
+fn une_commande_de_session_apparait_avec_ses_attributs() {
+    let mut evts = vec![sortie(0, "ada@srv:~$ ")];
+    taper(&mut evts, 3_500, "uptime");
+    evts.push(cmd(3_600, "uptime", Some("/srv/app")));
+    evts.push(Evenement::Exit { t: 4_000, code: 2 });
+    let v = entrees_de(&etapes(&session(evts)));
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert_eq!(v[0].commande, "uptime");
+    assert_eq!(v[0].t, OUVERTURE + 3);
+    assert_eq!(v[0].session, "prod");
+    assert_eq!(v[0].cible, "ada@srv");
+    assert_eq!(v[0].code, Some(2));
+    assert_eq!(v[0].cwd.as_deref(), Some("/srv/app"));
+}
+
+/// Review Focus 1 : un mot de passe tapé à une invite sans écho (verdict
+/// `secret` jamais écrit) n'est dans aucune entrée, ni en commande ni en
+/// répertoire ; les octets `in` ne sortent nulle part.
+#[test]
+fn un_mot_de_passe_sans_echo_n_apparait_jamais() {
+    let mut evts = vec![sortie(0, "ada@srv:~$ ")];
+    evts.push(entree(1, "read -s\r"));
+    evts.push(sortie(1, "read -s\r\n"));
+    evts.push(cmd(2, "read -s", None));
+    evts.push(entree(3, "hunter2\r"));
+    evts.push(sortie(3, "\r\nada@srv:~$ "));
+    taper(&mut evts, 4, "id");
+    evts.push(cmd(5, "id", None));
+    let v = entrees_de(&etapes(&session(evts)));
+    assert_eq!(commandes(&v), ["read -s", "id"]);
+    assert!(
+        !format!("{v:?}").contains("hunter2"),
+        "mot de passe visible : {v:?}"
+    );
+}
+
+/// Une `cmd` dont les frappes touchent une plage secrète est retirée en
+/// entier, pas seulement masquée.
+#[test]
+fn une_commande_qui_touche_un_secret_est_retiree() {
+    let mut evts = vec![sortie(0, "ada@srv:~$ ")];
+    evts.push(entree(1, "mysql -p"));
+    evts.push(sortie(1, "mysql -p"));
+    evts.push(entree(2, "Zx9"));
+    evts.push(Evenement::Secret {
+        t: 2,
+        from_seq: 1,
+        from_byte: 0,
+        to_byte: 3,
+        origin: crate::journal::OrigineSecret::Injected,
+    });
+    evts.push(sortie(2, "Zx9"));
+    evts.push(entree(3, " base\r"));
+    evts.push(sortie(3, " base\r\nmysql>"));
+    evts.push(cmd(4, "mysql -pZx9 base", None));
+    let v = entrees_de(&etapes(&session(evts)));
+    assert!(v.is_empty(), "{v:?}");
+}
+
+/// Un secret écrit dans la commande (`mysql -pS3cret`) apparaît masqué ; le
+/// répertoire passe le même masquage.
+#[test]
+fn un_secret_dans_la_commande_est_masque() {
+    let mut evts = vec![sortie(0, "ada@srv:~$ ")];
+    taper(&mut evts, 1_000, "mysql -pS3cret base");
+    evts.push(cmd(
+        1_100,
+        "mysql -pS3cret base",
+        Some("/home/ada/TOKEN=abc123"),
+    ));
+    let v = entrees_de(&etapes(&session(evts)));
+    assert_eq!(v.len(), 1);
+    assert!(v[0].commande.starts_with("mysql -p"), "{v:?}");
+    assert!(!format!("{v:?}").contains("S3cret"), "{v:?}");
+    assert!(!format!("{v:?}").contains("abc123"), "{v:?}");
+}
+
+/// Même commande à la même seconde des deux côtés : une seule entrée, celle
+/// de la session (qui a le répertoire), avec le code de l'ancienne au besoin.
+#[test]
+fn la_meme_commande_a_la_meme_seconde_ne_compte_qu_une_fois() {
+    let mut s = ancienne(OUVERTURE + 3, "uptime", None);
+    s.s = 1;
+    s.cwd = Some("/srv".into());
+    let v = fusionner(
+        vec![s],
+        vec![
+            ancienne(OUVERTURE + 3, "uptime", Some(0)),
+            ancienne(OUVERTURE + 4, "uptime", None),
+            ancienne(OUVERTURE + 3, "df", None),
+        ],
+    );
+    assert_eq!(commandes(&v), ["uptime", "uptime", "df"]);
+    assert_eq!(v[0].t, OUVERTURE + 4);
+    assert_eq!(v[1].cwd.as_deref(), Some("/srv"), "celle de la session");
+    assert_eq!(v[1].code, Some(0), "le code de l'ancienne comble le vide");
+}
+
+/// Les anciens fichiers restent lus, triés avec les sessions.
+#[test]
+fn les_anciennes_entrees_se_melangent_par_heure() {
+    let v = fusionner(
+        vec![ancienne(100, "b", None), ancienne(300, "d", None)],
+        vec![ancienne(200, "c", None), ancienne(50, "a", None)],
+    );
+    assert_eq!(commandes(&v), ["d", "c", "b", "a"]);
+}
+
+/// Le résultat est borné.
+#[test]
+fn le_resultat_est_borne() {
+    let tout = (0..(LECTURE_MAX as u64 + 50))
+        .map(|t| ancienne(t, &format!("c{t}"), None))
+        .collect();
+    let v = fusionner(Vec::new(), tout);
+    assert_eq!(v.len(), LECTURE_MAX);
+    assert_eq!(v[0].t, LECTURE_MAX as u64 + 49, "les plus récentes restent");
+}
+
+struct Bac(PathBuf);
+
+impl Drop for Bac {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn bac() -> Bac {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "avash-cmdjournal-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("répertoire temporaire");
+    Bac(d)
+}
+
+/// Bout en bout sur de vrais fichiers chiffrés : seule la session de la
+/// période est lue, sa commande sort, le mot de passe sans écho non.
+#[test]
+fn les_sessions_de_la_periode_sont_lues_sur_disque() {
+    let d = bac();
+    let jeu = cles::ephemere();
+    let prov = Provenance::PhraseDePasse;
+    let mut index = Index::ouvrir(&d.0, &jeu, prov).expect("index");
+    let ecrire = |index: &mut Index, quand: SystemTime, hote: &str, ligne: &str| {
+        let cle = jeu.cle_courante().expect("clé");
+        let mut e = Ecrivain::creer_fichier(&d.0, cle, quand).expect("session");
+        index.ouverte(e.id(), e.chemin());
+        index.vider().expect("index");
+        e.noter(Evenement::Meta {
+            ts: crate::journal::ts_iso(quand),
+            protocol: "ssh".into(),
+            host: hote.into(),
+            port: 22,
+            user: Some("root".into()),
+            alias: String::new(),
+            host_key: None,
+            app_version: "0.0.0".into(),
+            tz_offset_min: 0,
+        });
+        e.noter(sortie(0, "root@h:~# "));
+        e.noter(entree(1, "motdepasse-secret\r"));
+        taper_dans(&mut e, 2, ligne);
+        e.noter(cmd(3, ligne, None));
+        e.vider().expect("vidage");
+        e.synchroniser().expect("synchronisation");
+        index.sceller(e.id(), e.sceau());
+        index.vider().expect("index");
+        let id = e.id().to_owned();
+        let fin = e.clore("closed").expect("clôture");
+        index.close(&id, fin.sceau);
+        index.vider().expect("index");
+    };
+    let t0 = UNIX_EPOCH + Duration::from_secs(OUVERTURE);
+    ecrire(&mut index, t0, "a.example", "uptime");
+    ecrire(
+        &mut index,
+        t0 + Duration::from_hours(240),
+        "b.example",
+        "df -h",
+    );
+    let v = lire_periode(
+        &d.0,
+        &jeu,
+        prov,
+        t0 - Duration::from_secs(60),
+        t0 + Duration::from_secs(60),
+    )
+    .expect("lecture");
+    assert_eq!(commandes(&v), ["uptime"], "{v:?}");
+    assert_eq!(v[0].cible, "root@a.example");
+}
+
+fn taper_dans(e: &mut Ecrivain, t: u64, texte: &str) {
+    for c in texte.chars() {
+        e.noter(entree(t, &c.to_string()));
+        e.noter(sortie(t, &c.to_string()));
+    }
+    e.noter(entree(t, "\r"));
+    e.noter(sortie(t, "\r\n"));
+}

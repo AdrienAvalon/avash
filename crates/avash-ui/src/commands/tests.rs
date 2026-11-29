@@ -2463,7 +2463,7 @@ async fn le_journal_note_les_commandes_d_un_onglet_ssh_et_pas_d_une_console() {
     assert!(journal_noter(app.state::<SessionStore>(), 4, "reboot".into()).is_err());
     assert!(journal_noter(app.state::<SessionStore>(), 99, "ls".into()).is_err());
 
-    let lues = journal_lister();
+    let lues = anciennes();
     assert_eq!(lues.len(), 1, "{lues:?}");
     assert_eq!(lues[0].session, "prod-web");
     assert_eq!(lues[0].cible, "ada@10.0.0.5:2222");
@@ -2472,9 +2472,9 @@ async fn le_journal_note_les_commandes_d_un_onglet_ssh_et_pas_d_une_console() {
     assert_eq!(journal_purger(90).unwrap(), 0, "le jour en cours reste");
 
     // L'export ne prend qu'un chemin absolu, et n'écrit que ce qui est noté.
-    assert!(ecrire_export(std::path::Path::new("relatif.txt"), 60).is_err());
+    assert!(ecrire_export(std::path::Path::new("relatif.txt"), &lues, 60).is_err());
     let sortie = dir.parent().unwrap().join("export-journal.txt");
-    ecrire_export(&sortie, 60).unwrap();
+    ecrire_export(&sortie, &lues, 60).unwrap();
     let texte = std::fs::read_to_string(&sortie).unwrap();
     assert!(
         texte.contains("prod-web (ada@10.0.0.5:2222) [1]  mysql -p•••• base"),

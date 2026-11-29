@@ -55,6 +55,11 @@ pub struct Entree {
     /// Le code de retour, si le shell distant l'a signalé (OSC 133).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// Le répertoire courant annoncé par le serveur (OSC 7), seulement pour
+    /// une commande tirée d'un journal de session ; masqué comme dans les
+    /// documents. Donnée non fiable, affichée telle quelle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// Une ligne du fichier : une commande, ou le code d'une commande précédente
@@ -262,6 +267,12 @@ fn fichiers(dir: &Path) -> Vec<(i64, PathBuf)> {
     v
 }
 
+/// Y a-t-il au moins un ancien fichier de journal dans `dir` ?
+#[must_use]
+pub fn existe_dans(dir: &Path) -> bool {
+    !fichiers(dir).is_empty()
+}
+
 /// Les commandes du journal de `dir`, de la plus récente à la plus ancienne,
 /// [`LECTURE_MAX`] au plus. Une ligne illisible (fichier tronqué par une
 /// coupure, retouché à la main) est sautée, pas fatale.
@@ -288,6 +299,7 @@ pub fn lire_dans(dir: &Path) -> Vec<Entree> {
                     cible: l.cible.unwrap_or_default(),
                     commande,
                     code: None,
+                    cwd: None,
                 });
             } else if let Some(code) = l.code {
                 if let Some(i) = ouvertes.remove(&l.s) {

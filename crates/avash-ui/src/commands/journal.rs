@@ -8,6 +8,8 @@
 //! des commandes passées en SSH.
 
 use super::SessionStore;
+use crate::journal_session::{repertoire_des_sessions, JournalSessions};
+use avash::journal::doc::commandes::{fusionner, lire_periode};
 use avash::journal_commandes as journal;
 use avash::Verrou as _;
 
@@ -69,11 +71,75 @@ pub fn journal_noter_code(
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Les commandes du journal, de la plus récente à la plus ancienne.
+/// Les commandes des anciens fichiers par jour, de la plus récente à la plus
+/// ancienne (déjà masquées à l'écriture).
+pub(crate) fn anciennes() -> Vec<journal::Entree> {
+    journal::repertoire().map_or_default(|d| journal::lire_dans(&d))
+}
+
+/// Les commandes de la fenêtre : les journaux de session des `jours` derniers
+/// jours (déchiffrés hors des fils asynchrones, rendus masqués, sans les
+/// commandes qui touchent un secret) et les anciens fichiers, fondus en une
+/// liste de la plus récente à la plus ancienne (conception 6.11).
+///
+/// Un journal de session indisponible (pas de clé, seconde instance) ne vide
+/// pas la fenêtre : les anciens fichiers restent lisibles. Aucune clé ne
+/// traverse : `cles_pour_documenter` reste dans le fil du journal.
+pub(crate) async fn fusionnees(
+    journal_sessions: &JournalSessions,
+    jours: u32,
+) -> Vec<journal::Entree> {
+    let anciennes = super::bloquant(|| Ok(anciennes()))
+        .await
+        .unwrap_or_default();
+    let Some(racine) = journal_sessions.racine().map(std::path::Path::to_owned) else {
+        return anciennes;
+    };
+    let Ok((jeu, provenance)) = journal_sessions.cles_pour_documenter().await else {
+        return anciennes;
+    };
+    let a = std::time::SystemTime::now();
+    let de = a
+        .checked_sub(std::time::Duration::from_secs(
+            u64::from(jours.clamp(1, journal::RETENTION_MAX_JOURS)) * 86_400,
+        ))
+        .unwrap_or(std::time::UNIX_EPOCH);
+    // Une heure de marge à l'avance : une session ouverte juste maintenant.
+    let a = a + std::time::Duration::from_secs(3_600);
+    let sessions = super::bloquant(move || {
+        let dir = repertoire_des_sessions(&racine, provenance);
+        lire_periode(&dir, &jeu, provenance, de, a).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .unwrap_or_default();
+    let de_secs = de
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    // Les anciens fichiers sont purgés par jour entier : seuls ceux de la
+    // période comptent, comme pour les sessions.
+    fusionner(
+        sessions,
+        anciennes.into_iter().filter(|e| e.t >= de_secs).collect(),
+    )
+}
+
+/// Les commandes du journal, de la plus récente à la plus ancienne : celles
+/// des journaux de session et des anciens fichiers des `jours` derniers jours.
+#[tauri::command]
+pub async fn journal_lister<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    jours: u32,
+) -> Vec<journal::Entree> {
+    use tauri::Manager as _;
+    fusionnees(&app.state::<JournalSessions>(), jours).await
+}
+
+/// Reste-t-il des anciens fichiers de journal ? L'interrupteur de l'ancien
+/// journal ne se montre que tant qu'il y en a (ou qu'il est allumé).
 #[must_use]
 #[tauri::command(async)]
-pub fn journal_lister() -> Vec<journal::Entree> {
-    journal::repertoire().map_or_default(|d| journal::lire_dans(&d))
+pub fn journal_anciens_fichiers() -> bool {
+    journal::repertoire().is_some_and(|d| journal::existe_dans(&d))
 }
 
 /// Efface les jours plus vieux que `jours` ; rend le nombre de fichiers
@@ -94,7 +160,9 @@ pub fn journal_purger(jours: u32) -> Result<usize, String> {
 pub async fn journal_exporter<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     decalage_minutes: i32,
+    jours: u32,
 ) -> Result<Option<String>, String> {
+    use tauri::Manager as _;
     use tauri_plugin_dialog::DialogExt as _;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -110,7 +178,9 @@ pub async fn journal_exporter<R: tauri::Runtime>(
     let Some(chemin) = choisi.and_then(|f| f.into_path().ok()) else {
         return Ok(None);
     };
-    super::bloquant(move || ecrire_export(&chemin, decalage_minutes))
+    // Ce que la fenêtre montre, ni plus ni moins : déjà masqué.
+    let entrees = fusionnees(&app.state::<JournalSessions>(), jours).await;
+    super::bloquant(move || ecrire_export(&chemin, &entrees, decalage_minutes))
         .await
         .map(Some)
 }
@@ -119,15 +189,15 @@ pub async fn journal_exporter<R: tauri::Runtime>(
 /// le chemin écrit. Séparé de la boîte de dialogue pour être testé.
 pub(crate) fn ecrire_export(
     chemin: &std::path::Path,
+    entrees: &[journal::Entree],
     decalage_minutes: i32,
 ) -> Result<String, String> {
     if !chemin.is_absolute() {
         return Err("Le chemin de l'export doit être absolu.".to_owned());
     }
-    let entrees = journal::repertoire().map_or_default(|d| journal::lire_dans(&d));
     avash::ecrire_atomiquement(
         chemin,
-        journal::en_texte(&entrees, decalage_minutes).as_bytes(),
+        journal::en_texte(entrees, decalage_minutes).as_bytes(),
     )
     .map_err(|e| e.to_string())?;
     Ok(chemin.display().to_string())
