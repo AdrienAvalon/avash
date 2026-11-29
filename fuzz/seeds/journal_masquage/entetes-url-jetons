@@ -1,5 +1,7 @@
 Authorization: Bearer abc
-remote https://u:p@h.fr/x
+remote http://a:b@h/x
 password: "ouvert
 eyJabc.eyJdef.ghi
-AKIAEEEEEEEEEEEEEEEE
+AKIA
+machine h login a password b
+h:5432:d:u:p
