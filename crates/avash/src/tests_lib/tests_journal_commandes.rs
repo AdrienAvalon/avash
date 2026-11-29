@@ -721,3 +721,46 @@ fn une_apostrophe_suivie_d_un_operateur_colle_ne_cache_pas_le_programme() {
         "it's down; retry"
     );
 }
+
+// ---------- Vague 3 de la revue finale de la phase 2 ----------
+
+/// Vague 3 : une ligne qui commence par un guillemet orphelin (la fin d'une
+/// vraie chaîne sur plusieurs lignes, ou un guillemet égaré du serveur)
+/// ouvrait une chaîne qui avalait le reste de la ligne, programme compris.
+#[test]
+fn un_guillemet_orphelin_en_tete_de_ligne_ne_cache_pas_la_commande() {
+    let curl = format!("'; curl -u {}", paire("bob", "{F}"));
+    let cas = [
+        "' && sshpass -p {F} ssh x",
+        "\" ; mysql -p{F}",
+        curl.as_str(),
+        "fin\"' && sshpass -p {F} ssh x",
+    ];
+    for c in cas {
+        for m in [
+            masquer_secrets(&avec(c)),
+            masquer_secrets_en_sortie(&avec(c)),
+        ] {
+            assert!(!m.contains(FAUX), "{c} → {m}");
+        }
+    }
+}
+
+/// Vague 3 : `ssh` recolle ses arguments et le shell distant relit le tout :
+/// `ssh h "my"'sql' -pX` exécute `mysql -pX`.
+#[test]
+fn les_mots_de_ssh_hors_guillemets_se_relisent_comme_le_shell_distant() {
+    let cas = [
+        "ssh h \"my\"'sql' -p{F}",
+        "ssh -p 2222 -i ~/.ssh/k h 'echo a; mysql' -p{F}",
+    ];
+    for c in cas {
+        let m = masquer_secrets(&avec(c));
+        assert!(!m.contains(FAUX), "{c} → {m}");
+    }
+    // Rien à cacher : la commande reste lisible.
+    assert_eq!(
+        masquer_secrets("ssh h 'uptime; df -h' /srv"),
+        "ssh h 'uptime; df -h' /srv"
+    );
+}

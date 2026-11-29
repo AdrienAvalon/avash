@@ -92,6 +92,25 @@ enum Source {
 }
 
 impl SessionAuJournal {
+    /// Une session éphémère (`fichier`) aux dates choisies : les tests de
+    /// l'arrêt anticipé du journal des commandes (l'index date la clôture à
+    /// l'horloge murale, qu'un test ne choisit pas).
+    #[cfg(test)]
+    pub(crate) fn pour_test(
+        id: &str,
+        fichier: PathBuf,
+        ouverture: SystemTime,
+        fermee: Option<SystemTime>,
+    ) -> Self {
+        SessionAuJournal {
+            id: id.to_owned(),
+            ouverture,
+            fermee,
+            octets: 0,
+            source: Source::Ephemere(fichier),
+        }
+    }
+
     /// Déchiffre la session, une fois : l'état et les événements viennent de
     /// la même relecture. Un fichier qui ne se relit pas (manquant, en-tête
     /// illisible) rend une session vide, avec l'état qui le dit.

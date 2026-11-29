@@ -829,7 +829,25 @@ vague 2). Un mot de passe à espaces **sans** guillemets n'est pas couvert :
 pour le shell comme pour le lecteur, ses mots suivants sont d'autres mots.
 Le coût assumé : après une ligne pleine masquée, le premier mot de la ligne
 suivante part (un JSON compact, toute la ligne), et une valeur secrète entre
-guillemets jamais fermée emporte les lignes qui suivent jusqu'au guillemet. Le texte que le serveur affiche (sortie, répertoire
+guillemets jamais fermée emporte les lignes qui suivent jusqu'au guillemet.
+
+Les vagues 2 et 3 ajoutent, sans les ranger parmi les limites : une ligne
+qui commence par un guillemet orphelin (fin d'une chaîne sur plusieurs
+lignes, guillemet égaré) se lit aussi guillemets blanchis ; les mots d'une
+commande `ssh` recollés par le shell distant (`ssh h "my"'sql' -p…`) se
+relisent ensemble ; une chaîne n'est poursuivie sur la ligne suivante
+qu'après un lanceur, après la valeur secrète entre guillemets elle-même ou
+au bout d'une ligne pleine, jamais pour une apostrophe de prose.
+
+**Limites connues, non corrigées** (rares, écrites pour qu'on ne les
+croie pas couvertes) : un espace échappé dans un mot de `ssh`
+(`ssh h mysql\ -p…`) ; les échappements hexadécimaux ou octaux de `$'…'`
+(`\x20`), les chaînes `$"…"` et le contenu des accents graves ; une chaîne
+passée à `watch`, `tmux`, `screen`, `echo` ou un autre programme qui
+n'exécute pas forcément ce qu'on lui donne ; une sortie qui cite une
+commande sans lanceur (`Error: can't run "mysql -p…"`) ; un mot de passe
+d'URL qui contient un `@`, un `/` ou un `"` non encodés ; un mot de passe de
+`htpasswd -b` qui contient un opérateur du shell sans guillemets. Le texte que le serveur affiche (sortie, répertoire
 annoncé par OSC 7) n'est pas fiable : un serveur hostile peut cacher ou
 déguiser ce qu'il veut, et le répertoire n'est jamais employé comme chemin
 local, seulement affiché. Le masquage en fait trop plutôt que pas assez

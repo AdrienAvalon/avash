@@ -441,9 +441,12 @@ describe("fenêtre « Générer une doc »", () => {
     // complète sans arrêter la précédente.
     await ouvrir();
     await jd.chargerSessions();
-    const demandes = (appels("journal_doc_sessions") as { demande: number }[]).map((a) => a.demande);
+    const demandes = appels("journal_doc_sessions") as { page: number; demande: number }[];
     expect(demandes).toHaveLength(2);
-    expect(demandes[1]).toBeGreaterThan(demandes[0]);
+    expect(demandes[1].demande).toBeGreaterThan(demandes[0].demande);
+    // Vague 3 : un compteur propre à la page, pas l'horloge, et la même page.
+    expect(demandes[1].demande).toBeLessThan(1_000_000);
+    expect(demandes[1].page).toBe(demandes[0].page);
   });
 
   it("une session ouverte dans un onglet se dit « en cours », pas tronquée", async () => {

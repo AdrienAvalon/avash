@@ -13,7 +13,6 @@ use avash::journal::doc::commandes::{fusionner, lire_periode_annulable};
 use avash::journal::doc::lecture::LECTURE_ANNULEE;
 use avash::journal_commandes as journal;
 use avash::Verrou as _;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 fn repertoire() -> Result<std::path::PathBuf, String> {
     journal::repertoire().ok_or_else(|| "répertoire de configuration introuvable".to_owned())
@@ -91,25 +90,38 @@ pub struct FenetreCommandes {
 }
 
 /// Une lecture longue que la page peut remplacer : la page numérote ses
-/// demandes (un compteur parti de l'heure de son chargement, qui croît donc
-/// aussi d'un rechargement à l'autre), le plus grand numéro vu gagne, et
-/// une lecture dépassée s'arrête à la session suivante au lieu de
-/// déchiffrer pour rien (revue finale de la phase 2 : rouvrir la fenêtre ou
-/// changer de période empilait les lectures). Le plus grand numéro, pas la
-/// dernière arrivée : deux demandes qui se croisent sur le fil ne doivent
-/// pas laisser la plus ancienne gagner (vague 2).
+/// demandes (un compteur propre à son chargement) et se désigne par un
+/// identifiant tiré au chargement. Pour une même page, le plus grand numéro
+/// vu gagne ; une autre page (rechargement) remplace la précédente. Une
+/// lecture dépassée s'arrête à la session suivante au lieu de déchiffrer
+/// pour rien (revue finale de la phase 2). Vague 3 : la page numérotait
+/// depuis son horloge, et une horloge qui recule rendait toute demande
+/// périmée ; l'identifiant de page s'en passe.
 pub(crate) fn suivre_demande(
-    compteur: &'static AtomicU64,
+    suivi: &'static std::sync::Mutex<(u64, u64)>,
+    page: Option<u64>,
     numero: Option<u64>,
 ) -> impl Fn() -> bool + Send + Sync + 'static {
-    if let Some(n) = numero {
-        compteur.fetch_max(n, Ordering::SeqCst);
+    use avash::Verrou as _;
+    let cle = page.zip(numero);
+    if let Some((p, n)) = cle {
+        let mut g = suivi.verrou();
+        if g.0 == p {
+            g.1 = g.1.max(n);
+        } else {
+            *g = (p, n);
+        }
     }
-    move || numero.is_none_or(|n| compteur.load(Ordering::SeqCst) <= n)
+    move || {
+        cle.is_none_or(|(p, n)| {
+            let g = suivi.verrou();
+            g.0 == p && g.1 <= n
+        })
+    }
 }
 
 /// La dernière demande de la fenêtre du journal des commandes.
-static DEMANDE_COMMANDES: AtomicU64 = AtomicU64::new(0);
+static DEMANDE_COMMANDES: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
 
 /// Les commandes de la fenêtre : les journaux de session des `jours` derniers
 /// jours (déchiffrés hors des fils asynchrones, rendus masqués, sans les
@@ -123,9 +135,10 @@ static DEMANDE_COMMANDES: AtomicU64 = AtomicU64::new(0);
 pub(crate) async fn fusionnees(
     journal_sessions: &JournalSessions,
     jours: u32,
+    page: Option<u64>,
     demande: Option<u64>,
 ) -> FenetreCommandes {
-    let continuer = suivre_demande(&DEMANDE_COMMANDES, demande);
+    let continuer = suivre_demande(&DEMANDE_COMMANDES, page, demande);
     let anciennes = super::bloquant(|| Ok(anciennes()))
         .await
         .unwrap_or_default();
@@ -192,10 +205,11 @@ async fn lire_sessions(
 pub async fn journal_lister<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     jours: u32,
+    page: Option<u64>,
     demande: Option<u64>,
 ) -> FenetreCommandes {
     use tauri::Manager as _;
-    fusionnees(&app.state::<JournalSessions>(), jours, demande).await
+    fusionnees(&app.state::<JournalSessions>(), jours, page, demande).await
 }
 
 /// Reste-t-il des anciens fichiers de journal ? L'interrupteur de l'ancien
@@ -243,7 +257,7 @@ pub async fn journal_exporter<R: tauri::Runtime>(
         return Ok(None);
     };
     // Ce que la fenêtre montre, ni plus ni moins : déjà masqué.
-    let entrees = fusionnees(&app.state::<JournalSessions>(), jours, None)
+    let entrees = fusionnees(&app.state::<JournalSessions>(), jours, None, None)
         .await
         .entrees;
     super::bloquant(move || ecrire_export(&chemin, &entrees, decalage_minutes))
@@ -296,14 +310,18 @@ mod tests_demande {
     fn la_plus_recente_demande_gagne_meme_arrivee_la_premiere() {
         // Vague 2 de la revue finale : la dernière arrivée gagnait ; deux
         // demandes croisées sur le fil laissaient gagner la plus ancienne.
-        static C: AtomicU64 = AtomicU64::new(0);
-        let recente = suivre_demande(&C, Some(20));
-        let ancienne = suivre_demande(&C, Some(10));
+        // Vague 3 : une autre page (rechargement) repart de zéro sans que ses
+        // demandes passent pour périmées.
+        static C: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+        let recente = suivre_demande(&C, Some(7), Some(20));
+        let ancienne = suivre_demande(&C, Some(7), Some(10));
         assert!(recente());
         assert!(!ancienne());
-        let sans = suivre_demande(&C, None);
+        let sans = suivre_demande(&C, None, None);
         assert!(sans());
-        let suivante = suivre_demande(&C, Some(21));
-        assert!(suivante() && !recente());
+        let rechargee = suivre_demande(&C, Some(9), Some(1));
+        assert!(rechargee() && !recente());
+        let suivante = suivre_demande(&C, Some(9), Some(2));
+        assert!(suivante() && !rechargee());
     }
 }

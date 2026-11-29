@@ -40,7 +40,6 @@ use avash::journal::doc::sortie::{assainir_nom, ecrire_audit, ecrire_dossier, no
 use avash::journal::{reglages, Etat};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager as _, Runtime};
 use zeroize::Zeroizing;
@@ -263,7 +262,7 @@ fn auteur_systeme() -> String {
 const RETOUR_MAX: Duration = Duration::from_hours(30 * 24);
 
 /// La dernière demande de liste de la fenêtre « Générer une doc ».
-static DEMANDE_SESSIONS: AtomicU64 = AtomicU64::new(0);
+static DEMANDE_SESSIONS: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
 
 /// Les sessions qui recouvrent `[de_ms, a_ms]`.
 #[cfg(test)]
@@ -281,13 +280,17 @@ pub(crate) async fn sessions_de_avec(
     journal: &JournalSessions,
     de_ms: u64,
     a_ms: u64,
-    demande: Option<u64>,
+    demande: Option<(u64, u64)>,
     en_cours: impl FnOnce() -> HashSet<String> + Send + 'static,
 ) -> Result<SessionsDoc, String> {
     if de_ms > a_ms {
         return Err(PERIODE_INVERSEE.to_owned());
     }
-    let continuer = super::journal::suivre_demande(&DEMANDE_SESSIONS, demande);
+    let continuer = super::journal::suivre_demande(
+        &DEMANDE_SESSIONS,
+        demande.map(|d| d.0),
+        demande.map(|d| d.1),
+    );
     let dir = racine(journal)?;
     let attente = journal.cles_pour_documenter();
     let (jeu, provenance) = attente.await?;
@@ -419,8 +422,10 @@ pub async fn journal_doc_sessions<R: Runtime>(
     app: AppHandle<R>,
     de_ms: u64,
     a_ms: u64,
+    page: Option<u64>,
     demande: Option<u64>,
 ) -> Result<SessionsDoc, String> {
+    let demande = page.zip(demande);
     let h = app.clone();
     let en_cours = move || sessions_en_cours(&h);
     sessions_de_avec(
