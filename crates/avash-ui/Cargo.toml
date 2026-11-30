@@ -71,7 +71,7 @@ pageant = "0.2"
 # moteur de rendu arrêté (audit du 27 novembre 2026, WI-1 et WI-12). Mêmes
 # versions que celles de wry, déjà dans le graphe : rien de nouveau n'entre.
 webview2-com = "0.39"
-windows-core = "0.62"
+windows-core = "0.100"
 
 [dev-dependencies]
 # Moteur d'exécution factice de Tauri : de quoi construire un `State` et un
