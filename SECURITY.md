@@ -736,7 +736,11 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   saisie, le texte est dessiné ailleurs (barre d'état, message du noyau) et
   n'est jamais un écho. Ce qui manque à gauche d'une colonne est comblé par
   des NUL, qu'aucune frappe ne produit. Seul du texte dessiné par le serveur
-  après le positionnement peut finir la ligne : un code tapé sans écho, ou
+  **depuis le début de la saisie** peut finir la ligne, en écho direct comme
+  en écho tardif (revue de sécurité de la 0.18.1 : un positionnement par
+  colonne gardait à gauche du curseur une invite qui montrait déjà le code,
+  « Code 4242 : », et un `4242` tapé sans écho passait pour son écho) ; un
+  code tapé sans écho, ou
   en étoiles (`Read-Host -AsSecureString`), reste un secret, invite connue
   ou non (vérifié sur des sessions ConPTY enregistrées, PowerShell 5.1 et
   cmd.exe) ;
@@ -759,8 +763,12 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   l'écran alterné montre n'entre dans aucun document (la commande est
   résumée, « Application plein écran »), sa ligne est close quand l'écran
   alterné est rendu, et aucune commande n'y est notée qui pourrait être la
-  sienne. Un serveur peut annoncer l'écran alterné à tort, mais il reçoit
-  déjà tout ce qui est tapé ;
+  sienne. Le modèle suit l'écran alterné avec le même analyseur que le
+  détecteur, d'une sortie à l'autre : une bascule coupée entre deux blocs
+  (`ESC [ ? 10` puis `49 l`) ne les fait plus diverger, ce qui accordait
+  l'exception à un secret tapé au shell après la sortie de l'écran alterné.
+  Un serveur peut annoncer l'écran alterné à tort, mais il reçoit déjà tout
+  ce qui est tapé ;
 - **la ligne qu'un CR a quittée** ne revient (fish, `CR` puis `CSI n C`)
   que si l'avance suit le CR immédiatement, si rien ne l'a effacée entre
   les deux (`CSI K`, positionnement absolu), et si elle portait, à gauche

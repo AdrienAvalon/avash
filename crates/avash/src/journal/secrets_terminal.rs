@@ -425,6 +425,41 @@ impl Echappement {
     }
 }
 
+/// L'écran alterné suivi sur la sortie comme le fait le détecteur, avec le
+/// même analyseur d'échappement, conservé d'un `out` à l'autre : le modèle
+/// des documents s'en sert pour clore les lignes et accorder l'exception de
+/// sa règle 4. Revue de sécurité de d9b338c : le modèle cherchait la bascule
+/// `out` par `out`, sans état, et une séquence coupée entre deux `out`
+/// (`ESC [ ? 10` puis `49 l`) le laissait croire l'écran alterné tenu quand
+/// le détecteur l'avait vu rendu : l'exception était accordée à tort.
+#[derive(Debug, Default)]
+pub(crate) struct SuiviEcranAlterne {
+    esc: Echappement,
+    pris: bool,
+}
+
+impl SuiviEcranAlterne {
+    /// Lit un bloc de sortie ; `true` si l'écran alterné a été pris ou rendu
+    /// au moins une fois (là où le détecteur tranche la ligne ouverte).
+    pub(crate) fn sortie(&mut self, data: &str) -> bool {
+        let mut bascule = false;
+        for c in data.chars() {
+            if let Pas::EcranAlterne(entre) = self.esc.avance(c) {
+                if entre != self.pris {
+                    self.pris = entre;
+                    bascule = true;
+                }
+            }
+        }
+        bascule
+    }
+
+    /// L'écran alterné est-il tenu après ce qui a été lu ?
+    pub(crate) fn pris(&self) -> bool {
+        self.pris
+    }
+}
+
 /// Ligne validée sans écho ni invite : le verdict attend la suite.
 #[derive(Debug)]
 struct EnAttente {
@@ -474,6 +509,13 @@ pub struct DetecteurSecrets {
     frais: Option<usize>,
     /// `frais` de la ligne qu'un CR a mise dans `avant_cr`.
     avant_cr_frais: Option<usize>,
+    /// Nombre de caractères en tête de `affichage` affichés **avant** le
+    /// début de la saisie en cours : ils ne peuvent pas être l'écho de ce qui
+    /// est tapé (voir `est_echo_de_la_saisie`). Revue de sécurité de
+    /// d9b338c : un positionnement par colonne gardait un tel texte.
+    ancien: usize,
+    /// `ancien` de la ligne qu'un CR a mise dans `avant_cr`.
+    avant_cr_ancien: usize,
     /// Le dernier élément de sortie est un CR qui a rempli `avant_cr` : seule
     /// une avance `CSI n C` qui le suit immédiatement restaure la ligne.
     juste_apres_cr: bool,
@@ -591,6 +633,7 @@ impl DetecteurSecrets {
                     if !self.affichage.is_empty() {
                         self.avant_cr = std::mem::take(&mut self.affichage);
                         self.avant_cr_frais = self.frais.take();
+                        self.avant_cr_ancien = std::mem::take(&mut self.ancien);
                         self.juste_apres_cr = true;
                     }
                 }
@@ -604,8 +647,14 @@ impl DetecteurSecrets {
                 c => self.afficher(c),
             }
         }
-        // Le texte tapé et l'invite sont réévalués à chaque bloc : l'invite
-        // peut arriver après les frappes (saisie en avance).
+        plages.extend(self.apres_un_bloc());
+        plages
+    }
+
+    /// Fin d'un bloc de sortie : le texte tapé et l'invite sont réévalués à
+    /// chaque bloc (l'invite peut arriver après les frappes : saisie en
+    /// avance), et les lignes en attente tranchées au-delà de 4 Kio.
+    fn apres_un_bloc(&mut self) -> Vec<PlageSecrete> {
         self.evaluer_echo();
         if self.nb_tapes > 0
             && !self.invite_vue
@@ -617,9 +666,9 @@ impl DetecteurSecrets {
         if !self.en_attente.is_empty()
             && self.apres_taille + self.affichage.len() >= APRES_ENTREE_MAX
         {
-            plages.extend(self.trancher_en_attente());
+            return self.trancher_en_attente();
         }
-        plages
+        Vec::new()
     }
 
     /// Une application plein écran prend (`entre`) ou rend l'écran alterné.
@@ -657,6 +706,8 @@ impl DetecteurSecrets {
         self.avant_repli.clear();
         self.frais = None;
         self.avant_cr_frais = None;
+        self.ancien = 0;
+        self.avant_cr_ancien = 0;
         self.juste_apres_cr = false;
         self.rangee = None;
         self.deplace = false;
@@ -834,7 +885,9 @@ impl DetecteurSecrets {
             while !self.affichage.is_char_boundary(coupe) {
                 coupe += 1;
             }
+            let partis = self.affichage[..coupe].chars().count();
             self.affichage.drain(..coupe);
+            self.ancien = self.ancien.saturating_sub(partis);
             // Le début frais a pu partir avec la tête : la queue gardée est
             // tout entière comptée fraîche (de quoi restaurer, pas blanchir).
             if self.frais.is_some() {
@@ -875,6 +928,7 @@ impl DetecteurSecrets {
         }
         self.affichage = ligne;
         self.frais = self.avant_cr_frais.take();
+        self.ancien = std::mem::take(&mut self.avant_cr_ancien).min(n);
     }
 
     /// Ramène la ligne affichée à `colonne` (depuis 1) : ce qui est à droite
@@ -890,6 +944,10 @@ impl DetecteurSecrets {
                 if self.frais.is_some_and(|f| f >= voulu) {
                     self.frais = None;
                 }
+                // Ce qui reste à gauche garde son âge : affiché avant la
+                // saisie, il ne devient pas un écho parce que le curseur y
+                // revient (revue de sécurité de d9b338c).
+                self.ancien = self.ancien.min(voulu);
                 return;
             }
             nb += 1;
@@ -978,6 +1036,7 @@ impl DetecteurSecrets {
                 break;
             }
         }
+        self.ancien = self.ancien.min(self.affichage.chars().count());
     }
 
     /// LF dans la sortie : la ligne affichée (ou celle qu'un CR vient de
@@ -985,12 +1044,14 @@ impl DetecteurSecrets {
     fn clore_ligne_affichee(&mut self) {
         self.frais = None;
         self.avant_cr_frais = None;
+        let ancien = std::mem::take(&mut self.ancien);
+        let avant_cr_ancien = std::mem::take(&mut self.avant_cr_ancien);
         let ligne = std::mem::take(&mut self.affichage);
         let ligne = if ligne.is_empty() {
-            std::mem::take(&mut self.avant_cr)
+            sans_l_ancien(std::mem::take(&mut self.avant_cr), avant_cr_ancien)
         } else {
             self.avant_cr.clear();
-            ligne
+            sans_l_ancien(ligne, ancien)
         };
         if ligne.is_empty() {
             return;
@@ -1009,11 +1070,17 @@ impl DetecteurSecrets {
     }
 
     /// La ligne affichée se termine-t-elle par le texte tapé (non vide) ?
+    ///
+    /// Le texte qui finit la ligne doit avoir été dessiné depuis le début de
+    /// la saisie : ce qui était affiché avant (une invite qui montre déjà le
+    /// code, gardée par un positionnement ou un recul) n'est pas un écho.
     fn est_echo_de_la_saisie(&self) -> bool {
         texte_comparable(&self.edite, self.edite_tronque).is_some_and(|tape| {
             let affiche = self.affichage.trim_end();
-            affiche.ends_with(tape)
-                || (!self.avant_repli.is_empty()
+            (affiche.ends_with(tape)
+                && affiche.chars().count() - tape.chars().count() >= self.ancien)
+                || (self.ancien == 0
+                    && !self.avant_repli.is_empty()
                     && tape.len() > affiche.len()
                     && tape.ends_with(affiche)
                     && self
@@ -1075,6 +1142,9 @@ impl DetecteurSecrets {
             // `|=` : une invite vue plus tôt sur la ligne (avant un
             // effacement qui a clos une plage) vaut pour la suite.
             self.invite_vue |= invite_de_mot_de_passe(&self.affichage);
+            // Tout ce qui est affiché jusqu'ici l'a été avant la saisie.
+            self.ancien = self.affichage.chars().count();
+            self.avant_cr_ancien = self.avant_cr.chars().count();
             self.debut = Some((seq, debut_car));
             self.octets_avant_evenement = 0;
         }
@@ -1159,9 +1229,10 @@ impl DetecteurSecrets {
         }
         let mut lignes = std::mem::take(&mut self.lignes_apres);
         self.apres_taille = 0;
-        // La ligne courante compte au moment du verdict.
+        // La ligne courante compte au moment du verdict, sans ce qu'elle
+        // affichait avant la saisie.
         if !self.affichage.is_empty() {
-            lignes.push(self.affichage.clone());
+            lignes.push(sans_l_ancien(self.affichage.clone(), self.ancien));
         }
         // Ancrage : l'écho de chaque ligne est la première ligne non vide qui
         // suit l'écho précédent ; aucune recherche plus loin.
@@ -1187,6 +1258,23 @@ impl DetecteurSecrets {
         self.en_attente.shrink_to(EN_ATTENTE_GARDEES);
         secrets
     }
+}
+
+/// `ligne` dont les `ancien` premiers caractères, affichés avant le début de
+/// la saisie, sont remplacés par des NUL : ils ne finissent plus un écho
+/// tardif (règle 3), mais la ligne reste une ligne non vide pour l'ancrage.
+/// Revue de sécurité de d9b338c : une invite qui montrait déjà le code
+/// (« Code 4242 : »), coupée par un positionnement, blanchissait à l'Entrée
+/// le code tapé sans écho.
+fn sans_l_ancien(ligne: String, ancien: usize) -> String {
+    if ancien == 0 {
+        return ligne;
+    }
+    ligne
+        .chars()
+        .enumerate()
+        .map(|(i, c)| if i < ancien { '\0' } else { c })
+        .collect()
 }
 
 /// Texte tapé à comparer à l'écho, sans les espaces de fin ; `None` si
@@ -2895,5 +2983,57 @@ mod tests {
             ("o", "\r\n"),
         ]);
         assert_eq!(plages.len(), 1, "{plages:?}");
+    }
+
+    /// Revue de sécurité automatique de d9b338c : un positionnement par
+    /// colonne (`CSI n G`, `CSI l;c H`) gardait à gauche du curseur un texte
+    /// affiché **avant** la saisie ; un code tapé sans écho qui finissait ce
+    /// texte passait pour un écho. Seul du texte dessiné depuis le début de
+    /// la saisie peut maintenant la blanchir.
+    #[test]
+    fn un_positionnement_ne_blanchit_pas_un_texte_affiche_avant_la_saisie() {
+        let cas: [&[(&str, &str)]; 3] = [
+            &[
+                ("o", "Code 4242 : "),
+                ("i", "4242"),
+                ("o", "\x1b[10G"),
+                ("i", "\r"),
+            ],
+            &[
+                ("o", "\x1b[5;1HCode 4242 : "),
+                ("i", "4242"),
+                ("o", "\x1b[?25l\x1b[5;10H\x1b[?25h"),
+                ("i", "\r"),
+            ],
+            &[
+                ("o", "\x1b[5;1HCode 4242 : "),
+                ("i", "42"),
+                ("i", "42"),
+                ("o", "\x1b[5;10H"),
+                ("i", "\r"),
+            ],
+        ];
+        for pas in cas {
+            let mut d = DetecteurSecrets::new();
+            let plages = tout(&mut d, pas);
+            assert_eq!(plages.len(), 1, "{pas:?} : {plages:?}");
+            assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+        }
+        // Le prompt affiché avant ne gêne pas l'écho : repeint après la
+        // frappe, il blanchit.
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "\x1b[5;1HPS> "),
+                ("i", "l"),
+                ("o", "\x1b[5;5Hl"),
+                ("i", "s"),
+                ("o", "\x1b[5;5Hls"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ],
+        );
+        assert_eq!(plages, vec![]);
     }
 }

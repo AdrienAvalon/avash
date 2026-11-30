@@ -132,7 +132,7 @@
 use super::super::export_asciicast::est_une_perte;
 use super::super::secrets_terminal::{
     est_signalement_de_focus, longueur_reponse_terminal, longueur_sequence_entree,
-    DetecteurSecrets, PlageSecrete,
+    DetecteurSecrets, PlageSecrete, SuiviEcranAlterne,
 };
 use super::super::{Evenement, OrigineSecret};
 use super::couleurs::{a_du_style, Style};
@@ -834,7 +834,7 @@ fn plages_unies(evenements: &[Evenement]) -> Vec<PlageSecrete> {
 /// Les `in` de la session, à leur rang.
 fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
     let mut invite = false;
-    let mut alterne = false;
+    let mut ecran = SuiviEcranAlterne::default();
     let mut entrees: Vec<Entree<'_>> = evenements
         .iter()
         .enumerate()
@@ -846,14 +846,12 @@ fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
                 paste: *paste,
                 fins: Vec::new(),
                 apres_invite: std::mem::take(&mut invite),
-                dans_alterne: alterne,
+                dans_alterne: ecran.pris(),
             }),
             Evenement::Out { data, .. } => {
                 invite |= porte_une_invite(data);
-                if let Some(pris) = bascule_ecran_alterne(data) {
-                    invite |= pris != alterne;
-                    alterne = pris;
-                }
+                // Le même analyseur que le détecteur, à travers les `out`.
+                invite |= ecran.sortie(data);
                 None
             }
             _ => None,
@@ -861,27 +859,6 @@ fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
         .collect();
     marquer_fins_de_ligne(&mut entrees);
     entrees
-}
-
-/// L'état de l'écran alterné après cette sortie, si elle le prend
-/// (`CSI ? 1049 h`, `1047`, `47`) ou le rend (`l`) : la dernière bascule
-/// compte. Une séquence coupée entre deux `out` n'est pas vue : la ligne
-/// continue, ce qui ne peut que marquer davantage.
-fn bascule_ecran_alterne(data: &str) -> Option<bool> {
-    let mut etat = None;
-    for (i, motif) in data.match_indices("\x1b[?") {
-        let reste = &data.as_bytes()[i + motif.len()..];
-        for n in [&b"1049"[..], b"1047", b"47"] {
-            if let Some(apres) = reste.strip_prefix(n) {
-                match apres.first() {
-                    Some(b'h') => etat = Some(true),
-                    Some(b'l') => etat = Some(false),
-                    _ => {}
-                }
-            }
-        }
-    }
-    etat
 }
 
 /// La sortie porte-t-elle un marqueur d'invite ou de fin de commande (OSC
