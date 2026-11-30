@@ -170,6 +170,11 @@ export class CapteurCommandes {
   /** Une fin (`D`) est venue sans `C` derrière des lignes lues : son code,
    *  `null` s'il n'était pas lisible, `undefined` sans fin en suspens. */
   private finSansC: number | null | undefined = undefined;
+  /** Avec les marqueurs OSC 133, la première ligne de la commande en cours a
+   *  été écartée pour son espace de tête : ses lignes suivantes le sont aussi,
+   *  jusqu'au `C`, `A` ou `D` qui suit, ou Ctrl+C (revue de sécurité
+   *  automatique de la 0.18.1 : elles étaient notées à son `C`). */
+  private ligneEcartee = false;
   private readonly abonnements: { dispose(): void }[] = [];
 
   constructor(
@@ -246,6 +251,7 @@ export class CapteurCommandes {
       // Les lignes déjà lues d'une commande de plusieurs lignes partent avec
       // elle : Ctrl+C à l'invite de suite abandonne le tout.
       this.suite = [];
+      this.ligneEcartee = false;
       return;
     }
     if (!this.debut && !this.invite) this.debut = this.ici();
@@ -300,6 +306,9 @@ export class CapteurCommandes {
     // La ligne validée attend peut-être encore sa lecture : le marqueur est lu
     // dans la même écriture que ce qui la suit, avant `onWriteParsed`.
     if (genre !== "C" && this.attente && !this.enCommande) this.verifierAttente(true);
+    // La commande écartée finit à une invite ou à une fin (après la lecture
+    // de sa dernière ligne, juste au-dessus), ou à son lancement (plus bas).
+    if (genre === "A" || genre === "D") this.ligneEcartee = false;
     if (genre === "D" && !this.enCommande && this.suite.length > 0) {
       // Une fin sans `C` après des lignes lues : erreur de syntaxe (la
       // commande ne part pas), ou bash qui redessine son invite (PS1 porte
@@ -339,6 +348,7 @@ export class CapteurCommandes {
       // automatique de la PR #113).
       if (this.attente) this.verifierAttente(true);
       this.finSansC = undefined;
+      this.ligneEcartee = false;
       this.noterSuite();
       liberer(this.invite);
       this.invite = null;
@@ -432,6 +442,8 @@ export class CapteurCommandes {
     this.compter(attendu !== null ? "lu-par-frappes" : "lu-a-l-ecran");
     if (commande === null) this.compter("non-retrouvee");
     if (commande === null) return;
+    // La suite d'une commande écartée pour son espace de tête l'est aussi.
+    if (this.ligneEcartee && this.oscComplet && !this.enCommande) return;
     // Les lignes suivantes d'une commande commencée gardent leurs espaces de
     // tête (corps d'un here-doc indenté).
     if (this.oscComplet && !this.enCommande && this.suite.length > 0) {
@@ -440,7 +452,12 @@ export class CapteurCommandes {
     }
     // Une ligne qui commence par une espace ne laisse pas de trace : le cœur la
     // refuse aussi, mais elle n'a pas à quitter la page.
-    if (/^\s/.test(commande) || commande.trim() === "") return;
+    if (/^\s/.test(commande) || commande.trim() === "") {
+      // Avec les marqueurs, la ligne peut être la première d'une commande de
+      // plusieurs lignes : les suivantes partent avec elle.
+      if (this.oscComplet && !this.enCommande && /^\s/.test(commande)) this.ligneEcartee = true;
+      return;
+    }
     // Avec les marqueurs OSC 133, la commande attend son `C` : c'est peut-être
     // la première ligne d'une commande de plusieurs lignes.
     if (this.oscComplet && !this.enCommande) {
