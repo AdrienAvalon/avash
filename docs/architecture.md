@@ -389,9 +389,15 @@ sélection de plus de 64 Mio de journal, et la classification tant que le
 réglage natif (`classification_activee`, `journal.yaml`) est éteint, puis
 ouvre la boîte native (dossier, ou archive `.zip` pour l'audit). La suite
 bout en bout remplace la boîte du dossier par `AVASH_E2E_DOSSIER_DOC`
-(jamais pour l'audit ; voir `SECURITY.md`). Trois cibles de fuzzing
-couvrent la chaîne : `journal_doc_etapes` (le modèle), `journal_masquage`
-et `journal_doc_rendu`.
+(jamais pour l'audit ; voir `SECURITY.md`). Quatre cibles de fuzzing
+couvrent la chaîne : `journal_doc_etapes` (le modèle), `journal_masquage`,
+`journal_doc_rendu` et `journal_couleurs` (les styles SGR gardés par le
+modèle et leur rendu HTML, 0.18.1). Les sessions enregistrées dans de vrais
+shells (`crates/avash/src/journal/doc/rejeux/`, par
+`scripts/enregistrer-rejeu.py`) passent d'abord dans le vrai capteur du
+front (`web/journal-rejeux.dom.test.ts`), qui y place les `cmd` et les
+codes qu'il note, puis dans le modèle (`tests_rejeux.rs`,
+`tests_corpus.rs`).
 
 ## Choix techniques notables
 

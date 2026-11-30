@@ -589,6 +589,8 @@ fn etape(t: u64, commande: Option<&str>, sortie: &[&str]) -> Etape {
         cwd: None,
         code: Some(0),
         sortie: sortie.iter().map(|&l| l.to_owned()).collect(),
+        couleurs: Vec::new(),
+        plein_ecran: false,
         repere: None,
         collage: false,
         retiree_secret: false,

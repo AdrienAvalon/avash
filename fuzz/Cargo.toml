@@ -120,6 +120,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "journal_couleurs"
+path = "fuzz_targets/journal_couleurs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "clearcodec"
 path = "fuzz_targets/clearcodec.rs"
 test = false

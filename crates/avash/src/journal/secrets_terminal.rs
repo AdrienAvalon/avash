@@ -158,6 +158,14 @@ enum Pas {
     Droite(usize),
     /// Positionnement absolu du curseur (`CSI H`, `f`, `d`, `G`).
     Absolu,
+    /// Entrée (`true`) ou sortie de l'écran alterné des applications plein
+    /// écran (`CSI ? 1049 h`, `1047`, `47` ; `l` pour en sortir).
+    EcranAlterne(bool),
+    /// Une invite du shell ou la fin d'une commande (OSC 133 `A`, `B` ou
+    /// `D`, intégration du shell).
+    Invite,
+    /// Une commande part (OSC 133 `C`) : fish y joint sa ligne de commande.
+    Lancee,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -178,7 +186,7 @@ enum Etat {
 }
 
 /// Analyseur de séquences d'échappement, conservé d'un bloc à l'autre.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Echappement {
     etat: Etat,
     /// Premier paramètre numérique de la CSI en cours.
@@ -187,9 +195,67 @@ struct Echappement {
     /// intermédiaire : `ESC[s` et `ESC[u` ne valent sauvegarde et restauration
     /// que nus.
     decoree: bool,
+    /// La CSI porte le préfixe privé `?` (modes DEC).
+    prive: bool,
+    /// Le contenu de la chaîne OSC en cours (de quoi y lire `133;X` et la
+    /// ligne de commande que fish joint à `C`), borné à `OSC_MAX` ; `None`
+    /// pour une autre chaîne ou une OSC trop longue.
+    osc: Option<Vec<u8>>,
 }
 
+/// Ce qu'on garde au plus d'une chaîne OSC : la ligne de commande que fish
+/// joint au marqueur `C`, encodée en URL.
+const OSC_MAX: usize = 3 * LIGNE_MAX;
+
 impl Echappement {
+    /// La chaîne OSC qui se termine est-elle un marqueur `133;A`, `133;B` ou
+    /// `133;D` (seul ou suivi de `;…`), ou le `133;C` de fish qui porte la
+    /// ligne de commande lancée (`cmdline_url=`, voir `ligne_lancee`) ?
+    fn fin_de_chaine(&mut self) -> Pas {
+        let Some(osc) = &self.osc else {
+            return Pas::Sequence;
+        };
+        let genre = osc.strip_prefix(b"133;").and_then(|r| {
+            let (lettre, suite) = r.split_first()?;
+            matches!(suite.first(), None | Some(b';')).then_some(*lettre)
+        });
+        match genre {
+            Some(b'A' | b'B' | b'D') => {
+                self.osc = None;
+                Pas::Invite
+            }
+            Some(b'C') => Pas::Lancee,
+            _ => {
+                self.osc = None;
+                Pas::Sequence
+            }
+        }
+    }
+
+    /// La ligne de commande que fish 4 joint au marqueur qui vient de finir
+    /// (`133;C;cmdline_url=…`, encodée en URL), décodée ; `None` sans elle ou
+    /// illisible. Une fois lue, elle n'est plus gardée.
+    fn ligne_lancee(&mut self) -> Option<String> {
+        let osc = self.osc.take()?;
+        let valeur = osc
+            .split(|&b| b == b';')
+            .skip(2)
+            .find_map(|p| p.strip_prefix(b"cmdline_url="))?;
+        let mut octets = Vec::with_capacity(valeur.len());
+        let mut i = 0;
+        while i < valeur.len() {
+            if valeur[i] == b'%' {
+                let hex = std::str::from_utf8(valeur.get(i + 1..i + 3)?).ok()?;
+                octets.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                octets.push(valeur[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(octets).ok()
+    }
+
     fn avance(&mut self, c: char) -> Pas {
         match self.etat {
             Etat::Aucun => {
@@ -206,7 +272,12 @@ impl Echappement {
                     // Relecture du tour 3 : seul l'octet suivant `ESC P` était
                     // avalé, le contenu d'une DCS (réponse DECRQSS, passage
                     // de tmux) passait pour du texte, donc pour un écho.
-                    ']' | 'P' | '_' | '^' | 'X' => (Etat::Chaine, Pas::Sequence),
+                    ']' | 'P' | '_' | '^' | 'X' => {
+                        // Seule une OSC peut être un marqueur : une DCS ne
+                        // garde rien.
+                        self.osc = (c == ']').then(Vec::new);
+                        (Etat::Chaine, Pas::Sequence)
+                    }
                     'O' | '(' | ')' => (Etat::Un, Pas::Sequence),
                     '7' => (Etat::Aucun, Pas::Sauve),
                     '8' => (Etat::Aucun, Pas::Restaure),
@@ -215,6 +286,7 @@ impl Echappement {
                 self.etat = suite;
                 self.param = 0;
                 self.decoree = false;
+                self.prive = false;
                 pas
             }
             Etat::Csi => {
@@ -224,7 +296,11 @@ impl Echappement {
                         self.param = (self.param * 10 + chiffre).min(LIGNE_MAX);
                         self.decoree = true;
                     }
-                    ' '..='?' => self.decoree = true,
+                    '?' => {
+                        self.decoree = true;
+                        self.prive = true;
+                    }
+                    ' '..='>' => self.decoree = true,
                     // CAN et SUB interrompent la séquence, ESC en commence
                     // une autre (comme xterm.js).
                     '\x18' | '\x1a' => self.etat = Etat::Aucun,
@@ -237,6 +313,9 @@ impl Echappement {
                             'D' => Pas::Gauche(self.param.max(1)),
                             'C' => Pas::Droite(self.param.max(1)),
                             'H' | 'f' | 'd' | 'G' => Pas::Absolu,
+                            'h' | 'l' if self.prive && matches!(self.param, 47 | 1047 | 1049) => {
+                                Pas::EcranAlterne(c == 'h')
+                            }
                             _ => Pas::Sequence,
                         };
                     }
@@ -246,16 +325,29 @@ impl Echappement {
             }
             Etat::Chaine => {
                 self.etat = match c {
-                    '\x07' | '\x18' | '\x1a' => Etat::Aucun,
+                    '\x07' => {
+                        self.etat = Etat::Aucun;
+                        return self.fin_de_chaine();
+                    }
+                    '\x18' | '\x1a' => Etat::Aucun,
                     '\x1b' => Etat::ChaineEsc,
-                    _ => Etat::Chaine,
+                    _ => {
+                        if let Some(osc) = &mut self.osc {
+                            if osc.len() + c.len_utf8() > OSC_MAX || !c.is_ascii() {
+                                self.osc = None;
+                            } else {
+                                osc.push(c as u8);
+                            }
+                        }
+                        Etat::Chaine
+                    }
                 };
                 Pas::Sequence
             }
             Etat::ChaineEsc => {
                 if c == '\\' {
                     self.etat = Etat::Aucun;
-                    return Pas::Sequence;
+                    return self.fin_de_chaine();
                 }
                 // Relecture du tour 4 : une chaîne jamais terminée (`cat`
                 // d'un binaire contenant `ESC P`) aveuglait le détecteur pour
@@ -301,10 +393,16 @@ pub struct DetecteurSecrets {
     /// Ligne qu'un CR vient de vider : un LF qui suit la clôt (`cmd\r\n`),
     /// du texte la remplace (redessin de readline).
     avant_cr: String,
+    /// Le texte affiché avant les replis de la ligne en cours (voir
+    /// `noter_repli`), vidé au saut de ligne et à l'Entrée.
+    avant_repli: String,
     /// Lignes affichées closes (CR/LF) depuis la dernière Entrée en attente.
     lignes_apres: Vec<String>,
     /// Taille cumulée de `lignes_apres`.
     apres_taille: usize,
+    /// Une application plein écran tient l'écran alterné (vim, less, top,
+    /// tmux) : ce qu'on tape va à elle, sans écho de ligne à comparer.
+    plein_ecran: bool,
     // --- côté entrée : la ligne en cours ---
     /// Octets imprimables tapés depuis la dernière Entrée (saturé).
     nb_tapes: usize,
@@ -339,9 +437,24 @@ impl DetecteurSecrets {
     /// Reçoit un bloc de sortie du serveur (écho, invite...). Peut trancher
     /// les lignes en attente quand la sortie dépasse 4 Kio.
     pub fn sortie(&mut self, data: &str) -> Vec<PlageSecrete> {
+        let mut plages = Vec::new();
         for c in data.chars() {
             match self.esc_sortie.avance(c) {
                 Pas::Texte => {}
+                Pas::EcranAlterne(entre) => {
+                    plages.extend(self.basculer_plein_ecran(entre));
+                    continue;
+                }
+                Pas::Invite => {
+                    plages.extend(self.invite_du_shell());
+                    continue;
+                }
+                Pas::Lancee => {
+                    if let Some(ligne) = self.esc_sortie.ligne_lancee() {
+                        self.blanchir_lancee(&ligne);
+                    }
+                    continue;
+                }
                 Pas::Sauve => {
                     self.sauvegarde = true;
                     continue;
@@ -378,16 +491,20 @@ impl DetecteurSecrets {
             if matches!(c, '\n' | '\r') {
                 self.deplace = false;
             }
-            if self.sauvegarde || self.deplace {
+            if self.sauvegarde || self.deplace || self.plein_ecran {
                 continue;
             }
             match c {
                 '\r' => {
+                    self.noter_repli();
                     if !self.affichage.is_empty() {
                         self.avant_cr = std::mem::take(&mut self.affichage);
                     }
                 }
-                '\n' => self.clore_ligne_affichee(),
+                '\n' => {
+                    self.avant_repli.clear();
+                    self.clore_ligne_affichee();
+                }
                 '\x08' => self.reculer(1),
                 c if c.is_control() => {}
                 c => self.afficher(c),
@@ -406,9 +523,99 @@ impl DetecteurSecrets {
         if !self.en_attente.is_empty()
             && self.apres_taille + self.affichage.len() >= APRES_ENTREE_MAX
         {
-            return self.trancher_en_attente();
+            plages.extend(self.trancher_en_attente());
         }
-        Vec::new()
+        plages
+    }
+
+    /// Une application plein écran prend (`entre`) ou rend l'écran alterné.
+    ///
+    /// Corpus de la 0.18.1 : le `q` qui quitte `less` ou `top`, tapé sans
+    /// Entrée et sans écho de ligne, restait en tête de la ligne suivante
+    /// (`qecho fin`), et `:q` de vim passait pour un mot de passe ; la
+    /// commande suivante partait en secret, et toutes celles d'après avec
+    /// elle. Ce qu'on tape dans l'écran alterné va à l'application, qui n'a
+    /// pas d'écho de ligne à comparer : ce n'est pas jugé, et rien de ce que
+    /// l'écran alterné affiche n'entre dans un document (le modèle le résume,
+    /// voir `SECURITY.md`). En entrant, la ligne encore ouverte est tranchée
+    /// sans attendre (fermé par défaut : sans écho vu, c'est un secret) ; en
+    /// sortant, l'affichage repart de zéro, l'invite du shell revient.
+    fn basculer_plein_ecran(&mut self, entre: bool) -> Vec<PlageSecrete> {
+        if entre == self.plein_ecran {
+            return Vec::new();
+        }
+        let mut plages = Vec::new();
+        if entre {
+            plages.extend(self.fermer_ligne(true));
+        }
+        self.plein_ecran = entre;
+        self.affichage.clear();
+        self.avant_cr.clear();
+        self.avant_repli.clear();
+        self.deplace = false;
+        self.sauvegarde = false;
+        plages
+    }
+
+    /// fish annonce la ligne de commande qu'il lance (OSC 133 `C`,
+    /// `cmdline_url`) : si c'est exactement le texte tapé de la dernière ligne
+    /// en attente, c'est son écho, dit par le shell. fish redessine une ligne
+    /// plus large que le terminal en remontant d'une ligne (`CSI A`), que la
+    /// ligne affichée virtuelle ne suit pas : toute commande repliée passait
+    /// pour un mot de passe (corpus de la 0.18.1). Ce n'est pas plus fiable
+    /// que l'écho lui-même, venu du même serveur, et rien d'autre n'est
+    /// blanchi : une ligne différente d'un caractère reste en attente.
+    fn blanchir_lancee(&mut self, ligne: &str) {
+        let egale = self.en_attente.last().is_some_and(|l| {
+            !l.attendu.trim_end().is_empty() && l.attendu.trim_end() == ligne.trim_end()
+        });
+        if egale {
+            self.en_attente.pop();
+        }
+    }
+
+    /// Le shell annonce une invite ou la fin d'une commande (OSC 133 `A`,
+    /// `B`, `D`) : ce qui a été tapé sans Entrée depuis appartenait au
+    /// programme qui vient de finir (le `q` qui quitte `top`, qui dessine sur
+    /// l'écran normal), pas à la ligne qui commence. La ligne est close, son
+    /// verdict différé comme à une Entrée : un écho tardif (frappe en avance
+    /// sur l'invite) la blanchit encore, sinon c'est un secret (fermé par
+    /// défaut). Corpus de la 0.18.1 : le `q` de `top` faisait de `echo fin`,
+    /// tapé ensuite, un mot de passe `qecho fin`. Un serveur qui envoie ces
+    /// marqueurs ne peut que couper une ligne en deux : chaque morceau garde
+    /// son verdict par l'écho, aucun texte non affiché n'est blanchi.
+    fn invite_du_shell(&mut self) -> Vec<PlageSecrete> {
+        if self.plein_ecran {
+            return Vec::new();
+        }
+        // L'invite s'écrit là où est le curseur : ce qu'un programme a
+        // dessiné par positionnement avant elle (`top`) est fini.
+        self.deplace = false;
+        if self.nb_tapes == 0 {
+            return Vec::new();
+        }
+        self.fermer_ligne(false).into_iter().collect()
+    }
+
+    /// Un CR juste après une espace : readline (et zsh, qui ajoute `CSI K`)
+    /// replie ainsi une ligne plus large que le terminal, l'espace passant à
+    /// la ligne suivante, que le CR ramène en colonne 0. Ce qui précède le
+    /// repli est gardé à part : l'écho d'une commande plus large que le
+    /// terminal se lit sur les deux (corpus de la 0.18.1, un `printf` de 107
+    /// caractères sur 100 colonnes passait pour un mot de passe). Rien de
+    /// nouveau n'est montré : c'est du texte déjà affiché.
+    fn noter_repli(&mut self) {
+        if self.affichage.ends_with(' ') && !self.affichage.trim().is_empty() {
+            let texte = &self.affichage[..self.affichage.len() - 1];
+            self.avant_repli.push_str(texte);
+            if self.avant_repli.len() > AFFICHAGE_MAX {
+                let mut coupe = self.avant_repli.len() - AFFICHAGE_MAX / 2;
+                while !self.avant_repli.is_char_boundary(coupe) {
+                    coupe += 1;
+                }
+                self.avant_repli.drain(..coupe);
+            }
+        }
     }
 
     /// Reçoit les frappes d'un événement `In` (`seq_evenement` est son
@@ -417,6 +624,11 @@ impl DetecteurSecrets {
     pub fn entree(&mut self, seq_evenement: u64, data: &str) -> Vec<PlageSecrete> {
         // Le serveur a eu tout le temps de répondre avant cette nouvelle frappe.
         let mut plages = self.trancher_en_attente();
+        if self.plein_ecran {
+            // Pour l'application plein écran, pas pour le shell (voir
+            // `basculer_plein_ecran`).
+            return plages;
+        }
         self.demarrer_evenement(seq_evenement, data.len());
         // Les séquences d'échappement sont reconnues dans l'événement même,
         // jamais à cheval sur deux : un ESC isolé en fin d'événement ne doit
@@ -501,6 +713,7 @@ impl DetecteurSecrets {
             .sum();
         self.affichage.capacity()
             + self.avant_cr.capacity()
+            + self.avant_repli.capacity()
             + self.edite.capacity()
             + lignes
             + self.lignes_apres.capacity() * std::mem::size_of::<String>()
@@ -579,8 +792,16 @@ impl DetecteurSecrets {
 
     /// La ligne affichée se termine-t-elle par le texte tapé (non vide) ?
     fn est_echo_de_la_saisie(&self) -> bool {
-        texte_comparable(&self.edite, self.edite_tronque)
-            .is_some_and(|tape| self.affichage.trim_end().ends_with(tape))
+        texte_comparable(&self.edite, self.edite_tronque).is_some_and(|tape| {
+            let affiche = self.affichage.trim_end();
+            affiche.ends_with(tape)
+                || (!self.avant_repli.is_empty()
+                    && tape.len() > affiche.len()
+                    && tape.ends_with(affiche)
+                    && self
+                        .avant_repli
+                        .ends_with(&tape[..tape.len() - affiche.len()]))
+        })
     }
 
     /// Règle 2 : la ligne affichée finit-elle par le texte tapé ?
@@ -674,6 +895,7 @@ impl DetecteurSecrets {
             String::new()
         };
         let (invite, echo, nb) = (self.invite_vue, self.echo_vu, self.nb_tapes);
+        self.avant_repli.clear();
         let debut = self.debut.take();
         let fin = self.fin;
         self.nb_tapes = 0;
@@ -2103,5 +2325,167 @@ mod tests {
         ]);
         let p = plages.iter().find(|p| p.from_seq == 1).expect("le code");
         assert_eq!((p.from_byte, p.to_byte), (7, 11), "{plages:?}");
+    }
+
+    /// Toutes les plages d'une suite d'appels, `fin()` comprise.
+    fn tout(d: &mut DetecteurSecrets, pas: &[(&str, &str)]) -> Vec<PlageSecrete> {
+        let mut v = Vec::new();
+        let mut seq = 0;
+        for (genre, texte) in pas {
+            if *genre == "i" {
+                v.extend(d.entree(seq, texte));
+                seq += 1;
+            } else {
+                v.extend(d.sortie(texte));
+            }
+        }
+        v.extend(d.fin());
+        v
+    }
+
+    /// Corpus de la 0.18.1 : bash replie une commande plus large que le
+    /// terminal par « dernière lettre, espace, CR », et écrit la suite en
+    /// colonne 0 ; la commande passait pour un mot de passe sans écho.
+    #[test]
+    fn une_commande_repliee_par_readline_n_est_pas_un_secret() {
+        // Repli après « abc » : l'espace part sur la ligne suivante, CR.
+        let mut d = DetecteurSecrets::new();
+        let mut pas: Vec<(&str, String)> = vec![("o", "$ ".into())];
+        for c in "echo abc".chars() {
+            pas.push(("i", c.to_string()));
+            pas.push(("o", c.to_string()));
+        }
+        pas.push(("o", " \r".into()));
+        for c in "def".chars() {
+            pas.push(("i", c.to_string()));
+            pas.push(("o", c.to_string()));
+        }
+        pas.push(("i", "\r".into()));
+        pas.push(("o", "\r\nabcdef\r\n$ ".into()));
+        let pas: Vec<(&str, &str)> = pas.iter().map(|(g, t)| (*g, t.as_str())).collect();
+        assert_eq!(tout(&mut d, &pas), vec![]);
+        // Le repli ne blanchit pas un texte que l'écran n'a pas montré : sans
+        // écho de la suite, c'est un secret.
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "PIN abc \r"),
+                ("i", "x"),
+                ("i", "y"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ],
+        );
+        assert_eq!(plages.len(), 1, "{plages:?}");
+    }
+
+    /// Corpus de la 0.18.1 : le `q` qui quitte `less` (écran alterné) ne
+    /// reste pas en tête de la ligne suivante, qui partait en secret.
+    #[test]
+    fn ce_qui_est_tape_dans_l_ecran_alterne_n_est_pas_juge() {
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "$ "),
+                ("i", "l"),
+                ("o", "l"),
+                ("i", "\r"),
+                ("o", "\r\n\x1b[?1049h\x1b[Hligne 1\r\nligne 2"),
+                ("i", "q"),
+                ("o", "\x1b[?1049l$ "),
+                ("i", "p"),
+                ("o", "p"),
+                ("i", "\r"),
+                ("o", "\r\n/srv\r\n$ "),
+            ],
+        );
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Une ligne tapée sans écho avant l'écran alterné reste un secret :
+    /// elle est tranchée en entrant, sans attendre.
+    #[test]
+    fn une_saisie_sans_echo_avant_l_ecran_alterne_reste_un_secret() {
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "Code : "),
+                ("i", "4"),
+                ("i", "2"),
+                ("o", "\x1b[?1049h"),
+            ],
+        );
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+    }
+
+    /// Corpus de la 0.18.1 : `top` dessine sur l'écran normal ; son `q`,
+    /// tapé sans Entrée, faisait de `echo fin` un secret `qecho fin`. La
+    /// nouvelle invite (OSC 133) clôt la ligne : seul `q` est tranché.
+    #[test]
+    fn l_invite_du_shell_clot_ce_qui_a_ete_tape_pour_le_programme_fini() {
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "\x1b]133;C\x07\x1b[?25l\x1b[Htop - 10:00"),
+                ("i", "q"),
+                ("o", "\x1b[?25h\x1b]133;D;0\x07$ "),
+                ("i", "e"),
+                ("o", "e"),
+                ("i", "c"),
+                ("o", "c"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ],
+        );
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(
+            (plages[0].from_seq, plages[0].to_byte),
+            (0, 1),
+            "{plages:?}"
+        );
+        // Un marqueur reçu ne blanchit rien : la ligne tapée sans écho avant
+        // lui reste un secret.
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("i", "s"),
+                ("i", "3"),
+                ("o", "\x1b]133;A\x07$ \x1b]133;B\x07"),
+                ("i", "\r"),
+            ],
+        );
+        assert_eq!(plages.len(), 1, "{plages:?}");
+    }
+
+    /// fish redessine une commande plus large que le terminal en remontant
+    /// d'une ligne (`CSI A`), que la ligne affichée ne suit pas ; il dit la
+    /// ligne qu'il lance dans son `C` (`cmdline_url`), exactement celle qui
+    /// a été tapée : c'est son écho.
+    #[test]
+    fn la_ligne_que_fish_annonce_lancee_blanchit_la_meme_ligne_seulement() {
+        let lancer = |tape: &str, annonce: &str| {
+            let mut d = DetecteurSecrets::new();
+            let mut pas: Vec<(&str, String)> = Vec::new();
+            for c in tape.chars() {
+                pas.push(("i", c.to_string()));
+            }
+            pas.push(("i", "\r".into()));
+            pas.push((
+                "o",
+                format!("\r\n\x1b]133;C;cmdline_url={annonce}\x1b\\ok\r\n"),
+            ));
+            let pas: Vec<(&str, &str)> = pas.iter().map(|(g, t)| (*g, t.as_str())).collect();
+            tout(&mut d, &pas)
+        };
+        assert_eq!(lancer("echo a b", "echo%20a%20b"), vec![]);
+        assert_eq!(lancer("echo a b", "echo%20a%20c").len(), 1);
+        assert_eq!(lancer("echo a b", "echo a b%2").len(), 1);
+        assert_eq!(lancer("echo a b", "%ZZ").len(), 1);
     }
 }

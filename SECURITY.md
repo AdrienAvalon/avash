@@ -706,10 +706,38 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   signalement de focus (`I` ou `O` juste après Alt+[, dans le même
   événement), sont avalés comme touche ;
 - **faux positifs** (voulus) : une frappe en avance sur son écho ou corrigée
-  avant lui, une commande tapée en plein écran (`vim`, `less`), une édition
-  au milieu de la ligne, la barre d'état de tmux qui se redessine, et surtout
-  les serveurs SSH Windows (ConPTY), qui repeignent la ligne au lieu de
-  l'écrire : une session vers Windows marque beaucoup de commandes.
+  avant lui, une édition au milieu de la ligne, la barre d'état de tmux qui
+  se redessine, une touche envoyée sans Entrée à un programme qui dessine
+  sur l'écran normal (le `q` qui quitte `top`, tranché comme un secret d'un
+  caractère à l'invite suivante), et surtout les serveurs SSH Windows
+  (ConPTY), qui repeignent la ligne au lieu de l'écrire : une session vers
+  Windows marque beaucoup de commandes (vérifié en 0.18.1 sur PowerShell
+  5.1 et cmd.exe : presque toutes), qui restent dans la procédure par
+  défaut mais sortent de la doc client.
+- **ce qui n'est pas jugé, depuis la 0.18.1** : ce qu'on tape pendant
+  qu'une application plein écran tient l'**écran alterné** (vim, less,
+  htop, tmux, `CSI ? 1049 h` jusqu'à `l`) va à elle, sans écho de ligne à
+  comparer. Avant, le `q` de `less` et le `:q` de vim faisaient de la
+  commande suivante, puis de toutes les autres, des mots de passe. En
+  contrepartie, un mot de passe tapé dans une application plein écran
+  (boîte de saisie d'une interface texte, `:X` de vim, une session sous
+  tmux) n'est plus marqué : il n'entre dans aucun document, car rien de ce
+  que l'écran alterné affiche n'y est reproduit (la commande est résumée,
+  « Application plein écran »), mais s'il est réaffiché plus tard sur
+  l'écran normal, la règle « une commande qui montre le texte d'un secret »
+  ne le connaît pas. Une ligne tapée sans écho avant l'entrée dans l'écran
+  alterné reste tranchée, comme un secret. Un serveur peut annoncer l'écran
+  alterné à tort, mais il reçoit déjà tout ce qui est tapé ;
+- **ce qui blanchit une ligne, depuis la 0.18.1**, en plus de son écho en
+  bout de ligne : son écho de part et d'autre d'un repli de ligne
+  (readline et zsh replient une commande plus large que le terminal par une
+  espace suivie d'un retour chariot), et, sous fish 4, la ligne de commande
+  que le shell joint à son marqueur de lancement (`OSC 133 ; C ;
+  cmdline_url=…`), si elle est exactement celle qui a été tapée. Les deux
+  viennent du serveur, comme l'écho : ils ne blanchissent que ce qu'un
+  serveur pourrait de toute façon faire passer pour un écho. Une invite du
+  shell (OSC 133 `A`, `B`, `D`) clôt la ligne en cours comme une Entrée,
+  verdict différé compris : elle ne blanchit rien.
   Jusqu'à la 0.18.0, fish aussi : il replace son curseur par un retour
   chariot suivi de `CSI n C`, que le repérage prenait pour un effacement, et
   fish 4 interroge le terminal à chaque invite (couleur, position,
@@ -799,6 +827,21 @@ complètes ») ; la doc client est nettoyée et tronquée.
 Une session tronquée ou altérée reste dans les documents, signalée en tête
 de sa section : un document ne fait pas d'une session abîmée une session
 intacte.
+
+**Les couleurs (case « Couleurs », procédure par défaut, 0.18.1).** Une
+sortie colorée sort en bloc HTML `<pre>` : seules la couleur du texte (SGR
+30 à 37, 90 à 97, `38;5;n`, `38;2;r;g;b`) et le gras sont rendus, le reste
+des séquences est retiré comme avant. Le masquage passe d'abord sur le
+**texte brut**, avec les mêmes règles ; les couleurs sont ensuite reposées
+sur le texte masqué en ne gardant que le début et la fin restés identiques :
+un masque `••••` ou une marque `<SERVER_1>` n'a jamais de style et n'est
+jamais coupé par un changement de couleur. Un style ne porte qu'une couleur
+calculée par Avash (`#rrggbb`) et un gras, jamais du texte du serveur. Le
+texte est échappé (`&`, `<`, `>`, `"`, `'`), un caractère de contrôle n'y
+passe pas (cible cargo-fuzz `journal_couleurs`), et un bloc `<pre>` ne se
+ferme qu'à une ligne `</pre>`, qu'une sortie échappée ne peut pas écrire.
+GitHub retire les attributs `style` : la sortie y reste lisible, sans
+couleurs. L'audit n'a pas de couleurs.
 
 **Ce qui ne sort jamais de la doc client, ni de la procédure sans mots de
 passe**, fermé par défaut (chaque étape retirée est comptée dans l'en-tête,

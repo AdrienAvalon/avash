@@ -169,6 +169,10 @@ pub struct OptionsDoc {
     /// oui, doc client non).
     #[serde(default)]
     pub sorties_completes: Option<bool>,
+    /// Couleurs des sorties (blocs `<pre>` en HTML). Absent : la valeur par
+    /// défaut du profil (procédure oui, doc client non).
+    #[serde(default)]
+    pub couleurs: Option<bool>,
     /// Procédure : mots de passe en clair. Absent : non (la fenêtre le coche
     /// par défaut, mais rien ne le suppose) ; refusé pour les autres profils,
     /// et confirmé par une boîte native avant l'écriture.
@@ -218,6 +222,7 @@ fn options_coeur(o: OptionsDoc, classification_activee: bool) -> Result<Options,
         nettoyer: o.nettoyer.unwrap_or(defaut.nettoyer),
         sorties_completes: o.sorties_completes.unwrap_or(defaut.sorties_completes),
         garder_secrets: o.mots_de_passe,
+        couleurs: o.couleurs.unwrap_or(defaut.couleurs),
     };
     Ok(Options {
         profil,
@@ -942,7 +947,8 @@ mod tests_options {
             Reglage {
                 nettoyer: false,
                 sorties_completes: true,
-                garder_secrets: false
+                garder_secrets: false,
+                couleurs: true,
             }
         );
         let client = options_coeur(
@@ -955,13 +961,15 @@ mod tests_options {
             Reglage {
                 nettoyer: true,
                 sorties_completes: false,
-                garder_secrets: false
+                garder_secrets: false,
+                couleurs: false,
             }
         );
         let choisi = options_coeur(
             lire(serde_json::json!({
                 "profil": "procedure", "langue": "fr", "protection": "aucune",
                 "nettoyer": true, "sorties_completes": false, "mots_de_passe": true,
+                "couleurs": false,
             })),
             false,
         )
@@ -971,7 +979,8 @@ mod tests_options {
             Reglage {
                 nettoyer: true,
                 sorties_completes: false,
-                garder_secrets: true
+                garder_secrets: true,
+                couleurs: false,
             }
         );
     }

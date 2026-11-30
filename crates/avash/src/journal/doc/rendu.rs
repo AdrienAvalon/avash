@@ -77,6 +77,7 @@
 //! relecture de la tâche 6) : la structure reste, le secret non.
 
 use super::anonymisation::{Anonymiseur, Morceau};
+use super::couleurs::{a_du_style, bloc_pre, realigner, Style};
 use super::masquage::masquer_sortie;
 use super::mentions::{libelle, timbre_couverture_svg, timbre_svg, valider, Mentions, Protection};
 use super::modele::{Etape, SessionEtapes};
@@ -262,6 +263,7 @@ pub fn apercu(sessions: &[SessionEtapes], o: &Options) -> Result<Apercu> {
         u8::from(o.reglage.nettoyer),
         u8::from(o.reglage.sorties_completes),
         u8::from(o.reglage.garder_secrets),
+        u8::from(o.reglage.couleurs),
     ]);
     let mut elements = Vec::with_capacity(vues.len() + problemes.len());
     let suite = vues
@@ -387,6 +389,11 @@ struct Vue {
     cwd: Option<Zeroizing<String>>,
     code: Option<i32>,
     sortie: Vec<Zeroizing<String>>,
+    /// Le style de chaque caractère de `sortie`, réaligné après masquage ;
+    /// vide sans couleur (ou option coupée).
+    couleurs: Vec<Vec<Style>>,
+    /// Une application plein écran a tourné (sortie résumée).
+    plein_ecran: bool,
     omises: Option<usize>,
     repere: Option<Repere>,
     collage: bool,
@@ -620,8 +627,12 @@ impl<'a> Rendu<'a> {
                 .iter()
                 .map(|e| {
                     let mut c = e.clone();
+                    if !self.o.reglage.couleurs {
+                        c.couleurs.clear();
+                    }
                     if !self.clair {
                         let mut brute = std::mem::replace(&mut c.sortie, masquer_sortie(&e.sortie));
+                        c.couleurs = realigner_lignes(&brute, &c.couleurs, &c.sortie);
                         brute.zeroize();
                     }
                     c
@@ -650,6 +661,15 @@ impl<'a> Rendu<'a> {
 
     fn vue(&self, e: &Etape, rang: usize, s: &Session<'_>, probleme: bool) -> Vue {
         let mut sortie: Vec<String> = e.sortie.clone();
+        // Les couleurs : jamais pour l'audit, ni option coupée.
+        let mut couleurs: Vec<Vec<Style>> = if self.o.profil == Profil::Audit
+            || !self.o.reglage.couleurs
+            || e.couleurs.len() != e.sortie.len()
+        {
+            Vec::new()
+        } else {
+            e.couleurs.clone()
+        };
         let mut omises = None;
         if self.o.profil != Profil::Audit {
             // La mention du nettoyage : en fin pour une étape, en tête pour un
@@ -662,10 +682,14 @@ impl<'a> Rendu<'a> {
             if let Some(n) = sortie.get(rang_mention).and_then(|l| lignes_omises(l)) {
                 omises = Some(n);
                 sortie.remove(rang_mention);
+                if couleurs.len() > rang_mention {
+                    couleurs.remove(rang_mention);
+                }
             }
             if !self.clair {
                 let masquee = masquer_sortie(&sortie);
                 let mut brute = std::mem::replace(&mut sortie, masquee);
+                couleurs = realigner_lignes(&brute, &couleurs, &sortie);
                 brute.zeroize();
             }
         }
@@ -703,6 +727,8 @@ impl<'a> Rendu<'a> {
             cwd: e.cwd.as_deref().map(masquer_libre),
             code: e.code,
             sortie: sortie.into_iter().map(Zeroizing::new).collect(),
+            couleurs,
+            plein_ecran: e.plein_ecran,
             omises,
             repere,
             collage: e.collage,
@@ -906,7 +932,31 @@ impl<'a> Rendu<'a> {
         if !v.sortie.is_empty() {
             let lignes: Vec<Zeroizing<String>> =
                 v.sortie.iter().map(|l| self.anon.appliquer(l)).collect();
-            bloc(md, "text", lignes.iter().map(|l| l.as_str()));
+            if v.couleurs.len() == v.sortie.len() && v.couleurs.iter().any(|s| a_du_style(s)) {
+                // L'anonymisation a pu remplacer du texte : les styles sont
+                // réalignés une dernière fois, sur ce qui sort.
+                let styles: Vec<Vec<Style>> = v
+                    .sortie
+                    .iter()
+                    .zip(&v.couleurs)
+                    .zip(&lignes)
+                    .map(|((avant, st), apres)| realigner(avant, st, apres))
+                    .collect();
+                bloc_pre(
+                    md,
+                    lignes
+                        .iter()
+                        .zip(&styles)
+                        .map(|(l, s)| (l.as_str(), s.as_slice())),
+                );
+            } else {
+                bloc(md, "text", lignes.iter().map(|l| l.as_str()));
+            }
+        }
+        if v.plein_ecran {
+            md.push('*');
+            md.push_str(self.tx("etape.plein_ecran"));
+            md.push_str("*\n\n");
         }
         if let Some(n) = v.omises {
             md.push('*');
@@ -1057,6 +1107,21 @@ impl<'a> Rendu<'a> {
         }
         md.push('\n');
     }
+}
+
+/// Les styles de chaque ligne de `avant` réalignés sur la ligne de même rang
+/// de `apres` (le masquage garde le nombre de lignes) ; vide si `styles`
+/// l'est ou ne suit pas `avant`.
+fn realigner_lignes(avant: &[String], styles: &[Vec<Style>], apres: &[String]) -> Vec<Vec<Style>> {
+    if styles.len() != avant.len() || avant.len() != apres.len() {
+        return Vec::new();
+    }
+    avant
+        .iter()
+        .zip(styles)
+        .zip(apres)
+        .map(|((a, s), b)| realigner(a, s, b))
+        .collect()
 }
 
 /// Un passage sur une machine : des étapes consécutives (dans l'ordre

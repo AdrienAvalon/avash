@@ -55,6 +55,8 @@ const OPERATEURS: [&str; 9] = [";", "&", "||", "|", ">", "<", "`", "$(", "\n"];
 /// (décisions du mainteneur du 30 novembre 2026). Par défaut, la procédure
 /// garde tout, dans l'ordre et en entier ; la doc client est nettoyée et
 /// tronquée (voir [`Reglage::par_defaut`]).
+/// Quatre cases indépendantes de la fenêtre, d'où quatre booléens.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reglage {
     /// Retirer les doublons, les fautes reprises, les échecs repris et (doc
@@ -67,6 +69,9 @@ pub struct Reglage {
     /// Procédure avec les mots de passe en clair : les étapes qui touchent
     /// un secret restent. Jamais pour la doc client (refusé au rendu).
     pub garder_secrets: bool,
+    /// Rendre les couleurs des sorties (blocs `<pre>` en HTML, voir
+    /// [`super::couleurs`]) ; sans elles, des blocs de code ordinaires.
+    pub couleurs: bool,
 }
 
 impl Reglage {
@@ -80,6 +85,7 @@ impl Reglage {
             nettoyer: client,
             sorties_completes: !client,
             garder_secrets: false,
+            couleurs: profil == Profil::Procedure,
         }
     }
 
@@ -90,6 +96,7 @@ impl Reglage {
             nettoyer: true,
             sorties_completes: false,
             garder_secrets: false,
+            couleurs: false,
         }
     }
 }
@@ -230,13 +237,26 @@ fn tronquee(e: &Etape, limite: usize, mention: bool) -> Etape {
     let mut c = e.clone();
     if c.sortie.len() > limite {
         let omises = c.sortie.len() - limite;
+        // Les styles suivent leurs lignes ; la mention n'en a pas.
+        let styles = c.couleurs.len() == c.sortie.len();
         if mention {
             c.sortie.truncate(limite);
             c.sortie.push(format!("… {omises} lignes omises"));
+            if styles {
+                c.couleurs.truncate(limite);
+                c.couleurs.push(Vec::new());
+            }
         } else {
             // Problème : l'erreur est le plus souvent en fin de sortie.
             c.sortie.drain(..omises);
             c.sortie.insert(0, format!("… {omises} lignes omises"));
+            if styles {
+                c.couleurs.drain(..omises);
+                c.couleurs.insert(0, Vec::new());
+            }
+        }
+        if !styles {
+            c.couleurs.clear();
         }
     }
     c

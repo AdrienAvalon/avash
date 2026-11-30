@@ -46,6 +46,11 @@ pub(super) fn rejeu(nom: &str) -> &'static str {
         "bash133" => include_str!("rejeux/bash133.json"),
         "zsh" => include_str!("rejeux/zsh.json"),
         "fish" => include_str!("rejeux/fish.json"),
+        "corpus-bash" => include_str!("rejeux/corpus-bash.json"),
+        "corpus-zsh" => include_str!("rejeux/corpus-zsh.json"),
+        "corpus-fish" => include_str!("rejeux/corpus-fish.json"),
+        "corpus-pwsh" => include_str!("rejeux/corpus-pwsh.json"),
+        "corpus-cmd" => include_str!("rejeux/corpus-cmd.json"),
         _ => unreachable!("rejeu inconnu : {nom}"),
     }
 }
@@ -60,7 +65,10 @@ pub(super) fn evenements(nom: &str) -> Vec<Evenement> {
             let t = i as u64;
             let texte = || v.as_str().expect("texte").to_owned();
             match genre.as_str() {
-                "i" => Evenement::In {
+                // Un collage passé par le terminal (`term.paste`) part par
+                // `pty_write` comme une frappe : l'application le note sans
+                // `paste` (seuls les snippets le portent).
+                "i" | "p" => Evenement::In {
                     t,
                     data: texte(),
                     paste: false,
@@ -233,26 +241,53 @@ fn procedure_par_defaut() -> Reglage {
 }
 
 /// Le bloc de sortie d'une commande dans le Markdown : les lignes entre la
-/// clôture qui suit sa commande et la suivante.
-fn sortie_de(md: &str, commande: &str) -> Vec<String> {
+/// clôture qui suit sa commande et la suivante, ou celles du `<pre>` qui la
+/// suit (option « Couleurs »), balises retirées et entités décodées.
+pub(super) fn sortie_de(md: &str, commande: &str) -> Vec<String> {
     let debut = md
         .find(&format!("```sh\n{commande}\n```\n\n"))
         .unwrap_or_else(|| panic!("« {commande} » absente :\n{md}"));
-    let reste = &md[debut..];
-    let Some(bloc) = reste.split("```text\n").nth(1) else {
-        return Vec::new();
-    };
+    let reste = &md[debut + commande.len() + 12..];
     // La sortie doit suivre sa commande, pas celle d'une étape plus loin.
-    let avant = &reste[..reste.find("```text\n").unwrap_or(0)];
-    if avant.matches("```sh\n").count() > 1 {
-        return Vec::new();
+    let prochaine = reste.find("```sh\n").unwrap_or(reste.len());
+    let texte = reste.find("```text\n").filter(|&i| i < prochaine);
+    let pre = reste.find("<pre>\n").filter(|&i| i < prochaine);
+    match (texte, pre) {
+        (Some(i), p) if p.is_none_or(|p| i < p) => reste[i + 8..]
+            .split("\n```")
+            .next()
+            .unwrap_or("")
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        (_, Some(p)) => reste[p + 6..]
+            .split("</pre>")
+            .next()
+            .unwrap_or("")
+            .lines()
+            .map(texte_du_html)
+            .collect(),
+        _ => Vec::new(),
     }
-    bloc.split("\n```")
-        .next()
-        .unwrap_or("")
-        .lines()
-        .map(str::to_owned)
-        .collect()
+}
+
+/// Le texte d'une ligne de `<pre>` : balises retirées, entités décodées.
+pub(super) fn texte_du_html(l: &str) -> String {
+    let mut t = String::new();
+    let mut dans_balise = false;
+    for c in l.chars() {
+        match c {
+            '<' => dans_balise = true,
+            '>' if dans_balise => dans_balise = false,
+            c if !dans_balise => t.push(c),
+            _ => {}
+        }
+    }
+    t.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 #[test]
@@ -408,7 +443,14 @@ fn l_empreinte_de_l_apercu_change_avec_le_reglage() {
         nettoyer: false,
         ..base
     };
+    let coloree = Reglage {
+        couleurs: true,
+        ..base
+    };
     assert_ne!(empreinte(base), empreinte(entiere));
     assert_ne!(empreinte(base), empreinte(brute));
+    // Les couleurs aussi (0.18.1) : l'aperçu est le même texte, mais la
+    // génération relue ne doit pas différer de ce qui a été accepté.
+    assert_ne!(empreinte(base), empreinte(coloree));
     assert_eq!(empreinte(base), empreinte(base));
 }

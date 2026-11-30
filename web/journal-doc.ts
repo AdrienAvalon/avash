@@ -77,6 +77,7 @@ export type OptionsDoc = {
   /** Absents pour l'audit : le cœur prend les valeurs du profil. */
   nettoyer?: boolean;
   sorties_completes?: boolean;
+  couleurs?: boolean;
   mots_de_passe: boolean;
 };
 
@@ -219,8 +220,8 @@ function majMentions(): void {
   $("jdoc-protection-texte-ligne").hidden = niveau !== "" || choix("jdoc-protection").value !== "libre";
   const procedure = caseA("jdoc-procedure").checked;
   caseA("jdoc-reutilisable").disabled = !procedure;
-  for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-mdp"]) caseA(id).disabled = !procedure;
-  for (const id of ["jdoc-client-nettoyer", "jdoc-client-completes"]) caseA(id).disabled = !caseA("jdoc-client").checked;
+  for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-couleurs", "jdoc-procedure-mdp"]) caseA(id).disabled = !procedure;
+  for (const id of ["jdoc-client-nettoyer", "jdoc-client-completes", "jdoc-client-couleurs"]) caseA(id).disabled = !caseA("jdoc-client").checked;
   // L'aperçu passe par la page, qui ne voit jamais un secret en clair : une
   // procédure aux mots de passe ne se relit pas (le cœur le refuse aussi).
   const mdp = caseA("jdoc-procedure-mdp").checked;
@@ -283,7 +284,12 @@ export function optionsPour(profil: Profil): OptionsDoc {
     // 30 novembre 2026) ; l'audit garde tout, le cœur l'ignore.
     ...(profil === "audit"
       ? {}
-      : { nettoyer: caseA(`jdoc-${profil}-nettoyer`).checked, sorties_completes: caseA(`jdoc-${profil}-completes`).checked }),
+      : {
+          nettoyer: caseA(`jdoc-${profil}-nettoyer`).checked,
+          sorties_completes: caseA(`jdoc-${profil}-completes`).checked,
+          // Les couleurs en HTML (0.18.1) : la procédure par défaut.
+          couleurs: caseA(`jdoc-${profil}-couleurs`).checked,
+        }),
     // La procédure seulement ; le cœur le refuse ailleurs, et le confirme
     // par une boîte native avant d'écrire.
     mots_de_passe: profil === "procedure" && caseA("jdoc-procedure-mdp").checked,

@@ -141,7 +141,7 @@ beforeEach(() => {
   for (const id of ["jdoc-procedure", "jdoc-client", "jdoc-audit", "jdoc-reutilisable", "jdoc-relire-procedure", "jdoc-special-france"]) caseA(id).checked = id === "jdoc-procedure";
   // Les cases des options, à leur état de la page (décisions du 30 novembre
   // 2026) : un scénario qui les change ne déteint pas sur le suivant.
-  for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-mdp", "jdoc-client-nettoyer", "jdoc-client-completes"]) {
+  for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-couleurs", "jdoc-procedure-mdp", "jdoc-client-nettoyer", "jdoc-client-completes", "jdoc-client-couleurs"]) {
     caseA(id).checked = caseA(id).defaultChecked;
   }
   ($("jdoc-protection") as HTMLSelectElement).value = "aucune";
@@ -521,14 +521,15 @@ describe("fenêtre « Générer une doc »", () => {
   it("par défaut, la procédure garde tout et ses mots de passe, la doc client est nettoyée et tronquée, sans mention", async () => {
     // Décisions du mainteneur du 30 novembre 2026.
     await ouvrir();
-    expect(jd.optionsPour("procedure")).toMatchObject({ protection: "aucune", nettoyer: false, sorties_completes: true, mots_de_passe: true });
-    expect(jd.optionsPour("client")).toMatchObject({ protection: "aucune", nettoyer: true, sorties_completes: false, mots_de_passe: false });
+    expect(jd.optionsPour("procedure")).toMatchObject({ protection: "aucune", nettoyer: false, sorties_completes: true, couleurs: true, mots_de_passe: true });
+    expect(jd.optionsPour("client")).toMatchObject({ protection: "aucune", nettoyer: true, sorties_completes: false, couleurs: false, mots_de_passe: false });
     // L'audit garde tout : ni nettoyage ni troncature à demander, jamais de
     // mots de passe « en clair » (il les a, chiffré).
     const audit = jd.optionsPour("audit");
     expect(audit.mots_de_passe).toBe(false);
     expect(audit).not.toHaveProperty("nettoyer");
     expect(audit).not.toHaveProperty("sorties_completes");
+    expect(audit).not.toHaveProperty("couleurs");
     expect(($("jdoc-protection") as HTMLSelectElement).value).toBe("aucune");
   });
 
@@ -539,8 +540,10 @@ describe("fenêtre « Générer une doc »", () => {
     caseA("jdoc-procedure-mdp").checked = false;
     caseA("jdoc-client-nettoyer").checked = false;
     caseA("jdoc-client-completes").checked = true;
-    expect(jd.optionsPour("procedure")).toMatchObject({ nettoyer: true, sorties_completes: false, mots_de_passe: false });
-    expect(jd.optionsPour("client")).toMatchObject({ nettoyer: false, sorties_completes: true, mots_de_passe: false });
+    caseA("jdoc-procedure-couleurs").checked = false;
+    caseA("jdoc-client-couleurs").checked = true;
+    expect(jd.optionsPour("procedure")).toMatchObject({ nettoyer: true, sorties_completes: false, couleurs: false, mots_de_passe: false });
+    expect(jd.optionsPour("client")).toMatchObject({ nettoyer: false, sorties_completes: true, couleurs: true, mots_de_passe: false });
     caseA("jdoc-procedure-mdp").checked = true;
     expect(jd.optionsPour("client").mots_de_passe).toBe(false);
   });
@@ -559,10 +562,10 @@ describe("fenêtre « Générer une doc »", () => {
     expect(relire.disabled).toBe(false);
     caseA("jdoc-procedure").checked = false;
     caseA("jdoc-procedure").dispatchEvent(new Event("change"));
-    for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-mdp"]) expect(caseA(id).disabled, id).toBe(true);
+    for (const id of ["jdoc-procedure-nettoyer", "jdoc-procedure-completes", "jdoc-procedure-couleurs", "jdoc-procedure-mdp"]) expect(caseA(id).disabled, id).toBe(true);
     caseA("jdoc-client").checked = true;
     caseA("jdoc-client").dispatchEvent(new Event("change"));
-    for (const id of ["jdoc-client-nettoyer", "jdoc-client-completes"]) expect(caseA(id).disabled, id).toBe(false);
+    for (const id of ["jdoc-client-nettoyer", "jdoc-client-completes", "jdoc-client-couleurs"]) expect(caseA(id).disabled, id).toBe(false);
   });
 
   it("« Spécial France » se désactive, en le disant, quand aucun document coché ne peut le porter", async () => {

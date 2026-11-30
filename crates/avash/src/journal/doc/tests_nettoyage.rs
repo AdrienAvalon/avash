@@ -11,6 +11,8 @@ fn cmd(t: u64, c: &str, code: i32) -> Etape {
         cwd: None,
         code: Some(code),
         sortie: Vec::new(),
+        couleurs: Vec::new(),
+        plein_ecran: false,
         repere: None,
         collage: false,
         retiree_secret: false,

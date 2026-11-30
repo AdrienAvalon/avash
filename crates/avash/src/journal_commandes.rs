@@ -139,9 +139,11 @@ fn jours_depuis_epoque(annee: i64, mois: i64, jour: i64) -> i64 {
 
 /// La commande telle qu'elle sera notée, ou `None` s'il n'y a rien à noter.
 ///
-/// Les caractères de contrôle sont retirés (une tabulation devient une
-/// espace) : rien de ce qui est relu dans la fenêtre ne doit pouvoir y jouer
-/// une séquence. Une commande qui commence par une espace n'est pas notée,
+/// Les caractères de contrôle sont retirés (une tabulation et un saut de
+/// ligne deviennent une espace) : rien de ce qui est relu dans la fenêtre ne
+/// doit pouvoir y jouer une séquence. Le saut de ligne vient d'une commande
+/// de plusieurs lignes que le capteur note entière depuis la 0.18.1
+/// (here-doc, suite par `\`, collage encadré) : ses lignes restent séparées. Une commande qui commence par une espace n'est pas notée,
 /// comme le fait `HISTCONTROL=ignorespace` : c'est le moyen de passer une
 /// commande sans trace. Les secrets repérés sont masqués, puis la commande est
 /// tronquée à [`COMMANDE_MAX`] caractères.
@@ -152,7 +154,7 @@ pub fn preparer(commande: &str) -> Option<String> {
     }
     let propre: String = commande
         .chars()
-        .map(|c| if c == '\t' { ' ' } else { c })
+        .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
         .filter(|c| !c.is_control())
         .collect();
     let propre = propre.trim_end();
