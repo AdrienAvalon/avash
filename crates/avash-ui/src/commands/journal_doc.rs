@@ -801,24 +801,36 @@ async fn choisir_cible<R: Runtime>(
 }
 
 /// Le texte de la boîte qui confirme une procédure aux mots de passe en
-/// clair, dans la langue du document.
+/// clair, dans la langue du document : titre, message, bouton qui accepte,
+/// bouton qui renonce. Le message dit tout ce qui passe en clair, pas
+/// seulement les mots de passe tapés (relecture adverse de la 0.18.1, M1) ;
+/// `reutilisable` y ajoute l'avertissement du modèle réutilisable (M2,
+/// décision du mainteneur : les deux restent combinables).
 pub(crate) fn avertissement_mots_de_passe(
     langue: LangueDoc,
-) -> (&'static str, &'static str, &'static str, &'static str) {
-    match langue {
+    reutilisable: bool,
+) -> (&'static str, String, &'static str, &'static str) {
+    let (titre, texte, reutil, oui, non) = match langue {
         LangueDoc::Fr => (
             "Mots de passe en clair",
-            "Ce document contiendra vos mots de passe en clair, sur le disque, dans un fichier Markdown lisible par quiconque y accède. Ne le diffusez pas. Pour une procédure sans mots de passe, décochez « Inclure les mots de passe (en clair) ».",
+            "Ce document contiendra en clair, sur le disque, dans un fichier Markdown lisible par quiconque y accède : les mots de passe tapés, les secrets injectés (mots de passe du trousseau, snippets secrets), les jetons et mots de passe écrits dans les commandes (ils ne sont plus masqués) et les secrets affichés dans les sorties. Ne le diffusez pas. Pour une procédure sans eux, décochez « Inclure les mots de passe (en clair) ».",
+            " « Réutilisable » est coché aussi : les hôtes, adresses et utilisateurs sont remplacés par des marques, mais pas les secrets, qui restent ceux de cette session dans un document fait pour être repris ailleurs.",
             "Écrire avec les mots de passe",
             "Annuler",
         ),
         LangueDoc::En => (
             "Passwords in clear text",
-            "This document will contain your passwords in clear text, on disk, in a Markdown file readable by anyone who can access it. Do not distribute it. For a procedure without passwords, untick “Include passwords (in clear text)”.",
+            "This document will contain, in clear text, on disk, in a Markdown file readable by anyone who can access it: the typed passwords, the injected secrets (keyring passwords, secret snippets), the tokens and passwords written in commands (they are no longer masked) and the secrets shown in outputs. Do not distribute it. For a procedure without them, untick “Include passwords (in clear text)”.",
+            " “Reusable” is ticked too: hosts, addresses and users are replaced by placeholders, but not the secrets, which stay those of this session in a document meant to be reused elsewhere.",
             "Write with the passwords",
             "Cancel",
         ),
+    };
+    let mut message = texte.to_owned();
+    if reutilisable {
+        message.push_str(reutil);
     }
+    (titre, message, oui, non)
 }
 
 /// La boîte native qui confirme, à chaque génération, une procédure aux
@@ -831,13 +843,14 @@ pub(crate) fn avertissement_mots_de_passe(
 async fn confirmer_mots_de_passe<R: Runtime>(
     app: &AppHandle<R>,
     langue: LangueDoc,
+    reutilisable: bool,
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
     if std::env::var_os(DOSSIER_E2E).is_some() {
         tracing::warn!("{DOSSIER_E2E} posée : procédure aux mots de passe écrite sans confirmation native (variable de test)");
         return Ok(true);
     }
-    let (titre, texte, oui, non) = avertissement_mots_de_passe(langue);
+    let (titre, texte, oui, non) = avertissement_mots_de_passe(langue, reutilisable);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(texte)
@@ -881,7 +894,17 @@ pub async fn journal_doc_generer<R: Runtime>(
     } else {
         None
     };
-    if options.mots_de_passe && !confirmer_mots_de_passe(&app, options.langue).await? {
+    // Refusée avant toute boîte (relecture adverse de la 0.18.1, F5) : une
+    // requête forgée qui demande les mots de passe en clair pour la doc
+    // client ou l'audit ne doit pas faire paraître la boîte de confirmation
+    // d'une procédure, qu'un clic distrait accepterait. `options_coeur` le
+    // refuse de nouveau plus loin.
+    if options.mots_de_passe && options.profil != ProfilDoc::Procedure {
+        return Err(MOTS_DE_PASSE_PROCEDURE_SEULEMENT.to_owned());
+    }
+    if options.mots_de_passe
+        && !confirmer_mots_de_passe(&app, options.langue, options.reutilisable).await?
+    {
         return Ok(None);
     }
     let vider = vider_les_onglets(&app, &ids);
@@ -1006,10 +1029,84 @@ mod tests_options {
 
     #[test]
     fn la_boite_des_mots_de_passe_parle_la_langue_du_document() {
-        let (_, fr, oui, _) = avertissement_mots_de_passe(LangueDoc::Fr);
-        assert!(fr.contains("mots de passe en clair"), "{fr}");
+        let (_, fr, oui, _) = avertissement_mots_de_passe(LangueDoc::Fr, false);
+        assert!(
+            fr.contains("en clair") && fr.contains("mots de passe"),
+            "{fr}"
+        );
         assert!(oui.contains("mots de passe"));
-        let (_, en, _, _) = avertissement_mots_de_passe(LangueDoc::En);
-        assert!(en.contains("passwords in clear text"), "{en}");
+        let (_, en, _, _) = avertissement_mots_de_passe(LangueDoc::En, false);
+        assert!(
+            en.contains("in clear text") && en.contains("passwords"),
+            "{en}"
+        );
+    }
+
+    /// Relecture adverse de la 0.18.1 (M1) : l'option ne met pas en clair
+    /// que les mots de passe tapés. Les secrets injectés (mots de passe du
+    /// trousseau, snippets secrets), les jetons des commandes (le masquage
+    /// est coupé) et les secrets affichés dans les sorties le sont aussi :
+    /// la boîte le dit, dans les deux langues.
+    #[test]
+    fn la_boite_dit_tout_ce_qui_passe_en_clair() {
+        let (_, fr, _, _) = avertissement_mots_de_passe(LangueDoc::Fr, false);
+        for mot in [
+            "tapés",
+            "trousseau",
+            "snippets secrets",
+            "jetons",
+            "sorties",
+        ] {
+            assert!(fr.contains(mot), "{mot} : {fr}");
+        }
+        let (_, en, _, _) = avertissement_mots_de_passe(LangueDoc::En, false);
+        for mot in ["typed", "keyring", "secret snippets", "tokens", "outputs"] {
+            assert!(en.contains(mot), "{mot} : {en}");
+        }
+    }
+
+    /// Décision du mainteneur (relecture adverse de la 0.18.1, M2) :
+    /// « Réutilisable » et les mots de passe en clair restent combinables,
+    /// mais la boîte ajoute un avertissement quand les deux sont cochés : un
+    /// modèle à réutiliser porte alors les secrets de la session d'origine.
+    #[test]
+    fn la_boite_avertit_de_plus_quand_la_procedure_est_reutilisable() {
+        for langue in [LangueDoc::Fr, LangueDoc::En] {
+            let (_, seul, _, _) = avertissement_mots_de_passe(langue, false);
+            let (_, avec, _, _) = avertissement_mots_de_passe(langue, true);
+            assert!(avec.starts_with(seul.as_str()), "{avec}");
+            assert!(avec.len() > seul.len());
+        }
+        let (_, fr, _, _) = avertissement_mots_de_passe(LangueDoc::Fr, true);
+        assert!(fr.contains("Réutilisable"), "{fr}");
+        let (_, en, _, _) = avertissement_mots_de_passe(LangueDoc::En, true);
+        assert!(en.contains("Reusable"), "{en}");
+    }
+
+    /// Relecture adverse de la 0.18.1 (F5) : une requête forgée par la page
+    /// (doc client ou audit avec les mots de passe en clair) est refusée
+    /// avant toute boîte native. La boîte n'est pas installée dans l'appli de
+    /// test : l'atteindre ferait paniquer la commande au lieu de la refuser.
+    #[tokio::test]
+    async fn une_requete_forgee_est_refusee_sans_boite_native() {
+        for profil in ["client", "audit"] {
+            let app = tauri::test::mock_app();
+            let r = journal_doc_generer(
+                app.handle().clone(),
+                vec!["0123456789abcdef".into()],
+                lire(serde_json::json!({
+                    "profil": profil, "langue": "fr", "protection": "aucune", "mots_de_passe": true,
+                })),
+                Vec::new(),
+                None,
+                Some("une phrase de passe assez longue".into()),
+            )
+            .await;
+            assert_eq!(
+                r.err().as_deref(),
+                Some(MOTS_DE_PASSE_PROCEDURE_SEULEMENT),
+                "{profil}"
+            );
+        }
     }
 }

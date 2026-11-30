@@ -424,9 +424,14 @@ n'est pas prise pour une commande. Un programme qui réaffiche lui-même ce qu'o
 a tapé sans écho le met à l'écran, et donc dans le journal.
 
 **Ce qui n'est pas noté** : ce qui se tape en plein écran (`vim`, `less`,
-`top`), une ligne qui commence par une espace (comme `HISTCONTROL=ignorespace`,
-c'est le moyen de passer une commande sans trace), et, avec les marqueurs OSC
-133, ce qu'on répond à un programme qui tourne.
+`top`, et le shell lancé dans tmux ou screen, qui tiennent l'écran alterné :
+seule la commande `tmux` est notée, le repérage des mots de passe, lui, y
+reste actif), une ligne qui commence par une espace (comme
+`HISTCONTROL=ignorespace`, c'est le moyen de passer une commande sans trace)
+et, avec les marqueurs OSC 133, les lignes suivantes de la même commande
+(suite par `\`, here-doc) jusqu'à son lancement, une invite, une fin ou
+Ctrl+C (revue de sécurité automatique de la 0.18.1 : elles étaient notées),
+et ce qu'on répond à un programme qui tourne.
 
 **Les secrets écrits dans la commande elle-même** sont masqués avant
 l'écriture, par le cœur : `NOM=valeur` quand le nom désigne un secret
@@ -709,25 +714,59 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   avant lui, une édition au milieu de la ligne, la barre d'état de tmux qui
   se redessine, une touche envoyée sans Entrée à un programme qui dessine
   sur l'écran normal (le `q` qui quitte `top`, tranché comme un secret d'un
-  caractère à l'invite suivante), et surtout les serveurs SSH Windows
-  (ConPTY), qui repeignent la ligne au lieu de l'écrire : une session vers
-  Windows marque beaucoup de commandes (vérifié en 0.18.1 sur PowerShell
-  5.1 et cmd.exe : presque toutes), qui restent dans la procédure par
-  défaut mais sortent de la doc client.
-- **ce qui n'est pas jugé, depuis la 0.18.1** : ce qu'on tape pendant
-  qu'une application plein écran tient l'**écran alterné** (vim, less,
-  htop, tmux, `CSI ? 1049 h` jusqu'à `l`) va à elle, sans écho de ligne à
-  comparer. Avant, le `q` de `less` et le `:q` de vim faisaient de la
-  commande suivante, puis de toutes les autres, des mots de passe. En
-  contrepartie, un mot de passe tapé dans une application plein écran
-  (boîte de saisie d'une interface texte, `:X` de vim, une session sous
-  tmux) n'est plus marqué : il n'entre dans aucun document, car rien de ce
-  que l'écran alterné affiche n'y est reproduit (la commande est résumée,
-  « Application plein écran »), mais s'il est réaffiché plus tard sur
-  l'écran normal, la règle « une commande qui montre le texte d'un secret »
-  ne le connaît pas. Une ligne tapée sans écho avant l'entrée dans l'écran
-  alterné reste tranchée, comme un secret. Un serveur peut annoncer l'écran
-  alterné à tort, mais il reçoit déjà tout ce qui est tapé ;
+  caractère à l'invite suivante) ou dans l'écran alterné (le `q` qui quitte
+  `less`, tranché quand l'écran alterné est rendu), le `q` qui quitte `less`
+  **dans tmux**, collé à la commande tapée ensuite (tmux redessine le volet
+  sans rendre l'écran alterné ni annoncer d'invite), et un repeint par
+  positionnement absolu que le détecteur ne sait pas rattacher à la ligne
+  tapée ; sous fish, la commande qui suit un code tapé à une invite
+  inconnue (`read -s -P 'Clé : '`) part de la doc client : fish demande la
+  position du curseur à cette invite, et la réponse du terminal (`CSI l;c
+  R`) a les octets de Maj+F3, qui rendent le texte du code inconnu ;
+- **positionnement absolu, depuis la 0.18.1** : les serveurs SSH Windows
+  (ConPTY) posent chaque invite par `CSI l;1 H` et PSReadLine repeint la
+  ligne tapée par `CSI l;c H` ; tmux pose son invite par `CSI 1;1 H`. Tout
+  texte dessiné après un positionnement était exclu de l'écho, et presque
+  toutes les commandes PowerShell et cmd.exe sortaient de la doc client. Le
+  détecteur suit désormais la rangée de la ligne affichée : un
+  positionnement sur la même rangée (ou, rangée inconnue, à une colonne au
+  delà de la première et au plus juste après la ligne affichée) ramène la
+  ligne à cette colonne ; sans frappe en cours, une colonne dite sur une
+  autre rangée commence une nouvelle ligne (l'invite) ; sinon, pendant une
+  saisie, le texte est dessiné ailleurs (barre d'état, message du noyau) et
+  n'est jamais un écho. Ce qui manque à gauche d'une colonne est comblé par
+  des NUL, qu'aucune frappe ne produit. Seul du texte dessiné par le serveur
+  après le positionnement peut finir la ligne : un code tapé sans écho, ou
+  en étoiles (`Read-Host -AsSecureString`), reste un secret, invite connue
+  ou non (vérifié sur des sessions ConPTY enregistrées, PowerShell 5.1 et
+  cmd.exe) ;
+- **l'écran alterné reste jugé** (décision de sécurité de la 0.18.1) :
+  ce qu'on tape pendant qu'une application plein écran tient l'écran
+  alterné (vim, less, htop, et surtout tmux et screen, qui y font tourner le
+  shell entier) est jugé comme ailleurs : un `read -s` ou un `sudo` dans
+  tmux est marqué. Une version de travail de la 0.18.1 ne jugeait plus
+  l'écran alterné, ce qui éteignait le repérage pour tous les utilisateurs
+  de tmux ; elle n'a pas été publiée. Le défaut qu'elle visait (le `q` qui
+  quitte `less` restait en tête de la commande suivante, qui partait en
+  secret, puis toutes les autres) est corrigé autrement : quand l'écran
+  alterné est pris ou rendu, ce qui a été tapé et n'est pas encore jugé est
+  tranché tout de suite (sans écho vu, c'est un secret), et la ligne repart
+  de zéro ; le modèle des documents clôt la ligne au même endroit. Un
+  secret tapé tout entier dans l'écran alterné garde les règles qui
+  cherchent son texte (une commande qui finit par lui, une sortie qui le
+  montre plus tard), mais un texte inconnu (flèches de `less`, réponse du
+  terminal à vim) ne retire pas la commande tapée ensuite au shell : ce que
+  l'écran alterné montre n'entre dans aucun document (la commande est
+  résumée, « Application plein écran »), sa ligne est close quand l'écran
+  alterné est rendu, et aucune commande n'y est notée qui pourrait être la
+  sienne. Un serveur peut annoncer l'écran alterné à tort, mais il reçoit
+  déjà tout ce qui est tapé ;
+- **la ligne qu'un CR a quittée** ne revient (fish, `CR` puis `CSI n C`)
+  que si l'avance suit le CR immédiatement, si rien ne l'a effacée entre
+  les deux (`CSI K`, positionnement absolu), et si elle portait, à gauche
+  du curseur, du texte dessiné depuis la dernière frappe (relecture adverse
+  de la 0.18.1 : une invite qui montrait déjà le code attendu, suivie de
+  `CR CSI 12 C`, blanchissait un code tapé sans écho) ;
 - **ce qui blanchit une ligne, depuis la 0.18.1**, en plus de son écho en
   bout de ligne : son écho de part et d'autre d'un repli de ligne
   (readline et zsh replient une commande plus large que le terminal par une
@@ -808,14 +847,33 @@ choix explicite du mainteneur (30 novembre 2026), fait après exposé du
 risque : la case « Inclure les mots de passe (en clair) » est cochée, la
 procédure garde alors les étapes qui touchent un secret, ne masque pas les
 sorties et liste les secrets tapés, comme l'audit, mais dans un fichier
-Markdown **en clair** sur le disque (0600, `create_new`, dans le dossier
-choisi par la boîte native), lisible par quiconque y accède. Une boîte
-**native** le rappelle et le fait confirmer à chaque génération : un
+Markdown **en clair** sur le disque (0600 sous Unix, `create_new`, dans le
+dossier choisi par la boîte native), lisible par quiconque y accède. **Ce
+qui passe en clair n'est pas que les mots de passe tapés** (relecture
+adverse de la 0.18.1) : les secrets injectés (mots de passe du trousseau,
+snippets secrets), les jetons et mots de passe écrits dans les commandes
+(le masquage des commandes est coupé) et les secrets affichés dans les
+sorties y sont aussi ; la case, la boîte et la documentation le disent. Une
+boîte **native** le rappelle et le fait confirmer à chaque génération : un
 script de la page ne peut pas l'accepter seul, ni relire une telle
 procédure (son aperçu passerait par la page, qui ne voit jamais un secret
-en clair ; le natif refuse). La suite bout en bout, qui ne pilote aucune
-boîte native, la passe sous `AVASH_E2E_DOSSIER_DOC`, variable de test
-qu'un binaire publié ne doit jamais voir posée. **Pour une procédure sans
+en clair ; le natif refuse). Le natif refuse aussi, **avant** toute boîte,
+une demande de mots de passe en clair pour la doc client ou l'audit : une
+requête forgée ne fait pas paraître la confirmation. « Réutilisable » et
+les mots de passe en clair restent combinables (décision du mainteneur) ;
+cochés ensemble, la boîte ajoute que les hôtes, adresses et utilisateurs
+sont remplacés par des marques, mais pas les secrets. La suite bout en
+bout, qui ne pilote aucune boîte native, la passe sous
+`AVASH_E2E_DOSSIER_DOC`, variable de test qu'un binaire publié ne doit
+jamais voir posée : la même variable passe la boîte du dossier **et** cette
+confirmation. Séparer les deux derrière une fonctionnalité cargo absente
+des binaires publiés a été étudié et écarté pour la 0.18.1 : la suite bout
+en bout Linux joue le binaire release ordinaire (celui de `./check.sh`),
+et une telle fonctionnalité demanderait une construction de plus dans
+trois jobs, la couverture et le poste local, sans protéger davantage :
+qui peut poser une variable d'environnement d'Avash peut aussi y charger
+du code (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`), et l'écriture laisse un
+avertissement dans les traces. **Pour une procédure sans
 mots de passe, décochez la case** : tout ce qui suit (« Ce qui ne sort
 jamais ») s'applique alors. Par défaut aussi, la procédure n'est pas
 nettoyée (case « Nettoyer ») et ses sorties sont entières (case « Sorties

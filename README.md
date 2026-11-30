@@ -19,7 +19,7 @@ seule application, qui lit votre `~/.ssh/config` tel quel.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-rapport-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2865%20verts-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2882%20verts-brightgreen.svg)](docs/qualite.md)
 [![Couverture](https://img.shields.io/badge/couverture-84%25%20des%20lignes-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20attrap%C3%A9s-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -216,8 +216,10 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   et un **audit** complet qui ne sort que dans une archive zip chiffrée. Un
   repère posé par `Ctrl+Maj+M` ouvre une étape. Par défaut, la procédure
   garde **tout**, dans l'ordre : sorties entières, fautes de frappe, et
-  **mots de passe en clair** (confirmé à chaque génération ; décochez
-  « Inclure les mots de passe » pour une procédure sans eux). La doc client,
+  **mots de passe en clair**, tapés ou injectés (trousseau, snippets
+  secrets), avec les jetons des commandes et les secrets des sorties
+  (confirmé à chaque génération ; décochez « Inclure les mots de passe »
+  pour une procédure sans eux). La doc client,
   elle, est nettoyée (fautes reprises, doublons, consultation), tronquée, et
   ses mots de passe tapés et secrets affichés sont toujours masqués par des
   heuristiques, qui ont leurs limites (écrites dans
@@ -227,7 +229,7 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   sort en bloc HTML `<pre>` à styles en ligne, que VS Code, Obsidian et
   Typora affichent en couleur et que GitHub montre sans (il retire les
   styles). Une application plein écran (vim, less, top) est résumée, pas
-  reproduite. Commandes vérifiées sous bash, zsh, fish, PowerShell et
+  reproduite. Commandes vérifiées sous bash, zsh, fish, tmux, PowerShell et
   cmd.exe. Aucune mention par défaut ; Diffusion Restreinte, Spécial France ou texte libre
   au choix ; Secret et Très Secret derrière un réglage, selon l'IGI 1300.
 - **Accessible** : navigation complète au clavier, contrastes vérifiés par
@@ -297,17 +299,17 @@ signaler une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**2865 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
+**2882 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
 conformité contre de vrais serveurs xrdp comprise) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 866 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 296 | commandes, magasin de sessions, clavier |
+| Cœur Rust et intégration contre un vrai sshd | 875 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 299 | commandes, magasin de sessions, clavier |
 | Processus RDP | 253 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements réels, fuzzing par mutation |
 | Serveurs de test | 33 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Paquets IronRDP et vnc-rs portés | 647 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Front (Vitest) | 672 | logique pure, keysyms VNC, traductions |
+| Front (Vitest) | 677 | logique pure, keysyms VNC, traductions |
 | Bout en bout (WebdriverIO) | 98 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 Plus `clippy` strict en debug et en release, ESLint, stylelint, knip, `cargo

@@ -31,11 +31,18 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   exposé du risque : la case « Inclure les mots de passe (en clair) » de
   « Générer une doc » est cochée, et la procédure garde alors les étapes qui
   touchent un secret, ne masque plus les sorties et liste les secrets tapés,
-  dans un fichier Markdown **en clair** sur le disque. Une boîte native le
-  rappelle et le fait confirmer à chaque génération ; une telle procédure ne
-  se relit pas dans la fenêtre. **Décochez la case pour une procédure sans
-  mots de passe.** La doc client ne les accepte jamais : ses secrets restent
-  masqués ou retirés.
+  dans un fichier Markdown **en clair** sur le disque. Ce qui passe en clair
+  n'est pas que les mots de passe tapés : les secrets injectés (mots de
+  passe du trousseau, snippets secrets), les jetons et mots de passe écrits
+  dans les commandes (leur masquage est coupé) et les secrets affichés dans
+  les sorties y sont aussi ; la case et la boîte le disent. Une boîte native
+  le rappelle et le fait confirmer à chaque génération, avec un
+  avertissement de plus quand « Réutilisable » est coché aussi (les secrets,
+  eux, ne sont pas remplacés par des marques) ; une telle procédure ne se
+  relit pas dans la fenêtre. Une demande de mots de passe en clair pour la
+  doc client ou l'audit est refusée avant toute boîte. **Décochez la case
+  pour une procédure sans mots de passe.** La doc client ne les accepte
+  jamais : ses secrets restent masqués ou retirés.
 - **Le nettoyage devient une option, coupé par défaut pour la procédure.**
   Case « Nettoyer » (doublons, fautes de frappe reprises, erreurs corrigées,
   et pour la doc client la consultation pure) : la procédure garde par
@@ -83,13 +90,37 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   - une commande plus large que le terminal manquait sous zsh, et passait
     pour un mot de passe sous bash et fish (repli de ligne) ;
   - le `q` qui quitte `less` ou `top`, et le `:q` de vim, faisaient de la
-    commande suivante, puis de toutes les autres, des mots de passe : ce
-    qu'on tape dans une application plein écran ne va plus au repérage, et
-    l'invite du shell clôt ce qui a été tapé pour le programme fini ;
+    commande suivante, puis de toutes les autres, des mots de passe : prendre
+    ou rendre l'écran alterné, et l'invite du shell, closent désormais ce qui
+    a été tapé pour le programme fini, qui est tranché à part. Le repérage
+    reste actif dans l'écran alterné, où tmux et screen font tourner le
+    shell : un `read -s` ou un `sudo` dans tmux est repéré (une version de
+    travail ne jugeait plus l'écran alterné, ce qui éteignait le repérage
+    sous tmux ; elle n'a pas été publiée) ;
   - sous Windows, la dernière ligne d'une sortie (ConPTY place l'invite par
     positionnement) était prise pour l'invite et écartée, et une commande
     envoyée d'un bloc voyait sa ligne, repeinte par ConPTY, en tête de sa
-    sortie.
+    sortie ;
+  - sous Windows encore, presque toutes les commandes PowerShell et cmd.exe
+    manquaient à la doc client : ConPTY pose chaque invite et PSReadLine
+    repeint chaque ligne par positionnement absolu du curseur, et le
+    repérage des mots de passe excluait de l'écho tout texte dessiné ainsi.
+    Il suit maintenant la rangée de la ligne tapée ; un code tapé sans écho
+    ou en étoiles (`Read-Host -AsSecureString`) reste repéré, invite connue
+    ou non.
+- **Le retour de fish sur sa ligne ne blanchit plus un code.** Relecture
+  adverse : fish replace son curseur par un retour chariot suivi d'une
+  avance ; une invite qui montrait déjà le code attendu, suivie de la même
+  séquence, faisait passer un code tapé sans écho pour une commande. La
+  ligne n'est restaurée que si l'avance suit le retour chariot, que rien ne
+  l'a effacée entre les deux, et qu'elle porte du texte dessiné depuis la
+  dernière frappe. Le deuxième paramètre d'une séquence `CSI` ne s'ajoute
+  plus au premier (`CSI 1;2 C` avançait de 12 colonnes).
+- **Une commande de plusieurs lignes qui commence par une espace n'est plus
+  notée.** Avec l'intégration du shell (OSC 133), la première ligne était
+  écartée (comme `HISTCONTROL=ignorespace`), mais les suivantes (suite par
+  `\`, here-doc) étaient notées au lancement. Elles sont écartées jusqu'au
+  lancement, à l'invite, à la fin ou à Ctrl+C.
 - **Les étapes retirées d'un document sont comptées.** L'en-tête de la
   procédure et de la doc client dit « Étapes omises : N », et combien
   touchaient un secret ; elles disparaissaient sans un mot.
