@@ -478,7 +478,7 @@ function sortieDe(md, c) {
   const pre = reste.indexOf("<pre>\n");
   if (avant(pre) && (!avant(bloc) || pre < bloc)) {
     return reste.slice(pre + 6, reste.indexOf("\n</pre>", pre)).split("\n").map((l) => l
-      .replace(/<[^>]*>/g, "").replaceAll("&lt;", "<").replaceAll("&gt;", ">")
+      .replace(/<[^<>]*>/g, "").replaceAll("<", "").replaceAll(">", "").replaceAll("&lt;", "<").replaceAll("&gt;", ">")
       .replaceAll("&quot;", "\"").replaceAll("&#39;", "'").replaceAll("&amp;", "&"));
   }
   if (!avant(bloc)) return [];
@@ -703,6 +703,7 @@ describe("Générer une doc : matrice des shells", () => {
       if (!installe(shell)) this.skip();
       await ouvrirLeShell(shell, s);
       const fish = shell === "fish";
+      const debutSortie = await browser.execute(() => (window.__sortiePty ?? "").length);
       // Chaque cas : les lignes tapées, la commande attendue dans le
       // document, son code, sa sortie (null : on ne la compare pas).
       const cas = [
@@ -732,6 +733,12 @@ describe("Générer une doc : matrice des shells", () => {
       await attendreNouvelleInvite(avantSleep + 9);
       await commande("echo fin", "fin");
 
+      // Un shell sans intégration OSC 133 (fish 3, celui d'Ubuntu 24.04 en
+      // CI ; fish 4 l'émet de lui-même) ne dit pas les codes de retour : le
+      // document n'en porte aucun, c'est la limite écrite dans SECURITY.md.
+      // Vu en CI le 30/11/2026 (fish 3.7.0) : on ne les exige que si le
+      // shell les a émis.
+      const avecCodes = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;D;"), debutSortie);
       const { procedure } = await genererDocuments(["procedure"]);
       const dire = (quoi) => `${shell} : ${quoi}\n${procedure}`;
       let depuis = 0;
@@ -741,7 +748,9 @@ describe("Générer une doc : matrice des shells", () => {
         if (i < 0) throw new Error(dire(`« ${ligne} » absente ou déplacée`));
         depuis = i;
         const tete = procedure.slice(procedure.lastIndexOf("**Étape ", i), i);
-        if (c.code) {
+        if (c.code && !avecCodes) {
+          // Sans OSC 133, aucun code : seule l'absence de faux échec compte.
+        } else if (c.code) {
           if (!tete.includes(`code de retour ${c.code}`)) throw new Error(dire(`« ${ligne} » sans son code ${c.code}`));
         } else if (tete.includes("code de retour")) {
           throw new Error(dire(`« ${ligne} » dite en échec`));
