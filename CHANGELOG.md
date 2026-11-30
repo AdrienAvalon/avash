@@ -108,7 +108,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
     Il suit maintenant la rangée de la ligne tapée ; un code tapé sans écho
     ou en étoiles (`Read-Host -AsSecureString`) reste repéré, invite connue
     ou non, et seul du texte dessiné depuis le début de la saisie peut en
-    être l'écho (une invite qui montrait déjà le code ne le blanchit pas).
+    être l'écho (une invite qui montrait déjà le code ne le blanchit pas,
+    ni un texte replié avant la saisie, ni une sortie arrivée pendant la
+    saisie sur la ligne de l'Entrée sans rien de dessiné après elle).
 - **Le retour de fish sur sa ligne ne blanchit plus un code.** Relecture
   adverse : fish replace son curseur par un retour chariot suivi d'une
   avance ; une invite qui montrait déjà le code attendu, suivie de la même
