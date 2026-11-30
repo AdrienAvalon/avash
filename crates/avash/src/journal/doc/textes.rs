@@ -77,6 +77,7 @@ pub(super) const FR: &[(&str, &str)] = &[
         "touche un secret : absente de la procédure et de la doc client",
     ),
     ("etape.omises", "… {n} lignes omises"),
+    ("etape.plein_ecran", "Application plein écran : affichage non reproduit."),
     ("etape.secret_garde", "touche un secret, gardé en clair"),
     (
         "procedure.avertissement_mdp",
@@ -157,6 +158,7 @@ pub(super) const EN: &[(&str, &str)] = &[
         "touches a secret: left out of the procedure and the client documentation",
     ),
     ("etape.omises", "… {n} lines omitted"),
+    ("etape.plein_ecran", "Full-screen application: display not reproduced."),
     ("etape.secret_garde", "touches a secret, kept in clear text"),
     (
         "procedure.avertissement_mdp",

@@ -19,7 +19,7 @@ seule application, qui lit votre `~/.ssh/config` tel quel.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-rapport-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2833%20verts-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2864%20verts-brightgreen.svg)](docs/qualite.md)
 [![Couverture](https://img.shields.io/badge/couverture-84%25%20des%20lignes-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20attrap%C3%A9s-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -222,8 +222,13 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   ses mots de passe tapés et secrets affichés sont toujours masqués par des
   heuristiques, qui ont leurs limites (écrites dans
   [SECURITY.md](SECURITY.md)) : elle se relit avant d'être écrite.
-  « Nettoyer » et « Sorties complètes » se choisissent par document. Aucune
-  mention par défaut ; Diffusion Restreinte, Spécial France ou texte libre
+  « Nettoyer », « Sorties complètes » et « Couleurs » se choisissent par
+  document : avec les couleurs (procédure par défaut), une sortie colorée
+  sort en bloc HTML `<pre>` à styles en ligne, que VS Code, Obsidian et
+  Typora affichent en couleur et que GitHub montre sans (il retire les
+  styles). Une application plein écran (vim, less, top) est résumée, pas
+  reproduite. Commandes vérifiées sous bash, zsh, fish, PowerShell et
+  cmd.exe. Aucune mention par défaut ; Diffusion Restreinte, Spécial France ou texte libre
   au choix ; Secret et Très Secret derrière un réglage, selon l'IGI 1300.
 - **Accessible** : navigation complète au clavier, contrastes vérifiés par
   `axe-core` sur les deux thèmes.
@@ -292,22 +297,22 @@ signaler une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**2833 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
+**2864 tests** à chaque commit, sur GitHub Actions (Linux, Windows et macOS,
 conformité contre de vrais serveurs xrdp comprise) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 848 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Cœur Rust et intégration contre un vrai sshd | 865 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
 | Interface Tauri | 296 | commandes, magasin de sessions, clavier |
 | Processus RDP | 253 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements réels, fuzzing par mutation |
 | Serveurs de test | 33 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Paquets IronRDP et vnc-rs portés | 647 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Front (Vitest) | 660 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 96 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Front (Vitest) | 672 | logique pure, keysyms VNC, traductions |
+| Bout en bout (WebdriverIO) | 98 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 Plus `clippy` strict en debug et en release, ESLint, stylelint, knip, `cargo
 audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, le Scorecard de l'OpenSSF,
-dix-neuf cibles cargo-fuzz et un parc RDP en conteneurs. Une règle tient lieu de
+vingt cibles cargo-fuzz et un parc RDP en conteneurs. Une règle tient lieu de
 discipline : **un nouveau test doit avoir été vu échouer.** Le détail, avec ce
 que chaque dispositif a réellement trouvé : [docs/qualite.md](docs/qualite.md).
 

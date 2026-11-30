@@ -74,14 +74,39 @@ type EnAttente = {
  *  qu'une touche d'édition, une flèche ou une tabulation s'en mêle : la ligne
  *  ne se déduit plus des frappes, seul l'écran la connaît. */
 export function tapeSimple(frappes: string): string | null {
-  const sansCollage = frappes.replaceAll("\x1b[200~", "").replaceAll("\x1b[201~", "");
+  // Les retours chariot d'un collage encadré (bracketed paste) sont du texte :
+  // le shell les insère dans la ligne sans l'exécuter, et la commande partira
+  // à l'Entrée tapée ensuite, toutes ses lignes ensemble.
+  // eslint-disable-next-line no-control-regex -- les marques du collage sont des contrôles
+  const sansCollage = frappes.replace(/\x1b\[200~([\s\S]*?)(\x1b\[201~|$)/g, (_, corps: string) => corps.replace(/\r\n?/g, "\n"));
   let ligne = "";
   for (const c of sansCollage) {
     if (c === "\x7f" || c === "\b") ligne = [...ligne].slice(0, -1).join("");
+    else if (c === "\n") ligne += c;
     else if (c < " " || c === "\x1b") return null;
     else ligne += c;
   }
   return ligne;
+}
+
+/** Un collage encadré est-il ouvert dans ces frappes, sans être refermé ? */
+function collageOuvert(frappes: string): boolean {
+  return frappes.lastIndexOf("\x1b[200~") > frappes.lastIndexOf("\x1b[201~");
+}
+
+/** La place de l'Entrée dans `data`, hors d'un collage encadré (ouvert dans
+ *  `avant` ou dans `data`) ; -1 sans Entrée. Un collage de plusieurs lignes
+ *  arrive d'un bloc, ses retours chariot compris : ils ne valident rien, le
+ *  shell attend l'Entrée qui suit (correctif de la 0.18.1 : seule la première
+ *  ligne d'un collage était notée, et la commande entière jamais). */
+function entreeHorsCollage(avant: string, data: string): number {
+  let ouvert = collageOuvert(avant);
+  for (let i = 0; i < data.length; i++) {
+    if (data.startsWith("\x1b[200~", i)) ouvert = true;
+    else if (data.startsWith("\x1b[201~", i)) ouvert = false;
+    else if (data[i] === "\r" && !ouvert) return i;
+  }
+  return -1;
 }
 
 /** Le répertoire que dit une séquence OSC 7 (`file://hôte/chemin`), décodé ;
@@ -135,6 +160,16 @@ export class CapteurCommandes {
   private cwd: string | null = null;
   /** Une commande a été notée et son code n'est pas encore venu. */
   private codeAttendu = false;
+  /** Avec les marqueurs OSC 133, les lignes lues depuis la dernière invite,
+   *  en attente du `C` : une commande de plusieurs lignes (suite par une
+   *  barre oblique inverse, here-doc, collage encadré) ne part qu'à sa
+   *  dernière ligne, et se note entière, en une seule commande (correctif de
+   *  la 0.18.1 : chaque ligne devenait une commande, `cat <<FIN` sans son
+   *  document et le document sans sa commande). */
+  private suite: string[] = [];
+  /** Une fin (`D`) est venue sans `C` derrière des lignes lues : son code,
+   *  `null` s'il n'était pas lisible, `undefined` sans fin en suspens. */
+  private finSansC: number | null | undefined = undefined;
   private readonly abonnements: { dispose(): void }[] = [];
 
   constructor(
@@ -202,14 +237,19 @@ export class CapteurCommandes {
       return;
     }
     if (this.oscComplet && this.enCommande) return this.compter("commande-en-cours");
+    // On tape la commande suivante : celle qui a fini sans `C` est conclue.
+    this.conclureSansC();
     // Ctrl+C abandonne la ligne, Ctrl+D quitte : rien à noter.
     if (data === "\x03" || data === "\x04") {
       this.compter("abandon");
       this.oublierLigne();
+      // Les lignes déjà lues d'une commande de plusieurs lignes partent avec
+      // elle : Ctrl+C à l'invite de suite abandonne le tout.
+      this.suite = [];
       return;
     }
     if (!this.debut && !this.invite) this.debut = this.ici();
-    const entree = data.indexOf("\r");
+    const entree = entreeHorsCollage(this.tape, data);
     if (entree < 0) {
       this.tape += data;
       return;
@@ -257,6 +297,20 @@ export class CapteurCommandes {
 
   private surOsc133(data: string): void {
     const [genre, ...reste] = data.split(";");
+    // La ligne validée attend peut-être encore sa lecture : le marqueur est lu
+    // dans la même écriture que ce qui la suit, avant `onWriteParsed`.
+    if (genre !== "C" && this.attente && !this.enCommande) this.verifierAttente(true);
+    if (genre === "D" && !this.enCommande && this.suite.length > 0) {
+      // Une fin sans `C` après des lignes lues : erreur de syntaxe (la
+      // commande ne part pas), ou bash qui redessine son invite (PS1 porte
+      // `D`) avant d'exécuter un collage de plusieurs lignes, son `C` juste
+      // derrière. On ne sait pas encore : le `C` qui suit tranche, sinon la
+      // prochaine invite ou la prochaine frappe (voir `conclureSansC`).
+      const code = Number.parseInt(reste[0] ?? "", 10);
+      this.finSansC = Number.isInteger(code) ? code : null;
+      return;
+    }
+    if (genre === "A" || genre === "B") this.conclureSansC();
     if (genre === "A") {
       this.enCommande = false;
     } else if (genre === "B") {
@@ -284,6 +338,8 @@ export class CapteurCommandes {
       // ferait sinon noter un texte que personne n'a tapé (revue de sécurité
       // automatique de la PR #113).
       if (this.attente) this.verifierAttente(true);
+      this.finSansC = undefined;
+      this.noterSuite();
       liberer(this.invite);
       this.invite = null;
       this.oublierLigne();
@@ -302,6 +358,20 @@ export class CapteurCommandes {
    *  session (bout en bout Windows, PR #136 : « echo ouverte » manquait). */
   vider(): void {
     this.verifierAttente(true);
+    this.conclureSansC();
+  }
+
+  /** Les lignes lues, finies sans `C` (`finSansC`) et pas reprises depuis :
+   *  la commande n'a pas été lancée comme telle (erreur de syntaxe), elle est
+   *  notée avec le code de sa fin. */
+  private conclureSansC(): void {
+    if (this.finSansC === undefined) return;
+    const code = this.finSansC;
+    this.finSansC = undefined;
+    if (this.suite.length === 0) return;
+    this.noterSuite();
+    if (code !== null) this.noterCode(code);
+    this.codeAttendu = false;
   }
 
   /** Lit la commande en attente si son écho est revenu, ou si `forcer`. */
@@ -356,15 +426,42 @@ export class CapteurCommandes {
   }
 
   private lireEtNoter(depart: Depart | null, finale: IMarker | null, attendu: string | null, yFinale?: number): void {
-    const commande = attendu !== null ? this.retrouver(attendu, depart, finale, yFinale) : this.lire(depart, finale);
+    // La ligne vide d'un here-doc fait partie de la commande en cours.
+    const suiteVide = attendu === "" && this.suite.length > 0;
+    const commande = suiteVide ? "" : attendu !== null ? this.retrouver(attendu, depart, finale, yFinale) : this.lire(depart, finale);
     this.compter(attendu !== null ? "lu-par-frappes" : "lu-a-l-ecran");
     if (commande === null) this.compter("non-retrouvee");
+    if (commande === null) return;
+    // Les lignes suivantes d'une commande commencée gardent leurs espaces de
+    // tête (corps d'un here-doc indenté).
+    if (this.oscComplet && !this.enCommande && this.suite.length > 0) {
+      this.suite.push(commande);
+      return;
+    }
     // Une ligne qui commence par une espace ne laisse pas de trace : le cœur la
     // refuse aussi, mais elle n'a pas à quitter la page.
-    if (!commande || /^\s/.test(commande) || commande.trim() === "") return;
+    if (/^\s/.test(commande) || commande.trim() === "") return;
+    // Avec les marqueurs OSC 133, la commande attend son `C` : c'est peut-être
+    // la première ligne d'une commande de plusieurs lignes.
+    if (this.oscComplet && !this.enCommande) {
+      this.suite.push(commande);
+      return;
+    }
+    this.noterLigne(commande);
+  }
+
+  private noterLigne(commande: string): void {
     this.noter(commande, this.cwd);
     this.compter("notees");
     this.codeAttendu = true;
+  }
+
+  /** Note les lignes lues depuis l'invite, en une seule commande. */
+  private noterSuite(): void {
+    if (this.suite.length === 0) return;
+    const commande = this.suite.join("\n");
+    this.suite = [];
+    this.noterLigne(commande);
   }
 
   /** Des frappes ordinaires donnent leur ligne : on la note si l'écran la
@@ -381,6 +478,9 @@ export class CapteurCommandes {
   private retrouver(attendu: string, depart: Depart | null, finale: IMarker | null, yFinale?: number): string | null {
     const voulu = attendu.trimEnd();
     if (voulu.trim() === "") return null;
+    // Un collage de plusieurs lignes : chacune doit se lire à l'écran.
+    const lignes = voulu.split("\n").map((l) => l.trimEnd());
+    const derniere = lignes.at(-1) ?? "";
     const ligne = (m: IMarker | null | undefined, secours: number | undefined) =>
       m && !m.isDisposed && m.line >= 0 ? m.line : secours;
     const reperes = [ligne(finale, yFinale), ligne(depart?.marqueur, depart?.y)]
@@ -396,11 +496,23 @@ export class CapteurCommandes {
     const buf = this.term.buffer.normal;
     const fin = Math.max(...reperes, buf.baseY + buf.cursorY);
     let y = this.debutDuGroupe(Math.min(...reperes));
-    for (let groupes = 0; y <= fin && groupes < GROUPES_MAX; groupes++) {
-      if (this.texteDuGroupe(y, 0).endsWith(voulu)) return voulu;
+    if (lignes.length === 1) {
+      for (let groupes = 0; y <= fin && groupes < GROUPES_MAX; groupes++) {
+        if (this.texteDuGroupe(y, 0).endsWith(voulu) || this.finitAvecLaSuite(y, fin, voulu)) return voulu;
+        y = this.finDuGroupe(y) + 1;
+      }
+      return null;
+    }
+    // Plusieurs lignes : toutes à l'écran, dans l'ordre, la dernière comprise.
+    let attendue = 0;
+    for (let groupes = 0; y <= fin && groupes < GROUPES_MAX && attendue < lignes.length; groupes++) {
+      const texte = this.texteDuGroupe(y, 0);
+      while (lignes[attendue] === "") attendue++;
+      if (attendue < lignes.length && texte.endsWith(lignes[attendue])) attendue++;
+      while (lignes[attendue] === "") attendue++;
       y = this.finDuGroupe(y) + 1;
     }
-    return null;
+    return attendue === lignes.length && derniere !== "" ? voulu : null;
   }
 
   /** Le texte de la commande, de la fin de l'invite à la fin de sa ligne. */
@@ -422,6 +534,27 @@ export class CapteurCommandes {
     }
     if (!buf.getLine(y)) return null;
     return this.texteDuGroupe(y, depart.x);
+  }
+
+  /** Le groupe `y` prolongé des lignes qui le suivent tant qu'il remplit la
+   *  largeur, finit-il par `voulu` ? zsh replie une longue commande à sa façon
+   *  (la lettre du bord, une espace, CR puis `CSI K`), et xterm.js oublie
+   *  alors que la ligne suivante prolonge la première (l'effacement depuis la
+   *  colonne 0 retire `isWrapped`) : la commande, plus large que le terminal,
+   *  n'était jamais retrouvée (corpus de la 0.18.1, `printf` de 107
+   *  caractères sous zsh). */
+  private finitAvecLaSuite(y: number, fin: number, voulu: string): boolean {
+    const buf = this.term.buffer.normal;
+    let texte = this.texteDuGroupe(y, 0);
+    let derniere = this.finDuGroupe(y);
+    for (let suites = 0; suites < 8 && derniere < fin; suites++) {
+      const bord = buf.getLine(derniere)?.translateToString(false) ?? "";
+      if (bord.length < this.term.cols || bord[this.term.cols - 1] === " ") return false;
+      texte += this.texteDuGroupe(derniere + 1, 0);
+      if (texte.endsWith(voulu)) return true;
+      derniere = this.finDuGroupe(derniere + 1);
+    }
+    return false;
   }
 
   private texteDuGroupe(y: number, x: number): string {

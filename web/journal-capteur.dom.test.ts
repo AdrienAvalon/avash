@@ -299,6 +299,92 @@ describe("journal des commandes : marqueurs OSC 133", () => {
   });
 });
 
+// Correctif de la 0.18.1 (corpus des commandes de base) : chaque ligne d'un
+// here-doc, d'une suite par `\` ou d'un collage devenait une commande.
+describe("journal des commandes : commandes de plusieurs lignes", () => {
+  /** Une première commande lance l'intégration (le premier `C` vu). */
+  async function amorcer() {
+    await afficher(`${OSC("A")}$ ${OSC("B")}`);
+    await taperAvecEcho("true");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+  }
+
+  it("un here-doc est une seule commande, notée à son C avec toutes ses lignes", async () => {
+    await amorcer();
+    await taperAvecEcho("cat <<FIN");
+    taper("\r");
+    await afficher("\r\n> ");
+    await taperAvecEcho("  ligne indentée");
+    taper("\r");
+    await afficher("\r\n> ");
+    taper("\r");
+    await afficher("\r\n> ");
+    await taperAvecEcho("FIN");
+    taper("\r");
+    expect(notees).toEqual(["true"]);
+    await afficher(`\r\n${OSC("C")}  ligne indentée\r\n\r\n${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true", "cat <<FIN\n  ligne indentée\n\nFIN"]);
+    expect(codes).toEqual([0, 0]);
+  });
+
+  it("Ctrl+C à l'invite de suite abandonne toute la commande", async () => {
+    await amorcer();
+    await taperAvecEcho("echo debut \\");
+    taper("\r");
+    await afficher("\r\n> ");
+    await taperAvecEcho("sui");
+    taper("\x03");
+    await afficher(`^C\r\n${OSC("D;130")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true"]);
+    expect(codes).toEqual([0]);
+  });
+
+  it("une commande lue sans C (erreur de syntaxe) est notée à l'invite suivante, avec son code", async () => {
+    await amorcer();
+    await taperAvecEcho("echo )");
+    taper("\r");
+    await afficher(`\r\nbash: syntax error near unexpected token ')'\r\n${OSC("D;2")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true", "echo )"]);
+    expect(codes).toEqual([0, 2]);
+  });
+
+  it("un collage encadré de plusieurs lignes part entier à l'Entrée qui suit", async () => {
+    await amorcer();
+    taper("\x1b[200~echo un\recho deux\r\x1b[201~");
+    await afficher("echo un\r\necho deux\r\n");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}un\r\ndeux\r\n${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true", "echo un\necho deux"]);
+  });
+
+  it("une commande plus large que le terminal, repliée par zsh, est notée entière", async () => {
+    // zsh replie par « lettre du bord, espace, CR, CSI K » : l'effacement
+    // depuis la colonne 0 retire `isWrapped` à la ligne suivante, et la
+    // commande n'était jamais retrouvée (corpus de la 0.18.1).
+    monter(20);
+    await amorcer();
+    const longue = "echo abcdefghijklmnopqrstuvwxyz";
+    for (const [i, c] of [...longue].entries()) {
+      taper(c);
+      // « $ » plus 18 lettres : la ligne de 20 colonnes est pleine.
+      await afficher(i === 17 ? `${c} \r\x1b[K` : c);
+    }
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}abcdefghijklmnopqrstuvwxyz\r\n${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true", longue]);
+  });
+
+  it("un collage encadré n'est pas noté si l'écran ne montre pas toutes ses lignes", async () => {
+    await amorcer();
+    taper("\x1b[200~echo un\recho deux\x1b[201~");
+    await afficher("echo un");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true"]);
+  });
+});
+
 describe("journal des commandes : frappes ordinaires", () => {
   it("déduit la ligne des caractères tapés, effacements et collage compris", () => {
     expect(tapeSimple("ls -la")).toBe("ls -la");

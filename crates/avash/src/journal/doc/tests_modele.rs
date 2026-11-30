@@ -149,6 +149,8 @@ fn une_commande_ordinaire_est_gardee_avec_son_code_et_sa_sortie() {
             cwd: Some("/home/ada".into()),
             code: Some(0),
             sortie: vec!["fichier1  fichier2".into()],
+            couleurs: Vec::new(),
+            plein_ecran: false,
             repere: None,
             collage: false,
             retiree_secret: false,

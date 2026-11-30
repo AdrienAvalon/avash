@@ -19,7 +19,7 @@ application, which reads your `~/.ssh/config` as it is.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF%20Scorecard-report-informational.svg)](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash)
-[![Tests](https://img.shields.io/badge/tests-2833%20passing-brightgreen.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-2864%20passing-brightgreen.svg)](docs/qualite.md)
 [![Coverage](https://img.shields.io/badge/coverage-84%25%20of%20lines-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 [![Mutants](https://img.shields.io/badge/mutants-201%2F264%20caught-brightgreen.svg)](docs/qualite.md#couverture-et-mutations--le-workflow-hebdomadaire)
 
@@ -217,7 +217,12 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   typos, duplicates, look-only commands), truncated, and its typed passwords
   and displayed secrets are always masked by heuristics, which have their
   limits (written in [SECURITY.md](SECURITY.md)): it is reviewed before it is
-  written. “Clean up” and “Full outputs” are chosen per document. No marking
+  written. “Clean up”, “Full outputs” and “Colours” are chosen per document:
+  with colours (the procedure's default), a coloured output comes out as an
+  HTML `<pre>` block with inline styles, which VS Code, Obsidian and Typora
+  show in colour and GitHub shows without (it strips the styles). A
+  full-screen application (vim, less, top) is summarised, not reproduced.
+  Commands checked under bash, zsh, fish, PowerShell and cmd.exe. No marking
   by default; Diffusion Restreinte, Spécial France or free text on request;
   Secret and Très Secret behind a setting, per the French IGI 1300.
 - **Accessible**: full keyboard navigation, contrasts checked by `axe-core` on
@@ -284,21 +289,21 @@ vulnerability: [SECURITY.md](SECURITY.md).
 
 ## Quality
 
-**2833 tests** on every commit, on GitHub Actions (Linux, Windows and macOS,
+**2864 tests** on every commit, on GitHub Actions (Linux, Windows and macOS,
 including conformance against real xrdp servers):
 
 | Level | Tests | In a word |
 |---|---:|---|
-| Rust core and integration against a real sshd | 848 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
+| Rust core and integration against a real sshd | 865 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
 | Tauri interface | 296 | commands, session store, keyboard |
 | RDP process | 253 | negotiation, graphics pipeline, VNC session, clipboard files, replay of real recordings, mutation fuzzing |
 | Test servers | 33 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the client channel) and the VNC server |
 | Vendored IronRDP and vnc-rs crates | 647 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
-| Front (Vitest) | 660 | pure logic, VNC keysyms, translations |
-| End to end (WebdriverIO) | 96 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
+| Front (Vitest) | 672 | pure logic, VNC keysyms, translations |
+| End to end (WebdriverIO) | 98 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 
 Plus strict `clippy` in debug and release, ESLint, stylelint, knip, `cargo
-audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, the OpenSSF Scorecard, nineteen
+audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, the OpenSSF Scorecard, twenty
 cargo-fuzz targets and an RDP test fleet in containers. One rule stands in for
 discipline: **a new test must have been seen failing.** Details, with what each
 device actually found: [docs/qualite.md](docs/qualite.md) (in French).

@@ -118,6 +118,8 @@ Prises dans la conversation du 28 novembre 2026.
 | Doublons, fautes de frappe, erreurs | nettoyage **optionnel** (case « Nettoyer ») : coupé par défaut pour la procédure, qui garde tout dans l'ordre, allumé par défaut pour la doc client ; l'audit garde tout (décision du 30 novembre 2026, qui remplace « nettoyés dans la procédure et la doc client ») |
 | Mots de passe dans la procédure | **en clair par défaut** (case « Inclure les mots de passe (en clair) », cochée, confirmée par une boîte native à chaque génération), risque exposé au mainteneur ; jamais dans la doc client, toujours masqués ou retirés (décision du 30 novembre 2026) |
 | Sorties | entières par défaut dans la procédure, tronquées par défaut dans la doc client (case « Sorties complètes », décision du 30 novembre 2026) |
+| Couleurs | en HTML (`<pre>` à `<span style>`) par défaut dans la procédure, coupées par défaut dans la doc client (case « Couleurs », 0.18.1) ; le masquage passe sur le texte brut, les couleurs sont reposées autour |
+| Applications plein écran | la commande est gardée, sa sortie résumée (« Application plein écran : affichage non reproduit. ») ; ce qu'on y tape n'est pas jugé par le repérage des mots de passe (0.18.1) |
 | Mentions | aucune par défaut, pour tous les documents (décision du 30 novembre 2026) |
 | Frappes RDP | gardées **aussi** dans la procédure, avec trois garde-fous : repérage automatique des mots de passe, raccourci « secret », relecture avant la doc client |
 | Captures d'écran | automatiques et « intelligentes », sans IA |
@@ -513,7 +515,9 @@ l'audit garde tout, dans l'ordre) :
   qu'une étape ;
 - une commande en échec qui n'est pas suivie d'une reprise va dans
   « Problèmes rencontrés », avec un extrait de sa sortie ;
-- un collage multiligne fait une seule étape ;
+- un collage multiligne fait une seule étape, comme un here-doc ou une suite
+  par `\` : avec les marqueurs OSC 133, le capteur note leurs lignes en une
+  seule commande, au `C` (0.18.1) ;
 - sauf « Sorties complètes » (cochée par défaut pour la procédure, décochée
   pour la doc client), les sorties sont tronquées : 20 lignes dans la
   procédure, avec la mention « … N lignes omises », et 5 dans la doc client ;

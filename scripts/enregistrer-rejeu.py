@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Enregistre une session de shell dans un pty, pour les rejeux du journal.
+
+Usage : scripts/enregistrer-rejeu.py <bash|zsh|fish|pwsh|cmd> <sortie.json>
+
+Le corpus des commandes de base (correctif de la 0.18.1, demandé par le
+mainteneur le 30 novembre 2026) : chaque commande est tapée lettre à lettre
+dans un vrai shell, et tout ce que le shell écrit est gardé tel quel. Le
+fichier ne porte que les frappes (`["i", …]`), les collages (`["p", …]`) et
+la sortie (`["o", …]`) : les `cmd` et les codes que le front note sont
+ajoutés ensuite par le vrai capteur du front, rejoué sur un vrai xterm
+(`web/journal-rejeux.dom.test.ts`, `AVASH_REJEUX_ECRIRE=1`).
+
+Le shell tourne isolé (`unshare` : utilisateur, processus, montages) pour que
+`ps aux` ne liste que la session, dans un répertoire personnel jetable, sans
+fichier de configuration, avec l'intégration OSC 133 que la suite bout en
+bout pose (bash : PS0 et PS1 ; zsh : preexec et precmd ; fish 4 : la sienne).
+Le nom d'utilisateur est remplacé par `alicia`, de même longueur (les
+colonnes de `CSI n C` restent justes). Les questions du terminal (DA1,
+position, couleurs) reçoivent les réponses de xterm.js, notées comme frappes,
+comme dans l'application.
+
+`sudo` est une doublure (`rejeux-sudo`, ci-dessous) : la machine qui
+enregistre n'en demande pas le mot de passe. Elle écrit la même invite que
+sudo et lit sans écho, comme lui.
+
+`pwsh` et `cmd` : la session passe par `ssh -tt` vers la VM Windows de test
+(`AVASH_REJEU_SSH`, par défaut `~/VMs/ssh/config-vm-win11`, hôte
+`vm-win11`), dont OpenSSH Server lance le shell de connexion (`DefaultShell`
+du registre, à poser avant : PowerShell 5.1 ou cmd.exe) dans ConPTY. Les
+octets reçus sont ceux qu'Avash reçoit d'un serveur Windows. 120 colonnes.
+"""
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import struct
+import sys
+import termios
+import time
+
+SHELL, SORTIE = sys.argv[1], sys.argv[2]
+HOME = "/tmp/avash-corpus"
+UTILISATEUR = os.environ.get("USER", "avalon")
+MDP_SUDO = "Sudo-Temoin-42"
+
+DOUBLURE_SUDO = """#!/bin/sh
+# Doublure de sudo pour l'enregistrement : même invite, lecture sans écho.
+printf '[sudo] password for %s: ' "$USER" >/dev/tty
+stty -echo </dev/tty
+read -r mdp </dev/tty
+stty echo </dev/tty
+printf '\\n' >/dev/tty
+exec "$@"
+"""
+
+
+def preparer():
+    shutil.rmtree(HOME, ignore_errors=True)
+    os.makedirs(HOME + "/bin")
+    os.makedirs(HOME + "/projet/src")
+    with open(HOME + "/bin/sudo", "w") as f:
+        f.write(DOUBLURE_SUDO)
+    os.chmod(HOME + "/bin/sudo", 0o755)
+    with open(HOME + "/notes.txt", "w") as f:
+        f.write("".join(f"ligne {i}\n" for i in range(1, 36)))
+    with open(HOME + "/court.txt", "w") as f:
+        f.write("alpha\nbeta\ngamma\n")
+    for n in ["main.rs", "lib.rs", "util.rs"]:
+        with open(HOME + "/projet/src/" + n, "w") as f:
+            f.write("fn main() {}\n")
+
+
+# Ce que chaque shell tape pour poser l'intégration OSC 133 (codes de retour).
+INIT = {
+    "bash": ["PS0='\\e]133;C\\a'; PS1='\\[\\e]133;D;$?\\a\\]\\u:\\w$ '"],
+    "zsh": [
+        "preexec() { print -n '\\e]133;C\\a' }; precmd() { print -n \"\\e]133;D;$?\\a\" }; PS1='%n:%~%# '",
+    ],
+    "fish": [],
+    "pwsh": [],
+    "cmd": [],
+}
+
+ARGV = {
+    "bash": ["bash", "--norc", "-i"],
+    "zsh": ["zsh", "-f", "-i"],
+    "fish": ["fish", "--no-config", "--private"],
+}
+WINDOWS = SHELL in ("pwsh", "cmd")
+SSH_CONFIG = os.environ.get("AVASH_REJEU_SSH", os.path.expanduser("~/VMs/ssh/config-vm-win11"))
+MDP_WINDOWS = "Saisie-Temoin-73"
+
+# Le corpus : (genre, texte). `cmd` tapée puis Entrée ; `ctrlc` : tapée,
+# Entrée, Ctrl+C une seconde après ; `abandon` : tapée puis Ctrl+C sans
+# Entrée ; `plein` : tapée, puis les touches qui quittent l'application ;
+# `colle` : un collage de plusieurs lignes, puis Entrée si le shell attend ;
+# `lignes` : plusieurs lignes tapées l'une après l'autre (suite, here-doc) ;
+# `sudo` : la commande, puis le mot de passe tapé sans écho.
+def corpus_windows(shell):
+    if shell == "pwsh":
+        return [
+            ("cmd", "echo bonjour le monde"),
+            ("cmd", "Get-Location"),
+            ("cmd", "cd C:\\Windows"),
+            ("cmd", "Get-ChildItem -Name win.ini"),
+            ("cmd", "Get-Content win.ini"),
+            ("cmd", "cd ~"),
+            ("cmd", "1..30"),
+            ("cmd", "Select-String -Path C:\\Windows\\win.ini -Pattern fonts"),
+            ("cmd", "ehco faute"),
+            ("cmd", "$env:DEMO = 'valeur-demo'"),
+            ("cmd", "$env:DEMO"),
+            ("cmd", "echo un; echo deux"),
+            ("cmd", "Get-ChildItem C:\\absent 2>&1 | Out-Null; $?"),
+            ("secret", ("$x = Read-Host -AsSecureString -Prompt Password", MDP_WINDOWS)),
+            ("cmd", "echo fin"),
+        ]
+    return [
+        ("cmd", "echo bonjour le monde"),
+        ("cmd", "cd"),
+        ("cmd", "cd C:\\Windows"),
+        ("cmd", "dir /b win.ini"),
+        ("cmd", "type win.ini"),
+        ("cmd", "cd %USERPROFILE%"),
+        ("cmd", "for /l %i in (1,1,30) do @echo %i"),
+        ("cmd", "ehco faute"),
+        ("cmd", "set DEMO=valeur-demo"),
+        ("cmd", "echo %DEMO%"),
+        ("cmd", "echo un & echo deux"),
+        ("cmd", "dir C:\\absent"),
+        ("secret", ("set /p x=Password: ", MDP_WINDOWS)),
+        ("cmd", "echo fin"),
+    ]
+
+
+def corpus(shell):
+    if shell in ("pwsh", "cmd"):
+        return corpus_windows(shell)
+    fish = shell == "fish"
+    c = [
+        ("cmd", "pwd"),
+        ("cmd", "ls"),
+        ("cmd", "ls -la"),
+        ("cmd", "cd projet"),
+        ("cmd", "cd src"),
+        ("cmd", "cd .."),
+        ("cmd", "cd /tmp/avash-corpus/projet/src"),
+        ("cmd", "cd -"),
+        ("cmd", "cd ~"),
+        ("cmd", "cat court.txt"),
+        ("cmd", "cat notes.txt"),
+        ("cmd", "head -n 3 notes.txt"),
+        ("cmd", "tail -n 2 notes.txt"),
+        ("cmd", "grep beta court.txt"),
+        ("cmd", "grep zeta court.txt"),
+        ("cmd", "find projet -name '*.rs'"),
+        ("cmd", "wc -l notes.txt"),
+        ("cmd", "echo bonjour le monde"),
+        ("cmd", "printf '%s-%s\\n' un deux"),
+        ("cmd", "mkdir essai"),
+        ("cmd", "touch essai/vide.txt"),
+        ("cmd", "cp court.txt essai/copie.txt"),
+        ("cmd", "mv essai/copie.txt essai/deplace.txt"),
+        ("cmd", "ls essai"),
+        ("cmd", "rm essai/deplace.txt"),
+        ("cmd", "chmod 600 essai/vide.txt"),
+        ("cmd", "ls -l essai"),
+        ("cmd", "ps aux"),
+        ("cmd", "df -h ."),
+        ("cmd", "du -sh projet"),
+        ("cmd", "free -m"),
+        ("cmd", "uname -s"),
+        ("cmd", "whoami"),
+        ("cmd", "id -un"),
+        ("cmd", "set -x DEMO valeur-demo" if fish else "export DEMO=valeur-demo"),
+        ("cmd", "env | grep DEMO"),
+        ("cmd", "which ls"),
+        ("cmd", "type cd"),
+        ("cmd", "history" if not fish else "history | head -n 3"),
+        ("cmd", "cat notes.txt | grep 'ligne 3' | wc -l"),
+        ("cmd", "echo premier > sortie.txt"),
+        ("cmd", "echo second >> sortie.txt"),
+        ("cmd", "cat sortie.txt"),
+        ("cmd", "ls absent 2>&1"),
+        ("cmd", "true && echo et-reussi"),
+        ("cmd", "false || echo ou-repris"),
+        ("cmd", "echo un; echo deux"),
+        ("cmd", "fish -c 'cd projet; pwd'" if fish else "(cd projet && pwd)"),
+        ("cmd", "pwd"),
+    ]
+    if not fish:
+        c.append(("lignes", ["cat <<FIN", "ligne du document", "FIN"]))
+    c += [
+        ("lignes", ["echo debut \\", "suite"]),
+        ("colle", "echo colle-un\necho colle-deux\n"),
+        ("ctrlc", "sleep 30"),
+        ("abandon", "echo jamais-lancee"),
+        ("cmd", "touch essai/rien"),
+        ("sudo", "sudo echo ok-sudo"),
+        ("cmd", "ls --color=always projet"),
+        ("cmd", "grep --color=always beta court.txt"),
+        ("cmd", "printf '\\033[1;31mrouge\\033[0m \\033[38;5;208morange\\033[0m \\033[38;2;10;200;30mvert\\033[0m\\n'"),
+        ("plein", ("less notes.txt", "q")),
+        ("plein", ("vim -u NONE -N notes.txt", ":q\r")),
+        ("plein", ("top", "q")),
+        ("cmd", "echo fin"),
+    ]
+    return c
+
+
+REPONSES = [
+    # (question, réponse de xterm.js)
+    (re.compile(r"\x1b\[0?c"), lambda m: "\x1b[?1;2c"),
+    (re.compile(r"\x1b\[6n"), lambda m: "\x1b[1;1R"),
+    (re.compile(r"\x1b\]11;\?(\x07|\x1b\\)"), lambda m: "\x1b]11;rgb:1e1e/1e1e/2e2e" + m.group(1)),
+    (re.compile(r"\x1b\]10;\?(\x07|\x1b\\)"), lambda m: "\x1b]10;rgb:d4d4/d4d4/d4d4" + m.group(1)),
+]
+
+
+def main():
+    if not WINDOWS:
+        preparer()
+    argv = ARGV.get(SHELL)
+    pid, fd = pty.fork()
+    if pid == 0 and WINDOWS:
+        os.execvp("ssh", ["ssh", "-tt", "-F", SSH_CONFIG, "vm-win11"])
+    if pid == 0:
+        env = {
+            "HOME": HOME,
+            "TERM": "xterm-256color",
+            "PATH": HOME + "/bin:/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "USER": UTILISATEUR,
+            "LOGNAME": UTILISATEUR,
+        }
+        os.chdir(HOME)
+        iso = ["unshare", "--user", "--map-current-user", "--pid", "--fork", "--mount-proc"]
+        os.execvpe(iso[0], iso + argv, env)
+    colonnes = 120 if WINDOWS else 100
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, colonnes, 0, 0))
+    ev = []
+    etat = {"colle": False, "fini": False}
+
+    def ecrire(texte, genre="i"):
+        os.write(fd, texte.encode())
+        ev.append([genre, texte])
+
+    def lire(calme=0.6, maxi=6.0):
+        """Lit jusqu'à `calme` secondes sans rien, au plus `maxi`."""
+        debut = time.time()
+        dernier = time.time()
+        while time.time() - debut < maxi and time.time() - dernier < calme:
+            r, _, _ = select.select([fd], [], [], 0.05)
+            if not r:
+                continue
+            try:
+                d = os.read(fd, 65536)
+            except OSError:
+                etat["fini"] = True
+                return
+            dernier = time.time()
+            s = d.decode("utf-8", "replace").replace(UTILISATEUR, "alicia")
+            if WINDOWS:
+                # Le compte et la machine de la VM de test, anonymisés.
+                s = s.replace("Quickemu", "Alicia01").replace("quickemu", "alicia01")
+                s = re.sub(r"WIN-[0-9A-Z]{11}", "WIN-ALICIA01234", s)
+            ev.append(["o", s])
+            if "\x1b[?2004h" in s:
+                etat["colle"] = True
+            if "\x1b[?2004l" in s:
+                etat["colle"] = False
+            for motif, reponse in REPONSES:
+                for m in motif.finditer(s):
+                    ecrire(reponse(m))
+
+    def taper(texte, pause=0.08):
+        for ch in texte:
+            ecrire(ch)
+            lire(calme=pause, maxi=pause * 4)
+
+    lire(calme=3.0 if WINDOWS else 1.5, maxi=15 if WINDOWS else 8)
+    for ligne in INIT[SHELL]:
+        taper(ligne, pause=0.01)
+        ecrire("\r")
+        lire()
+    # L'initialisation ne fait pas partie du corpus : on repart de l'invite
+    # qu'elle a posée, rejouée telle quelle.
+    if INIT[SHELL]:
+        derniere = "".join(d for g, d in ev if g == "o")
+        invite = derniere[derniere.rfind("\x1b]133;D") :]
+        ev.clear()
+        ev.append(["o", invite])
+    for genre, texte in corpus(SHELL):
+        if genre == "cmd":
+            taper(texte)
+            ecrire("\r")
+            lire()
+        elif genre == "lignes":
+            for l in texte:
+                taper(l)
+                ecrire("\r")
+                lire()
+        elif genre == "colle":
+            corps = texte.replace("\n", "\r")
+            if etat["colle"]:
+                corps = "\x1b[200~" + corps + "\x1b[201~"
+            ecrire(corps, "p")
+            lire(calme=1.0)
+            if etat["colle"]:
+                # Le shell a inséré le collage sans l'exécuter : Entrée.
+                ecrire("\r")
+                lire(calme=1.0)
+        elif genre == "ctrlc":
+            taper(texte)
+            ecrire("\r")
+            lire(calme=1.0, maxi=1.2)
+            ecrire("\x03")
+            lire()
+        elif genre == "abandon":
+            taper(texte)
+            ecrire("\x03")
+            lire()
+        elif genre == "plein":
+            cmd, quitter = texte
+            taper(cmd)
+            ecrire("\r")
+            lire(calme=1.5, maxi=4)
+            for ch in quitter:
+                ecrire(ch)
+                lire(calme=0.3, maxi=1)
+            lire(calme=1.0)
+        elif genre == "secret":
+            cmd, mdp = texte
+            taper(cmd)
+            ecrire("\r")
+            lire(calme=1.0)
+            taper(mdp, pause=0.08)
+            ecrire("\r")
+            lire(calme=1.0)
+        elif genre == "sudo":
+            taper(texte)
+            ecrire("\r")
+            lire(calme=0.8)
+            taper(MDP_SUDO, pause=0.05)
+            ecrire("\r")
+            lire()
+        if etat["fini"]:
+            sys.exit(f"le shell s'est arrêté pendant {texte!r}")
+    with open(SORTIE, "w") as f:
+        f.write("[\n")
+        f.write(",\n".join(json.dumps(e, ensure_ascii=False) for e in ev))
+        f.write("\n]\n")
+    if WINDOWS:
+        ecrire("exit\r")
+        lire(calme=1.0, maxi=3)
+    os.kill(pid, 9)
+    if not WINDOWS:
+        shutil.rmtree(HOME, ignore_errors=True)
+
+
+main()

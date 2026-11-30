@@ -16,6 +16,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { EMBARQUE } from "../wdio.conf.js";
 import { attendreSessionLive, attendreShellCalme, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, sortiePty, taperDansLeTerminal } from "./helpers.js";
 
 const DOCUMENTS = join(process.env.AVASH_E2E_SANDBOX, "documents-e2e");
@@ -31,7 +32,9 @@ const TITRE_REPERE = "Étape de contrôle";
 async function lignesAffichees(depuis = 0) {
   const brut = String(await browser.execute((d) => (window.__sortiePty ?? "").slice(d), depuis));
   /* eslint-disable no-control-regex */
+  // ConPTY (Windows) passe à la ligne en plaçant le curseur en colonne 1.
   const nu = brut
+    .replace(/\x1b\[\d+;1H/g, "\n")
     .replace(/\x1b\][\s\S]*?(\x07|\x1b\\)/g, "")
     .replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, "")
     .replace(/\x1b[()][\s\S]|\x1b[=>78]/g, "");
@@ -111,6 +114,21 @@ async function constat() {
   const etat = await browser.execute(() => document.getElementById("jdoc-etat")?.textContent ?? "");
   return `notifications : ${JSON.stringify(toasts)} ; état de la fenêtre : ${JSON.stringify(etat)} ; `
     + `documents : ${JSON.stringify(fichiersSous(DOCUMENTS).map((f) => f.chemin))}`;
+}
+
+/** Choisit la mention de protection. Le serveur WebDriver embarqué (Windows,
+ *  macOS) ne transmet pas le choix d'une option d'un `<select>` : la valeur
+ *  restait « aucune », et la procédure sortait sans le timbre choisi
+ *  (premier passage Windows de la 0.18.1). La page lit la valeur au moment
+ *  de générer ; l'événement `change` est celui d'un choix à la souris. */
+async function choisirProtection(valeur) {
+  await browser.execute((v) => {
+    const liste = document.getElementById("jdoc-protection");
+    liste.value = v;
+    liste.dispatchEvent(new Event("change", { bubbles: true }));
+  }, valeur);
+  const lue = await browser.execute(() => document.getElementById("jdoc-protection").value);
+  if (lue !== valeur) throw new Error(`mention « ${valeur} » non choisie : ${lue}`);
 }
 
 async function palette(recherche) {
@@ -258,7 +276,7 @@ describe("Générer une doc (SSH)", () => {
     await cocher("jdoc-client", true);
     await cocher("jdoc-audit", false);
     // La Diffusion Restreinte, choisie : plus posée par défaut.
-    await $("#jdoc-protection").selectByAttribute("value", "diffusion_restreinte");
+    await choisirProtection("diffusion_restreinte");
     await cliquerEnBas("#jdoc-generer");
 
     // La relecture de la doc client : secrets déjà masqués, repère compris.
@@ -296,7 +314,7 @@ describe("Générer une doc (SSH)", () => {
     expect(svg).toContain("DIFFUSION RESTREINTE");
     // Rendue à sa valeur par défaut pour les scénarios suivants (la fenêtre,
     // encore ouverte, garde ses choix d'une ouverture à l'autre).
-    await $("#jdoc-protection").selectByAttribute("value", "aucune");
+    await choisirProtection("aucune");
 
     await browser.keys("Escape");
   });
@@ -447,14 +465,23 @@ function installe(shell) {
   }
 }
 
-/** Le bloc de sortie qui suit la commande `c` dans un document. */
+/** Le bloc de sortie qui suit la commande `c` dans un document : un bloc de
+ *  code, ou un `<pre>` coloré (option « Couleurs », 0.18.1), balises
+ *  retirées et entités décodées. */
 function sortieDe(md, c) {
   const i = md.indexOf("```sh\n" + c + "\n```");
   if (i < 0) return null;
   const reste = md.slice(i + c.length + 12);
   const prochaine = reste.indexOf("```sh\n");
+  const avant = (j) => j >= 0 && (prochaine < 0 || j < prochaine);
   const bloc = reste.indexOf("```text\n");
-  if (bloc < 0 || (prochaine >= 0 && prochaine < bloc)) return [];
+  const pre = reste.indexOf("<pre>\n");
+  if (avant(pre) && (!avant(bloc) || pre < bloc)) {
+    return reste.slice(pre + 6, reste.indexOf("\n</pre>", pre)).split("\n").map((l) => l
+      .replace(/<[^>]*>/g, "").replaceAll("&lt;", "<").replaceAll("&gt;", ">")
+      .replaceAll("&quot;", "\"").replaceAll("&#39;", "'").replaceAll("&amp;", "&"));
+  }
+  if (!avant(bloc)) return [];
   return reste.slice(bloc + 8, reste.indexOf("\n```", bloc + 8)).split("\n");
 }
 
@@ -511,6 +538,70 @@ async function genererDocuments(profils) {
   return docs;
 }
 
+/** Vide le dossier des documents, ouvre un onglet sur le sshd de la suite
+ *  et y lance le shell `shell` préparé (marqueurs OSC 133). */
+async function ouvrirLeShell(shell, s) {
+  for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
+  await ecouterSortiePty();
+  await retenirLesNotifications();
+  const avantOnglet = await browser.execute(() => (window.__sortiePty ?? "").length);
+  await doubleCliquerHote("test-ssh");
+  await attendreSessionLive();
+  await attendreNouvelleInvite(avantOnglet);
+  // Le shell de connexion peut encore s'afficher (fastfetch d'un fish de
+  // poste) quand on tape : ce qui part avant son invite se perd. On
+  // relance, au plus trois fois ; un `exec` de trop ne fait que
+  // redémarrer le même shell.
+  for (let essai = 1; ; essai++) {
+    const avantLancer = await browser.execute(() => (window.__sortiePty ?? "").length);
+    if (s.lancer) await taperEtAttendre(s.lancer);
+    // fish 4 annonce son invite (OSC 133 B) : on l'attend, son démarrage
+    // pouvant durer plus que le calme mesuré (fish de poste et son
+    // fastfetch, qui vient même sans configuration). Un fish plus ancien
+    // n'en écrit pas : le calme suffit alors.
+    if (shell === "fish") {
+      await browser.waitUntil(
+        () => browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;B"), avantLancer),
+        { timeout: 15000 },
+      ).catch(() => {});
+      await attendreShellCalme();
+    }
+    try {
+      await commande(s.preparer, "pret");
+      break;
+    } catch (e) {
+      if (essai >= 3) throw e;
+    }
+  }
+}
+
+/** Tape `texte` en coupant entre deux caractères identiques : la frappe
+ *  synthétique perd l'un des deux quand ils se suivent dans un même envoi
+ *  (`<<` d'un here-doc). */
+async function taperSansDoublon(texte) {
+  let morceau = "";
+  for (const c of texte) {
+    if (morceau.endsWith(c)) {
+      await taperDansLeTerminal(morceau);
+      await browser.pause(80);
+      morceau = "";
+    }
+    morceau += c;
+  }
+  if (morceau) await taperDansLeTerminal(morceau);
+}
+
+/** Tape les lignes d'une commande (une seule, ou une suite), chacune suivie
+ *  d'Entrée, et attend que le shell se soit calmé. */
+async function lignesEtAttendre(lignes) {
+  for (const l of lignes) {
+    const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
+    await taperSansDoublon(l);
+    await browser.keys("Enter");
+    await attendreNouvelleInvite(depuis + l.length);
+  }
+}
+
 describe("Générer une doc : matrice des shells", () => {
   afterEach(async () => {
     for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
@@ -524,38 +615,7 @@ describe("Générer une doc : matrice des shells", () => {
   for (const [shell, s] of Object.entries(SHELLS)) {
     it(`${shell} : procédure par défaut complète onglet ouvert, puis procédure et doc client onglet fermé`, async function () {
       if (!installe(shell)) this.skip();
-      for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
-      await ecouterSortiePty();
-      await retenirLesNotifications();
-      const avantOnglet = await browser.execute(() => (window.__sortiePty ?? "").length);
-      await doubleCliquerHote("test-ssh");
-      await attendreSessionLive();
-      await attendreNouvelleInvite(avantOnglet);
-      // Le shell de connexion peut encore s'afficher (fastfetch d'un fish de
-      // poste) quand on tape : ce qui part avant son invite se perd. On
-      // relance, au plus trois fois ; un `exec` de trop ne fait que
-      // redémarrer le même shell.
-      for (let essai = 1; ; essai++) {
-        const avantLancer = await browser.execute(() => (window.__sortiePty ?? "").length);
-        await taperEtAttendre(s.lancer);
-        // fish 4 annonce son invite (OSC 133 B) : on l'attend, son démarrage
-        // pouvant durer plus que le calme mesuré (fish de poste et son
-        // fastfetch, qui vient même sans configuration). Un fish plus ancien
-        // n'en écrit pas : le calme suffit alors.
-        if (shell === "fish") {
-          await browser.waitUntil(
-            () => browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;B"), avantLancer),
-            { timeout: 15000 },
-          ).catch(() => {});
-          await attendreShellCalme();
-        }
-        try {
-          await commande(s.preparer, "pret");
-          break;
-        } catch (e) {
-          if (essai >= 3) throw e;
-        }
-      }
+      await ouvrirLeShell(shell, s);
 
       const maison = marqueur("maison");
       await commande(`echo ${maison}`, maison);
@@ -630,6 +690,183 @@ describe("Générer une doc : matrice des shells", () => {
       expect(client).toContain(`echo ${juste}`);
       expect(client).not.toContain("](images/timbre");
       for (const f of fichiersSous(DOCUMENTS).filter((x) => x.chemin.includes("-client"))) expect(f.contenu).not.toContain(temoin);
+    });
+  }
+
+  // Le corpus des commandes de base (0.18.1), en partie : celles qui ont
+  // trouvé un défaut dans les rejeux enregistrés (crates/avash, tests du
+  // corpus), jouées ici sur la vraie application. Chacune doit être dans la
+  // procédure par défaut, avec son code et sa sortie entière ; une
+  // application plein écran y est résumée ; les couleurs y sont en HTML.
+  for (const [shell, s] of Object.entries(SHELLS)) {
+    it(`${shell} : corpus des commandes de base dans la procédure (plusieurs lignes, Ctrl+C, plein écran, couleurs)`, async function () {
+      if (!installe(shell)) this.skip();
+      await ouvrirLeShell(shell, s);
+      const fish = shell === "fish";
+      // Chaque cas : les lignes tapées, la commande attendue dans le
+      // document, son code, sa sortie (null : on ne la compare pas).
+      const cas = [
+        { lignes: ["seq 5 | wc -l"], sortie: ["5"] },
+        // Le message dépend de la langue du serveur : on y cherche le chemin.
+        { lignes: ["ls /absent-avash 2>&1"], code: 2, contient: "/absent-avash" },
+        { lignes: ["printf 'alpha\\n' | grep zeta"], code: 1, sortie: [] },
+        { lignes: ["false || echo repris-ok"], sortie: ["repris-ok"] },
+        { lignes: ["echo debut \\", "suite"], sortie: ["debut suite"] },
+        ...(fish ? [] : [{ lignes: ["cat <<FIN", "ligne du document", "FIN"], sortie: ["ligne du document"] }]),
+        // Pas de `top` dans le bash de Git pour Windows.
+        ...(process.platform === "win32" ? [] : [{ lignes: ["top -n 1"], plein: true }]),
+        // ConPTY réécrit les séquences SGR à sa façon (Windows) : la couleur
+        // y est vérifiée sans sa valeur exacte.
+        { lignes: ["printf '\\e[1;31mrouge\\e[0m\\n'"], couleur: process.platform === "win32" ? '<span style="color:#' : '<span style="color:#cd0000;font-weight:bold">rouge</span>' },
+      ];
+      for (const c of cas) await lignesEtAttendre(c.lignes);
+      // Interrompue par Ctrl+C : 130.
+      const avantSleep = await browser.execute(() => (window.__sortiePty ?? "").length);
+      await taperSansDoublon("sleep 30");
+      await browser.keys("Enter");
+      await attendreNouvelleInvite(avantSleep + 8);
+      // Le serveur WebDriver embarqué (Windows, macOS) ne transmet pas les
+      // touches à modificateur : Ctrl+C part comme le caractère qu'il tape.
+      if (EMBARQUE) await taperDansLeTerminal("\x03");
+      else await browser.keys(["Control", "c"]);
+      await attendreNouvelleInvite(avantSleep + 9);
+      await commande("echo fin", "fin");
+
+      const { procedure } = await genererDocuments(["procedure"]);
+      const dire = (quoi) => `${shell} : ${quoi}\n${procedure}`;
+      let depuis = 0;
+      for (const c of [...cas, { lignes: ["sleep 30"], code: 130 }, { lignes: ["echo fin"], sortie: ["fin"] }]) {
+        const ligne = c.lignes.join("\n");
+        const i = procedure.indexOf("```sh\n" + ligne + "\n```", depuis);
+        if (i < 0) throw new Error(dire(`« ${ligne} » absente ou déplacée`));
+        depuis = i;
+        const tete = procedure.slice(procedure.lastIndexOf("**Étape ", i), i);
+        if (c.code) {
+          if (!tete.includes(`code de retour ${c.code}`)) throw new Error(dire(`« ${ligne} » sans son code ${c.code}`));
+        } else if (tete.includes("code de retour")) {
+          throw new Error(dire(`« ${ligne} » dite en échec`));
+        }
+        const suite = procedure.slice(i + ligne.length + 12).split("```sh\n")[0];
+        if (c.sortie) expect(sortieDe(procedure, ligne) ?? []).toEqual(c.sortie);
+        if (c.contient && !suite.includes(c.contient)) throw new Error(dire(`« ${ligne} » sans « ${c.contient} »`));
+        if (c.plein && !suite.includes("*Application plein écran : affichage non reproduit.*")) throw new Error(dire(`« ${ligne} » non résumée`));
+        const enPre = process.platform === "win32" ? suite.includes(`<pre>\n${c.couleur}`) && suite.includes("rouge</span>") : suite.includes(`<pre>\n${c.couleur}\n</pre>`);
+        if (c.couleur && !enPre) throw new Error(dire(`« ${ligne} » sans ses couleurs`));
+      }
+      expect(procedure).not.toContain("\x1b");
+      await fermerOngletActif({ vivant: true });
+    });
+  }
+});
+
+// ---------- Windows : PowerShell et cmd.exe comme shell du sshd ----------
+//
+// Sous Windows, le sshd de la suite est OpenSSH Server du système
+// (wdio.conf.js) ; son shell de connexion se choisit dans le registre
+// (`HKLM\SOFTWARE\OpenSSH`, `DefaultShell`), que la chaîne pose sur le bash de
+// Git. Ces scénarios le changent pour PowerShell 5.1 puis cmd.exe le temps
+// d'ouvrir l'onglet, et le rendent ensuite : ConPTY, qui repeint chaque
+// ligne par positionnement, est ce que voient les serveurs Windows. Sans
+// intégration OSC 133 : ni code de retour ni nettoyage par code.
+
+/** Le `DefaultShell` d'OpenSSH Server ; `null` s'il n'est pas posé. */
+function shellWindows() {
+  const v = execFileSync("powershell.exe", ["-NoProfile", "-Command",
+    "(Get-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell -ErrorAction SilentlyContinue).DefaultShell"]).toString().trim();
+  return v === "" ? null : v;
+}
+function poserShellWindows(chemin) {
+  const commande = chemin === null
+    ? "Remove-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell -ErrorAction SilentlyContinue"
+    : `New-Item -Path HKLM:\\SOFTWARE\\OpenSSH -Force | Out-Null; New-ItemProperty -Path HKLM:\\SOFTWARE\\OpenSSH -Name DefaultShell -Value '${chemin}' -PropertyType String -Force | Out-Null`;
+  execFileSync("powershell.exe", ["-NoProfile", "-Command", commande]);
+}
+
+const SHELLS_WINDOWS = {
+  powershell: {
+    chemin: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    liste: { lignes: ["cd C:\\Windows", "Get-ChildItem -Name win.ini"], commande: "Get-ChildItem -Name win.ini" },
+    trente: "1..30",
+    lire: "$x = Read-Host -AsSecureString -Prompt Password",
+  },
+  cmd: {
+    chemin: "C:\\Windows\\System32\\cmd.exe",
+    liste: { lignes: ["cd C:\\Windows", "dir /b win.ini"], commande: "dir /b win.ini" },
+    trente: "for /l %i in (1,1,30) do @echo %i",
+    lire: "set /p x=Password: ",
+  },
+};
+
+describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
+  afterEach(async () => {
+    for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
+      if (await browser.execute((i) => document.getElementById(i)?.classList.contains("open") ?? false, id)) {
+        await browser.keys("Escape");
+      }
+    }
+    await ecarterLesAvis();
+  });
+
+  for (const [shell, s] of Object.entries(SHELLS_WINDOWS)) {
+    it(`${shell} : procédure par défaut entière, doc client sans mot de passe`, async function () {
+      if (process.platform !== "win32") this.skip();
+      for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
+      const avant = shellWindows();
+      poserShellWindows(s.chemin);
+      try {
+        await ecouterSortiePty();
+        await retenirLesNotifications();
+        const avantOnglet = await browser.execute(() => (window.__sortiePty ?? "").length);
+        await doubleCliquerHote("test-ssh");
+        await attendreSessionLive();
+        await attendreNouvelleInvite(avantOnglet);
+      } finally {
+        // L'onglet ouvert garde son shell : le registre est rendu tout de suite.
+        poserShellWindows(avant);
+      }
+      await attendreShellCalme();
+      await commande("echo pret", "pret");
+      const maison = marqueur("maison");
+      await commande(`echo ${maison}`, maison);
+      await lignesEtAttendre(s.liste.lignes);
+      await lignesEtAttendre([s.trente]);
+      const juste = marqueur("juste");
+      await lignesEtAttendre([`ehco ${juste}`]);
+      await commande(`echo ${juste}`, juste);
+      const temoin = marqueur("Temoin-Mdp");
+      const avantInvite = await browser.execute(() => (window.__sortiePty ?? "").length);
+      await taperSansDoublon(s.lire);
+      await browser.keys("Enter");
+      await browser.waitUntil(async () => (await lignesAffichees(avantInvite)).some((l) => l.endsWith("Password:")),
+        { timeout: 10000, timeoutMsg: `${shell} : l'invite « Password: » n'est pas venue` });
+      await browser.pause(300);
+      await taperSansDoublon(temoin);
+      await browser.keys("Enter");
+      await commande("echo fin", "fin");
+      await fermerOngletActif({ vivant: true });
+
+      const { procedure, client } = await genererDocuments(["procedure", "client"]);
+      const dire = (quoi) => `${shell} : ${quoi}\n${procedure}`;
+      let depuis = 0;
+      for (const c of [`echo ${maison}`, "cd C:\\Windows", s.liste.commande, s.trente, `ehco ${juste}`, `echo ${juste}`, s.lire.trimEnd(), "echo fin"]) {
+        const i = procedure.indexOf("```sh\n" + c + "\n```", depuis);
+        if (i < 0) throw new Error(dire(`« ${c} » absente ou déplacée`));
+        depuis = i;
+      }
+      const sortieBrute = await browser.execute(() => (window.__sortiePty ?? "").slice(-20000));
+      const egal = (c, voulu) => {
+        const lu = sortieDe(procedure, c) ?? [];
+        if (JSON.stringify(lu) !== JSON.stringify(voulu)) {
+          throw new Error(dire(`sortie de « ${c} » : ${JSON.stringify(lu)} au lieu de ${JSON.stringify(voulu)} ; sortie brute : ${JSON.stringify(sortieBrute)}`));
+        }
+      };
+      egal(`echo ${maison}`, [maison]);
+      egal(s.liste.commande, ["win.ini"]);
+      egal(s.trente, Array.from({ length: 30 }, (_, k) => String(k + 1)));
+      if (!procedure.includes(temoin)) throw new Error(dire("mot de passe absent de la procédure par défaut"));
+      expect(procedure).not.toContain("\x1b");
+      for (const f of fichiersSous(DOCUMENTS).filter((x) => x.chemin.includes("-client"))) expect(f.contenu).not.toContain(temoin);
+      expect(client).not.toContain(temoin);
     });
   }
 });

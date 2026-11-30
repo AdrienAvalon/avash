@@ -47,6 +47,33 @@ fn paire(utilisateur: &str, mot_de_passe: &str) -> String {
     format!("{utilisateur}:{mot_de_passe}")
 }
 
+/// Correctif de la 0.18.1 : le capteur note entière une commande de
+/// plusieurs lignes (here-doc, suite par `\`) ; le journal des commandes la
+/// lit sur une ligne, ses lignes séparées par une espace, pas recollées.
+#[test]
+fn une_commande_de_plusieurs_lignes_se_lit_sur_une_ligne() {
+    assert_eq!(
+        preparer("cat <<FIN\nligne du document\nFIN").as_deref(),
+        Some("cat <<FIN ligne du document FIN")
+    );
+    assert_eq!(
+        preparer("echo debut \\\nsuite").as_deref(),
+        Some("echo debut \\ suite")
+    );
+}
+
+/// Un here-doc noté entier (0.18.1) passe par le même masque : une ligne de
+/// son corps qui affecte un secret est masquée, les autres restent.
+#[test]
+fn le_corps_d_un_here_doc_est_masque_ligne_par_ligne() {
+    let valeur = ["ab", "c1", "23"].concat();
+    let c = format!("cat <<FIN > .env\nDB_PASSWORD={valeur}\nPORT=5432\nFIN");
+    let m = masquer_secrets(&c);
+    assert!(!m.contains(&valeur), "{m}");
+    assert!(m.starts_with("cat <<FIN > .env\nDB_PASSWORD="), "{m}");
+    assert!(m.ends_with("\nPORT=5432\nFIN"), "{m}");
+}
+
 #[test]
 fn une_commande_ordinaire_passe_telle_quelle() {
     for c in [

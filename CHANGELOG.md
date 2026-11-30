@@ -7,6 +7,23 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- **Couleurs dans la procédure.** Case « Couleurs » de « Générer une doc »,
+  cochée par défaut pour la procédure, décochée pour la doc client : les
+  sorties colorées (`ls --color`, `grep --color`, `printf` avec SGR 30 à
+  37, 90 à 97, `38;5;n`, `38;2;r;g;b`, gras) sortent en bloc HTML `<pre>` à
+  `<span style="color:…">`, le reste des séquences toujours retiré, le
+  texte échappé, jamais un caractère de contrôle. Le masquage passe d'abord
+  sur le texte brut, les couleurs sont reposées autour, sans couper un
+  masque. GitHub retire ces styles à l'affichage (le texte reste lisible) ;
+  VS Code, Obsidian et Typora les montrent. Couleurs coupées : les blocs de
+  code d'avant.
+- **Les applications plein écran sont résumées.** vim, less, top (écran
+  alterné, ou dessin à curseur caché) : la commande est dans le document,
+  suivie de « Application plein écran : affichage non reproduit. » au lieu
+  de ce qu'elle a dessiné.
+
 ### Modifié
 
 - **La procédure contient désormais par défaut les mots de passe en
@@ -51,6 +68,26 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   devant la commande. Elles sont reconnues sous leurs formes exactes, et
   seulement elles. Les sessions enregistrées avec la 0.18.0 gardent les
   marques posées alors (le journal ne les efface pas : fermé par défaut).
+- **Commandes de base vérifiées une à une sous bash, zsh, fish,
+  PowerShell et cmd.exe.** Un corpus de sessions enregistrées dans de vrais
+  shells (`ls`, `cd` sous toutes ses formes, `cat` long, `grep` sans
+  résultat, tubes, redirections, `&&`, sous-shell, here-doc, collage de
+  plusieurs lignes, suite par `\`, Ctrl+C, `sudo`, plein écran, couleurs ;
+  côté Windows, ConPTY vers PowerShell 5.1 et cmd.exe), rejoué dans le vrai
+  capteur puis dans le modèle des documents, a trouvé :
+  - une commande de plusieurs lignes (here-doc, suite par `\`, collage)
+    devenait une commande par ligne, `cat <<FIN` sans son document ; elle
+    est notée entière, à son lancement ;
+  - sous bash, la sortie d'un collage de plusieurs lignes était vide : bash
+    redessine son invite (qui porte le marqueur de fin) avant de l'exécuter ;
+  - une commande plus large que le terminal manquait sous zsh, et passait
+    pour un mot de passe sous bash et fish (repli de ligne) ;
+  - le `q` qui quitte `less` ou `top`, et le `:q` de vim, faisaient de la
+    commande suivante, puis de toutes les autres, des mots de passe : ce
+    qu'on tape dans une application plein écran ne va plus au repérage, et
+    l'invite du shell clôt ce qui a été tapé pour le programme fini ;
+  - sous Windows, la dernière ligne d'une sortie (ConPTY place l'invite par
+    positionnement) était prise pour l'invite et écartée.
 - **Les étapes retirées d'un document sont comptées.** L'en-tête de la
   procédure et de la doc client dit « Étapes omises : N », et combien
   touchaient un secret ; elles disparaissaient sans un mot.

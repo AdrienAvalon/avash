@@ -7,6 +7,7 @@
 
 mod anonymisation;
 pub mod commandes;
+pub mod couleurs;
 pub mod lecture;
 pub mod masquage;
 pub mod mentions;
@@ -20,6 +21,10 @@ mod textes;
 mod tests_banc_lecture;
 #[cfg(test)]
 mod tests_commandes;
+#[cfg(test)]
+mod tests_corpus;
+#[cfg(test)]
+mod tests_couleurs;
 #[cfg(test)]
 mod tests_lecture;
 #[cfg(test)]

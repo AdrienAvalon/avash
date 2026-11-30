@@ -6,7 +6,7 @@
 //! anonymiser).
 //!
 //! L'entrée : un premier octet d'options (langue, réutilisable, mention,
-//! nettoyage, sorties entières, mots de passe en clair),
+//! nettoyage, sorties entières, mots de passe en clair, couleurs),
 //! puis une suite d'étapes. Un octet de contrôle `b` dit le genre (`b % 4` :
 //! 0 commande, 1 repère, 2 commande qui touche un secret, 3 changement de
 //! machine) et la longueur (`b >> 2`, de 0 à 62 ; 63 annonce une longueur sur
@@ -16,12 +16,19 @@
 //! octet donne le code de retour et un `\x01` dans la commande en fait un
 //! répertoire annoncé.
 //!
+//! Avec les couleurs, chaque caractère d'une sortie reçoit un style tiré de
+//! sa place (couleur de palette ou directe, gras), et un octet sur deux de la
+//! commande la fait passer pour une application plein écran.
+//!
 //! Ce qui doit tenir, pour les trois profils, réutilisable ou non : aucune
-//! panique ; chaque bloc de code ouvert est refermé ; hors des blocs, aucune
-//! ligne ne commence par `#` sans être un titre posé par le rendu (`# `,
-//! `## `, `### `, `#### `).
+//! panique ; chaque bloc de code ou `<pre>` ouvert est refermé ; hors des
+//! blocs, aucune ligne ne commence par `#` sans être un titre posé par le
+//! rendu (`# `, `## `, `### `, `#### `) ni par une balise HTML autre que
+//! `<pre>` ; dans un `<pre>`, aucune balise autre que les `<span style>` du
+//! rendu ; aucun ESC nulle part.
 #![no_main]
 
+use avash::journal::doc::couleurs::{Couleur, Style};
 use avash::journal::doc::lecture::ResumeSession;
 use avash::journal::doc::mentions::{Mentions, Protection};
 use avash::journal::doc::modele::{Etape, SaisieSecrete, SessionEtapes};
@@ -52,16 +59,48 @@ fn session(machine: &str, rang: u64, etat: Etat) -> SessionEtapes {
     }
 }
 
+/// Les balises qu'un `<pre>` du rendu peut porter, retirées de `l` : il ne
+/// doit plus rester de `<`.
+fn sans_balises_du_rendu(l: &str) -> String {
+    let mut reste = l.replace("</span>", "");
+    while let Some(i) = reste.find("<span style=\"") {
+        let Some(fin) = reste[i..].find("\">") else {
+            break;
+        };
+        let style = &reste[i + 13..i + fin];
+        assert!(
+            style
+                .split(';')
+                .all(|d| d == "font-weight:bold" || (d.len() == 13 && d.starts_with("color:#") && d[7..].chars().all(|c| c.is_ascii_hexdigit()))),
+            "style inattendu : {style:?}"
+        );
+        reste.replace_range(i..i + fin + 2, "");
+    }
+    reste
+}
+
 /// Les blocs de code sont tous refermés, et aucun titre n'est injecté.
 fn verifier(md: &str) {
+    assert!(!md.contains('\x1b'), "ESC dans le document");
     let mut ouvert: Option<usize> = None;
+    let mut pre = false;
     for l in md.lines() {
+        if pre {
+            if l == "</pre>" {
+                pre = false;
+            } else {
+                assert!(!sans_balises_du_rendu(l).contains('<'), "balise injectée dans un <pre> : {l:?}");
+            }
+            continue;
+        }
         let n = l.chars().take_while(|&c| c == '`').count();
         match ouvert {
+            None if l == "<pre>" => pre = true,
             None if n >= 3 => ouvert = Some(n),
             Some(m) if n >= m && l[n..].trim().is_empty() => ouvert = None,
             Some(_) => {}
             None => {
+                assert!(!l.starts_with('<'), "HTML hors d'un bloc : {l:?}");
                 if l.starts_with('#') {
                     let diese = l.chars().take_while(|&c| c == '#').count();
                     assert!(
@@ -73,6 +112,7 @@ fn verifier(md: &str) {
         }
     }
     assert!(ouvert.is_none(), "bloc de code jamais refermé");
+    assert!(!pre, "<pre> jamais refermé");
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -112,6 +152,8 @@ fuzz_target!(|data: &[u8]| {
                 cwd: None,
                 code: None,
                 sortie: Vec::new(),
+                couleurs: Vec::new(),
+                plein_ecran: false,
                 repere: Some(texte),
                 collage: false,
                 retiree_secret: bloc.first().is_some_and(|x| x % 2 == 1),
@@ -136,6 +178,27 @@ fuzz_target!(|data: &[u8]| {
                     commande: Some(commande),
                     cwd,
                     code: bloc.first().map(|&c| i32::from(c % 4)),
+                    couleurs: if options & 128 != 0 {
+                        sortie
+                            .split('\n')
+                            .map(|l| {
+                                l.chars()
+                                    .enumerate()
+                                    .map(|(k, _)| Style {
+                                        couleur: match k % 3 {
+                                            0 => None,
+                                            1 => Some(Couleur::Palette((k * 37) as u8)),
+                                            _ => Some(Couleur::Directe(k as u8, 0x80, 0xff)),
+                                        },
+                                        gras: k % 4 == 0,
+                                    })
+                                    .collect()
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    plein_ecran: bloc.get(1).is_some_and(|x| x % 2 == 1),
                     sortie: sortie.split('\n').map(str::to_owned).collect(),
                     repere: None,
                     collage: false,
@@ -170,6 +233,7 @@ fuzz_target!(|data: &[u8]| {
                 nettoyer: options & 16 != 0,
                 sorties_completes: options & 32 != 0,
                 garder_secrets: options & 64 != 0 && profil == Profil::Procedure,
+                couleurs: options & 128 != 0,
             },
         };
         let d = rendre(&sessions, &o).expect("des mentions valides et une session au moins");

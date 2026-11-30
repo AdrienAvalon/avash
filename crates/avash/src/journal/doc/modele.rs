@@ -135,6 +135,7 @@ use super::super::secrets_terminal::{
     DetecteurSecrets, PlageSecrete,
 };
 use super::super::{Evenement, OrigineSecret};
+use super::couleurs::{a_du_style, Style};
 use super::lecture::{ResumeSession, SessionLue};
 use std::ops::Range;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -149,6 +150,8 @@ const SECRET_CHERCHE_PARTOUT: usize = 4;
 const COLONNE_MAX: usize = 4096;
 /// Ce qu'on garde du contenu d'une chaîne OSC pour y reconnaître `133;X`.
 const OSC_GARDE: usize = 16;
+/// Paramètres lus au plus d'une séquence SGR : au-delà, elle est ignorée.
+const PARAMETRES_SGR: usize = 16;
 /// Sortie examinée après l'Entrée d'un secret pour y trouver son écho :
 /// celle que le détecteur garde lui-même avant de trancher.
 const APRES_ENTREE_MAX: usize = 4096;
@@ -171,6 +174,13 @@ pub struct Etape {
     pub code: Option<i32>,
     /// Lignes de sortie, nettoyées (voir le module), non tronquées.
     pub sortie: Vec<String>,
+    /// Le style de chaque caractère de chaque ligne de `sortie` (option
+    /// « Couleurs ») : vide quand aucun caractère n'a de style, sinon une
+    /// entrée par ligne et un style par caractère.
+    pub couleurs: Vec<Vec<Style>>,
+    /// Une application plein écran (vim, less, top) a tourné : ce qu'elle a
+    /// dessiné n'est pas dans `sortie`, le document le dit.
+    pub plein_ecran: bool,
     pub repere: Option<String>,
     /// La commande vient d'un bloc de plusieurs lignes collé d'un coup.
     pub collage: bool,
@@ -292,6 +302,9 @@ struct Entree<'a> {
     paste: bool,
     /// Les octets de `data` qui closent une ligne ([`marquer_fins_de_ligne`]).
     fins: Vec<usize>,
+    /// Le shell a annoncé une invite ou la fin d'une commande (OSC 133 `A`,
+    /// `B` ou `D`) depuis l'`in` précédent.
+    apres_invite: bool,
 }
 
 impl Entree<'_> {
@@ -315,9 +328,25 @@ const LIGNE_VIDE_MAX: usize = 4096;
 /// liste blanche, dont l'édition ne laisse aucun caractère, espaces compris.
 /// Dans le doute (début de ligne trop long, touche hors de la liste), elle
 /// n'est pas vide : la ligne continue, ce qui ne peut que marquer davantage.
+///
+/// Une invite du shell (OSC 133 `A`, `B`, `D`) clôt aussi la ligne en cours
+/// quand elle porte du texte, sur le dernier octet de l'`in` qui la précède,
+/// comme le fait le détecteur (`DetecteurSecrets`, corpus de la 0.18.1) : le
+/// `q` qui quitte `top` appartient au programme fini, pas à la commande tapée
+/// ensuite, qui partait sinon avec lui.
 fn marquer_fins_de_ligne(entrees: &mut [Entree<'_>]) {
     let mut ligne = Zeroizing::new(Vec::new());
-    for e in entrees.iter_mut() {
+    for i in 0..entrees.len() {
+        if entrees[i].apres_invite && i > 0 && !editer(&ligne, false).is_empty() {
+            let precedente = &mut entrees[i - 1];
+            if let Some(dernier) = precedente.data.len().checked_sub(1) {
+                if precedente.fins.last() != Some(&dernier) {
+                    precedente.fins.push(dernier);
+                }
+            }
+            ligne.zeroize();
+        }
+        let e = &mut entrees[i];
         for (k, &b) in e.data.as_bytes().iter().enumerate() {
             let fin = match b {
                 b'\r' | b'\n' | 0x03 => true,
@@ -793,6 +822,7 @@ fn plages_unies(evenements: &[Evenement]) -> Vec<PlageSecrete> {
 
 /// Les `in` de la session, à leur rang.
 fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
+    let mut invite = false;
     let mut entrees: Vec<Entree<'_>> = evenements
         .iter()
         .enumerate()
@@ -803,12 +833,29 @@ fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
                 data,
                 paste: *paste,
                 fins: Vec::new(),
+                apres_invite: std::mem::take(&mut invite),
             }),
+            Evenement::Out { data, .. } => {
+                invite |= porte_une_invite(data);
+                None
+            }
             _ => None,
         })
         .collect();
     marquer_fins_de_ligne(&mut entrees);
     entrees
+}
+
+/// La sortie porte-t-elle un marqueur d'invite ou de fin de commande (OSC
+/// 133 `A`, `B` ou `D`, seul ou suivi de `;`, fini par BEL ou `ESC \`) ?
+/// Un marqueur coupé entre deux `out` n'est pas vu : la ligne continue, ce
+/// qui ne peut que marquer davantage.
+fn porte_une_invite(data: &str) -> bool {
+    data.match_indices("\x1b]133;").any(|(i, motif)| {
+        let reste = data.as_bytes().get(i + motif.len()..).unwrap_or_default();
+        matches!(reste.first(), Some(b'A' | b'B' | b'D'))
+            && matches!(reste.get(1), Some(b';' | 0x07 | 0x1b))
+    })
 }
 
 /// La session `session` mise en étapes (voir le module).
@@ -853,17 +900,7 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
     let mut etapes = Vec::with_capacity(brouillons.len());
     for b in brouillons {
         let Some(c) = b.cmd else {
-            etapes.push(Etape {
-                t: b.t,
-                machine: machine.clone(),
-                commande: None,
-                cwd: None,
-                code: None,
-                sortie: Vec::new(),
-                repere: b.repere,
-                collage: false,
-                retiree_secret: false,
-            });
+            etapes.push(etape_repere(b.t, &machine, b.repere));
             continue;
         };
         let suivante = cmds.get(rang_cmd + 1);
@@ -923,6 +960,8 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
             cwd: c.cwd,
             code: b.code,
             sortie: std::mem::take(&mut rendu.lignes),
+            couleurs: std::mem::take(&mut rendu.couleurs),
+            plein_ecran: rendu.plein_ecran,
             repere: None,
             collage: colle[c.frappes].contains(&true),
             retiree_secret: retiree,
@@ -935,6 +974,23 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         etapes,
         plages_secretes: plages,
         saisies_secretes: saisies(&secrets),
+    }
+}
+
+/// L'étape d'un repère posé à la main : un titre, sans commande.
+fn etape_repere(t: u64, machine: &str, repere: Option<String>) -> Etape {
+    Etape {
+        t,
+        machine: machine.to_owned(),
+        commande: None,
+        cwd: None,
+        code: None,
+        sortie: Vec::new(),
+        couleurs: Vec::new(),
+        plein_ecran: false,
+        repere,
+        collage: false,
+        retiree_secret: false,
     }
 }
 
@@ -1196,6 +1252,11 @@ fn brouillons(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Vec<Brouillon
 struct Rendu {
     /// Les lignes affichées (voir le module).
     lignes: Vec<String>,
+    /// Le style de chaque caractère de chaque ligne ; vide si aucun n'a de
+    /// style.
+    couleurs: Vec<Vec<Style>>,
+    /// Une application plein écran a tourné : sa sortie n'est pas rendue.
+    plein_ecran: bool,
     /// Pour chaque événement de la fenêtre, l'octet du texte rendu où il
     /// commence.
     debuts: Vec<usize>,
@@ -1222,13 +1283,42 @@ fn rendre_sortie(evenements: &[Evenement]) -> Rendu {
     }
     let mut ecran = Ecran::default();
     ecran.osc133 = true;
+    ecran.resumer_applis = true;
+    ecran.attend_c = porte_un_c(&texte);
     ecran.avaler(&texte, false);
     let derniere_cloture = ecran.clotures;
+    let plein_ecran = ecran.appli_vue;
+    let (lignes, styles) = ecran.finir();
     Rendu {
-        lignes: ecran.finir(),
+        couleurs: if styles.iter().any(|l| a_du_style(l)) {
+            styles
+        } else {
+            Vec::new()
+        },
+        lignes,
         debuts,
         derniere_cloture,
+        plein_ecran,
     }
+}
+
+/// Les lignes d'une sortie brute et le style de chacun de leurs caractères,
+/// comme une étape les rend (sans marqueur OSC 133) : pour la cible
+/// cargo-fuzz `journal_couleurs`.
+#[doc(hidden)]
+#[must_use]
+pub fn lignes_stylees(sortie: &str) -> (Vec<String>, Vec<Vec<Style>>) {
+    let mut ecran = Ecran::default();
+    ecran.osc133 = true;
+    ecran.avaler(sortie, false);
+    ecran.finir()
+}
+
+/// Le texte porte-t-il un marqueur `C` (OSC 133) ?
+fn porte_un_c(texte: &str) -> bool {
+    texte
+        .match_indices("133;C")
+        .any(|(i, _)| texte[..i].ends_with("\x1b]") || texte[..i].ends_with('\u{9d}'))
 }
 
 /// Un curseur sur un texte, qui sait à quel octet il en est (la zone d'écho
@@ -1292,17 +1382,54 @@ fn chaine(it: &mut Curseur<'_>) -> (String, Option<char>) {
 /// L'écran virtuel d'une sortie : la ligne en cours (avec son curseur) et
 /// les lignes closes, effacées à la libération (la zone d'écho y rend le
 /// texte d'un secret).
+///
+/// Ses drapeaux sont des faits indépendants que les séquences posent et
+/// retirent chacune de son côté (marqueurs, écran alterné, curseur, clavier) :
+/// une machine à états les compliquerait.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct Ecran {
     lignes: Vec<String>,
     ligne: Vec<char>,
+    /// Le style de chaque caractère de `ligne` et de chaque ligne de
+    /// `lignes` (option « Couleurs », 0.18.1).
+    styles: Vec<Style>,
+    lignes_styles: Vec<Vec<Style>>,
+    /// Le style courant (dernière séquence SGR).
+    style: Style,
     col: usize,
+    /// Rendu d'une étape : une application plein écran (écran alterné, ou
+    /// dessin par positionnement du curseur caché) est résumée, pas rendue.
+    resumer_applis: bool,
+    /// L'écran alterné est pris (`CSI ? 1049 h`, `1047`, `47`).
+    alterne: bool,
+    /// Le curseur est caché (`CSI ? 25 l`).
+    curseur_cache: bool,
+    /// Le clavier en mode application (`CSI ? 1 h`, `ESC =`), que posent les
+    /// programmes plein écran.
+    clavier_appli: bool,
+    /// Curseur caché, clavier en mode application, puis curseur ramené en
+    /// haut à gauche (`CSI H`) : la commande dessine l'écran sans écran
+    /// alterné (`top`), jusqu'à la fin de la fenêtre. `ConPTY` cache le
+    /// curseur et le positionne à chaque repeint, mais ne pose pas le mode
+    /// application : ses sorties restent rendues.
+    dessin: bool,
+    /// Une application plein écran a tourné dans cette sortie.
+    appli_vue: bool,
     /// Les marqueurs OSC 133 bornent la sortie (rendu d'une étape ; pas pour
     /// la recherche d'un écho).
     osc133: bool,
     /// Fin de la commande vue (OSC 133 `D`, `A` ou `B`) : la suite est
     /// l'invite suivante.
     arrete: bool,
+    /// La fenêtre porte un `C` qui n'est pas encore passé : un `D`, `A` ou
+    /// `B` avant lui est le redessin de l'invite, pas une fin (bash, dont le
+    /// PS1 porte `D`, redessine son invite avant d'exécuter un collage de
+    /// plusieurs lignes ; corpus de la 0.18.1).
+    attend_c: bool,
+    /// Un `C` est passé : les suivants (bash écrit PS0 avant chaque ligne
+    /// d'un collage) continuent la même sortie, sans l'effacer.
+    c_vu: bool,
     /// L'octet du texte qui suit la dernière clôture de ligne vue : retour à
     /// la ligne, ou marqueur OSC 133 reconnu (avec `osc133`).
     clotures: Option<usize>,
@@ -1313,6 +1440,13 @@ impl Drop for Ecran {
         self.lignes.zeroize();
         self.ligne.zeroize();
     }
+}
+
+/// Un style par caractère, effacé comme le texte : sa longueur dit celle de
+/// la ligne.
+fn vider_styles(styles: &mut Vec<Style>) {
+    styles.fill(Style::default());
+    styles.clear();
 }
 
 impl Ecran {
@@ -1346,8 +1480,15 @@ impl Ecran {
                     }
                     Some(_) => {
                         // ESC, intermédiaires (`ESC ( B`), puis la finale.
-                        while it.prendre_si(|n| ('\x20'..='\x2f').contains(&n)).is_some() {}
-                        it.prendre_si(|n| ('\x30'..='\x7e').contains(&n));
+                        let mut intermediaire = false;
+                        while it.prendre_si(|n| ('\x20'..='\x2f').contains(&n)).is_some() {
+                            intermediaire = true;
+                        }
+                        match it.prendre_si(|n| ('\x30'..='\x7e').contains(&n)) {
+                            Some('=') if !intermediaire => self.clavier_appli = true,
+                            Some('>') if !intermediaire => self.clavier_appli = false,
+                            _ => {}
+                        }
                     }
                     None => {}
                 },
@@ -1360,6 +1501,10 @@ impl Ecran {
                     repris = interrompue;
                 }
                 '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => repris = chaine(&mut it).1,
+                // Ce qu'une application plein écran dessine n'est pas rendu ;
+                // les clôtures de ligne comptent toujours (zone d'écho).
+                '\n' if self.en_plein_ecran() => self.clotures = Some(it.pos),
+                _ if self.en_plein_ecran() => {}
                 '\r' => self.col = 0,
                 '\n' => {
                     self.saut();
@@ -1377,12 +1522,19 @@ impl Ecran {
         None
     }
 
+    fn en_plein_ecran(&self) -> bool {
+        self.resumer_applis && (self.alterne || self.dessin)
+    }
+
     fn ecrire(&mut self, c: char) {
         if self.col < self.ligne.len() {
             self.ligne[self.col] = c;
+            self.styles[self.col] = self.style;
         } else {
             self.ligne.resize(self.col, ' ');
+            self.styles.resize(self.col, Style::default());
             self.ligne.push(c);
+            self.styles.push(self.style);
         }
         self.col += 1;
     }
@@ -1391,7 +1543,10 @@ impl Ecran {
         let mut s: String = self.ligne.iter().collect();
         let net = s.trim_end().len();
         s.truncate(net);
+        let mut styles = std::mem::take(&mut self.styles);
+        styles.truncate(s.chars().count());
         self.lignes.push(s);
+        self.lignes_styles.push(styles);
         self.ligne.zeroize();
         self.col = 0;
     }
@@ -1403,10 +1558,23 @@ impl Ecran {
         let mut prive = false;
         let mut n: Option<usize> = None;
         let mut autre_parametre = false;
+        // Tous les paramètres, pour SGR (au plus `PARAMETRES_SGR`) ; une
+        // forme à deux-points ou un intermédiaire la fait ignorer.
+        let mut params = [0u16; PARAMETRES_SGR];
+        let mut nb = 0usize;
+        let mut sgr_lisible = true;
         let finale = loop {
             let Some(c) = it.voir() else {
                 return;
             };
+            if c.is_ascii_digit() {
+                if nb == 0 {
+                    nb = 1;
+                }
+                if let Some(p) = params.get_mut(nb - 1) {
+                    *p = p.saturating_mul(10).saturating_add(c as u16 - '0' as u16);
+                }
+            }
             match c {
                 '0'..='9' if !autre_parametre => {
                     it.prendre();
@@ -1418,12 +1586,21 @@ impl Ecran {
                             .min(COLONNE_MAX),
                     );
                 }
-                '0'..='9' | ':' | '\x20'..='\x2f' => {
+                '0'..='9' => {
                     it.prendre();
+                }
+                ':' | '\x20'..='\x2f' => {
+                    it.prendre();
+                    sgr_lisible = false;
                 }
                 ';' => {
                     it.prendre();
                     autre_parametre = true;
+                    // `;` sans chiffre avant lui : un paramètre vide, 0.
+                    nb = (nb.max(1) + 1).min(PARAMETRES_SGR + 1);
+                    if nb > PARAMETRES_SGR {
+                        sgr_lisible = false;
+                    }
                 }
                 '<' | '=' | '>' | '?' => {
                     it.prendre();
@@ -1438,21 +1615,70 @@ impl Ecran {
             }
         };
         if prive {
+            self.mode_prive(finale, n);
             return;
         }
         match finale {
+            'm' if sgr_lisible => self.style.sgr(&params[..nb.min(PARAMETRES_SGR)]),
+            'H' | 'f'
+                if self.curseur_cache
+                    && self.clavier_appli
+                    && self.resumer_applis
+                    && n.unwrap_or(1) <= 1 =>
+            {
+                self.dessin = true;
+                self.appli_vue = true;
+            }
+            // Le curseur en tête d'une ligne : ConPTY (serveur Windows) passe
+            // ainsi à la ligne au lieu d'écrire CR LF, et la dernière ligne
+            // d'une sortie, suivie de l'invite placée par `CSI l;1 H`, était
+            // écartée comme invite (corpus de la 0.18.1 : `echo` sous cmd.exe
+            // ne montrait rien). La ligne en cours est close.
+            // Au rendu d'une étape seulement : la recherche d'un écho garde
+            // ses clôtures d'avant (fermé par défaut).
+            'H' | 'f' if self.resumer_applis && (nb < 2 || params[1] <= 1) => {
+                if self.ligne.iter().any(|c| !c.is_whitespace()) {
+                    self.saut();
+                }
+                self.col = 0;
+            }
             'K' => match n.unwrap_or(0) {
-                0 => self.ligne.truncate(self.col),
+                0 => {
+                    self.ligne.truncate(self.col);
+                    self.styles.truncate(self.col);
+                }
                 1 => {
                     let jusqu_a = (self.col + 1).min(self.ligne.len());
                     self.ligne[..jusqu_a].fill(' ');
+                    self.styles[..jusqu_a].fill(Style::default());
                 }
-                2 => self.ligne.zeroize(),
+                2 => {
+                    self.ligne.zeroize();
+                    vider_styles(&mut self.styles);
+                }
                 _ => {}
             },
             'C' => self.col = (self.col + n.unwrap_or(1).max(1)).min(COLONNE_MAX),
             'D' => self.col = self.col.saturating_sub(n.unwrap_or(1).max(1)),
             'G' => self.col = n.unwrap_or(1).max(1) - 1,
+            _ => {}
+        }
+    }
+
+    /// Un mode privé posé (`CSI ? n h`) ou retiré (`l`) : écran alterné,
+    /// curseur caché, clavier en mode application.
+    fn mode_prive(&mut self, finale: char, n: Option<usize>) {
+        if !matches!(finale, 'h' | 'l') {
+            return;
+        }
+        let pose = finale == 'h';
+        match n {
+            Some(47 | 1047 | 1049) => {
+                self.alterne = pose;
+                self.appli_vue |= pose && self.resumer_applis;
+            }
+            Some(25) => self.curseur_cache = !pose,
+            Some(1) => self.clavier_appli = pose,
             _ => {}
         }
     }
@@ -1470,12 +1696,16 @@ impl Ecran {
             return false;
         };
         match genre {
-            'C' => {
+            'C' if !self.c_vu => {
                 self.lignes.zeroize();
                 self.ligne.zeroize();
+                self.lignes_styles.clear();
+                vider_styles(&mut self.styles);
                 self.col = 0;
+                self.c_vu = true;
+                self.attend_c = false;
             }
-            'A' | 'B' | 'D' => self.arrete = true,
+            'A' | 'B' | 'D' if !self.attend_c => self.arrete = true,
             _ => {}
         }
         true
@@ -1485,16 +1715,19 @@ impl Ecran {
     /// inachevée est l'invite suivante (et l'écho de la commande suivante) :
     /// écartée. Avec, elle est la fin de la sortie (`printf` sans retour à
     /// la ligne). Lignes vides de début et de fin retirées.
-    fn finir(mut self) -> Vec<String> {
+    fn finir(mut self) -> (Vec<String>, Vec<Vec<Style>>) {
         if self.arrete && self.ligne.iter().any(|c| !c.is_whitespace()) {
             self.saut();
         }
         let mut lignes = std::mem::take(&mut self.lignes);
+        let mut styles = std::mem::take(&mut self.lignes_styles);
         while lignes.last().is_some_and(String::is_empty) {
             lignes.pop();
+            styles.pop();
         }
         let vides = lignes.iter().take_while(|l| l.is_empty()).count();
         lignes.drain(..vides);
-        lignes
+        styles.drain(..vides.min(styles.len()));
+        (lignes, styles)
     }
 }
