@@ -269,20 +269,18 @@ fn le_modele_garde_chaque_commande_du_corpus_avec_son_code_et_sa_sortie() {
             verifier_sortie(shell, c, &e.sortie, e.plein_ecran);
         }
         // Les secrets : le mot de passe tapé à `sudo`, reconnu à son invite,
-        // et le `q` qui quitte `top` (dessiné sur l'écran normal) : tapé sans
-        // Entrée ni écho, il est tranché comme secret à l'invite suivante
-        // (fermé par défaut, sans effet sur les étapes, vérifié ci-dessus).
+        // puis ce qui a été tapé sans écho pour les applications plein
+        // écran, jugé depuis la décision de sécurité de la 0.18.1 (le
+        // repérage reste actif dans l'écran alterné) : le `q` de `less`,
+        // tranché quand l'écran alterné est rendu, le `:q` de vim, et le `q`
+        // de `top` (écran normal), tranché à l'invite suivante. Fermé par
+        // défaut, sans effet sur les étapes (vérifié ci-dessus).
         let saisies: Vec<&str> = s
             .saisies_secretes
             .iter()
             .map(|x| x.texte.as_str())
             .collect();
-        assert_eq!(saisies.first(), Some(&MDP_SUDO), "{shell} : {saisies:?}");
-        assert!(
-            saisies[1..].iter().all(|x| *x == "q"),
-            "{shell} : {saisies:?}"
-        );
-        assert!(saisies.len() <= 2, "{shell} : {saisies:?}");
+        assert_eq!(saisies, [MDP_SUDO, "q", ":q", "q"], "{shell} : {saisies:?}");
     }
 }
 
@@ -453,6 +451,8 @@ fn les_couleurs_du_corpus_passent_dans_la_procedure() {
 
 /// Le mot de passe tapé à `Read-Host -AsSecureString` et à `set /p`.
 const MDP_WINDOWS: &str = "Saisie-Temoin-73";
+/// Le code tapé sous PowerShell à une invite que le repérage ne connaît pas.
+const MDP_INCONNU: &str = "Code-Inconnu-64";
 
 fn corpus_windows(shell: &str) -> Vec<(&'static str, Sortie)> {
     use Sortie::{Contient, Exacte, Vide};
@@ -487,6 +487,10 @@ fn corpus_windows(shell: &str) -> Vec<(&'static str, Sortie)> {
             (
                 "$x = Read-Host -AsSecureString -Prompt Password",
                 Exacte(&["Password: ****************"]),
+            ),
+            (
+                "$y = Read-Host -AsSecureString -Prompt Code",
+                Exacte(&["Code: ***************"]),
             ),
             ("echo fin", Exacte(&["fin"])),
         ]
@@ -526,10 +530,7 @@ const TRENTE: [&str; 30] = [
 
 /// Chaque commande notée par le capteur, dans l'ordre, avec sa sortie
 /// entière : la procédure par défaut les montre toutes, le mot de passe
-/// seulement dans « Secrets saisis ». `ConPTY` repeint chaque ligne par
-/// positionnement : le repérage des secrets, fermé par défaut, en marque la
-/// plupart (limite connue, `SECURITY.md`), d'où leur absence de la doc
-/// client, qui n'a jamais le mot de passe.
+/// seulement dans « Secrets saisis ».
 #[test]
 fn les_sessions_windows_passent_entieres_dans_la_procedure() {
     for shell in ["pwsh", "cmd"] {
@@ -556,13 +557,19 @@ fn les_sessions_windows_passent_entieres_dans_la_procedure() {
             verifier_sortie(shell, &cas, &e.sortie, e.plein_ecran);
         }
         // Le mot de passe est une plage secrète (invite « Password: »), et la
-        // ligne que cmd.exe en affiche part avec lui.
-        assert!(
-            s.saisies_secretes
-                .iter()
-                .any(|x| x.texte.as_str() == MDP_WINDOWS),
-            "{shell}"
-        );
+        // ligne que cmd.exe en affiche part avec lui. Sous PowerShell, le
+        // code tapé à une invite inconnue du repérage (« Code: », des
+        // étoiles en écho) l'est aussi, par l'absence d'écho ; rien d'autre.
+        let saisies: Vec<&str> = s
+            .saisies_secretes
+            .iter()
+            .map(|x| x.texte.as_str())
+            .collect();
+        if shell == "pwsh" {
+            assert_eq!(saisies, [MDP_WINDOWS, MDP_INCONNU], "{shell}");
+        } else {
+            assert_eq!(saisies, [MDP_WINDOWS], "{shell}");
+        }
         if shell == "cmd" {
             let e = s
                 .etapes
@@ -594,7 +601,61 @@ fn les_sessions_windows_passent_entieres_dans_la_procedure() {
         );
         let client = md(shell, Profil::Client, Reglage::par_defaut(Profil::Client));
         assert!(!client.contains(MDP_WINDOWS), "{shell} :\n{client}");
+        assert!(!client.contains(MDP_INCONNU), "{shell} :\n{client}");
         assert!(!client.contains('\x1b'), "{shell}");
+    }
+}
+
+/// Signalé à la relecture de la 0.18.1 : sous Windows, la doc client perdait
+/// presque toutes les commandes PowerShell et cmd.exe. `ConPTY` pose chaque
+/// invite par `CSI l;1 H` et `PSReadLine` repeint la ligne tapée par `CSI l;c
+/// H` : le repérage excluait de l'écho tout texte dessiné après un
+/// positionnement, et chaque commande passait pour un mot de passe tapé sans
+/// écho. La doc client garde maintenant chaque commande tapée en écho, et
+/// seulement la ligne que cmd.exe affiche du mot de passe part.
+#[test]
+fn la_doc_client_windows_garde_les_commandes_tapees_en_echo() {
+    for shell in ["pwsh", "cmd"] {
+        let s = session_rejouee(&format!("corpus-{shell}"));
+        let retirees: Vec<&str> = s
+            .etapes
+            .iter()
+            .filter(|e| e.retiree_secret)
+            .filter_map(|e| e.commande.as_deref())
+            .collect();
+        let attendu: Vec<&str> = if shell == "cmd" {
+            vec![MDP_WINDOWS]
+        } else {
+            vec![]
+        };
+        assert_eq!(retirees, attendu, "{shell}");
+        // Par défaut, la doc client est nettoyée (les `cd` sans sortie
+        // partent comme consultation pure) : aucune étape n'y manque pour un
+        // secret, sauf la ligne du mot de passe sous cmd.exe.
+        let defaut = md(shell, Profil::Client, Reglage::par_defaut(Profil::Client));
+        let secrets = usize::from(shell == "cmd");
+        assert!(
+            (secrets == 0 && !defaut.contains("touchent un secret"))
+                || defaut.contains("dont 1 parce qu'elles touchent un secret"),
+            "{shell} :\n{defaut}"
+        );
+        let client = md(
+            shell,
+            Profil::Client,
+            Reglage {
+                nettoyer: false,
+                ..Reglage::par_defaut(Profil::Client)
+            },
+        );
+        for (c, _) in corpus_windows(shell) {
+            if c == MDP_WINDOWS {
+                continue;
+            }
+            assert!(
+                client.contains(&format!("```sh\n{c}\n```")),
+                "{shell} : « {c} » absente de la doc client :\n{client}"
+            );
+        }
     }
 }
 
@@ -652,4 +713,56 @@ fn sans_marqueur_l_echo_repeint_de_la_commande_n_est_pas_sa_sortie() {
         session("\r\n\x1b]133;C\x07echo maison\r\n"),
         ["echo maison"]
     );
+}
+
+/// Relecture adverse de la 0.18.1 (F7) : la doc client, sous chaque
+/// combinaison des options de la fenêtre (nettoyer, sorties complètes,
+/// couleurs, réutilisable), et la procédure sans « mots de passe en clair »,
+/// ne montrent aucun des codes tapés dans les sessions enregistrées, quel
+/// que soit le shell. La doc client refuse les mots de passe en clair.
+#[test]
+fn aucune_combinaison_d_options_ne_montre_un_mot_de_passe_hors_de_la_procedure_en_clair() {
+    const SESSIONS: [(&str, &[&str]); 8] = [
+        ("corpus-bash", &[MDP_SUDO]),
+        ("corpus-zsh", &[MDP_SUDO]),
+        ("corpus-fish", &[MDP_SUDO]),
+        ("corpus-pwsh", &[MDP_WINDOWS, MDP_INCONNU]),
+        ("corpus-cmd", &[MDP_WINDOWS]),
+        ("corpus-tmux", &["Code-Temoin-58"]),
+        ("corpus-fish-inconnue", &["Cle-Temoin-37"]),
+        ("corpus-less", &[]),
+    ];
+    for (nom, secrets) in SESSIONS {
+        let s = session_rejouee(nom);
+        for profil in [Profil::Client, Profil::Procedure] {
+            for bits in 0u8..16 {
+                let reglage = Reglage {
+                    nettoyer: bits & 1 != 0,
+                    sorties_completes: bits & 2 != 0,
+                    couleurs: bits & 4 != 0,
+                    garder_secrets: false,
+                };
+                let mut o = options(profil, reglage);
+                o.reutilisable = bits & 8 != 0;
+                let d = rendre(std::slice::from_ref(&s), &o)
+                    .expect("rendu")
+                    .md
+                    .to_string();
+                for x in secrets {
+                    assert!(!d.contains(x), "{nom}, {profil:?}, {bits:04b} : {x}");
+                }
+            }
+        }
+        let refus = rendre(
+            std::slice::from_ref(&s),
+            &options(
+                Profil::Client,
+                Reglage {
+                    garder_secrets: true,
+                    ..Reglage::par_defaut(Profil::Client)
+                },
+            ),
+        );
+        assert!(refus.is_err(), "{nom}");
+    }
 }

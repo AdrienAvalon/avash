@@ -303,8 +303,11 @@ struct Entree<'a> {
     /// Les octets de `data` qui closent une ligne ([`marquer_fins_de_ligne`]).
     fins: Vec<usize>,
     /// Le shell a annoncé une invite ou la fin d'une commande (OSC 133 `A`,
-    /// `B` ou `D`) depuis l'`in` précédent.
+    /// `B` ou `D`), ou l'écran alterné a été pris ou rendu, depuis l'`in`
+    /// précédent.
     apres_invite: bool,
+    /// L'écran alterné (vim, less, tmux) est tenu quand cet `in` est tapé.
+    dans_alterne: bool,
 }
 
 impl Entree<'_> {
@@ -333,7 +336,11 @@ const LIGNE_VIDE_MAX: usize = 4096;
 /// quand elle porte du texte, sur le dernier octet de l'`in` qui la précède,
 /// comme le fait le détecteur (`DetecteurSecrets`, corpus de la 0.18.1) : le
 /// `q` qui quitte `top` appartient au programme fini, pas à la commande tapée
-/// ensuite, qui partait sinon avec lui.
+/// ensuite, qui partait sinon avec lui. L'écran alterné pris ou rendu
+/// (`CSI ? 1049 h` et `l`, `1047`, `47`) clôt de même la ligne, comme le fait
+/// le détecteur depuis qu'il juge l'écran alterné (décision de sécurité de la
+/// 0.18.1) : le `q` qui quitte `less` n'est pas le début de la commande
+/// suivante.
 fn marquer_fins_de_ligne(entrees: &mut [Entree<'_>]) {
     let mut ligne = Zeroizing::new(Vec::new());
     for i in 0..entrees.len() {
@@ -383,6 +390,9 @@ struct Secret {
     /// liste blanche ([`texte_inconnu`]) : le texte affiché ne se déduit pas
     /// des frappes.
     inconnu: bool,
+    /// Toutes ses frappes ont été tapées dans l'écran alterné (voir
+    /// `etapes`, règle 4).
+    alterne: bool,
 }
 
 impl Secret {
@@ -477,6 +487,7 @@ fn couvrir(
         origine: plage.origine,
         brut: Zeroizing::new(String::from_utf8_lossy(&octets).into_owned()),
         zone: zone_d_echo(evenements, entrees, &rangs),
+        alterne: entrees[rangs.clone()].iter().all(|e| e.dans_alterne),
         rangs,
         textes,
         inconnu: !ligne_entiere
@@ -823,6 +834,7 @@ fn plages_unies(evenements: &[Evenement]) -> Vec<PlageSecrete> {
 /// Les `in` de la session, à leur rang.
 fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
     let mut invite = false;
+    let mut alterne = false;
     let mut entrees: Vec<Entree<'_>> = evenements
         .iter()
         .enumerate()
@@ -834,9 +846,14 @@ fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
                 paste: *paste,
                 fins: Vec::new(),
                 apres_invite: std::mem::take(&mut invite),
+                dans_alterne: alterne,
             }),
             Evenement::Out { data, .. } => {
                 invite |= porte_une_invite(data);
+                if let Some(pris) = bascule_ecran_alterne(data) {
+                    invite |= pris != alterne;
+                    alterne = pris;
+                }
                 None
             }
             _ => None,
@@ -844,6 +861,27 @@ fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
         .collect();
     marquer_fins_de_ligne(&mut entrees);
     entrees
+}
+
+/// L'état de l'écran alterné après cette sortie, si elle le prend
+/// (`CSI ? 1049 h`, `1047`, `47`) ou le rend (`l`) : la dernière bascule
+/// compte. Une séquence coupée entre deux `out` n'est pas vue : la ligne
+/// continue, ce qui ne peut que marquer davantage.
+fn bascule_ecran_alterne(data: &str) -> Option<bool> {
+    let mut etat = None;
+    for (i, motif) in data.match_indices("\x1b[?") {
+        let reste = &data.as_bytes()[i + motif.len()..];
+        for n in [&b"1049"[..], b"1047", b"47"] {
+            if let Some(apres) = reste.strip_prefix(n) {
+                match apres.first() {
+                    Some(b'h') => etat = Some(true),
+                    Some(b'l') => etat = Some(false),
+                    _ => {}
+                }
+            }
+        }
+    }
+    etat
 }
 
 /// La sortie porte-t-elle un marqueur d'invite ou de fin de commande (OSC
@@ -939,12 +977,23 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         // avant lui et toute sortie qui croise sa zone d'écho sont retirées.
         // Déjà retirée : rien de plus à chercher (une zone d'écho qui court
         // jusqu'à la fin du journal croise toutes les fenêtres suivantes).
+        //
+        // Un secret tapé tout entier dans l'écran alterné (flèches de `less`,
+        // réponse du terminal à vim) n'a pas cette règle-là : ce que l'écran
+        // alterné montre n'entre dans aucun document (la sortie est résumée),
+        // sa ligne est close au plus tard quand l'écran alterné est rendu (le
+        // détecteur et `marquer_fins_de_ligne` le font), et le front n'y note
+        // aucune commande qui pourrait être la sienne. Les règles 1 à 3 lui
+        // restent (texte réaffiché plus tard, commande qui finit par lui).
+        // Sans cette exception, juger l'écran alterné (décision de sécurité
+        // de la 0.18.1) retirait `less` et la commande tapée après lui.
         retiree = retiree
             || secrets.iter().any(|s| {
                 let zone_croisee = s.zone.start < fenetre.end && fenetre.start < s.zone.end;
-                (s.inconnu && peut_montrer(s, &fenetre, &rendu))
+                let inconnu = s.inconnu && !s.alterne;
+                (inconnu && peut_montrer(s, &fenetre, &rendu))
                     || (s.tape_dans(&entrees, &tape_avant) && s.termine(&c.ligne))
-                    || (s.inconnu && s.tape_dans(&entrees, &juste_avant))
+                    || (inconnu && s.tape_dans(&entrees, &juste_avant))
                     || (zone_croisee && rendu.lignes.iter().any(|l| s.termine(l)))
             });
         // Règle 4 : une perte entre le début de la ligne et la commande
