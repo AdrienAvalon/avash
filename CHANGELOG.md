@@ -87,7 +87,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
     qu'on tape dans une application plein écran ne va plus au repérage, et
     l'invite du shell clôt ce qui a été tapé pour le programme fini ;
   - sous Windows, la dernière ligne d'une sortie (ConPTY place l'invite par
-    positionnement) était prise pour l'invite et écartée.
+    positionnement) était prise pour l'invite et écartée, et une commande
+    envoyée d'un bloc voyait sa ligne, repeinte par ConPTY, en tête de sa
+    sortie.
 - **Les étapes retirées d'un document sont comptées.** L'en-tête de la
   procédure et de la doc client dit « Étapes omises : N », et combien
   touchaient un secret ; elles disparaissaient sans un mot.

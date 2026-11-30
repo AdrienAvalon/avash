@@ -90,6 +90,11 @@ pub(super) fn evenements(nom: &str) -> Vec<Evenement> {
 }
 
 pub(super) fn session_rejouee(nom: &str) -> SessionEtapes {
+    session_de(evenements(nom))
+}
+
+/// Les étapes d'une session faite de ces événements.
+pub(super) fn session_de(evenements: Vec<Evenement>) -> SessionEtapes {
     etapes(&SessionLue {
         resume: ResumeSession {
             id: "0123456789abcdef".into(),
@@ -103,7 +108,7 @@ pub(super) fn session_rejouee(nom: &str) -> SessionEtapes {
             etat: Etat::Intacte,
             en_cours: false,
         },
-        evenements: evenements(nom),
+        evenements,
     })
 }
 
