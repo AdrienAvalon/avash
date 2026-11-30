@@ -328,6 +328,49 @@ describe("journal des commandes : commandes de plusieurs lignes", () => {
     expect(codes).toEqual([0, 0]);
   });
 
+  // Revue de sécurité automatique de la 0.18.1 : une première ligne écartée
+  // pour son espace de tête (comme `HISTCONTROL=ignorespace`) laissait noter
+  // les lignes suivantes de la même commande à son `C`.
+  it("une commande de plusieurs lignes qui commence par une espace n'est pas notée du tout", async () => {
+    await amorcer();
+    await taperAvecEcho(" mysql -u ada \\");
+    taper("\r");
+    await afficher("\r\n> ");
+    await taperAvecEcho("suite-cachee");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}ok\r\n${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true"]);
+    // La suivante est notée à nouveau.
+    await taperAvecEcho("echo apres");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}apres\r\n${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+    expect(notees).toEqual(["true", "echo apres"]);
+  });
+
+  it("une ligne écartée pour son espace est oubliée à Ctrl+C, à l'invite et à la fin sans C", async () => {
+    for (const fin of ["\x03", "A", "D"]) {
+      capteur.dispose();
+      term.dispose();
+      monter();
+      await amorcer();
+      await taperAvecEcho(" echo cache \\");
+      taper("\r");
+      await afficher("\r\n> ");
+      if (fin === "\x03") {
+        taper("\x03");
+        await afficher(`^C\r\n${OSC("D;130")}${OSC("A")}$ ${OSC("B")}`);
+      } else if (fin === "A") {
+        await afficher(`\r\n${OSC("A")}$ ${OSC("B")}`);
+      } else {
+        await afficher(`\r\n${OSC("D;2")}${OSC("A")}$ ${OSC("B")}`);
+      }
+      await taperAvecEcho("echo vue");
+      taper("\r");
+      await afficher(`\r\n${OSC("C")}vue\r\n${OSC("D;0")}${OSC("A")}$ ${OSC("B")}`);
+      expect(notees, fin).toEqual(["true", "echo vue"]);
+    }
+  });
+
   it("Ctrl+C à l'invite de suite abandonne toute la commande", async () => {
     await amorcer();
     await taperAvecEcho("echo debut \\");
