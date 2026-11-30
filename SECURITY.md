@@ -413,7 +413,9 @@ la page.
 **Ce qui est noté** : la ligne de commande telle qu'elle était à l'écran quand
 elle est partie, avec l'heure, le libellé de la connexion et sa cible
 (`utilisateur@adresse:port`), et son code de retour quand le shell distant envoie
-les marqueurs OSC 133. Ce ne sont pas les frappes : ce qui ne s'affiche pas
+les marqueurs OSC 133. Sans ces marqueurs (bash ou zsh non préparés, fish 3,
+PowerShell, cmd), il n'y a pas de code de retour, et une commande sur
+plusieurs lignes (continuation par `\`, here-doc) est notée ligne par ligne. Ce ne sont pas les frappes : ce qui ne s'affiche pas
 n'est pas noté. Un mot de passe tapé à l'invite de `sudo`, de `passwd` ou d'un
 `read` après `stty -echo` ne s'écrit pas à l'écran et n'entre donc pas dans le
 journal ; une suite bout en bout le vérifie sur une vraie session SSH. Quand
