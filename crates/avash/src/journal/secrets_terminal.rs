@@ -24,9 +24,18 @@
 //!    d'une autre séquence, CAN ou SUB l'interrompt. Le texte entre
 //!    sauvegarde et restauration du curseur (`ESC 7`/`ESC 8`, `ESC[s`/`ESC[u`
 //!    sans paramètre, jamais `CSI ? s` ni `CSI > n u` du clavier kitty) est
-//!    exclu, ainsi que tout texte dessiné après un positionnement absolu du
-//!    curseur (`CSI H`, `f`, `d`, `G`) jusqu'au prochain CR/LF ou à la
-//!    restauration : barre d'état de tmux, messages du noyau.
+//!    exclu. Un positionnement absolu (`CSI H`, `f`, `d`, `G`) suit la
+//!    rangée de la ligne affichée (`positionner`, 0.18.1) : vers la même
+//!    ligne, il la ramène à sa colonne ; sans frappe en cours, vers une
+//!    colonne d'une autre rangée, il commence une nouvelle ligne (l'invite
+//!    que `ConPTY` ou tmux posent) ; sinon le texte qui suit est dessiné
+//!    ailleurs et exclu jusqu'au prochain CR/LF, la restauration ou le
+//!    retour sur la ligne : barre d'état de tmux, messages du noyau. `CSI n
+//!    C` juste après un CR restaure ce qui était à gauche du curseur, s'il a
+//!    été dessiné depuis la dernière frappe (fish, `avancer_apres_cr`) ;
+//!    `CSI 1 K` et `CSI 2 K` effacent la ligne. L'écran alterné est jugé
+//!    comme le reste ; le prendre ou le rendre tranche la ligne ouverte
+//!    (`basculer_plein_ecran`).
 //! 2. **Texte tapé édité.** Le texte de la ligne en cours, avec Retour
 //!    arrière, Ctrl+U et Ctrl+W appliqués. La ligne est « en écho » dès que,
 //!    lors de l'arrivée d'une sortie ou à l'Entrée, la ligne affichée se
@@ -78,15 +87,18 @@
 //!   `entree` avant que le serveur n'ait répondu, ou corrigée (Retour
 //!   arrière) avant l'arrivée de son écho ;
 //! - une commande dont l'écho n'est pas redessiné en fin de ligne affichée :
-//!   applications plein écran (vim, less), édition au milieu de la ligne
+//!   ce qu'on tape dans une application plein écran (vim, less : le `q`
+//!   qui la quitte, tranché quand l'écran alterné est rendu, et sous tmux,
+//!   collé à la commande suivante), édition au milieu de la ligne
 //!   (flèches, non modélisées dans le texte édité), effacement de
 //!   caractères (`CSI P`, non modélisé), retour à la ligne automatique
 //!   d'une longue commande que readline redessine par CR ;
-//! - les redessins par positionnement absolu : rafraîchissement de la barre
-//!   d'état de tmux qui tombe entre une frappe et son écho, et surtout
-//!   OpenSSH pour Windows (`ConPTY`), qui repeint la ligne par `CSI H` au
-//!   lieu de l'écrire : une session vers Windows marque beaucoup de
-//!   commandes ;
+//! - les redessins par positionnement absolu que `positionner` ne rattache
+//!   pas à la ligne (vers une autre rangée pendant une saisie, ou vers la
+//!   première colonne d'une rangée inconnue) : rafraîchissement de la barre
+//!   d'état de tmux qui tombe entre une frappe et son écho. `ConPTY`
+//!   (OpenSSH pour Windows), qui faisait marquer presque toutes les
+//!   commandes PowerShell et cmd.exe, est suivi depuis la 0.18.1 ;
 //! - les réponses du terminal passées par l'entrée hors de leurs formes
 //!   exactes (souris SGR, toute chaîne `ESC ]` ou `ESC P` autre qu'une
 //!   couleur) : leurs octets comptent comme tapés. La couleur OSC 10/11/12
@@ -156,8 +168,16 @@ enum Pas {
     Gauche(usize),
     /// Curseur avancé de `n` colonnes (`ESC[nC`).
     Droite(usize),
-    /// Positionnement absolu du curseur (`CSI H`, `f`, `d`, `G`).
-    Absolu,
+    /// Positionnement absolu du curseur : ligne et colonne de l'écran,
+    /// comptées depuis 1 (`CSI l;c H` et `f` : les deux ; `CSI c G` : la
+    /// colonne ; `CSI l d` : la ligne).
+    Absolu {
+        ligne: Option<usize>,
+        colonne: Option<usize>,
+    },
+    /// Effacement dans la ligne (`CSI n K`) : 0 vers la fin, 1 vers le
+    /// début, 2 toute la ligne.
+    EffaceLigne(usize),
     /// Entrée (`true`) ou sortie de l'écran alterné des applications plein
     /// écran (`CSI ? 1049 h`, `1047`, `47` ; `l` pour en sortir).
     EcranAlterne(bool),
@@ -191,6 +211,10 @@ struct Echappement {
     etat: Etat,
     /// Premier paramètre numérique de la CSI en cours.
     param: usize,
+    /// Deuxième paramètre (après le premier `;`).
+    param2: usize,
+    /// Nombre de `;` vus dans la CSI en cours.
+    separateurs: usize,
     /// La CSI porte un paramètre, un préfixe privé (`?`, `>`, `<`, `=`) ou un
     /// intermédiaire : `ESC[s` et `ESC[u` ne valent sauvegarde et restauration
     /// que nus.
@@ -256,6 +280,35 @@ impl Echappement {
         String::from_utf8(octets).ok()
     }
 
+    /// Ce que fait la CSI qui finit par `c`.
+    fn finale_csi(&self, c: char) -> Pas {
+        match c {
+            's' if !self.decoree => Pas::Sauve,
+            'u' if !self.decoree => Pas::Restaure,
+            'D' => Pas::Gauche(self.param.max(1)),
+            'C' => Pas::Droite(self.param.max(1)),
+            // Les modes privés (`CSI ? … h`) ne sont jamais un
+            // positionnement.
+            'H' | 'f' if !self.prive => Pas::Absolu {
+                ligne: Some(self.param.max(1)),
+                colonne: Some(self.param2.max(1)),
+            },
+            'G' if !self.prive => Pas::Absolu {
+                ligne: None,
+                colonne: Some(self.param.max(1)),
+            },
+            'd' if !self.prive => Pas::Absolu {
+                ligne: Some(self.param.max(1)),
+                colonne: None,
+            },
+            'K' if !self.prive => Pas::EffaceLigne(self.param),
+            'h' | 'l' if self.prive && matches!(self.param, 47 | 1047 | 1049) => {
+                Pas::EcranAlterne(c == 'h')
+            }
+            _ => Pas::Sequence,
+        }
+    }
+
     fn avance(&mut self, c: char) -> Pas {
         match self.etat {
             Etat::Aucun => {
@@ -285,6 +338,8 @@ impl Echappement {
                 };
                 self.etat = suite;
                 self.param = 0;
+                self.param2 = 0;
+                self.separateurs = 0;
                 self.decoree = false;
                 self.prive = false;
                 pas
@@ -293,7 +348,22 @@ impl Echappement {
                 match c {
                     '0'..='9' => {
                         let chiffre = c as usize - '0' as usize;
-                        self.param = (self.param * 10 + chiffre).min(LIGNE_MAX);
+                        // Relecture adverse de la 0.18.1 (F3) : les chiffres
+                        // d'après `;` s'ajoutaient au premier paramètre, et
+                        // `CSI 1;2 C` avançait de 12 colonnes.
+                        let p = match self.separateurs {
+                            0 => &mut self.param,
+                            1 => &mut self.param2,
+                            _ => {
+                                self.decoree = true;
+                                return Pas::Sequence;
+                            }
+                        };
+                        *p = (*p * 10 + chiffre).min(LIGNE_MAX);
+                        self.decoree = true;
+                    }
+                    ';' => {
+                        self.separateurs = self.separateurs.saturating_add(1);
                         self.decoree = true;
                     }
                     '?' => {
@@ -307,17 +377,7 @@ impl Echappement {
                     '\x1b' => self.etat = Etat::Debut,
                     '@'..='~' => {
                         self.etat = Etat::Aucun;
-                        return match c {
-                            's' if !self.decoree => Pas::Sauve,
-                            'u' if !self.decoree => Pas::Restaure,
-                            'D' => Pas::Gauche(self.param.max(1)),
-                            'C' => Pas::Droite(self.param.max(1)),
-                            'H' | 'f' | 'd' | 'G' => Pas::Absolu,
-                            'h' | 'l' if self.prive && matches!(self.param, 47 | 1047 | 1049) => {
-                                Pas::EcranAlterne(c == 'h')
-                            }
-                            _ => Pas::Sequence,
-                        };
+                        return self.finale_csi(c);
                     }
                     _ => {}
                 }
@@ -400,9 +460,23 @@ pub struct DetecteurSecrets {
     lignes_apres: Vec<String>,
     /// Taille cumulée de `lignes_apres`.
     apres_taille: usize,
-    /// Une application plein écran tient l'écran alterné (vim, less, top,
-    /// tmux) : ce qu'on tape va à elle, sans écho de ligne à comparer.
+    /// Une application plein écran tient l'écran alterné (vim, less, tmux).
+    /// Le repérage y reste actif (décision de sécurité de la 0.18.1 : tmux et
+    /// screen y font tourner le shell) ; seule la sortie de l'écran alterné
+    /// clôt ce qui a été tapé pour l'application (voir `basculer_plein_ecran`).
     plein_ecran: bool,
+    /// La ligne de l'écran (depuis 1) où se trouve la ligne affichée, quand un
+    /// positionnement absolu l'a dite ; `None` après un saut de ligne (le
+    /// défilement la rend inconnue). Voir `positionner`.
+    rangee: Option<usize>,
+    /// Indice (en caractères) dans `affichage` à partir duquel le texte a été
+    /// dessiné **depuis la dernière frappe** ; `None` si rien ne l'a été.
+    frais: Option<usize>,
+    /// `frais` de la ligne qu'un CR a mise dans `avant_cr`.
+    avant_cr_frais: Option<usize>,
+    /// Le dernier élément de sortie est un CR qui a rempli `avant_cr` : seule
+    /// une avance `CSI n C` qui le suit immédiatement restaure la ligne.
+    juste_apres_cr: bool,
     // --- côté entrée : la ligne en cours ---
     /// Octets imprimables tapés depuis la dernière Entrée (saturé).
     nb_tapes: usize,
@@ -439,7 +513,16 @@ impl DetecteurSecrets {
     pub fn sortie(&mut self, data: &str) -> Vec<PlageSecrete> {
         let mut plages = Vec::new();
         for c in data.chars() {
-            match self.esc_sortie.avance(c) {
+            let pas = self.esc_sortie.avance(c);
+            // Relecture adverse de la 0.18.1 (F2) : la ligne qu'un CR a
+            // quittée ne revient que par une avance qui le suit
+            // immédiatement ; tout autre caractère ou séquence achevée l'oublie.
+            let apres_cr = std::mem::take(&mut self.juste_apres_cr);
+            if pas == Pas::Sequence && self.esc_sortie.etat != Etat::Aucun {
+                // Séquence en cours : rien d'achevé.
+                self.juste_apres_cr = apres_cr;
+            }
+            match pas {
                 Pas::Texte => {}
                 Pas::EcranAlterne(entre) => {
                     plages.extend(self.basculer_plein_ecran(entre));
@@ -465,8 +548,16 @@ impl DetecteurSecrets {
                     self.deplace = false;
                     continue;
                 }
-                Pas::Absolu => {
-                    self.deplace = true;
+                Pas::Absolu { ligne, colonne } => {
+                    if !self.sauvegarde {
+                        self.positionner(ligne, colonne);
+                    }
+                    continue;
+                }
+                Pas::EffaceLigne(genre) => {
+                    if !self.sauvegarde && !self.deplace {
+                        self.effacer_ligne(genre);
+                    }
                     continue;
                 }
                 Pas::Gauche(n) => {
@@ -476,7 +567,7 @@ impl DetecteurSecrets {
                     continue;
                 }
                 Pas::Droite(n) => {
-                    if !self.sauvegarde && !self.deplace {
+                    if apres_cr && !self.sauvegarde && !self.deplace {
                         self.avancer_apres_cr(n);
                     }
                     continue;
@@ -491,7 +582,7 @@ impl DetecteurSecrets {
             if matches!(c, '\n' | '\r') {
                 self.deplace = false;
             }
-            if self.sauvegarde || self.deplace || self.plein_ecran {
+            if self.sauvegarde || self.deplace {
                 continue;
             }
             match c {
@@ -499,10 +590,13 @@ impl DetecteurSecrets {
                     self.noter_repli();
                     if !self.affichage.is_empty() {
                         self.avant_cr = std::mem::take(&mut self.affichage);
+                        self.avant_cr_frais = self.frais.take();
+                        self.juste_apres_cr = true;
                     }
                 }
                 '\n' => {
                     self.avant_repli.clear();
+                    self.rangee = None;
                     self.clore_ligne_affichee();
                 }
                 '\x08' => self.reculer(1),
@@ -530,28 +624,41 @@ impl DetecteurSecrets {
 
     /// Une application plein écran prend (`entre`) ou rend l'écran alterné.
     ///
-    /// Corpus de la 0.18.1 : le `q` qui quitte `less` ou `top`, tapé sans
-    /// Entrée et sans écho de ligne, restait en tête de la ligne suivante
-    /// (`qecho fin`), et `:q` de vim passait pour un mot de passe ; la
-    /// commande suivante partait en secret, et toutes celles d'après avec
-    /// elle. Ce qu'on tape dans l'écran alterné va à l'application, qui n'a
-    /// pas d'écho de ligne à comparer : ce n'est pas jugé, et rien de ce que
-    /// l'écran alterné affiche n'entre dans un document (le modèle le résume,
-    /// voir `SECURITY.md`). En entrant, la ligne encore ouverte est tranchée
-    /// sans attendre (fermé par défaut : sans écho vu, c'est un secret) ; en
-    /// sortant, l'affichage repart de zéro, l'invite du shell revient.
+    /// Décision de sécurité de la 0.18.1 (relecture du contrôleur) : le
+    /// repérage reste actif dans l'écran alterné. tmux et screen y font
+    /// tourner le shell entier ; ne rien y juger éteignait la détection des
+    /// mots de passe pour tous leurs utilisateurs (`read -s` ou `sudo` dans
+    /// tmux n'était plus marqué).
+    ///
+    /// Le défaut d'origine (corpus de la 0.18.1) : le `q` qui quitte `less`,
+    /// tapé sans Entrée ni écho de ligne, restait en tête de la ligne
+    /// suivante (`qecho fin`), et la commande suivante partait en secret,
+    /// puis toutes les autres. C'est corrigé ici : en sortant de l'écran
+    /// alterné, ce qui a été tapé pour l'application et n'est pas encore
+    /// jugé est tranché tout de suite (fermé par défaut : sans écho vu, c'est
+    /// un secret, comme le `q` de `top` à l'invite suivante), et la ligne
+    /// repart de zéro pour le shell. En entrant, la ligne encore ouverte est
+    /// tranchée de même. Dans les deux sens, l'affichage repart de zéro :
+    /// l'autre écran ne montre plus la même ligne.
     fn basculer_plein_ecran(&mut self, entre: bool) -> Vec<PlageSecrete> {
         if entre == self.plein_ecran {
             return Vec::new();
         }
         let mut plages = Vec::new();
-        if entre {
-            plages.extend(self.fermer_ligne(true));
+        if !entre {
+            // Les lignes validées dans l'application (`:q` de vim) se jugent
+            // sur ce que l'écran alterné a montré, avant qu'il ne disparaisse.
+            plages.extend(self.trancher_en_attente());
         }
+        plages.extend(self.fermer_ligne(true));
         self.plein_ecran = entre;
         self.affichage.clear();
         self.avant_cr.clear();
         self.avant_repli.clear();
+        self.frais = None;
+        self.avant_cr_frais = None;
+        self.juste_apres_cr = false;
+        self.rangee = None;
         self.deplace = false;
         self.sauvegarde = false;
         plages
@@ -585,9 +692,6 @@ impl DetecteurSecrets {
     /// marqueurs ne peut que couper une ligne en deux : chaque morceau garde
     /// son verdict par l'écho, aucun texte non affiché n'est blanchi.
     fn invite_du_shell(&mut self) -> Vec<PlageSecrete> {
-        if self.plein_ecran {
-            return Vec::new();
-        }
         // L'invite s'écrit là où est le curseur : ce qu'un programme a
         // dessiné par positionnement avant elle (`top`) est fini.
         self.deplace = false;
@@ -624,11 +728,6 @@ impl DetecteurSecrets {
     pub fn entree(&mut self, seq_evenement: u64, data: &str) -> Vec<PlageSecrete> {
         // Le serveur a eu tout le temps de répondre avant cette nouvelle frappe.
         let mut plages = self.trancher_en_attente();
-        if self.plein_ecran {
-            // Pour l'application plein écran, pas pour le shell (voir
-            // `basculer_plein_ecran`).
-            return plages;
-        }
         self.demarrer_evenement(seq_evenement, data.len());
         // Les séquences d'échappement sont reconnues dans l'événement même,
         // jamais à cheval sur deux : un ESC isolé en fin d'événement ne doit
@@ -724,6 +823,10 @@ impl DetecteurSecrets {
 
     fn afficher(&mut self, c: char) {
         self.avant_cr.clear();
+        self.avant_cr_frais = None;
+        if self.frais.is_none() {
+            self.frais = Some(self.affichage.chars().count());
+        }
         self.affichage.push(c);
         if self.affichage.len() > AFFICHAGE_MAX {
             // On garde la queue : l'invite et l'écho sont en fin de ligne.
@@ -732,6 +835,11 @@ impl DetecteurSecrets {
                 coupe += 1;
             }
             self.affichage.drain(..coupe);
+            // Le début frais a pu partir avec la tête : la queue gardée est
+            // tout entière comptée fraîche (de quoi restaurer, pas blanchir).
+            if self.frais.is_some() {
+                self.frais = Some(0);
+            }
         }
     }
 
@@ -741,12 +849,24 @@ impl DetecteurSecrets {
     /// grisée restant à droite) : la ligne affichée redevient ses `n`
     /// premiers caractères, ce qui est à gauche du curseur. Prendre ce CR
     /// pour un effacement faisait de toute commande tapée sous fish un secret
-    /// sans écho (signalé par le mainteneur sur la 0.18.0). Seul ce qui était
-    /// déjà affiché revient : un texte jamais écrit ne peut pas en sortir.
-    /// Ailleurs (curseur déjà au bout de la ligne), l'avance ne change rien
-    /// au texte, comme avant.
+    /// sans écho (signalé par le mainteneur sur la 0.18.0).
+    ///
+    /// Trois conditions, de la relecture adverse de la 0.18.1 : l'avance suit
+    /// le CR **immédiatement** (F2, vérifié par l'appelant) ; rien ne l'a
+    /// effacée entre-temps (`CSI K`, positionnement absolu : `avant_cr` est
+    /// vidé, F1) ; et la ligne quittée portait, à gauche du curseur, du texte
+    /// dessiné **depuis la dernière frappe**. Sans cette dernière, une invite
+    /// qui montre déjà le code attendu (`Exemple 4242, puis Entrée. Clé : `)
+    /// suivie de `\r CSI 12 C` blanchissait un `4242` tapé sans écho : le
+    /// texte restauré était d'avant la frappe, ce n'est pas un écho. Ailleurs
+    /// (curseur déjà au bout de la ligne), l'avance ne change rien au texte.
     fn avancer_apres_cr(&mut self, n: usize) {
         if !self.affichage.is_empty() || self.avant_cr.is_empty() {
+            return;
+        }
+        if self.avant_cr_frais.is_none_or(|f| f >= n) {
+            self.avant_cr.clear();
+            self.avant_cr_frais = None;
             return;
         }
         let mut ligne = std::mem::take(&mut self.avant_cr);
@@ -754,6 +874,102 @@ impl DetecteurSecrets {
             ligne.truncate(coupe);
         }
         self.affichage = ligne;
+        self.frais = self.avant_cr_frais.take();
+    }
+
+    /// Ramène la ligne affichée à `colonne` (depuis 1) : ce qui est à droite
+    /// est tronqué (modèle « on tronque au curseur »), ce qui manque à gauche
+    /// est comblé par des NUL, qu'aucune frappe ne produit (les caractères de
+    /// contrôle ne sont jamais du texte tapé) : rien d'invisible ne blanchit.
+    fn mettre_colonne(&mut self, colonne: usize) {
+        let voulu = colonne.saturating_sub(1).min(AFFICHAGE_MAX);
+        let mut nb = 0usize;
+        for (i, _) in self.affichage.char_indices() {
+            if nb == voulu {
+                self.affichage.truncate(i);
+                if self.frais.is_some_and(|f| f >= voulu) {
+                    self.frais = None;
+                }
+                return;
+            }
+            nb += 1;
+        }
+        self.affichage.extend(std::iter::repeat_n('\0', voulu - nb));
+    }
+
+    /// Positionnement absolu du curseur (`CSI l;c H`, `CSI c G`, `CSI l d`).
+    ///
+    /// Bout en bout Windows de la 0.18.1 : `ConPTY` (OpenSSH pour Windows)
+    /// place chaque invite par `CSI l;1 H`, et `PSReadLine` repeint la ligne
+    /// tapée par `CSI l;c H` à chaque frappe. Tout texte dessiné après un
+    /// positionnement était exclu de l'écho : presque toutes les commandes
+    /// PowerShell et cmd.exe passaient pour des mots de passe et sortaient
+    /// de la doc client. tmux place de même son invite par `CSI 1;1 H`.
+    ///
+    /// Le positionnement suit maintenant la ligne de l'écran (`rangee`) :
+    ///
+    /// - vers la ligne de la ligne affichée (`CSI c G`, ou la même `l`), ou,
+    ///   ligne inconnue, vers une colonne au-delà de la première et au plus
+    ///   juste après la ligne affichée (là où un repeint de la même ligne
+    ///   peut atterrir) : c'est la même ligne, ramenée à cette colonne ;
+    /// - ailleurs, quand rien n'est tapé sur la ligne en cours et que la
+    ///   colonne est dite : une nouvelle ligne commence là (l'invite que
+    ///   `ConPTY` ou tmux pose) ; l'ancienne est close comme par un saut de
+    ///   ligne (elle compte pour un écho tardif) ;
+    /// - sinon le texte est dessiné ailleurs (barre d'état de tmux, message
+    ///   du noyau), jamais un écho, comme avant, jusqu'au prochain CR/LF ou
+    ///   jusqu'au retour sur la ligne.
+    ///
+    /// Rien n'est montré qui ne l'ait été : seul du texte dessiné par le
+    /// serveur après le positionnement peut finir la ligne, et il faut
+    /// toujours qu'il finisse par le texte tapé après la dernière frappe.
+    fn positionner(&mut self, ligne: Option<usize>, colonne: Option<usize>) {
+        self.avant_cr.clear();
+        self.avant_cr_frais = None;
+        let meme_ligne = match ligne {
+            None => !self.deplace,
+            Some(l) => {
+                self.rangee == Some(l)
+                    || (self.rangee.is_none()
+                        && !self.deplace
+                        && colonne
+                            .is_some_and(|c| c > 1 && c <= self.affichage.chars().count() + 1))
+            }
+        };
+        if meme_ligne {
+            if let Some(c) = colonne {
+                self.mettre_colonne(c);
+            }
+            if ligne.is_some() {
+                self.rangee = ligne;
+            }
+            self.deplace = false;
+        } else if let (Some(l), Some(c), 0) = (ligne, colonne, self.nb_tapes) {
+            self.avant_repli.clear();
+            self.clore_ligne_affichee();
+            self.frais = None;
+            self.mettre_colonne(c);
+            self.rangee = Some(l);
+            self.deplace = false;
+        } else {
+            self.deplace = true;
+        }
+    }
+
+    /// `CSI n K` : effacer vers le début ou toute la ligne remplace ce qui
+    /// est à gauche du curseur par des NUL (plus rien d'affiché ne peut finir
+    /// la ligne) ; vers la fin, rien ne change dans le modèle « on tronque au
+    /// curseur ». Dans les trois cas, la ligne qu'un CR a quittée est effacée
+    /// à l'écran : une avance qui suit ne la restaure plus (F1).
+    fn effacer_ligne(&mut self, genre: usize) {
+        self.avant_cr.clear();
+        self.avant_cr_frais = None;
+        if genre == 1 || genre == 2 {
+            let n = self.affichage.chars().count();
+            self.affichage.clear();
+            self.affichage.extend(std::iter::repeat_n('\0', n));
+            self.frais = None;
+        }
     }
 
     fn reculer(&mut self, n: usize) {
@@ -767,6 +983,8 @@ impl DetecteurSecrets {
     /// LF dans la sortie : la ligne affichée (ou celle qu'un CR vient de
     /// vider) est close.
     fn clore_ligne_affichee(&mut self) {
+        self.frais = None;
+        self.avant_cr_frais = None;
         let ligne = std::mem::take(&mut self.affichage);
         let ligne = if ligne.is_empty() {
             std::mem::take(&mut self.avant_cr)
@@ -878,6 +1096,8 @@ impl DetecteurSecrets {
         // L'écho doit être revu après la dernière frappe imprimable : un
         // préfixe déjà affiché ne vaut pas pour la suite du texte.
         self.echo_vu = false;
+        self.frais = None;
+        self.avant_cr_frais = None;
         self.fin = self.octets_avant_evenement + fin_car;
     }
 
@@ -2381,9 +2601,13 @@ mod tests {
     }
 
     /// Corpus de la 0.18.1 : le `q` qui quitte `less` (écran alterné) ne
-    /// reste pas en tête de la ligne suivante, qui partait en secret.
+    /// reste pas en tête de la ligne suivante, qui partait en secret. Depuis
+    /// la décision de sécurité de la 0.18.1, ce qui est tapé dans l'écran
+    /// alterné est jugé : le `q`, sans écho, est tranché comme secret d'un
+    /// caractère quand l'écran alterné est rendu, et la commande suivante
+    /// repart d'une ligne neuve.
     #[test]
-    fn ce_qui_est_tape_dans_l_ecran_alterne_n_est_pas_juge() {
+    fn en_rendant_l_ecran_alterne_ce_qui_y_a_ete_tape_est_tranche() {
         let mut d = DetecteurSecrets::new();
         let plages = tout(
             &mut d,
@@ -2401,7 +2625,50 @@ mod tests {
                 ("o", "\r\n/srv\r\n$ "),
             ],
         );
-        assert_eq!(plages, vec![]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(
+            (plages[0].from_seq, plages[0].from_byte, plages[0].to_byte),
+            (2, 0, 1),
+            "{plages:?}"
+        );
+    }
+
+    /// Décision de sécurité de la 0.18.1 (relecture du contrôleur) : tmux et
+    /// screen font tourner le shell dans l'écran alterné. Ne rien y juger
+    /// éteignait le repérage pour tous leurs utilisateurs : un code tapé sans
+    /// écho à `read -s` dans tmux n'était plus marqué. tmux pose son invite
+    /// par `CSI 1;1 H` : les commandes tapées en écho y restent des commandes.
+    #[test]
+    fn le_reperage_reste_actif_dans_l_ecran_alterne() {
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "\x1b[?1049h\x1b[H\x1b[2J\x1b[1;1H$ "),
+                ("i", "l"),
+                ("o", "l"),
+                ("i", "s"),
+                ("o", "s"),
+                ("i", "\r"),
+                ("o", "\r\nnotes.txt\r\n$ "),
+                ("i", "r"),
+                ("o", "r"),
+                ("i", "\r"),
+                ("o", "\r\nCode : "),
+                ("i", "4242"),
+                ("i", "\r"),
+                ("o", "\r\n$ "),
+                ("i", "x"),
+            ],
+        );
+        assert_eq!(plages.len(), 2, "{plages:?}");
+        assert_eq!(
+            (plages[0].from_seq, plages[0].to_byte),
+            (5, 4),
+            "{plages:?}"
+        );
+        // Le `x` tapé sans Entrée, tranché à la fin : rien d'autre.
+        assert_eq!(plages[1].from_seq, 7, "{plages:?}");
     }
 
     /// Une ligne tapée sans écho avant l'écran alterné reste un secret :
@@ -2487,5 +2754,146 @@ mod tests {
         assert_eq!(lancer("echo a b", "echo%20a%20c").len(), 1);
         assert_eq!(lancer("echo a b", "echo a b%2").len(), 1);
         assert_eq!(lancer("echo a b", "%ZZ").len(), 1);
+    }
+
+    /// Relecture adverse de la 0.18.1, sondes de la restauration de fish
+    /// (`avancer_apres_cr`) : chacune doit rester un secret sans écho.
+    #[test]
+    fn la_restauration_apres_cr_ne_blanchit_que_ce_qui_vient_d_etre_dessine() {
+        let sonde = |pas: &[(&str, &str)]| {
+            let mut d = DetecteurSecrets::new();
+            tout(&mut d, pas)
+        };
+        // L'invite montre déjà le code ; `CSI 12 C` suit le CR, mais rien
+        // n'a été dessiné depuis la frappe : ce n'est pas un écho.
+        let plages = sonde(&[
+            ("o", "Exemple 4242, puis Entree. Cle : "),
+            ("i", "4242"),
+            ("o", "\r\x1b[12C"),
+            ("i", "\r"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+        // Effacée entre le CR et l'avance (F1) : rien à restaurer.
+        let plages = sonde(&[
+            ("o", "$ "),
+            ("i", "4242"),
+            ("o", "4242\r\x1b[2K\x1b[6C"),
+            ("i", "\r"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        // Une autre ligne de l'écran entre le CR et l'avance (F2) : la
+        // ligne quittée ne revient pas.
+        let plages = sonde(&[
+            ("o", "$ "),
+            ("i", "4242"),
+            ("o", "4242\r\x1b[1A\x1b[6C"),
+            ("i", "\r"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        let plages = sonde(&[
+            ("o", "$ "),
+            ("i", "4242"),
+            ("o", "4242\r\x1b[3;1H\x1b[6C"),
+            ("i", "\r"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        // Le cas de fish, lui, reste un écho.
+        let plages = sonde(&[
+            ("o", "$ "),
+            ("i", "l"),
+            ("o", "l\r\x1b[3C"),
+            ("i", "s"),
+            ("o", "s\x1b[K\r\x1b[4C"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![], "{plages:?}");
+    }
+
+    /// Relecture adverse de la 0.18.1 (F3) : les chiffres d'après `;`
+    /// s'ajoutaient au premier paramètre ; `CSI 2;9 C` avançait de 29
+    /// colonnes et restaurait une ligne entière au lieu de deux caractères.
+    #[test]
+    fn le_deuxieme_parametre_d_une_csi_ne_s_ajoute_pas_au_premier() {
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[("o", "$ "), ("i", "l"), ("o", "l\r\x1b[2;9C"), ("i", "\r")],
+        );
+        assert_eq!(plages.len(), 1, "{plages:?}");
+    }
+
+    /// Bout en bout Windows de la 0.18.1 : `ConPTY` pose l'invite par
+    /// `CSI l;1 H` (cmd.exe), et `PSReadLine` repeint la ligne par `CSI l;c H`.
+    /// Une commande tapée en écho n'est pas un secret ; un code tapé sans
+    /// écho ou en étoiles l'est toujours, invite connue ou non.
+    #[test]
+    fn l_echo_repeint_par_conpty_est_un_echo() {
+        let echo = |pas: &[(&str, &str)]| {
+            let mut d = DetecteurSecrets::new();
+            tout(&mut d, pas)
+        };
+        // cmd.exe : invite posée, écho écrit tel quel.
+        assert_eq!(
+            echo(&[
+                ("o", "\x1b[?25l\x1b[7;1HC:\\>\x1b[?25h"),
+                ("i", "d"),
+                ("o", "d"),
+                ("i", "i"),
+                ("o", "i"),
+                ("i", "r"),
+                ("o", "r"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ]),
+            vec![]
+        );
+        // PowerShell : ligne repeinte depuis la colonne de fin d'invite,
+        // couleurs et curseur caché compris, après un saut de ligne (rangée
+        // inconnue).
+        assert_eq!(
+            echo(&[
+                ("o", "\r\nPS C:\\> "),
+                ("i", "e"),
+                ("o", "\x1b[?25l\x1b[93me\x1b[?25h"),
+                ("i", "c"),
+                ("o", "\x1b[m\x1b[?25l\x1b[93m\x1b[8;7Hec\x1b[?25h"),
+                ("i", "h"),
+                ("o", "\x1b[m\x1b[?25l\x1b[93m\x1b[8;7Hech\x1b[?25h"),
+                ("i", "\r"),
+                ("o", "\x1b[m\r\n"),
+            ]),
+            vec![]
+        );
+        // Un code sans écho, sous une invite inconnue posée par ConPTY.
+        let plages = echo(&[
+            ("o", "\x1b[9;1HCode: "),
+            ("i", "4242"),
+            ("o", "\x1b[?25l\x1b[?25h"),
+            ("i", "\r"),
+            ("o", "\r\n\x1b[11;1HPS C:\\> "),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+        // En étoiles, repeintes par positionnement.
+        let plages = echo(&[
+            ("o", "\x1b[9;1HCode: "),
+            ("i", "42"),
+            ("o", "\x1b[9;7H**"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        // Un positionnement vers une autre rangée pendant la saisie (barre
+        // d'état) n'est pas la ligne : même s'il y dessine le texte tapé.
+        let plages = echo(&[
+            ("o", "\x1b[9;1HCode: "),
+            ("i", "4242"),
+            ("o", "\x1b[30;1H4242\x1b[9;7H"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
     }
 }

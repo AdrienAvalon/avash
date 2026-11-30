@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Enregistre une session de shell dans un pty, pour les rejeux du journal.
 
-Usage : scripts/enregistrer-rejeu.py <bash|zsh|fish|pwsh|cmd> <sortie.json>
+Usage : scripts/enregistrer-rejeu.py <bash|zsh|fish|fish-inconnue|pwsh|cmd|tmux|less> <sortie.json>
 
 Le corpus des commandes de base (correctif de la 0.18.1, demandé par le
 mainteneur le 30 novembre 2026) : chaque commande est tapée lettre à lettre
@@ -29,6 +29,13 @@ sudo et lit sans écho, comme lui.
 `vm-win11`), dont OpenSSH Server lance le shell de connexion (`DefaultShell`
 du registre, à poser avant : PowerShell 5.1 ou cmd.exe) dans ConPTY. Les
 octets reçus sont ceux qu'Avash reçoit d'un serveur Windows. 120 colonnes.
+
+`fish-inconnue` : fish, un code tapé à `read -s` sous une invite que le
+repérage ne connaît pas. `tmux` et `less` (décision de sécurité de la 0.18.1 : le repérage des
+secrets reste actif dans l'écran alterné) : bash nu, sans intégration OSC
+133, qui lance tmux (bash nu dedans, `read -s` à une invite inconnue, `less`
+dans tmux, puis sortie de tmux), ou `less` parcouru au clavier (espace,
+flèche, `q`) puis vim ; des commandes suivent dans les deux cas.
 """
 import fcntl
 import json
@@ -81,6 +88,9 @@ INIT = {
         "preexec() { print -n '\\e]133;C\\a' }; precmd() { print -n \"\\e]133;D;$?\\a\" }; PS1='%n:%~%# '",
     ],
     "fish": [],
+    "tmux": [],
+    "less": [],
+    "fish-inconnue": [],
     "pwsh": [],
     "cmd": [],
 }
@@ -89,10 +99,16 @@ ARGV = {
     "bash": ["bash", "--norc", "-i"],
     "zsh": ["zsh", "-f", "-i"],
     "fish": ["fish", "--no-config", "--private"],
+    "tmux": ["bash", "--norc", "-i"],
+    "fish-inconnue": ["fish", "--no-config", "--private"],
+    "less": ["bash", "--norc", "-i"],
 }
+MDP_TMUX = "Code-Temoin-58"
+MDP_FISH = "Cle-Temoin-37"
 WINDOWS = SHELL in ("pwsh", "cmd")
 SSH_CONFIG = os.environ.get("AVASH_REJEU_SSH", os.path.expanduser("~/VMs/ssh/config-vm-win11"))
 MDP_WINDOWS = "Saisie-Temoin-73"
+MDP_INCONNU = "Code-Inconnu-64"
 
 # Le corpus : (genre, texte). `cmd` tapée puis Entrée ; `ctrlc` : tapée,
 # Entrée, Ctrl+C une seconde après ; `abandon` : tapée puis Ctrl+C sans
@@ -117,6 +133,9 @@ def corpus_windows(shell):
             ("cmd", "echo un; echo deux"),
             ("cmd", "Get-ChildItem C:\\absent 2>&1 | Out-Null; $?"),
             ("secret", ("$x = Read-Host -AsSecureString -Prompt Password", MDP_WINDOWS)),
+            # Une invite d'une langue inconnue du repérage : seule l'absence
+            # d'écho (des étoiles) la trahit.
+            ("secret", ("$y = Read-Host -AsSecureString -Prompt Code", MDP_INCONNU)),
             ("cmd", "echo fin"),
         ]
     return [
@@ -140,6 +159,42 @@ def corpus_windows(shell):
 def corpus(shell):
     if shell in ("pwsh", "cmd"):
         return corpus_windows(shell)
+    if shell == "tmux":
+        return [
+            ("cmd", "echo avant-tmux"),
+            ("plein", ("tmux -f /dev/null -L avash-rejeu", [])),
+            ("cmd", "pwd"),
+            ("cmd", "ls"),
+            ("cmd", "echo bonjour le monde"),
+            ("cmd", "cd projet"),
+            ("cmd", "ls -la"),
+            ("secret", ("read -s -p 'Code : ' x; echo", MDP_TMUX)),
+            ("cmd", "echo fin-dans-tmux"),
+            ("plein", ("less ../notes.txt", ["q"])),
+            ("cmd", "cd"),
+            ("plein", ("exit", [])),
+            ("cmd", "echo apres-tmux"),
+            ("cmd", "ls"),
+        ]
+    if shell == "fish-inconnue":
+        # Relecture adverse de la 0.18.1 (F7) : sous fish, un code tapé à une
+        # invite que le repérage ne connaît pas (« Clé : »), masqué par
+        # `read -s` (fish écrit des puces à la place).
+        return [
+            ("cmd", "echo avant"),
+            ("secret", ("read -s -P 'Clé : ' x", MDP_FISH)),
+            ("cmd", "echo fin"),
+        ]
+    if shell == "less":
+        return [
+            ("cmd", "echo avant"),
+            ("plein", ("less notes.txt", [" ", "j", "\x1b[B", "\x1b[A", "G", "q"])),
+            ("cmd", "echo apres-less"),
+            ("cmd", "ls"),
+            ("plein", ("vim -u NONE -N notes.txt", ["j", "\x1b[B", ":", "q", "\r"])),
+            ("cmd", "echo apres-vim"),
+            ("cmd", "pwd"),
+        ]
     fish = shell == "fish"
     c = [
         ("cmd", "pwd"),
@@ -236,6 +291,7 @@ def main():
             "LANG": "C.UTF-8",
             "USER": UTILISATEUR,
             "LOGNAME": UTILISATEUR,
+            "SHELL": "/usr/bin/bash",
         }
         os.chdir(HOME)
         iso = ["unshare", "--user", "--map-current-user", "--pid", "--fork", "--mount-proc"]
@@ -329,6 +385,8 @@ def main():
             taper(cmd)
             ecrire("\r")
             lire(calme=1.5, maxi=4)
+            # Une touche par événement, comme xterm.js les envoie : une flèche
+            # (`ESC [ B`) part d'un bloc.
             for ch in quitter:
                 ecrire(ch)
                 lire(calme=0.3, maxi=1)

@@ -51,6 +51,9 @@ pub(super) fn rejeu(nom: &str) -> &'static str {
         "corpus-fish" => include_str!("rejeux/corpus-fish.json"),
         "corpus-pwsh" => include_str!("rejeux/corpus-pwsh.json"),
         "corpus-cmd" => include_str!("rejeux/corpus-cmd.json"),
+        "corpus-tmux" => include_str!("rejeux/corpus-tmux.json"),
+        "corpus-less" => include_str!("rejeux/corpus-less.json"),
+        "corpus-fish-inconnue" => include_str!("rejeux/corpus-fish-inconnue.json"),
         _ => unreachable!("rejeu inconnu : {nom}"),
     }
 }
@@ -458,4 +461,116 @@ fn l_empreinte_de_l_apercu_change_avec_le_reglage() {
     // génération relue ne doit pas différer de ce qui a été accepté.
     assert_ne!(empreinte(base), empreinte(coloree));
     assert_eq!(empreinte(base), empreinte(base));
+}
+
+/// Ce qui a été tapé sans écho dans une session, dans l'ordre.
+fn saisies(s: &SessionEtapes) -> Vec<&str> {
+    s.saisies_secretes
+        .iter()
+        .map(|x| x.texte.as_str())
+        .collect()
+}
+
+/// Les commandes de la session et celles qui sont retirées en secret.
+fn commandes(s: &SessionEtapes) -> (Vec<&str>, Vec<&str>) {
+    let toutes = s
+        .etapes
+        .iter()
+        .filter_map(|e| e.commande.as_deref())
+        .collect();
+    let retirees = s
+        .etapes
+        .iter()
+        .filter(|e| e.retiree_secret)
+        .filter_map(|e| e.commande.as_deref())
+        .collect();
+    (toutes, retirees)
+}
+
+/// Décision de sécurité de la 0.18.1 (relecture du contrôleur) : bash nu
+/// lancé dans tmux, donc dans l'écran alterné, enregistré dans un vrai pty
+/// (`scripts/enregistrer-rejeu.py tmux`). Le code tapé sans écho à `read -s`
+/// sous une invite inconnue (« Code : ») est repéré ; les commandes tapées
+/// dans tmux, en écho, ne le sont pas. Le seul autre secret est le `q` qui
+/// quitte `less` dans tmux, collé par le détecteur à la commande suivante
+/// (`cd`) : tmux redessine le volet sans que l'écran alterné ne change ni
+/// qu'aucune invite OSC 133 ne vienne, faux positif connu (fermé par
+/// défaut). Le front ne note aucune commande dans l'écran alterné : les
+/// étapes sont celles d'avant tmux, tmux lui-même, et celles d'après, toutes
+/// gardées.
+#[test]
+fn une_session_tmux_repere_le_code_tape_sans_echo_et_garde_ses_commandes() {
+    const MDP_TMUX: &str = "Code-Temoin-58";
+    let s = session_rejouee("corpus-tmux");
+    assert_eq!(saisies(&s), [MDP_TMUX, "qcd"]);
+    let (toutes, retirees) = commandes(&s);
+    assert_eq!(
+        toutes,
+        [
+            "echo avant-tmux",
+            "tmux -f /dev/null -L avash-rejeu",
+            "echo apres-tmux",
+            "ls"
+        ]
+    );
+    assert!(retirees.is_empty(), "{retirees:?}");
+    // Les plages du journal sont celles que le détecteur trouve : le code y
+    // est, origine « sans écho » (invite inconnue).
+    assert!(s
+        .plages_secretes
+        .iter()
+        .all(|p| p.origine == crate::journal::OrigineSecret::NoEcho));
+}
+
+/// Le défaut que la 0.18.1 corrigeait en ne jugeant plus l'écran alterné :
+/// `less` parcouru au clavier (espace, `j`, flèches, `G`) puis quitté par
+/// `q`, puis vim quitté par `:q`, sous bash nu (sans OSC 133). Le détecteur
+/// juge désormais ces frappes et les tranche quand l'écran alterné est rendu ;
+/// aucune commande n'en part, ni `less`, ni vim, ni celles d'après.
+#[test]
+fn less_et_vim_parcourus_au_clavier_ne_retirent_aucune_commande() {
+    let s = session_rejouee("corpus-less");
+    let (toutes, retirees) = commandes(&s);
+    assert_eq!(
+        toutes,
+        [
+            "echo avant",
+            "less notes.txt",
+            "echo apres-less",
+            "ls",
+            "vim -u NONE -N notes.txt",
+            "echo apres-vim",
+            "pwd"
+        ]
+    );
+    assert!(retirees.is_empty(), "{retirees:?}");
+    // Ce qui a été tapé pour less et vim, flèches comprises, est tranché
+    // en deux plages, closes avec l'écran alterné.
+    assert_eq!(s.saisies_secretes.len(), 2, "{:?}", saisies(&s));
+    assert!(saisies(&s)[0].ends_with('q') && saisies(&s)[1].ends_with(":q"));
+}
+
+/// Relecture adverse de la 0.18.1 (F7) : sous fish, un code tapé à `read -s`
+/// sous une invite que le repérage ne connaît pas (« Clé : », fish écrit
+/// une puce par caractère puis replace son curseur par CR et `CSI n C`). La
+/// restauration de fish ne rend que des puces : c'est un secret sans écho.
+/// La commande qui suit part de la doc client, fermé par défaut : fish
+/// demande la position du curseur à l'invite de `read`, et la réponse de
+/// xterm.js (`CSI l;c R`) a les octets de Maj+F3, hors de la liste blanche
+/// du modèle ; le texte du code est donc dit inconnu, et la règle 4 retire
+/// la commande notée juste après lui (limite connue, `SECURITY.md`).
+#[test]
+fn sous_fish_un_code_tape_a_une_invite_inconnue_est_repere() {
+    let s = session_rejouee("corpus-fish-inconnue");
+    assert_eq!(saisies(&s), ["Cle-Temoin-37"]);
+    assert_eq!(
+        s.plages_secretes
+            .iter()
+            .map(|p| p.origine)
+            .collect::<Vec<_>>(),
+        [crate::journal::OrigineSecret::NoEcho]
+    );
+    let (toutes, retirees) = commandes(&s);
+    assert_eq!(toutes, ["echo avant", "read -s -P 'Clé : ' x", "echo fin"]);
+    assert_eq!(retirees, ["echo fin"]);
 }
