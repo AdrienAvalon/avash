@@ -867,6 +867,12 @@ describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
       expect(procedure).not.toContain("\x1b");
       for (const f of fichiersSous(DOCUMENTS).filter((x) => x.chemin.includes("-client"))) expect(f.contenu).not.toContain(temoin);
       expect(client).not.toContain(temoin);
+      // Relecture de la 0.18.1 : la doc client perdait presque toutes les
+      // commandes sous Windows (ConPTY repeint la ligne par positionnement,
+      // le repérage les prenait pour des mots de passe). Elle les garde.
+      for (const c of [`echo ${maison}`, s.trente, `echo ${juste}`, "echo fin"]) {
+        if (!client.includes("```sh\n" + c + "\n```")) throw new Error(`${shell} : « ${c} » absente de la doc client\n${client}`);
+      }
     });
   }
 });
