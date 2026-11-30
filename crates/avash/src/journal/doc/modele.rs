@@ -953,6 +953,7 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         retiree |= pertes
             .iter()
             .any(|&p| (c.debut_frappes..jusqu_a).contains(&p));
+        retirer_l_echo_de_la_commande(&mut rendu, &c.ligne);
         etapes.push(Etape {
             t: b.t,
             machine: machine.clone(),
@@ -974,6 +975,31 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         etapes,
         plages_secretes: plages,
         saisies_secretes: saisies(&secrets),
+    }
+}
+
+/// Sans marqueur `C`, la sortie commence à l'Entrée ; `ConPTY` (PowerShell,
+/// cmd.exe sous Windows) y repeint la ligne de la commande avant sa sortie
+/// quand elle a été envoyée d'un bloc (collage, saisie rapide) : la première
+/// ligne, invite comprise, finit par la commande. Ce n'est pas sa sortie
+/// (suite bout en bout Windows de la 0.18.1, `echo` sous PowerShell). Fait
+/// après le repérage des secrets, qui a vu toutes les lignes : retirer une
+/// ligne ne montre rien.
+fn retirer_l_echo_de_la_commande(rendu: &mut Rendu, commande: &str) {
+    let commande = commande.trim();
+    if rendu.marquee || commande.is_empty() || commande.contains('\n') {
+        return;
+    }
+    if rendu
+        .lignes
+        .first()
+        .is_some_and(|l| l.trim_end().ends_with(commande))
+    {
+        let mut l = rendu.lignes.remove(0);
+        l.zeroize();
+        if !rendu.couleurs.is_empty() {
+            rendu.couleurs.remove(0);
+        }
     }
 }
 
@@ -1257,6 +1283,8 @@ struct Rendu {
     couleurs: Vec<Vec<Style>>,
     /// Une application plein écran a tourné : sa sortie n'est pas rendue.
     plein_ecran: bool,
+    /// La sortie a commencé à un marqueur `C` (OSC 133).
+    marquee: bool,
     /// Pour chaque événement de la fenêtre, l'octet du texte rendu où il
     /// commence.
     debuts: Vec<usize>,
@@ -1288,8 +1316,10 @@ fn rendre_sortie(evenements: &[Evenement]) -> Rendu {
     ecran.avaler(&texte, false);
     let derniere_cloture = ecran.clotures;
     let plein_ecran = ecran.appli_vue;
+    let marquee = ecran.c_vu;
     let (lignes, styles) = ecran.finir();
     Rendu {
+        marquee,
         couleurs: if styles.iter().any(|l| a_du_style(l)) {
             styles
         } else {

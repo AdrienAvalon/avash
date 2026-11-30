@@ -597,3 +597,59 @@ fn les_sessions_windows_passent_entieres_dans_la_procedure() {
         assert!(!client.contains('\x1b'), "{shell}");
     }
 }
+
+/// Suite bout en bout Windows (0.18.1) : PowerShell sous `ConPTY`, la commande
+/// envoyée d'un bloc. Après l'Entrée, `ConPTY` repeint la ligne de la commande
+/// (invite comprise) puis écrit sa sortie : la première ligne n'est pas la
+/// sortie. Avec un marqueur `C`, rien n'est retiré (la sortie commence après
+/// lui), ni une ligne qui ne finit pas par la commande.
+#[test]
+fn sans_marqueur_l_echo_repeint_de_la_commande_n_est_pas_sa_sortie() {
+    use crate::journal::Evenement;
+    let session = |sortie: &str| {
+        let evenements = vec![
+            Evenement::Out {
+                t: 0,
+                data: "PS C:\\> ".into(),
+            },
+            Evenement::In {
+                t: 1,
+                data: "echo maison".into(),
+                paste: false,
+            },
+            Evenement::Out {
+                t: 2,
+                data: "echo maison".into(),
+            },
+            Evenement::In {
+                t: 3,
+                data: "\r".into(),
+                paste: false,
+            },
+            Evenement::Out {
+                t: 4,
+                data: sortie.into(),
+            },
+            Evenement::Cmd {
+                t: 5,
+                line: "echo maison".into(),
+                cwd: None,
+            },
+            Evenement::Out {
+                t: 6,
+                data: "PS C:\\> ".into(),
+            },
+        ];
+        let s = super::tests_rejeux::session_de(evenements);
+        s.etapes[0].sortie.clone()
+    };
+    assert_eq!(
+        session("\x1b[?25l\x1b[5;1HPS C:\\> echo maison\r\nmaison\r\n\x1b[?25h"),
+        ["maison"]
+    );
+    assert_eq!(session("\r\nmaison\r\n"), ["maison"]);
+    assert_eq!(
+        session("\r\n\x1b]133;C\x07echo maison\r\n"),
+        ["echo maison"]
+    );
+}
