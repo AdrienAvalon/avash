@@ -574,3 +574,68 @@ fn sous_fish_un_code_tape_a_une_invite_inconnue_est_repere() {
     assert_eq!(toutes, ["echo avant", "read -s -P 'Clé : ' x", "echo fin"]);
     assert_eq!(retirees, ["echo fin"]);
 }
+
+/// Revue de sécurité automatique de d9b338c : le modèle suivait l'écran
+/// alterné `out` par `out`, sans état, et le détecteur à travers les `out`.
+/// Une sortie de l'écran alterné coupée en deux (`ESC [ ? 10` puis `49 l`)
+/// laissait le modèle croire l'écran alterné encore tenu, et un secret au
+/// texte inconnu tapé ensuite au shell (flèche à une invite inconnue)
+/// recevait l'exception de la règle 4 : la commande notée juste après lui
+/// restait. Le modèle suit maintenant l'écran avec l'analyseur du
+/// détecteur.
+#[test]
+fn une_bascule_de_l_ecran_alterne_coupee_en_deux_est_suivie() {
+    use crate::journal::Evenement;
+    let mut evts = Vec::new();
+    let mut t = 0;
+    let mut o = |evts: &mut Vec<Evenement>, d: &str| {
+        t += 1;
+        evts.push(Evenement::Out { t, data: d.into() });
+    };
+    o(&mut evts, "$ ");
+    let mut t2 = 100;
+    let mut i = |evts: &mut Vec<Evenement>, d: &str| {
+        t2 += 1;
+        evts.push(Evenement::In {
+            t: t2,
+            data: d.into(),
+            paste: false,
+        });
+    };
+    for c in ["l", "e", "s", "s"] {
+        i(&mut evts, c);
+        o(&mut evts, c);
+    }
+    i(&mut evts, "\r");
+    evts.push(Evenement::Cmd {
+        t: 200,
+        line: "less".into(),
+        cwd: None,
+    });
+    o(&mut evts, "\r\n\x1b[?1049h\x1b[Hligne");
+    i(&mut evts, "q");
+    o(&mut evts, "\x1b[?10");
+    o(&mut evts, "49l$ ./outil\r\nCode : ");
+    // Code tapé sans écho, corrigé par une flèche : texte inconnu.
+    i(&mut evts, "12");
+    i(&mut evts, "\x1b[D");
+    i(&mut evts, "34");
+    i(&mut evts, "\r");
+    o(&mut evts, "\r\n$ ");
+    for c in ["e", "c", "h", "o", " ", "o", "k"] {
+        i(&mut evts, c);
+        o(&mut evts, c);
+    }
+    i(&mut evts, "\r");
+    evts.push(Evenement::Cmd {
+        t: 300,
+        line: "echo ok".into(),
+        cwd: None,
+    });
+    o(&mut evts, "\r\nok\r\n$ ");
+    let s = session_de(evts);
+    let (_, retirees) = commandes(&s);
+    // `echo ok`, notée juste après le code (règle 4), et `less`, dont la
+    // sortie court jusqu'à l'Entrée suivante et contient l'invite du code.
+    assert_eq!(retirees, ["less", "echo ok"], "{:?}", saisies(&s));
+}

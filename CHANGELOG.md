@@ -107,7 +107,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
     repérage des mots de passe excluait de l'écho tout texte dessiné ainsi.
     Il suit maintenant la rangée de la ligne tapée ; un code tapé sans écho
     ou en étoiles (`Read-Host -AsSecureString`) reste repéré, invite connue
-    ou non.
+    ou non, et seul du texte dessiné depuis le début de la saisie peut en
+    être l'écho (une invite qui montrait déjà le code ne le blanchit pas).
 - **Le retour de fish sur sa ligne ne blanchit plus un code.** Relecture
   adverse : fish replace son curseur par un retour chariot suivi d'une
   avance ; une invite qui montrait déjà le code attendu, suivie de la même
