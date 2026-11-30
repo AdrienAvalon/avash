@@ -119,6 +119,13 @@
 //!   suivi d'une sortie asynchrone qui finit par ces caractères (compteur,
 //!   horloge, journal). Une invite reconnue n'a pas ce risque : elle marque
 //!   la saisie même avec écho.
+//! - **Rangée repeinte** : un repeint de toute la rangée par `ConPTY` ou
+//!   tmux (positionnement en colonne 1, sans frappe en cours) remet
+//!   `ancien` à zéro ; si l'invite repeinte finit par le code, collée au
+//!   curseur, puis que le code est tapé sans écho, il passe pour un écho.
+//! - **`OSC 133 ; C ; cmdline_url=`** : n'importe quelle sortie peut porter
+//!   ce marqueur ; un serveur hostile qui connaît le code tapé peut le
+//!   blanchir ainsi (il le pourrait aussi par un écho).
 //! - **Séquences de touche ambiguës** : Alt+[ suivi, dans le même
 //!   événement, de 0 à 8 chiffres ou `;` puis d'une des finales
 //!   `A-F H P-S Z ~ u` a les octets exacts d'une touche (`ESC [ 12 ~` est
@@ -516,6 +523,14 @@ pub struct DetecteurSecrets {
     ancien: usize,
     /// `ancien` de la ligne qu'un CR a mise dans `avant_cr`.
     avant_cr_ancien: usize,
+    /// Longueur (en caractères) de la ligne affichée à l'Entrée d'une ligne
+    /// mise en attente : elle ne vaut écho tardif que si du texte y a été
+    /// dessiné **après** l'Entrée (seconde relecture adverse de 9abfc36 :
+    /// une sortie asynchrone repliée pendant la saisie, « Telechargement
+    /// 1234 », blanchissait à l'Entrée le `1234` tapé sans écho).
+    entree_ici: Option<usize>,
+    /// `entree_ici` de la ligne qu'un CR a mise dans `avant_cr`.
+    avant_cr_entree: Option<usize>,
     /// Le dernier élément de sortie est un CR qui a rempli `avant_cr` : seule
     /// une avance `CSI n C` qui le suit immédiatement restaure la ligne.
     juste_apres_cr: bool,
@@ -634,6 +649,7 @@ impl DetecteurSecrets {
                         self.avant_cr = std::mem::take(&mut self.affichage);
                         self.avant_cr_frais = self.frais.take();
                         self.avant_cr_ancien = std::mem::take(&mut self.ancien);
+                        self.avant_cr_entree = self.entree_ici.take();
                         self.juste_apres_cr = true;
                     }
                 }
@@ -708,6 +724,8 @@ impl DetecteurSecrets {
         self.avant_cr_frais = None;
         self.ancien = 0;
         self.avant_cr_ancien = 0;
+        self.entree_ici = None;
+        self.avant_cr_entree = None;
         self.juste_apres_cr = false;
         self.rangee = None;
         self.deplace = false;
@@ -757,8 +775,13 @@ impl DetecteurSecrets {
     /// la ligne suivante, que le CR ramène en colonne 0. Ce qui précède le
     /// repli est gardé à part : l'écho d'une commande plus large que le
     /// terminal se lit sur les deux (corpus de la 0.18.1, un `printf` de 107
-    /// caractères sur 100 colonnes passait pour un mot de passe). Rien de
-    /// nouveau n'est montré : c'est du texte déjà affiché.
+    /// caractères sur 100 colonnes passait pour un mot de passe). Seuls
+    /// comptent les replis faits depuis la première frappe (`frappe` vide
+    /// `avant_repli` en début de saisie), et seulement avec du texte écrit
+    /// après le repli, sur la ligne affichée (`est_echo_de_la_saisie`) :
+    /// seconde relecture adverse de 9abfc36, un texte replié avant la saisie
+    /// (« Code 4242 », CR) ou une sortie asynchrone repliée pendant la saisie
+    /// (« Telechargement 1234 », CR) blanchissait le code tapé sans écho.
     fn noter_repli(&mut self) {
         if self.affichage.ends_with(' ') && !self.affichage.trim().is_empty() {
             let texte = &self.affichage[..self.affichage.len() - 1];
@@ -875,6 +898,7 @@ impl DetecteurSecrets {
     fn afficher(&mut self, c: char) {
         self.avant_cr.clear();
         self.avant_cr_frais = None;
+        self.avant_cr_entree = None;
         if self.frais.is_none() {
             self.frais = Some(self.affichage.chars().count());
         }
@@ -929,6 +953,7 @@ impl DetecteurSecrets {
         self.affichage = ligne;
         self.frais = self.avant_cr_frais.take();
         self.ancien = std::mem::take(&mut self.avant_cr_ancien).min(n);
+        self.entree_ici = self.avant_cr_entree.take().map(|e| e.min(n));
     }
 
     /// Ramène la ligne affichée à `colonne` (depuis 1) : ce qui est à droite
@@ -948,6 +973,7 @@ impl DetecteurSecrets {
                 // saisie, il ne devient pas un écho parce que le curseur y
                 // revient (revue de sécurité de d9b338c).
                 self.ancien = self.ancien.min(voulu);
+                self.entree_ici = self.entree_ici.map(|e| e.min(voulu));
                 return;
             }
             nb += 1;
@@ -1036,7 +1062,9 @@ impl DetecteurSecrets {
                 break;
             }
         }
-        self.ancien = self.ancien.min(self.affichage.chars().count());
+        let reste = self.affichage.chars().count();
+        self.ancien = self.ancien.min(reste);
+        self.entree_ici = self.entree_ici.map(|e| e.min(reste));
     }
 
     /// LF dans la sortie : la ligne affichée (ou celle qu'un CR vient de
@@ -1046,12 +1074,17 @@ impl DetecteurSecrets {
         self.avant_cr_frais = None;
         let ancien = std::mem::take(&mut self.ancien);
         let avant_cr_ancien = std::mem::take(&mut self.avant_cr_ancien);
+        let entree = self.entree_ici.take();
+        let avant_cr_entree = self.avant_cr_entree.take();
         let ligne = std::mem::take(&mut self.affichage);
         let ligne = if ligne.is_empty() {
-            sans_l_ancien(std::mem::take(&mut self.avant_cr), avant_cr_ancien)
+            let l = std::mem::take(&mut self.avant_cr);
+            let n = l.chars().count();
+            sans_l_ancien(l, ancien_a_l_entree(avant_cr_ancien, avant_cr_entree, n))
         } else {
             self.avant_cr.clear();
-            sans_l_ancien(ligne, ancien)
+            let n = ligne.chars().count();
+            sans_l_ancien(ligne, ancien_a_l_entree(ancien, entree, n))
         };
         if ligne.is_empty() {
             return;
@@ -1080,6 +1113,7 @@ impl DetecteurSecrets {
             (affiche.ends_with(tape)
                 && affiche.chars().count() - tape.chars().count() >= self.ancien)
                 || (self.ancien == 0
+                    && !affiche.is_empty()
                     && !self.avant_repli.is_empty()
                     && tape.len() > affiche.len()
                     && tape.ends_with(affiche)
@@ -1142,8 +1176,10 @@ impl DetecteurSecrets {
             // `|=` : une invite vue plus tôt sur la ligne (avant un
             // effacement qui a clos une plage) vaut pour la suite.
             self.invite_vue |= invite_de_mot_de_passe(&self.affichage);
-            // Tout ce qui est affiché jusqu'ici l'a été avant la saisie.
+            // Tout ce qui est affiché jusqu'ici l'a été avant la saisie, et
+            // un repli d'avant elle n'est l'écho de rien.
             self.ancien = self.affichage.chars().count();
+            self.avant_repli.clear();
             self.avant_cr_ancien = self.avant_cr.chars().count();
             self.debut = Some((seq, debut_car));
             self.octets_avant_evenement = 0;
@@ -1217,6 +1253,9 @@ impl DetecteurSecrets {
             return Some(plage);
         }
         self.en_attente.push(EnAttente { plage, attendu });
+        // La ligne affichée à l'Entrée, et celle qu'un CR vient de quitter.
+        self.entree_ici = Some(self.affichage.chars().count());
+        self.avant_cr_entree = Some(self.avant_cr.chars().count());
         None
     }
 
@@ -1232,8 +1271,12 @@ impl DetecteurSecrets {
         // La ligne courante compte au moment du verdict, sans ce qu'elle
         // affichait avant la saisie.
         if !self.affichage.is_empty() {
-            lignes.push(sans_l_ancien(self.affichage.clone(), self.ancien));
+            let n = self.affichage.chars().count();
+            let ancien = ancien_a_l_entree(self.ancien, self.entree_ici, n);
+            lignes.push(sans_l_ancien(self.affichage.clone(), ancien));
         }
+        self.entree_ici = None;
+        self.avant_cr_entree = None;
         // Ancrage : l'écho de chaque ligne est la première ligne non vide qui
         // suit l'écho précédent ; aucune recherche plus loin.
         let mut suivante = 0;
@@ -1257,6 +1300,17 @@ impl DetecteurSecrets {
         // `journal_secrets_terminal`, qui borne la mémoire retenue.
         self.en_attente.shrink_to(EN_ATTENTE_GARDEES);
         secrets
+    }
+}
+
+/// Ce qui ne compte pas pour un écho tardif dans une ligne de `n` caractères :
+/// son âge `ancien`, et toute la ligne si elle était affichée à l'Entrée
+/// (`entree`, sa longueur d'alors) sans que rien n'y ait été dessiné au-delà
+/// depuis : un écho complet avant l'Entrée aurait été vu à l'Entrée.
+fn ancien_a_l_entree(ancien: usize, entree: Option<usize>, n: usize) -> usize {
+    match entree {
+        Some(e) if n <= e => usize::MAX,
+        _ => ancien,
     }
 }
 
@@ -3035,5 +3089,39 @@ mod tests {
             ],
         );
         assert_eq!(plages, vec![]);
+    }
+
+    /// Seconde relecture adverse de 9abfc36 : l'écho lu de part et d'autre
+    /// d'un repli (`avant_repli`) n'avait pas d'âge. Un texte replié avant la
+    /// saisie, ou une sortie asynchrone repliée pendant la saisie sans rien
+    /// derrière, finissait par le code tapé sans écho et le blanchissait.
+    #[test]
+    fn un_repli_ne_blanchit_ni_un_texte_d_avant_la_saisie_ni_une_sortie_seule() {
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "Code 4242 "),
+                ("o", "\r"),
+                ("i", "4242"),
+                ("i", "\r"),
+                ("o", "\r\nok\r\n"),
+            ],
+        );
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+        let mut d = DetecteurSecrets::new();
+        let plages = tout(
+            &mut d,
+            &[
+                ("o", "Code : "),
+                ("i", "12"),
+                ("i", "34"),
+                ("o", "Telechargement 1234 \r"),
+                ("i", "\r"),
+                ("o", "\r\nok\r\n"),
+            ],
+        );
+        assert_eq!(plages.len(), 1, "{plages:?}");
     }
 }

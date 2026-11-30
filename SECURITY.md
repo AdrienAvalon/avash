@@ -709,7 +709,12 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
   mêmes caractères (compteur, horloge) ; quelques caractères qui suivent
   Alt+[ ou Alt+Maj+O et forment exactement une touche de fonction, ou un
   signalement de focus (`I` ou `O` juste après Alt+[, dans le même
-  événement), sont avalés comme touche ;
+  événement), sont avalés comme touche ; une rangée repeinte en entier par
+  ConPTY ou tmux remet à zéro l'âge de la ligne, et une invite repeinte qui
+  finit par le code, collée au curseur, blanchit ce code tapé sans écho ;
+  n'importe quelle sortie peut porter `OSC 133 ; C ; cmdline_url=`, par
+  lequel un serveur hostile qui connaît le code le blanchit (comme il le
+  pourrait par un écho) ;
 - **faux positifs** (voulus) : une frappe en avance sur son écho ou corrigée
   avant lui, une édition au milieu de la ligne, la barre d'état de tmux qui
   se redessine, une touche envoyée sans Entrée à un programme qui dessine
