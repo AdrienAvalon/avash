@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.1] - 2026-11-30
+
 ### Ajouté
 
 - **Couleurs dans la procédure.** Case « Couleurs » de « Générer une doc »,
