@@ -39,10 +39,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Sécurité : la `.pub` d'une clé générée ne suit plus un lien symbolique**
   (#150). Elle était écrite par un simple `write`, qui suit un lien posé sous
   son nom et écrase sans garde ; elle naît désormais comme la clé privée,
-  dans un fichier neuf (`create_new`, `O_NOFOLLOW`, 0644), et un lien pendant
-  compte comme un nom déjà pris. Si son écriture échoue, la clé privée est
-  retirée : elle restait sur le disque, absente de la liste des clés mais
-  occupant le nom (« une clé nommée X existe déjà »).
+  dans un fichier neuf (`create_new`, qui refuse un lien posé sous ce nom,
+  0644), et un lien pendant compte comme un nom déjà pris. Si son écriture
+  échoue, la clé privée est retirée : elle restait sur le disque, absente de
+  la liste des clés mais occupant le nom (« une clé nommée X existe déjà »).
+  Une écriture interrompue (disque plein) ne laisse plus non plus de clé
+  tronquée.
 
 ## [0.18.2] - 2026-12-02
 

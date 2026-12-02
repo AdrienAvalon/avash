@@ -326,7 +326,6 @@ dependencies = [
  "hmac",
  "keyring",
  "keyring-core",
- "libc",
  "pageant",
  "rand",
  "russh",

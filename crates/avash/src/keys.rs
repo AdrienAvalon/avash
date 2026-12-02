@@ -250,7 +250,7 @@ pub fn generate(name: &str, comment: &str) -> Result<KeyEntry> {
 ///
 /// Ticket #150 (revue de `keys.rs`, session 1) : le `.pub` partait en
 /// `std::fs::write`, qui suit un lien symbolique et écrase sans garde ; il naît
-/// désormais comme la privée (`create_new`, sans suivre de lien, 0644). Et un
+/// désormais comme la privée (`create_new`, qui ne suit pas de lien, 0644). Et un
 /// échec de son écriture laissait la clé privée sur le disque, invisible de
 /// [`list_keys`] (qui exige le `.pub`) mais occupant le nom : on la retire
 /// avant de rendre l'erreur. Un `.pub` trouvé déjà là n'est jamais retiré : il
@@ -278,27 +278,47 @@ fn ecrire_prive(path: &Path, contenu: &[u8]) -> Result<()> {
 }
 
 /// Crée `path`, qui ne doit pas exister, avec les droits `mode` (Unix) dès sa
-/// création. Jamais à travers un lien symbolique : `create_new` (`O_EXCL`)
-/// refuse déjà un lien posé sous ce nom, et `O_NOFOLLOW` le redit (ticket
-/// #150).
+/// création. Jamais à travers un lien symbolique : `create_new` pose
+/// `O_CREAT | O_EXCL`, qui refuse un lien posé sous ce nom, pendant ou non
+/// (POSIX, et `CREATE_NEW` sous Windows) ; ticket #150. En cas d'échec
+/// d'écriture, le fichier créé est retiré.
 fn creer_exclusif(path: &Path, contenu: &[u8], mode: u32) -> Result<()> {
     use std::io::Write as _;
+    creer_exclusif_avec(path, mode, |f| {
+        f.write_all(contenu)?;
+        f.sync_all()
+    })
+}
+
+/// Comme [`creer_exclusif`], le contenu étant écrit par `ecrire` : un test y
+/// fait échouer l'écriture comme le ferait un disque plein.
+fn creer_exclusif_avec(
+    path: &Path,
+    mode: u32,
+    ecrire: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(mode).custom_flags(libc::O_NOFOLLOW);
+        options.mode(mode);
     }
     #[cfg(not(unix))]
     let _ = mode;
     let mut f = options
         .open(path)
         .with_context(|| format!("Création de {}", path.display()))?;
-    f.write_all(contenu)
-        .with_context(|| format!("Écriture de {}", path.display()))?;
-    f.sync_all()
-        .with_context(|| format!("Synchronisation de {}", path.display()))
+    // Relecture adverse du ticket #150 : sur disque plein, l'écriture échouait
+    // APRÈS la création et laissait une clé tronquée sur le disque (privée
+    // illisible, ou `.pub` incomplète qui occupait le nom). `create_new`
+    // garantit que ce fichier est le nôtre : on le retire avant de rendre
+    // l'erreur.
+    ecrire(&mut f).map_err(|e| {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        anyhow::Error::new(e).context(format!("Écriture de {}", path.display()))
+    })
 }
 
 /// Commande shell qui installe une cle publique dans `authorized_keys`.
@@ -788,6 +808,27 @@ mod tests {
         let publique = std::path::PathBuf::from(&k.path).with_extension("pub");
         let mode = std::fs::metadata(&publique).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644, "droits de la clé publique : {mode:o}");
+    }
+
+    /// Relecture adverse du ticket #150 : sur disque plein, `write_all` ou
+    /// `sync_all` échouait APRÈS la création du fichier, et la clé privée (ou
+    /// la `.pub`) restait sur le disque, tronquée. `create_new` garantit que le
+    /// fichier est le nôtre : on le retire.
+    #[test]
+    fn une_ecriture_qui_echoue_ne_laisse_pas_de_fichier_tronque() {
+        use std::io::Write as _;
+        let _h = temp_home();
+        let cible = ssh_dir().unwrap().join("tronquee");
+        let e = creer_exclusif_avec(&cible, 0o600, |f| {
+            f.write_all(b"-----BEGIN OPENSSH PRIVATE KEY-----\n")?;
+            Err(std::io::Error::other("disque plein (simulé)"))
+        })
+        .expect_err("l'échec d'écriture doit remonter");
+        assert!(format!("{e:#}").contains("disque plein"), "{e:#}");
+        assert!(
+            std::fs::symlink_metadata(&cible).is_err(),
+            "fichier tronqué laissé sur le disque"
+        );
     }
 
     #[test]
