@@ -96,7 +96,9 @@ répondent.
   est une session qui se ferme, jamais une écriture hors de l'image ni une
   exécution de code. Les **fichiers copiés sur le bureau distant** ne sont
   jamais téléchargés sans votre accord : Avash n'en demande que la liste, la
-  montre, et n'écrit qu'après confirmation, dans le dossier annoncé, sous des
+  montre, et n'écrit qu'après confirmation, dans le dossier annoncé (celui des
+  téléchargements, ou celui que le natif a désigné au processus RDP : jamais
+  un dossier nommé par la page, ticket #168), sous des
   chemins assainis par IronRDP (jamais absolus, jamais de `..`) puis revalidés
   composant par composant : une lettre de lecteur (« C:evil.exe »), un nom de
   périphérique Windows réservé ou un caractère qui ment sur ce qu'on lit
@@ -246,8 +248,12 @@ frontière de confiance de l'application, pas une menace contre laquelle le
 natif se défendrait. Ce qu'un tel script ne peut pas faire, c'est sortir des
 limites de ce que l'utilisateur a voulu : offrir un fichier du poste que
 l'utilisateur n'a pas désigné (le processus RDP n'accepte que les chemins que
-le natif lui a annoncés), envoyer un fichier par SFTP dans le même cas, ou
-écraser un fichier existant à l'arrivée. Un autre processus de la machine,
+le natif lui a annoncés), envoyer un fichier par SFTP dans le même cas,
+écraser un fichier existant à l'arrivée, ou faire écrire les fichiers reçus
+d'un bureau distant ailleurs que dans le dossier de réception (le message
+`RECEVOIR` ne porte plus de dossier : le processus RDP écrit dans celui que le
+natif lui a désigné sur son entrée standard, sinon dans les téléchargements ;
+ticket #168, même règle que le contrat K13 des documents). Un autre processus de la machine,
 même du même compte, n'atteint pas le canal sans le jeton, qui ne passe ni par
 la ligne de commande ni par un fichier.
 

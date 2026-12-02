@@ -161,6 +161,24 @@ pub(crate) fn dossier_par_defaut() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Le dossier où écrire les fichiers reçus, pour une demande `[16]` dont
+/// `corps` est le contenu : celui que le parent a désigné, sinon celui des
+/// téléchargements, et **jamais** un dossier nommé par le message.
+///
+/// Ticket #168 (revue de `session.rs`, session 7b) : le dossier venait du
+/// champ `dossier` du message, que tout script de la webview envoie avec le
+/// jeton. Combiné à un serveur hostile, qui choisit les noms (`.bashrc` est
+/// un composant parfaitement sûr pour `chemin_local`), cela faisait déposer
+/// un fichier au nom choisi par l'un dans le répertoire choisi par l'autre,
+/// `~/.bashrc` par exemple. Même règle que l'offre (`Designations`) et que le
+/// contrat K13 des documents : un chemin d'écriture ne vient que du natif.
+/// Le corps est reçu pour que l'épreuve d'attaque passe par cette entrée
+/// avec un message hostile ; il n'a plus voix au chapitre.
+pub(crate) fn dossier_de_reception(corps: &[u8], designes: &Designations) -> PathBuf {
+    let _ = corps;
+    designes.reception()
+}
+
 /// Un composant de nom sûr : un unique [`Component::Normal`], sans deux-points
 /// (préfixe de disque « C: » ou flux ADS sous Windows), sans séparateur ni
 /// octet nul, sans caractère trompeur ([`caractere_trompeur`]), et qui n'est
@@ -910,6 +928,11 @@ impl Drop for Partiel {
 #[derive(Debug, Default)]
 pub struct Designations {
     inner: std::sync::Mutex<Vec<PathBuf>>,
+    /// Le dossier de réception désigné par le parent (`RECEPTION <chemin>`),
+    /// le dernier annoncé l'emportant ; `None` vaut le dossier par défaut.
+    /// À part des chemins offrables : désigner un fichier à offrir ne fait
+    /// pas de son dossier une destination d'écriture (ticket #168).
+    reception: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl Designations {
@@ -918,6 +941,7 @@ impl Designations {
     pub const fn new() -> Self {
         Self {
             inner: std::sync::Mutex::new(Vec::new()),
+            reception: std::sync::Mutex::new(None),
         }
     }
 
@@ -933,6 +957,20 @@ impl Designations {
     pub fn est_designe(&self, chemin: &Path) -> bool {
         self.inner.verrou().iter().any(|c| c == chemin)
     }
+
+    /// Retient le dossier de réception que le parent a désigné.
+    pub fn designer_reception(&self, dossier: PathBuf) {
+        *self.reception.verrou() = Some(dossier);
+    }
+
+    /// Le dossier où les fichiers reçus s'écrivent : le désigné, sinon le
+    /// dossier par défaut, choisi par ce processus lui-même.
+    pub(crate) fn reception(&self) -> PathBuf {
+        self.reception
+            .verrou()
+            .clone()
+            .unwrap_or_else(dossier_par_defaut)
+    }
 }
 
 /// Les désignations de ce processus, alimentées par la lecture de stdin.
@@ -946,6 +984,18 @@ pub fn designation_depuis_ligne(ligne: &str) -> Option<PathBuf> {
         .trim_end_matches(['\n', '\r'])
         .strip_prefix("AUTORISE ")?;
     (!chemin.is_empty()).then(|| PathBuf::from(chemin))
+}
+
+/// Une ligne de stdin désigne-t-elle le dossier de réception
+/// (`RECEPTION <chemin>`) ? Seul un chemin absolu est retenu : relatif, il
+/// dépendrait du répertoire courant du processus.
+#[must_use]
+pub fn reception_depuis_ligne(ligne: &str) -> Option<PathBuf> {
+    let chemin = ligne
+        .trim_end_matches(['\n', '\r'])
+        .strip_prefix("RECEPTION ")?;
+    let chemin = PathBuf::from(chemin);
+    chemin.is_absolute().then_some(chemin)
 }
 
 /// Un fichier offert au distant : son chemin sur le poste et ce qu'on en dit.
@@ -1162,6 +1212,68 @@ mod tests {
             d.designer(c.clone());
         }
         d
+    }
+
+    /// Ticket #168 (revue de `session.rs`, session 7b) : le dossier de
+    /// réception venait du message `[16]` du WebSocket, que tout script de la
+    /// webview atteint avec le jeton. Attaque : le script désigne
+    /// `~/` comme dossier, le serveur hostile nomme son fichier `.bashrc`
+    /// (composant parfaitement sûr pour `chemin_local`), et la réception
+    /// l'écrit là. Le message ne doit plus rien pouvoir rediriger : sans
+    /// désignation du parent, la réception va dans le dossier par défaut.
+    #[test]
+    fn le_websocket_ne_choisit_pas_le_dossier_de_reception() {
+        let bac = crate::empreintes::BacAvashHome::poser("reception-ws");
+        let foyer = bac.chemin().to_path_buf();
+        std::fs::create_dir_all(foyer.join("Downloads")).unwrap();
+        let victime = foyer.join("maison-de-la-victime");
+        std::fs::create_dir_all(&victime).unwrap();
+        let designes = Designations::default();
+        let attaque = serde_json::json!({ "dossier": victime.to_string_lossy() }).to_string();
+        assert_eq!(
+            super::dossier_de_reception(attaque.as_bytes(), &designes),
+            foyer.join("Downloads"),
+            "le WebSocket a redirigé l'écriture"
+        );
+        // Un message vide ou illisible ne change rien non plus.
+        for corps in [&b"{}"[..], b"", b"pas du json"] {
+            assert_eq!(
+                super::dossier_de_reception(corps, &designes),
+                foyer.join("Downloads")
+            );
+        }
+        // Désigner un fichier à offrir n'en fait pas une destination.
+        designes.designer(victime.clone());
+        assert_eq!(
+            super::dossier_de_reception(attaque.as_bytes(), &designes),
+            foyer.join("Downloads")
+        );
+        // Le dossier désigné par le parent fait foi, et le message ne le
+        // détourne pas davantage.
+        let choisi = foyer.join("choisi");
+        designes.designer_reception(choisi.clone());
+        assert_eq!(
+            super::dossier_de_reception(attaque.as_bytes(), &designes),
+            choisi
+        );
+    }
+
+    /// Ticket #168 : le protocole de désignation du dossier de réception.
+    /// Une ligne `AUTORISE` n'en est pas une, un chemin relatif ou vide non
+    /// plus.
+    #[test]
+    fn le_dossier_de_reception_se_designe_par_une_ligne_du_parent() {
+        use super::reception_depuis_ligne;
+        // Absolu sur chaque système : `/home/a` ne l'est pas sous Windows.
+        let absolu = std::env::temp_dir().join("Reçus");
+        assert_eq!(
+            reception_depuis_ligne(&format!("RECEPTION {}\n", absolu.display())),
+            Some(absolu)
+        );
+        assert_eq!(reception_depuis_ligne("RECEPTION \n"), None);
+        assert_eq!(reception_depuis_ligne("RECEPTION relatif/x"), None);
+        assert_eq!(reception_depuis_ligne("AUTORISE /home/a"), None);
+        assert_eq!(designation_depuis_ligne("RECEPTION /home/a"), None);
     }
 
     /// Le protocole d'annonce du parent : préfixe, chemin, fin de ligne.
