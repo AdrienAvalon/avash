@@ -244,8 +244,29 @@ pub(crate) fn creer_dossier_de_lot(
     hote: &str,
     secondes: u64,
 ) -> Result<PathBuf, String> {
-    let racine = base.join("Avash");
-    creer_prive(&racine, true).map_err(|e| format!("Création de {} : {e}", racine.display()))?;
+    // Vérifier avant de créer quoi que ce soit, et n'utiliser ensuite que le
+    // chemin vérifié (constat de sécurité du tour 2) : d'abord le plus proche
+    // ancêtre existant, résolu ; puis la base, créée au besoin et résolue à
+    // son tour ; `Avash`, ses lots et la ligne `ACCORD` partent de ce chemin
+    // résolu. Chacun de ces dossiers et ses ancêtres : à nous ou à root, et
+    // protégés (bit collant) s'ils sont inscriptibles par d'autres comptes.
+    let existant = base
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or_else(|| format!("{} : aucun dossier existant.", base.display()))?;
+    let existant = std::fs::canonicalize(existant)
+        .map_err(|e| format!("Lecture de {} : {e}", existant.display()))?;
+    verifier_ancetres(&existant)?;
+    creer_prive(base, true).map_err(|e| format!("Création de {} : {e}", base.display()))?;
+    let reelle =
+        std::fs::canonicalize(base).map_err(|e| format!("Lecture de {} : {e}", base.display()))?;
+    verifier_ancetres(&reelle)?;
+    let racine = reelle.join("Avash");
+    match creer_prive(&racine, false) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("Création de {} : {e}", racine.display())),
+    }
     let sur = std::fs::symlink_metadata(&racine).is_ok_and(|m| m.is_dir() && a_nous_seul(&m));
     if !sur {
         return Err(format!(
@@ -253,13 +274,6 @@ pub(crate) fn creer_dossier_de_lot(
             racine.display()
         ));
     }
-    // Le dossier des téléchargements et chacun de ses ancêtres, liens
-    // résolus : à nous ou à root, et protégés (bit collant) s'ils sont
-    // inscriptibles par d'autres comptes ; sinon un autre compte pourrait
-    // renommer `Avash` ou un ancêtre et y substituer un lien.
-    let reelle =
-        std::fs::canonicalize(base).map_err(|e| format!("Lecture de {} : {e}", base.display()))?;
-    verifier_ancetres(&reelle)?;
     let nom = format!(
         "{}-{}",
         composant_d_hote(hote),
@@ -626,6 +640,41 @@ mod tests {
             .to_string_lossy()
             .starts_with("console.lan-"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Constat de sécurité du tour 2 (écart entre ce qui est vérifié et ce
+    /// qui est utilisé) : `Avash` était créé sous la base non résolue AVANT
+    /// la vérification de ses ancêtres, et le dossier rendu (celui de la
+    /// ligne `ACCORD`) gardait le chemin non résolu. Une base qui est un lien
+    /// vers un dossier modifiable par d'autres comptes est refusée sans rien
+    /// y créer ; une base saine atteinte par un lien rend le chemin résolu.
+    #[cfg(unix)]
+    #[test]
+    fn une_base_en_lien_est_resolue_avant_toute_creation() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let racine =
+            std::env::temp_dir().join(format!("avash-reception-lien-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&racine);
+        let ouvert = racine.join("ouvert");
+        let sain = racine.join("sain");
+        std::fs::create_dir_all(&ouvert).unwrap();
+        std::fs::create_dir_all(&sain).unwrap();
+        std::fs::set_permissions(&ouvert, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::os::unix::fs::symlink(&ouvert, racine.join("vers-ouvert")).unwrap();
+        std::os::unix::fs::symlink(&sain, racine.join("vers-sain")).unwrap();
+        assert!(super::creer_dossier_de_lot(&racine.join("vers-ouvert"), "h", 0).is_err());
+        assert!(
+            !ouvert.join("Avash").exists(),
+            "Avash créé dans un dossier refusé"
+        );
+        let d = super::creer_dossier_de_lot(&racine.join("vers-sain"), "h", 0).unwrap();
+        let attendu = std::fs::canonicalize(&sain).unwrap().join("Avash");
+        assert_eq!(
+            d.parent(),
+            Some(attendu.as_path()),
+            "chemin d'accord non résolu"
+        );
+        let _ = std::fs::remove_dir_all(&racine);
     }
 
     #[test]
