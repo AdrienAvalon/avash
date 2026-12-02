@@ -1351,6 +1351,19 @@ fn remettre_sortie(
     }
 }
 
+/// L'erreur d'une commande dont la sortie a atteint le plafond de 1 Mio.
+///
+/// Ticket #152 (revue de `ssh.rs`, décembre 2026) : au plafond, `run` et
+/// `run_avec_agent` rendaient la sortie tronquée avec un code de sortie à 0,
+/// valeur initiale que le serveur n'avait jamais confirmée (son `exit-status`
+/// arrive après les données). Un dépôt de clé ou une copie directe bavards
+/// passaient donc pour réussis, le défaut des audits de septembre revenu par
+/// une autre porte. Continuer de lire jusqu'au statut rouvrirait le flux que
+/// le plafond arrête (un serveur hostile répond `cat /dev/zero`) : on ferme le
+/// canal comme avant, et l'issue, inconnue, est une erreur.
+const SORTIE_PLAFONNEE: &str = "La sortie de la commande distante dépasse le plafond de 1 Mio : \
+     lecture interrompue, code de sortie inconnu.";
+
 impl AvashSession {
     /// Config russh commune (keepalive : detecte une coupure NAT au lieu de
     /// laisser une session zombie).
@@ -1846,7 +1859,9 @@ impl AvashSession {
     ///
     /// Un code de sortie n'est rendu que si le serveur en a envoyé un : une
     /// commande tuée par un signal, ou un canal fermé sans statut, rend une
-    /// erreur et non un `0` de complaisance (audit du 9 septembre 2026).
+    /// erreur et non un `0` de complaisance (audit du 9 septembre 2026). Une
+    /// sortie qui dépasse 1 Mio aussi : le canal est fermé au plafond, avant le
+    /// statut (ticket #152, voir `SORTIE_PLAFONNEE`).
     pub async fn run(&mut self, command: &str) -> Result<(String, u32)> {
         self.executer_borne(command, None).await
     }
@@ -1961,13 +1976,10 @@ impl AvashSession {
         if let Some(signal) = signal_recu {
             anyhow::bail!("La commande distante a été interrompue par un signal ({signal}).");
         }
-        let mut stdout = String::from_utf8_lossy(&stdout).into_owned();
         if tronquee {
-            // Au plafond on coupe la lecture avant tout statut : on rend ce
-            // qu'on a lu, la mention de troncature disant déjà l'issue.
-            stdout.push_str("\n[sortie tronquée : plafond de 1 Mio atteint]\n");
-            return Ok((stdout, exit_code));
+            anyhow::bail!(SORTIE_PLAFONNEE);
         }
+        let stdout = String::from_utf8_lossy(&stdout).into_owned();
         // Trouvé par l'audit du 9 septembre 2026 : `exit_code` valait 0 par
         // défaut et n'était renseigné que par `ExitStatus`. Un canal fermé sans
         // statut rendait donc 0, « réussi », alors que la commande avait été
@@ -1988,7 +2000,8 @@ impl AvashSession {
     /// le temps de la commande : c'est ce qui permet à ce serveur de se
     /// connecter à un autre avec les clés du poste (copie directe d'un hôte à
     /// un autre, `scp` lancé là-bas). Sortie standard et d'erreur mêlées,
-    /// bornées à un mébioctet, et le code de sortie.
+    /// bornées à un mébioctet (au-delà, une erreur : voir `SORTIE_PLAFONNEE`),
+    /// et le code de sortie.
     ///
     /// La redirection n'est ouverte que pendant cet appel : avant, après, ou
     /// pour toute autre commande, un canal d'agent demandé par le serveur est
@@ -2129,11 +2142,10 @@ impl AvashSession {
                 "La commande distante a été interrompue par un signal ({signal})."
             ));
         }
-        let mut sortie = String::from_utf8_lossy(&sortie).into_owned();
         if tronquee {
-            sortie.push_str("\n[sortie tronquée : plafond de 1 Mio atteint]\n");
-            return Ok((sortie, exit_code));
+            anyhow::bail!(SORTIE_PLAFONNEE);
         }
+        let sortie = String::from_utf8_lossy(&sortie).into_owned();
         // Trouvé par l'audit du 7 septembre 2026 : `exit_code` valait 0 par
         // défaut et n'était renseigné que par `ExitStatus`. Un canal fermé sans
         // statut (lien coupé, processus disparu) rendait donc 0 — « réussi » —
