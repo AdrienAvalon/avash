@@ -29,6 +29,24 @@ use tokio::sync::Mutex;
 
 // ---------- Serveur SSH de test ----------
 
+/// Réponse au marqueur `UTF8_COUPE` : « é » puis « è » coupés chacun entre
+/// deux messages `CHANNEL_DATA`, comme un vrai serveur peut le faire au gré de
+/// ses tampons, puis la fin normale d'une commande (EOF, statut 0,
+/// fermeture). Ticket #151. Rend `false`, sans rien émettre, pour toute autre
+/// commande.
+fn repondre_utf8_coupe(cmd: &str, channel_id: ChannelId, session: &mut Session) -> bool {
+    if !cmd.contains("UTF8_COUPE") {
+        return false;
+    }
+    for bloc in [&b"avant \xC3"[..], &b"\xA9 apr\xC3"[..], &b"\xA8s"[..]] {
+        let _ = session.data(channel_id, bytes::Bytes::copy_from_slice(bloc));
+    }
+    let _ = session.eof(channel_id);
+    let _ = session.exit_status_request(channel_id, 0);
+    let _ = session.close(channel_id);
+    true
+}
+
 /// Reponses recues par le serveur sur ses canaux `forwarded-tcpip` (test -R).
 pub static REMOTE_REPLY: Mutex<Vec<Vec<u8>>> = Mutex::const_new(Vec::new());
 
@@ -412,6 +430,10 @@ impl russh::server::Handler for TestSshSession {
                 // CLOSE au client et masquerait ce qu'on veut observer.
                 drop(channel);
             });
+            return Ok(());
+        }
+        // Caractères coupés entre deux blocs (ticket #151).
+        if repondre_utf8_coupe(&cmd, channel_id, session) {
             return Ok(());
         }
         let output = format!("CMD:{cmd}\r\n");
