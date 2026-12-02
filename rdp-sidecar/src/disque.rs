@@ -228,15 +228,65 @@ struct Ouvert {
     repertoire: bool,
     /// `FileDispositionInformation` : à supprimer quand le serveur fermera.
     supprimer: bool,
-    /// Énumération en cours (`IRP_MN_QUERY_DIRECTORY`), entrée par entrée.
-    entrees: Vec<Entree>,
-    position: usize,
+    /// Énumération en cours (`IRP_MN_QUERY_DIRECTORY`), servie en flux.
+    enumeration: Option<Enumeration>,
 }
 
-/// Une entrée d'énumération, métadonnées déjà lues.
-struct Entree {
-    nom: String,
-    meta: std::fs::Metadata,
+/// Une énumération de dossier en cours, servie une entrée par requête.
+///
+/// Ticket #167 (revue de `disque.rs`, session 7a) : la requête initiale lisait
+/// tout le dossier, nom et métadonnées de chaque entrée, triait, et gardait
+/// l'instantané jusqu'à la fin de la liste. Un dossier de build, de cache ou
+/// de mails de quelques centaines de milliers d'entrées retenait des centaines
+/// de Mio dans le fil du lecteur, et autant de fois que le serveur
+/// l'énumérait sous des motifs différents (`*`, `*.txt`…). L'énumération
+/// garde désormais la lecture du dossier elle-même : une entrée lue, filtrée
+/// et servie par requête, comme `FindNextFile` sous Windows et le lecteur de
+/// FreeRDP. Plus de tri : MS-RDPEFS n'en promet aucun (`QueryDirectory`
+/// rend l'ordre du système de fichiers, que FAT ne trie pas non plus), et
+/// l'Explorateur retrie de toute façon. La lecture tient un descripteur le
+/// temps de l'énumération, au plus un par poignée, donc au plus `OUVERTS_MAX`.
+struct Enumeration {
+    /// Le motif de la requête initiale, déjà en minuscules.
+    motif: Vec<char>,
+    /// `.` et `..` encore à servir, quand le motif les prend.
+    speciaux: std::collections::VecDeque<&'static str>,
+    /// La lecture du dossier, entrée par entrée.
+    lecture: std::fs::ReadDir,
+}
+
+impl Enumeration {
+    /// L'entrée suivante qui passe le motif, ou `None` à la fin du dossier.
+    fn suivante(
+        &mut self,
+        dossier: &Path,
+    ) -> Result<Option<(String, std::fs::Metadata)>, NtStatus> {
+        if let Some(special) = self.speciaux.pop_front() {
+            let meta = std::fs::metadata(dossier).map_err(statut_io)?;
+            return Ok(Some((special.to_owned(), meta)));
+        }
+        for e in self.lecture.by_ref().filter_map(Result::ok) {
+            let nom = e.file_name().to_string_lossy().into_owned();
+            // Le motif avant les métadonnées : une entrée écartée ne coûte
+            // pas d'appel système de plus.
+            if !correspond_en_minuscules(&self.motif, &nom) {
+                continue;
+            }
+            // `metadata` d'une entrée ne suit pas les liens.
+            let Ok(meta) = e.metadata() else {
+                continue;
+            };
+            // Trouvé par l'audit du 7 septembre 2026 : seuls fichiers
+            // réguliers et dossiers sont exposés, par cohérence avec
+            // `preparer_offre` (fichiers.rs) et parce que le reste (liens,
+            // FIFO, sockets, périphériques) est de toute façon refusé à
+            // l'ouverture par `ouvrir`.
+            if meta.is_file() || meta.is_dir() {
+                return Ok(Some((nom, meta)));
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// L'état du lecteur : la racine et les fichiers ouverts.
@@ -426,8 +476,7 @@ impl Lecteur {
                     fichier: None,
                     repertoire: true,
                     supprimer: false,
-                    entrees: Vec::new(),
-                    position: 0,
+                    enumeration: None,
                 }),
                 information,
             ));
@@ -529,8 +578,7 @@ impl Lecteur {
                 fichier: Some(fichier),
                 repertoire: false,
                 supprimer: false,
-                entrees: Vec::new(),
-                position: 0,
+                enumeration: None,
             }),
             information,
         ))
@@ -552,15 +600,18 @@ impl Lecteur {
         let statut = match self.ouverts.remove(&io.file_id) {
             Some(o) => {
                 // Le fichier est lâché AVANT la suppression : Windows (le poste,
-                // ici) refuse de supprimer un fichier ouvert.
+                // ici) refuse de supprimer un fichier ouvert. Une énumération
+                // inachevée aussi : sa lecture tient le dossier ouvert (ticket
+                // #167).
                 let Ouvert {
                     chemin,
                     fichier,
                     repertoire,
                     supprimer,
-                    ..
+                    enumeration,
                 } = o;
                 drop(fichier);
+                drop(enumeration);
                 if supprimer {
                     let issue = if repertoire {
                         std::fs::remove_dir(&chemin)
@@ -736,51 +787,37 @@ impl Lecteur {
                 return Err(NtStatus::from(STATUS_OBJECT_NAME_INVALID));
             }
             let motif: Vec<char> = motif.to_lowercase().chars().collect();
-            let mut entrees = Vec::new();
-            let meta_dossier = std::fs::metadata(&o.chemin).map_err(statut_io)?;
-            for special in [".", ".."] {
-                if correspond_en_minuscules(&motif, special) {
-                    entrees.push(Entree {
-                        nom: special.to_owned(),
-                        meta: meta_dossier.clone(),
-                    });
-                }
-            }
-            let mut fichiers: Vec<Entree> = std::fs::read_dir(&o.chemin)
-                .map_err(statut_io)?
-                .filter_map(Result::ok)
-                .filter_map(|e| {
-                    let nom = e.file_name().to_string_lossy().into_owned();
-                    // `metadata` d'une entrée ne suit pas les liens.
-                    let meta = e.metadata().ok()?;
-                    // Trouvé par l'audit du 7 septembre 2026 : seuls fichiers
-                    // réguliers et dossiers sont exposés, par cohérence avec
-                    // `preparer_offre` (fichiers.rs) et parce que le reste
-                    // (liens, FIFO, sockets, périphériques) est de toute façon
-                    // refusé à l'ouverture par `ouvrir`.
-                    if !meta.is_file() && !meta.is_dir() {
-                        return None;
-                    }
-                    correspond_en_minuscules(&motif, &nom).then_some(Entree { nom, meta })
-                })
+            // Une nouvelle requête initiale relâche la lecture précédente
+            // avant d'en ouvrir une autre.
+            o.enumeration = None;
+            let lecture = std::fs::read_dir(&o.chemin).map_err(statut_io)?;
+            let speciaux = [".", ".."]
+                .into_iter()
+                .filter(|s| correspond_en_minuscules(&motif, s))
                 .collect();
-            fichiers.sort_by(|a, b| a.nom.cmp(&b.nom));
-            entrees.extend(fichiers);
-            if entrees.is_empty() {
-                return Err(NtStatus::NO_SUCH_FILE);
-            }
-            o.entrees = entrees;
-            o.position = 0;
+            o.enumeration = Some(Enumeration {
+                motif,
+                speciaux,
+                lecture,
+            });
         }
-        let Some(e) = o.entrees.get(o.position) else {
-            // Liste épuisée : l'instantané n'a plus de raison d'être (audit du
-            // 12 septembre 2026, C-sidecar-2). Il ne restait libéré qu'à la
-            // fermeture du dossier, que le serveur peut repousser sans fin.
-            o.entrees = Vec::new();
-            return Err(NtStatus::NO_MORE_FILES);
+        let suivante = match o.enumeration.as_mut() {
+            Some(en) => en.suivante(&o.chemin)?,
+            None => None,
         };
-        o.position += 1;
-        let (m, nom) = (&e.meta, e.nom.clone());
+        let Some((nom, meta)) = suivante else {
+            // Liste épuisée : la lecture du dossier est relâchée, son
+            // descripteur avec (audit du 12 septembre 2026, C-sidecar-2 :
+            // l'instantané d'alors ne l'était qu'à la fermeture du dossier,
+            // que le serveur peut repousser sans fin).
+            o.enumeration = None;
+            return Err(if req.initial_query != 0 {
+                NtStatus::NO_SUCH_FILE
+            } else {
+                NtStatus::NO_MORE_FILES
+            });
+        };
+        let m = &meta;
         let attrs = attributs(m, &nom);
         let classe = match req.file_info_class_lvl {
             FileInformationClassLevel::FILE_BOTH_DIRECTORY_INFORMATION => {
@@ -1807,7 +1844,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// `.` et `..` ouvrent la liste, les entrées suivent triées, un motif
+    /// `.` et `..` ouvrent la liste, les entrées suivent (dans l'ordre du
+    /// système de fichiers depuis le ticket #167, d'où le tri ici), un motif
     /// filtre, et la fin se dit `NO_MORE_FILES` ; un motif sans rien donne
     /// `NO_SUCH_FILE` dès la première requête.
     #[test]
@@ -1823,6 +1861,7 @@ mod tests {
         while let Ok(n) = enumerer(&mut l, id, "\\*", false) {
             noms.push(n);
         }
+        noms[2..].sort();
         assert_eq!(noms, [".", "..", "A.txt", "b.log", "sous"]);
         assert_eq!(
             enumerer(&mut l, id, "\\*", false),
@@ -2226,16 +2265,90 @@ mod tests {
             }
         }
         assert!(vus.iter().any(|n| n == "c"), "{vus:?}");
-        let o = &l.ouverts[&id];
         assert!(
-            o.entrees.is_empty() && o.entrees.capacity() == 0,
-            "l'instantané survit à la fin de la liste ({} entrées)",
-            o.entrees.len()
+            l.ouverts[&id].enumeration.is_none(),
+            "la lecture du dossier survit à la fin de la liste"
         );
         // Une requête de plus reste une fin de liste.
         assert_eq!(
             enumerer(&mut l, id, "\\*", false),
             Err(NtStatus::NO_MORE_FILES)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Entrées d'énumération que le lecteur garde en mémoire pour `id`.
+    fn entrees_retenues(l: &Lecteur, id: u32) -> usize {
+        l.ouverts[&id]
+            .enumeration
+            .as_ref()
+            .map_or(0, |e| e.speciaux.len())
+    }
+
+    /// Ticket #167 (revue de `disque.rs`, session 7a) : la requête initiale
+    /// d'un `IRP_MN_QUERY_DIRECTORY` lisait tout le dossier, nom et
+    /// métadonnées de chaque entrée, triait, et gardait cet instantané jusqu'à
+    /// la fin de la liste. Un dossier de build ou de mails de quelques
+    /// centaines de milliers d'entrées retenait des centaines de Mio dans le
+    /// fil du lecteur, autant de fois que le serveur l'énumérait sous des
+    /// motifs différents. L'énumération se sert désormais en flux : à aucun
+    /// moment le lecteur ne retient plus que `.` et `..` en attente, et chaque
+    /// entrée sort une fois et une seule.
+    #[test]
+    fn l_enumeration_d_un_grand_dossier_ne_retient_pas_tout_le_dossier() {
+        const N: usize = 3000;
+        let d = bac("grand-dossier");
+        for n in 0..N {
+            std::fs::write(d.join(format!("f{n:05}")), b"").unwrap();
+        }
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (s, id, _) = ouvrir(&mut l, "\\", CreateDisposition::FILE_OPEN, true, false);
+        assert_eq!(s, NtStatus::SUCCESS);
+        let mut vus = std::collections::HashSet::new();
+        vus.insert(enumerer(&mut l, id, "\\*", true).unwrap());
+        let mut pic = entrees_retenues(&l, id);
+        loop {
+            match enumerer(&mut l, id, "\\*", false) {
+                Ok(n) => assert!(vus.insert(n.clone()), "{n} sort deux fois"),
+                Err(s) => {
+                    assert_eq!(s, NtStatus::NO_MORE_FILES);
+                    break;
+                }
+            }
+            pic = pic.max(entrees_retenues(&l, id));
+        }
+        assert!(pic <= 2, "le lecteur a retenu {pic} entrées d'un coup");
+        assert_eq!(vus.len(), N + 2, "chaque entrée, plus . et ..");
+        assert!(vus.contains(".") && vus.contains(".."));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Ticket #167 : l'énumération en flux tient le dossier ouvert jusqu'à la
+    /// fin de la liste. Un dossier vidé puis supprimé au milieu d'une
+    /// énumération (disposition, puis fermeture) doit disparaître quand même :
+    /// la lecture est lâchée avant la suppression, comme le fichier d'une
+    /// poignée de fichier, ce que Windows exige.
+    #[test]
+    fn un_dossier_supprime_en_cours_d_enumeration_disparait() {
+        let d = bac("enumeration-supprimee");
+        std::fs::create_dir(d.join("vide")).unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (s, id, _) = ouvrir(&mut l, "\\vide", CreateDisposition::FILE_OPEN, true, true);
+        assert_eq!(s, NtStatus::SUCCESS);
+        assert_eq!(enumerer(&mut l, id, "\\*", true).unwrap(), ".");
+        assert!(l.ouverts[&id].enumeration.is_some(), "énumération en cours");
+        assert_eq!(
+            modifier(
+                &mut l,
+                id,
+                FileInformationClass::Disposition(FileDispositionInformation { delete_pending: 1 }),
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+        assert!(
+            !d.join("vide").exists(),
+            "le dossier survit à sa suppression"
         );
         let _ = std::fs::remove_dir_all(&d);
     }
