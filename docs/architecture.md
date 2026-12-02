@@ -213,7 +213,7 @@ Entiers en little-endian.
 | `11` | Onglet visible ou en pause | `pause:u8` |
 | `12` | Partage du presse-papiers autorisé | `autorise:u8` |
 | `14` | Clavier VNC | `keysym:u32`, `pressé:u8` (VNC seulement ; le RDP garde le `4`) |
-| `16` | Recevoir les fichiers copiés sur le distant | JSON `{ "dossier"?: chemin }` (sinon le dossier des téléchargements) |
+| `16` | Recevoir les fichiers copiés sur le distant | signal de départ, contenu ignoré : refusé sans l'accord natif du lot (voir plus bas) |
 | `19` | Offrir des fichiers du poste au distant | JSON `[chemins absolus]` (fichiers ou dossiers) |
 
 ### Sidecar → application
@@ -226,7 +226,7 @@ Entiers en little-endian.
 | `7`  | Statistiques | `fps:u16`, `débit:u32` (Ko/s), `latence:u16` (ms) |
 | `8`  | Presse-papiers (distant → poste) | texte UTF-8 |
 | `13` | Écran, plusieurs rectangles | `n:u8`, puis `n` fois (`x:u16`, `y:u16`, `w:u16`, `h:u16`, pixels RGBA) |
-| `15` | Fichiers copiés sur le distant | JSON `{ dossier, octets, fichiers: [{ chemin, taille, dossier }] }` : la liste seulement, jamais le contenu |
+| `15` | Fichiers copiés sur le distant | JSON `{ octets, fichiers: [{ chemin, taille, dossier }] }` : la liste seulement, jamais le contenu |
 | `17` | Progression d'une réception | JSON `{ fichier, fait, total, termines, nombre }` |
 | `18` | Bilan d'une réception ou d'une offre | JSON `{ sens: "reception" \| "offre", dossier?, fichiers, octets, erreurs: [] }` |
 | `20` | Bloc de son | `format:u8`, `ts:u32`, `cadence:u32`, `canaux:u8`, `bits:u8`, puis PCM 16 bits entrelacé (un mégaoctet au plus) |
@@ -255,6 +255,18 @@ par IronRDP ; `rdp-sidecar/src/fichiers.rs` découpe une réception en morceaux
 d'un mégaoctet (quatre en vol), écrit chaque réponse à sa position dans un
 `.part` promu une fois complet, et parcourt les dossiers offerts pour servir
 les octets que le distant demande.
+
+Le consentement à une réception et son dossier ne viennent pas de la page
+(relecture adverse du 2 décembre 2026, #168). Le processus annonce chaque lot
+au natif sur sa sortie standard (`FICHIERS <json>` : numéro unique dans le
+processus, empreinte SHA-256 de la liste, nombre, noms cachés, taille, vingt
+premiers éléments). La commande `rdp_recevoir_fichiers` le montre dans une
+boîte native ; sur « Recevoir », `rdp_reception.rs` crée
+`<téléchargements>/Avash/<hôte>-<horodatage>` en 0700 (jamais le répertoire
+personnel) et `rdp.rs` écrit `ACCORD <lot> <empreinte> <dossier>` sur l'entrée
+standard du processus, qui ne reçoit que pour cet accord, une fois. Le
+protocole complet (`AUTORISE`, `ACCORD`, `FICHIERS`) est en tête de
+`rdp-sidecar/src/main.rs`. `rdp_ouvrir_dossier` n'ouvre que ces dossiers.
 
 Le code `3` est géré par le front mais **n'est jamais émis** : un échec survenu
 avant la connexion sort sur l'erreur standard du processus et remonte comme
