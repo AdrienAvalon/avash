@@ -230,7 +230,8 @@ with the remote shell (tmux prefix, readline's kill to end of line).
 - **Accessible**: full keyboard navigation, contrasts checked by `axe-core` on
   both themes.
 - **Last time's tabs**: on launch, the home screen offers to reopen what was
-  open; offered, never imposed.
+  open, direct connections included (host, port and user, never the password,
+  asked again on reopening); offered, never imposed.
 - **A diagnostic to attach to an issue**: "Export a diagnostic…" in the palette
   writes versions, system, configuration as counts and remote desktop logs;
   never a password nor a host name.

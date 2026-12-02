@@ -6,7 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { Terminal } from "@xterm/xterm";
 import { chargerXterm } from "./xterm-charge";
 import { invoke } from "@tauri-apps/api/core";
-import { majMemoireOnglets, proposerRestauration } from "./onglets-restauration";
+import { majMemoireOnglets, proposerRestauration, rouvrirConnexionDirecte } from "./onglets-restauration";
 import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus, vuePartagee } from "./vue-partagee";
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
@@ -20,7 +20,7 @@ import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
 import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseChargee, etatsSessionsParHote, renderTagBar, terminalTheme } from "./theme";
 import { MENUS_CONTEXTUELS, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { type ManualTarget } from "./connexion-directe";
-import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers } from "./rdp";
+import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers } from "./rdp";
 import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
 import { fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
 import { notify, notifyErreur } from "./notifications";
@@ -1077,6 +1077,10 @@ export async function openManualSession(cible: ManualTarget, alias?: string) {
   // deux connexions directes à la même machine se distinguent (#185).
   const { id, term, session } = await newSessionShell(alias?.trim() || libelleOnglet({ user: cible.user, host: cible.addr, port: cible.port }, "ssh"));
   warnIfDeaf(term);
+  // Retenue pour la proposer au prochain lancement (#189) : hôte, port,
+  // utilisateur, rien de la cible qui porte le mot de passe.
+  session.directe = { protocole: "ssh", host: cible.addr, port: cible.port ?? 22, user: cible.user };
+  majMemoireOnglets();
   try {
     await connectManual(session, cible);
   } catch (e) {
@@ -1699,9 +1703,14 @@ void loadHosts().then(() => {
     if (o.kind === "ssh") {
       const h = state.hosts.find((x) => x.alias === o.alias);
       if (h) await openSession(h);
-    } else {
+    } else if (o.kind === "rdp") {
       const b = state.rdpHosts.find((x) => x.id === o.host_id);
       if (b) await connectRdpSaved(b);
+    } else {
+      // Un échec (mot de passe refusé, hôte injoignable) se dit, puis on
+      // passe à la suivante : l'onglet SSH direct se referme sur échec.
+      await rouvrirConnexionDirecte(o, { ssh: (c) => openManualSession(c), bureau: (c) => openRdp(c) })
+        .catch((e) => notifyErreur(t("echec-connexion", { e: String(e) })));
     }
   });
 });

@@ -1,14 +1,19 @@
 // Mémoire des onglets : la liste suit chaque ouverture et fermeture
 // (`onglets_memoriser`, dans le répertoire de configuration), et l'écran
 // d'accueil propose de rouvrir ce qui l'était la dernière fois. Proposé,
-// jamais imposé : un onglet SSH rouvert peut demander un mot de passe.
+// jamais imposé : un onglet SSH rouvert peut demander un mot de passe, et une
+// connexion directe (#189) le redemande toujours, la mémoire n'en gardant
+// que l'hôte, le port et l'utilisateur.
 
 import { invoke } from "@tauri-apps/api/core";
 import { $, state } from "./etat";
 import { t } from "./i18n";
+import { askPassword } from "./dialogues";
+import { cibleIdentifiants } from "./filters";
+import type { ManualTarget } from "./connexion-directe";
 import { rdpSessions } from "./rdp";
 import { orderedTabs } from "./raccourcis";
-import { listeAMemoriser, nombreARestaurer, type OngletMemorise, type OngletOuvert } from "./onglets-memoire";
+import { existeEncore, listeAMemoriser, nombreARestaurer, type ConnexionDirecte, type OngletMemorise, type OngletOuvert } from "./onglets-memoire";
 
 /** Écrit la mémoire ; une erreur ici n'a pas à gêner l'utilisateur. */
 async function memoriser(liste: OngletMemorise[]): Promise<void> {
@@ -21,11 +26,20 @@ async function memorises(): Promise<OngletMemorise[]> {
 
 /** À chaque ouverture ou fermeture d'onglet : la mémoire suit l'état réel. */
 export function majMemoireOnglets(): void {
-  const ouverts: OngletOuvert[] = orderedTabs().map((o) =>
-    o.kind === "ssh"
-      ? { kind: "ssh", alias: state.sessions.get(o.id)?.alias ?? "" }
-      : { kind: "rdp", hostId: rdpSessions.get(o.id)?.hostId },
-  );
+  const ouverts: OngletOuvert[] = orderedTabs().map((o) => {
+    if (o.kind === "ssh") {
+      const s = state.sessions.get(o.id);
+      return { kind: "ssh", alias: s?.alias ?? "", directe: s?.directe };
+    }
+    const b = rdpSessions.get(o.id);
+    // Champs nommés : la cible garde le mot de passe pour la reconnexion, il
+    // ne doit pas suivre (`listeAMemoriser` recopie encore champ par champ).
+    const c = b?.target;
+    const directe: ConnexionDirecte | undefined = c && !c.hostId
+      ? { protocole: c.vnc ? "vnc" : "rdp", host: c.host, port: c.port ?? (c.vnc ? 5900 : 3389), user: c.user }
+      : undefined;
+    return { kind: "rdp", hostId: b?.hostId, directe };
+  });
   void memoriser(listeAMemoriser(
     ouverts,
     new Set(state.hosts.map((h) => h.alias)),
@@ -57,8 +71,7 @@ export async function proposerRestauration(rouvrir: (o: OngletMemorise) => Promi
     fermer();
     void (async () => {
       for (const o of liste) {
-        const existe = o.kind === "ssh" ? aliasConnus.has(o.alias) : bureauxConnus.has(o.host_id);
-        if (existe) await rouvrir(o);
+        if (existeEncore(o, aliasConnus, bureauxConnus)) await rouvrir(o);
       }
     })();
   };
@@ -66,4 +79,29 @@ export async function proposerRestauration(rouvrir: (o: OngletMemorise) => Promi
     fermer();
     void memoriser([]);
   };
+}
+
+/** Ce qu'il faut pour rouvrir une connexion directe, branché par le module
+ *  d'entrée (qui possède les onglets SSH) : l'ouverture SSH et celle d'un
+ *  bureau. */
+export type OuvreursDirects = {
+  ssh: (cible: ManualTarget) => Promise<void>;
+  bureau: (cible: { host: string; port: number; user: string; password: string; vnc: boolean }) => Promise<void>;
+};
+
+/**
+ * Rouvre une connexion directe mémorisée (#189). La mémoire n'a ni mot de
+ * passe ni clé : la boîte le demande, en disant la cible entière, port compris
+ * (#185), sans case « mémoriser » (une connexion directe n'a pas d'entrée de
+ * trousseau à elle). Annuler passe à la suivante : rien ne se connecte sans
+ * ce geste.
+ */
+export async function rouvrirConnexionDirecte(o: Extract<OngletMemorise, { kind: "directe" }>, ouvrir: OuvreursDirects): Promise<void> {
+  const rep = await askPassword(cibleIdentifiants(o, o.protocole), undefined, () => true, { sansMemoire: true });
+  if (!rep) return;
+  if (o.protocole === "ssh") {
+    await ouvrir.ssh({ addr: o.host, port: o.port, user: o.user, password: rep.password, key_path: null });
+  } else {
+    await ouvrir.bureau({ host: o.host, port: o.port, user: o.user, password: rep.password, vnc: o.protocole === "vnc" });
+  }
 }

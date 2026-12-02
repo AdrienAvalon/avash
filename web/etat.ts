@@ -46,6 +46,9 @@ export type Session = {
   reconnect: (() => Promise<void>) | null;
   /** Dossier distant courant du panneau SFTP, propre a chaque onglet. */
   sftpPath: string;
+  /** Cible d'une connexion directe, pour la mémoire des onglets (#189) :
+   *  hôte, port, utilisateur, jamais le mot de passe. */
+  directe?: import("./onglets-memoire").ConnexionDirecte;
   /** Port série du poste : ni SFTP, ni sonde d'OS, ni copie vers un hôte. */
   serie?: boolean;
   /** Ce que la poignée de main SSH a établi, relevé quand la session devient
