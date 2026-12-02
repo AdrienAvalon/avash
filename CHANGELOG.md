@@ -22,7 +22,17 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   `Téléchargements/Avash/<hôte>-<AAAAMMJJ-HHMMSS>` en 0700 (jamais le
   répertoire personnel lui-même) et donne au processus RDP un accord à usage
   unique, lié au numéro du lot et à l'empreinte SHA-256 de sa liste. Les
-  fichiers reçus naissent en 0600, les sous-dossiers en 0700.
+  fichiers reçus naissent en 0600, les sous-dossiers en 0700. Sous Unix,
+  `Avash` doit être au compte courant et fermé aux autres comptes, et le
+  dossier des téléchargements comme chacun de ses ancêtres (liens résolus,
+  vérifiés avant toute création) au compte courant ou à root, protégés par
+  le bit collant s'ils sont ouverts à d'autres ; sinon la réception est
+  refusée. La boîte nomme le bureau d'où viennent les fichiers, ne s'ouvre
+  qu'une fois à la fois par onglet, laisse trois secondes de répit après
+  « Annuler », et Entrée n'y accepte pas (« Annuler » est le premier
+  bouton). Un lot que le distant remplace ou qu'un rechargement de la page
+  abandonne n'est plus proposé, et un hôte au nom de périphérique Windows
+  (`con.…`) donne un dossier préfixé `rdp-`.
 - **« Ouvrir le dossier » après une réception n'ouvre que les dossiers de
   réception créés par Avash**, plus n'importe quel dossier nommé par la
   page.

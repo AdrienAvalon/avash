@@ -104,7 +104,15 @@ répondent.
   votre répertoire personnel, jamais ce répertoire lui-même), en 0700, et
   donne au processus RDP un accord valable une fois, pour cette liste-là
   (numéro de lot et empreinte SHA-256) et ce dossier-là. Les fichiers y
-  naissent en 0600. Rien n'arrive donc dans un dossier qui existait déjà :
+  naissent en 0600. Sous Unix, `Avash` doit être à vous seul (propriétaire,
+  ni groupe ni autres en écriture) et le dossier des téléchargements comme
+  chacun de ses ancêtres, liens résolus et vérifiés avant toute création, à
+  vous ou à root, protégés par le bit collant s'ils sont ouverts à d'autres
+  comptes : un autre compte du poste ne peut pas substituer un lien au
+  dossier du lot ; le processus RDP revérifie le dossier du lot et son
+  parent avant d'écrire. La boîte nomme le bureau d'origine, ne s'ouvre
+  qu'une fois à la fois par onglet avec un répit après « Annuler », et
+  Entrée n'y accepte pas. Rien n'arrive donc dans un dossier qui existait déjà :
   un serveur qui nomme `.config\autostart\x.desktop` le dépose dans le
   dossier du lot, pas dans votre configuration (relecture adverse du
   2 décembre 2026 ; #168). Les noms passent par des
