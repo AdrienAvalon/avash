@@ -1241,3 +1241,18 @@ fn retirer_un_hote_ne_laisse_pas_de_separateur_orphelin() {
         );
     }
 }
+
+/// Relecture adverse du ticket #145 : `=Host b` ouvre un bloc pour OpenSSH ;
+/// les éditeurs doivent le voir comme tel.
+#[test]
+fn remove_host_reconnait_un_bloc_au_mot_cle_vide() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "Host a\n  User ua\n=Host b\n  User ub\n").unwrap();
+    remove_host("a").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "=Host b\n  User ub\n"
+    );
+}
