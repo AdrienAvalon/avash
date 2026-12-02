@@ -31,6 +31,9 @@ pub struct RdpStore {
     /// de fichiers que le distant a copiés, en attente du consentement natif
     /// (voir `rdp_reception`). Un état neuf par processus, comme le journal.
     pub(crate) sorties: Mutex<HashMap<u64, std::sync::Arc<Mutex<rdp_reception::Sortie>>>>,
+    /// Les dossiers de réception que l'application a créés pour un lot
+    /// accordé : les seuls que `rdp_ouvrir_dossier` ouvre.
+    pub(crate) dossiers_recus: Mutex<Vec<std::path::PathBuf>>,
 }
 
 /// Point de connexion WebSocket renvoyé au front.
@@ -790,6 +793,7 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
     })
     .await?;
     accorder(&state, id, &lot, &dossier).await?;
+    retenir_dossier_recu(&state, dossier);
     Ok(true)
 }
 
@@ -889,15 +893,48 @@ async fn tuer(state: &RdpStore, id: u64, msg: String) -> String {
 /// l'interface : on n'ouvre qu'un dossier qui existe, jamais un fichier (un
 /// fichier reçu ne doit pas s'exécuter d'un clic sur une notification).
 #[tauri::command]
-pub async fn rdp_ouvrir_dossier(chemin: String) -> Result<(), String> {
+pub async fn rdp_ouvrir_dossier(
+    state: tauri::State<'_, RdpStore>,
+    chemin: String,
+) -> Result<(), String> {
+    let p = dossier_ouvrable(&state, &chemin)?;
     crate::commands::bloquant(move || {
-        let p = std::path::Path::new(&chemin);
-        if !p.is_absolute() || !p.is_dir() {
-            return Err(format!("{chemin} n'est pas un dossier existant."));
+        if !p.is_dir() {
+            return Err(format!("{} n'est pas un dossier existant.", p.display()));
         }
-        open::that(p).map_err(|e| format!("Ouverture impossible : {e}"))
+        open::that(&p).map_err(|e| format!("Ouverture impossible : {e}"))
     })
     .await
+}
+
+/// Le dossier que `rdp_ouvrir_dossier` accepte de confier au gestionnaire de
+/// fichiers, ou le refus : un dossier de réception que l'application a
+/// elle-même créé pour un lot accordé, tel quel.
+///
+/// Relecture adverse du 2 décembre 2026, tour 1 : la commande ouvrait tout
+/// dossier absolu que la page nommait (`~/.ssh`, un partage réseau qui
+/// déclenche une connexion sortante, un dossier piégé de `.desktop`).
+fn dossier_ouvrable(state: &RdpStore, chemin: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(chemin);
+    if !state.dossiers_recus.verrou().contains(&p) {
+        return Err(format!(
+            "{chemin} n'est pas un dossier de réception créé par Avash."
+        ));
+    }
+    Ok(p)
+}
+
+/// Dossiers de réception retenus pour `rdp_ouvrir_dossier`, au plus : les
+/// plus anciens sortent de la liste.
+const DOSSIERS_RECUS_MAX: usize = 64;
+
+/// Retient un dossier de réception que l'application vient de créer.
+fn retenir_dossier_recu(state: &RdpStore, dossier: std::path::PathBuf) {
+    let mut g = state.dossiers_recus.verrou();
+    if g.len() == DOSSIERS_RECUS_MAX {
+        g.remove(0);
+    }
+    g.push(dossier);
 }
 
 #[tauri::command]
@@ -2588,9 +2625,43 @@ mod tests_sidecar_factice {
     /// chemin absolu, est confié au gestionnaire de fichiers.
     #[tokio::test]
     async fn rdp_ouvrir_dossier_refuse_un_fichier_et_un_chemin_relatif() {
+        let app = app_de_test();
         for chemin in ["/etc/passwd", "relatif"] {
-            let e = rdp_ouvrir_dossier(chemin.into()).await.unwrap_err();
-            assert!(e.contains("dossier existant"), "{e}");
+            // Même désignés : un fichier ou un chemin relatif ne s'ouvre pas.
+            app.state::<RdpStore>()
+                .dossiers_recus
+                .lock()
+                .unwrap()
+                .push(PathBuf::from(chemin));
+            let e = rdp_ouvrir_dossier(app.state::<RdpStore>(), chemin.into())
+                .await
+                .unwrap_err();
+            assert!(e.contains("dossier"), "{e}");
         }
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 1 : la commande ouvrait
+    /// dans le gestionnaire de fichiers tout dossier absolu que la page
+    /// nommait (`~/.ssh`, un partage réseau qui déclenche une connexion
+    /// sortante, un dossier piégé de `.desktop`). Elle n'ouvre plus que les
+    /// dossiers de réception que l'application a elle-même créés.
+    #[tokio::test]
+    async fn seul_un_dossier_de_reception_cree_par_l_application_s_ouvre() {
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        let quelconque = std::env::temp_dir();
+        assert!(
+            super::dossier_ouvrable(&state, &quelconque.display().to_string()).is_err(),
+            "un dossier nommé par la page s'ouvre"
+        );
+        state
+            .dossiers_recus
+            .lock()
+            .unwrap()
+            .push(quelconque.clone());
+        assert_eq!(
+            super::dossier_ouvrable(&state, &quelconque.display().to_string()),
+            Ok(quelconque)
+        );
     }
 }
