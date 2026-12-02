@@ -203,6 +203,17 @@ fn local_target_derive_le_nom_du_fichier_distant() {
     );
 }
 
+/// Relecture adverse du ticket #158 : sous Windows, `C:x` joint au dossier de
+/// téléchargement remplaçait tout le chemin ; le nom distant est refusé avant.
+#[cfg(windows)]
+#[test]
+fn local_target_refuse_un_nom_a_prefixe_de_lecteur() {
+    let _g = with_ssh_config("");
+    for distant in ["/srv/C:x", "/srv/D:evil.dll", "/srv/CON"] {
+        assert!(local_target(distant).is_err(), "{distant}");
+    }
+}
+
 #[test]
 fn local_target_ne_garde_que_le_dernier_segment() {
     // Un remote contenant ../ ne doit pas remonter dans l'arborescence locale.

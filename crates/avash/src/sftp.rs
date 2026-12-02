@@ -1037,6 +1037,9 @@ impl SftpHandle {
         annulation: Option<&Annulation>,
         progress: impl FnMut(Avancement),
     ) -> Result<BilanDossier> {
+        // La racine elle-même, que l'écartement des entrées ne voit pas
+        // (relecture adverse du ticket #158).
+        cible_locale_nommable(local, cfg!(windows))?;
         let (entrees, ecartes) =
             ecarter_les_noms_impossibles(self.parcourir(remote_dir).await?, cfg!(windows));
         let total: u64 = entrees.iter().map(|e| e.taille).sum();
@@ -1888,6 +1891,15 @@ pub(crate) fn nom_representable_localement(nom: &str, windows: bool) -> bool {
 /// règle que le dossier (`nom_representable_localement`), mais ici il n'y a
 /// rien d'autre à faire arriver : on refuse et on dit pourquoi.
 pub(crate) fn cible_locale_nommable(local: &Path, windows: bool) -> Result<()> {
+    // Relecture adverse du ticket #158 : un chemin relatif ici est le signe
+    // d'une jointure détournée (sous Windows, `dossier.join("C:x")` rend
+    // `C:x`, relatif au lecteur) ; jamais une cible légitime.
+    anyhow::ensure!(
+        local.is_absolute(),
+        "Cible de téléchargement inattendue ({}) : un chemin absolu est exigé, rien \
+         n'est écrit.",
+        local.display()
+    );
     let Some(nom) = local.file_name().and_then(|n| n.to_str()) else {
         return Ok(());
     };
@@ -1896,6 +1908,28 @@ pub(crate) fn cible_locale_nommable(local: &Path, windows: bool) -> Result<()> {
             "Le nom « {nom} » ne peut pas être créé tel quel sous Windows (caractère \
              interdit, nom réservé ou point final) : téléchargement refusé, rien \
              n'est écrit. Renomme le fichier sur le serveur pour le récupérer."
+        );
+    }
+    Ok(())
+}
+
+/// Le nom distant d'un fichier ou d'un dossier qu'on télécharge à la racine
+/// d'un transfert, vérifié AVANT d'être joint au dossier local.
+///
+/// Relecture adverse du ticket #158 (décembre 2026) : sous Windows, joindre
+/// `C:evil.dll` au dossier de téléchargement remplace tout le chemin (préfixe
+/// de lecteur), et la vérification du seul dernier composant de la cible
+/// (`evil.dll`) le laissait passer : le fichier sortait du dossier. Règle
+/// d'évasion (`nom_sans_evasion`) partout, règle NTFS sous `windows`.
+///
+/// # Errors
+/// Si le nom sort du dossier ou ne peut pas être créé tel quel.
+pub fn nom_distant_telechargeable(nom: &str, windows: bool) -> Result<()> {
+    if !nom_sans_evasion(nom) || !nom_representable_localement(nom, windows) {
+        anyhow::bail!(
+            "Le nom distant « {nom} » ne peut pas être créé tel quel dans le dossier \
+             de téléchargement (séparateur, lecteur, caractère interdit sous Windows \
+             ou nom réservé) : téléchargement refusé, rien n'est écrit."
         );
     }
     Ok(())
@@ -1941,10 +1975,16 @@ pub(crate) fn nom_reserve_windows(nom: &str) -> bool {
     // débarrassée des espaces finaux, que Windows retire aussi.
     let radical = nom.split('.').next().unwrap_or(nom).trim_end_matches(' ');
     let haut = radical.to_ascii_uppercase();
+    // COM0 à COM9 et LPT0 à LPT9, plus les chiffres en exposant ¹ ² ³ que
+    // Windows lit aussi comme des chiffres (relecture adverse du ticket #158).
+    let numero = haut
+        .strip_prefix("COM")
+        .or_else(|| haut.strip_prefix("LPT"));
     matches!(haut.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (haut.len() == 4
-            && (haut.starts_with("COM") || haut.starts_with("LPT"))
-            && matches!(haut.as_bytes()[3], b'1'..=b'9'))
+        || numero.is_some_and(|n| {
+            matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+                || matches!(n, "\u{b9}" | "\u{b2}" | "\u{b3}")
+        })
 }
 
 /// Concatène un dossier distant et un chemin relatif (séparateur `/`).
@@ -2160,7 +2200,7 @@ mod tests_bandes {
     #[test]
     fn un_fichier_unique_au_nom_impossible_sous_windows_est_refuse() {
         use super::cible_locale_nommable;
-        let dossier = std::path::Path::new("telechargements");
+        let dossier = std::env::temp_dir().join("telechargements");
         for nom in ["cur:x", "CON", "nul.txt", "a?b", "fin."] {
             let e = cible_locale_nommable(&dossier.join(nom), true)
                 .expect_err(nom)
@@ -2170,6 +2210,42 @@ mod tests_bandes {
                 .unwrap_or_else(|e| panic!("{nom} hors Windows : {e}"));
         }
         cible_locale_nommable(&dossier.join("rapport.md"), true).unwrap();
+    }
+
+    /// Relecture adverse du ticket #158 (décembre 2026) : sous Windows, un nom
+    /// distant `C:evil.dll` joint au dossier de téléchargement REMPLAÇAIT tout
+    /// le chemin (préfixe de lecteur), et la garde, qui ne regardait que le
+    /// dernier composant (`evil.dll`), le laissait passer : le fichier sortait
+    /// du dossier. Le nom distant se vérifie donc AVANT la jointure, règle de
+    /// la plateforme en paramètre pour que le cas se teste partout, et la
+    /// cible doit rester un chemin absolu.
+    #[test]
+    fn un_nom_distant_a_prefixe_de_lecteur_ne_sort_pas_du_dossier() {
+        use super::{cible_locale_nommable, nom_distant_telechargeable};
+        for nom in [
+            "C:evil.dll",
+            "D:x",
+            "c:",
+            "cur:x",
+            "COM0",
+            "LPT0",
+            "COM\u{b9}",
+            "lpt\u{b3}.txt",
+        ] {
+            let e = nom_distant_telechargeable(nom, true)
+                .expect_err(nom)
+                .to_string();
+            assert!(e.contains(nom), "{nom} : {e}");
+        }
+        for nom in ["..", ".", "", "a/b", "a\\b"] {
+            assert!(nom_distant_telechargeable(nom, false).is_err(), "{nom:?}");
+            assert!(nom_distant_telechargeable(nom, true).is_err(), "{nom:?}");
+        }
+        nom_distant_telechargeable("C:evil.dll", false).unwrap();
+        nom_distant_telechargeable("rapport.md", true).unwrap();
+        // Ce qu'une jointure à préfixe aurait produit : un chemin relatif au
+        // lecteur, jamais une cible acceptable.
+        assert!(cible_locale_nommable(std::path::Path::new("evil.dll"), false).is_err());
     }
 
     /// Le dossier se télécharge sans ce qu'il ne peut pas nommer : l'entrée est

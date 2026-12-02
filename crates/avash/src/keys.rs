@@ -613,15 +613,30 @@ mod tests {
     fn les_noms_de_peripheriques_windows_sont_reperes() {
         use crate::sftp::nom_reserve_windows;
         for reserve in [
-            "con", "CON", "Nul", "aux", "prn", "com1", "LPT9", "com1.txt",
+            "con",
+            "CON",
+            "Nul",
+            "aux",
+            "prn",
+            "com1",
+            "LPT9",
+            "com1.txt",
+            // Relecture adverse du ticket #158 : Windows réserve aussi COM0,
+            // LPT0 et les chiffres en exposant ¹ ² ³ (documentation « Naming
+            // Files, Paths, and Namespaces »).
+            "com0",
+            "LPT0",
+            "COM\u{b9}",
+            "lpt\u{b2}",
+            "com\u{b3}.log",
         ] {
             assert!(nom_reserve_windows(reserve), "réservé : {reserve:?}");
         }
         // Un vrai nom de fichier qui commence pareil n'est pas réservé.
         for bon in [
             "console",
-            "com0",
             "com10",
+            "com\u{b4}",
             "lpt",
             "aux2",
             "travail",
