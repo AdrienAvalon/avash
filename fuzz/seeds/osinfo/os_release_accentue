@@ -1,0 +1,4 @@
+ID=debian
+ID_LIKE=""
+NAME="Debian GNU/Linux (édition française)"
+PRETTY_NAME="Debian GNU/Linux 13 (trixie) : poste d’administration"

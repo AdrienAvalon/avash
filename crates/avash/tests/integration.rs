@@ -2410,6 +2410,28 @@ async fn les_deux_executions_rendent_toute_une_sortie_de_trois_kilo_octets() {
     session.disconnect().await.unwrap();
 }
 
+/// Ticket #151 (revue de `ssh.rs`, décembre 2026) : la sortie était décodée
+/// bloc par bloc (`from_utf8_lossy` sur chaque `CHANNEL_DATA`). Or rien ne
+/// garantit qu'un bloc s'arrête sur une frontière de caractère : un « é »
+/// coupé entre deux blocs devenait deux U+FFFD, dans la sonde d'OS comme dans
+/// les messages du serveur rendus par le dépôt de clé ou la copie directe. Le
+/// serveur de test coupe ici deux caractères entre deux blocs.
+#[tokio::test]
+async fn un_caractere_coupe_entre_deux_blocs_reste_entier() {
+    let port = spawn_test_sshd().await;
+    let auth = test_auth();
+    let mut session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
+        .await
+        .expect("connexion");
+    let (out, code) = session.run("UTF8_COUPE").await.unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(out, "avant é après", "sortie de run");
+    let (out, code) = session.run_avec_agent("UTF8_COUPE", None).await.unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(out, "avant é après", "sortie de run_avec_agent");
+    session.disconnect().await.unwrap();
+}
+
 /// Trouvé par l'audit du 7 septembre 2026 : `run_avec_agent` initialisait le
 /// code de sortie à 0 et ne le changeait que sur `ExitStatus`. Une copie
 /// directe (scp) interrompue — canal fermé sans statut — rendait donc 0 et se

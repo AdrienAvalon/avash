@@ -1884,7 +1884,10 @@ impl AvashSession {
         const PLAFOND: usize = 1024 * 1024;
         let mut channel = self.session.channel_open_session().await?;
         channel.exec(false, command).await?;
-        let mut stdout = String::new();
+        // Octets bruts, décodés une seule fois à la fin : un caractère
+        // multi-octets peut tomber à cheval sur deux `CHANNEL_DATA`, et le
+        // décoder bloc par bloc le changeait en deux U+FFFD (ticket #151).
+        let mut stdout: Vec<u8> = Vec::new();
         let mut exit_code = 0u32;
         let mut statut_recu = false;
         let mut signal_recu: Option<String> = None;
@@ -1914,7 +1917,7 @@ impl AvashSession {
                                 tronquee = true;
                                 break;
                             }
-                            stdout.push_str(&String::from_utf8_lossy(data));
+                            stdout.extend_from_slice(data);
                         }
                         russh::ChannelMsg::ExitStatus { exit_status } => {
                             exit_code = exit_status;
@@ -1958,6 +1961,7 @@ impl AvashSession {
         if let Some(signal) = signal_recu {
             anyhow::bail!("La commande distante a été interrompue par un signal ({signal}).");
         }
+        let mut stdout = String::from_utf8_lossy(&stdout).into_owned();
         if tronquee {
             // Au plafond on coupe la lecture avant tout statut : on rend ce
             // qu'on a lu, la mention de troncature disant déjà l'issue.
@@ -2058,7 +2062,9 @@ impl AvashSession {
             );
         }
         channel.exec(false, command).await?;
-        let mut sortie = String::new();
+        // Décodée une seule fois à la fin, comme dans `executer_borne`
+        // (ticket #151).
+        let mut sortie: Vec<u8> = Vec::new();
         let mut exit_code = 0u32;
         let mut statut_recu = false;
         let mut signal_recu: Option<String> = None;
@@ -2075,7 +2081,7 @@ impl AvashSession {
                                 tronquee = true;
                                 break;
                             }
-                            sortie.push_str(&String::from_utf8_lossy(data));
+                            sortie.extend_from_slice(data);
                         }
                         russh::ChannelMsg::ExitStatus { exit_status } => {
                             exit_code = exit_status;
@@ -2123,6 +2129,7 @@ impl AvashSession {
                 "La commande distante a été interrompue par un signal ({signal})."
             ));
         }
+        let mut sortie = String::from_utf8_lossy(&sortie).into_owned();
         if tronquee {
             sortie.push_str("\n[sortie tronquée : plafond de 1 Mio atteint]\n");
             return Ok((sortie, exit_code));
