@@ -7,7 +7,7 @@ import { askConfirm, askText } from "./dialogues";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
 import { loadHosts, moveHostTo, setupFolderDrop } from "./main";
 import { notifyErreur } from "./notifications";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 // ---------- Gestion des dossiers (création, menu, déplacement) ----------
 
@@ -22,7 +22,7 @@ function allFolders(): string[] {
 async function createFolder(parent: string) {
   const name = await askText(
     parent ? t("dossiers-nouveau-sous-dossier") : t("nouveau-dossier-2"),
-    parent ? t("dossiers-dans", { parent }) : t("dossiers-nom"),
+    parent ? tTexte("dossiers-dans", { parent }) : t("dossiers-nom"),
     "",
   );
   if (!name || !name.trim()) return;
@@ -33,7 +33,7 @@ async function createFolder(parent: string) {
     saveCollapsed();
     await loadHosts();
   } catch (e) {
-    notifyErreur(t("dossiers-creation-impossible", { e: String(e) }));
+    notifyErreur(tTexte("dossiers-creation-impossible", { e: String(e) }));
   }
 }
 
@@ -56,7 +56,7 @@ $("folder-context").addEventListener("click", async (e) => {
     await createFolder(path);
   } else if (act === "rename") {
     const leaf = path.split("/").pop() ?? path;
-    const name = await askText(t("dossiers-renommer"), t("dossiers-nouveau-nom", { nom: leaf }), leaf);
+    const name = await askText(t("dossiers-renommer"), tTexte("dossiers-nouveau-nom", { nom: leaf }), leaf);
     if (!name || !name.trim() || name.trim() === leaf) return;
     const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
     const to = parent ? `${parent}/${name.trim()}` : name.trim();
@@ -64,15 +64,15 @@ $("folder-context").addEventListener("click", async (e) => {
       await invoke("folder_rename", { from: path, to });
       await loadHosts();
     } catch (ex) {
-      notifyErreur(t("dossiers-renommage-impossible", { e: String(ex) }));
+      notifyErreur(tTexte("dossiers-renommage-impossible", { e: String(ex) }));
     }
   } else if (act === "delete") {
-    if (!(await askConfirm(t("dossiers-supprimer-question", { chemin: path })))) return;
+    if (!(await askConfirm(tTexte("dossiers-supprimer-question", { chemin: path })))) return;
     try {
       await invoke("folder_delete", { path });
       await loadHosts();
     } catch (ex) {
-      notifyErreur(t("suppression-impossible", { e: String(ex) }));
+      notifyErreur(tTexte("suppression-impossible", { e: String(ex) }));
     }
   }
 });

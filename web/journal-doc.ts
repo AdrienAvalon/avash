@@ -16,7 +16,7 @@ import { askText } from "./dialogues";
 import { $, state } from "./etat";
 import { journalAuRepos } from "./journal-en-vol";
 import { PAGE } from "./page";
-import { langue, t } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 import { exportable, expliquer, phraseArchive } from "./journal-session";
 import { notify, notifyErreur } from "./notifications";
 
@@ -302,7 +302,7 @@ let relectureResolve: ((v: number[] | null) => void) | null = null;
 
 function majCompte(total: number): void {
   const n = $("jdoc-relecture-liste").querySelectorAll("input:checked").length;
-  $("jdoc-relecture-compte").textContent = t("jdoc-relecture-compte", { n, total });
+  $("jdoc-relecture-compte").textContent = tTexte("jdoc-relecture-compte", { n, total });
 }
 
 function bloc(lignes: string[], classe: string): HTMLElement {
@@ -326,7 +326,7 @@ function elementRelu(e: ElementApercu): HTMLElement {
   const quoi = document.createElement("span");
   quoi.className = "jdoc-element-tete";
   const morceaux = [t(`jdoc-genre-${e.genre}`), e.machine, e.heure];
-  if (e.code !== null && e.code !== 0) morceaux.push(t("jdoc-code", { code: e.code }));
+  if (e.code !== null && e.code !== 0) morceaux.push(tTexte("jdoc-code", { code: e.code }));
   quoi.textContent = morceaux.join(" · ");
   const libelle = document.createElement("span");
   libelle.className = "jdoc-element-retirer";
@@ -344,7 +344,7 @@ function elementRelu(e: ElementApercu): HTMLElement {
     // se relit comme le reste.
     const c = document.createElement("p");
     c.className = "jdoc-element-cwd";
-    c.textContent = t("jdoc-cwd", { cwd: e.cwd });
+    c.textContent = tTexte("jdoc-cwd", { cwd: e.cwd });
     li.append(c);
   }
   if (e.commande !== null) li.append(bloc([e.commande], "jdoc-element-commande"));
@@ -352,7 +352,7 @@ function elementRelu(e: ElementApercu): HTMLElement {
   if (e.omises !== null) {
     const o = document.createElement("p");
     o.className = "field-hint";
-    o.textContent = t("jdoc-omises", { n: e.omises });
+    o.textContent = tTexte("jdoc-omises", { n: e.omises });
     li.append(o);
   }
   retirer.addEventListener("change", () => li.classList.toggle("retire", retirer.checked));
@@ -456,7 +456,7 @@ export async function generer(): Promise<void> {
       if (chemin) {
         ecrits.push(profil);
         caseA(`jdoc-${profil}`).checked = false;
-        notify(t("jdoc-ecrit", { document: t(`jdoc-nom-${profil}`), chemin }), "succes");
+        notify(tTexte("jdoc-ecrit", { document: t(`jdoc-nom-${profil}`), chemin }), "succes");
       }
     }
     etat("");
@@ -465,7 +465,7 @@ export async function generer(): Promise<void> {
     const restants = PROFILS.filter((p) => caseA(`jdoc-${p}`).checked);
     if (ecrits.length > 0 && restants.length > 0) {
       const noms = (l: Profil[]) => l.map((p) => t(`jdoc-nom-${p}`)).join(", ");
-      message = `${message} ${t("jdoc-reprise", { ecrits: noms(ecrits), restants: noms(restants) })}`;
+      message = `${message} ${tTexte("jdoc-reprise", { ecrits: noms(ecrits), restants: noms(restants) })}`;
     }
     etat(message);
     notifyErreur(message);
@@ -547,7 +547,7 @@ export async function poserRepere(id: number): Promise<void> {
   if (!titre) return;
   try {
     await invoke("journal_repere", { idOnglet: id, titre });
-    notify(t("jdoc-repere-pose", { titre }), "succes");
+    notify(tTexte("jdoc-repere-pose", { titre }), "succes");
   } catch (e) {
     notifyErreur(expliquer(e));
   }

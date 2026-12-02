@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, FONT_MAX, FONT_MIN, type Session, state } from "./etat";
 import { notify, notifyErreur } from "./notifications";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 import { collerPressePapiers, copierSelection } from "./dialogues";
 import { placerMenu } from "./menu-hote";
 import { setTailleTexte } from "./prefs";
@@ -153,9 +153,9 @@ async function demarrerEnregistrement(s: Session) {
     const etatInitial = s.serialiser.serialize();
     const chemin = await invoke<string>("enregistrement_demarrer", { id: s.id, cols: s.term.cols, rows: s.term.rows, etatInitial });
     s.tab.classList.add("rec");
-    notify(t("enregistrement-demarre", { chemin }), "succes");
+    notify(tTexte("enregistrement-demarre", { chemin }), "succes");
   } catch (e) {
-    notifyErreur(t("enregistrement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("enregistrement-impossible", { e: String(e) }));
   }
 }
 
@@ -165,13 +165,13 @@ async function arreterEnregistrement(s: Session) {
     s.tab.classList.remove("rec");
     // Un chemin nul veut dire qu'aucun enregistrement n'était en cours : le
     // dire, sinon le clic reste sans réponse. Trouvé par l'audit du 7 sept. 2026.
-    if (chemin) notify(t("enregistrement-termine", { chemin }), "succes");
+    if (chemin) notify(tTexte("enregistrement-termine", { chemin }), "succes");
     else notify(t("enregistrement-rien-a-arreter"), "info");
   } catch (e) {
     // Retirer le voyant aussi en cas d'échec : `arreter` peut rendre une erreur
     // (fichier incomplet) alors que l'enregistreur a déjà été retiré côté back ;
     // sans cela l'onglet gardait un « rec » qui ne correspondait plus à rien.
     s.tab.classList.remove("rec");
-    notifyErreur(t("enregistrement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("enregistrement-impossible", { e: String(e) }));
   }
 }

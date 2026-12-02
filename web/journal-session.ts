@@ -15,7 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { askConfirm, askPassword, type OptionsMotDePasse } from "./dialogues";
 import { $ } from "./etat";
-import { langue, t } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 import { humanSize } from "./filters";
 import { notify, notifyErreur } from "./notifications";
 import { copierSecretPuisEffacer } from "./secret-presse-papiers";
@@ -178,7 +178,7 @@ function notifierAlerte(id: number): void {
   notifiees.set(id, vues);
   const onglet = el.parentElement?.querySelector(".label")?.textContent ?? String(id);
   const cause = connue ? t(connue[1]) : (a.detail ?? "");
-  notify(t("jsess-alerte-notif", { onglet, cause }).trim(), "erreur");
+  notify(tTexte("jsess-alerte-notif", { onglet, cause }).trim(), "erreur");
 }
 
 /** Retient l'état annoncé et l'applique au voyant de l'onglet, s'il existe. */
@@ -267,7 +267,7 @@ async function demanderPhrase(phrase: NonNullable<Reglages["phrase"]>): Promise<
     const fait = await phraseEssayee(cible, async (p) => {
       ajoutees = await invoke<number>("journal_fusionner", { phrase: p });
     });
-    if (fait) notify(t("jsess-fusion-faite", { n: ajoutees }), "succes");
+    if (fait) notify(tTexte("jsess-fusion-faite", { n: ajoutees }), "succes");
     return fait;
   }
   let fait: boolean;
@@ -304,7 +304,7 @@ async function annoncerBascule(): Promise<void> {
     /* relu impossible : on dit ce que la commande a dit, sans plus */
   }
   if (r?.seconde_instance) notify(t("jsess-phrase-posee-seconde"), "info");
-  else if (r?.alerte) notify(t("jsess-phrase-posee-alerte", { detail: r.alerte }), "info");
+  else if (r?.alerte) notify(tTexte("jsess-phrase-posee-alerte", { detail: r.alerte }), "info");
   else notify(t("jsess-phrase-posee"), "succes");
 }
 
@@ -382,7 +382,7 @@ function afficher(): void {
   if (![...liste.options].some((o) => o.value === duree)) liste.add(new Option(duree, duree));
   liste.value = duree;
   liste.disabled = false;
-  $("param-jsess-espace").textContent = `${tailleLisible(r.espace_octets)} · ${t(r.sessions === 1 ? "jsess-sessions-1" : "jsess-sessions-n", { n: r.sessions })}`;
+  $("param-jsess-espace").textContent = `${tailleLisible(r.espace_octets)} · ${tTexte(r.sessions === 1 ? "jsess-sessions-1" : "jsess-sessions-n", { n: r.sessions })}`;
   traduit($("param-jsess-provenance"), r.seconde_instance ? "jsess-seconde-instance" : `jsess-prov-${r.provenance}`);
   $("param-jsess-provenance").classList.toggle("alerte", r.provenance === "ephemere" || r.seconde_instance);
   // Sous clé éphémère, ni export ni renouvellement : la clé meurt avec ce
@@ -407,7 +407,7 @@ async function exporter(): Promise<void> {
   if (phrase === null) return;
   try {
     const chemin = await invoke<string | null>("journal_cle_exporter", { phrase });
-    if (chemin) notify(t("jsess-exporte", { chemin }), "succes");
+    if (chemin) notify(tTexte("jsess-exporte", { chemin }), "succes");
   } catch (e) {
     notifyErreur(expliquer(e));
   }
@@ -419,7 +419,7 @@ async function importer(): Promise<void> {
   try {
     const n = await invoke<number | null>("journal_cle_importer", { phrase: r.password });
     if (n === null) return;
-    notify(n > 0 ? t("jsess-importe", { n }) : t("jsess-importe-rien"), "succes");
+    notify(n > 0 ? tTexte("jsess-importe", { n }) : t("jsess-importe-rien"), "succes");
     await rendreJournalSession();
   } catch (e) {
     notifyErreur(expliquer(e));
@@ -457,7 +457,7 @@ export function afficherVerification(sessions: SessionVerifiee[]): void {
   bilan.textContent =
     sessions.length === 0
       ? t("jsess-verif-vide")
-      : t("jsess-verif-bilan", { intactes: compte("intacte"), tronquees: compte("tronquee"), alterees: compte("alteree") });
+      : tTexte("jsess-verif-bilan", { intactes: compte("intacte"), tronquees: compte("tronquee"), alterees: compte("alteree") });
   zone.append(bilan);
   const defauts = sessions.filter((s) => s.etat !== "intacte");
   if (defauts.length === 0) return;
@@ -473,7 +473,7 @@ export function afficherVerification(sessions: SessionVerifiee[]): void {
   }
   if (defauts.length > LIGNES_MAX) {
     const li = document.createElement("li");
-    li.textContent = t("jsess-verif-reste", { n: defauts.length - LIGNES_MAX });
+    li.textContent = tTexte("jsess-verif-reste", { n: defauts.length - LIGNES_MAX });
     ul.append(li);
   }
   zone.append(ul);
@@ -640,7 +640,7 @@ export async function exporterAsciicast(id: number, avecFrappes: boolean): Promi
   }
   try {
     const chemin = await invoke<string | null>("journal_exporter_asciicast", { idOnglet: id, avecFrappes, phrase });
-    if (chemin) notify(t(avecFrappes ? "jsess-cast-exporte-chiffre" : "jsess-cast-exporte", { chemin }), "succes");
+    if (chemin) notify(tTexte(avecFrappes ? "jsess-cast-exporte-chiffre" : "jsess-cast-exporte", { chemin }), "succes");
   } catch (e) {
     notifyErreur(expliquer(e));
   }

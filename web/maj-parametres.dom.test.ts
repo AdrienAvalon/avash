@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("./dialogues", () => ({ askConfirm: vi.fn() }));
 vi.mock("./notifications", () => ({ notify, notifyErreur }));
-vi.mock("./i18n", () => ({ t: (cle: string) => cle }));
+vi.mock("./i18n", () => ({ t: (cle: string) => cle, tTexte: (cle: string) => cle }));
 
 /** Le corps de index.html, sans le script module (jsdom ne l'exécute pas). */
 function monterDom(): void {

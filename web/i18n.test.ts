@@ -21,7 +21,7 @@ class StockageMemoire implements Storage {
 }
 Object.defineProperty(globalThis, "localStorage", { value: new StockageMemoire(), configurable: true });
 
-const { FR, EN, t, setLangue, langue, appliquerLangue, lireLangue, CLE_LANGUE } = await import("./i18n");
+const { FR, EN, t, tTexte, setLangue, langue, appliquerLangue, lireLangue, CLE_LANGUE } = await import("./i18n");
 
 describe("dictionnaires", () => {
   it("l'anglais couvre chaque clé du français, et rien de plus", () => {
@@ -61,7 +61,26 @@ describe("t()", () => {
   it("remplace les variables, toutes leurs occurrences", () => {
     FR["salut"] = "Bonjour {nom}, encore {nom} ({n})";
     expect(t("salut", { nom: "Ada", n: 3 })).toBe("Bonjour Ada, encore Ada (3)");
+    expect(tTexte("salut", { nom: "Ada", n: 3 })).toBe("Bonjour Ada, encore Ada (3)");
     delete FR["salut"];
+  });
+
+  it("t() échappe le HTML des valeurs, pas celui du texte traduit (#192)", () => {
+    // Durcissement de l'audit du 2 décembre 2026 : un nom de fichier distant
+    // qui rejoindrait un jour un `innerHTML` par t() y entrait tel quel. Par
+    // défaut, les cinq caractères actifs du HTML sont désormais échappés.
+    FR["fichier"] = "<b>Fichier</b> {nom}";
+    expect(t("fichier", { nom: `<img src=x onerror="a('&')">` }))
+      .toBe("<b>Fichier</b> &lt;img src=x onerror=&quot;a(&#39;&amp;&#39;)&quot;&gt;");
+    delete FR["fichier"];
+  });
+
+  it("tTexte() rend les valeurs telles quelles, pour textContent et le terminal (#192)", () => {
+    // Le texte brut ne doit pas montrer « &amp; » à l'écran : il sert là où le
+    // navigateur n'interprète rien.
+    FR["fichier"] = "Fichier {nom}";
+    expect(tTexte("fichier", { nom: "a&b <c>" })).toBe("Fichier a&b <c>");
+    delete FR["fichier"];
   });
 });
 
@@ -139,7 +158,7 @@ describe("langue au premier lancement", () => {
 // « inconnu » pour des clés (faux positifs vus le 7 septembre 2026).
 function clesAppelees(source: string): string[] {
   const cles: string[] = [];
-  const re = /\bt\(/g;
+  const re = /\b(?:t|tTexte)\(/g; // tTexte : la variante brute (#192)
   let m: RegExpExecArray | null;
   while ((m = re.exec(source))) {
     let i = m.index + m[0].length;

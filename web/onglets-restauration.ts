@@ -7,7 +7,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { $, state } from "./etat";
-import { t } from "./i18n";
+import { tTexte } from "./i18n";
 import { askPassword } from "./dialogues";
 import { cibleIdentifiants } from "./filters";
 import type { ManualTarget } from "./connexion-directe";
@@ -64,7 +64,7 @@ export async function proposerRestauration(rouvrir: (o: OngletMemorise) => Promi
     bandeau.hidden = true;
     return;
   }
-  $("restaurer-texte").textContent = t("restaurer-texte", { n });
+  $("restaurer-texte").textContent = tTexte("restaurer-texte", { n });
   bandeau.hidden = false;
   const fermer = () => { bandeau.hidden = true; };
   $("restaurer-ok").onclick = () => {

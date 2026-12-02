@@ -1532,10 +1532,40 @@ export function setLangue(l: Langue): void {
 /** Traduit une clé, en remplaçant `{nom}` par les valeurs données. Une clé
  *  absente du dictionnaire courant retombe sur le français, puis sur la clé
  *  elle-même : un oubli se voit, il ne casse rien. */
-export function t(cle: string, vars?: Record<string, string | number>): string {
+/** Les cinq caractères actifs du HTML, échappés pour un contenu comme pour
+ *  un attribut entre guillemets. Recopié de `escapeHtml` (filters.ts) : ce
+ *  module n'importe rien. */
+const ECHAPPEMENTS: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+function traduire(cle: string, vars: Record<string, string | number> | undefined, valeur: (v: string) => string): string {
   let s = DICOS[courante][cle] ?? FR[cle] ?? cle;
-  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
+  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, valeur(String(v)));
   return s;
+}
+
+/**
+ * Le texte traduit, ses `{variables}` remplacées par des valeurs ÉCHAPPÉES
+ * pour le HTML : le chemin par défaut est sûr dans un `innerHTML`.
+ *
+ * Durcissement de l'audit du 2 décembre 2026 (#192) : les valeurs étaient
+ * insérées brutes. Aucun puits HTML n'en recevait de dangereuse (une seule
+ * traduction à variable y passait, un nombre), mais un nom de fichier ou un
+ * alias venu d'un serveur n'avait qu'un `innerHTML` à rejoindre. Le texte des
+ * dictionnaires, lui, est le nôtre et n'est pas touché. Pour `textContent`, une
+ * boîte de dialogue ou le terminal, où rien n'est interprété : `tTexte`.
+ */
+export function t(cle: string, vars?: Record<string, string | number>): string {
+  return traduire(cle, vars, (v) => v.replace(/[&<>"']/g, (c) => ECHAPPEMENTS[c]));
+}
+
+/**
+ * Le texte traduit, valeurs telles quelles : pour `textContent`, les boîtes de
+ * dialogue, les notifications et le terminal, où un « &amp; » se verrait. Jamais
+ * dans un puits HTML : la garde `scripts/tests/i18n-html-echappe.test.mjs` le
+ * refuse (#192).
+ */
+export function tTexte(cle: string, vars?: Record<string, string | number>): string {
+  return traduire(cle, vars, (v) => v);
 }
 
 /** Remplace le premier nœud de texte porteur de lettres d'un élément, en

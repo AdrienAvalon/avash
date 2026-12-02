@@ -6,7 +6,7 @@ import { effectuerCollage } from "./collage";
 import { avecReessais } from "./collage-rdp";
 import { readText as lirePressePapiers, writeText as ecrirePressePapiers } from "@tauri-apps/plugin-clipboard-manager";
 import { $ } from "./etat";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 // Focus différé de 30 ms, le temps que la modale s'affiche, et annulé si elle
 // se referme avant : sinon le focus partait vers un champ déjà caché, et sous
@@ -104,7 +104,7 @@ export function collerDansTerminal(term: Pick<Terminal, "paste" | "focus">, text
     coller: (t) => term.paste(t),
     confirmer: (n) =>
       askConfirm(
-        t(n > 1 ? "collage-question-pluriel" : "collage-question", { n }) + "\n\n" + t("collage-avertissement"),
+        tTexte(n > 1 ? "collage-question-pluriel" : "collage-question", { n }) + "\n\n" + t("collage-avertissement"),
         { ok: t("coller"), danger: true },
       ),
   }).finally(() => term.focus());

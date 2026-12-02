@@ -7,7 +7,7 @@ import { $, state } from "./etat";
 import { askConfirm } from "./dialogues";
 import { focusSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 // ---------- Snippets ----------
 
@@ -59,7 +59,7 @@ function renderSnippets() {
       b.className = "svar";
       // Pluriel par clé, jamais par concaténation : sinon l'anglais héritait
       // du « s » posé sur la forme française (audit du 7 septembre 2026).
-      b.textContent = t(nVars > 1 ? "snippets-var-n" : "snippets-var-1", { n: nVars });
+      b.textContent = tTexte(nVars > 1 ? "snippets-var-n" : "snippets-var-1", { n: nVars });
       row.querySelector(".sname")!.appendChild(b);
     }
     row.querySelector(".scmd")!.textContent = snippetPreview(sn.command);
@@ -86,7 +86,7 @@ function snippetFormReset() {
 function snippetSyncVars() {
   const vars = snippetVars(($("sn-command") as HTMLTextAreaElement).value);
   $("sn-vars").textContent = vars.length
-    ? t("snippets-variables", { liste: vars.map((v) => `{{${v}}}`).join(", ") })
+    ? tTexte("snippets-variables", { liste: vars.map((v) => `{{${v}}}`).join(", ") })
     : "";
 }
 
@@ -95,7 +95,7 @@ function snippetEdit(sn: Snippet) {
   ($("sn-name") as HTMLInputElement).value = sn.name;
   ($("sn-command") as HTMLTextAreaElement).value = sn.command;
   ($("sn-run") as HTMLInputElement).checked = sn.run;
-  $("snippet-form-title").textContent = t("snippets-modifier-titre", { nom: sn.name });
+  $("snippet-form-title").textContent = tTexte("snippets-modifier-titre", { nom: sn.name });
   $("sn-submit").textContent = t("enregistrer-les-modifications");
   $("sn-reset").hidden = false;
   ($("snippet-block") as HTMLDetailsElement).open = true;
@@ -104,12 +104,12 @@ function snippetEdit(sn: Snippet) {
 }
 
 async function snippetDelete(sn: Snippet) {
-  if (!(await askConfirm(t("snippets-supprimer-question", { nom: sn.name })))) return;
+  if (!(await askConfirm(tTexte("snippets-supprimer-question", { nom: sn.name })))) return;
   try {
     await invoke("snippet_delete", { id: sn.id });
     await snippetsRefresh();
   } catch (e) {
-    notifyErreur(t("suppression-impossible", { e: String(e) }));
+    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
   }
 }
 
@@ -271,7 +271,7 @@ $("send-form").addEventListener("submit", async (e) => {
     $("send-modal").classList.remove("open");
     snippetsClose();
     if (res.etat === "partiel") {
-      notify(t("snippets-envoye-partiel", { n: res.n, total: res.total }), "info");
+      notify(tTexte("snippets-envoye-partiel", { n: res.n, total: res.total }), "info");
     }
     // Retour à la première cible ENCORE VIVANTE, pas `ids[0]` : l'utilisateur a
     // pu fermer cet onglet à la main pendant la saisie (closeSession fait

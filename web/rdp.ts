@@ -10,7 +10,7 @@ import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, FileCollage, LECTUR
 import { LecteurAudio } from "./audio";
 import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
-import { langue } from "./i18n";
+import { langue, tTexte } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 import { ToucheTenues } from "./touches-tenues";
 import { $, type RdpHostT, state } from "./etat";
@@ -158,7 +158,7 @@ function appliquerPressePapiers(texte: string): void {
   lastClipText = texte; // ne pas le renvoyer aussitôt au distant
   avecReessais(() => clipWriteText(texte)).catch((e: unknown) => {
     // Plus silencieux : c'était l'un des « parfois ça ne colle pas ».
-    notifyErreur(t("clip-ecriture-impossible", { e: String(e) }));
+    notifyErreur(tTexte("clip-ecriture-impossible", { e: String(e) }));
   });
 }
 
@@ -263,7 +263,7 @@ export async function choisirEtOffrirFichiers(): Promise<void> {
   try {
     choisis = await invoke<string[]>("choisir_fichiers_locaux", { titre: t("rdp-fichiers-a-envoyer"), dossiers: false });
   } catch (e) {
-    notifyErreur(t("selecteur-indisponible", { e: String(e) }));
+    notifyErreur(tTexte("selecteur-indisponible", { e: String(e) }));
     return;
   }
   if (choisis.length === 0) return;
@@ -275,16 +275,16 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
   const s = rdpSessions.get(id);
   if (!s) return;
   if (b.sens === "offre") {
-    if (b.erreurs.length) notifyErreur(t("rdp-fichiers-offre-impossible", { e: b.erreurs.join(" · ") }));
-    else notify(t("rdp-fichiers-offerts", { n: b.fichiers, taille: humanSize(b.octets, langue()) }), "succes");
+    if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-offre-impossible", { e: b.erreurs.join(" · ") }));
+    else notify(tTexte("rdp-fichiers-offerts", { n: b.fichiers, taille: humanSize(b.octets, langue()) }), "succes");
     return;
   }
   s.reception = false;
   s.fichiers = null;
   if (s.badge) { s.badge.hidden = true; s.badge.classList.remove("en-cours"); }
-  if (b.erreurs.length) notifyErreur(t("rdp-fichiers-erreurs", { e: b.erreurs.join(" · ") }));
+  if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-erreurs", { e: b.erreurs.join(" · ") }));
   const ouvrir = await askConfirm(
-    `${t("rdp-fichiers-recus-titre", { n: b.fichiers })}\n\n${t("rdp-fichiers-recus-detail", { taille: humanSize(b.octets, langue()), dossier: b.dossier ?? "" })}`,
+    `${tTexte("rdp-fichiers-recus-titre", { n: b.fichiers })}\n\n${tTexte("rdp-fichiers-recus-detail", { taille: humanSize(b.octets, langue()), dossier: b.dossier ?? "" })}`,
     { ok: t("rdp-ouvrir-dossier"), danger: false },
   );
   if (ouvrir && b.dossier) await invoke("rdp_ouvrir_dossier", { chemin: b.dossier }).catch((e) => notifyErreur(String(e)));
@@ -455,7 +455,7 @@ export async function openRdp(cible: RdpTarget) {
   rdpSessions.set(id, { canvas, tab, ws: null, etat: "connecting", hostId: cible.hostId, target: cible, badge, fichiers: null });
   majMemoireOnglets();
   state.active = id;
-  montrerConnexion(id, t("connexion-a", { cible: libelle }));
+  montrerConnexion(id, tTexte("connexion-a", { cible: libelle }));
   if (cible.hostId) rafraichirLignes([`rdp:${cible.hostId}`]);
 
   tab.addEventListener("click", () => focusRdp(id));
@@ -838,7 +838,7 @@ export async function openRdp(cible: RdpTarget) {
           s.fichiers = f;
           s.reception = false;
           badge.classList.remove("en-cours");
-          badge.textContent = t(f.fichiers.length === 1 && !f.fichiers[0].dossier ? "rdp-fichier-copie" : "rdp-fichiers-copies", { n: f.fichiers.length, taille: humanSize(f.octets, langue()) });
+          badge.textContent = tTexte(f.fichiers.length === 1 && !f.fichiers[0].dossier ? "rdp-fichier-copie" : "rdp-fichiers-copies", { n: f.fichiers.length, taille: humanSize(f.octets, langue()) });
           badge.hidden = false;
           break;
         }
@@ -846,7 +846,7 @@ export async function openRdp(cible: RdpTarget) {
           // La progression d'une réception ; le nom, venu du distant, est borné.
           const p = tr.progression;
           badge.classList.add("en-cours");
-          badge.textContent = t("rdp-fichiers-en-cours", { fichier: p.fichier, fait: humanSize(p.fait, langue()), total: humanSize(p.total, langue()), termines: p.termines, nombre: p.nombre });
+          badge.textContent = tTexte("rdp-fichiers-en-cours", { fichier: p.fichier, fait: humanSize(p.fait, langue()), total: humanSize(p.total, langue()), termines: p.termines, nombre: p.nombre });
           badge.hidden = false;
           break;
         }
@@ -932,7 +932,7 @@ export async function openRdp(cible: RdpTarget) {
       return;
     }
     poserEtat(id, "closed");
-    notify(t("rdp-connexion-impossible", { e: String(e) }), "erreur");
+    notify(tTexte("rdp-connexion-impossible", { e: String(e) }), "erreur");
     void showRdpClosed(id); // proposer de réessayer
   }
   focusRdp(id);
@@ -1305,7 +1305,7 @@ export async function connectRdpSaved(h: RdpHostT) {
       // (audit du 12 septembre 2026, C-SIL-6).
       const memorise = await invoke("rdp_password_save", { host: h.host, port: h.port, user: h.user, password: pw, protocole })
         .then(() => true, (e) => {
-          notifyErreur(t("memorisation-impossible", { e: String(e) }));
+          notifyErreur(tTexte("memorisation-impossible", { e: String(e) }));
           return false;
         });
       // Une fois au trousseau, le secret n'a plus aucune raison de continuer sa
@@ -1347,11 +1347,11 @@ $("rdp-context").addEventListener("click", async (e) => {
   else if (act === "forget") {
     // cf. le volet SSH : une action muette ne se distingue pas d'un clic raté.
     await invoke("rdp_password_forget", { host: h.host, port: h.port, user: h.user, protocole: protocoleDe(h) })
-      .then(() => notify(t("hote-mdp-oublie", { alias: h.name }), "succes"))
-      .catch((err) => notifyErreur(t("hote-mdp-non-oublie", { e: String(err) })));
+      .then(() => notify(tTexte("hote-mdp-oublie", { alias: h.name }), "succes"))
+      .catch((err) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(err) })));
   } else if (act === "delete") {
-    if (!(await askConfirm(t("rdp-supprimer-question", { nom: h.name })))) return;
-    await invoke("rdp_host_delete", { id: h.id }).catch((err) => notifyErreur(t("suppression-impossible", { e: String(err) })));
+    if (!(await askConfirm(tTexte("rdp-supprimer-question", { nom: h.name })))) return;
+    await invoke("rdp_host_delete", { id: h.id }).catch((err) => notifyErreur(tTexte("suppression-impossible", { e: String(err) })));
     await loadHosts();
   }
 });
@@ -1407,7 +1407,7 @@ export async function choisirDossierPartage(champ: HTMLInputElement) {
   try {
     choix = await invoke<string[]>("choisir_fichiers_locaux", { titre: t("dossier-partage-titre"), dossiers: true });
   } catch (e) {
-    notifyErreur(t("selecteur-indisponible", { e: String(e) }));
+    notifyErreur(tTexte("selecteur-indisponible", { e: String(e) }));
     return;
   }
   if (choix[0]) champ.value = choix[0];
@@ -1464,17 +1464,17 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
     // La fiche peut rester fermée : le bureau, lui, est bien sauvé.
     if (pw) {
       await invoke("rdp_password_save", { host, port, user, password: pw, protocole })
-        .catch((ex) => notifyErreur(t("memorisation-impossible", { e: String(ex) })));
+        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
       if (accountChanged) {
         await invoke("rdp_password_forget", { host: oldHost, port: oldPort, user: oldUser, protocole: oldProtocole })
-          .catch((ex) => notifyErreur(t("hote-mdp-non-oublie", { e: String(ex) })));
+          .catch((ex) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(ex) })));
       }
     } else if (accountChanged) {
       // Migration confiée au cœur : le secret n'a aucune raison de faire
       // l'aller-retour par l'interface pour changer de clé de trousseau. En cas
       // d'échec le mot de passe reste sous l'ancien compte — on le dit.
       await invoke("rdp_password_move", { oldHost, oldPort, oldUser, host, port, user, oldProtocole, protocole })
-        .catch((ex) => notifyErreur(t("rdp-mdp-non-deplace", { e: String(ex) })));
+        .catch((ex) => notifyErreur(tTexte("rdp-mdp-non-deplace", { e: String(ex) })));
     }
     closeEditRdp();
     await loadHosts();

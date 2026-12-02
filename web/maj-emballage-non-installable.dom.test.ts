@@ -34,7 +34,7 @@ vi.mock("./dialogues", () => ({ askConfirm }));
 vi.mock("./notifications", () => ({ notify, notifyErreur }));
 // t renvoie sa clé : on vérifie le contrôle de flux, pas la traduction (déjà
 // couverte par i18n.test.ts), et on évite les écouteurs câblés par i18n.
-vi.mock("./i18n", () => ({ t: (cle: string) => cle }));
+vi.mock("./i18n", () => ({ t: (cle: string) => cle, tTexte: (cle: string) => cle }));
 
 /** Le seul élément lu par maj.ts : la pastille de version qui porte le clic. */
 function monterDom() {

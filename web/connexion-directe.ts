@@ -6,7 +6,7 @@ import { loadHosts, openManualSession, openSerie } from "./main";
 import { choisirDossierPartage, openRdp } from "./rdp";
 import { askConfirm } from "./dialogues";
 import { isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 type PortSerie = { chemin: string; description: string };
 
@@ -44,7 +44,7 @@ async function listerPortsSerie(): Promise<void> {
     // l'utilisateur débranchait son adaptateur pour rien. Le chemin reste
     // saisissable à la main.
     liste.textContent = "";
-    $("m-serie-hint").textContent = t("serie-enumeration-impossible", { e: String(e) });
+    $("m-serie-hint").textContent = tTexte("serie-enumeration-impossible", { e: String(e) });
     return;
   }
   liste.textContent = "";
@@ -56,7 +56,7 @@ async function listerPortsSerie(): Promise<void> {
   }
   $("m-serie-hint").textContent = ports.length === 0
     ? t("serie-aucun-port")
-    : t("serie-ports-trouves", { n: ports.length });
+    : tTexte("serie-ports-trouves", { n: ports.length });
 }
 
 /** Le protocole choisi dans le formulaire. */
