@@ -173,6 +173,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   pour le même octet. Une seule fonction écrit désormais toutes les tailles,
   avec une décimale et la virgule en français ; le trafic des tunnels suit la
   langue de l'interface, et le site affiche lui aussi « Mio »/« MiB » (#183).
+- **Les dates courtes ont une année à quatre chiffres** : « 12/03/2026 » en
+  français dans le SFTP et les enregistrements, au lieu de « 12/03/26 », seule
+  année abrégée de l'interface. L'anglais garde la forme ISO « 2026-03-12 »
+  (#184).
 
 ## [0.18.2] - 2026-12-02
 

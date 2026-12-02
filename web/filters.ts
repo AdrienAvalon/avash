@@ -461,7 +461,9 @@ export function sortSftpEntries(entries: SftpEntry[]): SftpEntry[] {
   );
 }
 
-/** Date courte : aujourd'hui → « 14:07 », sinon « 12/03/26 ». */
+/** Date courte : aujourd'hui → « 14:07 », sinon « 12/03/2026 » (en anglais,
+ *  « 2026-03-12 »). L'année a quatre chiffres (#184) : sur deux, elle était la
+ *  seule abrégée de l'interface. */
 export function shortDate(epochSec: number | null, now = new Date(), langue: "fr" | "en" = "fr"): string {
   if (!epochSec) return "";
   const d = new Date(epochSec * 1000);
@@ -470,7 +472,7 @@ export function shortDate(epochSec: number | null, now = new Date(), langue: "fr
   if (sameDay) return `${two(d.getHours())}:${two(d.getMinutes())}`;
   // En anglais, la forme ISO : « 03/12 » se lirait dans les deux sens.
   if (langue === "en") return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
-  return `${two(d.getDate())}/${two(d.getMonth() + 1)}/${two(d.getFullYear() % 100)}`;
+  return `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()}`;
 }
 
 /** Cite un chemin pour un shell POSIX : `'a b'` , apostrophe echappee. */

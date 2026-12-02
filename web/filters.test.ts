@@ -369,7 +369,7 @@ describe("shortDate", () => {
     const today = new Date(2026, 7, 29, 14, 7).getTime() / 1000;
     expect(shortDate(today, now)).toBe("14:07");
     const old = new Date(2026, 2, 12, 9, 0).getTime() / 1000;
-    expect(shortDate(old, now)).toBe("12/03/26");
+    expect(shortDate(old, now)).toBe("12/03/2026");
     expect(shortDate(null, now)).toBe("");
   });
 });
@@ -738,10 +738,13 @@ describe("tailles et dates selon la langue", () => {
     expect(humanSize(1024 * 1024 - 100, "en")).toBe("1023.9 KiB");
   });
 
-  it("shortDate garde jj/mm/aa en français et passe en ISO en anglais", () => {
+  it("shortDate écrit jj/mm/aaaa en français et passe en ISO en anglais (#184)", () => {
+    // L'année sur deux chiffres (« 12/03/26 ») était la seule de l'interface :
+    // audit UX du 2 décembre 2026. Décision du mainteneur : quatre chiffres.
     const now = new Date(2026, 8, 2, 12, 0, 0);
     const hier = Math.floor(new Date(2026, 2, 12, 9, 30).getTime() / 1000);
-    expect(shortDate(hier, now)).toBe("12/03/26");
+    expect(shortDate(hier, now)).toBe("12/03/2026");
+    expect(shortDate(Math.floor(new Date(2009, 0, 5, 9, 30).getTime() / 1000), now)).toBe("05/01/2009");
     expect(shortDate(hier, now, "en")).toBe("2026-03-12");
     const aujourdhui = Math.floor(new Date(2026, 8, 2, 14, 7).getTime() / 1000);
     expect(shortDate(aujourdhui, now, "en")).toBe("14:07");
