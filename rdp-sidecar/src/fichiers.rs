@@ -2325,6 +2325,44 @@ mod tests_bornes_reception {
         let _ = std::fs::remove_dir_all(&racine);
     }
 
+    /// Relecture adverse du 2 décembre 2026, tour 2 (m6) : la ligne
+    /// `FICHIERS <json>` est écrite ici et relue par l'interface
+    /// (`rdp_reception::lot_depuis_ligne`). Une fixture commune, générée par
+    /// ce test avec des noms hostiles (guillemets, barre oblique inverse,
+    /// U+2028, 260 caractères), garde les deux côtés d'accord : ce test
+    /// échoue si la ligne change sans que la fixture suive, celui de
+    /// l'interface si elle ne se relit plus. `AVASH_REGENERER_FIXTURES=1`
+    /// la réécrit.
+    #[test]
+    fn la_ligne_d_un_lot_hostile_reste_celle_de_la_fixture_commune() {
+        let liste = vec![
+            fichier("guillemets \"x\".txt", 1),
+            fichier("barre\\inverse.txt", 2),
+            fichier("sep\u{2028}ligne.txt", 3),
+            fichier(&"n".repeat(260), 4),
+            fichier(".bashrc", 5),
+        ];
+        let distants = super::Distants {
+            empreinte: super::empreinte_liste(&liste),
+            liste,
+            data_id: None,
+            lot: 42,
+        };
+        let ligne = super::ligne_lot(&distants);
+        let chemin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/avash-ui/tests/fixtures/lot-fichiers-hostile.txt");
+        if std::env::var_os("AVASH_REGENERER_FIXTURES").is_some() {
+            std::fs::write(&chemin, format!("{ligne}\n")).unwrap();
+        }
+        let fixture = std::fs::read_to_string(&chemin).expect("fixture commune absente");
+        assert_eq!(
+            fixture.trim_end_matches('\n'),
+            ligne,
+            "la fixture ne suit plus `ligne_lot`"
+        );
+        assert!(!ligne.contains('\n'), "une seule ligne");
+    }
+
     /// Relecture adverse du 2 décembre 2026, tour 2 (m3) : quand le distant
     /// change son presse-papiers, la liste en attente devient caduque ; un
     /// accord en attente pour elle est oublié, et le parent en est prévenu
