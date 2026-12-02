@@ -20,7 +20,12 @@ pub struct TunnelStore {
     /// survivaient, invisibles de l'interface. Symétriquement, un arrêt demandé
     /// pendant la connexion ne trouvait rien à retirer, et le tunnel s'installait
     /// quand même. C'est le défaut déjà corrigé pour les sessions SSH.
-    pub en_cours: Mutex<std::collections::HashSet<String>>,
+    ///
+    /// `en_cours` porte, pour chaque identifiant, la génération de la dernière
+    /// ouverture inscrite (relecture adverse du ticket #165) : deux « relancer »
+    /// peuvent être en vol à la fois, et l'échec du premier ne doit pas effacer
+    /// le second.
+    pub en_cours: Mutex<HashMap<String, u64>>,
     pub annules: Mutex<std::collections::HashSet<String>>,
 }
 
@@ -105,18 +110,54 @@ pub async fn tunnel_def_delete(
 /// abandon de la commande compris. Le chemin réussi la désarme sous le verrou
 /// où il retire lui-même l'identifiant, pour ne pas effacer, en sortant,
 /// l'ouverture d'un « relancer » arrivé entre-temps.
-struct OuvertureEnCours<'a> {
+pub(crate) struct OuvertureEnCours<'a> {
     store: &'a TunnelStore,
     id: &'a str,
+    generation: u64,
     en_vol: bool,
+}
+
+/// Générations des ouvertures de tunnel, uniques sur toute la vie du processus.
+static GENERATION_OUVERTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl<'a> OuvertureEnCours<'a> {
+    /// Inscrit une ouverture neuve, qui devient la dernière pour `id` ;
+    /// l'annulation d'une ouverture précédente ne la vise pas. À appeler sous
+    /// le verrou `inner` quand l'appelant le tient (ordre des verrous : `inner`,
+    /// `en_cours`, `annules`).
+    pub(crate) fn inscrire(store: &'a TunnelStore, id: &'a str) -> Self {
+        let generation = GENERATION_OUVERTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        store.en_cours.verrou().insert(id.to_owned(), generation);
+        store.annules.verrou().remove(id);
+        Self {
+            store,
+            id,
+            generation,
+            en_vol: true,
+        }
+    }
+
+    /// Clôt l'ouverture (l'appelant tient `inner`) : si elle est la dernière
+    /// inscrite, retire l'identifiant et consomme l'annulation ; sinon, une
+    /// ouverture plus récente reste en vol et garde les deux. Rend `true` si
+    /// un arrêt a été demandé pendant l'ouverture.
+    fn clore(&mut self) -> bool {
+        self.en_vol = false;
+        let mut en_cours = self.store.en_cours.verrou();
+        if en_cours.get(self.id) == Some(&self.generation) {
+            en_cours.remove(self.id);
+            self.store.annules.verrou().remove(self.id)
+        } else {
+            self.store.annules.verrou().contains(self.id)
+        }
+    }
 }
 
 impl Drop for OuvertureEnCours<'_> {
     fn drop(&mut self) {
         if self.en_vol {
             let _inner = self.store.inner.verrou();
-            self.store.en_cours.verrou().remove(self.id);
-            self.store.annules.verrou().remove(self.id);
+            self.clore();
         }
     }
 }
@@ -149,18 +190,12 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     target.override_password(password);
     // Un tunnel deja ouvert (ou mort) sous cet id est remplace : c'est le
     // geste « relancer » de l'interface.
-    let previous = {
-        let mut inner = tunnels.inner.verrou();
-        tunnels.en_cours.verrou().insert(id.clone());
-        tunnels.annules.verrou().remove(&id);
-        inner.remove(&id)
-    };
     // Tout chemin qui sort sans installer le tunnel (connexion ou ouverture en
     // échec, commande abandonnée) retire l'ouverture en vol (ticket #165).
-    let mut ouverture = OuvertureEnCours {
-        store: &tunnels,
-        id: &id,
-        en_vol: true,
+    let (mut ouverture, previous) = {
+        let mut inner = tunnels.inner.verrou();
+        let ouverture = OuvertureEnCours::inscrire(&tunnels, &id);
+        (ouverture, inner.remove(&id))
     };
     if let Some(t) = previous {
         t.close().await;
@@ -181,9 +216,7 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     // évincé — deux « relancer » simultanés — est fermé, pas seulement lâché.
     let evince = {
         let mut inner = tunnels.inner.verrou();
-        tunnels.en_cours.verrou().remove(&id);
-        ouverture.en_vol = false;
-        if tunnels.annules.verrou().remove(&id) {
+        if ouverture.clore() {
             Some(tunnel) // arrêté entre-temps : à fermer, pas à installer
         } else {
             inner.insert(id.clone(), tunnel)
@@ -207,7 +240,7 @@ pub async fn tunnel_stop(tunnels: tauri::State<'_, TunnelStore>, id: String) -> 
         // Rien à retirer alors qu'une ouverture est en cours : on note l'arrêt
         // pour que `tunnel_start` le voie en arrivant, au lieu d'installer un
         // tunnel que l'utilisateur vient d'arrêter.
-        if t.is_none() && tunnels.en_cours.verrou().contains(&id) {
+        if t.is_none() && tunnels.en_cours.verrou().contains_key(&id) {
             tunnels.annules.verrou().insert(id.clone());
         }
         t

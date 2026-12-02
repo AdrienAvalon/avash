@@ -2416,12 +2416,36 @@ async fn la_progression_n_emet_qu_un_evenement_par_80_ms_et_toujours_le_dernier(
 async fn arreter_un_tunnel_pendant_son_ouverture_note_l_annulation() {
     let app = app_de_test();
     let tunnels = || app.state::<TunnelStore>();
-    tunnels().en_cours.lock().unwrap().insert("t".into());
+    tunnels().en_cours.lock().unwrap().insert("t".into(), 1);
     tunnel_stop(tunnels(), "t".into()).await.unwrap();
     tunnel_stop(tunnels(), "u".into()).await.unwrap();
     let annules = tunnels().annules.lock().unwrap().clone();
     assert!(annules.contains("t"));
     assert!(!annules.contains("u"));
+}
+
+/// Relecture adverse du ticket #165 : deux « relancer » en vol sur le même
+/// tunnel. L'échec du premier retirait l'identifiant de `en_cours` alors que
+/// le second s'ouvrait encore : un arrêt demandé ensuite ne trouvait plus
+/// d'ouverture en vol et n'était pas noté, et le second s'installait contre
+/// la volonté de l'utilisateur. Chaque ouverture porte sa génération ; seule
+/// la dernière inscrite retire l'identifiant et l'annulation.
+#[tokio::test]
+async fn l_echec_d_une_ouverture_ne_retire_pas_celle_qui_la_suit() {
+    let app = app_de_test();
+    let tunnels = || app.state::<TunnelStore>();
+    let store = tunnels();
+    let premiere = OuvertureEnCours::inscrire(&store, "t");
+    let seconde = OuvertureEnCours::inscrire(&store, "t");
+    drop(premiere); // échec de la première, la seconde encore en vol
+    tunnel_stop(tunnels(), "t".into()).await.unwrap();
+    assert!(
+        tunnels().annules.lock().unwrap().contains("t"),
+        "l'arrêt doit viser la seconde ouverture, toujours en vol"
+    );
+    drop(seconde); // la seconde échoue à son tour : plus rien en vol
+    assert!(tunnels().en_cours.lock().unwrap().is_empty());
+    assert!(tunnels().annules.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
