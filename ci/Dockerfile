@@ -21,12 +21,13 @@ FROM rust:1-bookworm@sha256:9a73a5088750b4c95158ab26629c854c3d6fc4b173cb7bc8079a
 # Paquets système : Tauri (WebKitGTK, GTK, indicateur, rsvg, patchelf), le
 # pilote WebDriver et Xvfb pour la suite bout en bout, sshd et openssl pour ses
 # serveurs locaux, Opus et CMake pour le serveur RDP de test, Python et ses
-# bibliothèques pour la conformité RDP.
+# bibliothèques pour la conformité RDP, `puttygen` (putty-tools) pour les tests
+# de conversion des clés .ppk (ticket #161).
 RUN apt-get update -qq \
  && apt-get install -y -qq \
       libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
       webkit2gtk-driver xvfb socat openssh-server openssl libopus-dev cmake \
-      python3 python3-numpy python3-pil python3-websockets \
+      python3 python3-numpy python3-pil python3-websockets putty-tools \
       ca-certificates curl gnupg >/dev/null 2>&1 \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/sshd
