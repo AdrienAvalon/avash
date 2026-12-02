@@ -28,6 +28,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   changement. Seul le séparateur rendu orphelin par le bloc retiré part
   désormais ; le reste du fichier est réécrit à l'octet près, en LF comme en
   CRLF.
+- **Sécurité : deux comptes SSH ne partagent plus une entrée du trousseau**
+  (#149). L'identifiant `user@hôte:port` était ambigu : l'utilisateur « a@b »
+  sur l'hôte « c » et l'utilisateur « a » sur l'hôte « b@c » partageaient le
+  même mot de passe mémorisé. Les identifiants deviennent `user@hôte:port/v2`,
+  `%`, `@`, `:`, `[` et `]` encodés en `%XX` (adresse IPv6 littérale
+  comprise). Un mot de passe mémorisé par une version précédente est relu et
+  déplacé automatiquement, sauf si son ancien identifiant était ambigu : il
+  est alors redemandé, plutôt que de risquer le secret d'un autre compte.
 
 ## [0.18.2] - 2026-12-02
 

@@ -177,8 +177,20 @@ système** via la crate `keyring` (voir `crates/avash/src/secrets.rs`) :
 - Trousseau sous macOS.
 
 Le déverrouillage, le chiffrement et la révocation sont délégués au système.
-Chaque entrée est identifiée de façon lisible (`user@hôte:port`), ce qui permet
-de la retrouver et de la révoquer à la main dans l'outil du système.
+Chaque entrée est identifiée de façon lisible (`user@hôte:port/v2`), ce qui
+permet de la retrouver et de la révoquer à la main dans l'outil du système.
+**Deux comptes distincts n'ont jamais le même identifiant** (ticket #149) :
+l'ancienne forme `user@hôte:port` se décodait de plusieurs façons, si bien que
+l'utilisateur « a@b » sur l'hôte « c » et l'utilisateur « a » sur l'hôte
+« b@c » partageaient une entrée, donc un mot de passe. Les caractères `%`, `@`,
+`:`, `[` et `]` de l'utilisateur et de l'hôte sont désormais encodés en `%XX`
+(une adresse IPv6 littérale reste ainsi sans ambiguïté), et le suffixe `/v2`
+empêche toute confusion avec une entrée des versions précédentes ou d'un
+bureau distant (`rdp:…`, `vnc:…`), qui finissent toutes par `:port`. Une
+ancienne entrée n'est relue, puis déplacée sous le nouvel identifiant (écrite
+d'abord, oubliée ensuite), que si elle n'a qu'une lecture possible
+(utilisateur sans `@` ni `:`, hôte sans `@`) ; une entrée ambiguë n'est jamais
+relue, et « oublier le mot de passe » emporte aussi l'ancienne.
 Les mots de passe que vous **tapez** dans un terminal entrent dans le journal
 des sessions, chiffrés (voir « Le journal des sessions » plus bas).
 
