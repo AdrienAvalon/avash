@@ -138,12 +138,6 @@ windows-sys = { version = "0.61", features = [
 # que celle que `keyring` tire déjà : rien de nouveau dans le graphe.
 keyring-core = "1.1"
 
-# `O_NOFOLLOW` pour créer une clé (privée ou `.pub`) sans jamais suivre un lien
-# symbolique (ticket #150). Constante seulement, aucun appel FFI ; libc est déjà
-# dans l'arbre (tokio, mio, getrandom…) : rien de nouveau dans le graphe.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [dev-dependencies]
 # Auto-dépendance : les tests d'intégration (`tests/integration.rs`) et les
 # tests unitaires reçoivent ainsi la fonctionnalité `outils-de-test`, donc le
