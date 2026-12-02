@@ -9,11 +9,5 @@
 #
 # Format : un identifiant GHSA en début de ligne, le reste est commentaire.
 
-# GHSA-vfj7-8cjw-p6xm — braces, épuisement de pile par des motifs très
-# imbriqués (high, publié le 2026-09-18). Toutes les versions touchées, aucun
-# correctif (dernière version 3.0.3, mai 2024). N'arrive que par l'outillage
-# de développement : stylelint (web/, lint des feuilles de style du dépôt) et
-# mocha/chokidar (e2e/), qui ne développent que nos propres motifs de
-# fichiers, jamais une entrée venue de l'extérieur, et ne partent pas avec
-# l'application (le front livré est le bundle Vite). Accepté le 2026-10-06.
-GHSA-vfj7-8cjw-p6xm
+# (vide) GHSA-vfj7-8cjw-p6xm (braces), accepté le 2026-10-06, a été retiré le
+# 2026-12-02 : l'audit ne le signale plus dans aucun des deux arbres.
