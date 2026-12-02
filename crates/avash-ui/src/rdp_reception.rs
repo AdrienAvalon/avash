@@ -138,18 +138,64 @@ fn a_nous_seul(_m: &std::fs::Metadata) -> bool {
     true
 }
 
-/// Le dossier sous lequel `Avash` vit ne laisse-t-il pas d'autres comptes
-/// renommer ce qu'il contient ? Inscriptible par le groupe ou les autres, il
-/// doit porter le bit collant (comme `/tmp`).
+/// Le propriétaire et le mode d'un dossier, tels que [`ancetres_surs`] les juge.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Droits {
+    pub(crate) uid: u32,
+    pub(crate) mode: u32,
+}
+
+/// `chemin` (sans lien) et chacun de ses ancêtres jusqu'à la racine sont-ils
+/// à `moi` ou à root, et, s'ils sont inscriptibles par le groupe ou les
+/// autres, protégés par le bit collant ? Un dossier illisible fait refuser.
+///
+/// Constat de sécurité du tour 2 sur M1 : la base n'était jugée que sur ses
+/// droits, sans son propriétaire, et ses ancêtres pas du tout. `lire` est
+/// injectée pour que les tests simulent d'autres propriétaires.
+pub(crate) fn ancetres_surs(
+    chemin: &Path,
+    moi: u32,
+    lire: &dyn Fn(&Path) -> Option<Droits>,
+) -> Result<(), String> {
+    for p in chemin.ancestors() {
+        let d =
+            lire(p).ok_or_else(|| format!("{} est illisible : réception refusée.", p.display()))?;
+        if d.uid != moi && d.uid != 0 {
+            return Err(format!(
+                "{} appartient à un autre compte : réception refusée.",
+                p.display()
+            ));
+        }
+        if d.mode & 0o022 != 0 && d.mode & 0o1000 == 0 {
+            return Err(format!(
+                "{} est modifiable par d'autres comptes sans protection : réception refusée.",
+                p.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`ancetres_surs`] sur le disque, pour l'utilisateur effectif.
 #[cfg(unix)]
-fn base_sans_echange(m: &std::fs::Metadata) -> bool {
+fn verifier_ancetres(chemin: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
-    m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0
+    // SAFETY: geteuid n'a ni argument ni précondition et ne peut pas échouer.
+    let moi = unsafe { libc::geteuid() };
+    ancetres_surs(chemin, moi, &|p| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .map(|m| Droits {
+                uid: m.uid(),
+                mode: m.mode(),
+            })
+    })
 }
 
 #[cfg(not(unix))]
-fn base_sans_echange(_m: &std::fs::Metadata) -> bool {
-    true
+fn verifier_ancetres(_chemin: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 /// Crée `chemin` (et ses parents manquants) en 0700 sous Unix ; un dossier
@@ -185,17 +231,13 @@ pub(crate) fn creer_dossier_de_lot(
             racine.display()
         ));
     }
-    // Le dossier des téléchargements lui-même : modifiable par d'autres
-    // comptes sans bit collant, ils pourraient renommer `Avash` et le
-    // remplacer par un lien.
-    let base_sure =
-        std::fs::symlink_metadata(base).is_ok_and(|m| m.is_dir() && base_sans_echange(&m));
-    if !base_sure {
-        return Err(format!(
-            "{} est modifiable par d'autres comptes sans protection : réception refusée.",
-            base.display()
-        ));
-    }
+    // Le dossier des téléchargements et chacun de ses ancêtres, liens
+    // résolus : à nous ou à root, et protégés (bit collant) s'ils sont
+    // inscriptibles par d'autres comptes ; sinon un autre compte pourrait
+    // renommer `Avash` ou un ancêtre et y substituer un lien.
+    let reelle =
+        std::fs::canonicalize(base).map_err(|e| format!("Lecture de {} : {e}", base.display()))?;
+    verifier_ancetres(&reelle)?;
     let nom = format!(
         "{}-{}",
         composant_d_hote(hote),
@@ -464,6 +506,60 @@ mod tests {
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o1777)).unwrap();
         assert!(super::creer_dossier_de_lot(&base, "h", 0).is_ok());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Constat de sécurité du tour 2 sur M1 : la base n'était jugée que sur
+    /// ses droits, pas sur son propriétaire, et ses ancêtres pas du tout. Une
+    /// base (ou un ancêtre) à un autre compte que nous ou root est refusée ;
+    /// un ancêtre inscriptible par d'autres doit porter le bit collant. Le
+    /// propriétaire est simulé par une fonction de lecture injectée.
+    #[cfg(unix)]
+    #[test]
+    fn la_base_et_ses_ancetres_sont_a_nous_ou_a_root() {
+        use super::{ancetres_surs, Droits};
+        let moi = 1000;
+        let table = |pairs: &'static [(&'static str, u32, u32)]| {
+            move |p: &std::path::Path| {
+                pairs
+                    .iter()
+                    .find(|(c, _, _)| std::path::Path::new(c) == p)
+                    .map(|(_, uid, mode)| Droits {
+                        uid: *uid,
+                        mode: *mode,
+                    })
+            }
+        };
+        // `/tmp` collant à root, nos `Downloads` : accepté.
+        let ok = table(&[
+            ("/", 0, 0o755),
+            ("/tmp", 0, 0o1777),
+            ("/tmp/d", 1000, 0o700),
+        ]);
+        assert!(ancetres_surs(std::path::Path::new("/tmp/d"), moi, &ok).is_ok());
+        assert!(ancetres_surs(std::path::Path::new("/tmp"), moi, &ok).is_ok());
+        // La base à un autre compte : refusée.
+        let autre = table(&[
+            ("/", 0, 0o755),
+            ("/tmp", 0, 0o1777),
+            ("/tmp/d", 1234, 0o700),
+        ]);
+        assert!(ancetres_surs(std::path::Path::new("/tmp/d"), moi, &autre).is_err());
+        // Un ancêtre à un autre compte, ou inscriptible sans bit collant : refusé.
+        let ancetre = table(&[
+            ("/", 0, 0o755),
+            ("/partage", 1234, 0o755),
+            ("/partage/d", 1000, 0o700),
+        ]);
+        assert!(ancetres_surs(std::path::Path::new("/partage/d"), moi, &ancetre).is_err());
+        let ouvert = table(&[
+            ("/", 0, 0o755),
+            ("/partage", 0, 0o777),
+            ("/partage/d", 1000, 0o700),
+        ]);
+        assert!(ancetres_surs(std::path::Path::new("/partage/d"), moi, &ouvert).is_err());
+        // Un ancêtre illisible : refusé (on ferme).
+        let trou = table(&[("/", 0, 0o755), ("/tmp/d", 1000, 0o700)]);
+        assert!(ancetres_surs(std::path::Path::new("/tmp/d"), moi, &trou).is_err());
     }
 
     #[test]
