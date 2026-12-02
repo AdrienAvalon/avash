@@ -7,6 +7,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Bureau distant : énumérer un gros dossier ne charge plus tout en mémoire.** L'Explorateur qui parcourt un dossier partagé de centaines de milliers d'entrées faisait retenir un instantané complet (noms et métadonnées, trié) jusqu'à la fin de l'énumération, pour chaque motif demandé, sur le seul fil du lecteur. Le dossier se lit désormais paresseusement, une entrée à la fois ; l'ordre du répertoire remplace le tri, que l'Explorateur refait de toute façon.
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté

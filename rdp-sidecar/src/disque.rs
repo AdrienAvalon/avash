@@ -229,8 +229,57 @@ struct Ouvert {
     /// `FileDispositionInformation` : à supprimer quand le serveur fermera.
     supprimer: bool,
     /// Énumération en cours (`IRP_MN_QUERY_DIRECTORY`), entrée par entrée.
-    entrees: Vec<Entree>,
-    position: usize,
+    /// Revue de la session 7a : l'instantané exhaustif (toutes les entrées
+    /// et leurs métadonnées, collectées puis triées d'un bloc) retenait
+    /// des centaines de Mo sur un gros dossier, pour chaque motif de
+    /// l'Explorateur, jusqu'à épuisement ou fermeture ; ici, le dossier se
+    /// lit paresseusement et une entrée à la fois.
+    enumeration: Option<Enumeration>,
+}
+
+/// Une énumération de dossier en cours : son motif, les entrées spéciales
+/// `.` et `..` pas encore servies, la première entrée tirée dès la requête
+/// initiale (elle seule dit si la liste est vide, `NO_SUCH_FILE`), et la
+/// lecture paresseuse du répertoire.
+struct Enumeration {
+    motif: Vec<char>,
+    meta_dossier: std::fs::Metadata,
+    speciales: std::collections::VecDeque<String>,
+    premiere: Option<Entree>,
+    lecture: std::fs::ReadDir,
+}
+
+impl Enumeration {
+    /// La prochaine entrée qui correspond au motif, ou `None` : les entrées
+    /// spéciales d'abord, puis le dossier lu paresseusement, une entrée à la
+    /// fois. Seuls fichiers réguliers et dossiers sont exposés (audit du
+    /// 7 septembre 2026 : cohérence avec `preparer_offre`, et le reste est
+    /// de toute façon refusé à l'ouverture par `ouvrir`). L'ordre est celui
+    /// du répertoire, pas un tri : NTFS n'en donne pas non plus, et
+    /// l'Explorateur retrie de son côté (revue de la session 7a, qui a
+    /// retiré l'instantané trié de toutes les entrées).
+    fn entree_suivante(&mut self) -> Option<Entree> {
+        if let Some(nom) = self.speciales.pop_front() {
+            return Some(Entree {
+                nom,
+                meta: self.meta_dossier.clone(),
+            });
+        }
+        while let Some(e) = self.lecture.next() {
+            let e = e.ok()?;
+            let nom = e.file_name().to_string_lossy().into_owned();
+            // `metadata` d'une entrée ne suit pas les liens.
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() && !meta.is_dir() {
+                continue;
+            }
+            if !correspond_en_minuscules(&self.motif, &nom) {
+                continue;
+            }
+            return Some(Entree { nom, meta });
+        }
+        None
+    }
 }
 
 /// Une entrée d'énumération, métadonnées déjà lues.
@@ -426,8 +475,7 @@ impl Lecteur {
                     fichier: None,
                     repertoire: true,
                     supprimer: false,
-                    entrees: Vec::new(),
-                    position: 0,
+                    enumeration: None,
                 }),
                 information,
             ));
@@ -529,8 +577,7 @@ impl Lecteur {
                 fichier: Some(fichier),
                 repertoire: false,
                 supprimer: false,
-                entrees: Vec::new(),
-                position: 0,
+                enumeration: None,
             }),
             information,
         ))
@@ -736,50 +783,44 @@ impl Lecteur {
                 return Err(NtStatus::from(STATUS_OBJECT_NAME_INVALID));
             }
             let motif: Vec<char> = motif.to_lowercase().chars().collect();
-            let mut entrees = Vec::new();
+            let mut speciales = std::collections::VecDeque::new();
             let meta_dossier = std::fs::metadata(&o.chemin).map_err(statut_io)?;
             for special in [".", ".."] {
                 if correspond_en_minuscules(&motif, special) {
-                    entrees.push(Entree {
-                        nom: special.to_owned(),
-                        meta: meta_dossier.clone(),
-                    });
+                    speciales.push_back(special.to_owned());
                 }
             }
-            let mut fichiers: Vec<Entree> = std::fs::read_dir(&o.chemin)
-                .map_err(statut_io)?
-                .filter_map(Result::ok)
-                .filter_map(|e| {
-                    let nom = e.file_name().to_string_lossy().into_owned();
-                    // `metadata` d'une entrée ne suit pas les liens.
-                    let meta = e.metadata().ok()?;
-                    // Trouvé par l'audit du 7 septembre 2026 : seuls fichiers
-                    // réguliers et dossiers sont exposés, par cohérence avec
-                    // `preparer_offre` (fichiers.rs) et parce que le reste
-                    // (liens, FIFO, sockets, périphériques) est de toute façon
-                    // refusé à l'ouverture par `ouvrir`.
-                    if !meta.is_file() && !meta.is_dir() {
-                        return None;
-                    }
-                    correspond_en_minuscules(&motif, &nom).then_some(Entree { nom, meta })
-                })
-                .collect();
-            fichiers.sort_by(|a, b| a.nom.cmp(&b.nom));
-            entrees.extend(fichiers);
-            if entrees.is_empty() {
+            let lecture = std::fs::read_dir(&o.chemin).map_err(statut_io)?;
+            let mut enumeration = Enumeration {
+                motif,
+                meta_dossier,
+                speciales,
+                premiere: None,
+                lecture,
+            };
+            // La première entrée est tirée dès la requête initiale : une
+            // liste vide se connaît tout de suite (`NO_SUCH_FILE`, que le
+            // serveur attend), et le dossier n'est plus relu d'un bloc.
+            enumeration.premiere = enumeration.entree_suivante();
+            if enumeration.premiere.is_none() {
                 return Err(NtStatus::NO_SUCH_FILE);
             }
-            o.entrees = entrees;
-            o.position = 0;
+            o.enumeration = Some(enumeration);
         }
-        let Some(e) = o.entrees.get(o.position) else {
-            // Liste épuisée : l'instantané n'a plus de raison d'être (audit du
-            // 12 septembre 2026, C-sidecar-2). Il ne restait libéré qu'à la
-            // fermeture du dossier, que le serveur peut repousser sans fin.
-            o.entrees = Vec::new();
+        // `as_mut` : l'énumération se libère quand la liste est épuisée, au
+        // plus tard à la fermeture du dossier.
+        let e = match o.enumeration.as_mut() {
+            None => return Err(NtStatus::NO_MORE_FILES),
+            Some(en) => en.premiere.take().or_else(|| en.entree_suivante()),
+        };
+        let Some(e) = e else {
+            // Liste épuisée : la lecture n'a plus de raison d'être tenue
+            // ouverte (audit du 12 septembre 2026, C-sidecar-2) : elle ne
+            // restait libérée qu'à la fermeture du dossier, que le serveur
+            // peut repousser sans fin.
+            o.enumeration = None;
             return Err(NtStatus::NO_MORE_FILES);
         };
-        o.position += 1;
         let (m, nom) = (&e.meta, e.nom.clone());
         let attrs = attributs(m, &nom);
         let classe = match req.file_info_class_lvl {
@@ -1823,6 +1864,10 @@ mod tests {
         while let Ok(n) = enumerer(&mut l, id, "\\*", false) {
             noms.push(n);
         }
+        // Revue de la session 7a : plus d'instantané trié, l'ordre du
+        // répertoire fait foi ; les entrées spéciales ouvrent toujours la
+        // liste, et tout doit être passé, dans un ordre quelconque.
+        noms.sort();
         assert_eq!(noms, [".", "..", "A.txt", "b.log", "sous"]);
         assert_eq!(
             enumerer(&mut l, id, "\\*", false),
@@ -2228,9 +2273,8 @@ mod tests {
         assert!(vus.iter().any(|n| n == "c"), "{vus:?}");
         let o = &l.ouverts[&id];
         assert!(
-            o.entrees.is_empty() && o.entrees.capacity() == 0,
-            "l'instantané survit à la fin de la liste ({} entrées)",
-            o.entrees.len()
+            o.enumeration.is_none(),
+            "la lecture du dossier survit à la fin de la liste"
         );
         // Une requête de plus reste une fin de liste.
         assert_eq!(
