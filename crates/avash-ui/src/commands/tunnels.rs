@@ -133,13 +133,39 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     // Par les rebonds, comme tous les autres chemins (open_on_target, run_command,
     // sftp_of) : un hôte en ProxyJump n'est pas joignable en direct, et l'erreur
     // renvoyée ne mentionnait même pas le bastion.
-    let session =
-        AvashSession::connect_via(&target.jumps, &target.addr, target.port, &target.auth())
-            .await
-            .map_err(|e| e.to_string())?;
-    let tunnel = Tunnel::open(session, def)
-        .await
-        .map_err(|e| e.to_string())?;
+    //
+    // Un échec quelconque ci-dessous rend l'identifiant à `en_cours` : sans
+    // cela, l'invariant « `en_cours` décrit les ouvertures réellement en
+    // vol » ne tenait plus, et un `tunnel_stop` ultérieur notait une
+    // annulation inutile dans `annules` (retrait symétrique de
+    // `open_on_target`, qui efface les siens sur chaque chemin d'échec).
+    macro_rules! rendre {
+        () => {{
+            tunnels.en_cours.verrou().remove(&id);
+            tunnels.annules.verrou().remove(&id);
+        }};
+    }
+    let session = match AvashSession::connect_via(
+        &target.jumps,
+        &target.addr,
+        target.port,
+        &target.auth(),
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            rendre!();
+            return Err(e.to_string());
+        }
+    };
+    let tunnel = match Tunnel::open(session, def).await {
+        Ok(t) => t,
+        Err(e) => {
+            rendre!();
+            return Err(e.to_string());
+        }
+    };
     let snapshot = tunnel.snapshot();
     // Arrêt demandé pendant la connexion : on ferme ce qu'on vient d'ouvrir
     // plutôt que de l'installer contre la volonté de l'utilisateur. Et un

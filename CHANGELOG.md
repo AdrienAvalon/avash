@@ -7,6 +7,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Tunnels : un échec d'ouverture rend son identifiant.** Un échec de connexion ou d'ouverture laissait l'identifiant d'un tunnel dans les ouvertures en cours : un arrêt demandé juste après notait une annulation inutile, et l'état interne décrivait une ouverture qui n'existait pas. Chaque chemin d'échec le retire, comme le font déjà les sessions de terminal.
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté
