@@ -10,7 +10,7 @@ import { escapeHtml, type Host } from "./filters";
 import { $ } from "./etat";
 import { notify, notifyErreur } from "./notifications";
 import { loadHosts } from "./main";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 type Candidat = {
   source: "putty" | "mobaxterm";
@@ -44,7 +44,7 @@ function rendre(bilan: Bilan) {
   bureaux = bilan.bureaux;
   const consultes = $("import-consultes");
   consultes.textContent = bilan.consultes.length
-    ? t("import-consulte", { liste: bilan.consultes.join(" · ") })
+    ? tTexte("import-consulte", { liste: bilan.consultes.join(" · ") })
     : t("import-aucun-emplacement");
   const l = liste();
   l.innerHTML = "";
@@ -59,7 +59,7 @@ function rendre(bilan: Bilan) {
     const cible = `${c.host.user ? c.host.user + "@" : ""}${c.host.hostname ?? "?"}:${port}`;
     const dossier = c.host.folder ? ` · ${t("import-dossier")} ${escapeHtml(c.host.folder)}` : "";
     const cle = c.host.identity_file ? ` · ${t("import-cle")} ${escapeHtml(c.host.identity_file)}` : "";
-    const doublon = c.doublon ? `<div class="import-remarque">${escapeHtml(t("import-doublon", { alias: c.doublon }))}</div>` : "";
+    const doublon = c.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: c.doublon })}</div>` : "";
     const remarques = c.remarques.map((r) => `<div class="import-remarque">${escapeHtml(r)}</div>`).join("");
     row.innerHTML = `
       <input type="checkbox" id="import-c-${i}" ${c.doublon ? "" : "checked"} aria-label="${escapeHtml(t("importer"))} ${escapeHtml(c.nom_origine)}" />
@@ -74,7 +74,7 @@ function rendre(bilan: Bilan) {
     row.dataset.bureau = b.name;
     const cible = `${b.user ? b.user + "@" : ""}${b.host}:${b.port}`;
     const dossier = b.folder ? ` · ${t("import-dossier")} ${escapeHtml(b.folder)}` : "";
-    const doublon = b.doublon ? `<div class="import-remarque">${escapeHtml(t("import-doublon", { alias: b.doublon }))}</div>` : "";
+    const doublon = b.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: b.doublon })}</div>` : "";
     row.innerHTML = `
       <input type="checkbox" id="import-b-${i}" ${b.doublon ? "" : "checked"} aria-label="${escapeHtml(t("importer"))} ${escapeHtml(b.nom_origine)}" />
       <label class="import-alias" for="import-b-${i}"><input type="text" value="${escapeHtml(b.name)}" aria-label="${escapeHtml(t("nom"))}" spellcheck="false" /><span class="import-source">RDP · ${b.source === "putty" ? "PuTTY" : "MobaXterm"}</span></label>
@@ -84,7 +84,7 @@ function rendre(bilan: Bilan) {
   });
   const bilanEl = $("import-bilan");
   const parties: string[] = [];
-  if (bilan.ignorees > 0) parties.push(t(bilan.ignorees > 1 ? "import-ignorees" : "import-ignoree", { n: bilan.ignorees }));
+  if (bilan.ignorees > 0) parties.push(tTexte(bilan.ignorees > 1 ? "import-ignorees" : "import-ignoree", { n: bilan.ignorees }));
   bilanEl.textContent = parties.join(" ");
   majBouton();
 }
@@ -115,7 +115,7 @@ async function analyser(chemin?: string) {
   } catch (e) {
     liste().innerHTML = "";
     $("import-bilan").textContent = "";
-    notifyErreur(t("import-impossible", { e: String(e) }));
+    notifyErreur(tTexte("import-impossible", { e: String(e) }));
   }
 }
 
@@ -137,7 +137,7 @@ async function importChoisir() {
     choisi = await openDialog({ multiple: false, directory: false, title: t("import-titre-fichier") });
     if (!choisi) choisi = await openDialog({ multiple: false, directory: true, title: t("import-titre-dossier") });
   } catch (e) {
-    notifyErreur(t("selecteur-indisponible", { e: String(e) }));
+    notifyErreur(tTexte("selecteur-indisponible", { e: String(e) }));
     return;
   }
   if (!choisi) return;
@@ -152,14 +152,14 @@ async function importSubmit() {
   try {
     const bilan = await invoke<BilanApply>("import_apply", { hosts: sel.hosts, bureaux: sel.bureaux });
     importClose();
-    const parties = [t(bilan.hotes > 1 ? "import-hotes-importes" : "import-hote-importe", { n: bilan.hotes })];
-    if (bilan.bureaux > 0) parties.push(t(bilan.bureaux > 1 ? "import-bureaux-importes" : "import-bureau-importe", { n: bilan.bureaux }));
-    if (bilan.cles_converties > 0) parties.push(t("import-cles-converties", { n: bilan.cles_converties }));
+    const parties = [tTexte(bilan.hotes > 1 ? "import-hotes-importes" : "import-hote-importe", { n: bilan.hotes })];
+    if (bilan.bureaux > 0) parties.push(tTexte(bilan.bureaux > 1 ? "import-bureaux-importes" : "import-bureau-importe", { n: bilan.bureaux }));
+    if (bilan.cles_converties > 0) parties.push(tTexte("import-cles-converties", { n: bilan.cles_converties }));
     notify(parties.join(" "), bilan.avertissements.length ? "info" : "succes");
     for (const a of bilan.avertissements) notifyErreur(a);
     await loadHosts();
   } catch (e) {
-    notifyErreur(t("import-interrompu", { e: String(e) }));
+    notifyErreur(tTexte("import-interrompu", { e: String(e) }));
   } finally {
     btn.disabled = false;
   }

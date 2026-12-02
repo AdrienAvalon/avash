@@ -161,3 +161,21 @@ describe("SFTP : un listage périmé qui échoue ne vide pas le panneau", () => 
     expect(s2.sftpPath).toBe("/home/moi");
   });
 });
+
+describe("SFTP : un nom de fichier se lit tel quel (#192)", () => {
+  it("les caractères actifs du HTML d'un nom distant ne s'affichent pas échappés", async () => {
+    // t() échappe désormais ses valeurs pour le HTML ; l'infobulle d'une
+    // entrée passe par tTexte(), sans quoi « a&b » se lirait « a&amp;b ».
+    const nom = `l'été & <co> "x".txt`;
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "sftp_list" ? [{ name: nom, is_dir: false, size: 10, modified: null }] : undefined));
+    const s = sessionFactice(9);
+    state.sessions.set(9, s);
+    state.active = 9;
+    await sftpOpenAt(s, "/brut");
+    await vi.waitFor(() => expect(entrees().some((x) => x.getAttribute("aria-label") === nom)).toBe(true));
+    const e = entrees().find((x) => x.getAttribute("aria-label") === nom)!;
+    expect(e.querySelector(".nm")!.textContent).toBe(nom);
+    expect(e.title).toContain(nom);
+    expect(e.title).not.toContain("&amp;");
+  });
+});

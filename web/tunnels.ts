@@ -7,7 +7,7 @@ import { $, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { notifyErreur } from "./notifications";
 import { rafraichirLignes } from "./main";
-import { langue, t } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 
 // ---------- Tunnels SSH ----------
 
@@ -56,7 +56,7 @@ async function tunnelsRefresh() {
     tunnels.status = new Map(status.map((s) => [s.id, s]));
     refreshEnEchec = false;
   } catch (e) {
-    if (!refreshEnEchec) notifyErreur(t("tunnels-etat-indisponible", { e: String(e) }));
+    if (!refreshEnEchec) notifyErreur(tTexte("tunnels-etat-indisponible", { e: String(e) }));
     refreshEnEchec = true;
     return;
   }
@@ -200,7 +200,7 @@ async function tunnelToggle(d: TunnelDef) {
       await invoke("tunnel_stop", { id: d.id });
       tunnels.erreurs.delete(d.id);
     } catch (e) {
-      notifyErreur(t("tunnels-arret-impossible", { e: String(e) }));
+      notifyErreur(tTexte("tunnels-arret-impossible", { e: String(e) }));
     }
     await tunnelsRefresh();
     return;
@@ -254,7 +254,7 @@ async function tunnelStart(d: TunnelDef) {
             // trousseau a refusé (Secret Service absent, portefeuille
             // verrouillé) et le mot de passe serait redemandé « sans raison »
             // à la prochaine ouverture. Même message que le chemin SSH.
-            notifyErreur(t("memorisation-impossible", { e: String(e) }));
+            notifyErreur(tTexte("memorisation-impossible", { e: String(e) }));
           });
         }
         return;
@@ -269,8 +269,8 @@ async function tunnelStart(d: TunnelDef) {
           // qu'une définition existe — donc jamais affiché. On garde le motif
           // sur la ligne du tunnel (.terr, hors du <details>) et on double d'un
           // bandeau pour que la cause ne puisse pas passer inaperçue.
-          tunnels.erreurs.set(d.id, t("tunnels-demarrage-impossible", { e: msg }));
-          notifyErreur(t("tunnels-demarrage-impossible", { e: msg }));
+          tunnels.erreurs.set(d.id, tTexte("tunnels-demarrage-impossible", { e: msg }));
+          notifyErreur(tTexte("tunnels-demarrage-impossible", { e: msg }));
           return;
         }
         // Trouvé par l'audit du 7 septembre 2026 : au 3e refus, la boucle
@@ -305,7 +305,7 @@ async function tunnelAnnulerOuverture(d: TunnelDef) {
   try {
     await invoke("tunnel_stop", { id: d.id });
   } catch (e) {
-    notifyErreur(t("tunnels-arret-impossible", { e: String(e) }));
+    notifyErreur(tTexte("tunnels-arret-impossible", { e: String(e) }));
     return;
   }
   ouvertures.delete(d.id);
@@ -316,14 +316,14 @@ async function tunnelAnnulerOuverture(d: TunnelDef) {
 }
 
 async function tunnelDelete(d: TunnelDef) {
-  const ok = await askConfirm(t("tunnels-supprimer-question", { nom: d.name || describeTunnel(d) }) +
+  const ok = await askConfirm(tTexte("tunnels-supprimer-question", { nom: d.name || describeTunnel(d) }) +
     (tunnels.status.get(d.id)?.alive ? "\n\n" + t("tunnels-actif-sera-coupe") : ""));
   if (!ok) return;
   try {
     await invoke("tunnel_def_delete", { id: d.id });
     tunnels.erreurs.delete(d.id);
   } catch (e) {
-    notifyErreur(t("suppression-impossible", { e: String(e) }));
+    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
   }
   await tunnelsRefresh();
 }
@@ -388,7 +388,7 @@ function tunnelEdit(d: TunnelDef) {
   ($("t-host") as HTMLInputElement).value = d.target_host;
   ($("t-port") as HTMLInputElement).value = d.target_port ? String(d.target_port) : "";
   ($("t-name") as HTMLInputElement).value = d.name;
-  $("tunnel-form-title").textContent = t("snippets-modifier-titre", { nom: d.name || describeTunnel(d) });
+  $("tunnel-form-title").textContent = tTexte("snippets-modifier-titre", { nom: d.name || describeTunnel(d) });
   $("t-submit").textContent = t("enregistrer-les-modifications");
   $("t-reset").hidden = false;
   ($("tunnel-block") as HTMLDetailsElement).open = true;

@@ -10,7 +10,7 @@ import { loadHosts, openSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
 import { snippetsClose, snippetsModal } from "./snippets";
 import { tunnelsClose, tunnelsOpen } from "./tunnels";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 import { basculerJournalPour, journalActifPour } from "./prefs";
 import { majReperesJournal } from "./journal-commandes";
 
@@ -131,17 +131,17 @@ $("host-context").addEventListener("click", async (e) => {
   } else if (act === "journal") {
     basculerJournalPour(alias);
     majReperesJournal();
-    notify(t(journalActifPour(alias) ? "hote-journal-active" : "hote-journal-coupe", { alias }), "succes");
+    notify(tTexte(journalActifPour(alias) ? "hote-journal-active" : "hote-journal-coupe", { alias }), "succes");
   } else if (act === "delete") {
     const ok = await askConfirm(
-      t("hote-supprimer-question", { alias }),
+      tTexte("hote-supprimer-question", { alias }),
     );
     if (!ok) return;
     try {
       await invoke("host_delete", { alias });
       await loadHosts();
     } catch (err) {
-      notifyErreur(t("suppression-impossible", { e: String(err) }));
+      notifyErreur(tTexte("suppression-impossible", { e: String(err) }));
     }
   } else if (act === "forget") {
     // L'action ne disait rien du tout : ni succès, ni échec. On ne pouvait pas
@@ -154,9 +154,9 @@ $("host-context").addEventListener("click", async (e) => {
         port: h.port,
         user: h.user ?? null,
       });
-      notify(t("hote-mdp-oublie", { alias: h.alias }), "succes");
+      notify(tTexte("hote-mdp-oublie", { alias: h.alias }), "succes");
     } catch (err) {
-      notifyErreur(t("hote-mdp-non-oublie", { e: String(err) }));
+      notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(err) }));
     }
   }
 });
@@ -181,7 +181,7 @@ async function openEditHost(alias: string) {
     $("edit-modal").classList.add("open");
     setTimeout(() => ($("e-alias") as HTMLInputElement).focus(), 30);
   } catch (e) {
-    notifyErreur(t("hote-chargement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("hote-chargement-impossible", { e: String(e) }));
   }
 }
 

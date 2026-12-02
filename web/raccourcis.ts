@@ -8,7 +8,7 @@ import { manualOpen, manualSyncSaveRow } from "./connexion-directe";
 import { basculerPartage } from "./vue-partagee";
 import { askConfirm } from "./dialogues";
 import { libelleSur } from "./filters";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 import { confirmerFermetureOnglet } from "./prefs";
 import { installerGardesRechargement } from "./rechargement";
 import { brancherSessionsPourMaj } from "./maj";
@@ -48,7 +48,7 @@ export async function fermerOnglet(o: { kind: "ssh" | "rdp"; id: number }): Prom
   const vivant = ssh ? ssh.etat === "live" && !ssh.closed : rdp?.etat === "live";
   if (vivant && confirmerFermetureOnglet()) {
     const nom = ssh?.alias ?? rdp?.tab.querySelector(".label")?.textContent ?? "";
-    const ok = await askConfirm(t("onglet-fermer-question", { nom: libelleSur(nom) }), { ok: t("fermer-l-onglet-maj") });
+    const ok = await askConfirm(tTexte("onglet-fermer-question", { nom: libelleSur(nom) }), { ok: t("fermer-l-onglet-maj") });
     if (!ok) return;
   }
   if (o.kind === "ssh") closeSession(o.id);

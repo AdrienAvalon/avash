@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { $ } from "./etat";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 // ---------- Clés SSH : lister, générer, déployer ----------
 
@@ -144,7 +144,7 @@ async function keygenSubmit(ev: Event) {
   btn.disabled = true;
   try {
     const k = await invoke<KeyEntry>("key_generate", { name, comment: comment || null });
-    keyFeedback(t("cles-creee", { nom: k.name, chemin: k.path }), "ok");
+    keyFeedback(tTexte("cles-creee", { nom: k.name, chemin: k.path }), "ok");
     ($("keygen-form") as HTMLFormElement).reset();
     await keysRefresh();
   } catch (e) {

@@ -6,7 +6,7 @@ import { PAGE } from "./page";
 import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import { $, state, type Session } from "./etat";
-import { langue, t } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 import { CapteurCommandes } from "./journal-capteur";
 import { suivre } from "./journal-en-vol";
 import { notify, notifyErreur } from "./notifications";
@@ -31,7 +31,7 @@ let echecSignale = false;
 function signalerEchec(e: unknown) {
   if (echecSignale) return;
   echecSignale = true;
-  notifyErreur(t("journal-ecriture-impossible", { e: String(e) }));
+  notifyErreur(tTexte("journal-ecriture-impossible", { e: String(e) }));
 }
 
 /** Le capteur relève-t-il les commandes de cet onglet pour le journal de
@@ -162,7 +162,7 @@ function rendre() {
     if (e.code !== undefined) {
       const code = document.createElement("span");
       code.className = e.code === 0 ? "code ok" : "code echec";
-      code.textContent = t("journal-code", { code: String(e.code) });
+      code.textContent = tTexte("journal-code", { code: String(e.code) });
       tete.append(code);
     }
     const cmd = document.createElement("code");
@@ -180,7 +180,7 @@ function rendre() {
   if (retenues.length > AFFICHAGE_MAX) {
     const plus = document.createElement("div");
     plus.className = "empty";
-    plus.textContent = t("journal-plus", { n: String(retenues.length - AFFICHAGE_MAX) });
+    plus.textContent = tTexte("journal-plus", { n: String(retenues.length - AFFICHAGE_MAX) });
     zone.appendChild(plus);
   }
 }
@@ -211,7 +211,7 @@ function rendreEtat() {
   const choix = $("journal-duree") as HTMLSelectElement;
   const duree = String(dureeJournal());
   if (![...choix.options].some((o) => o.value === duree)) {
-    choix.add(new Option(t("journal-duree-jours", { n: duree }), duree));
+    choix.add(new Option(tTexte("journal-duree-jours", { n: duree }), duree));
   }
   choix.value = duree;
 }
@@ -247,7 +247,7 @@ export async function journalOpen() {
     $("journal-avertissement").hidden = !f.sessions_indisponibles;
   } catch (e) {
     entrees = [];
-    notifyErreur(t("journal-lecture-impossible", { e: String(e) }));
+    notifyErreur(tTexte("journal-lecture-impossible", { e: String(e) }));
   }
   rendre();
 }
@@ -265,13 +265,13 @@ $("journal-duree").addEventListener("change", () => {
   purgerJournal();
 });
 $("journal-dossier").addEventListener("click", () => {
-  invoke<string>("journal_ouvrir_dossier").catch((e) => notifyErreur(t("journal-dossier-impossible", { e: String(e) })));
+  invoke<string>("journal_ouvrir_dossier").catch((e) => notifyErreur(tTexte("journal-dossier-impossible", { e: String(e) })));
 });
 $("journal-exporter").addEventListener("click", () => {
   // L'heure locale de l'export : minutes à ajouter au temps universel.
   invoke<string | null>("journal_exporter", { decalageMinutes: -new Date().getTimezoneOffset(), jours: dureeJournal() }).then(
-    (chemin) => { if (chemin) notify(t("journal-exporte", { chemin }), "succes"); },
-    (e) => notifyErreur(t("journal-export-impossible", { e: String(e) })),
+    (chemin) => { if (chemin) notify(tTexte("journal-exporte", { chemin }), "succes"); },
+    (e) => notifyErreur(tTexte("journal-export-impossible", { e: String(e) })),
   );
 });
 window.addEventListener("keydown", (e) => {

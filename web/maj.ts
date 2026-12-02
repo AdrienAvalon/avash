@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { $ } from "./etat";
 import { askConfirm } from "./dialogues";
 import { notify, notifyErreur } from "./notifications";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 import { estWindows } from "./vnc-clavier";
 
 /** La mise à jour rendue par `check`, nommée ici plutôt qu'importée : la
@@ -61,12 +61,12 @@ async function accordAvantFermeture(version: string): Promise<boolean> {
   const n = sessions.nombre();
   if (n === 0) return true;
   const maintenant = await askConfirm(
-    t(n > 1 ? "maj-sessions-fermees-pluriel" : "maj-sessions-fermees", { n }) + "\n\n" + t("maj-sessions-question"),
+    tTexte(n > 1 ? "maj-sessions-fermees-pluriel" : "maj-sessions-fermees", { n }) + "\n\n" + t("maj-sessions-question"),
     { danger: true, ok: t("maj-installer-maintenant"), annuler: t("maj-au-prochain-lancement") },
   );
   if (!maintenant) {
     ecrireReport(version);
-    notify(t("maj-reportee", { version }), "info");
+    notify(tTexte("maj-reportee", { version }), "info");
     return false;
   }
   await sessions.fermerTout();
@@ -87,7 +87,7 @@ async function installerSousWindows(update: Update): Promise<void> {
   try {
     await update.download();
   } catch (e) {
-    notifyErreur(t("maj-installation-impossible", { e: String(e) }));
+    notifyErreur(tTexte("maj-installation-impossible", { e: String(e) }));
     return;
   }
   if (!(await accordAvantFermeture(update.version))) return;
@@ -96,7 +96,7 @@ async function installerSousWindows(update: Update): Promise<void> {
   try {
     await update.install(); // ne revient pas : l'installeur prend la main
   } catch (e) {
-    notifyErreur(t("maj-installation-impossible", { e: String(e) }));
+    notifyErreur(tTexte("maj-installation-impossible", { e: String(e) }));
   }
 }
 
@@ -120,7 +120,7 @@ export async function installerLaMajReportee(): Promise<void> {
     ecrireReport(null); // déjà installée, ou retirée
     return;
   }
-  notify(t("maj-installation-reportee", { version: update.version }), "info");
+  notify(tTexte("maj-installation-reportee", { version: update.version }), "info");
   await installerSousWindows(update);
 }
 
@@ -173,7 +173,7 @@ async function checkForUpdates() {
         return;
       }
       montrer(null);
-      notify(t("maj-archive-portable", { version: update.version }), "info");
+      notify(tTexte("maj-archive-portable", { version: update.version }), "info");
       return;
     }
     const update = await checkUpdate();
@@ -184,7 +184,7 @@ async function checkForUpdates() {
     }
     montrer(null);
     const ok = await askConfirm(
-      t("maj-disponible", { version: update.version, actuelle: update.currentVersion }) +
+      tTexte("maj-disponible", { version: update.version, actuelle: update.currentVersion }) +
         `\n\n${update.body ?? ""}\n\n` + t("maj-installer-question"),
       { danger: false, ok: t("maj-installer") },
     );
@@ -202,7 +202,7 @@ async function checkForUpdates() {
     try {
       await update.downloadAndInstall();
     } catch (e) {
-      notifyErreur(t("maj-installation-impossible", { e: String(e) }));
+      notifyErreur(tTexte("maj-installation-impossible", { e: String(e) }));
       return;
     }
     // La mise à jour est désormais sur le disque : si le redémarrage échoue, le
@@ -214,14 +214,14 @@ async function checkForUpdates() {
         await cloreLeJournal();
         await relaunch();
       } catch (e) {
-        notifyErreur(t("maj-redemarrage-impossible", { e: String(e) }));
+        notifyErreur(tTexte("maj-redemarrage-impossible", { e: String(e) }));
       }
     }
   } catch (e) {
     // Endpoint injoignable / pas encore configuré / hors ligne : on le dit
     // sans dramatiser. Ne reste ici que l'échec de vérification (checkUpdate).
     montrer(null);
-    notifyErreur(t("maj-verification-impossible", { e: String(e) }));
+    notifyErreur(tTexte("maj-verification-impossible", { e: String(e) }));
   } finally {
     updateBusy = false;
   }

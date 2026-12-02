@@ -4,7 +4,7 @@ import { ic } from "./icons";
 import { allTags } from "./filters";
 import { $, THEME_DARK, THEME_LIGHT, state } from "./etat";
 import { renderHosts } from "./main";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 // --- Thème de l'interface : système (défaut), clair, ou sombre ---
 
@@ -40,7 +40,7 @@ export function applyTheme() {
   const btn = $("theme-toggle");
   const icon = themePref === "system" ? "monitor" : themePref === "light" ? "sun" : "moon";
   btn.innerHTML = ic(icon);
-  btn.title = t("theme-titre", { mode: t(themePref === "system" ? "theme-systeme" : themePref === "light" ? "theme-clair" : "theme-sombre") });
+  btn.title = tTexte("theme-titre", { mode: t(themePref === "system" ? "theme-systeme" : themePref === "light" ? "theme-clair" : "theme-sombre") });
 }
 
 /** Le thème choisi : celui du système, clair ou sombre. */
@@ -145,7 +145,7 @@ export function renderTagBar() {
     c.className = "tag-pill" + (tag === state.tagFilter ? " on" : "");
     c.textContent = tag;
     c.setAttribute("aria-pressed", String(tag === state.tagFilter));
-    c.title = t("theme-filtrer-par", { tag });
+    c.title = tTexte("theme-filtrer-par", { tag });
     c.addEventListener("click", () => {
       state.tagFilter = state.tagFilter === tag ? null : tag;
       renderHosts();

@@ -40,7 +40,7 @@ import { basculerJournal, brancherJournal, journalOpen, majReperesJournal, purge
 // part avant la réponse de `pty_open`.
 import { oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
 import "./panneaux";
-import { appliquerLangue, langue, setLangue, t } from "./i18n";
+import { appliquerLangue, langue, setLangue, t, tTexte } from "./i18n";
 import { creerEcrivainOrdonne } from "./ecriture-ordonnee";
 
 // Tous les modules sont évalués ; ce qui suit est l'initialisation d'avash.
@@ -203,7 +203,7 @@ function sshHostElement(h: Host, ctx: ContexteLignes): HTMLElement {
     const j = document.createElement("span");
     j.className = "jumptag";
     j.textContent = t("hote-rebond");
-    j.title = t("hote-passe-par", { rebond: h.proxy_jump ?? "" });
+    j.title = tTexte("hote-passe-par", { rebond: h.proxy_jump ?? "" });
     info.appendChild(j);
   }
   // Le badge des tunnels existe toujours, masqué à zéro : `maj` n'a qu'à le
@@ -233,7 +233,7 @@ function sshHostElement(h: Host, ctx: ContexteLignes): HTMLElement {
     const vifs = tunnels.byHost.get(h.alias) ?? 0;
     tun.hidden = vifs === 0;
     tun.textContent = String(vifs);
-    tun.title = vifs > 0 ? t("hote-tunnels-ouverts", { n: vifs }) : "";
+    tun.title = vifs > 0 ? tTexte("hote-tunnels-ouverts", { n: vifs }) : "";
     dot.className = classesPastille(c.etats.get(h.alias), cle, c.maintenant);
     dot.title = titreSante(cle, c.maintenant);
     // L'alias peut être tronqué et les tags ne tiennent pas dans la ligne : les
@@ -333,7 +333,7 @@ export async function moveHostTo(kind: string, id: string, folder: string) {
     else await invoke("rdp_host_set_folder", { id, folder });
     await loadHosts();
   } catch (e) {
-    notifyErreur(t("deplacement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));
   }
 }
 
@@ -462,7 +462,7 @@ export function renderHosts() {
     bandeau.className = "host-empty host-erreur";
     bandeau.setAttribute("role", "alert");
     const p = document.createElement("p");
-    p.textContent = t(cle, { e: erreur });
+    p.textContent = tTexte(cle, { e: erreur });
     bandeau.appendChild(p);
     list.appendChild(bandeau);
   }
@@ -502,7 +502,7 @@ export function renderHosts() {
     // textContent : « a&b » s'affichait « ab » par `stripHtml`, qui supprimait au
     // lieu d'échapper (audit du 12 septembre 2026, FS-9 et C-front-13).
     const p = document.createElement("p");
-    p.textContent = t("hotes-aucun-correspond", { critere });
+    p.textContent = tTexte("hotes-aucun-correspond", { critere });
     empty.appendChild(p);
     list.appendChild(empty);
   }
@@ -856,7 +856,7 @@ function warnIfDeaf(term: Terminal) {
   term.write(
     `\x1b[33m⚠️  ${t("pty-sourd-1")}\r\n` +
       `   ${t("pty-sourd-2")}\r\n` +
-      `   ${t("pty-sourd-detail", { e: ptyListenError })}\x1b[0m\r\n\r\n`,
+      `   ${tTexte("pty-sourd-detail", { e: ptyListenError })}\x1b[0m\r\n\r\n`,
   );
 }
 
@@ -872,7 +872,7 @@ export async function openSerie(cible: { chemin: string; vitesse: number }) {
     setSessionState(id, "connecting");
     // Le chemin et surtout la description du port série viennent du descripteur
     // USB du périphérique branché : du texte que l'utilisateur n'a pas écrit.
-    term.write(`\x1b[90m${nettoyerPourTerminal(t("connexion-a", { cible: `${cible.chemin} @ ${cible.vitesse}` }))}\x1b[0m\r\n`);
+    term.write(`\x1b[90m${nettoyerPourTerminal(tTexte("connexion-a", { cible: `${cible.chemin} @ ${cible.vitesse}` }))}\x1b[0m\r\n`);
     try {
       const label = await invoke<string>("serie_open", { id, chemin: cible.chemin, vitesse: cible.vitesse });
       session.alias = label;
@@ -884,7 +884,7 @@ export async function openSerie(cible: { chemin: string; vitesse: number }) {
       // avalait le message du cœur (port occupé, chemin absent, droits).
       // On réutilise « echec-connexion » (même variable {e}), déjà servie par
       // le chemin SSH juste en dessous.
-      term.write(`\r\n\x1b[31m${nettoyerPourTerminal(t("echec-connexion", { e: String(e) }))}\x1b[0m\r\n`);
+      term.write(`\r\n\x1b[31m${nettoyerPourTerminal(tTexte("echec-connexion", { e: String(e) }))}\x1b[0m\r\n`);
       session.closed = true;
       setSessionState(id, "closed");
       throw e;
@@ -947,7 +947,7 @@ async function connectByAlias(s: Session, h: Host) {
     /* on tentera sans, le backend dira ce qui manque */
   }
 
-  term.write(`\x1b[90m${nettoyerPourTerminal(t("connexion-a", { cible: label }))}\x1b[0m\r\n`);
+  term.write(`\x1b[90m${nettoyerPourTerminal(tTexte("connexion-a", { cible: label }))}\x1b[0m\r\n`);
 
   // Trois mots de passe refusés au plus. La clé d'hôte oubliée puis réapprise
   // n'en fait pas partie : elle consommait un des trois essais, et le
@@ -975,7 +975,7 @@ async function connectByAlias(s: Session, h: Host) {
           port: h.port,
           user: h.user ?? null,
           password,
-        }).catch((e) => term.write(`\r\n\x1b[33m⚠️ ${nettoyerPourTerminal(t("memorisation-impossible", { e: String(e) }))}\x1b[0m\r\n`));
+        }).catch((e) => term.write(`\r\n\x1b[33m⚠️ ${nettoyerPourTerminal(tTexte("memorisation-impossible", { e: String(e) }))}\x1b[0m\r\n`));
       }
       return;
     } catch (e) {
@@ -998,7 +998,7 @@ async function connectByAlias(s: Session, h: Host) {
           await invoke("known_hosts_forget", { addr: h.hostname ?? h.alias, port: h.port ?? null });
           term.write(`\x1b[33m⚠️ ${t("cle-hote-oubliee-nouvelle-tentative")}\x1b[0m\r\n`);
         } catch (fe) {
-          markClosed(s, t("cle-hote-oubli-impossible", { e: String(fe) }));
+          markClosed(s, tTexte("cle-hote-oubli-impossible", { e: String(fe) }));
           return;
         }
         cleReapprise = true;
@@ -1008,7 +1008,7 @@ async function connectByAlias(s: Session, h: Host) {
         // Fermeture volontaire pendant la connexion : rien à signaler, l'onglet
         // n'existe plus. Le back le marque explicitement.
         if (msg.includes("[AVASH_ANNULE]")) return;
-        markClosed(s, "⚠️ " + t("echec-connexion", { e: msg }));
+        markClosed(s, "⚠️ " + tTexte("echec-connexion", { e: msg }));
         return;
       }
       // Mot de passe manquant, ou refusé : on redemande, trois refus au plus.
@@ -1095,7 +1095,7 @@ export async function openManualSession(cible: ManualTarget, alias?: string) {
       await connectManual(session, cible);
     } catch (e) {
       if (String(e).includes("[AVASH_ANNULE]")) return;
-      markClosed(session, "⚠️ " + t("echec-connexion", { e: String(e) }));
+      markClosed(session, "⚠️ " + tTexte("echec-connexion", { e: String(e) }));
     }
   };
 }
@@ -1104,7 +1104,7 @@ async function connectManual(s: Session, cible: ManualTarget) {
   const { id, term } = s;
   s.closed = false;
   setSessionState(id, "connecting");
-  term.write(`\x1b[90m${nettoyerPourTerminal(t("connexion-a", { cible: `${cible.user}@${cible.addr}` }))}\x1b[0m\r\n`);
+  term.write(`\x1b[90m${nettoyerPourTerminal(tTexte("connexion-a", { cible: `${cible.user}@${cible.addr}` }))}\x1b[0m\r\n`);
   const label = await invoke<string>("pty_open_manual", {
     id,
     addr: cible.addr,
@@ -1239,7 +1239,7 @@ async function listenPty() {
     listen<{ id: number; chemin: string; erreur: string }>("enregistrement-erreur", (ev) => {
       const s = state.sessions.get(ev.payload.id);
       s?.tab.classList.remove("rec");
-      notifyErreur(t("enregistrement-erreur", { e: ev.payload.erreur }));
+      notifyErreur(tTexte("enregistrement-erreur", { e: ev.payload.erreur }));
     }),
     ]);
   } catch (e) {
@@ -1308,8 +1308,8 @@ export async function loadHosts() {
     ),
     invoke<string[]>("folders_list").catch(() => [] as string[]),
   ]);
-  if (erreurConfigSsh && erreurConfigSsh !== avantSsh) notifyErreur(t("config-ssh-illisible", { e: erreurConfigSsh }));
-  if (erreurRdpYaml && erreurRdpYaml !== avantRdp) notifyErreur(t("rdp-yaml-illisible", { e: erreurRdpYaml }));
+  if (erreurConfigSsh && erreurConfigSsh !== avantSsh) notifyErreur(tTexte("config-ssh-illisible", { e: erreurConfigSsh }));
+  if (erreurRdpYaml && erreurRdpYaml !== avantRdp) notifyErreur(tTexte("rdp-yaml-illisible", { e: erreurRdpYaml }));
   state.hosts = hotes;
   state.rdpHosts = bureaux;
   state.folders = dossiers;
@@ -1365,10 +1365,10 @@ function titreSante(cle: string, maintenant: number): string {
   const s = state.sante.get(cle);
   if (!s) return "";
   const vu = s.etat === "joignable"
-    ? t("sante-joignable", { ms: s.latence_ms })
-    : t(s.etat === "inconnu" ? "sante-inconnu" : "sante-injoignable", { raison: s.raison });
+    ? tTexte("sante-joignable", { ms: s.latence_ms })
+    : tTexte(s.etat === "inconnu" ? "sante-inconnu" : "sante-injoignable", { raison: s.raison });
   if (!santePerimee(s, maintenant) || typeof s.quand !== "number") return vu;
-  return `${vu} · ${t("sante-sondee", { quand: ilYA(maintenant - s.quand, langue()) })}`;
+  return `${vu} · ${tTexte("sante-sondee", { quand: ilYA(maintenant - s.quand, langue()) })}`;
 }
 
 const SANTE_KEY = "avash.sante";
@@ -1408,9 +1408,9 @@ async function verifierSante(silencieux = false) {
     }
     rafraichirLignes();
     const up = r.filter((x) => x.sante.etat === "joignable").length;
-    if (!silencieux) notify(t("sante-bilan", { up, down: r.length - up }), up === r.length ? "succes" : "info");
+    if (!silencieux) notify(tTexte("sante-bilan", { up, down: r.length - up }), up === r.length ? "succes" : "info");
   } catch (e) {
-    if (!silencieux) notifyErreur(t("sante-impossible", { e: String(e) }));
+    if (!silencieux) notifyErreur(tTexte("sante-impossible", { e: String(e) }));
   } finally {
     santeEnCours = false;
   }
@@ -1427,9 +1427,9 @@ async function verifierSante(silencieux = false) {
 async function exporterDiagnostic(): Promise<void> {
   try {
     const ecrit = await invoke<string | null>("diagnostic_exporter");
-    if (ecrit) notify(t("diagnostic-ecrit", { chemin: ecrit }), "succes");
+    if (ecrit) notify(tTexte("diagnostic-ecrit", { chemin: ecrit }), "succes");
   } catch (e) {
-    notifyErreur(t("diagnostic-erreur", { e: String(e) }));
+    notifyErreur(tTexte("diagnostic-erreur", { e: String(e) }));
   }
 }
 
@@ -1593,7 +1593,7 @@ function renderPalette() {
     paletteInput.removeAttribute("aria-activedescendant");
     const vide = document.createElement("div");
     vide.className = "empty";
-    vide.textContent = t("palette-aucun-hote", { q });
+    vide.textContent = tTexte("palette-aucun-hote", { q });
     res.appendChild(vide);
     return;
   }
@@ -1710,7 +1710,7 @@ void loadHosts().then(() => {
       // Un échec (mot de passe refusé, hôte injoignable) se dit, puis on
       // passe à la suivante : l'onglet SSH direct se referme sur échec.
       await rouvrirConnexionDirecte(o, { ssh: (c) => openManualSession(c), bureau: (c) => openRdp(c) })
-        .catch((e) => notifyErreur(t("echec-connexion", { e: String(e) })));
+        .catch((e) => notifyErreur(tTexte("echec-connexion", { e: String(e) })));
     }
   });
 });

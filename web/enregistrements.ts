@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $ } from "./etat";
 import { humanSize, shortDate } from "./filters";
-import { langue, t } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 import { notify, notifyErreur } from "./notifications";
 
 type Info = { chemin: string; nom: string; octets: number; modifie: number };
@@ -36,7 +36,7 @@ function rendre(liste: Info[]) {
     btn.textContent = t("copier-le-chemin");
     btn.addEventListener("click", () => {
       navigator.clipboard.writeText(e.chemin).then(
-        () => notify(t("sftp-chemin-copie", { chemin: e.chemin }), "succes"),
+        () => notify(tTexte("sftp-chemin-copie", { chemin: e.chemin }), "succes"),
         () => notifyErreur(t("enregistrements-copie-impossible")),
       );
     });
@@ -49,7 +49,7 @@ export async function enregistrementsOpen() {
   try {
     rendre(await invoke<Info[]>("enregistrements_lister"));
   } catch (e) {
-    notifyErreur(t("enregistrements-lecture-impossible", { e: String(e) }));
+    notifyErreur(tTexte("enregistrements-lecture-impossible", { e: String(e) }));
   }
 }
 
@@ -59,7 +59,7 @@ function enregistrementsClose() {
 
 $("enregistrements-close").addEventListener("click", enregistrementsClose);
 $("enregistrements-dossier").addEventListener("click", () => {
-  invoke<string>("enregistrements_ouvrir_dossier").catch((e) => notifyErreur(t("enregistrements-dossier-impossible", { e: String(e) })));
+  invoke<string>("enregistrements_ouvrir_dossier").catch((e) => notifyErreur(tTexte("enregistrements-dossier-impossible", { e: String(e) })));
 });
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && modal().classList.contains("open")) enregistrementsClose();

@@ -19,7 +19,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("./dialogues", () => ({ askConfirm }));
 vi.mock("./notifications", () => ({ notify, notifyErreur }));
 vi.mock("./vnc-clavier", () => ({ estWindows }));
-vi.mock("./i18n", () => ({ t: (cle: string, v?: Record<string, unknown>) => (v ? `${cle} ${JSON.stringify(v)}` : cle) }));
+const traduction = vi.hoisted(() => (cle: string, v?: Record<string, unknown>) => (v ? `${cle} ${JSON.stringify(v)}` : cle));
+vi.mock("./i18n", () => ({ t: traduction, tTexte: traduction }));
 
 type Maj = typeof import("./maj");
 

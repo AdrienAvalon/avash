@@ -142,8 +142,9 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   elle part, ou par les marqueurs OSC 133 ; jamais les frappes) et
   `journal-commandes.ts` (capteur de chaque onglet, repère, fenêtre du
   journal), `journal-doc.ts` (fenêtre « Générer une doc », écran de
-  relecture de la doc client, repère posé par `Ctrl+Maj+M`), `i18n.ts` (dictionnaires français et anglais, `t()`, application
-  à la page), `collage.ts` (décision de collage sûr, testée sans terminal),
+  relecture de la doc client, repère posé par `Ctrl+Maj+M`), `i18n.ts` (dictionnaires français et anglais, `t()` qui
+  échappe ses valeurs pour le HTML et `tTexte()` qui les rend brutes pour
+  `textContent` et le terminal, application à la page), `collage.ts` (décision de collage sûr, testée sans terminal),
   `vue-partagee.ts` (le seul endroit qui décide ce que la zone centrale
   montre : l'onglet actif, ou deux volets), `onglets-memoire.ts` (pur : ce
   qui vaut la peine d'être retenu) et `onglets-restauration.ts` (la mémoire

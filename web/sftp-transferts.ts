@@ -7,7 +7,7 @@
 // document ; sftp.ts ne garde que le câblage et le rendu de chaque ligne.
 
 import { humanSize } from "./filters";
-import { langue, t } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 
 export type EtatTransfert = "attente" | "en-cours" | "fini" | "erreur" | "annule";
 export type SorteTransfert = "download" | "upload" | "copie";
@@ -142,7 +142,7 @@ export function detailTransfert(x: Transfert): string {
     const l = langue();
     const vit = x.vitesse > 0 ? ` · ${humanSize(Math.round(x.vitesse), l)}/s` : "";
     return x.nombre > 1
-      ? `${t("sftp-elements-faits", { fait: humanSize(x.fait, l), total: humanSize(x.total, l), termines: x.termines, nombre: x.nombre })}${vit}${x.fichier ? ` · ${x.fichier}` : ""}`
+      ? `${tTexte("sftp-elements-faits", { fait: humanSize(x.fait, l), total: humanSize(x.total, l), termines: x.termines, nombre: x.nombre })}${vit}${x.fichier ? ` · ${x.fichier}` : ""}`
       : `${humanSize(x.fait, l)}${x.total ? ` / ${humanSize(x.total, l)}` : ""}${vit}`;
   }
   if (x.etat === "attente") return "…";

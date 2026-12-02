@@ -548,6 +548,9 @@ run "nettoyage des temporaires (e2e)" "$ROOT" node --test scripts/tests/e2e-nett
 # Le banc de mesures ne juge pas les chiffres qu'il relève, mais ce qu'il
 # calcule (statistiques, verdict, ordre des exécutions) doit être juste : un
 # comparateur faux bloquerait une PR saine ou laisserait passer une régression.
+# t() échappe ses valeurs pour le HTML, tTexte() les rend brutes (#192) : ni
+# tTexte() dans un innerHTML, ni t() à variables dans un textContent (« &amp; »).
+run "i18n : valeurs échappées dans le HTML seulement" "$ROOT" node --test scripts/tests/i18n-html-echappe.test.mjs
 # Le site ne pose en lien de téléchargement qu'une URL de version du dépôt en
 # https (#190) : la réponse de l'API GitHub était prise telle quelle.
 run "site : liens de téléchargement sûrs" "$ROOT" node --test scripts/tests/site-liens-telechargement.test.mjs

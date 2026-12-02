@@ -9,7 +9,7 @@
 // d'autre : chaque champ vient du cœur (`session_securite`), aucun n'est déduit
 // de la configuration.
 import { state, type Session } from "./etat";
-import { t } from "./i18n";
+import { t, tTexte } from "./i18n";
 
 /** Reflet de `avash::ssh::SecuriteSession` (noms des champs compris). */
 export type SecuriteSession = {
@@ -91,7 +91,7 @@ export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void
   } else if (rebonds.length > 0) {
     // La cible est connue, mais un maillon du trajet vient d'être appris : c'est
     // lui qui a pu être intercepté, et il a déjà reçu ses identifiants.
-    libelle = t("securite-rebond-premier-contact", { rebonds: rebonds.join(", ") });
+    libelle = tTexte("securite-rebond-premier-contact", { rebonds: rebonds.join(", ") });
     aide = t("securite-rebond-premier-contact-aide");
   } else if (e.cle_hote === "connue") {
     libelle = t("securite-cle-connue");
