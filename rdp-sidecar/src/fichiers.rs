@@ -1183,6 +1183,26 @@ fn filetime(m: &std::fs::Metadata) -> Option<u64> {
         .checked_add(u64::from(d.subsec_nanos() / 100))
 }
 
+/// Ajoute un élément à une offre en construction, sauf au-delà de
+/// `FICHIERS_MAX`.
+///
+/// La garde est juste avant chaque ajout, racines comprises (ticket #169) :
+/// placée avant chaque entrée lue d'un dossier, elle comptait aussi les liens
+/// et fichiers spéciaux jamais offerts, si bien qu'une offre exactement à la
+/// borne passait ou non selon l'ordre du répertoire (relecture adverse du
+/// 2 décembre 2026).
+fn pousser(
+    fichiers: &mut Vec<(PathBuf, FileDescriptor)>,
+    element: (PathBuf, FileDescriptor),
+) -> Result<()> {
+    anyhow::ensure!(
+        fichiers.len() < FICHIERS_MAX,
+        "plus de {FICHIERS_MAX} fichiers : trop pour un presse-papiers"
+    );
+    fichiers.push(element);
+    Ok(())
+}
+
 /// Parcourt les chemins donnés (fichiers ou dossiers, récursivement) et
 /// construit l'offre : chemins relatifs à la racine choisie, `\` comme
 /// séparateur, taille et date pour les fichiers, attribut dossier pour les
@@ -1227,39 +1247,34 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
         let m = tokio::fs::symlink_metadata(racine)
             .await
             .with_context(|| format!("lecture de {}", racine.display()))?;
-        // Ticket #169 : les racines comptent dans la borne comme les entrées
-        // des dossiers parcourus ; poussées hors compte, une offre de
-        // fichiers désignés un à un dépassait `FICHIERS_MAX` d'autant.
-        anyhow::ensure!(
-            fichiers.len() < FICHIERS_MAX,
-            "plus de {FICHIERS_MAX} fichiers : trop pour un presse-papiers"
-        );
         if m.is_dir() {
-            fichiers.push((
-                racine.clone(),
-                FileDescriptor::new(nom.clone())
-                    .with_attributes(ClipboardFileAttributes::DIRECTORY),
-            ));
+            pousser(
+                &mut fichiers,
+                (
+                    racine.clone(),
+                    FileDescriptor::new(nom.clone())
+                        .with_attributes(ClipboardFileAttributes::DIRECTORY),
+                ),
+            )?;
             let mut pile = vec![(racine.clone(), nom)];
             while let Some((dossier, rel)) = pile.pop() {
                 let mut entrees = tokio::fs::read_dir(&dossier)
                     .await
                     .with_context(|| format!("lecture de {}", dossier.display()))?;
                 while let Some(e) = entrees.next_entry().await? {
-                    anyhow::ensure!(
-                        fichiers.len() < FICHIERS_MAX,
-                        "plus de {FICHIERS_MAX} fichiers : trop pour un presse-papiers"
-                    );
                     let m = e.metadata().await?;
                     let nom = e.file_name().to_string_lossy().into_owned();
                     if m.is_dir() {
                         let rel_enfant = format!("{rel}\\{nom}");
-                        fichiers.push((
-                            e.path(),
-                            FileDescriptor::new(nom)
-                                .with_relative_path(rel.clone())
-                                .with_attributes(ClipboardFileAttributes::DIRECTORY),
-                        ));
+                        pousser(
+                            &mut fichiers,
+                            (
+                                e.path(),
+                                FileDescriptor::new(nom)
+                                    .with_relative_path(rel.clone())
+                                    .with_attributes(ClipboardFileAttributes::DIRECTORY),
+                            ),
+                        )?;
                         pile.push((e.path(), rel_enfant));
                     } else if m.is_file() {
                         let mut d = FileDescriptor::new(nom)
@@ -1269,7 +1284,7 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
                         if let Some(t) = filetime(&m) {
                             d = d.with_last_write_time(t);
                         }
-                        fichiers.push((e.path(), d));
+                        pousser(&mut fichiers, (e.path(), d))?;
                     }
                     // Liens et fichiers spéciaux : ignorés.
                 }
@@ -1281,7 +1296,7 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
             if let Some(t) = filetime(&m) {
                 d = d.with_last_write_time(t);
             }
-            fichiers.push((racine.clone(), d));
+            pousser(&mut fichiers, (racine.clone(), d))?;
         } else {
             anyhow::bail!("{} n'est ni un fichier ni un dossier", racine.display());
         }
@@ -2365,6 +2380,37 @@ mod tests_bornes_reception {
             .await
             .expect_err("un dossier racine poussé au-delà de la borne");
         assert!(format!("{err:#}").contains("plus de"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Relecture adverse du 2 décembre 2026 (#169, suite) : dans le parcours
+    /// d'un dossier, la garde de `FICHIERS_MAX` tombait avant chaque entrée
+    /// lue, y compris les liens et fichiers spéciaux qui ne sont jamais
+    /// offerts. Une offre exactement à la borne était refusée ou non selon
+    /// que l'ordre du répertoire présentait un lien avant ou après le dernier
+    /// fichier. La garde est désormais juste avant chaque ajout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn une_offre_a_la_borne_ne_depend_pas_des_liens_du_dossier() {
+        let d = temp("offre-liens");
+        let dossier = d.join("lot");
+        std::fs::create_dir_all(&dossier).unwrap();
+        // Liens d'abord, fichiers ensuite : tmpfs (le `/tmp` courant) rend les
+        // entrées de la plus récente à la plus ancienne, les liens viennent
+        // donc après le dernier fichier ; ailleurs, l'ordre haché les mêle.
+        for n in 0..100 {
+            std::os::unix::fs::symlink("/etc/hostname", dossier.join(format!("lien-{n}"))).unwrap();
+        }
+        for n in 0..super::FICHIERS_MAX - 2 {
+            std::fs::write(dossier.join(format!("{n}")), b"").unwrap();
+        }
+        let un = d.join("un.txt");
+        std::fs::write(&un, b"1").unwrap();
+        let designes = designe_tout(&[dossier.clone(), un.clone()]);
+        let offre = preparer_offre(&[un, dossier], &designes)
+            .await
+            .expect("exactement FICHIERS_MAX éléments offerts, liens ignorés");
+        assert_eq!(offre.fichiers.len(), super::FICHIERS_MAX);
         let _ = std::fs::remove_dir_all(&d);
     }
 
