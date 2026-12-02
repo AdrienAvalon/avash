@@ -173,11 +173,20 @@ async fn le_plafond_de_sortie_ferme_le_canal() {
         .await
         .expect("connexion échouée");
 
-    let (stdout, _code) = session.run("INONDE").await.unwrap();
+    // Ticket #152 (revue de `ssh.rs`, décembre 2026) : au plafond, `run`
+    // rendait `Ok((sortie tronquée, 0))`. Le 0 était la valeur initiale, jamais
+    // confirmée par le serveur : le mensonge « canal fermé sans statut = réussi »
+    // corrigé en septembre revenait par cette porte. Lire jusqu'au statut
+    // rouvrirait l'inondation que le plafond arrête : l'issue est inconnue, et
+    // c'est une erreur.
+    let issue = session.run("INONDE").await;
+    let Err(e) = issue else {
+        panic!("une sortie plafonnée ne doit pas rendre de code de sortie : {issue:?}")
+    };
+    let e = e.to_string();
     assert!(
-        stdout.contains("plafond de 1 Mio atteint"),
-        "la sortie aurait dû être tronquée au plafond : {}",
-        &stdout[..stdout.len().min(120)]
+        e.contains("plafond de 1 Mio") && e.contains("code de sortie inconnu"),
+        "{e}"
     );
 
     attendre_close(&etat, "plafond").await;
@@ -187,6 +196,30 @@ async fn le_plafond_de_sortie_ferme_le_canal() {
     let (ok, code) = session.run("echo ok").await.unwrap();
     assert_eq!(code, 0);
     assert!(ok.contains("CMD:echo ok"), "session inutilisable : {ok}");
+    session.disconnect().await.unwrap();
+}
+
+/// Ticket #152 : jumeau du précédent pour `run_avec_agent`, seul chemin de la
+/// copie directe (scp lancé chez la source). Un scp bavard au-delà du plafond
+/// était annoncé réussi sans que son statut ait été lu.
+#[tokio::test]
+async fn run_avec_agent_au_plafond_ne_rend_pas_de_code_de_sortie() {
+    let (port, etat) = spawn_test_sshd_inondation().await;
+    let auth = test_auth();
+    let session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
+        .await
+        .expect("connexion échouée");
+    let issue = session.run_avec_agent("INONDE", None).await;
+    let Err(e) = issue else {
+        panic!("une sortie plafonnée ne doit pas rendre de code de sortie : {issue:?}")
+    };
+    let e = e.to_string();
+    assert!(
+        e.contains("plafond de 1 Mio") && e.contains("code de sortie inconnu"),
+        "{e}"
+    );
+    attendre_close(&etat, "plafond de run_avec_agent").await;
+    affirmer_flux_tari(&etat).await;
     session.disconnect().await.unwrap();
 }
 
