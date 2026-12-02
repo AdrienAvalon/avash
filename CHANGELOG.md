@@ -42,7 +42,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **« Vérifier les mises à jour » dans les Paramètres**, section « À propos »,
   avec la version installée ; le résultat (« à jour ») s'y lit aussi. Le
   numéro de version de la barre latérale, qui fait la même chose, se souligne
-  au survol et au focus clavier : rien ne disait qu'il était cliquable (#186).
+  au survol et au focus clavier : rien ne disait qu'il était cliquable ; son
+  nom accessible dit « v0.18.2, vérifier les mises à jour ». Le bouton des
+  Paramètres se désactive le temps d'une vérification, et deux vérifications
+  rapprochées ne laissent plus la pastille sur « à jour » (#186).
 - **Les connexions directes se rouvrent aussi au lancement.** L'accueil, qui
   proposait de rouvrir les hôtes déclarés et les bureaux enregistrés, propose
   désormais les connexions directes SSH, RDP et VNC ouvertes à la fermeture.

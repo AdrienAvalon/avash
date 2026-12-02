@@ -315,14 +315,19 @@ for (const back of document.querySelectorAll<HTMLElement>(".modal-backdrop, .pal
 // Version affichee (barre laterale + pied) : lue depuis l'app, jamais ecrite en
 // dur — sinon elle derive a chaque release.
 void getVersion()
-  .then((v) => {
-    $("app-version").textContent = `v${v}`;
-    $("footer-version").textContent = `avash v${v}`;
-    // La ligne « Version » des Paramètres (#186), à côté de la vérification.
-    $("param-version").textContent = `v${v}`;
-  })
-  .catch(() => {
-    $("app-version").textContent = "v?";
+  .then((v) => `v${v}`, () => "v?")
+  .then((version) => {
+    const pastille = $("app-version");
+    pastille.textContent = version;
+    if (version !== "v?") $("footer-version").textContent = `avash ${version}`;
+    // La ligne « Version » des Paramètres (#186), à côté de la vérification ;
+    // « v? » aussi quand la version est introuvable (relecture adverse).
+    $("param-version").textContent = version;
+    // Nom accessible : le texte visible d'abord (WCAG 2.5.3), puis l'action ;
+    // `appliquerLangue` le retraduit, ses variables dans `data-i18n-vars`.
+    pastille.dataset.i18nAria = "version-verifier";
+    pastille.dataset.i18nVars = JSON.stringify({ version });
+    pastille.setAttribute("aria-label", tTexte("version-verifier", { version }));
   });
 
 // ---------- Demande de mot de passe ----------

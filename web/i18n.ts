@@ -503,6 +503,7 @@ export const FR: Record<string, string> = {
   "param-general": "Général",
   "param-a-propos": "À propos",
   "param-version": "Version",
+  "version-verifier": "{version}, vérifier les mises à jour",
   "param-langue": "Langue",
   "param-fermeture": "Demander avant de fermer un onglet connecté",
   "param-sante": "Sonder la santé des hôtes au démarrage",
@@ -1235,6 +1236,7 @@ export const EN: Record<string, string> = {
   "param-general": "General",
   "param-a-propos": "About",
   "param-version": "Version",
+  "version-verifier": "{version}, check for updates",
   "param-langue": "Language",
   "param-fermeture": "Ask before closing a connected tab",
   "param-sante": "Check host health at startup",
@@ -1584,11 +1586,21 @@ function remplacerTexte(el: Element, texte: string): void {
   el.textContent = texte;
 }
 
+/** Les variables d'un libellé posé par le code (`data-i18n-vars`, JSON), pour
+ *  qu'un nom accessible à variable suive aussi la langue (#186). */
+function variablesDe(el: HTMLElement): Record<string, string> | undefined {
+  try {
+    return el.dataset.i18nVars ? (JSON.parse(el.dataset.i18nVars) as Record<string, string>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Traduit les textes statiques annotés (toute la page, ou un sous-arbre). */
 export function appliquerLangue(racine: ParentNode = document): void {
   for (const el of racine.querySelectorAll<HTMLElement>("[data-i18n]")) remplacerTexte(el, t(el.dataset.i18n!));
   for (const el of racine.querySelectorAll<HTMLElement>("[data-i18n-title]")) el.title = t(el.dataset.i18nTitle!);
   for (const el of racine.querySelectorAll<HTMLInputElement>("[data-i18n-placeholder]")) el.placeholder = t(el.dataset.i18nPlaceholder!);
-  for (const el of racine.querySelectorAll<HTMLElement>("[data-i18n-aria]")) el.setAttribute("aria-label", t(el.dataset.i18nAria!));
+  for (const el of racine.querySelectorAll<HTMLElement>("[data-i18n-aria]")) el.setAttribute("aria-label", tTexte(el.dataset.i18nAria!, variablesDe(el)));
   document.documentElement.lang = courante;
 }

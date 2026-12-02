@@ -46,3 +46,15 @@ describe("pied de page : la version survit à un changement de langue", () => {
     expect($("footer-version").textContent).toBe("avash v0.0.0-test");
   });
 });
+
+describe("pastille de version : nom accessible (#186, relecture)", () => {
+  it("annonce la version puis l'action, dans la langue courante", async () => {
+    // Le nom commence par le texte visible (WCAG 2.5.3 : « cliquer v0.0.0 »
+    // trouve toujours le bouton) et dit ensuite ce que fait le clic.
+    await vi.waitFor(() => expect($("app-version").getAttribute("aria-label")).toBe("v0.0.0-test, vérifier les mises à jour"));
+    setLangue("en");
+    expect($("app-version").getAttribute("aria-label")).toBe("v0.0.0-test, check for updates");
+    setLangue("fr");
+    expect($("param-version").textContent).toBe("v0.0.0-test");
+  });
+});
