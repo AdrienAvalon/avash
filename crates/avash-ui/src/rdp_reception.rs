@@ -8,7 +8,7 @@
 //! processus annonce désormais chaque lot au parent sur sa sortie standard
 //! (`FICHIERS <json>`), canal que la page n'atteint pas ; le parent montre la
 //! liste dans une boîte native et, seulement sur « Recevoir », écrit
-//! `ACCORD <lot> <dossier>` sur l'entrée standard du processus, qui ne reçoit
+//! `ACCORD <lot> <empreinte> <dossier>` sur l'entrée standard du processus, qui ne reçoit
 //! rien d'autre. Même règle que l'offre (`AUTORISE`) et que le contrat K13 :
 //! la décision et les chemins viennent du natif.
 

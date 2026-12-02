@@ -2745,7 +2745,7 @@ mod tests_sidecar_factice {
     /// Tour 1 de la relecture adverse du 2 décembre 2026 : le lot que le
     /// sidecar annonce sur sa sortie standard est retenu pour la boîte native,
     /// avec l'hôte de la session ; l'accord part sur son entrée standard, une
-    /// ligne `ACCORD <lot> <dossier>`, et ne sert qu'une fois, pour le dernier
+    /// ligne `ACCORD <lot> <empreinte> <dossier>`, et ne sert qu'une fois, pour le dernier
     /// lot annoncé seulement. Fermer l'onglet oublie le lot.
     #[tokio::test]
     async fn le_lot_annonce_par_le_sidecar_attend_l_accord_natif() {
