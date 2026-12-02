@@ -687,9 +687,9 @@ pub struct SecuriteSession {
 static CLES_A_MONTRER: std::sync::Mutex<Vec<(String, u16, String)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Au-delà, les entrées les plus anciennes sortent : la liste se vide d'elle-
-/// même à l'usage, cette borne ne sert qu'à ce qu'un fichier abîmé ou gonflé
-/// ne coûte rien.
+/// Au-delà, les entrées les plus anciennes sortent, du fichier comme de la
+/// mémoire : la liste se vide d'elle-même à l'usage, cette borne ne sert qu'à
+/// ce qu'un fichier abîmé ou gonflé, ou une longue session, ne coûte rien.
 const MAX_CLES_A_MONTRER: usize = 512;
 
 fn chemin_cles_a_montrer() -> Option<PathBuf> {
@@ -753,6 +753,13 @@ fn retenir_cle_a_montrer(hote: &str, port: u16, empreinte: &str) {
     let mut cles = CLES_A_MONTRER.verrou();
     if !cles.contains(&entree) {
         cles.push(entree.clone());
+    }
+    // Même borne que le fichier (ticket #157) : sans elle, un Avash ouvert
+    // longtemps qui joint beaucoup d'hôtes neufs sans jamais montrer leur clé
+    // faisait croître la liste sans fin, parcourue à chaque connexion.
+    if cles.len() > MAX_CLES_A_MONTRER {
+        let surplus = cles.len() - MAX_CLES_A_MONTRER;
+        cles.drain(..surplus);
     }
     changer_cles_a_montrer(|liste| {
         if !liste.contains(&entree) {
@@ -3445,7 +3452,7 @@ mod tests_apprentissage {
 mod tests_premiers_contacts {
     use super::{
         chemin_cles_a_montrer, cle_montree, cle_reste_a_montrer, lire_cles_a_montrer,
-        retenir_cle_a_montrer, CLES_A_MONTRER,
+        retenir_cle_a_montrer, CLES_A_MONTRER, MAX_CLES_A_MONTRER,
     };
     use crate::Verrou;
 
@@ -3467,6 +3474,29 @@ mod tests_premiers_contacts {
         assert!(!cle_reste_a_montrer("srv.exemple", 2222, "SHA256:abc"));
         let chemin = chemin_cles_a_montrer().unwrap();
         assert_eq!(lire_cles_a_montrer(&chemin), Vec::new());
+    }
+
+    /// Ticket #157 (revue de `ssh.rs`, décembre 2026) : le fichier est borné à
+    /// `MAX_CLES_A_MONTRER` entrées, la liste en mémoire ne l'était pas. Un
+    /// Avash ouvert longtemps qui joint beaucoup d'hôtes neufs sans jamais
+    /// montrer leur clé la faisait croître sans fin, parcourue à chaque
+    /// connexion. Les plus anciennes sortent, comme du disque.
+    #[test]
+    fn la_liste_en_memoire_des_cles_a_montrer_est_bornee() {
+        let _g = crate::testutil::temp_home();
+        CLES_A_MONTRER.verrou().clear();
+        let n = MAX_CLES_A_MONTRER + 10;
+        for i in 0..n {
+            retenir_cle_a_montrer(&format!("h{i}.exemple"), 22, "SHA256:x");
+        }
+        let cles = CLES_A_MONTRER.verrou().clone();
+        CLES_A_MONTRER.verrou().clear();
+        assert_eq!(cles.len(), MAX_CLES_A_MONTRER);
+        assert_eq!(cles[0].0, "h10.exemple", "les plus anciennes sortent");
+        assert_eq!(
+            cles[MAX_CLES_A_MONTRER - 1].0,
+            format!("h{}.exemple", n - 1)
+        );
     }
 
     #[test]
