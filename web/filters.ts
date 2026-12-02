@@ -391,9 +391,14 @@ export function describeTunnel(d: TunnelDef): string {
   }
 }
 
-/** « 2 conn · ↑1,0 Kio ↓3,4 Kio » — compact, pour une ligne de liste. */
+/** « 2 connexions · ↑1,0 Kio ↓3,4 Kio » — compact, pour une ligne de liste.
+ *  Les mots suivent la langue : « conn » et « au total » restaient en français
+ *  dans l'interface anglaise (relecture de #183). */
 export function tunnelTraffic(s: TunnelStatus, langue: "fr" | "en" = "fr"): string {
-  const conn = s.active > 0 ? `${s.active} conn` : `${s.total} au total`;
+  const mots = langue === "en"
+    ? { une: "connection", plusieurs: "connections", total: "in total" }
+    : { une: "connexion", plusieurs: "connexions", total: "au total" };
+  const conn = s.active > 0 ? `${s.active} ${s.active === 1 ? mots.une : mots.plusieurs}` : `${s.total} ${mots.total}`;
   return `${conn} · ↑${humanSize(s.bytes_up, langue)} ↓${humanSize(s.bytes_down, langue)}`;
 }
 
