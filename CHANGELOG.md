@@ -186,7 +186,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   pendant que les Paramètres du journal des sessions disaient déjà « Kio »
   pour le même octet. Une seule fonction écrit désormais toutes les tailles,
   avec une décimale et la virgule en français ; le trafic des tunnels suit la
-  langue de l'interface, et le site affiche lui aussi « Mio »/« MiB » (#183).
+  langue de l'interface, mots compris (« 2 connections », « 5 in total » en
+  anglais), et le site affiche lui aussi « Mio »/« MiB » (#183).
 - **Le presse-papiers d'un bureau VNC n'arrive plus en mojibake.** RFB le veut
   en Latin-1, mais la plupart des serveurs y mettent de l'UTF-8 : « é »
   arrivait « Ã© ». Un texte reçu qui forme de l'UTF-8 valide avec au moins un

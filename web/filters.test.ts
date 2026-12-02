@@ -277,7 +277,7 @@ describe("describeTunnel", () => {
 describe("tunnelTraffic", () => {
   it("montre les connexions en cours quand il y en a, sinon le cumul", () => {
     expect(tunnelTraffic(tstatus({ active: 2, total: 5, bytes_up: 1024, bytes_down: 3481 })))
-      .toBe("2 conn · ↑1,0 Kio ↓3,4 Kio");
+      .toBe("2 connexions · ↑1,0 Kio ↓3,4 Kio");
     expect(tunnelTraffic(tstatus({ total: 5 }))).toBe("5 au total · ↑0 o ↓0 o");
   });
 
@@ -285,7 +285,14 @@ describe("tunnelTraffic", () => {
     // Le trafic restait en « Ko » français quelle que soit la langue : la
     // fonction n'en recevait aucune.
     expect(tunnelTraffic(tstatus({ active: 1, total: 1, bytes_up: 1024, bytes_down: 0 }), "en"))
-      .toBe("1 conn · ↑1.0 KiB ↓0 B");
+      .toBe("1 connection · ↑1.0 KiB ↓0 B");
+  });
+
+  it("les mots aussi suivent la langue, singulier et pluriel (#183, relecture)", () => {
+    // « conn » et « au total » restaient en français dans l'interface anglaise.
+    expect(tunnelTraffic(tstatus({ active: 1, total: 3 }))).toBe("1 connexion · ↑0 o ↓0 o");
+    expect(tunnelTraffic(tstatus({ active: 3, total: 3 }), "en")).toBe("3 connections · ↑0 B ↓0 B");
+    expect(tunnelTraffic(tstatus({ total: 5 }), "en")).toBe("5 in total · ↑0 B ↓0 B");
   });
 });
 
