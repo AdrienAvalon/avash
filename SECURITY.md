@@ -1181,8 +1181,11 @@ Au lancement, l'accueil propose de rouvrir les onglets de la dernière fois
 (`<config>/avash/onglets.json`, écrit atomiquement en 0600). Un hôte déclaré y
 figure par son alias, un bureau enregistré par son identifiant, et depuis #189
 une connexion directe par son seul protocole, hôte, port et utilisateur, au
-plus huit. Jamais un mot de passe, un chemin de clé ni une phrase de passe :
-le front recopie quatre champs nommés (jamais la cible entière, qui garde le
+plus huit, et seulement une fois la connexion établie. Jamais un mot de passe,
+un chemin de clé ni une phrase de passe ; une adresse qui porte « @ » ou un
+blanc, un utilisateur qui porte « : » (l'écriture `alice:motdepasse@srv`)
+sont refusés par le formulaire, par la mémoire du front et par le cœur.
+Le front recopie quatre champs nommés (jamais la cible entière, qui garde le
 mot de passe en mémoire pour la reconnexion), et le cœur n'a de champ que pour
 eux, si bien qu'un secret envoyé par erreur est écarté avant l'écriture ; un
 test le vérifie de chaque côté. Rien ne se reconnecte seul : « Rouvrir » est un

@@ -7,6 +7,7 @@ import { choisirDossierPartage, openRdp } from "./rdp";
 import { askConfirm } from "./dialogues";
 import { isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
 import { t, tTexte } from "./i18n";
+import { defautCibleDirecte } from "./onglets-memoire";
 
 type PortSerie = { chemin: string; description: string };
 
@@ -161,6 +162,12 @@ export async function manualSubmit(ev: Event) {
       manualError().hidden = false;
       return;
     }
+    const defaut = defautCibleDirecte(addr, user);
+    if (defaut) {
+      manualError().textContent = t(defaut);
+      manualError().hidden = false;
+      return;
+    }
     const portRaw = ($("m-port") as HTMLInputElement).value.trim();
     const rport = portRaw ? Number(portRaw) : (vnc ? 5900 : 3389);
     const enregistrer = ($("m-rdp-save") as HTMLInputElement).checked;
@@ -216,6 +223,14 @@ export async function manualSubmit(ev: Event) {
     return;
   }
   const target = manualReadForm();
+  // Un identifiant glissé dans l'adresse ou l'utilisateur ne part nulle part
+  // (#189, relecture adverse).
+  const defaut = defautCibleDirecte(target.addr, target.user);
+  if (defaut) {
+    manualError().textContent = t(defaut);
+    manualError().hidden = false;
+    return;
+  }
   manualError().hidden = true;
   submit.disabled = true;
   submit.textContent = t("cd-connexion-en-cours");

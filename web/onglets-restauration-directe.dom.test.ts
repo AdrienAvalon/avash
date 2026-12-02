@@ -60,4 +60,20 @@ describe("réouverture d'une connexion directe (#189)", () => {
     document.getElementById("restaurer-ok")!.click();
     await vi.waitFor(() => expect(rouvrir).toHaveBeenCalledTimes(1));
   });
+
+  it("les écritures de la mémoire partent l'une après l'autre (relecture)", async () => {
+    // Deux `majMemoireOnglets` non attendus pouvaient se croiser : la liste la
+    // plus ancienne, arrivée la dernière, écrasait la plus récente.
+    const fins: (() => void)[] = [];
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "onglets_memoriser" ? new Promise<void>((r) => fins.push(r)) : Promise.resolve([]));
+    r.majMemoireOnglets();
+    r.majMemoireOnglets();
+    await vi.waitFor(() => expect(invoke.mock.calls.filter((c) => c[0] === "onglets_memoriser")).toHaveLength(1));
+    await new Promise((res) => setTimeout(res, 20));
+    expect(invoke.mock.calls.filter((c) => c[0] === "onglets_memoriser")).toHaveLength(1);
+    fins[0]();
+    await vi.waitFor(() => expect(invoke.mock.calls.filter((c) => c[0] === "onglets_memoriser")).toHaveLength(2));
+    fins[1]();
+  });
 });

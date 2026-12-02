@@ -61,7 +61,10 @@ const HOTE_MAX: usize = 255;
 const UTILISATEUR_MAX: usize = 256;
 
 /// Une connexion directe qu'on peut proposer de rouvrir : adresse non vide,
-/// longueurs bornées, aucun caractère de contrôle, port non nul.
+/// longueurs bornées (en octets, comme le front), aucun caractère de
+/// contrôle, port non nul. Ni « @ » ni blanc dans l'adresse, ni « : » dans
+/// l'utilisateur : « alice:motdepasse@srv » saisi dans l'adresse était écrit
+/// tel quel sur le disque (relecture adverse de #189).
 fn directe_valide(host: &str, port: u16, user: &str) -> bool {
     let propre = |s: &str| !s.chars().any(char::is_control);
     !host.is_empty()
@@ -70,6 +73,9 @@ fn directe_valide(host: &str, port: u16, user: &str) -> bool {
         && port != 0
         && propre(host)
         && propre(user)
+        && !host.contains('@')
+        && !host.chars().any(char::is_whitespace)
+        && !user.contains(':')
 }
 
 /// Ce qui mérite d'être écrit ou relu : les connexions directes valides, au
@@ -273,5 +279,32 @@ mod tests_onglets {
                 user: String::new(),
             }]
         );
+    }
+
+    /// Relecture adverse de #189 : « alice:motdepasse@srv » saisi dans
+    /// l'adresse était accepté et écrit sur le disque. Une adresse porteuse
+    /// de « @ » ou d'un blanc, un utilisateur porteur de « : » ne sont ni
+    /// écrits ni relus ; la borne de longueur se compte en octets, des deux
+    /// côtés.
+    #[test]
+    fn une_cible_qui_porte_un_identifiant_n_est_jamais_retenue() {
+        let _g = with_ssh_config("");
+        let directe = |host: &str, user: &str| OngletMemorise::Directe {
+            protocole: super::ProtocoleDirect::Ssh,
+            host: host.into(),
+            port: 22,
+            user: user.into(),
+        };
+        onglets_memoriser(vec![
+            directe("alice:motdepasse@srv", "alice"),
+            directe("srv motdepasse", "alice"),
+            directe("srv\u{a0}x", "alice"),
+            directe("srv", "alice:motdepasse"),
+            directe(&"é".repeat(128), "alice"),
+        ])
+        .unwrap();
+        assert_eq!(onglets_memorises(), [] as [OngletMemorise; 0]);
+        onglets_memoriser(vec![directe(&"é".repeat(127), "alice")]).unwrap();
+        assert_eq!(onglets_memorises().len(), 1);
     }
 }

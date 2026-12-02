@@ -362,6 +362,23 @@ describe("connexion", () => {
     expect(term.ecrits.map((e) => e.data).join("")).toContain("Connexion à deploy@203.0.113.9:22");
   });
 
+  it("une_connexion_directe_n_est_retenue_qu_une_fois_etablie", async () => {
+    // #189, relecture adverse : la cible était écrite dans onglets.json dès
+    // l'ouverture de l'onglet, avant toute authentification ; une connexion
+    // qui échoue (adresse fautive, mot de passe refusé) ne doit rien laisser.
+    let ouvrir!: (v: string) => void;
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "pty_open_manual" ? new Promise((r) => (ouvrir = r)) : Promise.resolve(reponsesParDefaut(cmd)));
+    const directes = () => appels("onglets_memoriser").flatMap((c) => (c[1] as { onglets: { kind: string }[] }).onglets).filter((o) => o.kind === "directe");
+    const ouverture = main.openManualSession({ addr: "203.0.113.9", port: 2222, user: "deploy", password: "x", key_path: null });
+    await vi.waitFor(() => expect(appels("pty_open_manual")).toHaveLength(1));
+    await pause(20);
+    expect(directes()).toEqual([]);
+    ouvrir("deploy@203.0.113.9");
+    await ouverture;
+    await vi.waitFor(() => expect(directes()).toEqual([{ kind: "directe", protocole: "ssh", host: "203.0.113.9", port: 2222, user: "deploy" }]));
+  });
+
   it("la_reconnexion_serie_ne_rejette_pas", async () => {
     // C-SIL-11 : Entrée sur un onglet série mort relançait une connexion dont
     // l'échec partait en promesse rejetée non gérée.

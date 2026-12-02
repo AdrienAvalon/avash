@@ -22,10 +22,26 @@ export type OngletOuvert =
  *  réouverture, huit boîtes à la suite suffisent. Même borne côté cœur. */
 export const DIRECTES_MAX = 8;
 
-/** Bornes d'une cible plausible, les mêmes que le cœur (`onglets.rs`). */
+/** Bornes d'une cible plausible, les mêmes que le cœur (`onglets.rs`), en
+ *  octets UTF-8 comme lui : comptées en unités UTF-16, 200 « é » passaient ici
+ *  et étaient refusés là-bas (relecture adverse). */
 const HOTE_MAX = 255;
 const UTILISATEUR_MAX = 256;
 const PROTOCOLES = new Set(["ssh", "rdp", "vnc"]);
+const octets = (s: string) => new TextEncoder().encode(s).length;
+
+/**
+ * Ce qui ne va pas dans une cible saisie à la main, en clé de traduction, ou
+ * `null`. Relecture adverse de #189 : « alice:motdepasse@srv » tapé dans
+ * l'adresse était accepté, puis retenu par la mémoire des onglets et
+ * réaffiché au lancement suivant. L'adresse n'a ni « @ » ni blanc,
+ * l'utilisateur n'a pas de « : » ; le cœur applique la même règle.
+ */
+export function defautCibleDirecte(host: string, user: string): string | null {
+  if (host.includes("@") || /\s/.test(host)) return "cd-adresse-sans-identifiant";
+  if (user.includes(":")) return "cd-utilisateur-sans-deux-points";
+  return null;
+}
 
 /**
  * La copie d'une connexion directe qui part sur le disque : quatre champs
@@ -36,8 +52,9 @@ const PROTOCOLES = new Set(["ssh", "rdp", "vnc"]);
 function copieSure(d: ConnexionDirecte): ConnexionDirecte | null {
   const valide =
     PROTOCOLES.has(d.protocole) &&
-    typeof d.host === "string" && d.host.length > 0 && d.host.length <= HOTE_MAX &&
-    typeof d.user === "string" && d.user.length <= UTILISATEUR_MAX &&
+    typeof d.host === "string" && d.host.length > 0 && octets(d.host) <= HOTE_MAX &&
+    typeof d.user === "string" && octets(d.user) <= UTILISATEUR_MAX &&
+    defautCibleDirecte(d.host, d.user) === null &&
     Number.isInteger(d.port) && d.port >= 1 && d.port <= 65535;
   return valide ? { protocole: d.protocole, host: d.host, port: d.port, user: d.user } : null;
 }

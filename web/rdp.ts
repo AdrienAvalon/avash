@@ -200,6 +200,9 @@ function poserEtat(id: number, etat: "connecting" | "live" | "closed"): void {
   if (etat !== "connecting") retirerConnexion(id);
   if (s.hostId) rafraichirLignes([`rdp:${s.hostId}`]);
   setTitlebar();
+  // Un bureau direct n'entre dans la mémoire des onglets qu'une fois connecté
+  // (#189, relecture adverse).
+  if (etat === "live" && !s.hostId) majMemoireOnglets();
 }
 
 /** Envoie un message JSON au processus (fichiers par le presse-papiers). */

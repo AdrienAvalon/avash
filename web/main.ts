@@ -1077,16 +1077,18 @@ export async function openManualSession(cible: ManualTarget, alias?: string) {
   // deux connexions directes à la même machine se distinguent (#185).
   const { id, term, session } = await newSessionShell(alias?.trim() || libelleOnglet({ user: cible.user, host: cible.addr, port: cible.port }, "ssh"));
   warnIfDeaf(term);
-  // Retenue pour la proposer au prochain lancement (#189) : hôte, port,
-  // utilisateur, rien de la cible qui porte le mot de passe.
-  session.directe = { protocole: "ssh", host: cible.addr, port: cible.port ?? 22, user: cible.user };
-  majMemoireOnglets();
   try {
     await connectManual(session, cible);
   } catch (e) {
     closeSession(id);
     throw e;
   }
+  // Retenue pour la proposer au prochain lancement (#189) : hôte, port,
+  // utilisateur, rien de la cible qui porte le mot de passe. Seulement une
+  // fois la connexion établie (relecture adverse) : une adresse fautive ou un
+  // mot de passe refusé ne laisse rien sur le disque.
+  session.directe = { protocole: "ssh", host: cible.addr, port: cible.port ?? 22, user: cible.user };
+  majMemoireOnglets();
   // La cible (mot de passe compris) reste en memoire le temps de l'onglet :
   // la reconnexion ne redemande rien. Un echec s'affiche alors dans le
   // terminal, l'onglet n'a plus de formulaire a qui remonter.
