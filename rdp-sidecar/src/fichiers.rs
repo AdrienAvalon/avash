@@ -1165,14 +1165,22 @@ pub(crate) struct Offre {
     pub(crate) fichiers: Vec<(PathBuf, FileDescriptor)>,
 }
 
-/// Heure de modification en FILETIME (centaines de nanosecondes depuis 1601).
+/// Heure de modification en FILETIME (centaines de nanosecondes depuis 1601),
+/// ou `None` hors de ce que FILETIME représente.
+///
+/// Relecture adverse du 2 décembre 2026 : sans garde, une date au-delà de
+/// l'an 60 000 environ faisait paniquer l'offre en debug et donnait une date
+/// fausse en publication. La date est alors omise du descripteur.
 fn filetime(m: &std::fs::Metadata) -> Option<u64> {
     let d = m
         .modified()
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
-    Some((d.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(d.subsec_nanos() / 100))
+    d.as_secs()
+        .checked_add(11_644_473_600)?
+        .checked_mul(10_000_000)?
+        .checked_add(u64::from(d.subsec_nanos() / 100))
 }
 
 /// Parcourt les chemins donnés (fichiers ou dossiers, récursivement) et
@@ -2275,6 +2283,31 @@ mod tests_bornes_reception {
                 .is_err(),
             "un accord a survécu à l'annonce suivante"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Relecture adverse du 2 décembre 2026 : la conversion en FILETIME
+    /// multipliait et additionnait sans garde. Un fichier offert daté au-delà
+    /// de l'an 60 000 environ (horloge folle, archive forgée ; possible sur
+    /// tmpfs, btrfs, XFS) faisait paniquer l'offre en debug et donnait une
+    /// date fausse en publication. La date est désormais omise.
+    #[test]
+    fn une_date_hors_filetime_est_omise_au_lieu_de_deborder() {
+        let d = temp("filetime");
+        let f = d.join("futur");
+        let fichier = std::fs::File::create(&f).unwrap();
+        let loin = std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000_000);
+        if fichier.set_modified(loin).is_err() {
+            // Système de fichiers qui ne sait pas dater si loin : rien à juger.
+            return;
+        }
+        let m = std::fs::metadata(&f).unwrap();
+        if m.modified().ok() != Some(loin) {
+            return;
+        }
+        assert_eq!(super::filetime(&m), None);
+        let proche = std::fs::metadata(&d).unwrap();
+        assert!(super::filetime(&proche).is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
 
