@@ -876,3 +876,54 @@ describe("gesteCopierCollerCtrl (Ctrl+C / Ctrl+V comme dans Windows Terminal)", 
     expect(gesteCopierCollerCtrl(touche("KeyD"), true, true)).toBeNull();
   });
 });
+
+import { cibleIdentifiants, libelleOnglet } from "./filters";
+
+describe("port par défaut : caché dans l'onglet, toujours dit pour un identifiant (#185)", () => {
+  // Audit UX du 2 décembre 2026, décision du mainteneur : le port par défaut
+  // (22 en SSH, 3389 en RDP, 5900 en VNC) n'apporte rien dans un titre
+  // d'onglet, mais la boîte de mot de passe le montre TOUJOURS : c'est là que
+  // l'utilisateur vérifie à qui part son secret. Deux fonctions distinctes,
+  // pour qu'un appelant ne puisse pas prendre l'une pour l'autre.
+
+  it("l'onglet tait le port par défaut de chaque protocole", () => {
+    expect(libelleOnglet({ user: "adrien", host: "srv", port: 22 }, "ssh")).toBe("adrien@srv");
+    expect(libelleOnglet({ user: "adrien", host: "srv", port: null }, "ssh")).toBe("adrien@srv");
+    expect(libelleOnglet({ user: "admin", host: "win", port: 3389 }, "rdp")).toBe("admin@win");
+    expect(libelleOnglet({ user: "", host: "vm", port: 5900 }, "vnc")).toBe("vm");
+  });
+
+  it("l'onglet garde un port qui n'est pas celui du protocole", () => {
+    expect(libelleOnglet({ user: "adrien", host: "srv", port: 2222 }, "ssh")).toBe("adrien@srv:2222");
+    // 22 n'est pas le port par défaut du RDP : deux bureaux sur la même
+    // adresse doivent se distinguer dans la barre d'onglets.
+    expect(libelleOnglet({ user: "admin", host: "win", port: 22 }, "rdp")).toBe("admin@win:22");
+    expect(libelleOnglet({ host: "vm", port: 5901 }, "vnc")).toBe("vm:5901");
+  });
+
+  it("la cible d'un identifiant dit toujours le port, défaut compris", () => {
+    expect(cibleIdentifiants({ user: "adrien", host: "srv", port: 22 }, "ssh")).toBe("adrien@srv:22");
+    expect(cibleIdentifiants({ user: "adrien", host: "srv", port: null }, "ssh")).toBe("adrien@srv:22");
+    expect(cibleIdentifiants({ user: "admin", host: "win", port: null }, "rdp")).toBe("admin@win:3389");
+    expect(cibleIdentifiants({ user: "", host: "vm", port: null }, "vnc")).toBe("vm:5900");
+  });
+
+  it("une adresse IPv6 se met entre crochets dès qu'un port la suit", () => {
+    expect(cibleIdentifiants({ user: "root", host: "2001:db8::7", port: 22 }, "ssh")).toBe("root@[2001:db8::7]:22");
+    expect(libelleOnglet({ user: "root", host: "2001:db8::7", port: 22 }, "ssh")).toBe("root@2001:db8::7");
+    expect(libelleOnglet({ user: "root", host: "2001:db8::7", port: 2222 }, "ssh")).toBe("root@[2001:db8::7]:2222");
+  });
+
+  it("aucune des deux ne laisse passer un contrôle ni une inversion de sens", () => {
+    // La cible du mot de passe est ce que l'utilisateur relit avant d'envoyer
+    // son secret : un U+202E retournerait « moc.live » en « evil.com ».
+    const piege = "srv‮moc.live\x1b]0;x\x07";
+    for (const s of [cibleIdentifiants({ user: "a", host: piege, port: 22 }, "ssh"), libelleOnglet({ user: "a", host: piege, port: 2 }, "ssh")]) {
+      expect(/[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/.test(s)).toBe(false);
+    }
+  });
+
+  it("etiquetteHote est la cible d'identifiant d'un hôte SSH : le port y reste", () => {
+    expect(etiquetteHote({ alias: "prod", hostname: "srv", user: "adrien", port: null })).toBe("adrien@srv:22");
+  });
+});

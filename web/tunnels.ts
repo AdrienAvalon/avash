@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { ic } from "./icons";
-import { isPasswordRequired, describeTunnel, tunnelFlag, tunnelTraffic, activeTunnelsByHost, type TunnelDef, type TunnelStatus, type TunnelKind } from "./filters";
+import { etiquetteHote, libelleSur, isPasswordRequired, describeTunnel, tunnelFlag, tunnelTraffic, activeTunnelsByHost, type TunnelDef, type TunnelStatus, type TunnelKind } from "./filters";
 import { $, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { notifyErreur } from "./notifications";
@@ -214,7 +214,9 @@ async function tunnelToggle(d: TunnelDef) {
  */
 async function tunnelStart(d: TunnelDef) {
   const h = state.hosts.find((x) => x.alias === d.alias);
-  const label = h ? `${h.user ?? "?"}@${h.hostname ?? h.alias}:${h.port ?? 22}` : d.alias;
+  // La même cible que la boîte de mot de passe d'un onglet, port compris et
+  // nettoyée : la copie locale ne neutralisait ni contrôle ni inversion (#185).
+  const label = h ? etiquetteHote(h) : libelleSur(d.alias);
   let password: string | null = null;
   let rememberAsked = false;
   try {

@@ -8,7 +8,7 @@ import { ic } from "./icons";
 import { partageClipboard, sonBureau } from "./prefs";
 import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, FileCollage, LECTURE_MAX_MS } from "./collage-rdp";
 import { LecteurAudio } from "./audio";
-import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, nettoyerPourTerminal } from "./filters";
+import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
 import { langue } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
@@ -383,7 +383,8 @@ export async function openRdp(cible: RdpTarget) {
   // « utilisateur@adresse » pour une connexion directe. Les deux protocoles se
   // lisent ainsi de la même façon dans la barre d'onglets.
   // Sans contrôle de direction (audit du 12 septembre 2026, FS-10).
-  const libelle = libelleSur(cible.name ?? (cible.user ? `${cible.user}@${cible.host}` : cible.host));
+  // Le port s'y lit quand ce n'est pas celui du protocole (#185).
+  const libelle = cible.name !== undefined ? libelleSur(cible.name) : libelleOnglet(cible, cible.vnc ? "vnc" : "rdp");
   tab.querySelector(".label")!.textContent = libelle;
   tab.querySelector(".close")!.innerHTML = ic("x");
   tabs.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
@@ -1293,7 +1294,9 @@ export async function connectRdpSaved(h: RdpHostT) {
   const connu = await invoke<boolean>("rdp_password_known", { host: h.host, port: h.port, user: h.user, protocole }).catch(() => false);
   let pw = "";
   if (!connu) {
-    const rep = await askPassword(`${h.user ? `${h.user}@` : ""}${h.host}:${h.port}`);
+    // Port toujours dit : c'est ici que l'utilisateur vérifie à qui part son
+    // mot de passe (#185).
+    const rep = await askPassword(cibleIdentifiants(h, protocole));
     if (!rep) return;
     pw = rep.password;
     if (rep.remember && pw) {

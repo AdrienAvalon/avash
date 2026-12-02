@@ -73,8 +73,20 @@ if ! grep -q 'const label = etiquetteHote(h);' web/main.ts; then
   echo "  ✗ web/main.ts : l'étiquette d'hôte ne vient plus d'etiquetteHote" >&2
   echec=1
 fi
-if ! grep -A3 'export function etiquetteHote' web/filters.ts | grep -q 'nettoyerPourTerminal('; then
-  echo "  ✗ web/filters.ts : etiquetteHote ne neutralise plus son étiquette" >&2
+# Depuis #185, etiquetteHote est la cible d'identifiant d'un hôte SSH : elle
+# passe par cibleIdentifiants, qui retire contrôles ET inversions de sens par
+# libelleSur, elle-même bâtie sur nettoyerPourTerminal. La chaîne entière est
+# vérifiée, maillon par maillon.
+if ! grep -A3 'export function etiquetteHote' web/filters.ts | grep -q 'cibleIdentifiants('; then
+  echo "  ✗ web/filters.ts : etiquetteHote ne passe plus par cibleIdentifiants" >&2
+  echec=1
+fi
+if ! grep -A3 'export function cibleIdentifiants' web/filters.ts | grep -q 'libelleSur('; then
+  echo "  ✗ web/filters.ts : cibleIdentifiants ne neutralise plus son étiquette" >&2
+  echec=1
+fi
+if ! grep -A3 'export function libelleSur' web/filters.ts | grep -q 'nettoyerPourTerminal('; then
+  echo "  ✗ web/filters.ts : libelleSur ne neutralise plus les caractères de contrôle" >&2
   echec=1
 fi
 

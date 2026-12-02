@@ -177,6 +177,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   français dans le SFTP et les enregistrements, au lieu de « 12/03/26 », seule
   année abrégée de l'interface. L'anglais garde la forme ISO « 2026-03-12 »
   (#184).
+- **Le port par défaut se tait dans les onglets, jamais dans la boîte de mot
+  de passe.** L'onglet d'une connexion directe s'écrit « adrien@srv » pour le
+  22 (3389 en RDP, 5900 en VNC) et « adrien@srv:2222 » sinon ; il n'avait
+  jusqu'ici aucun port, si bien que deux connexions à la même machine ne se
+  distinguaient pas. La boîte de mot de passe, où l'on vérifie à qui part le
+  secret, dit toujours le port, défaut compris, adresse IPv6 entre crochets ;
+  celle d'un tunnel en composait une copie non nettoyée des caractères de
+  contrôle et d'inversion de sens, elle passe par la même fonction (#185).
 
 ## [0.18.2] - 2026-12-02
 
