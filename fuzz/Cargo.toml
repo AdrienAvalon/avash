@@ -174,3 +174,10 @@ path = "fuzz_targets/journal_masquage.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vnc_texte_coupe"
+path = "fuzz_targets/vnc_texte_coupe.rs"
+test = false
+doc = false
+bench = false

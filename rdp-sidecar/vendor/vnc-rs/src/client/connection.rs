@@ -1,7 +1,13 @@
 use futures::TryStreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{
@@ -99,6 +105,9 @@ struct VncInner {
     decoding_stop: Option<oneshot::Sender<()>>,
     net_conn_stop: Option<oneshot::Sender<()>>,
     closed: bool,
+    /// Le serveur a envoyé un `ServerCutText` en UTF-8 : le texte du poste
+    /// lui part désormais en UTF-8 (#191). Posé par la boucle de lecture.
+    utf8_vu: Arc<AtomicBool>,
 }
 
 /// The instance of a connected vnc client
@@ -118,6 +127,8 @@ impl VncInner {
         let (output_ch_tx, output_ch_rx) = channel(CHANNEL_SIZE);
         let (decoding_stop_tx, decoding_stop_rx) = oneshot::channel();
         let (net_conn_stop_tx, net_conn_stop_rx) = oneshot::channel();
+        let utf8_vu = Arc::new(AtomicBool::new(false));
+        let utf8_vu_lecture = Arc::clone(&utf8_vu);
 
         trace!("client init msg");
         send_client_init(&mut stream, shared).await?;
@@ -168,6 +179,7 @@ impl VncInner {
                 (width, height),
                 &output_func,
                 decoding_stop_rx,
+                &utf8_vu_lecture,
             )
             .await
             {
@@ -206,6 +218,7 @@ impl VncInner {
             decoding_stop: Some(decoding_stop_tx),
             net_conn_stop: Some(net_conn_stop_tx),
             closed: false,
+            utf8_vu,
         })
     }
 
@@ -236,7 +249,9 @@ impl VncInner {
                 X11Event::PointerEvent(mouse) => {
                     ClientMsg::PointerEvent(mouse.position_x, mouse.position_y, mouse.bottons)
                 }
-                X11Event::CopyText(text) => ClientMsg::ClientCutText(text),
+                X11Event::CopyText(text) => {
+                    ClientMsg::ClientCutText(text, self.utf8_vu.load(Ordering::Relaxed))
+                }
             };
             self.input_ch.send(msg).await?;
             Ok(())
@@ -470,6 +485,7 @@ async fn asycn_vnc_read_loop<S, F, Fut>(
     mut screen: (u16, u16),
     output_func: &F,
     mut stop_ch: oneshot::Receiver<()>,
+    utf8_vu: &AtomicBool,
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
@@ -563,7 +579,13 @@ where
             ServerMsg::Bell => {
                 output_func(VncEvent::Bell).await?;
             }
-            ServerMsg::ServerCutText(text) => {
+            ServerMsg::ServerCutText(octets) => {
+                // UTF-8 reconnu (#191) : la session parle UTF-8, dans les deux
+                // sens. Jamais rabattue ensuite : un texte ASCII ne prouve rien.
+                let (text, utf8) = crate::presse_papiers::decoder_texte_coupe(&octets);
+                if utf8 {
+                    utf8_vu.store(true, Ordering::Relaxed);
+                }
                 output_func(VncEvent::Text(text)).await?;
             }
         }

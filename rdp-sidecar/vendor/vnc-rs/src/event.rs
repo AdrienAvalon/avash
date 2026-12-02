@@ -76,7 +76,8 @@ pub enum VncEvent {
     Bell,
     /// Will be generated everytime the vncserver's clipboarded get updated
     ///
-    /// Note that only Latin-1 character set is allowed
+    /// Lu en UTF-8 quand les octets en sont (avec au moins une séquence
+    /// multi-octets), sinon en Latin-1 : voir [`crate::presse_papiers`].
     ///
     /// According to [RFC6143](https://www.rfc-editor.org/rfc/rfc6143.html#section-7.6.4)
     ///
@@ -154,7 +155,8 @@ pub enum X11Event {
     PointerEvent(ClientMouseEvent),
     /// Send data to the server's clipboard
     ///
-    /// Only Latin-1 character set is allowed
+    /// Part en Latin-1, ou en UTF-8 une fois que le serveur a montré qu'il le
+    /// parle : voir [`crate::presse_papiers`].
     ///
     CopyText(String),
 }
