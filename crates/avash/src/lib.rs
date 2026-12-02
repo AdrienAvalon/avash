@@ -840,6 +840,13 @@ fn erreur_alias_non_editable(content: &str, alias: &str, path: &std::path::Path)
     }
 }
 
+/// Vrai si le texte émis est vide ou finit par une ligne vide (blancs seuls).
+fn finit_par_ligne_vide(out: &str) -> bool {
+    out.strip_suffix('\n').map_or(out.is_empty(), |s| {
+        s.rsplit('\n').next().is_none_or(|l| l.trim().is_empty())
+    })
+}
+
 /// Supprime un hôte de `~/.ssh/config`, en préservant tout le reste.
 ///
 /// On retire le bloc `Host <alias>` et ses directives indentées, jusqu'au
@@ -865,9 +872,21 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
     // mais jetés (donc supprimés avec le bloc) dès qu'une directive du bloc sauté
     // suit. Les marqueurs Avash `#Tags:`/`#Folder:` appartiennent au bloc et
     // partent avec lui.
+    //
+    // Ticket #148 (revue de `lib.rs`, session 1) : le tampon n'est rempli que
+    // derrière le bloc retiré. Si ce qui précède le bloc finit déjà par une
+    // ligne vide (ou si le bloc ouvrait le fichier), les lignes vides de tête du
+    // tampon sont le séparateur devenu orphelin : elles seules partent. On
+    // réduisait auparavant TOUTES les suites de lignes vides du fichier, y
+    // compris celles posées par l'utilisateur loin du bloc, ce qui remplissait
+    // `git diff` d'un dépôt de dotfiles.
     let mut tampon: Vec<&str> = Vec::new();
     let vider = |out: &mut String, tampon: &mut Vec<&str>| {
-        for l in tampon.drain(..) {
+        let mut lignes = tampon.drain(..).peekable();
+        if finit_par_ligne_vide(out) {
+            while lignes.next_if(|l| l.trim().is_empty()).is_some() {}
+        }
+        for l in lignes {
             out.push_str(l);
             out.push('\n');
         }
@@ -917,17 +936,12 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
     if !removed {
         return Err(erreur_alias_non_editable(&content, alias, &path));
     }
-    // Compacter les lignes vides en trop laissees par la suppression. On
-    // travaille en LF (la compaction `\n\n\n` ne verrait rien en CRLF), puis on
-    // rétablit la fin de ligne d'origine juste avant l'écriture.
-    while out.contains("\n\n\n") {
-        out = out.replace("\n\n\n", "\n\n");
-    }
-    let sortie = out.trim_start_matches('\n');
+    // On a travaillé en LF : rétablir la fin de ligne d'origine juste avant
+    // l'écriture. Plus de compaction globale ici (ticket #148, voir `vider`).
     let sortie = if fin_de_ligne(&content) == "\r\n" {
-        sortie.replace('\n', "\r\n")
+        out.replace('\n', "\r\n")
     } else {
-        sortie.to_string()
+        out
     };
     ecrire_atomiquement(&path, sortie.as_bytes())?;
     #[cfg(unix)]
@@ -1045,17 +1059,17 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
     if !replaced {
         return Err(erreur_alias_non_editable(&content, old_alias, &path));
     }
-    while out.contains("\n\n\n") {
-        out = out.replace("\n\n\n", "\n\n");
-    }
-    // On a travaillé en LF (`render_host_block` et la compaction sont en LF) :
-    // rétablir la fin de ligne d'origine juste avant l'écriture, sans quoi une
-    // édition convertissait tout un `~/.ssh/config` CRLF en LF.
-    let sortie = out.trim_start_matches('\n');
+    // Ticket #148 : plus de compaction globale des lignes vides. Le bloc est
+    // réécrit à sa place et le tampon rend tel quel le séparateur qui le
+    // suivait ; réduire les suites de lignes vides du fichier entier touchait
+    // celles que l'utilisateur avait posées ailleurs.
+    // On a travaillé en LF (`render_host_block` est en LF) : rétablir la fin de
+    // ligne d'origine juste avant l'écriture, sans quoi une édition
+    // convertissait tout un `~/.ssh/config` CRLF en LF.
     let sortie = if fin_de_ligne(&content) == "\r\n" {
-        sortie.replace('\n', "\r\n")
+        out.replace('\n', "\r\n")
     } else {
-        sortie.to_string()
+        out
     };
     ecrire_atomiquement(&path, sortie.as_bytes())?;
     #[cfg(unix)]

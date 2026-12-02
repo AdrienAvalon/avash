@@ -21,6 +21,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   ancien` listait les hôtes fantômes `#` et `ancien`. OpenSSH (vérifié sur
   10.6p2 par `ssh -G`) coupe la ligne au `#` qui ouvre un mot hors
   guillemets : Avash fait de même, `srv#note` et `"a # b"` restent entiers.
+- **Retirer ou modifier un hôte ne touche plus aux lignes vides du reste du
+  fichier** (#148). Chaque suite de trois lignes vides ou plus de
+  `~/.ssh/config` était réduite à deux, même loin du bloc concerné, et
+  `git diff` d'un dépôt de dotfiles montrait ce bruit à côté du vrai
+  changement. Seul le séparateur rendu orphelin par le bloc retiré part
+  désormais ; le reste du fichier est réécrit à l'octet près, en LF comme en
+  CRLF.
 
 ## [0.18.2] - 2026-12-02
 

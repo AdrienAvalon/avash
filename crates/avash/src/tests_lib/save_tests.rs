@@ -1160,3 +1160,84 @@ fn les_editeurs_trouvent_un_bloc_host_suivi_d_un_commentaire() {
         "Host b\n  HostName 2.2.2.2\n"
     );
 }
+
+/// Ticket #148 (revue de `lib.rs`, session 1) : `remove_host` et
+/// `update_host` réduisaient à deux TOUTES les suites de lignes vides du
+/// fichier (`while out.contains("\n\n\n")`), y compris celles que
+/// l'utilisateur avait posées loin du bloc touché. Sur des dotfiles
+/// versionnés, `git diff` montrait ce bruit à côté du vrai changement. Seul
+/// le séparateur rendu orphelin par le bloc retiré doit partir.
+#[test]
+fn retirer_ou_editer_un_hote_garde_les_lignes_vides_ailleurs() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for fin in ["\n", "\r\n"] {
+        let en = |s: &str| s.replace('\n', fin);
+        // Trois lignes vides entre `a` et `b`, trois après `c` : posées par
+        // l'utilisateur, sans rapport avec `cible`.
+        let origine = en(
+            "# tête\n\n\n\nHost a\n  HostName 1\n\n\n\nHost b\n  HostName 2\n\n\
+                          Host cible\n  HostName 3\n\nHost c\n  HostName 4\n\n\n\n",
+        );
+        std::fs::write(&path, &origine).unwrap();
+        remove_host("cible").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            en(
+                "# tête\n\n\n\nHost a\n  HostName 1\n\n\n\nHost b\n  HostName 2\n\n\
+                Host c\n  HostName 4\n\n\n\n"
+            ),
+            "retrait, fin de ligne {fin:?}"
+        );
+
+        std::fs::write(&path, &origine).unwrap();
+        update_host("cible", &host("cible")).unwrap();
+        let attendu = origine.replace(
+            &en("Host cible\n  HostName 3\n"),
+            &render_host_block(&host("cible")).replace('\n', fin),
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            attendu,
+            "édition, fin de ligne {fin:?}"
+        );
+    }
+}
+
+/// Ticket #148 : le séparateur rendu orphelin par le retrait part bien, que le
+/// bloc soit en tête, au milieu (séparé par plusieurs lignes vides) ou en fin
+/// de fichier, et les lignes vides propres au bloc suivant restent.
+#[test]
+fn retirer_un_hote_ne_laisse_pas_de_separateur_orphelin() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let cas = [
+        // (fichier, alias retiré, attendu)
+        (
+            "Host x\n  HostName 1\n\nHost b\n  HostName 2\n",
+            "x",
+            "Host b\n  HostName 2\n",
+        ),
+        (
+            "Host a\n  HostName 1\n\nHost x\n  HostName 2\n\nHost b\n  HostName 3\n",
+            "x",
+            "Host a\n  HostName 1\n\nHost b\n  HostName 3\n",
+        ),
+        (
+            "Host a\n  HostName 1\n\n\nHost x\n  HostName 2\n\n\nHost b\n  HostName 3\n",
+            "x",
+            "Host a\n  HostName 1\n\n\nHost b\n  HostName 3\n",
+        ),
+    ];
+    for (origine, alias, attendu) in cas {
+        std::fs::write(&path, origine).unwrap();
+        remove_host(alias).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            attendu,
+            "{origine:?}"
+        );
+    }
+}
