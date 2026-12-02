@@ -36,6 +36,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   comprise). Un mot de passe mémorisé par une version précédente est relu et
   déplacé automatiquement, sauf si son ancien identifiant était ambigu : il
   est alors redemandé, plutôt que de risquer le secret d'un autre compte.
+- **Sécurité : la `.pub` d'une clé générée ne suit plus un lien symbolique**
+  (#150). Elle était écrite par un simple `write`, qui suit un lien posé sous
+  son nom et écrase sans garde ; elle naît désormais comme la clé privée,
+  dans un fichier neuf (`create_new`, `O_NOFOLLOW`, 0644), et un lien pendant
+  compte comme un nom déjà pris. Si son écriture échoue, la clé privée est
+  retirée : elle restait sur le disque, absente de la liste des clés mais
+  occupant le nom (« une clé nommée X existe déjà »).
 
 ## [0.18.2] - 2026-12-02
 

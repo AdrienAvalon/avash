@@ -197,7 +197,10 @@ pub fn generate(name: &str, comment: &str) -> Result<KeyEntry> {
     let dir = ssh_dir()?;
     let private = dir.join(name);
     let public = dir.join(format!("{name}.pub"));
-    if private.exists() || public.exists() {
+    // `symlink_metadata` plutôt qu'`exists` : un lien pendant posé sous l'un
+    // des deux noms (ticket #150) suivait sa cible absente et passait la garde.
+    let present = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    if present(&private) || present(&public) {
         return Err(anyhow!(
             "Une clé nommée « {name} » existe déjà dans {}. \
              Choisis un autre nom : écraser une clé privée coupe l'accès à \
@@ -219,17 +222,6 @@ pub fn generate(name: &str, comment: &str) -> Result<KeyEntry> {
     let pem = pair
         .to_openssh(russh::keys::ssh_key::LineEnding::LF)
         .context("Encodage de la clé privée")?;
-    // La clé privée naît en 0600, et jamais avec l'umask : `fs::write` la
-    // créait lisible par tous puis `set_mode` la resserrait — la fenêtre était
-    // brève, mais c'est précisément le défaut que `ecrire_atomiquement` ferme
-    // pour les fichiers de configuration, et une clé privée le mérite encore
-    // plus. `create_new` double la garde d'existence ci-dessus : même une course
-    // avec un autre processus n'écrasera pas une clé.
-    ecrire_prive(&private, pem.as_bytes())?;
-    // Sous Windows, les droits sont une liste de contrôle d'accès posée après
-    // coup ; sous Unix, `ecrire_prive` a déjà fait le nécessaire.
-    set_mode(&private, 0o600)?;
-
     let mut pubkey = pair.public_key().clone();
     // Le commentaire identifie la machine d'origine dans authorized_keys.
     let comment = comment.trim();
@@ -238,9 +230,7 @@ pub fn generate(name: &str, comment: &str) -> Result<KeyEntry> {
     }
     let line = pubkey.to_openssh().context("Encodage de la clé publique")?;
     let line = format!("{}\n", line.trim_end());
-    std::fs::write(&public, line.as_bytes())
-        .with_context(|| format!("Écriture de {}", public.display()))?;
-    set_mode(&public, 0o644)?;
+    ecrire_paire(&private, pem.as_bytes(), &public, line.as_bytes())?;
 
     Ok(KeyEntry {
         name: name.to_string(),
@@ -250,17 +240,58 @@ pub fn generate(name: &str, comment: &str) -> Result<KeyEntry> {
     })
 }
 
+/// Écrit la clé privée puis la clé publique, chacune dans un fichier neuf, et
+/// ne laisse rien derrière soi en cas d'échec.
+///
+/// La clé privée naît en 0600, et jamais avec l'umask : `fs::write` la créait
+/// lisible par tous puis `set_mode` la resserrait. `create_new` double la garde
+/// d'existence de [`generate`] : même une course avec un autre processus
+/// n'écrasera pas une clé.
+///
+/// Ticket #150 (revue de `keys.rs`, session 1) : le `.pub` partait en
+/// `std::fs::write`, qui suit un lien symbolique et écrase sans garde ; il naît
+/// désormais comme la privée (`create_new`, sans suivre de lien, 0644). Et un
+/// échec de son écriture laissait la clé privée sur le disque, invisible de
+/// [`list_keys`] (qui exige le `.pub`) mais occupant le nom : on la retire
+/// avant de rendre l'erreur. Un `.pub` trouvé déjà là n'est jamais retiré : il
+/// n'est pas à nous.
+fn ecrire_paire(prive: &Path, pem: &[u8], publique: &Path, ligne: &[u8]) -> Result<()> {
+    ecrire_prive(prive, pem)?;
+    // Sous Windows, les droits sont une liste de contrôle d'accès posée après
+    // coup ; sous Unix, `ecrire_prive` a déjà fait le nécessaire.
+    let resultat = set_mode(prive, 0o600).and_then(|()| {
+        creer_exclusif(publique, ligne, 0o644)?;
+        set_mode(publique, 0o644).inspect_err(|_| {
+            let _ = std::fs::remove_file(publique);
+        })
+    });
+    if resultat.is_err() {
+        let _ = std::fs::remove_file(prive);
+    }
+    resultat
+}
+
 /// Écrit un fichier qui n'existe pas encore, lisible par son seul propriétaire
 /// dès sa création.
 fn ecrire_prive(path: &Path, contenu: &[u8]) -> Result<()> {
+    creer_exclusif(path, contenu, 0o600)
+}
+
+/// Crée `path`, qui ne doit pas exister, avec les droits `mode` (Unix) dès sa
+/// création. Jamais à travers un lien symbolique : `create_new` (`O_EXCL`)
+/// refuse déjà un lien posé sous ce nom, et `O_NOFOLLOW` le redit (ticket
+/// #150).
+fn creer_exclusif(path: &Path, contenu: &[u8], mode: u32) -> Result<()> {
     use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(mode).custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     let mut f = options
         .open(path)
         .with_context(|| format!("Création de {}", path.display()))?;
@@ -694,6 +725,69 @@ mod tests {
             b"contenu",
             "l'original est intact"
         );
+    }
+
+    /// Ticket #150 (revue de `keys.rs`, session 1) : le `.pub` partait en
+    /// `std::fs::write`, qui suit un lien symbolique et écrase sans garde. Un
+    /// lien PENDANT posé à la place du `.pub` passe la garde `exists()` (qui
+    /// suit le lien vers une cible absente) : `generate` écrivait alors la clé
+    /// publique là où pointait le lien.
+    #[cfg(unix)]
+    #[test]
+    fn generate_ne_suit_pas_un_lien_pose_a_la_place_du_pub() {
+        let _h = temp_home();
+        let dir = ssh_dir().unwrap();
+        let victime = crate::repertoire_personnel().unwrap().join("victime");
+        std::os::unix::fs::symlink(&victime, dir.join("piege.pub")).unwrap();
+        assert!(
+            generate("piege", "x").is_err(),
+            "le lien doit faire échouer"
+        );
+        assert!(
+            std::fs::symlink_metadata(&victime).is_err(),
+            "la cible du lien a été écrite"
+        );
+    }
+
+    /// Ticket #150 : si l'écriture du `.pub` échoue, la clé privée déjà créée
+    /// restait sur le disque, invisible de `list_keys` (qui exige le `.pub`)
+    /// mais occupant le nom : le `generate` suivant répondait « une clé nommée
+    /// X existe déjà » pour une clé que le panneau ne montrait pas.
+    #[cfg(unix)]
+    #[test]
+    fn un_pub_en_echec_ne_laisse_pas_de_cle_privee_orpheline() {
+        use std::os::unix::fs::PermissionsExt;
+        let _h = temp_home();
+        let dir = ssh_dir().unwrap();
+        let lien = dir.join("fantome.pub");
+        std::os::unix::fs::symlink(dir.join("nulle-part"), &lien).unwrap();
+        assert!(generate("fantome", "x").is_err());
+        assert!(
+            std::fs::symlink_metadata(dir.join("fantome")).is_err(),
+            "clé privée orpheline laissée sur le disque"
+        );
+        // Échec tardif, une fois la garde d'existence passée (course avec un
+        // autre processus, dossier devenu inscriptible…) : la privée part, un
+        // `.pub` qui n'est pas le nôtre reste.
+        let prive = dir.join("tardive");
+        let deja_la = dir.join("tardive.pub");
+        std::fs::write(&deja_la, b"pas a nous").unwrap();
+        assert!(ecrire_paire(&prive, b"pem", &deja_la, b"ligne").is_err());
+        assert!(
+            std::fs::symlink_metadata(&prive).is_err(),
+            "clé privée orpheline après un échec du .pub"
+        );
+        assert_eq!(std::fs::read(&deja_la).unwrap(), b"pas a nous");
+        let absent = dir.join("sans-dossier").join("x.pub");
+        assert!(ecrire_paire(&prive, b"pem", &absent, b"ligne").is_err());
+        assert!(std::fs::symlink_metadata(&prive).is_err());
+        // Le nom est libre : une fois l'obstacle retiré, la génération passe,
+        // et la clé publique naît en 0644.
+        std::fs::remove_file(&lien).unwrap();
+        let k = generate("fantome", "x").unwrap();
+        let publique = std::path::PathBuf::from(&k.path).with_extension("pub");
+        let mode = std::fs::metadata(&publique).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "droits de la clé publique : {mode:o}");
     }
 
     #[test]
