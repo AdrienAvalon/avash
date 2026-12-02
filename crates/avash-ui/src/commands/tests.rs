@@ -566,8 +566,8 @@ fn un_rebond_par_alias_reprend_la_config_du_bastion() {
     );
 }
 
-/// `user@hote:port` n'est pas cherché comme alias : la saisie fait foi, et
-/// faute de clé propre le rebond réutilise celle de la cible.
+/// `user@hote:port` vers un hôte qui n'est pas un alias : la saisie fait foi,
+/// et faute de clé propre le rebond réutilise celle de la cible.
 #[test]
 fn un_rebond_explicite_reutilise_la_cle_de_la_cible() {
     let _g = with_ssh_config(
@@ -583,6 +583,48 @@ fn un_rebond_explicite_reutilise_la_cle_de_la_cible() {
     assert_eq!(
         h.auth.key_path.as_deref(),
         Some(std::path::Path::new("/k/cible"))
+    );
+}
+
+/// Ticket #164 (revue de `sessions.rs`, décembre 2026) : un maillon qui
+/// portait un port ou un utilisateur explicite n'était pas cherché dans la
+/// configuration, et la connexion visait l'alias littéral (`bastion`, erreur
+/// DNS) sans son `IdentityFile`. OpenSSH fait de chaque maillon une commande
+/// `ssh -l <user> -p <port> <alias>` (vérifié par `ssh -v -J moi@bastion:2200`,
+/// OpenSSH 10.6 : « `Setting implicit ProxyCommand from ProxyJump: ssh -l moi
+/// -p 2200 … bastion` ») : l'alias se résout, et le port comme l'utilisateur
+/// explicites priment sur ceux du bloc (`ssh -G -l moi -p 2200 bastion`).
+#[test]
+fn un_rebond_alias_avec_port_ou_utilisateur_se_resout_comme_ssh_j() {
+    let _g = with_ssh_config(
+        "Host bastion\n  HostName 10.0.0.1\n  User admin\n  Port 2222\n  IdentityFile /k/bastion\n\n\
+         Host par-port\n  HostName 10.0.0.2\n  ProxyJump bastion:2200\n\n\
+         Host par-user\n  HostName 10.0.0.3\n  ProxyJump moi@bastion\n\n\
+         Host les-deux\n  HostName 10.0.0.4\n  ProxyJump moi@bastion:2200\n",
+    );
+    let maillon = |alias: &str| {
+        let t = Target::from_alias(alias).unwrap();
+        assert_eq!(t.jumps.len(), 1, "{alias}");
+        let h = t.jumps[0].clone();
+        (
+            h.addr,
+            h.port,
+            h.auth.user,
+            h.auth.key_path.map(|k| k.display().to_string()),
+        )
+    };
+    let cle = Some("/k/bastion".to_owned());
+    assert_eq!(
+        maillon("par-port"),
+        ("10.0.0.1".into(), 2200, "admin".into(), cle.clone())
+    );
+    assert_eq!(
+        maillon("par-user"),
+        ("10.0.0.1".into(), 2222, "moi".into(), cle.clone())
+    );
+    assert_eq!(
+        maillon("les-deux"),
+        ("10.0.0.1".into(), 2200, "moi".into(), cle)
     );
 }
 
