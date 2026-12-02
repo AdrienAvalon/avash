@@ -235,7 +235,7 @@ async fn un_tunnel_arrete_pendant_son_ouverture_n_est_pas_installe() {
         tunnel_start(app.handle().clone(), tunnels(), def.id.clone(), None),
         async {
             attendre("l'ouverture en cours", || {
-                tunnels().en_cours.lock().unwrap().contains(&def.id)
+                tunnels().en_cours.lock().unwrap().contains_key(&def.id)
             })
             .await;
             tunnel_stop(tunnels(), def.id.clone()).await.unwrap();
@@ -282,7 +282,7 @@ async fn un_tunnel_qui_echoue_a_s_ouvrir_ne_reste_pas_en_cours() {
         let issue = tunnel_start(app.handle().clone(), tunnels(), def.id.clone(), None).await;
         assert!(issue.is_err(), "{alias} : l'ouverture devait échouer");
         assert!(
-            !tunnels().en_cours.lock().unwrap().contains(&def.id),
+            !tunnels().en_cours.lock().unwrap().contains_key(&def.id),
             "{alias} : l'échec laisse l'identifiant dans en_cours"
         );
         tunnel_stop(tunnels(), def.id.clone()).await.unwrap();
