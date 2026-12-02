@@ -801,6 +801,10 @@ fn suivre_sortie(
         while let Ok(Some(l)) = lignes.next_line().await {
             if let Some(lot) = rdp_reception::lot_depuis_ligne(&l) {
                 sortie.verrou().lot = Some(lot);
+            } else if l == "FICHIERS_CADUC" {
+                // Le distant a changé son presse-papiers : plus rien à
+                // proposer (tour 2, m3).
+                sortie.verrou().lot = None;
             }
         }
     });
@@ -858,6 +862,21 @@ pub(crate) async fn accorder(
         .map_err(|e| format!("Accord non transmis au processus de bureau distant : {e}"))
 }
 
+/// [`accorder`], et si l'accord ne part pas, retire le dossier neuf du lot,
+/// encore vide (relecture adverse du 2 décembre 2026, tour 2, m3).
+pub(crate) async fn accorder_ou_retirer(
+    state: &RdpStore,
+    id: u64,
+    lot: &rdp_reception::Lot,
+    dossier: &std::path::Path,
+) -> Result<(), String> {
+    let issue = accorder(state, id, lot, dossier).await;
+    if issue.is_err() {
+        let _ = std::fs::remove_dir(dossier);
+    }
+    issue
+}
+
 /// Recevoir les fichiers que le distant a copiés : la boîte native montre la
 /// liste (noms, nombre, taille, destination) et, sur « Recevoir » seulement,
 /// le dossier du lot est créé et l'accord écrit au sidecar. Rend `true` si
@@ -906,7 +925,7 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
         rdp_reception::creer_dossier_de_lot(&base, &hote, secondes)
     })
     .await?;
-    accorder(&state, id, &lot, &dossier).await?;
+    accorder_ou_retirer(&state, id, &lot, &dossier).await?;
     retenir_dossier_recu(&state, dossier);
     Ok(true)
 }
@@ -2819,6 +2838,68 @@ mod tests_sidecar_factice {
             (non, oui),
             "Annuler d'abord"
         );
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 2 (m3) : quand le distant
+    /// change son presse-papiers, le lot annoncé est caduc ; le processus le
+    /// dit (`FICHIERS_CADUC`) et le parent l'oublie, au lieu de proposer
+    /// encore une boîte pour une copie qui n'existe plus.
+    #[tokio::test]
+    async fn un_lot_rendu_caduc_par_le_sidecar_est_oublie() {
+        let f = Factice::nouveau(
+            "IFS= read -r mdp\n\
+             echo '5000 j'\n\
+             echo 'FICHIERS {\"lot\":4,\"empreinte\":\"00\",\"nombre\":1,\"octets\":3,\"fichiers\":[]}'\n\
+             while [ ! -e \"$D/vu\" ]; do sleep 0.02; done\n\
+             echo 'FICHIERS_CADUC'\n\
+             exec sleep 30\n",
+        );
+        let app = app_de_test();
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
+            .await
+            .unwrap();
+        let state = app.state::<RdpStore>();
+        for _ in 0..100 {
+            if lot_en_attente(&state, 1).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(lot_en_attente(&state, 1).is_some(), "lot non retenu");
+        std::fs::write(f.dir.join("vu"), b"").unwrap();
+        let mut oublie = false;
+        for _ in 0..100 {
+            if lot_en_attente(&state, 1).is_none() {
+                oublie = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(oublie, "lot caduc encore proposé");
+        rdp_close(app.state::<RdpStore>(), 1).unwrap();
+    }
+
+    /// Tour 2 (m3) : si l'accord ne part pas (session fermée entre-temps), le
+    /// dossier neuf du lot, encore vide, ne reste pas sur le disque.
+    #[tokio::test]
+    async fn un_accord_qui_ne_part_pas_ne_laisse_pas_de_dossier_vide() {
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        let d = std::env::temp_dir().join(format!("avash-accord-rate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let lot = crate::rdp_reception::Lot {
+            numero: 1,
+            empreinte: "0f".repeat(32),
+            nombre: 1,
+            caches: 0,
+            octets: 1,
+            fichiers: Vec::new(),
+        };
+        assert!(super::accorder_ou_retirer(&state, 9, &lot, &d)
+            .await
+            .is_err());
+        assert!(!d.exists(), "dossier vide laissé après un accord manqué");
     }
 
     /// Un fichier reçu ne s'ouvre pas d'un clic : seul un dossier existant, en

@@ -94,6 +94,11 @@ pub fn purger_la_page<R: tauri::Runtime>(app: &AppHandle<R>) -> Purge {
             stdins.clear();
         }
         rdp.journaux.verrou().clear();
+        rdp.journaux_finis.verrou().clear();
+        // Les lots en attente de consentement et les boîtes de l'ancienne
+        // page (relecture adverse du 2 décembre 2026, tour 2, m3).
+        rdp.sorties.verrou().clear();
+        rdp.boites.verrou().clear();
     }
 
     if purge != Purge::default() {
@@ -207,6 +212,27 @@ mod tests {
 
         assert_eq!(purge.transferts, 1);
         assert!(drapeau.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 2 (m3) : un rechargement
+    /// gardait les lots en attente de consentement et les boîtes de l'ancienne
+    /// page ; un onglet neuf du même numéro aurait hérité d'un lot qu'il n'a
+    /// jamais montré.
+    #[tokio::test]
+    async fn un_rechargement_oublie_les_lots_en_attente() {
+        let app = app_de_test();
+        let rdp = app.state::<crate::rdp::RdpStore>();
+        rdp.sorties.verrou().insert(4, std::sync::Arc::default());
+        rdp.boites
+            .verrou()
+            .insert(4, crate::rdp::EtatBoite::default());
+        purger_la_page(app.handle());
+        assert!(
+            rdp.sorties.verrou().is_empty(),
+            "lot de l'ancienne page gardé"
+        );
+        assert!(rdp.boites.verrou().is_empty());
+        assert!(rdp.journaux_finis.verrou().is_empty());
     }
 
     /// ME-3 : le processus d'un bureau de l'ancienne page restait dans
