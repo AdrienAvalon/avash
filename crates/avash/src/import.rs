@@ -185,7 +185,7 @@ pub fn puttygen_disponible() -> bool {
 /// Convertit une clé `PuTTY` en clé privée OpenSSH, écrite en 0600 dans `dir`
 /// sous le nom de la `.ppk` sans son extension (`cle.ppk` → `cle`). Refuse
 /// d'écraser une clé existante. Une `.ppk` protégée par phrase de passe ne se
-/// convertit pas ainsi : `puttygen` la demanderait, et rien ne peut répondre.
+/// convertit pas ainsi, et échoue aussitôt avec un message qui le dit.
 pub fn convertir_ppk(ppk: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     use anyhow::Context as _;
     let tige = ppk
@@ -198,8 +198,17 @@ pub fn convertir_ppk(ppk: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     if dest.exists() {
         anyhow::bail!("{} existe déjà : la clé n'est pas écrasée", dest.display());
     }
+    // Ticket #161 (revue d'`import.rs`, décembre 2026) : `puttygen` lit la
+    // phrase de passe sur le terminal de contrôle, pas sur son entrée standard.
+    // Avash lancé d'un terminal voyait l'import bloquer sur « Enter passphrase
+    // to load key » jusqu'à un Ctrl-C. Une phrase de passe lue dans un fichier
+    // vide vaut « aucune » : une clé en clair se convertit comme avant, une clé
+    // protégée échoue aussitôt (« wrong passphrase »), quel que soit le mode
+    // de lancement (vérifié avec puttygen 0.85).
+    let vide = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut cmd = std::process::Command::new("puttygen");
     cmd.arg(ppk)
+        .args(["--old-passphrase", vide])
         .args(["-O", "private-openssh", "-o"])
         .arg(&dest)
         .stdin(std::process::Stdio::null());
@@ -214,11 +223,17 @@ pub fn convertir_ppk(ppk: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     }
     let sortie = cmd.output().context("lancement de puttygen")?;
     if !sortie.status.success() {
-        anyhow::bail!(
-            "puttygen a refusé {} : {}",
-            ppk.display(),
-            String::from_utf8_lossy(&sortie.stderr).trim()
-        );
+        let erreur = String::from_utf8_lossy(&sortie.stderr);
+        if erreur.contains("passphrase") {
+            anyhow::bail!(
+                "{} est protégée par une phrase de passe : convertis-la à la main \
+                 (`puttygen {} -O private-openssh -o <clé>`, ou PuTTYgen), puis \
+                 désigne la clé OpenSSH obtenue.",
+                ppk.display(),
+                ppk.display()
+            );
+        }
+        anyhow::bail!("puttygen a refusé {} : {}", ppk.display(), erreur.trim());
     }
     // Bretelles : ne jamais rendre une clé « convertie » si le fichier n'a pas
     // été écrit, quel que soit le code de sortie (audit du 7 septembre 2026).
@@ -1190,6 +1205,107 @@ mod tests {
             w.host.identity_file.as_deref(),
             Some("C:\\Users\\a\\.ssh\\id_ed25519")
         );
+    }
+
+    /// Ticket #161 (revue d'`import.rs`, décembre 2026) : `puttygen` ne lit pas
+    /// la phrase de passe sur son entrée standard (`Stdio::null()` n'y
+    /// changeait rien) mais sur le terminal de contrôle. Avash lancé depuis un
+    /// terminal (`cargo tauri dev`) voyait donc l'import d'une `.ppk` protégée
+    /// bloquer sur « Enter passphrase to load key » jusqu'à un Ctrl-C ; lancé
+    /// du bureau, il échouait. Vérifié à la main avec puttygen 0.85 sous
+    /// `script` (bloqué jusqu'au délai), puis avec `--old-passphrase /dev/null`
+    /// (« wrong passphrase » aussitôt). Le test rejoue la conversion sous un
+    /// vrai terminal de contrôle, celui que `script` ouvre, avec une entrée
+    /// standard qui n'en est pas un : elle doit échouer vite et clairement.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn une_ppk_protegee_echoue_sans_attendre_le_terminal() {
+        use std::process::{Command, Stdio};
+        let script = Command::new("script")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !puttygen_disponible() || !script.is_ok_and(|s| s.success()) {
+            eprintln!("puttygen ou script absent : blocage au terminal non testé ici");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("avash-ppk-protegee-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let phrase = dir.join("phrase");
+        std::fs::write(&phrase, "secret\n").unwrap();
+        let ppk = dir.join("protegee.ppk");
+        let gen = Command::new("puttygen")
+            .args(["-t", "ed25519", "-q", "--new-passphrase"])
+            .arg(&phrase)
+            .arg("-o")
+            .arg(&ppk)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(gen.success());
+        let exe = std::env::current_exe().unwrap();
+        let commande = format!(
+            "'{}' --exact import::tests::sous_terminal_une_ppk_protegee_echoue --ignored --nocapture",
+            exe.display()
+        );
+        let mut enfant = Command::new("script")
+            .args(["-qec", &commande, "/dev/null"])
+            .env("AVASH_TEST_PPK_PROTEGEE", &ppk)
+            .env("AVASH_TEST_PPK_DEST", dir.join("ssh"))
+            // Un tube tenu ouvert sans rien y écrire : `script` ne transmet
+            // jamais de fin de fichier au terminal, qui reste muet comme un
+            // utilisateur parti. (Avec `/dev/null`, `script` envoie un ^D et
+            // `puttygen` échoue après avoir quand même affiché son invite.)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let debut = std::time::Instant::now();
+        let statut = loop {
+            if let Some(statut) = enfant.try_wait().unwrap() {
+                break statut;
+            }
+            if debut.elapsed() > std::time::Duration::from_secs(10) {
+                let _ = enfant.kill();
+                let _ = enfant.wait();
+                let _ = std::fs::remove_dir_all(&dir);
+                panic!("la conversion attend la phrase de passe sur le terminal");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let sortie = enfant.wait_with_output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let terminal = String::from_utf8_lossy(&sortie.stdout);
+        assert!(
+            statut.success(),
+            "{terminal}{}",
+            String::from_utf8_lossy(&sortie.stderr)
+        );
+        assert!(
+            !terminal.contains("Enter passphrase"),
+            "puttygen a demandé la phrase de passe au terminal : {terminal}"
+        );
+    }
+
+    /// Moitié du test précédent, lancée par lui sous un terminal de contrôle :
+    /// sans les variables qu'il pose, elle n'a rien à faire.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "lancé sous un terminal par une_ppk_protegee_echoue_sans_attendre_le_terminal"]
+    fn sous_terminal_une_ppk_protegee_echoue() {
+        let (Some(ppk), Some(dest)) = (
+            std::env::var_os("AVASH_TEST_PPK_PROTEGEE"),
+            std::env::var_os("AVASH_TEST_PPK_DEST"),
+        ) else {
+            return;
+        };
+        let e = convertir_ppk(Path::new(&ppk), Path::new(&dest))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("phrase de passe"), "{e}");
     }
 
     /// Conversion réelle d'une clé `PuTTY`, quand `puttygen` est là : la clé
