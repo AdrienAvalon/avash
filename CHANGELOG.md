@@ -7,6 +7,29 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.2] - 2026-12-02
+
+### Corrigé
+
+- **Un xrdp qui ne sait pas faire NLA propose de nouveau la connexion sans
+  NLA.** Depuis Windows 11 vers un xrdp réglé en `security_layer=negotiate`,
+  la connexion échouait sur « client advertised HYBRID | HYBRID_EX, but server
+  selected STANDARD_RDP_SECURITY » : xrdp répondait par un protocole
+  qu'Avash n'avait pas proposé, et cette réponse n'était pas reconnue. Avash
+  pose maintenant la question habituelle, « Se connecter sans NLA », retenue
+  pour ce serveur. Si le serveur n'accepte que l'ancienne sécurité RDP (sans
+  TLS), le message dit quoi régler dans `/etc/xrdp/xrdp.ini` au lieu d'un code
+  brut : Avash ne la propose toujours pas (chiffrement faible, serveur non
+  authentifié).
+
+### Sécurité
+
+- **cross-spawn 7.1.2** (GHSA-ghv9-86vm-4v8m, injection de commande sous
+  Windows en lançant un fichier batch) dans l'outillage de développement du
+  front et de la suite bout en bout (ESLint) ; rien de livré n'en dépend.
+  L'avis braces (GHSA-vfj7-8cjw-p6xm), accepté le 6 octobre faute de
+  correctif, ne sort plus de l'audit et quitte la liste des avis acceptés.
+
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté

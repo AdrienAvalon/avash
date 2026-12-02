@@ -225,6 +225,20 @@ fn est_coupure(texte: &str) -> bool {
         || texte.contains("custom error")
 }
 
+/// Le serveur a-t-il retenu un protocole hors de notre offre ?
+///
+/// IronRDP le dit par une erreur générique, « client advertised …, but server
+/// selected … » (ironrdp-connector, `connection.rs`), et non par un échec de
+/// négociation : seul le texte permet de le reconnaître.
+fn selection_hors_offre(texte: &str) -> bool {
+    texte.contains("but server selected")
+}
+
+/// Le serveur a-t-il retenu l'ancienne sécurité RDP (ni TLS ni NLA) ?
+fn securite_standard_seule(texte: &str) -> bool {
+    selection_hors_offre(texte) && texte.contains("server selected STANDARD_RDP_SECURITY")
+}
+
 /// Version et types de PDU RDSTLS (MS-RDPBCGR 2.2.17).
 const RDSTLS_VERSION_1: u16 = 0x0001;
 
@@ -512,6 +526,35 @@ pub(crate) async fn connect(
                  réseau (NLA) et exige un simple canal TLS."
             );
         }
+        // Le serveur ne refuse pas la négociation : il choisit un protocole
+        // que nous n'avions pas proposé. Signalé par Adrien le 2 décembre 2026
+        // depuis Windows 11 vers un xrdp : « client advertised HYBRID |
+        // HYBRID_EX, but server selected STANDARD_RDP_SECURITY ». xrdp, réglé
+        // en `security_layer=negotiate`, ne sait pas faire NLA ; comme nous
+        // n'annoncions pas SSL, il se rabat sur l'ancienne sécurité RDP.
+        // IronRDP remonte cela en erreur générique, que la règle d'au-dessus
+        // (`Negotiation(_)`) ne voyait pas : l'interface affichait le texte
+        // brut au lieu de proposer de renoncer à NLA. Même question ici.
+        Err(e) if !a.sans_nla && selection_hors_offre(&chaine_des_causes(&e)) => {
+            anyhow::bail!(
+                "{NLA_INDISPONIBLE} Ce serveur n'accepte pas l'authentification \
+                 réseau (NLA) : il a répondu par un autre protocole que ceux \
+                 qu'Avash proposait."
+            );
+        }
+        // Même avec SSL annoncé, le serveur garde l'ancienne sécurité RDP
+        // (chiffrement RC4, aucune authentification du serveur). IronRDP ne la
+        // parle pas, et Avash ne la proposera pas : c'est au serveur de
+        // l'abandonner. Le message dit quoi régler, plutôt qu'un code brut.
+        Err(e) if securite_standard_seule(&chaine_des_causes(&e)) => {
+            anyhow::bail!(
+                "Ce serveur n'accepte que l'ancienne sécurité RDP, sans TLS, \
+                 qu'Avash refuse (chiffrement faible et serveur non \
+                 authentifié). Sur un xrdp, réglez `security_layer=negotiate` \
+                 ou `security_layer=tls` dans /etc/xrdp/xrdp.ini, avec un \
+                 certificat, puis redémarrez xrdp."
+            );
+        }
         // Coupure brutale pendant la négociation. Windows la remonte comme
         // « os error 10054 », qui ne dit rien à personne — Adrien l'a reçue tel
         // quel. Un serveur qui ferme sans répondre est le plus souvent un
@@ -681,6 +724,34 @@ mod tests_negociation {
             c.enable_credssp,
             "NLA doit rester préféré quand le serveur sait le faire"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_selection_du_serveur {
+    use super::{securite_standard_seule, selection_hors_offre};
+
+    /// Message exact reçu par Adrien le 2 décembre 2026 (Windows 11 vers xrdp).
+    const XRDP: &str = "début de connexion Caused by: [Initiation] reason: client advertised \
+                        HYBRID | HYBRID_EX, but server selected STANDARD_RDP_SECURITY";
+
+    #[test]
+    fn un_xrdp_qui_retient_la_securite_standard_est_reconnu() {
+        assert!(selection_hors_offre(XRDP));
+        assert!(securite_standard_seule(XRDP));
+    }
+
+    #[test]
+    fn un_autre_protocole_hors_offre_n_est_pas_la_securite_standard() {
+        let t = "client advertised HYBRID | HYBRID_EX, but server selected SSL";
+        assert!(selection_hors_offre(t));
+        assert!(!securite_standard_seule(t));
+    }
+
+    #[test]
+    fn une_erreur_sans_rapport_n_est_pas_une_selection() {
+        assert!(!selection_hors_offre("CredSSP … STATUS_LOGON_FAILURE"));
+        assert!(!securite_standard_seule("os error 10054"));
     }
 }
 

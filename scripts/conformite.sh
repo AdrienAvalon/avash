@@ -42,6 +42,23 @@ eprouver() { # nom
   export PARC_HOTE="$hote"
   echo "▸ $nom ($hote:$port)"
 
+  # 0. Sans `--sans-nla`, un serveur qui ne sait pas faire NLA doit faire
+  # poser la question à l'interface (marqueur [AVASH_RDP_SANS_NLA]), jamais
+  # remonter un code brut. Bogue du 2 décembre 2026 : un xrdp en
+  # `security_layer=negotiate` retenait l'ancienne sécurité RDP, et la
+  # question ne venait pas. Seul le bureau XFCE (xrdp) est concerné.
+  if [ "$nom" = "xfce" ]; then
+    local refus="$SORTIE/$nom-sans-option.log"
+    printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+      --width 1024 --height 768 --shot "$SORTIE/$nom-refus.png" >"$refus" 2>&1 || true
+    if grep -q "\[AVASH_RDP_SANS_NLA\]" "$refus"; then
+      vert "sans option, la connexion sans NLA est proposée"
+    else
+      rouge "sans option, pas de proposition de connexion sans NLA (voir $refus)"
+      sed -n '$p' "$refus" | sed 's/^/      /'
+    fi
+  fi
+
   # 1. La connexion aboutit, et on mesure en combien de temps.
   local t0 t1
   t0=$(date +%s%N)
