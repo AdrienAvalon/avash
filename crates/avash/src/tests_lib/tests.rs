@@ -731,3 +731,92 @@ fn un_mot_cle_vide_ou_guillemete_se_lit_comme_openssh() {
     // Guillemet de mot-clé jamais fermé : ligne ignorée aussi.
     assert!(resoudre_hote_dans("\"Host x\n  User u\n", "x").is_none());
 }
+
+/// Trouvé par la relecture adverse du ticket #147 : un motif guillemeté qui
+/// contient ` #` (`Host "x #y"`, `Host 'a #b'`) n'est pas coupé (OpenSSH non
+/// plus), mais la liste éditable le découpe aux blancs et en tirait l'alias
+/// `#y"`. Réécrit `Host #y"`, il se relisait comme un commentaire : l'hôte
+/// disparaissait à la première sauvegarde (invariant de la cible de fuzz
+/// `config_ssh`).
+#[test]
+fn un_alias_qui_commencerait_par_diese_n_est_pas_liste() {
+    for cfg in [
+        "Host \"x #y\"\n  HostName h\n",
+        "Host 'a #b'\n  HostName h\n",
+    ] {
+        for h in parse_config_str(cfg) {
+            assert!(!h.alias.starts_with('#'), "{cfg:?} : {h:?}");
+            let relu = parse_config_str(&render_host_block(&h));
+            assert_eq!(relu.len(), 1, "{cfg:?} : bloc rendu illisible");
+            assert_eq!(relu[0].alias, h.alias);
+        }
+    }
+}
+
+/// Relecture adverse du ticket #147 : l'écriture laissait passer un mot qui
+/// commence par `#`. `Host #prod` est un commentaire pour OpenSSH (hôte
+/// invisible) ; `User #root` vaut « Missing argument » et fait rejeter TOUT le
+/// fichier par `ssh` ; `ProxyJump bastion, #relais` est refusé de même
+/// (« Invalid `ProxyJump` ») ; `IdentityFile #cle` perd la clé.
+#[test]
+fn l_ecriture_refuse_un_mot_qui_commence_par_diese() {
+    let base = || SshHost {
+        alias: "prod".into(),
+        hostname: Some("10.0.0.1".into()),
+        ..Default::default()
+    };
+    let refuses = [
+        SshHost {
+            alias: "#prod".into(),
+            ..base()
+        },
+        SshHost {
+            hostname: Some("#h".into()),
+            ..base()
+        },
+        SshHost {
+            user: Some("#root".into()),
+            ..base()
+        },
+        SshHost {
+            proxy_jump: Some("bastion, #relais".into()),
+            ..base()
+        },
+        SshHost {
+            proxy_jump: Some("#bastion".into()),
+            ..base()
+        },
+        SshHost {
+            identity_file: Some("#cle".into()),
+            ..base()
+        },
+        SshHost {
+            identity_file: Some("~/ma cle #perso".into()),
+            ..base()
+        },
+    ];
+    for h in refuses {
+        let e = validate_host(&h)
+            .expect_err(&format!("accepté : {h:?}"))
+            .to_string();
+        assert!(e.contains("« # »"), "message peu clair : {e}");
+    }
+    // Un `#` à l'intérieur d'un mot n'est pas un commentaire : accepté.
+    let acceptes = [
+        SshHost {
+            user: Some("a#b".into()),
+            ..base()
+        },
+        SshHost {
+            identity_file: Some("~/cles/#perso".into()),
+            ..base()
+        },
+        SshHost {
+            tags: vec!["#urgent".into()],
+            ..base()
+        },
+    ];
+    for h in acceptes {
+        validate_host(&h).unwrap_or_else(|e| panic!("refusé à tort : {h:?} : {e}"));
+    }
+}
