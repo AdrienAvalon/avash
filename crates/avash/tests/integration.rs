@@ -3567,3 +3567,36 @@ async fn un_nom_impossible_sous_windows_ne_fait_pas_echouer_le_dossier() {
     let _ = std::fs::remove_dir_all(&local);
     sftp.close().await.unwrap();
 }
+
+/// Ticket #158 (revue de `sftp.rs`, décembre 2026) : un fichier unique au nom
+/// impossible sous NTFS ne s'écrit plus dans un flux de données alternatif
+/// (`cur:x` dans le fichier `cur`) : sous Windows, le téléchargement est refusé
+/// sans rien créer ; ailleurs, le nom est légitime et le fichier arrive.
+#[tokio::test]
+async fn un_fichier_unique_au_nom_ntfs_impossible_n_est_pas_cache_dans_un_flux() {
+    fs_poser("/fs/n158/cur:x", b"message");
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("n158");
+    // Les deux entrées publiques du fichier unique : simple et avec reprise.
+    for avec_reprise in [false, true] {
+        let chemin = local.join("cur:x");
+        let issue = if avec_reprise {
+            sftp.download_reprise("/fs/n158/cur:x", &chemin, None, |_, _| {})
+                .await
+        } else {
+            sftp.download_with("/fs/n158/cur:x", &chemin, |_, _| {})
+                .await
+        };
+        if cfg!(windows) {
+            let e = issue.expect_err("refusé sous Windows").to_string();
+            assert!(e.contains("cur:x") && e.contains("Windows"), "{e}");
+            assert!(!local.join("cur").exists(), "aucun fichier porteur de flux");
+        } else {
+            assert_eq!(issue.unwrap(), 7);
+            assert_eq!(std::fs::read(&chemin).unwrap(), b"message");
+            std::fs::remove_file(&chemin).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&local);
+    sftp.close().await.unwrap();
+}
