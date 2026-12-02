@@ -308,7 +308,7 @@ impl SftpHandle {
                     .await
                     .context("Écriture locale")?;
                 done += n as u64;
-                progress(done, total);
+                progress(done, total.max(done));
             }
             local_file.flush().await.context("Vidage local")?;
             anyhow::Ok(())
@@ -510,7 +510,7 @@ impl SftpHandle {
                 .await
                 .context("Écriture distante")?;
             done += n as u64;
-            progress(done, total);
+            progress(done, total.max(done));
         }
         remote_file.shutdown().await.context("Fermeture distante")?;
         // Trouvé par l'audit du 7 septembre 2026 : jumeau du défaut de
@@ -781,10 +781,13 @@ where
                     nom
                 }
             };
+            // Ticket #159 : un fichier qui grossit pendant le transfert fait
+            // passer `fait` au-delà du total compté au parcours. Le total suit
+            // alors ce qui passe : la progression ne dépasse jamais 100 %.
             progress(Avancement {
                 fichier,
                 fait,
-                total,
+                total: total.max(fait),
                 termines,
                 nombre,
             });
@@ -1494,7 +1497,7 @@ impl SftpHandle {
                     .await
                     .context("Écriture distante")?;
                 fait += n as u64;
-                progress(fait, total);
+                progress(fait, total.max(fait));
                 if point_de_controle_du(
                     fait - dernier_point,
                     dernier_instant.elapsed(),
@@ -1521,8 +1524,13 @@ impl SftpHandle {
             }
             return Err(e);
         }
+        // Ticket #159 (revue de `sftp.rs`, décembre 2026) : `fait == total`
+        // refusait un fichier qui avait GROSSI pendant l'envoi (journal vivant),
+        // pourtant parti en entier, avec un « envoi incomplet » trompeur. Même
+        // règle qu'`upload_with` et le téléchargement : seul un fichier plus
+        // court que prévu est incomplet.
         anyhow::ensure!(
-            fait == total,
+            fait >= total,
             "Envoi incomplet : {fait} octets envoyés sur {total} (le fichier local a changé pendant l'envoi)."
         );
         let _ = tokio::fs::remove_file(&carte).await;

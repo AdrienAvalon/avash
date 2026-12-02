@@ -1950,6 +1950,92 @@ async fn un_envoi_annule_reprend_sans_renvoyer_les_bandes_faites() {
     sftp.close().await.unwrap();
 }
 
+/// Ajoute `n` octets à la fin d'un fichier local, comme un journal vivant.
+fn faire_grossir(chemin: &std::path::Path, n: usize) {
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(chemin)
+        .unwrap();
+    f.write_all(&motif(n, 9)).unwrap();
+}
+
+/// Ticket #159 (revue de `sftp.rs`, décembre 2026) : un fichier local qui
+/// grossit pendant l'envoi (journal vivant) faisait dépasser 100 % à la
+/// progression, le total ayant été lu avant ; et le chemin long de
+/// `upload_reprise` concluait ensuite « envoi incomplet » pour un fichier
+/// envoyé en entier, plus long que prévu. Comme `upload_with` et le
+/// téléchargement, on tient un fichier qui a grossi pour complet : tout part,
+/// et le total annoncé suit ce qui part, sans jamais être dépassé.
+#[tokio::test]
+async fn un_fichier_qui_grossit_pendant_l_envoi_ne_depasse_pas_cent_pour_cent() {
+    let gros = motif(3 * 1024 * 1024, 5);
+    let local = dossier_temp("grossit").join("journal.log");
+    std::fs::write(&local, &gros).unwrap();
+    let sftp = sftp_de_test().await;
+    let mut grossi = false;
+    let mut annonces: Vec<(u64, u64)> = Vec::new();
+    let n = sftp
+        .upload_reprise(
+            &local,
+            "/fs/grossit/journal.log",
+            true,
+            None,
+            |fait, total| {
+                if !grossi && fait > 0 {
+                    grossi = true;
+                    faire_grossir(&local, 300_000);
+                }
+                annonces.push((fait, total));
+            },
+        )
+        .await
+        .expect("un fichier qui a grossi reste un envoi complet");
+    assert_eq!(n as usize, gros.len() + 300_000);
+    assert!(
+        annonces.iter().all(|(fait, total)| fait <= total),
+        "progression au-delà du total : {:?}",
+        annonces.iter().find(|(f, t)| f > t)
+    );
+    assert_eq!(annonces.last(), Some(&(n, n)), "100 % à la fin, pas plus");
+    assert_eq!(
+        fs_lire("/fs/grossit/journal.log").unwrap(),
+        std::fs::read(&local).unwrap()
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Ticket #159, côté dossier : le total d'un dossier est fixé au parcours,
+/// et un fichier qui grossit pendant l'envoi le faisait dépasser.
+#[tokio::test]
+async fn un_dossier_dont_un_fichier_grossit_ne_depasse_pas_cent_pour_cent() {
+    let racine = dossier_temp("grossit-dossier");
+    std::fs::write(racine.join("journal.log"), motif(3 * 1024 * 1024, 6)).unwrap();
+    let sftp = sftp_de_test().await;
+    let mut grossi = false;
+    let mut depasse: Option<(u64, u64)> = None;
+    let journal = racine.join("journal.log");
+    sftp.upload_dir_with(&racine, "/fs/grossit-dossier", None, |a| {
+        if !grossi && a.fait > 0 {
+            grossi = true;
+            faire_grossir(&journal, 300_000);
+        }
+        if a.fait > a.total {
+            depasse.get_or_insert((a.fait, a.total));
+        }
+    })
+    .await
+    .expect("le dossier part en entier");
+    assert_eq!(depasse, None, "progression du dossier au-delà du total");
+    assert_eq!(
+        fs_lire("/fs/grossit-dossier/journal.log").unwrap(),
+        std::fs::read(&journal).unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&racine);
+    sftp.close().await.unwrap();
+}
+
 /// Trouvé par l'audit du 7 septembre 2026 : un envoi de fichier unitaire faisait
 /// `create(remote)`, qui tronque une cible du même nom sans un mot. Avec
 /// `refuser_ecrasement`, une cible distante déjà présente fait refuser l'envoi et
