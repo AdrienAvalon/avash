@@ -66,6 +66,13 @@ test("une URL en clair, hors de GitHub ou d'un autre dépôt ne devient jamais u
     "https://github.com/autre/avash/releases/download/v9.9.9/Avash_9.9.9_amd64.AppImage",
     "javascript:alert(1)//Avash_9.9.9_amd64.AppImage",
     "https://github.com/AdrienAvalon/avash/blob/main/x.AppImage",
+    // Relecture adverse : `..` et sa forme encodée sortent du préfixe une fois
+    // le chemin normalisé par le navigateur, la regex sur le texte brut ne le
+    // voyait pas.
+    "https://github.com/AdrienAvalon/avash/releases/download/../../../autre/depot/raw/x.AppImage",
+    "https://github.com/AdrienAvalon/avash/releases/download/%2e%2e/%2E%2E/%2e%2e/autre/x.AppImage",
+    "https://github.com:8443/AdrienAvalon/avash/releases/download/v9.9.9/Avash_9.9.9_amd64.AppImage",
+    "https://user@github.com/AdrienAvalon/avash/releases/download/v9.9.9/Avash_9.9.9_amd64.AppImage",
     42,
     undefined,
   ]) {
