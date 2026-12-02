@@ -15,19 +15,26 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   laissait l'hôte sans adresse ni utilisateur, alors que `ssh prod` s'y
   connectait. Pire, un bloc `Host=b` n'était pas reconnu comme un bloc :
   supprimer l'hôte qui le précédait l'emportait avec lui. Lecture, `Include`,
-  édition, suppression et rangement découpent désormais comme OpenSSH.
+  édition, suppression et rangement découpent désormais comme OpenSSH, y
+  compris un mot-clé vide au premier découpage (`=Host b`) ou guillemeté
+  (`"User" u1`).
 - **Un commentaire de fin de ligne n'entre plus dans la valeur** (#147).
   `HostName srv # note` donnait l'adresse « srv # note », et `Host prod #
   ancien` listait les hôtes fantômes `#` et `ancien`. OpenSSH (vérifié sur
   10.6p2 par `ssh -G`) coupe la ligne au `#` qui ouvre un mot hors
   guillemets : Avash fait de même, `srv#note` et `"a # b"` restent entiers.
+  Modifier un hôte garde ces commentaires sur les lignes réécrites, et
+  l'enregistrement refuse un nom, une adresse, un utilisateur, une clé ou un
+  rebond dont un mot commence par `#` (`User #root` faisait rejeter tout le
+  fichier par `ssh`).
 - **Retirer ou modifier un hôte ne touche plus aux lignes vides du reste du
   fichier** (#148). Chaque suite de trois lignes vides ou plus de
   `~/.ssh/config` était réduite à deux, même loin du bloc concerné, et
   `git diff` d'un dépôt de dotfiles montrait ce bruit à côté du vrai
   changement. Seul le séparateur rendu orphelin par le bloc retiré part
-  désormais ; le reste du fichier est réécrit à l'octet près, en LF comme en
-  CRLF.
+  désormais (celui qui précédait le dernier bloc compris) ; le reste du
+  fichier est réécrit à l'octet près, en LF comme en CRLF, et un fichier sans
+  saut de ligne final n'en gagne plus.
 - **Sécurité : deux comptes SSH ne partagent plus une entrée du trousseau**
   (#149). L'identifiant `user@hôte:port` était ambigu : l'utilisateur « a@b »
   sur l'hôte « c » et l'utilisateur « a » sur l'hôte « b@c » partageaient le
@@ -36,6 +43,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   comprise). Un mot de passe mémorisé par une version précédente est relu et
   déplacé automatiquement, sauf si son ancien identifiant était ambigu : il
   est alors redemandé, plutôt que de risquer le secret d'un autre compte.
+  « Oublier le mot de passe » retire l'ancienne entrée avant la nouvelle :
+  un échec ne laisse plus l'ancienne renaître au chargement suivant. Les
+  comptes RDP et VNC gardent pour l'instant leur forme ambiguë
+  (`rdp:user@hôte:port`).
 - **Sécurité : la `.pub` d'une clé générée ne suit plus un lien symbolique**
   (#150). Elle était écrite par un simple `write`, qui suit un lien posé sous
   son nom et écrase sans garde ; elle naît désormais comme la clé privée,
