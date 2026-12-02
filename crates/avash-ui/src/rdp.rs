@@ -34,6 +34,87 @@ pub struct RdpStore {
     /// Les dossiers de réception que l'application a créés pour un lot
     /// accordé : les seuls que `rdp_ouvrir_dossier` ouvre.
     pub(crate) dossiers_recus: Mutex<Vec<std::path::PathBuf>>,
+    /// La boîte de consentement de chaque onglet : ouverte, ou refusée il y
+    /// a peu (voir `reserver_boite`).
+    pub(crate) boites: Mutex<HashMap<u64, EtatBoite>>,
+}
+
+/// L'état de la boîte de consentement d'un onglet.
+#[derive(Default)]
+pub(crate) struct EtatBoite {
+    ouverte: bool,
+    refus: Option<std::time::Instant>,
+}
+
+/// Répit après un « Annuler » avant qu'une nouvelle boîte puisse s'ouvrir
+/// pour le même onglet.
+const REPIT_APRES_REFUS: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// La boîte de consentement d'un onglet, tenue ouverte : libérée à la
+/// sortie de portée, avec le répit si l'utilisateur a refusé.
+pub(crate) struct GardeBoite<'a> {
+    state: &'a RdpStore,
+    id: u64,
+    refusee: bool,
+}
+
+impl GardeBoite<'_> {
+    /// L'utilisateur a refusé : le répit commencera à la libération.
+    fn refusee(&mut self) {
+        self.refusee = true;
+    }
+}
+
+impl Drop for GardeBoite<'_> {
+    fn drop(&mut self) {
+        let mut boites = self.state.boites.verrou();
+        let e = boites.entry(self.id).or_default();
+        e.ouverte = false;
+        if self.refusee {
+            e.refus = Some(std::time::Instant::now());
+        }
+    }
+}
+
+/// Réserve la boîte de consentement de l'onglet `id` à l'instant `maintenant`.
+///
+/// Relecture adverse du 2 décembre 2026, tour 2 (m1) : un script de la page
+/// pouvait rappeler `rdp_recevoir_fichiers` en boucle et empiler les boîtes
+/// natives jusqu'au clic las. Une seule boîte à la fois par onglet, et
+/// `REPIT_APRES_REFUS` après un « Annuler ».
+fn reserver_boite(
+    state: &RdpStore,
+    id: u64,
+    maintenant: std::time::Instant,
+) -> Result<GardeBoite<'_>, String> {
+    let mut boites = state.boites.verrou();
+    let e = boites.entry(id).or_default();
+    if e.ouverte {
+        return Err("Une confirmation est déjà ouverte pour ce bureau.".to_owned());
+    }
+    if e.refus.is_some_and(|r| maintenant < r + REPIT_APRES_REFUS) {
+        return Err("Réception refusée à l'instant : attends quelques secondes.".to_owned());
+    }
+    e.ouverte = true;
+    Ok(GardeBoite {
+        state,
+        id,
+        refusee: false,
+    })
+}
+
+/// Les deux boutons de la boîte, dans l'ordre : « Annuler » d'abord, qui est
+/// le bouton par défaut sous Windows et macOS (Entrée), puis « Recevoir ».
+fn boutons_consentement(oui: &str, non: &str) -> (String, String) {
+    (non.to_owned(), oui.to_owned())
+}
+
+/// La réponse de la boîte accepte-t-elle ? Seul le bouton « Recevoir », par
+/// son libellé exact : Échap, la fermeture, Entrée sur le bouton par défaut
+/// ou toute autre réponse refusent (tour 2, m1 : la page voit les frappes du
+/// canevas).
+fn accepte(resultat: &tauri_plugin_dialog::MessageDialogResult, oui: &str) -> bool {
+    matches!(resultat, tauri_plugin_dialog::MessageDialogResult::Custom(c) if c == oui)
 }
 
 /// Point de connexion WebSocket renvoyé au front.
@@ -794,19 +875,23 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
     use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
     let state = app.state::<RdpStore>();
     let (lot, hote) = lot_en_attente(&state, id).ok_or("Aucun fichier distant à recevoir.")?;
+    let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
     let base = crate::commands::bloquant(rdp_reception::base_reception).await?;
     let (titre, texte, oui, non) =
         rdp_reception::texte_consentement(&lot, &base.join("Avash"), anglais == Some(true));
+    let (premier, second) = boutons_consentement(&oui, &non);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(texte)
         .title(titre)
         .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(oui, non))
-        .show(move |ok| {
-            let _ = tx.send(ok);
+        .buttons(MessageDialogButtons::OkCancelCustom(premier, second))
+        .show_with_result(move |r| {
+            let _ = tx.send(r);
         });
-    if !rx.await.unwrap_or(false) {
+    let accord = rx.await.is_ok_and(|r| accepte(&r, &oui));
+    if !accord {
+        garde.refusee();
         return Ok(false);
     }
     if !prendre_lot(&state, id, lot.numero) {
@@ -2686,6 +2771,54 @@ mod tests_sidecar_factice {
         assert!(!prendre_lot(&state, 1, 4), "un lot ne se prend qu'une fois");
         rdp_close(app.state::<RdpStore>(), 1).unwrap();
         assert!(lot_en_attente(&state, 1).is_none());
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 2 (m1) : un script de la
+    /// page pouvait rappeler `rdp_recevoir_fichiers` en boucle et empiler les
+    /// boîtes natives jusqu'au clic las. Une seule boîte à la fois par onglet,
+    /// et quelques secondes de répit après « Annuler ».
+    #[tokio::test]
+    async fn une_seule_boite_de_consentement_a_la_fois_et_un_repit_apres_refus() {
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        let t0 = std::time::Instant::now();
+        let mut garde = super::reserver_boite(&state, 1, t0).expect("première boîte");
+        assert!(
+            super::reserver_boite(&state, 1, t0).is_err(),
+            "deux boîtes pour un onglet"
+        );
+        assert!(
+            super::reserver_boite(&state, 2, t0).is_ok(),
+            "un autre onglet n'attend pas"
+        );
+        garde.refusee();
+        drop(garde);
+        assert!(
+            super::reserver_boite(&state, 1, std::time::Instant::now()).is_err(),
+            "pas de répit après « Annuler »"
+        );
+        let plus_tard = std::time::Instant::now() + super::REPIT_APRES_REFUS;
+        assert!(super::reserver_boite(&state, 1, plus_tard).is_ok());
+    }
+
+    /// Tour 2 (m1) : la page voit les frappes du canevas ; Entrée ne doit
+    /// pas accepter. « Annuler » est le premier bouton (celui par défaut sous
+    /// Windows et macOS), et seule la réponse exacte « Recevoir » accepte :
+    /// Échap, la fermeture ou toute autre réponse refusent.
+    #[test]
+    fn seule_la_reponse_recevoir_accepte_la_reception() {
+        use tauri_plugin_dialog::MessageDialogResult as R;
+        let (oui, non) = ("Recevoir", "Annuler");
+        assert!(super::accepte(&R::Custom(oui.to_owned()), oui));
+        for r in [R::Ok, R::Cancel, R::Yes, R::No, R::Custom(non.to_owned())] {
+            assert!(!super::accepte(&r, oui), "{r:?} accepte");
+        }
+        let (premier, second) = super::boutons_consentement(oui, non);
+        assert_eq!(
+            (premier.as_str(), second.as_str()),
+            (non, oui),
+            "Annuler d'abord"
+        );
     }
 
     /// Un fichier reçu ne s'ouvre pas d'un clic : seul un dossier existant, en
