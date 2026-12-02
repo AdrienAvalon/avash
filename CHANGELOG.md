@@ -7,6 +7,18 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- **Le dossier de réception des fichiers d'un bureau distant ne vient plus
+  de la page** (#168). Le message `RECEVOIR` du WebSocket nommait le dossier
+  où écrire les fichiers copiés sur le bureau distant : un script de la
+  webview, allié à un serveur hostile qui choisit les noms (`.bashrc` est un
+  nom sûr), pouvait faire déposer `~/.bashrc`. Le processus RDP écrit
+  désormais dans le dossier que le natif lui désigne sur son entrée standard
+  (`RECEPTION <chemin>`), sinon dans les téléchargements, et ignore tout
+  dossier nommé par le message, comme l'offre ne porte que des chemins
+  désignés et comme les documents suivent le contrat K13.
+
 ### Corrigé
 
 - **La forme `Clé=Valeur` de `~/.ssh/config` est lue** (#145). OpenSSH
@@ -119,6 +131,19 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   validation refuse, comme OpenSSH le refuse en `-L` et `-D` (#155).
 - **Journal de session : un snippet non remis est signalé** (#166), comme
   une frappe non remise (« snippet not delivered »).
+
+- **Le diagnostic d'un onglet RDP ne mêle plus deux sessions** (#163). Une
+  session ouverte sous le même onglet qu'une autre reprenait son tampon de
+  diagnostic, où l'ancien processus écrivait encore : une `Error:` de
+  l'ancienne session pouvait passer pour la raison de la nouvelle.
+- **Énumérer un très grand dossier partagé ne charge plus tout le dossier
+  en mémoire** (#167). Le lecteur RDPDR lisait, triait et gardait chaque
+  entrée avec ses métadonnées dès la première requête ; il lit désormais le
+  dossier au fil des requêtes, une entrée à la fois, sans tri (MS-RDPEFS
+  n'en promet aucun, l'Explorateur retrie).
+- **L'offre de fichiers au bureau distant tient ses bornes** (#169) : le
+  total des tailles sature au lieu de déborder, et les fichiers et dossiers
+  désignés comptent dans la limite de 10 000 éléments, comme leur contenu.
 
 ## [0.18.2] - 2026-12-02
 
