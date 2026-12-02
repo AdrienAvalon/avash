@@ -2328,8 +2328,12 @@ mod tests {
     /// énumération (disposition, puis fermeture) doit disparaître quand même :
     /// la lecture est lâchée avant la suppression, comme le fichier d'une
     /// poignée de fichier, ce que Windows exige.
+    ///
+    /// Ce test ne peut échouer que sous Windows (chaîne d'intégration
+    /// Windows) : sous Linux et macOS, un dossier ouvert se supprime sans
+    /// difficulté, et le test passe que la lecture soit lâchée ou non.
     #[test]
-    fn un_dossier_supprime_en_cours_d_enumeration_disparait() {
+    fn un_dossier_supprime_en_cours_d_enumeration_disparait_sous_windows() {
         let d = bac("enumeration-supprimee");
         std::fs::create_dir(d.join("vide")).unwrap();
         let mut l = Lecteur::nouveau(&d).unwrap();
