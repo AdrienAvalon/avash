@@ -174,21 +174,13 @@ async fn le_plafond_de_sortie_ferme_le_canal() {
         .expect("connexion échouée");
 
     // Ticket #152 (revue de `ssh.rs`, décembre 2026) : au plafond, `run`
-    // rendait `Ok((sortie tronquée, 0))`. Le 0 était la valeur initiale, jamais
-    // confirmée par le serveur : le mensonge « canal fermé sans statut = réussi »
-    // corrigé en septembre revenait par cette porte. Lire jusqu'au statut
-    // rouvrirait l'inondation que le plafond arrête : l'issue est inconnue, et
-    // c'est une erreur.
-    let issue = session.run("INONDE").await;
-    let Err(e) = issue else {
-        panic!("une sortie plafonnée ne doit pas rendre de code de sortie : {issue:?}")
-    };
-    let e = e.to_string();
-    assert!(
-        e.contains("plafond de 1 Mio") && e.contains("code de sortie inconnu"),
-        "{e}"
-    );
-
+    // rendait `Ok((sortie tronquée, 0))`, un 0 jamais confirmé par le serveur.
+    // Ce serveur-ci inonde sans fin : la purge bornée n'obtient pas de code,
+    // qui reste inconnu (`None`), et `run`, qui exige un code, rend une erreur.
+    let detail = session.run_detaille("INONDE").await.unwrap();
+    assert!(detail.tronquee);
+    assert_eq!(detail.code, None, "jamais un code supposé");
+    assert_eq!(detail.texte.len(), 1024 * 1024, "le premier Mio est gardé");
     attendre_close(&etat, "plafond").await;
     affirmer_flux_tari(&etat).await;
 
@@ -196,6 +188,32 @@ async fn le_plafond_de_sortie_ferme_le_canal() {
     let (ok, code) = session.run("echo ok").await.unwrap();
     assert_eq!(code, 0);
     assert!(ok.contains("CMD:echo ok"), "session inutilisable : {ok}");
+    session.disconnect().await.unwrap();
+}
+
+/// Ticket #152, décision du mainteneur : une sortie de plus de 1 Mio n'est
+/// plus une erreur qui perd tout. Le premier Mio est gardé et marqué tronqué,
+/// et la suite est lue sans être gardée jusqu'au vrai code de sortie, ici 7.
+#[tokio::test]
+async fn une_sortie_trop_longue_garde_son_debut_et_son_vrai_code() {
+    let port = spawn_test_sshd().await;
+    let auth = test_auth();
+    let mut session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
+        .await
+        .expect("connexion");
+    let detail = session.run_detaille("DEBORDE_PUIS_SORT").await.unwrap();
+    assert!(detail.tronquee);
+    assert_eq!(detail.code, Some(7), "le vrai code, lu après la purge");
+    assert_eq!(detail.texte.len(), 1024 * 1024);
+    let (texte, code) = session.run("DEBORDE_PUIS_SORT").await.unwrap();
+    assert_eq!(code, 7);
+    assert!(texte.ends_with("[sortie tronquée : seul le premier Mio est gardé]\n"));
+    let (texte, code) = session
+        .run_avec_agent("DEBORDE_PUIS_SORT", None)
+        .await
+        .unwrap();
+    assert_eq!(code, 7, "run_avec_agent obtient aussi le vrai code");
+    assert!(texte.contains("sortie tronquée"));
     session.disconnect().await.unwrap();
 }
 
@@ -3285,6 +3303,45 @@ async fn avash_run_execute_et_rend_le_code_du_serveur() {
     assert!(stdout.contains("CMD:echo ok ; exit 4"), "{stdout}");
     let appris = std::fs::read_to_string(bac.join(".ssh").join("known_hosts")).unwrap();
     assert!(appris.contains(&format!("[127.0.0.1]:{port}")), "{appris}");
+    let _ = std::fs::remove_dir_all(&bac);
+}
+
+/// Ticket #152 : `avash run` sur une sortie de plus de 1 Mio rend le premier
+/// Mio, dit la troncature sur la sortie d'erreur, par une dernière ligne
+/// claire, et sort avec le vrai code du serveur (7), lu après la purge.
+#[tokio::test]
+async fn avash_run_dit_la_troncature_et_rend_le_vrai_code() {
+    let port = spawn_test_sshd().await;
+    let bac = bac_cli(
+        "avash-run-tronque",
+        &format!(
+            "Host prod\n  HostName 127.0.0.1\n  Port {port}\n  User testuser\n  IdentityFile {}\n",
+            temp_key_path().display()
+        ),
+    );
+    let sortie = tokio::process::Command::new(env!("CARGO_BIN_EXE_avash"))
+        .args(["run", "prod", "DEBORDE_PUIS_SORT"])
+        .env("AVASH_HOME", &bac)
+        .env("HOME", &bac)
+        .env("SSH_AUTH_SOCK", bac.join("pas-d-agent.sock"))
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&sortie.stderr);
+    assert_eq!(sortie.status.code(), Some(7), "stderr : {stderr}");
+    assert_eq!(
+        sortie.stdout.len(),
+        1024 * 1024,
+        "le premier Mio, rien de plus"
+    );
+    assert!(
+        stderr
+            .trim_end()
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains("tronquée")),
+        "{stderr}"
+    );
     let _ = std::fs::remove_dir_all(&bac);
 }
 
