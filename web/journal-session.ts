@@ -16,6 +16,7 @@ import { listen } from "@tauri-apps/api/event";
 import { askConfirm, askPassword, type OptionsMotDePasse } from "./dialogues";
 import { $ } from "./etat";
 import { langue, t } from "./i18n";
+import { humanSize } from "./filters";
 import { notify, notifyErreur } from "./notifications";
 import { copierSecretPuisEffacer } from "./secret-presse-papiers";
 
@@ -340,17 +341,11 @@ export async function proposerPhraseJournal(): Promise<void> {
 
 // ---------- Section des Paramètres ----------
 
-/** Une taille en octets, en unités binaires, dans la langue de l'interface. */
+/** Une taille en octets, en unités binaires, dans la langue de l'interface :
+ *  la même fonction que le SFTP et les tunnels (#183), pour qu'un octet se
+ *  lise pareil partout. */
 export function tailleLisible(octets: number): string {
-  const unites = ["jsess-o", "jsess-kio", "jsess-mio", "jsess-gio"];
-  let v = octets;
-  let i = 0;
-  while (v >= 1024 && i < unites.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  const nombre = new Intl.NumberFormat(langue(), { maximumFractionDigits: i === 0 ? 0 : 1 }).format(v);
-  return `${nombre} ${t(unites[i])}`;
+  return humanSize(octets, langue());
 }
 
 /** Pose un texte traduit qui suit les changements de langue (`data-i18n`). */

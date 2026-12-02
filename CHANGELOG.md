@@ -166,6 +166,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   comptent plus). Une date de fichier hors de ce que FILETIME représente est
   omise au lieu de déborder.
 
+- **Une seule unité pour une taille : Kio, Mio, Gio (KiB, MiB, GiB en
+  anglais).** Le SFTP, les tunnels, les enregistrements, les fichiers et le
+  débit des bureaux distants divisaient par 1024 mais écrivaient « Ko »,
+  pendant que les Paramètres du journal des sessions disaient déjà « Kio »
+  pour le même octet. Une seule fonction écrit désormais toutes les tailles,
+  avec une décimale et la virgule en français ; le trafic des tunnels suit la
+  langue de l'interface, et le site affiche lui aussi « Mio »/« MiB » (#183).
+
 ## [0.18.2] - 2026-12-02
 
 ### Corrigé

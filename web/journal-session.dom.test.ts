@@ -4,6 +4,7 @@
 // réponse de `pty_open`), la section des Paramètres, et la phrase de passe
 // proposée au lancement sans trousseau, saisie deux fois et de 12 caractères
 // au moins.
+import { humanSize } from "./filters";
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import indexHtml from "./index.html?raw";
 
@@ -394,9 +395,10 @@ describe("refus du cœur", () => {
 });
 
 describe("tailles et motifs", () => {
-  it("les tailles s'écrivent en unités binaires", () => {
+  it("les tailles s'écrivent en unités binaires, au même format que le SFTP (#183)", () => {
     expect(js.tailleLisible(0)).toBe("0 o");
-    expect(js.tailleLisible(3 * 1024 * 1024)).toBe("3 Mio");
+    expect(js.tailleLisible(3 * 1024 * 1024)).toBe("3,0 Mio");
+    expect(js.tailleLisible(3 * 1024 * 1024)).toBe(humanSize(3 * 1024 * 1024, "fr"));
   });
 
   it("chaque motif du cœur a son explication en français et en anglais", () => {

@@ -13,19 +13,41 @@ export type Host = {
   folder: string;
 };
 
-/** Taille lisible : 1024 -> "1.0 Ko". */
+/** Les unités binaires, octet compris, dans chaque langue de l'interface. */
+const UNITES_BINAIRES = {
+  fr: ["o", "Kio", "Mio", "Gio", "Tio", "Pio"],
+  en: ["B", "KiB", "MiB", "GiB", "TiB", "PiB"],
+} as const;
+
+/**
+ * Taille lisible : 1536 -> « 1,5 Kio » (en anglais « 1.5 KiB »).
+ *
+ * La seule fonction de l'interface qui écrit une taille : SFTP, tunnels,
+ * enregistrements, fichiers RDP, Paramètres du journal des sessions. Audit UX
+ * du 2 décembre 2026 (#183) : elle divisait par 1024 mais écrivait « Ko »,
+ * pendant que le journal des sessions, avec sa propre fonction, disait « Kio »
+ * pour le même octet. Les multiples de 1024 portent désormais leur nom binaire
+ * partout, avec une décimale fixe (la largeur ne danse pas pendant un
+ * transfert) et le séparateur de la langue, sans groupement des milliers.
+ */
 export function humanSize(n: number, langue: "fr" | "en" = "fr"): string {
   if (!Number.isFinite(n) || n < 0) return "—";
-  const octet = langue === "fr" ? "o" : "B";
-  if (n < 1024) return `${n} ${octet}`;
-  const u = ["K", "M", "G", "T", "P"];
-  let i = -1;
+  const unites = UNITES_BINAIRES[langue];
+  if (n < 1024) return `${n} ${unites[0]}`;
+  let i = 0;
   let v = n;
   do {
     v /= 1024;
     i++;
-  } while (v >= 1024 && i < u.length - 1);
-  return `${v.toFixed(1)} ${u[i]}${octet}`;
+  } while (v >= 1024 && i < unites.length - 1);
+  const nombre = new Intl.NumberFormat(langue, { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false }).format(v);
+  return `${nombre} ${unites[i]}`;
+}
+
+/** Débit du bandeau de qualité d'un bureau : le sidecar l'envoie en Kio/s,
+ *  il s'écrit comme toute autre taille (#183 : il affichait « Ko/s »). */
+export function debitLisible(kioParSeconde: number, langue: "fr" | "en" = "fr"): string {
+  return `${humanSize(kioParSeconde * 1024, langue)}/s`;
 }
 
 /**
@@ -329,10 +351,10 @@ export function describeTunnel(d: TunnelDef): string {
   }
 }
 
-/** « 2 conn · ↑1.0 Ko ↓3.4 Ko » — compact, pour une ligne de liste. */
-export function tunnelTraffic(s: TunnelStatus): string {
+/** « 2 conn · ↑1,0 Kio ↓3,4 Kio » — compact, pour une ligne de liste. */
+export function tunnelTraffic(s: TunnelStatus, langue: "fr" | "en" = "fr"): string {
   const conn = s.active > 0 ? `${s.active} conn` : `${s.total} au total`;
-  return `${conn} · ↑${humanSize(s.bytes_up)} ↓${humanSize(s.bytes_down)}`;
+  return `${conn} · ↑${humanSize(s.bytes_up, langue)} ↓${humanSize(s.bytes_down, langue)}`;
 }
 
 /** Nombre de tunnels vivants par hote, pour le badge de la barre laterale. */
