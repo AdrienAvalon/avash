@@ -206,7 +206,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   distinguaient pas. La boîte de mot de passe, où l'on vérifie à qui part le
   secret, dit toujours le port, défaut compris, adresse IPv6 entre crochets ;
   celle d'un tunnel en composait une copie non nettoyée des caractères de
-  contrôle et d'inversion de sens, elle passe par la même fonction (#185).
+  contrôle et d'inversion de sens, elle passe par la même fonction ; même
+  un tunnel dont l'hôte a quitté la configuration, et la ligne « Connexion à »
+  d'une connexion directe, disent leur port. Une connexion directe sur un
+  port non standard est désormais nommée « utilisateur@hôte:port » : un
+  réglage du journal des commandes posé pour elle sous « utilisateur@hôte »
+  est à refaire (il n'est pas reporté, faute de savoir à quel port il
+  s'appliquait) (#185).
 
 ### Sécurité
 

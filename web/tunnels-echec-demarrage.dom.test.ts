@@ -237,4 +237,21 @@ describe("tunnelStart : un échec de mémorisation du mot de passe est signalé"
     expect(texteToasts()).toContain("Secret Service indisponible");
     state.hosts = [];
   });
+
+  it("un tunnel dont l'hôte n'est plus déclaré demande le mot de passe en disant le port", async () => {
+    // #185, relecture adverse : le repli sur l'alias seul perdait le port dans
+    // une boîte de mot de passe, où il doit toujours se lire.
+    state.hosts = [];
+    askPassword.mockResolvedValue(null);
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "host_needs_password") return Promise.resolve(true);
+      if (cmd === "tunnel_defs") return Promise.resolve(tunnels.defs);
+      if (cmd === "tunnel_status") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+    renderTunnels();
+    boutonToggle().click();
+    await attendre();
+    expect(askPassword.mock.calls[0][0]).toBe("?@srv:22");
+  });
 });
