@@ -782,7 +782,11 @@ where
             };
             progress(Avancement {
                 fichier,
-                fait,
+                // Un fichier qui grossit entre le listage et la lecture fait
+                // dépasser `fait` le `total` annoncé : la progression rendue
+                // reste plafonnée, l'interface ne montre jamais plus de
+                // 100 % (le compte exact, lui, sert au contrôle final).
+                fait: fait.min(total),
                 total,
                 termines,
                 nombre,
@@ -1484,6 +1488,17 @@ impl SftpHandle {
             loop {
                 verifier(annulation)?;
                 let n = source.read(&mut buf).await.context("Lecture locale")?;
+                if n == 0 {
+                    break;
+                }
+                // Le fichier local a pu grossir depuis sa lecture de taille
+                // (log vivant, écriture en cours) : l'envoi s'arrête au
+                // total annoncé, sinon `fait` le dépassait et la barre de
+                // progression passait au-delà de 100 % (et la carte de
+                // reprise ne concordait plus avec `plan_envoi`, qui filtre
+                // les bandes `fin < total`). Le raccourcissement, lui,
+                // reste détecté par l'`ensure` final.
+                let n = std::cmp::min(n as u64, total - fait) as usize;
                 if n == 0 {
                     break;
                 }

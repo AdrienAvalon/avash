@@ -9,7 +9,7 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
-- **Téléchargement unitaire : les noms impossibles sur le disque du poste sont refusés.** Sous Windows, un fichier distant nommé `cur:x` (classique sur un serveur Maildir) s'écrivait dans un flux de données alternatif NTFS invisible, et `CON` ou `NUL` dans un périphérique : le téléchargement semblait réussi et le fichier était introuvable. La garde qui écartait déjà ces noms dans un dossier entier refuse désormais le téléchargement unitaire, avec un message explicite.
+- **Transferts : la progression ne dépasse plus 100 %.** Un fichier qui grossit sur le disque pendant un envoi (log vivant, fichier en cours d'écriture) faisait dépasser les octets envoyés du total annoncé au listage : la barre de progression dépassait 100 %, et la carte de reprise ne concordait plus. L'envoi s'arrête au total annoncé et le compte rendu reste plafonné ; un fichier qui raccourcit reste détecté et fait échouer l'envoi.
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté
