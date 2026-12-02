@@ -7,6 +7,16 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **La forme `Clé=Valeur` de `~/.ssh/config` est lue** (#145). OpenSSH
+  accepte `HostName=exemple.com`, `User = adrien` ou `Host=prod` (un seul
+  `=`, blancs facultatifs autour) ; Avash ne découpait que sur le blanc et
+  laissait l'hôte sans adresse ni utilisateur, alors que `ssh prod` s'y
+  connectait. Pire, un bloc `Host=b` n'était pas reconnu comme un bloc :
+  supprimer l'hôte qui le précédait l'emportait avec lui. Lecture, `Include`,
+  édition, suppression et rangement découpent désormais comme OpenSSH.
+
 ## [0.18.2] - 2026-12-02
 
 ### Corrigé

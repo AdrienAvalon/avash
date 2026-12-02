@@ -1079,3 +1079,62 @@ fn update_host_garde_le_commentaire_qui_annonce_le_bloc_suivant() {
         Some("9.9.9.9")
     );
 }
+
+/// Ticket #145 : les éditeurs de blocs découpaient eux aussi sur le seul
+/// blanc. Un bloc écrit `Host=b` n'était donc pas vu comme un nouveau bloc,
+/// et retirer l'hôte « a » qui le précède emportait « b » avec lui.
+#[test]
+fn remove_host_s_arrete_a_un_bloc_ecrit_host_egal() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "Host a\n  HostName 1.1.1.1\n\nHost=b\n  HostName=2.2.2.2\n",
+    )
+    .unwrap();
+    remove_host("a").unwrap();
+    let apres = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(apres, "Host=b\n  HostName=2.2.2.2\n");
+}
+
+/// Ticket #145 : `update_host` doit trouver un bloc `Host=a` et reconnaître
+/// `HostName=…` comme une directive qu'il régénère (sinon elle serait
+/// reconduite en double), tout en gardant `ForwardAgent=yes`.
+#[test]
+fn update_host_edite_un_bloc_ecrit_cle_egal_valeur() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "Host=a\n  HostName=1.1.1.1\n  User = root\n  ForwardAgent=yes\n",
+    )
+    .unwrap();
+    update_host("a", &host("a")).unwrap();
+    let apres = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !apres.contains("1.1.1.1"),
+        "ancienne adresse gardée : {apres}"
+    );
+    assert!(
+        !apres.contains("root"),
+        "ancien utilisateur gardé : {apres}"
+    );
+    assert!(apres.contains("ForwardAgent=yes"), "{apres}");
+    let hotes = parse_config_str(&apres);
+    assert_eq!(hotes.len(), 1, "{apres}");
+    assert_eq!(hotes[0].hostname.as_deref(), Some("10.0.0.7"));
+}
+
+/// Ticket #145 : même découpage pour le rangement en dossier.
+#[test]
+fn set_host_folder_range_un_bloc_ecrit_host_egal() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "Host = a\n  HostName=1.1.1.1\n").unwrap();
+    set_host_folder_at(&path, "a", "prod").unwrap();
+    let apres = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(apres, "Host = a\n  HostName=1.1.1.1\n    #Folder: prod\n");
+}

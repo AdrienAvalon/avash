@@ -158,18 +158,12 @@ fn resolve_includes_borne(
     }
     let mut out = String::with_capacity(content.len());
     for raw in content.lines() {
-        let line = raw.trim();
-        let is_include = line
-            .split_once(char::is_whitespace)
-            .is_some_and(|(k, _)| k.eq_ignore_ascii_case("include"));
-        if !is_include {
+        let (cle, patterns) = decouper_directive(raw.trim());
+        if !cle.eq_ignore_ascii_case("include") {
             out.push_str(raw);
             out.push('\n');
             continue;
         }
-        let Some((_, patterns)) = line.split_once(char::is_whitespace) else {
-            continue;
-        };
         for pattern in patterns.split_whitespace() {
             for path in expand_include(pattern, base) {
                 if deja_inclus.len() >= MAX_INCLUDE_FICHIERS {
@@ -296,6 +290,38 @@ fn dequote(value: &str) -> &str {
         .unwrap_or(v)
 }
 
+/// Découpe une ligne de configuration SSH (déjà rognée à gauche) en mot-clé et
+/// valeur, comme `strdelim` d'OpenSSH (`misc.c`, appelé par
+/// `process_config_line`) : le mot-clé s'arrête au premier blanc ou `=`, puis
+/// on saute les blancs et UN seul `=` entouré de blancs facultatifs.
+/// `HostName x`, `HostName=x`, `HostName = x`, `HostName =x` et `HostName= x`
+/// sont donc équivalents ; `HostName==x` vaut l'adresse `=x`, comme chez
+/// OpenSSH.
+///
+/// Ticket #145 (revue de `lib.rs`, session 1) : chaque lecteur découpait sur
+/// le seul blanc. `HostName=exemple.com` devenait le mot-clé inconnu
+/// `hostname=exemple.com` et l'hôte restait sans adresse, alors que `ssh prod`
+/// s'y connecte (vérifié par `ssh -G` sur OpenSSH 10.6p2) ; pire, un bloc
+/// `Host=b` n'était pas vu comme un bloc, et `remove_host` du bloc précédent
+/// l'emportait. Tous les lecteurs de directives passent désormais par ici.
+pub(crate) fn decouper_directive(ligne: &str) -> (&str, &str) {
+    let Some(fin_cle) = ligne.find(|c: char| c.is_whitespace() || c == '=') else {
+        return (ligne, "");
+    };
+    let (cle, reste) = ligne.split_at(fin_cle);
+    // Un `=` collé au mot-clé est le séparateur ; sinon on saute les blancs
+    // puis au plus un `=`. Un second `=` fait partie de la valeur.
+    let reste = reste.strip_prefix('=').map_or_else(
+        || {
+            let reste = reste.trim_start();
+            reste.strip_prefix('=').unwrap_or(reste)
+        },
+        |apres| apres,
+    );
+    let reste = reste.trim_start();
+    (cle, reste.trim_end())
+}
+
 /// Blocs `Host` du fichier, motifs bruts et champs parsés, dans l'ordre.
 ///
 /// L'`alias` de chaque bloc est la ligne `Host` telle quelle (`db bastion`,
@@ -340,10 +366,8 @@ fn blocs_bruts(content: &str) -> Vec<SshHost> {
             }
             continue;
         }
-        let (key, value) = match line.split_once(char::is_whitespace) {
-            Some((k, v)) => (k.to_lowercase(), v.trim().to_string()),
-            None => (line.to_lowercase(), String::new()),
-        };
+        let (key, value) = decouper_directive(line);
+        let (key, value) = (key.to_lowercase(), value.to_string());
 
         match key.as_str() {
             "host" => {
@@ -748,14 +772,12 @@ pub fn append_host(host: &SshHost) -> anyhow::Result<()> {
 /// liste d'alias telle qu'écrite (« a b ») ; sinon `None`.
 ///
 /// La détection suit `parse_config_str` : mot-clé insensible à la casse,
-/// séparateur espace OU tabulation (`HoSt\ta b` compte). La comparaison de
+/// séparateur blanc ou `=` (`HoSt\ta b` et `Host=a b` comptent). La comparaison de
 /// l'alias est exacte, comme celle qui décide `in_target`/`matche` dans les
 /// éditeurs de blocs.
 fn bloc_multi_alias_citant(content: &str, alias: &str) -> Option<String> {
     for line in content.lines() {
-        let Some((key, value)) = line.trim_start().split_once(char::is_whitespace) else {
-            continue;
-        };
+        let (key, value) = decouper_directive(line.trim_start());
         if !key.eq_ignore_ascii_case("host") {
             continue;
         }
@@ -819,9 +841,7 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
     };
     for line in content.lines() {
         let trimmed = line.trim_start();
-        let (key, value) = trimmed
-            .split_once(char::is_whitespace)
-            .map_or((trimmed, ""), |(k, v)| (k, v.trim()));
+        let (key, value) = decouper_directive(trimmed);
         let key_lower = key.to_lowercase();
 
         if key_lower == "host" {
@@ -941,9 +961,7 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
     };
     for line in content.lines() {
         let trimmed = line.trim_start();
-        let (key, value) = trimmed
-            .split_once(char::is_whitespace)
-            .map_or((trimmed, ""), |(k, v)| (k, v.trim()));
+        let (key, value) = decouper_directive(trimmed);
         let key_lower = key.to_lowercase();
 
         if key_lower == "host" {
@@ -1044,7 +1062,7 @@ fn directive_regeneree(line: &str) -> bool {
     if is_folder_comment(line) || is_tags_comment(line) {
         return true;
     }
-    let mot = t.split_once(char::is_whitespace).map_or(t, |(k, _)| k);
+    let (mot, _) = decouper_directive(t);
     matches!(
         mot.to_ascii_lowercase().as_str(),
         "hostname" | "user" | "port" | "identityfile" | "proxyjump"
@@ -1107,9 +1125,7 @@ pub fn set_host_folder_at(path: &std::path::Path, alias: &str, folder: &str) -> 
 
     for line in content.lines() {
         let trimmed = line.trim_start();
-        let (key, value) = trimmed
-            .split_once(char::is_whitespace)
-            .map_or((trimmed, ""), |(k, v)| (k, v.trim()));
+        let (key, value) = decouper_directive(trimmed);
         let key_lower = key.to_lowercase();
         if key_lower == "host" || key_lower == "match" {
             flush_folder_block(&mut out, &mut block, in_target, folder);
@@ -1137,17 +1153,31 @@ pub fn set_host_folder_at(path: &std::path::Path, alias: &str, folder: &str) -> 
     Ok(())
 }
 
+/// Écrit `<mot-clé> <valeur>`, ou `<mot-clé> = <valeur>` quand la valeur
+/// commence par `=`.
+///
+/// Trouvé par cargo-fuzz (cible `config_ssh`) au ticket #145 : depuis que le
+/// parseur saute un `=` séparateur comme OpenSSH, `Host =b` se relit `b`. Un
+/// alias `=b`, légitime chez OpenSSH (`Host a =b`), aurait perdu son `=` à la
+/// réécriture. Le `=` explicite est sauté à sa place, et `ssh -G` lit bien
+/// `Host = =b` comme le motif `=b`.
+fn ecrire_directive(out: &mut String, cle: &str, valeur: &str) {
+    use std::fmt::Write as _;
+    let sep = if valeur.starts_with('=') { " = " } else { " " };
+    let _ = writeln!(out, "{cle}{sep}{valeur}");
+}
+
 #[must_use]
 pub fn render_host_block(host: &SshHost) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
-    let _ = writeln!(out, "Host {}", host.alias.trim());
+    ecrire_directive(&mut out, "Host", host.alias.trim());
     if let Some(v) = host.hostname.as_deref().filter(|v| !v.trim().is_empty()) {
-        let _ = writeln!(out, "    HostName {}", v.trim());
+        ecrire_directive(&mut out, "    HostName", v.trim());
     }
     if let Some(v) = host.user.as_deref().filter(|v| !v.trim().is_empty()) {
-        let _ = writeln!(out, "    User {}", v.trim());
+        ecrire_directive(&mut out, "    User", v.trim());
     }
     if let Some(p) = host.port.filter(|p| *p != 22) {
         let _ = writeln!(out, "    Port {p}");
@@ -1164,11 +1194,11 @@ pub fn render_host_block(host: &SshHost) -> String {
         if v.contains(char::is_whitespace) {
             let _ = writeln!(out, "    IdentityFile \"{v}\"");
         } else {
-            let _ = writeln!(out, "    IdentityFile {v}");
+            ecrire_directive(&mut out, "    IdentityFile", v);
         }
     }
     if let Some(v) = host.proxy_jump.as_deref().filter(|v| !v.trim().is_empty()) {
-        let _ = writeln!(out, "    ProxyJump {}", v.trim());
+        ecrire_directive(&mut out, "    ProxyJump", v.trim());
     }
     let clean: Vec<&str> = host
         .tags
