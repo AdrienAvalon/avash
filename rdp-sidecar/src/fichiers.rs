@@ -36,7 +36,8 @@ pub(crate) const EN_VOL: usize = 4;
 /// Plus grande demande qu'on sert au distant d'un coup (16 Mio) : un serveur
 /// peut demander `u32::MAX` octets, on ne lit pas cela en mémoire.
 pub(crate) const SERVI_MAX: u32 = 16 << 20;
-/// Nombre de fichiers qu'une offre peut porter, dossiers parcourus compris.
+/// Nombre de fichiers qu'une offre peut porter, racines désignées et dossiers
+/// parcourus compris (ticket #169 : les racines échappaient au compte).
 pub(crate) const FICHIERS_MAX: usize = 10_000;
 
 /// Un fichier annoncé par le distant, tel que l'interface le présente.
@@ -978,6 +979,13 @@ fn filetime(m: &std::fs::Metadata) -> Option<u64> {
 const DELAI_DESIGNATION: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations) -> Result<Offre> {
+    // Ticket #169 : la liste des racines vient du WebSocket. Bornée d'emblée,
+    // avant la vérification des désignations, qui compare chaque racine à
+    // chaque désignation.
+    anyhow::ensure!(
+        chemins.len() <= FICHIERS_MAX,
+        "plus de {FICHIERS_MAX} fichiers : trop pour un presse-papiers"
+    );
     // Avant toute lecture : un seul chemin non désigné fait refuser l'offre
     // entière, sans rien parcourir. Un script hostile n'apprend même pas si le
     // chemin existe. Une désignation en route est attendue un court instant.
@@ -1000,6 +1008,13 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
         let m = tokio::fs::symlink_metadata(racine)
             .await
             .with_context(|| format!("lecture de {}", racine.display()))?;
+        // Ticket #169 : les racines comptent dans la borne comme les entrées
+        // des dossiers parcourus ; poussées hors compte, une offre de
+        // fichiers désignés un à un dépassait `FICHIERS_MAX` d'autant.
+        anyhow::ensure!(
+            fichiers.len() < FICHIERS_MAX,
+            "plus de {FICHIERS_MAX} fichiers : trop pour un presse-papiers"
+        );
         if m.is_dir() {
             fichiers.push((
                 racine.clone(),
@@ -1061,11 +1076,14 @@ impl Offre {
         self.fichiers.iter().map(|(_, d)| d.clone()).collect()
     }
 
+    /// Le total des tailles offertes, saturé comme `octets_annonces` (ticket
+    /// #169 : `sum()` paniquait en debug sur un débordement, là où le total
+    /// des mêmes données côté réception était saturé depuis le 12 septembre).
     pub(crate) fn taille_totale(&self) -> u64 {
         self.fichiers
             .iter()
-            .map(|(_, d)| d.file_size.unwrap_or(0))
-            .sum()
+            .filter_map(|(_, d)| d.file_size)
+            .fold(0u64, u64::saturating_add)
     }
 
     /// Sert une requête du distant : la taille, ou une plage d'octets.
@@ -1807,10 +1825,19 @@ mod tests {
 #[cfg(test)]
 mod tests_bornes_reception {
     use super::{
-        composant_sur, creer_vide, octets_annonces, preparer_requetes, Reception, MORCEAU,
+        composant_sur, creer_vide, octets_annonces, preparer_offre, preparer_requetes,
+        Designations, Reception, MORCEAU,
     };
     use ironrdp::cliprdr::pdu::{ClipboardFileAttributes, FileContentsFlags, FileDescriptor};
     use std::path::PathBuf;
+
+    fn designe_tout(chemins: &[PathBuf]) -> Designations {
+        let d = Designations::default();
+        for c in chemins {
+            d.designer(c.clone());
+        }
+        d
+    }
 
     fn temp(nom: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("avash-bornes-{}-{nom}", std::process::id()));
@@ -1869,6 +1896,83 @@ mod tests_bornes_reception {
         assert_eq!(octets_annonces(&enormes), u64::MAX);
         let r = Reception::nouvelle(PathBuf::from("/nulle-part"), enormes, None, 1);
         assert_eq!(r.progression().total, u64::MAX);
+    }
+
+    /// Ticket #169 (revue de `fichiers.rs`, session 7c) : le miroir de
+    /// `octets_annonces` côté offre additionnait sans saturer. Les tailles
+    /// viennent du poste, mais `sum()` paniquait en debug (tests, couverture)
+    /// là où le total annoncé était saturé pour les mêmes données. Aux bornes :
+    /// juste sous le maximum, exactement au maximum, puis au-delà.
+    #[test]
+    fn le_total_d_une_offre_sature_au_lieu_de_deborder() {
+        let offre = |tailles: &[u64]| super::Offre {
+            fichiers: tailles
+                .iter()
+                .map(|t| (PathBuf::from("/x"), fichier("x", *t)))
+                .collect(),
+        };
+        assert_eq!(offre(&[u64::MAX - 1]).taille_totale(), u64::MAX - 1);
+        assert_eq!(offre(&[u64::MAX - 1, 1]).taille_totale(), u64::MAX);
+        assert_eq!(
+            offre(&[u64::MAX / 2 + 1, u64::MAX / 2 + 1]).taille_totale(),
+            u64::MAX
+        );
+        assert_eq!(offre(&[u64::MAX, u64::MAX, 7]).taille_totale(), u64::MAX);
+    }
+
+    /// Ticket #169 : `FICHIERS_MAX` ne bornait que les entrées des dossiers
+    /// parcourus ; les racines désignées (fichiers et dossiers) s'ajoutaient
+    /// hors compte. Un dossier de `FICHIERS_MAX - 2` entrées, plus lui-même,
+    /// plus un fichier désigné à côté, fait exactement la borne et passe ; un
+    /// second fichier désigné la dépasse d'une unité et doit faire refuser
+    /// l'offre, comme une entrée de trop dans un dossier.
+    #[tokio::test]
+    async fn les_racines_designees_comptent_dans_fichiers_max() {
+        let d = temp("offre-racines-max");
+        let dossier = d.join("lot");
+        std::fs::create_dir_all(&dossier).unwrap();
+        for n in 0..super::FICHIERS_MAX - 2 {
+            std::fs::write(dossier.join(format!("{n}")), b"").unwrap();
+        }
+        let (un, deux) = (d.join("un.txt"), d.join("deux.txt"));
+        std::fs::write(&un, b"1").unwrap();
+        std::fs::write(&deux, b"2").unwrap();
+        let designes = designe_tout(&[dossier.clone(), un.clone(), deux.clone()]);
+        let a_la_borne = preparer_offre(&[dossier.clone(), un.clone()], &designes)
+            .await
+            .expect("exactement FICHIERS_MAX éléments, racines comprises");
+        assert_eq!(a_la_borne.fichiers.len(), super::FICHIERS_MAX);
+        let err = preparer_offre(&[dossier.clone(), un.clone(), deux.clone()], &designes)
+            .await
+            .expect_err("une racine de plus dépasse la borne");
+        assert!(format!("{err:#}").contains("plus de"), "{err:#}");
+        // Dans l'autre ordre, le dépassement tombe dans le parcours du dossier :
+        // même refus.
+        let err = preparer_offre(&[un, deux, dossier], &designes)
+            .await
+            .expect_err("un dossier racine poussé au-delà de la borne");
+        assert!(format!("{err:#}").contains("plus de"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Ticket #169 : une liste de racines plus longue que la borne est refusée
+    /// d'emblée, avant la vérification des désignations, qui compare chaque
+    /// racine à chaque désignation et coûterait sinon le carré de la liste
+    /// qu'un script de la webview choisit.
+    #[tokio::test]
+    async fn une_offre_de_plus_de_fichiers_max_racines_est_refusee_d_emblee() {
+        let racines: Vec<PathBuf> = (0..=super::FICHIERS_MAX)
+            .map(|n| PathBuf::from(format!("/nulle-part/{n}")))
+            .collect();
+        let debut = std::time::Instant::now();
+        let err = preparer_offre(&racines, &Designations::default())
+            .await
+            .expect_err("trop de racines");
+        assert!(format!("{err:#}").contains("plus de"), "{err:#}");
+        assert!(
+            debut.elapsed() < std::time::Duration::from_secs(1),
+            "refus sans attendre de désignation"
+        );
     }
 
     /// Trouvé par l'audit du 12 septembre 2026 (C-sidecar-7) : un fichier
