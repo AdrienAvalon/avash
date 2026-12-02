@@ -2076,7 +2076,7 @@ async fn modifier_un_hote_vers_une_cible_occupee_garde_le_secret_de_la_cible() {
     .await
     .unwrap();
     repointer("web", "10.0.0.2", None).await.unwrap();
-    let cible = avash::secrets::charger("deploy@10.0.0.2:22")
+    let cible = avash::secrets::charger(&avash::secrets::account_id("deploy", "10.0.0.2", 22))
         .unwrap()
         .unwrap();
     assert_eq!(

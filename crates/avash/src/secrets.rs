@@ -17,11 +17,88 @@ pub use zeroize::Zeroizing;
 /// Nom sous lequel Avash apparaît dans le trousseau.
 const SERVICE: &str = "avash";
 
-/// Identifiant d'une entrée. `user@hôte:port` est lisible tel quel dans
+/// Marque de version des identifiants SSH, en fin de chaîne.
+///
+/// Ticket #149 : les identifiants des versions précédentes (`user@hôte:port`)
+/// et ceux des bureaux distants (`rdp:…:port`, `vnc:…:port`) finissent tous
+/// par `:<port>`. Un identifiant qui finit par cette marque ne peut donc être
+/// confondu avec aucun d'eux, quel que soit l'utilisateur ou l'hôte.
+const MARQUE_V2: &str = "/v2";
+
+/// Identifiant d'une entrée : `user@hôte:port/v2`, lisible tel quel dans
 /// `KWallet` ou seahorse, ce qui permet de retrouver et révoquer à la main.
+///
+/// Ticket #149 (revue de `secrets.rs`, session 1) : l'ancien `user@hôte:port`
+/// se décodait de plusieurs façons. L'utilisateur « a@b » sur l'hôte « c » et
+/// l'utilisateur « a » sur l'hôte « b@c » partageaient l'entrée `a@b@c:22`,
+/// donc un mot de passe. Les caractères `%`, `@`, `:`, `[` et `]` de
+/// l'utilisateur et de l'hôte sont désormais encodés en `%XX` : le premier `@`
+/// sépare l'utilisateur, le `:` suivant le port, et une adresse IPv6 littérale
+/// (`2001:db8::1`, avec ou sans crochets) ne coupe plus rien. Les anciennes
+/// entrées se relisent par [`charger`] quand elles ne sont pas ambiguës.
 #[must_use]
 pub fn account_id(user: &str, addr: &str, port: u16) -> String {
-    format!("{user}@{addr}:{port}")
+    format!("{}@{}:{port}{MARQUE_V2}", encoder(user), encoder(addr))
+}
+
+/// Encode en `%XX` les séparateurs de [`account_id`] et le `%` lui-même.
+fn encoder(texte: &str) -> String {
+    let mut sortie = String::with_capacity(texte.len());
+    for c in texte.chars() {
+        match c {
+            '%' => sortie.push_str("%25"),
+            '@' => sortie.push_str("%40"),
+            ':' => sortie.push_str("%3A"),
+            '[' => sortie.push_str("%5B"),
+            ']' => sortie.push_str("%5D"),
+            _ => sortie.push(c),
+        }
+    }
+    sortie
+}
+
+/// Inverse d'[`encoder`] ; `None` sur un `%` qu'[`encoder`] n'aurait pas écrit.
+fn decoder(texte: &str) -> Option<String> {
+    let mut sortie = String::with_capacity(texte.len());
+    let mut reste = texte;
+    while let Some(i) = reste.find('%') {
+        sortie.push_str(&reste[..i]);
+        let code = reste.get(i + 1..i + 3)?;
+        sortie.push(match code {
+            "25" => '%',
+            "40" => '@',
+            "3A" => ':',
+            "5B" => '[',
+            "5D" => ']',
+            _ => return None,
+        });
+        reste = &reste[i + 3..];
+    }
+    sortie.push_str(reste);
+    Some(sortie)
+}
+
+/// L'identifiant qu'une version précédente aurait donné au même compte SSH,
+/// s'il n'est pas ambigu.
+///
+/// Ticket #149 : seul un identifiant produit par [`account_id`] (relu à
+/// l'identique) en a un. L'ancien `user@hôte:port` n'est rendu que si
+/// l'utilisateur n'a ni `@` ni `:` et l'hôte pas de `@` : il n'a alors qu'une
+/// lecture (un seul `@`, le port après le DERNIER `:`), et ne ressemble pas à
+/// un compte de bureau distant (`rdp:…`, `vnc:…`). Un ancien identifiant
+/// ambigu n'est jamais relu : il pourrait être le secret d'un autre compte.
+fn ancien_identifiant(account: &str) -> Option<String> {
+    let corps = account.strip_suffix(MARQUE_V2)?;
+    let (user, reste) = corps.split_once('@')?;
+    let (addr, port) = reste.split_once(':')?;
+    let (user, addr, port) = (decoder(user)?, decoder(addr)?, port.parse::<u16>().ok()?);
+    if account_id(&user, &addr, port) != account {
+        return None;
+    }
+    if user.contains(['@', ':']) || addr.contains('@') {
+        return None;
+    }
+    Some(format!("{user}@{addr}:{port}"))
 }
 
 /// Trousseau simulé en mémoire, activé par `AVASH_TROUSSEAU=memoire`.
@@ -152,7 +229,8 @@ pub fn a_rendre_locale<S: std::hash::BuildHasher>(
 /// d'identifiant ; `CredWriteW` remplace l'identifiant d'un seul tenant, et un
 /// échec laisse l'ancien intact. Sans danger à rejouer : une entrée déjà
 /// locale est laissée. Ne touche que les identifiants dont le nom finit par
-/// `.avash` (forme `utilisateur@hôte:port.avash` du magasin).
+/// `.avash` (forme `utilisateur@hôte:port/v2.avash` du magasin, ou sans `/v2`
+/// pour une entrée d'avant le ticket #149).
 ///
 /// # Errors
 /// Si le trousseau est inaccessible ou si une réécriture échoue ; les entrées
@@ -209,6 +287,20 @@ pub fn save(account: &str, password: &str) -> Result<()> {
             "Mot de passe refusé : il contient un saut de ligne ou un octet nul."
         ));
     }
+    save_brut(account, password)?;
+    // Ticket #149 : la nouvelle entrée est écrite, l'ancienne (s'il y en a une
+    // non ambiguë) n'a plus d'objet. La laisser la ferait renaître après un
+    // `forget` du nouvel identifiant.
+    if let Some(ancien) = ancien_identifiant(account) {
+        if let Err(e) = forget_brut(&ancien) {
+            tracing::warn!("ancienne entrée du trousseau non retirée : {e:#}");
+        }
+    }
+    Ok(())
+}
+
+/// Écrit l'entrée `account` telle quelle, sans migration.
+fn save_brut(account: &str, password: &str) -> Result<()> {
     if en_panne() {
         return Err(panne());
     }
@@ -236,7 +328,30 @@ pub fn save(account: &str, password: &str) -> Result<()> {
 ///
 /// Le secret rendu s'efface à sa libération (C-secrets-2) : il ne reste pas
 /// dans le tas, donc pas dans un vidage mémoire.
+///
+/// Ticket #149 : sans entrée sous `account`, une entrée laissée par une
+/// version précédente sous l'ancien identifiant (seulement s'il n'est pas
+/// ambigu, voir [`ancien_identifiant`]) est relue, puis déplacée : écrite sous
+/// le nouvel identifiant d'abord, oubliée ensuite par [`save`]. Un échec de
+/// l'écriture laisse l'ancienne en place et rend tout de même le secret.
 pub fn charger(account: &str) -> Result<Option<Zeroizing<String>>> {
+    if let Some(secret) = charger_brut(account)? {
+        return Ok(Some(secret));
+    }
+    let Some(ancien) = ancien_identifiant(account) else {
+        return Ok(None);
+    };
+    let Some(secret) = charger_brut(&ancien)? else {
+        return Ok(None);
+    };
+    if let Err(e) = save(account, &secret) {
+        tracing::warn!("ancienne entrée du trousseau relue mais non déplacée : {e:#}");
+    }
+    Ok(Some(secret))
+}
+
+/// Relit l'entrée `account` telle quelle, sans migration.
+fn charger_brut(account: &str) -> Result<Option<Zeroizing<String>>> {
     if en_panne() {
         return Err(panne());
     }
@@ -289,7 +404,19 @@ pub fn sonder() -> Result<()> {
 }
 
 /// Oublie un mot de passe. Ne se plaint pas s'il n'y en avait pas.
+///
+/// Ticket #149 : l'ancienne entrée du même compte part aussi, sans quoi
+/// [`charger`] la ferait renaître sous le nouvel identifiant.
 pub fn forget(account: &str) -> Result<()> {
+    forget_brut(account)?;
+    match ancien_identifiant(account) {
+        Some(ancien) => forget_brut(&ancien),
+        None => Ok(()),
+    }
+}
+
+/// Oublie l'entrée `account` telle quelle, sans migration.
+fn forget_brut(account: &str) -> Result<()> {
     if en_panne() {
         return Err(panne());
     }
@@ -370,8 +497,116 @@ mod tests {
     fn account_id_est_lisible_dans_le_trousseau() {
         // Ce libelle s'affiche tel quel dans KWallet : il doit permettre de
         // reconnaitre et revoquer une entree a la main.
-        assert_eq!(account_id("root", "10.0.0.1", 22), "root@10.0.0.1:22");
-        assert_eq!(account_id("deploy", "srv", 2222), "deploy@srv:2222");
+        assert_eq!(account_id("root", "10.0.0.1", 22), "root@10.0.0.1:22/v2");
+        assert_eq!(account_id("deploy", "srv", 2222), "deploy@srv:2222/v2");
+    }
+
+    /// Ticket #149 (revue de `secrets.rs`, session 1) : `user@addr:port`
+    /// se décodait de plusieurs façons. L'utilisateur « a@b » sur l'hôte « c »
+    /// et l'utilisateur « a » sur l'hôte « b@c » partageaient l'entrée
+    /// `a@b@c:22`, donc le même mot de passe.
+    #[test]
+    fn deux_contextes_distincts_n_ont_jamais_le_meme_identifiant() {
+        assert_ne!(account_id("a@b", "c", 22), account_id("a", "b@c", 22));
+        assert_ne!(account_id("a:1", "c", 22), account_id("a", "1:c", 22));
+        assert_ne!(account_id("u", "h:1", 22), account_id("u", "h", 1));
+        assert_ne!(account_id("a%40b", "c", 22), account_id("a@b", "c", 22));
+        // Une adresse IPv6 littérale, avec ou sans crochets, reste distincte
+        // de ses découpages possibles.
+        assert_ne!(
+            account_id("root", "2001:db8::1", 22),
+            account_id("root", "2001:db8:", 1)
+        );
+        assert_ne!(
+            account_id("root", "[2001:db8::1]", 22),
+            account_id("root", "2001:db8::1", 22)
+        );
+        // Aucun nouvel identifiant n'a la forme `…:<port>` des anciens (ni
+        // des comptes RDP et VNC) : un ancien ne peut jamais être relu comme
+        // un nouveau.
+        for id in [
+            account_id("root", "10.0.0.1", 22),
+            account_id("root", "2001:db8::1", 22),
+            account_id("v2", "x", 22),
+        ] {
+            let (_, fin) = id.rsplit_once(':').unwrap();
+            assert!(fin.parse::<u16>().is_err(), "{id}");
+        }
+    }
+
+    /// Ticket #149 : une entrée écrite par une version précédente sous
+    /// l'ancien identifiant non ambigu est retrouvée, puis déplacée sous le
+    /// nouveau (écrite d'abord, l'ancienne oubliée ensuite).
+    #[test]
+    fn une_ancienne_entree_non_ambigue_migre_vers_le_nouvel_identifiant() {
+        let _g = crate::testutil::temp_home(); // AVASH_TROUSSEAU=memoire
+        for (user, addr, ancien) in [
+            ("deploy", "10.0.0.1", "deploy@10.0.0.1:22"),
+            ("root", "2001:db8::1", "root@2001:db8::1:22"),
+        ] {
+            save(ancien, "ancien-secret").unwrap();
+            let id = account_id(user, addr, 22);
+            assert_eq!(
+                charger(&id).unwrap().as_deref().map(String::as_str),
+                Some("ancien-secret"),
+                "{ancien}"
+            );
+            assert!(
+                charger(ancien).unwrap().is_none(),
+                "ancienne entrée oubliée après migration : {ancien}"
+            );
+            assert_eq!(
+                charger(&id).unwrap().as_deref().map(String::as_str),
+                Some("ancien-secret"),
+                "nouvelle entrée écrite : {id}"
+            );
+        }
+    }
+
+    /// Ticket #149 : un ancien identifiant AMBIGU n'est jamais relu, sous
+    /// aucun des contextes qu'il pourrait désigner : le secret de l'un ne doit
+    /// pas servir à l'autre.
+    #[test]
+    fn un_ancien_identifiant_ambigu_n_est_jamais_relu() {
+        let _g = crate::testutil::temp_home();
+        save("a@b@c:22", "secret-de-qui").unwrap();
+        assert!(charger(&account_id("a@b", "c", 22)).unwrap().is_none());
+        assert!(charger(&account_id("a", "b@c", 22)).unwrap().is_none());
+        // Un utilisateur à deux-points pourrait se lire comme un compte RDP
+        // (`rdp:adm@h:3389`) : jamais relu non plus.
+        save("rdp:adm@h:3389", "secret-rdp").unwrap();
+        assert!(charger(&account_id("rdp:adm", "h", 3389))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            charger("rdp:adm@h:3389")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("secret-rdp"),
+            "le compte RDP reste intact"
+        );
+    }
+
+    /// Ticket #149 : oublier un mot de passe oublie aussi l'ancienne entrée,
+    /// sans quoi la migration la ferait renaître au chargement suivant.
+    #[test]
+    fn oublier_emporte_aussi_l_ancienne_entree() {
+        let _g = crate::testutil::temp_home();
+        save("deploy@srv:2222", "ancien").unwrap();
+        let id = account_id("deploy", "srv", 2222);
+        forget(&id).unwrap();
+        assert!(charger(&id).unwrap().is_none());
+        assert!(charger("deploy@srv:2222").unwrap().is_none());
+        // Et une nouvelle écriture retire l'ancienne, qui ne pourrait plus
+        // qu'être relue à tort après un `forget`.
+        save("deploy@srv:2222", "ancien").unwrap();
+        save(&id, "neuf").unwrap();
+        assert!(charger("deploy@srv:2222").unwrap().is_none());
+        assert_eq!(
+            charger(&id).unwrap().as_deref().map(String::as_str),
+            Some("neuf")
+        );
     }
 
     /// Le garde du mot de passe vide doit être vérifié SUR SON MESSAGE.
