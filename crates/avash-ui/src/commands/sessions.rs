@@ -293,12 +293,14 @@ pub(crate) fn cible_de(h: &SshHost) -> (String, u16, String) {
 
 /// Resout une chaine `ProxyJump` en rebonds concrets.
 ///
-/// Chaque maillon est soit un alias de `~/.ssh/config` (on reprend son
-/// hostname/user/port/cle), soit une saisie `user@host:port`. Faute de cle
-/// propre, un rebond reutilise la cle de la cible (cas courant : meme cle sur
-/// le bastion et le serveur). Les rebonds n'ont pas de mot de passe : ils
-/// s'appuient sur une cle (agent a venir). `conf` est la configuration déjà
-/// lue par l'appelant (contrat K3).
+/// Chaque maillon `[user@]hote[:port]` est traité comme OpenSSH le fait : une
+/// destination `ssh -l user -p port hote`, où `hote` se cherche dans
+/// `~/.ssh/config` (on reprend alors son hostname/user/port/cle) et où
+/// l'utilisateur et le port explicites du maillon priment sur ceux du bloc.
+/// Faute de cle propre, un rebond reutilise la cle de la cible (cas courant :
+/// meme cle sur le bastion et le serveur). Les rebonds n'ont pas de mot de
+/// passe : ils s'appuient sur une cle (agent a venir). `conf` est la
+/// configuration déjà lue par l'appelant (contrat K3).
 fn resolve_jumps(
     conf: &str,
     proxy_jump: Option<&str>,
@@ -310,15 +312,17 @@ fn resolve_jumps(
     avash::split_proxy_jump(spec)
         .into_iter()
         .map(|hop| {
-            // Un maillon sans user ni port explicite peut être un alias. On le
-            // résout comme la cible (`resoudre_hote_dans`) pour qu'un bastion
-            // sans `User` propre hérite de celui du `Host *`, comme `ssh`.
-            let alias = if hop.user.is_none() && hop.port.is_none() {
-                avash::resoudre_hote_dans(conf, &hop.host)
-            } else {
-                None
-            };
-            let (addr, port, user, key_path) = match alias {
+            // Ticket #164 (revue de `sessions.rs`, décembre 2026) : seul un
+            // maillon nu était cherché dans la configuration ; `bastion:2200`
+            // ou `moi@bastion` visaient l'hôte littéral `bastion` (erreur DNS),
+            // sans son `IdentityFile`. OpenSSH en fait `ssh -l moi -p 2200
+            // bastion` (« Setting implicit ProxyCommand from ProxyJump », vu
+            // avec `ssh -v -J`, OpenSSH 10.6) : l'alias se résout, et le port
+            // comme l'utilisateur explicites gagnent (`ssh -G -l moi -p 2200
+            // bastion`). On le résout comme la cible (`resoudre_hote_dans`),
+            // pour qu'un bastion sans `User` propre hérite de celui du
+            // `Host *`, comme `ssh`.
+            let (addr, port, user, key_path) = match avash::resoudre_hote_dans(conf, &hop.host) {
                 Some(h) => {
                     let (addr, port, user) = cible_de(&h);
                     let cle = h
@@ -326,7 +330,12 @@ fn resolve_jumps(
                         .as_deref()
                         .map(avash::developper_tilde)
                         .or_else(|| fallback_key.cloned());
-                    (addr, port, user, cle)
+                    (
+                        addr,
+                        hop.port.unwrap_or(port),
+                        hop.user.clone().unwrap_or(user),
+                        cle,
+                    )
                 }
                 None => (
                     hop.host.clone(),
