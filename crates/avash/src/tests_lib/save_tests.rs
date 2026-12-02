@@ -1256,3 +1256,45 @@ fn remove_host_reconnait_un_bloc_au_mot_cle_vide() {
         "=Host b\n  User ub\n"
     );
 }
+
+/// Relecture adverse du ticket #148 : deux restes de non-exactitude. Retirer
+/// le DERNIER bloc laissait le séparateur qui le précédait en fin de fichier,
+/// et un fichier sans saut de ligne final en gagnait un à chaque retrait ou
+/// édition. Vérifié à l'octet près, en LF et en CRLF.
+#[test]
+fn retirer_ou_editer_est_exact_en_fin_de_fichier() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for fin in ["\n", "\r\n"] {
+        let en = |s: &str| s.replace('\n', fin);
+        std::fs::write(&path, en("Host a\n  HostName 1\n\nHost x\n  HostName 2\n")).unwrap();
+        remove_host("x").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            en("Host a\n  HostName 1\n"),
+            "dernier bloc retiré, {fin:?}"
+        );
+
+        let sans_fin = en("Host a\n  HostName 1\n\nHost b\n  HostName 2");
+        std::fs::write(&path, &sans_fin).unwrap();
+        remove_host("a").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            en("Host b\n  HostName 2"),
+            "sans saut de ligne final, {fin:?}"
+        );
+
+        std::fs::write(&path, &sans_fin).unwrap();
+        update_host("b", &host("b")).unwrap();
+        let attendu = en(&format!(
+            "Host a\n  HostName 1\n\n{}",
+            render_host_block(&host("b")).trim_end()
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            attendu,
+            "édition sans saut de ligne final, {fin:?}"
+        );
+    }
+}
