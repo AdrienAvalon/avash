@@ -60,4 +60,29 @@ describe("Paramètres : vérifier les mises à jour (#186)", () => {
     expect(document.getElementById("param-maj-etat")!.textContent).toBe("");
     expect(document.getElementById("app-version")!.textContent).toBe("v1.2.3");
   });
+
+  it("une seconde vérification pendant « à jour » rend quand même la version à la pastille", async () => {
+    // Relecture adverse : le libellé provisoire « à jour » était pris pour la
+    // version par la vérification suivante, et la pastille y restait.
+    check.mockResolvedValue(null);
+    const pastille = document.getElementById("app-version")!;
+    pastille.click();
+    await vi.waitFor(() => expect(pastille.textContent).toBe("maj-a-jour"));
+    pastille.click();
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    // Les deux minuteries de retour (1,8 s) passées, la pastille dit la version.
+    await new Promise((r) => setTimeout(r, 2300));
+    expect(pastille.textContent).toBe("v1.2.3");
+  });
+
+  it("le bouton des Paramètres est désactivé le temps d'une vérification", async () => {
+    let finir!: (v: null) => void;
+    check.mockReturnValue(new Promise((r) => (finir = r)));
+    const bouton = document.getElementById("param-maj") as HTMLButtonElement;
+    bouton.click();
+    await vi.waitFor(() => expect(check).toHaveBeenCalled());
+    expect(bouton.disabled).toBe(true);
+    finir(null);
+    await vi.waitFor(() => expect(bouton.disabled).toBe(false));
+  });
 });

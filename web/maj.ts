@@ -127,11 +127,25 @@ export async function installerLaMajReportee(): Promise<void> {
 // ---------- Mise à jour ----------
 
 let updateBusy = false;
+/** La version que la pastille affiche hors vérification, et la minuterie qui
+ *  la lui rend après « à jour ». Relecture adverse de #186 : la version était
+ *  relue dans la pastille à chaque clic, si bien qu'un second clic dans les
+ *  1,8 s prenait « à jour » pour elle, et la pastille y restait. */
+let versionPastille: string | null = null;
+let retourPastille: ReturnType<typeof setTimeout> | undefined;
 async function checkForUpdates() {
   if (updateBusy) return;
   updateBusy = true;
   const pastille = $("app-version");
-  const prev = pastille.textContent;
+  if (retourPastille !== undefined) {
+    clearTimeout(retourPastille);
+    retourPastille = undefined;
+  } else {
+    versionPastille = pastille.textContent;
+  }
+  const prev = versionPastille;
+  const bouton = document.getElementById("param-maj") as HTMLButtonElement | null;
+  if (bouton) bouton.disabled = true;
   // L'état se dit à deux endroits : la pastille de version, et la ligne des
   // Paramètres d'où la vérification peut aussi partir (#186). `null` rend à la
   // pastille sa version et vide la ligne. Absente (tests qui ne montent que la
@@ -169,7 +183,10 @@ async function checkForUpdates() {
       const update = await checkUpdate();
       if (!update) {
         montrer(t("maj-a-jour"));
-        setTimeout(() => (pastille.textContent = prev), 1800);
+        retourPastille = setTimeout(() => {
+          pastille.textContent = prev;
+          retourPastille = undefined;
+        }, 1800);
         return;
       }
       montrer(null);
@@ -179,7 +196,10 @@ async function checkForUpdates() {
     const update = await checkUpdate();
     if (!update) {
       montrer(t("maj-a-jour"));
-      setTimeout(() => (pastille.textContent = prev), 1800);
+      retourPastille = setTimeout(() => {
+          pastille.textContent = prev;
+          retourPastille = undefined;
+        }, 1800);
       return;
     }
     montrer(null);
@@ -224,6 +244,7 @@ async function checkForUpdates() {
     notifyErreur(tTexte("maj-verification-impossible", { e: String(e) }));
   } finally {
     updateBusy = false;
+    if (bouton) bouton.disabled = false;
   }
 }
 $("app-version").addEventListener("click", checkForUpdates);
