@@ -63,9 +63,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Sécurité : une sortie plafonnée ne passe plus pour un succès** (#152).
   Au plafond de 1 Mio, la commande rendait sa sortie tronquée avec un code
   de sortie 0 que le serveur n'avait jamais envoyé : un dépôt de clé ou une
-  copie directe bavards étaient annoncés réussis. Le canal est toujours
-  fermé au plafond, et la commande rend désormais une erreur « code de
-  sortie inconnu ».
+  copie directe bavards étaient annoncés réussis. Désormais le premier Mio
+  est gardé et dit tronqué, et la suite est lue sans être gardée (64 Mio
+  ou 2 s au plus, le canal est fermé ensuite) pour obtenir le vrai code de
+  sortie. `avash run` affiche le premier Mio, finit par une ligne « sortie
+  tronquée » sur la sortie d'erreur et sort avec ce vrai code ; s'il n'est
+  pas arrivé, il le dit (« code de sortie inconnu ») et sort en 255, jamais
+  en 0.
 - **Une redirection distante sur le port 0 ne refuse plus sa première
   connexion** (#153). Une connexion arrivée avant que la réponse du serveur
   (le port choisi) soit enregistrée était refusée ; elle attend désormais
@@ -78,7 +82,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   `cur:x` (Maildir) l'écrivait dans un flux de données alternatif NTFS,
   invisible, et `CON` dans le périphérique console, sans un mot. Le
   téléchargement est refusé avec un message, comme le dossier écarte déjà
-  ces noms.
+  ces noms. Surtout, un nom distant à préfixe de lecteur (`C:evil.dll`)
+  remplaçait tout le chemin et le fichier sortait du dossier de
+  téléchargement : le nom distant est désormais vérifié avant d'être joint,
+  pour un fichier comme pour un dossier. COM0, LPT0 et COM¹ à LPT³ sont
+  reconnus comme noms réservés.
 - **La progression d'un transfert ne dépasse plus 100 %** (#159) quand un
   fichier grossit pendant l'envoi (journal vivant). Le fichier part en entier
   et le total suit ce qui passe ; un gros fichier qui avait grossi n'est plus
@@ -93,16 +101,21 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Une session PuTTY copiée d'un poste Windows n'est plus perdue en silence**
   (#162). Un fichier de session hors UTF-8 était sauté sans même compter
   dans le bilan ; il est décodé comme `MobaXterm.ini`, et compté comme
-  ignoré si un champ repris reste illisible.
+  ignoré si un champ repris (clé `.ppk` comprise) reste illisible, de même
+  qu'un fichier au nom illisible.
 - **ProxyJump : `bastion:2200` et `admin@bastion` se résolvent comme avec
   `ssh -J`** (#164). Seul un maillon nu était cherché dans `~/.ssh/config` :
   avec un port ou un utilisateur, Avash visait l'hôte littéral `bastion`,
   sans son adresse ni sa clé. Le port et l'utilisateur du maillon priment
-  sur ceux du bloc, comme pour OpenSSH.
+  sur ceux du bloc, comme pour OpenSSH, et un maillon non déclaré prend les
+  blocs à motif qui le visent (`Host *.corp`). Un rebond dont le bloc porte
+  lui-même un `ProxyJump` ou une `ProxyCommand` est refusé, avec un
+  message : Avash ne sait pas encore passer par ce mandataire et ne joint
+  plus ce rebond en direct, par une autre route.
 - **Tunnels : une ancienne erreur ne reste plus affichée indéfiniment**
   (#156). Une connexion réussie l'efface, une fois restée visible une
-  minute ; un tunnel qui échoue à s'ouvrir ne reste plus noté « en cours »
-  (#165), et la doc de `TunnelDef::bind_port` ne promet plus un port 0 que la
+  minute ; un tunnel qui échoue à s'ouvrir ne reste plus noté « en cours »,
+  sans effacer un « relancer » encore en vol (#165), et la doc de `TunnelDef::bind_port` ne promet plus un port 0 que la
   validation refuse, comme OpenSSH le refuse en `-L` et `-D` (#155).
 - **Journal de session : un snippet non remis est signalé** (#166), comme
   une frappe non remise (« snippet not delivered »).

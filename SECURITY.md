@@ -111,7 +111,11 @@ répondent.
   bureau distant, même à la demande d'un script qui aurait pris la main sur la
   webview (audit du 9 septembre 2026). Un **serveur SFTP** qui nomme une entrée « ../x » ou
   « a/b » dans un dossier que vous téléchargez ou relayez est refusé : rien ne
-  s'écrit hors du dossier choisi. Un chemin de destination imposé à un
+  s'écrit hors du dossier choisi. Le nom du fichier ou du dossier téléchargé
+  lui-même est vérifié avant d'être joint au dossier de téléchargement : sous
+  Windows, `C:evil.dll` remplaçait tout le chemin et sortait du dossier, et
+  `cur:x` ou `CON` visaient un flux caché ou un périphérique (ticket #158,
+  décembre 2026). Un chemin de destination imposé à un
   téléchargement obéit aux mêmes règles que le nom dérivé : absolu, et jamais
   un fichier déjà présent, qui vaut un nom libre à côté.
 - **L'agent SSH du poste, prêté à un serveur.** La copie directe d'un hôte à
@@ -326,10 +330,10 @@ Trois allocations n'avaient aucun plafond, toutes pilotables par un serveur :
 - la sortie d'une commande distante était accumulée sans borne. La sonde d'OS
   part à **chaque ouverture d'onglet** : un serveur répondant `cat /dev/zero`
   faisait tomber Avash entier, avec tous ses autres onglets, tunnels et
-  transferts. Plafond : 1 Mio, le canal est fermé et la commande rend une
-  erreur : sa sortie a été coupée avant le code de sortie, que le serveur
-  envoie après les données, et un 0 supposé passait pour un succès (ticket
-  #152, décembre 2026).
+  transferts. Plafond : 1 Mio gardé ; au-delà, la suite est lue sans être
+  gardée, 64 Mio ou 2 s au plus, pour obtenir le vrai code de sortie, puis le
+  canal est fermé. La sortie est dite tronquée, et un code qui n'arrive pas
+  est dit inconnu, jamais un 0 supposé (ticket #152, décembre 2026).
 - la résolution annoncée par un serveur RDP était allouée telle quelle
   (`largeur × hauteur × 4`), soit 17 Gio pour un 65535×65535, rejouable à
   volonté par renégociation. Plafond : 8192×8192.
