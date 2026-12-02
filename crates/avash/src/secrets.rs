@@ -406,14 +406,23 @@ pub fn sonder() -> Result<()> {
 /// Oublie un mot de passe. Ne se plaint pas s'il n'y en avait pas.
 ///
 /// Ticket #149 : l'ancienne entrée du même compte part aussi, sans quoi
-/// [`charger`] la ferait renaître sous le nouvel identifiant.
+/// [`charger`] la ferait renaître sous le nouvel identifiant. Elle part
+/// AVANT la nouvelle (relecture adverse) : dans l'ordre inverse, un échec sur
+/// l'ancienne laissait celle-ci seule, et le chargement suivant la recopiait
+/// sous le nouvel identifiant. Un échec laisse ainsi les deux entrées en place
+/// et remonte : rien n'est oublié à moitié.
 pub fn forget(account: &str) -> Result<()> {
-    forget_brut(account)?;
-    match ancien_identifiant(account) {
-        Some(ancien) => forget_brut(&ancien),
-        None => Ok(()),
+    if let Some(ancien) = ancien_identifiant(account) {
+        forget_brut(&ancien)?;
     }
+    forget_brut(account)
 }
+
+/// Oublis qui échouent, par clé de la table mémoire : seul moyen de jouer en
+/// test l'échec d'une suppression parmi deux (relecture du ticket #149).
+#[cfg(test)]
+static ECHECS_OUBLI: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Oublie l'entrée `account` telle quelle, sans migration.
 fn forget_brut(account: &str) -> Result<()> {
@@ -422,6 +431,17 @@ fn forget_brut(account: &str) -> Result<()> {
     }
     if oublieux() {
         return Ok(());
+    }
+    #[cfg(test)]
+    if en_memoire()
+        && ECHECS_OUBLI
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&cle_memoire(account))
+    {
+        return Err(anyhow!(
+            "Suppression dans le trousseau impossible (échec simulé)."
+        ));
     }
     if en_memoire() {
         memoire().remove(&cle_memoire(account));
@@ -606,6 +626,35 @@ mod tests {
         assert_eq!(
             charger(&id).unwrap().as_deref().map(String::as_str),
             Some("neuf")
+        );
+    }
+
+    /// Relecture adverse du ticket #149 : `forget` oubliait la nouvelle entrée
+    /// puis l'ancienne. Si la seconde suppression échouait, l'ancienne
+    /// survivait seule et `charger` la faisait renaître sous le nouvel
+    /// identifiant au chargement suivant : « oublier » n'avait rien oublié.
+    /// L'ancienne part donc d'abord ; un échec laisse les deux en place et le
+    /// dit.
+    #[test]
+    fn un_oubli_qui_echoue_ne_fait_pas_renaitre_l_ancienne_entree() {
+        let _g = crate::testutil::temp_home();
+        let id = account_id("deploy", "srv", 22);
+        save("deploy@srv:22", "ancien").unwrap();
+        save_brut(&id, "neuf").unwrap();
+        ECHECS_OUBLI
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(cle_memoire("deploy@srv:22"));
+        let e = forget(&id);
+        ECHECS_OUBLI
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        assert!(e.is_err(), "l'échec doit être dit");
+        assert_eq!(
+            charger_brut(&id).unwrap().as_deref().map(String::as_str),
+            Some("neuf"),
+            "la nouvelle entrée ne doit pas partir seule"
         );
     }
 
