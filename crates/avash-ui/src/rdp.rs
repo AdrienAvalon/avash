@@ -274,6 +274,11 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
     // authentifiée ouverte, socket en écoute, invisible de l'interface.
     if let Some(mut old) = state.inner.verrou().insert(id, child) {
         let _ = old.start_kill();
+        // Le diagnostic de la session remplacée part avec elle (ticket #163) :
+        // pendant la connexion de la nouvelle, `rdp_diagnostic` rendait sinon
+        // les lignes de l'ancienne, `Error:` comprise.
+        state.journaux.verrou().remove(&id);
+        state.journaux_finis.verrou().remove(&id);
     }
 
     // À partir d'ici, toute sortie en erreur doit emporter l'enfant enregistré.
@@ -503,8 +508,17 @@ async fn echec(state: &RdpStore, id: u64, pid: Option<u32>, msg: String) -> Stri
 /// `rdp_open`. Une panique ou une erreur du sidecar **en cours de session**
 /// écrivait alors dans un tube fermé — le message était perdu et l'onglet RDP
 /// mourait sans motif.
+///
+/// Un tampon neuf par sidecar, jamais repris (ticket #163) : une seconde
+/// session ouverte sous le même onglet reprenait par `entry` le tampon de la
+/// première, dont le lecteur continuait d'écrire jusqu'à la fin de son flux.
+/// Les lignes de l'ancien processus, une `Error:` comprise, se mêlaient au
+/// diagnostic du nouveau et pouvaient en évincer les premières lignes. Le
+/// lecteur d'un sidecar remplacé écrit désormais dans un tampon que plus rien
+/// ne lit.
 fn suivre_diagnostic(state: &RdpStore, id: u64, flux: tokio::process::ChildStderr) {
-    let journal = state.journaux.verrou().entry(id).or_default().clone();
+    let journal = std::sync::Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    state.journaux.verrou().insert(id, journal.clone());
     let fini = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     state.journaux_finis.verrou().insert(id, fini.clone());
     tokio::spawn(async move {
@@ -2000,6 +2014,82 @@ mod tests_sidecar_factice {
         );
         rdp_close(app.state::<RdpStore>(), 1).unwrap();
         assert!(mort_sous_deux_secondes(second).await);
+    }
+
+    /// Ticket #163 (revue de `rdp.rs`, session 4) : la seconde session ouverte
+    /// sous le même onglet reprenait le tampon de diagnostic de la première,
+    /// dont le lecteur d'erreur standard continuait d'écrire jusqu'à la fin du
+    /// flux. Une ligne `Error:` de l'ancien sidecar, écrite avant comme après
+    /// le remplacement (ici par un sous-processus qui garde son erreur
+    /// standard, comme un processus lent à mourir), contrefaisait la raison de
+    /// la nouvelle session.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn le_diagnostic_d_une_session_remplacee_ne_se_mele_pas_au_nouveau() {
+        let f = Factice::nouveau(
+            "IFS= read -r mdp\n\
+             if [ ! -e \"$D/premier\" ]; then\n\
+               : > \"$D/premier\"\n\
+               echo '5000 j'\n\
+               echo 'Error: avant, de la première session' >&2\n\
+               ( while [ ! -e \"$D/second\" ]; do sleep 0.02; done; sleep 0.2;\n\
+                 echo 'Error: après, de la première session' >&2; : > \"$D/tard\" ) &\n\
+               exec sleep 30\n\
+             fi\n\
+             echo '5000 j'\n\
+             echo 'connecté : seconde session' >&2\n\
+             : > \"$D/second\"\n\
+             exec sleep 30\n",
+        );
+        let app = app_de_test();
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
+            .await
+            .unwrap();
+        // La ligne de la première session est bien lue avant le remplacement.
+        for _ in 0..40 {
+            let lu = rdp_diagnostic(app.state::<RdpStore>(), 1, None)
+                .await
+                .unwrap();
+            if lu.contains("avant") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
+            .await
+            .unwrap();
+        // Attendre que l'ancien processus ait écrit sa ligne tardive, puis
+        // laisser au lecteur le temps de la consommer.
+        for _ in 0..100 {
+            if f.lire("tard").is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            f.lire("tard").is_some(),
+            "la ligne tardive n'a pas été écrite"
+        );
+        let mut lu = String::new();
+        for _ in 0..20 {
+            lu = rdp_diagnostic(app.state::<RdpStore>(), 1, None)
+                .await
+                .unwrap();
+            if lu.contains("seconde session") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let lu_final = rdp_diagnostic(app.state::<RdpStore>(), 1, None)
+            .await
+            .unwrap();
+        assert!(lu.contains("seconde session"), "{lu:?}");
+        assert!(
+            !lu_final.contains("première session"),
+            "lignes de l'ancien sidecar mêlées : {lu_final:?}"
+        );
+        rdp_close(app.state::<RdpStore>(), 1).unwrap();
     }
 
     /// Audit de sécurité du 12 septembre 2026 (C-sidecar-1) : un enfant lâché
