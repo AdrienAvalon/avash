@@ -22,6 +22,11 @@ fuzz_target!(|data: &[u8]| {
         }
         if let Some(pj) = &h.proxy_jump {
             for hop in avash::split_proxy_jump(pj) {
+                // Résolution d'un maillon et repérage de son mandataire
+                // (relecture adverse du ticket #164) : ni panique, ni port nul.
+                let maillon = avash::resoudre_maillon_dans(&contenu, &hop.host);
+                assert_ne!(maillon.port, Some(0), "port nul hérité par un rebond");
+                let _ = avash::mandataire_dans(&contenu, &hop.host);
                 assert_eq!(hop.host.trim(), hop.host, "rebond non rogné : {hop:?}");
                 assert_ne!(hop.port, Some(0), "port de rebond nul");
                 // Un bastion IPv6 littéral s'écrit `[2001:db8::1]:2222` ; les

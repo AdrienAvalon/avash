@@ -639,6 +639,58 @@ fn un_rebond_alias_avec_port_ou_utilisateur_se_resout_comme_ssh_j() {
     );
 }
 
+/// Relecture adverse du ticket #164 : un maillon dont le bloc porte lui-même
+/// un `ProxyJump` ou une `ProxyCommand` passe, chez OpenSSH, par ce mandataire
+/// (`ssh -v -J bastion cible` lance `ssh -W … autre` pour atteindre bastion,
+/// vérifié avec OpenSSH 10.6). Avash se connectait directement à l'adresse du
+/// bastion, une autre route vers peut-être une autre machine : il refuse
+/// désormais, en le disant. `ProxyJump none` n'est pas un mandataire.
+#[test]
+fn un_rebond_qui_a_son_propre_mandataire_est_refuse() {
+    let _g = with_ssh_config(
+        "Host bastion\n  HostName 10.0.0.1\n  ProxyJump autre\n\n\
+         Host passerelle\n  HostName 10.0.0.5\n  ProxyCommand nc -X 5 -x mandataire:1080 %h %p\n\n\
+         Host direct\n  HostName 10.0.0.6\n  ProxyJump none\n\n\
+         Host c1\n  HostName 10.0.0.2\n  ProxyJump admin@bastion:2200\n\n\
+         Host c2\n  HostName 10.0.0.3\n  ProxyJump passerelle\n\n\
+         Host c3\n  HostName 10.0.0.4\n  ProxyJump direct\n",
+    );
+    let Err(e) = Target::from_alias("c1") else {
+        panic!("c1 : rebond à mandataire accepté")
+    };
+    assert!(e.contains("bastion") && e.contains("ProxyJump"), "{e}");
+    let Err(e) = Target::from_alias("c2") else {
+        panic!("c2 : rebond à mandataire accepté")
+    };
+    assert!(
+        e.contains("passerelle") && e.contains("ProxyCommand"),
+        "{e}"
+    );
+    assert_eq!(Target::from_alias("c3").unwrap().jumps[0].addr, "10.0.0.6");
+}
+
+/// Relecture adverse du ticket #164 : un maillon qui n'est pas un alias
+/// littéral prend quand même les blocs à motif qui le visent, comme
+/// `ssh -G db.corp` sous `Host *.corp` (OpenSSH 10.6 : user, port et
+/// identityfile du motif). Avash ne les appliquait qu'à un alias déclaré.
+#[test]
+fn un_rebond_non_declare_prend_les_blocs_a_motif() {
+    let _g = with_ssh_config(
+        "Host *.corp\n  User motif\n  Port 2200\n  IdentityFile /k/corp\n\n\
+         Host cible\n  HostName 10.0.0.2\n  ProxyJump db.corp\n",
+    );
+    let t = Target::from_alias("cible").unwrap();
+    let h = &t.jumps[0];
+    assert_eq!(
+        (h.addr.as_str(), h.port, h.auth.user.as_str()),
+        ("db.corp", 2200, "motif")
+    );
+    assert_eq!(
+        h.auth.key_path.as_deref(),
+        Some(std::path::Path::new("/k/corp"))
+    );
+}
+
 /// Une chaîne `a,b` donne deux rebonds dans l'ordre ; `none` et l'absence
 /// de directive n'en donnent aucun.
 #[test]

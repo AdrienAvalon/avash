@@ -595,6 +595,67 @@ fn bloc_s_applique(motifs: &str, alias: &str) -> bool {
 /// pas un hôte connu d'Avash.
 #[must_use]
 pub fn resoudre_hote_dans(content: &str, alias: &str) -> Option<SshHost> {
+    let (resolu, trouve) = resoudre_avec_motifs(content, alias);
+    trouve.then_some(resolu)
+}
+
+/// Un maillon `ProxyJump` résolu comme OpenSSH le ferait : son bloc littéral
+/// s'il en a un, et dans tous les cas les blocs à motif qui le visent.
+///
+/// Relecture adverse du ticket #164 (décembre 2026) : `ssh -G db.corp` sous
+/// `Host *.corp` applique user, port et clé du motif (vérifié avec OpenSSH
+/// 10.6) ; Avash ne les appliquait qu'à un alias déclaré. Sans bloc littéral,
+/// `hostname` reste vide : le maillon est alors l'adresse elle-même.
+#[must_use]
+pub fn resoudre_maillon_dans(content: &str, hote: &str) -> SshHost {
+    resoudre_avec_motifs(content, hote).0
+}
+
+/// La directive de mandataire (`ProxyJump` ou `ProxyCommand`) qui s'applique
+/// à `hote`, s'il y en a une : la première valeur rencontrée gagne, comme chez
+/// OpenSSH, et `none` n'en est pas une. Les lignes avant le premier `Host`
+/// valent pour tous les hôtes ; un bloc `Match`, dont Avash n'évalue pas les
+/// conditions, est ignoré.
+///
+/// Relecture adverse du ticket #164 (décembre 2026) : un rebond dont le bloc
+/// porte son propre mandataire passe, chez OpenSSH, par ce mandataire ; Avash,
+/// qui ne sait pas encore chaîner ainsi, joignait son adresse en direct, par
+/// une autre route. Ce repérage permet de refuser plutôt.
+#[must_use]
+pub fn mandataire_dans(content: &str, hote: &str) -> Option<&'static str> {
+    let mut s_applique = true;
+    for brute in content.lines() {
+        let ligne = brute.trim();
+        if ligne.is_empty() || ligne.starts_with('#') {
+            continue;
+        }
+        let (cle, valeur) = decouper_directive(ligne);
+        let cle = cle.to_ascii_lowercase();
+        match cle.as_str() {
+            "host" => s_applique = bloc_s_applique(valeur, hote),
+            "match" => s_applique = false,
+            "proxyjump" | "proxycommand" if s_applique => {
+                let valeur = dequote(valeur);
+                if valeur.is_empty() {
+                    continue;
+                }
+                if valeur.eq_ignore_ascii_case("none") {
+                    return None;
+                }
+                return Some(if cle == "proxyjump" {
+                    "ProxyJump"
+                } else {
+                    "ProxyCommand"
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Résolution commune : l'hôte résolu, et s'il a un bloc littéral.
+fn resoudre_avec_motifs(content: &str, alias: &str) -> (SshHost, bool) {
     let blocs = blocs_bruts(content);
     let mut resolu = SshHost {
         alias: alias.to_string(),
@@ -633,7 +694,7 @@ pub fn resoudre_hote_dans(content: &str, alias: &str) -> Option<SshHost> {
             resolu.proxy_jump.clone_from(&bloc.proxy_jump);
         }
     }
-    trouve.then_some(resolu)
+    (resolu, trouve)
 }
 
 /// Comme [`resoudre_hote_dans`], en lisant `~/.ssh/config` (Include résolus).

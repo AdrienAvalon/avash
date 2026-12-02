@@ -192,7 +192,7 @@ impl Target {
                 Err(e) => (None, Some(format!("{e:#}"))),
             };
         let key_path = host.identity_file.as_deref().map(avash::developper_tilde);
-        let jumps = resolve_jumps(&conf, host.proxy_jump.as_deref(), key_path.as_ref());
+        let jumps = resolve_jumps(&conf, host.proxy_jump.as_deref(), key_path.as_ref())?;
         let t = Self {
             port,
             user,
@@ -305,56 +305,50 @@ fn resolve_jumps(
     conf: &str,
     proxy_jump: Option<&str>,
     fallback_key: Option<&std::path::PathBuf>,
-) -> Vec<avash::ssh::Hop> {
+) -> Result<Vec<avash::ssh::Hop>, String> {
     let Some(spec) = proxy_jump else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     avash::split_proxy_jump(spec)
         .into_iter()
         .map(|hop| {
+            // Relecture adverse du ticket #164 : un maillon qui a son propre
+            // mandataire passe, chez OpenSSH, par ce mandataire ; Avash ne sait
+            // pas encore chaîner ainsi, et joindre son adresse en direct serait
+            // une autre route, peut-être vers une autre machine. On refuse.
+            if let Some(directive) = avash::mandataire_dans(conf, &hop.host) {
+                return Err(format!(
+                    "Le rebond « {} » a lui-même un {directive} dans ~/.ssh/config : \
+                     Avash ne sait pas encore passer par le mandataire d'un rebond, et ne \
+                     le joindra pas en direct par une autre route. Mets ce mandataire dans \
+                     la chaîne ProxyJump de l'hôte, avant ce rebond.",
+                    hop.host
+                ));
+            }
             // Ticket #164 (revue de `sessions.rs`, décembre 2026) : seul un
             // maillon nu était cherché dans la configuration ; `bastion:2200`
             // ou `moi@bastion` visaient l'hôte littéral `bastion` (erreur DNS),
             // sans son `IdentityFile`. OpenSSH en fait `ssh -l moi -p 2200
             // bastion` (« Setting implicit ProxyCommand from ProxyJump », vu
-            // avec `ssh -v -J`, OpenSSH 10.6) : l'alias se résout, et le port
-            // comme l'utilisateur explicites gagnent (`ssh -G -l moi -p 2200
-            // bastion`). On le résout comme la cible (`resoudre_hote_dans`),
-            // pour qu'un bastion sans `User` propre hérite de celui du
-            // `Host *`, comme `ssh`.
-            let (addr, port, user, key_path) = match avash::resoudre_hote_dans(conf, &hop.host) {
-                Some(h) => {
-                    let (addr, port, user) = cible_de(&h);
-                    let cle = h
-                        .identity_file
-                        .as_deref()
-                        .map(avash::developper_tilde)
-                        .or_else(|| fallback_key.cloned());
-                    (
-                        addr,
-                        hop.port.unwrap_or(port),
-                        hop.user.clone().unwrap_or(user),
-                        cle,
-                    )
-                }
-                None => (
-                    hop.host.clone(),
-                    hop.port.unwrap_or(22),
-                    hop.user
-                        .clone()
-                        .unwrap_or_else(avash::ssh::current_username),
-                    fallback_key.cloned(),
-                ),
-            };
-            avash::ssh::Hop {
+            // avec `ssh -v -J`, OpenSSH 10.6) : l'alias se résout, blocs à
+            // motif compris même sans bloc littéral (`ssh -G db.corp` sous
+            // `Host *.corp`), et le port comme l'utilisateur explicites gagnent.
+            let h = avash::resoudre_maillon_dans(conf, &hop.host);
+            let (addr, port, user) = cible_de(&h);
+            let key_path = h
+                .identity_file
+                .as_deref()
+                .map(avash::developper_tilde)
+                .or_else(|| fallback_key.cloned());
+            Ok(avash::ssh::Hop {
                 addr,
-                port,
+                port: hop.port.unwrap_or(port),
                 auth: avash::ssh::ClientAuth {
-                    user,
+                    user: hop.user.clone().unwrap_or(user),
                     key_path,
                     password: None,
                 },
-            }
+            })
         })
         .collect()
 }
