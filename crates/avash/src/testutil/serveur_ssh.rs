@@ -657,10 +657,21 @@ impl russh::server::Handler for TestSshSession {
     /// message, pour que le test constate le trajet complet.
     async fn tcpip_forward(
         &mut self,
-        _address: &str,
+        address: &str,
         port: &mut u32,
         session: &mut Session,
     ) -> Result<bool, Self::Error> {
+        // Adresse marqueur `course-port-zero` (ticket #153) : le serveur choisit
+        // le port 40 001 et y « reçoit » aussitôt une connexion. Le canal
+        // `forwarded-tcpip` part par l'API synchrone de la session, donc AVANT
+        // la réponse à la demande d'écoute : le client le voit arriver alors
+        // qu'il ne connaît pas encore le port alloué. C'est l'ordre le plus
+        // défavorable de la course, rendu déterministe.
+        if address == "course-port-zero" && *port == 0 {
+            *port = 40_001;
+            session.channel_open_forwarded_tcpip(address, 40_001, "10.9.8.7", 5555)?;
+            return Ok(true);
+        }
         if *port == 0 {
             *port = 40_000;
         }

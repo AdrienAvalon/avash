@@ -2717,6 +2717,47 @@ async fn une_redirection_distante_en_port_zero_prend_le_port_du_serveur() {
     }
 }
 
+/// Ticket #153 (revue de `ssh.rs`, décembre 2026) : en port 0, la destination
+/// n'était enregistrée sous le port alloué qu'au retour de la demande d'écoute.
+/// Une connexion qui frappait ce port entre-temps trouvait la table sans son
+/// entrée et se voyait refusée (`ConnectFailed`) : un client rapide perdait sa
+/// première connexion. Le serveur de test ouvre ici le canal avant même de
+/// répondre, l'ordre le plus défavorable.
+#[tokio::test]
+async fn une_connexion_arrivee_avant_le_port_alloue_n_est_pas_refusee() {
+    let local = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let local_port = local.local_addr().unwrap().port();
+    let port = spawn_test_sshd().await;
+    let session = connect_for_tunnel(port).await;
+    let compteurs = Arc::new(avash::ssh::ForwardCounters::default());
+    let bound = session
+        .remote_forward(
+            "course-port-zero",
+            0,
+            "127.0.0.1",
+            local_port,
+            compteurs.clone(),
+        )
+        .await
+        .expect("redirection distante en port 0");
+    assert_eq!(bound, 40_001, "le port choisi par le serveur");
+    let accepte = tokio::time::timeout(std::time::Duration::from_secs(5), local.accept()).await;
+    assert!(
+        matches!(accepte, Ok(Ok(_))),
+        "la première connexion, arrivée avant le port alloué, a été refusée"
+    );
+    let echeance = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while compteurs.total.load(std::sync::atomic::Ordering::Relaxed) != 1 {
+        assert!(
+            tokio::time::Instant::now() < echeance,
+            "le relais n'a pas été compté"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// Trouvé par l'audit du 7 septembre 2026 : la garde
 /// `server_channel_open_agent_forward` — qui empêche un serveur déjà accepté
 /// par TOFU d'emprunter l'agent du poste hors d'une commande explicitement
