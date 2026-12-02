@@ -291,9 +291,14 @@ async fn accept_loop(
         let counters = counters.clone();
         let last_error = last_error.clone();
         relais.spawn(async move {
-            if let Err(e) = relay_one(stream, peer, &session, &def, &counters).await {
-                *last_error.verrou() = Some(e.to_string());
-            }
+            // Ticket #156 (revue de `tunnel.rs`, décembre 2026) : l'erreur
+            // n'était jamais effacée, et une panne passagère restait affichée
+            // des jours sur un tunnel qui marchait. Une connexion relayée
+            // jusqu'au bout dit que le tunnel fonctionne : elle l'efface.
+            *last_error.verrou() = relay_one(stream, peer, &session, &def, &counters)
+                .await
+                .err()
+                .map(|e| e.to_string());
         });
     }
 }
