@@ -16,6 +16,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   connectait. Pire, un bloc `Host=b` n'était pas reconnu comme un bloc :
   supprimer l'hôte qui le précédait l'emportait avec lui. Lecture, `Include`,
   édition, suppression et rangement découpent désormais comme OpenSSH.
+- **Un commentaire de fin de ligne n'entre plus dans la valeur** (#147).
+  `HostName srv # note` donnait l'adresse « srv # note », et `Host prod #
+  ancien` listait les hôtes fantômes `#` et `ancien`. OpenSSH (vérifié sur
+  10.6p2 par `ssh -G`) coupe la ligne au `#` qui ouvre un mot hors
+  guillemets : Avash fait de même, `srv#note` et `"a # b"` restent entiers.
 
 ## [0.18.2] - 2026-12-02
 

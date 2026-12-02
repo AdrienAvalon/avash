@@ -672,3 +672,42 @@ fn une_valeur_commencant_par_egal_survit_au_rendu() {
         assert_eq!(relu[0].user.as_deref(), Some("=u"));
     }
 }
+
+/// Ticket #147 (revue de `lib.rs`, session 1) : un commentaire de fin de ligne
+/// entrait dans la valeur (`HostName srv # note` donnait l'adresse
+/// « srv # note interne »). Le ticket affirmait qu'OpenSSH rejette la ligne ;
+/// vérifié par `ssh -G` sur OpenSSH 10.6p2, il la lit au contraire en coupant
+/// le commentaire (`argv_split` avec `terminate_on_comment`) : un `#` qui
+/// OUVRE un mot, hors guillemets, termine la ligne. `srv#note` reste entier,
+/// et `"a # b"` garde son `#`.
+#[test]
+fn un_commentaire_de_fin_de_ligne_n_entre_pas_dans_la_valeur() {
+    let cfg = "Host prod # serveur principal\n  HostName srv # note interne\n  \
+               User adrien\t#tabulation\n  Port 2222 # c\n  \
+               IdentityFile \"~/ma cle\" # c\n  ProxyJump bastion #\n";
+    let hotes = parse_config_str(cfg);
+    assert_eq!(
+        hotes.len(),
+        1,
+        "le commentaire de `Host` fait des hôtes : {hotes:?}"
+    );
+    let h = &hotes[0];
+    assert_eq!(h.alias, "prod");
+    assert_eq!(h.hostname.as_deref(), Some("srv"));
+    assert_eq!(h.user.as_deref(), Some("adrien"));
+    assert_eq!(h.port, Some(2222), "Port 2222 # c");
+    assert_eq!(h.identity_file.as_deref(), Some("~/ma cle"));
+    assert_eq!(h.proxy_jump.as_deref(), Some("bastion"));
+    assert_eq!(
+        resoudre_hote_dans(cfg, "prod").unwrap().hostname.as_deref(),
+        Some("srv")
+    );
+
+    // Ce qui n'est PAS un commentaire pour OpenSSH : `#` collé à un mot, ou
+    // entre guillemets (doubles ou simples).
+    let colle = parse_config_str("Host prod\n  HostName srv#note\n");
+    assert_eq!(colle[0].hostname.as_deref(), Some("srv#note"));
+    let guillemets = parse_config_str("Host prod\n  HostName \"a # b\"\n  User 'x # y' # c\n");
+    assert_eq!(guillemets[0].hostname.as_deref(), Some("a # b"));
+    assert_eq!(guillemets[0].user.as_deref(), Some("'x # y'"));
+}

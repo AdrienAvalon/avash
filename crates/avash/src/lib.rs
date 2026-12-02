@@ -319,7 +319,40 @@ pub(crate) fn decouper_directive(ligne: &str) -> (&str, &str) {
         |apres| apres,
     );
     let reste = reste.trim_start();
-    (cle, reste.trim_end())
+    (cle, sans_commentaire_final(reste).trim_end())
+}
+
+/// Coupe la valeur d'une directive au commentaire qui la termine.
+///
+/// Ticket #147 (revue de `lib.rs`, session 1) : `HostName srv # note` donnait
+/// l'adresse « srv # note », et `Host prod # ancien` listait les hôtes `#` et
+/// `ancien`. Le ticket croyait qu'OpenSSH rejette la ligne ; vérifié par
+/// `ssh -G` sur OpenSSH 10.6p2, il la lit en coupant le commentaire
+/// (`argv_split` de `misc.c`, `terminate_on_comment`) : un `#` qui OUVRE un
+/// mot, hors guillemets doubles ou simples, termine la ligne. `srv#note` et
+/// `"a # b"` restent entiers ; une barre oblique inverse protège le caractère
+/// qui la suit, comme dans `argv_split`.
+fn sans_commentaire_final(valeur: &str) -> &str {
+    let mut guillemet: Option<char> = None;
+    let mut debut_de_mot = true;
+    let mut echappe = false;
+    for (i, c) in valeur.char_indices() {
+        if echappe {
+            echappe = false;
+            debut_de_mot = false;
+            continue;
+        }
+        match (guillemet, c) {
+            (_, '\\') => echappe = true,
+            (Some(g), _) if c == g => guillemet = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => guillemet = Some(c),
+            (None, '#') if debut_de_mot => return &valeur[..i],
+            _ => {}
+        }
+        debut_de_mot = guillemet.is_none() && (c == ' ' || c == '\t');
+    }
+    valeur
 }
 
 /// Blocs `Host` du fichier, motifs bruts et champs parsés, dans l'ordre.

@@ -1138,3 +1138,25 @@ fn set_host_folder_range_un_bloc_ecrit_host_egal() {
     let apres = std::fs::read_to_string(&path).unwrap();
     assert_eq!(apres, "Host = a\n  HostName=1.1.1.1\n    #Folder: prod\n");
 }
+
+/// Ticket #147 : un commentaire sur la ligne `Host` (`Host prod # ancien
+/// serveur`) empêchait les éditeurs de reconnaître le bloc de « prod ».
+#[test]
+fn les_editeurs_trouvent_un_bloc_host_suivi_d_un_commentaire() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let origine = "Host prod # ancien serveur\n  HostName 1.1.1.1\n\nHost b\n  HostName 2.2.2.2\n";
+    std::fs::write(&path, origine).unwrap();
+    set_host_folder_at(&path, "prod", "x").unwrap();
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("HostName 1.1.1.1\n    #Folder: x\n"),);
+    update_host("prod", &host("prod")).unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("10.0.0.7"));
+    remove_host("prod").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "Host b\n  HostName 2.2.2.2\n"
+    );
+}
