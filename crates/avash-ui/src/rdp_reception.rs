@@ -30,6 +30,9 @@ pub(crate) struct Lot {
     #[serde(rename = "lot")]
     pub(crate) numero: u64,
     pub(crate) nombre: u64,
+    /// Éléments dont un composant commence par un point, sur toute la liste.
+    #[serde(default)]
+    pub(crate) caches: u64,
     pub(crate) octets: u64,
     pub(crate) fichiers: Vec<ElementLot>,
 }
@@ -61,30 +64,111 @@ pub(crate) fn base_reception() -> Result<PathBuf, String> {
     base_depuis(telechargements, avash::repertoire_personnel())
 }
 
-/// La décision de [`base_reception`], sans lire l'environnement.
+/// La décision de [`base_reception`], sans lire l'environnement : le dossier
+/// des téléchargements du système, sinon `Téléchargements` ou `Downloads`
+/// sous le répertoire personnel (`Downloads`, créé au besoin, si aucun
+/// n'existe). **Jamais** le répertoire personnel lui-même, ni un de ses
+/// ancêtres, ni un chemin relatif.
+///
+/// Relecture adverse du 2 décembre 2026, tour 1 : `dirs::download_dir()`
+/// rend le répertoire personnel quand `user-dirs.dirs` porte
+/// `XDG_DOWNLOAD_DIR="$HOME/"` (réglage courant, qui selon la spécification
+/// XDG désactive le dossier), et le repli d'alors était `~`, voire `.`. Un
+/// serveur hostile y déposait `.config/autostart/x.desktop` après un clic.
 pub(crate) fn base_depuis(
     telechargements: Option<PathBuf>,
     maison: Option<PathBuf>,
 ) -> Result<PathBuf, String> {
-    if let Some(t) = telechargements {
+    let maison = maison
+        .filter(|m| m.is_absolute())
+        .ok_or("Répertoire personnel introuvable : réception refusée.")?;
+    if let Some(t) = telechargements.filter(|t| t.is_absolute() && !maison.starts_with(t)) {
         return Ok(t);
     }
-    let maison = maison.ok_or("Répertoire personnel introuvable : réception refusée.")?;
     Ok(["Téléchargements", "Downloads"]
         .iter()
         .map(|n| maison.join(n))
         .find(|d| d.is_dir())
-        .unwrap_or(maison))
+        .unwrap_or_else(|| maison.join("Downloads")))
 }
 
-/// Le dossier où recevoir un lot sous `base`.
+/// Un nom d'hôte réduit à un composant de dossier sûr : lettres et chiffres
+/// ASCII, `.`, `-` et `_`, le reste en `_`, sans point en tête (ni `..`), et
+/// borné. `:` d'une adresse IPv6 n'est pas un caractère de nom sous Windows.
+fn composant_d_hote(hote: &str) -> String {
+    let nom: String = hote
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let nom = nom.trim_start_matches('.');
+    if nom.is_empty() {
+        "bureau".to_owned()
+    } else {
+        nom.to_owned()
+    }
+}
+
+/// Crée `chemin` (et ses parents manquants) en 0700 sous Unix ; un dossier
+/// déjà là garde ses droits.
+fn creer_prive(chemin: &Path, recursif: bool) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(recursif);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    b.create(chemin)
+}
+
+/// Crée, sous `base`, le dossier neuf d'un lot :
+/// `<base>/Avash/<hôte>-<AAAAMMJJ-HHMMSS>` (suffixé `-2`, `-3`… si le nom est
+/// pris), en 0700. Chaque lot a le sien : ce que le serveur nomme, y compris
+/// des noms à point ou des sous-dossiers, ne tombe jamais dans un dossier qui
+/// existait déjà (relecture adverse du 2 décembre 2026, tour 1). `Avash` est
+/// refusé s'il est un lien.
 pub(crate) fn creer_dossier_de_lot(
     base: &Path,
-    _hote: &str,
-    _secondes: u64,
+    hote: &str,
+    secondes: u64,
 ) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(base).map_err(|e| format!("Création de {} : {e}", base.display()))?;
-    Ok(base.to_path_buf())
+    let racine = base.join("Avash");
+    creer_prive(&racine, true).map_err(|e| format!("Création de {} : {e}", racine.display()))?;
+    let vrai = std::fs::symlink_metadata(&racine).is_ok_and(|m| m.is_dir());
+    if !vrai {
+        return Err(format!(
+            "{} n'est pas un dossier : réception refusée.",
+            racine.display()
+        ));
+    }
+    let nom = format!(
+        "{}-{}",
+        composant_d_hote(hote),
+        avash::enregistrement::horodatage(secondes)
+    );
+    for n in 1..=100u32 {
+        let candidat = if n == 1 {
+            racine.join(&nom)
+        } else {
+            racine.join(format!("{nom}-{n}"))
+        };
+        match creer_prive(&candidat, false) {
+            Ok(()) => return Ok(candidat),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("Création de {} : {e}", candidat.display())),
+        }
+    }
+    Err(format!(
+        "{} : aucun nom libre pour ce lot.",
+        racine.display()
+    ))
 }
 
 /// Noms montrés dans la boîte de consentement, au plus.
@@ -139,7 +223,16 @@ pub(crate) fn texte_consentement(
     let mut liste = String::new();
     for e in lot.fichiers.iter().take(NOMS_MONTRES) {
         let suffixe = if e.dossier { "/" } else { "" };
-        let _ = writeln!(liste, "  {}{suffixe}", affichable(&e.chemin));
+        let cache = if e.chemin.split('/').any(|c| c.starts_with('.')) {
+            if anglais {
+                "  (hidden)"
+            } else {
+                "  (caché)"
+            }
+        } else {
+            ""
+        };
+        let _ = writeln!(liste, "  {}{suffixe}{cache}", affichable(&e.chemin));
     }
     let montres = u64::try_from(lot.fichiers.len().min(NOMS_MONTRES)).unwrap_or(u64::MAX);
     let autres = lot.nombre.saturating_sub(montres);
@@ -147,7 +240,14 @@ pub(crate) fn texte_consentement(
     let dest = affichable(&destination.display().to_string());
     if anglais {
         if autres > 0 {
-            let _ = writeln!(liste, "  … and {autres} more");
+            let _ = writeln!(liste, "  … and {autres} more, not listed");
+        }
+        if lot.caches > 0 {
+            let _ = writeln!(
+                liste,
+                "\nWarning: {} item(s) have hidden names (starting with a dot).",
+                lot.caches
+            );
         }
         (
             "Receive files from the remote desktop?".to_owned(),
@@ -160,7 +260,14 @@ pub(crate) fn texte_consentement(
         )
     } else {
         if autres > 0 {
-            let _ = writeln!(liste, "  … et {autres} autre(s)");
+            let _ = writeln!(liste, "  … et {autres} autre(s), non listé(s)");
+        }
+        if lot.caches > 0 {
+            let _ = writeln!(
+                liste,
+                "\nAttention : {} élément(s) aux noms cachés (commençant par un point).",
+                lot.caches
+            );
         }
         (
             "Recevoir les fichiers du bureau distant ?".to_owned(),
@@ -192,6 +299,122 @@ mod tests {
     };
     use std::path::PathBuf;
 
+    /// Variable qui fait jouer au test suivant son rôle d'enfant.
+    const ENFANT: &str = "AVASH_TEST_ENFANT_RECEPTION";
+
+    /// Relecture adverse du 2 décembre 2026, tour 1 : sous Linux,
+    /// `dirs::download_dir()` rend le répertoire personnel quand
+    /// `user-dirs.dirs` porte `XDG_DOWNLOAD_DIR="$HOME/"` (réglage courant,
+    /// qui selon la spécification désactive ce dossier), et la réception se
+    /// repliait sur `~` (ou `.`) sans dossier des téléchargements. Les noms
+    /// à point et les sous-dossiers annoncés par le serveur passant
+    /// `chemin_local`, un serveur hostile copiait `.config\autostart\x.desktop`
+    /// et obtenait l'exécution de son code à la connexion suivante, après un
+    /// seul clic. Joué dans un processus enfant : l'environnement (`HOME`,
+    /// `XDG_CONFIG_HOME`) y est posé sans toucher aux tests voisins.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn une_reception_ne_cree_rien_directement_sous_le_repertoire_personnel() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if std::env::var_os(ENFANT).is_some() {
+            let base = super::base_reception().unwrap();
+            let d = super::creer_dossier_de_lot(&base, "hôte:1", 1_764_633_600).unwrap();
+            println!("DOSSIER={}", d.display());
+            return;
+        }
+        let maison =
+            std::env::temp_dir().join(format!("avash-reception-maison-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&maison);
+        std::fs::create_dir_all(maison.join(".config")).unwrap();
+        std::fs::write(
+            maison.join(".config").join("user-dirs.dirs"),
+            "XDG_DOWNLOAD_DIR=\"$HOME/\"\n",
+        )
+        .unwrap();
+        let sortie = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "rdp_reception::tests::une_reception_ne_cree_rien_directement_sous_le_repertoire_personnel",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env_remove("AVASH_HOME")
+            .env("HOME", &maison)
+            .env("XDG_CONFIG_HOME", maison.join(".config"))
+            .env(ENFANT, "1")
+            .output()
+            .unwrap();
+        let texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
+        assert!(
+            sortie.status.success(),
+            "{texte}{}",
+            String::from_utf8_lossy(&sortie.stderr)
+        );
+        let dossier = PathBuf::from(
+            texte
+                .lines()
+                .find_map(|l| l.split_once("DOSSIER=").map(|(_, d)| d.trim()))
+                .expect("l'enfant n'a pas rendu de dossier"),
+        );
+        let mut noms: Vec<String> = std::fs::read_dir(&maison)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        noms.sort();
+        assert_eq!(
+            noms,
+            [".config", "Downloads"],
+            "créé sous la maison : {noms:?}"
+        );
+        assert_ne!(dossier, maison, "réception dans le répertoire personnel");
+        assert!(
+            dossier.starts_with(maison.join("Downloads").join("Avash")),
+            "{}",
+            dossier.display()
+        );
+        let mode = std::fs::metadata(&dossier).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "dossier du lot en {mode:o}");
+        let _ = std::fs::remove_dir_all(&maison);
+    }
+
+    /// Chaque lot arrive dans un dossier neuf, jamais dans un dossier déjà là :
+    /// deux lots de la même seconde ne se mêlent pas, et un nom d'hôte ne
+    /// sort pas du dossier `Avash`.
+    #[test]
+    fn chaque_lot_arrive_dans_un_dossier_neuf() {
+        // La maison, un de ses ancêtres ou un chemin relatif ne sont pas un
+        // dossier des téléchargements.
+        let maison = PathBuf::from("/home/a");
+        for mauvais in ["/home/a", "/home/a/", "/", "Downloads"] {
+            assert_eq!(
+                super::base_depuis(Some(PathBuf::from(mauvais)), Some(maison.clone())).unwrap(),
+                maison.join("Downloads"),
+                "{mauvais}"
+            );
+        }
+        assert!(super::base_depuis(None, Some(PathBuf::from("relatif"))).is_err());
+        assert!(super::base_depuis(None, None).is_err());
+        let base =
+            std::env::temp_dir().join(format!("avash-reception-lots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let a = super::creer_dossier_de_lot(&base, "../../etc", 0).unwrap();
+        let b = super::creer_dossier_de_lot(&base, "../../etc", 0).unwrap();
+        assert_ne!(a, b);
+        for d in [&a, &b] {
+            assert_eq!(
+                d.parent(),
+                Some(base.join("Avash").as_path()),
+                "{}",
+                d.display()
+            );
+            assert!(
+                std::fs::read_dir(d).unwrap().next().is_none(),
+                "dossier neuf et vide"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Le format que le processus RDP écrit (`fichiers::ligne_lot`) ; toute
     /// autre ligne de sa sortie standard n'est pas un lot.
     #[test]
@@ -216,6 +439,8 @@ mod tests {
             .map(|n| super::ElementLot {
                 chemin: if n == 0 {
                     "malware\u{202E}txt.exe".to_owned()
+                } else if n == 1 {
+                    ".config/autostart/x.desktop".to_owned()
                 } else {
                     format!("f{n}")
                 },
@@ -226,6 +451,7 @@ mod tests {
         let lot = Lot {
             numero: 1,
             nombre: 40,
+            caches: 2,
             octets: 3 * 1024 * 1024 / 2,
             fichiers,
         };
@@ -237,8 +463,13 @@ mod tests {
             texte.contains("f9") && !texte.contains("f10"),
             "dix noms au plus"
         );
-        assert!(texte.contains("… et 30 autre(s)"), "{texte}");
+        assert!(texte.contains("… et 30 autre(s), non listé(s)"), "{texte}");
         assert!(texte.contains("/home/a/Avash"));
+        assert!(
+            texte.contains(".config/autostart/x.desktop  (caché)"),
+            "{texte}"
+        );
+        assert!(texte.contains("2 élément(s) aux noms cachés"), "{texte}");
         assert_eq!(oui, "Recevoir");
         assert_eq!(affichable("a\nb"), "a\u{FFFD}b");
         assert_eq!(taille_lisible(512, true), "512 B");

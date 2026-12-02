@@ -764,7 +764,7 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
     let (lot, hote) = lot_en_attente(&state, id).ok_or("Aucun fichier distant à recevoir.")?;
     let base = crate::commands::bloquant(rdp_reception::base_reception).await?;
     let (titre, texte, oui, non) =
-        rdp_reception::texte_consentement(&lot, &base, anglais == Some(true));
+        rdp_reception::texte_consentement(&lot, &base.join("Avash"), anglais == Some(true));
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(texte)
