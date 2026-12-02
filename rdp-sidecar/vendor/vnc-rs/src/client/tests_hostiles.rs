@@ -935,3 +935,18 @@ async fn un_presse_papiers_latin1_reste_latin1_dans_les_deux_sens() {
         Some(&[b'd', 0xE9, b'j', 0xE0][..])
     );
 }
+
+/// Relecture adverse de #191 : un collage de plus de 16 Mio faisait rendre
+/// une erreur à l'écriture du `ClientCutText`, qui sortait de la boucle réseau
+/// sans rien dire ; la session était morte. Le collage est désormais écarté
+/// avant d'être codé, et la session continue : le collage suivant arrive.
+#[tokio::test]
+async fn un_collage_demesure_est_ecarte_sans_couper_la_session() {
+    let (flux, ecrit) = serveur_attentif(script_sans_auth(4, 4));
+    let client = connecteur(flux).try_start().await.unwrap().finish().unwrap();
+    let enorme = "a".repeat(crate::codec::TEXTE_MAX + 1);
+    client.input(crate::X11Event::CopyText(enorme)).await.unwrap();
+    client.input(crate::X11Event::CopyText("ok".to_owned())).await.unwrap();
+    let ecrit = ecrit.await.unwrap();
+    assert_eq!(texte_coupe_ecrit(&ecrit).as_deref(), Some(&b"ok"[..]));
+}

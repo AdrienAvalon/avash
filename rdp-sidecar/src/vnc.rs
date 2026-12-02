@@ -254,6 +254,11 @@ fn message_texte_distant(texte: &str, partage: bool) -> Option<Vec<u8>> {
     Some(m)
 }
 
+/// Le plus long texte que le poste peut coller dans un bureau VNC : la borne
+/// du client porté (`vnc-rs`, 16 Mio), que l'interface vérifie aussi pour le
+/// dire à l'utilisateur.
+pub(crate) const TEXTE_VERS_SERVEUR_MAX: usize = 16 << 20;
+
 fn presse_papiers_vers_serveur(
     memoire: &mut Option<String>,
     b: &[u8],
@@ -268,7 +273,19 @@ fn presse_papiers_vers_serveur(
             None
         }
         // [22] COLLER : le seul moment où le presse-papiers du poste part.
-        Some(22) if partage => memoire.clone(),
+        // Au-delà de la borne du client porté, le collage est écarté et dit
+        // dans le journal (relecture adverse de #191 : il tuait la session).
+        Some(22) if partage => match memoire.as_deref() {
+            Some(t) if t.len() > TEXTE_VERS_SERVEUR_MAX => {
+                eprintln!(
+                    "vnc : collage écarté ({} octets, plus que le plafond de {})",
+                    t.len(),
+                    TEXTE_VERS_SERVEUR_MAX
+                );
+                None
+            }
+            _ => memoire.clone(),
+        },
         _ => None,
     }
 }
@@ -848,5 +865,16 @@ mod tests_presse_papiers {
             presse_papiers_vers_serveur(&mut memoire, &[22], false),
             None
         );
+    }
+
+    /// Relecture adverse de #191 : un collage de plus de 16 Mio tuait la
+    /// session VNC sans un mot. Le processus l'écarte au collage et l'écrit
+    /// dans son journal ; l'interface, elle, prévient l'utilisateur.
+    #[test]
+    fn un_collage_demesure_n_est_pas_pousse_au_serveur() {
+        let mut memoire = Some("a".repeat(super::TEXTE_VERS_SERVEUR_MAX + 1));
+        assert_eq!(presse_papiers_vers_serveur(&mut memoire, &[22], true), None);
+        let mut memoire = Some("a".repeat(super::TEXTE_VERS_SERVEUR_MAX));
+        assert!(presse_papiers_vers_serveur(&mut memoire, &[22], true).is_some());
     }
 }

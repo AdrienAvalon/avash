@@ -196,11 +196,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   anglais), et le site affiche lui aussi « Mio »/« MiB » (#183).
 - **Le presse-papiers d'un bureau VNC n'arrive plus en mojibake.** RFB le veut
   en Latin-1, mais la plupart des serveurs y mettent de l'UTF-8 : « é »
-  arrivait « Ã© ». Un texte reçu qui forme de l'UTF-8 valide avec au moins un
-  caractère hors ASCII se lit désormais en UTF-8, le reste en Latin-1, et le
-  texte collé vers un serveur qui a montré qu'il parle UTF-8 part en UTF-8.
-  Les limites de cette heuristique sont écrites dans `SECURITY.md` ; nouvelle
-  cible de fuzz `vnc_texte_coupe` (#191).
+  arrivait « Ã© ». Un texte reçu qui forme de l'UTF-8 (au moins un caractère
+  hors ASCII, ou une séquence coupée en fin de texte) se lit désormais en
+  UTF-8, le reste en windows-1252 (« ’ », « € » d'UltraVNC et TightVNC) ;
+  le texte collé part en UTF-8 vers un serveur qui a montré qu'il le parle,
+  ou quand windows-1252 ne sait pas l'écrire. Un collage de plus de 16 Mio
+  est écarté avec un avis, au lieu de couper la session sans un mot. Limites
+  écrites dans `SECURITY.md` ; nouvelle cible de fuzz `vnc_texte_coupe`
+  (#191).
 - **Les dates courtes ont une année à quatre chiffres** : « 12/03/2026 » en
   français dans le SFTP et les enregistrements, au lieu de « 12/03/26 », seule
   année abrégée de l'interface. L'anglais garde la forme ISO « 2026-03-12 »

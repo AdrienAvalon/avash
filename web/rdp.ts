@@ -42,6 +42,10 @@ const sansNlaAccepte = new Set<string>();
  *  le temps de la session (un bureau enregistré retient le choix, lui). */
 const tlsHeriteAccepte = new Set<string>();
 
+/** Le plus long texte collé dans un bureau VNC : la borne du client porté
+ *  (`vnc-rs`, 16 Mio), que le processus applique aussi. */
+const COLLAGE_VNC_MAX = 16 * 1024 * 1024;
+
 const RDP_ACK = new Uint8Array([6]); // accusé de rendu (cadencement adaptatif)
 
 // Presse-papiers poste -> bureau distant (CLIPRDR). On lit le presse-papiers
@@ -65,6 +69,7 @@ async function pushLocalClipboard(force = false): Promise<void> {
   if (s?.ws && s.ws.readyState === WebSocket.OPEN) {
     envoyerTextePoste(s.ws, text);
     s.texteDistant = text;
+    s.texteAnnonce = text;
   }
 }
 
@@ -100,6 +105,7 @@ async function annoncerAvantCollage(id: number): Promise<void> {
   lastClipText = text;
   envoyerTextePoste(s.ws, text);
   s.texteDistant = text;
+  s.texteAnnonce = text;
   await new Promise((r) => window.setTimeout(r, ATTENTE_APRES_ANNONCE_MS));
 }
 // Quand le presse-papiers du poste part vers le bureau distant (message [8]).
@@ -134,7 +140,7 @@ export function pousseAuGeste(vnc: boolean, evenement: "focus" | "mousedown" | "
  *  `texteDistant` : le dernier texte que ce bureau a dans son presse-papiers à
  *  notre connaissance (copié par lui, ou annoncé par nous), pour ne pas le
  *  réannoncer à chaque Ctrl+V. */
-export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio }>();
+export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio }>();
 
 /** État d'un bureau enregistré pour sa pastille : `live` si l'une de ses
  *  sessions est connectée, `connecting` si l'une se connecte, rien sinon.
@@ -590,7 +596,18 @@ export async function openRdp(cible: RdpTarget) {
     // posé côté serveur avant la touche qui le colle. Trouvé par l'audit du
     // 7 septembre 2026 : sans geste explicite, le VNC envoyait le presse-papiers
     // du poste au serveur dès la connexion et à chaque focus (fuite).
-    if (estCollageVnc(e)) send([22]);
+    if (estCollageVnc(e)) {
+      // Au-delà de la borne du client VNC porté (16 Mio), le collage faisait
+      // tomber la session sans un mot (relecture adverse de #191) : on ne le
+      // demande pas, et on dit pourquoi.
+      const annonce = rdpSessions.get(id)?.texteAnnonce ?? "";
+      const taille = annonce.length * 3 <= COLLAGE_VNC_MAX ? 0 : new TextEncoder().encode(annonce).length;
+      if (taille > COLLAGE_VNC_MAX) {
+        notifyErreur(tTexte("vnc-collage-trop-long", { taille: humanSize(taille, langue()), max: humanSize(COLLAGE_VNC_MAX, langue()) }));
+      } else {
+        send([22]);
+      }
+    }
     // Pas de resynchronisation ici : le navigateur ne sait pas lire ces verrous
     // sous WebKitGTK, et renvoyer sa valeur éteindrait le pavé numérique du
     // distant dès la première frappe. Verr.Num est de toute façon transmise

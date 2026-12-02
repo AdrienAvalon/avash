@@ -457,18 +457,26 @@ réclamé au serveur — le processus RDP en est informé, pas seulement l'inter
 RFB 3.8 transporte le presse-papiers en Latin-1 (RFC 6143), mais la plupart des
 serveurs actuels y mettent de l'UTF-8 : lu octet par octet, « é » arrivait
 « Ã© ». Avash lit un `ServerCutText` en UTF-8 quand ses octets forment de
-l'UTF-8 valide avec au moins une séquence multi-octets, en Latin-1 sinon ;
-une fois l'UTF-8 vu, la session écrit aussi ses `ClientCutText` en UTF-8,
-jusque-là en Latin-1 (ce qui n'y tient pas devient « ? »). Les deux sens
-restent bornés à 16 Mio avant toute allocation ou tout envoi. Limites
-connues : un texte Latin-1 qui se trouve former de l'UTF-8 valide (« Ã© »)
-est relu à tort ; un serveur UTF-8 qui n'a encore rien envoyé d'accentué
-reçoit le premier collage accentué en Latin-1, que certains (rustvncserver,
-celui de la suite bout en bout) écartent sans rien dire. Le pseudo-encodage
-« Extended Clipboard » (UTF-8 compressé, négocié) réglerait ces deux cas pour
-les serveurs qui le connaissent ; il n'est pas implémenté : c'est un second
-parseur, compressé, sur une entrée non fiable, et aucun serveur de test ne
-le parle. Le décodage a sa cible de fuzz (`vnc_texte_coupe`).
+l'UTF-8 valide avec au moins une séquence multi-octets, ou quand leur seule
+faute est une séquence coupée à la fin après de l'UTF-8 (un serveur qui
+tronque à une borne d'octets ; la séquence coupée devient « � ») ; sinon en
+windows-1252, sur-ensemble du Latin-1 que parlent UltraVNC et TightVNC sous
+Windows (« ’ », « “ », « € », « – »). Une fois l'UTF-8 vu, la session écrit
+aussi ses `ClientCutText` en UTF-8 ; jusque-là en windows-1252, sauf un texte
+que 1252 ne sait pas écrire (un idéogramme), envoyé en UTF-8 plutôt
+qu'amputé : un serveur strictement Latin-1 en affichera les octets (« 漢 »
+devient « æ¼¢ »). Le texte reçu est borné à 16 Mio avant toute allocation ; un
+collage de plus de 16 Mio n'est pas envoyé : l'interface le dit, le processus
+l'écrit dans son journal, et la session continue (il la coupait sans un mot
+jusqu'à la relecture adverse du 2 décembre). Limites connues : un texte 1252
+qui se trouve former de l'UTF-8 valide (« Ã© ») est relu à tort ; un serveur
+UTF-8 qui n'a encore rien envoyé d'accentué reçoit le premier collage accentué
+en 1252, que certains (rustvncserver, celui de la suite bout en bout) écartent
+sans rien dire. Le pseudo-encodage « Extended Clipboard » (UTF-8 compressé,
+négocié) réglerait ces deux cas pour les serveurs qui le connaissent ; il n'est
+pas implémenté : c'est un second parseur, compressé, sur une entrée non
+fiable, et aucun serveur de test ne le parle. Le décodage a sa cible de fuzz
+(`vnc_texte_coupe`).
 
 ### Le journal des commandes : coupé par défaut, et ce qu'il garde
 
