@@ -346,12 +346,13 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
     // L'utilisateur a-t-il fermé l'onglet pendant la connexion ? `rdp_close` a
     // alors retiré et tué notre enfant : on ne prétend pas avoir ouvert une
     // session, et le front n'affiche pas d'erreur trompeuse.
-    if !est_le_notre(&state, id, pid) {
+    // Vérifié sous le verrou des enfants, au moment même d'inscrire le
+    // journal et l'état de sortie (voir `suivre_diagnostic`).
+    if !suivre_diagnostic(&state, id, pid, stderr)
+        || !suivre_sortie(&state, id, pid, &d.host, suite)
+    {
         return Err(CONNEXION_ANNULEE.into());
     }
-
-    suivre_diagnostic(&state, id, stderr);
-    suivre_sortie(&state, id, &d.host, suite);
     Ok(RdpConn { port, token })
 }
 
@@ -484,11 +485,6 @@ async fn lire_bureaux_bruts() -> Vec<RdpHost> {
     .unwrap_or_default()
 }
 
-/// L'enfant enregistré sous `id` est-il encore celui qu'on a lancé ?
-fn est_le_notre(state: &RdpStore, id: u64, pid: Option<u32>) -> bool {
-    state.inner.verrou().get(&id).is_some_and(|c| c.id() == pid)
-}
-
 /// Sortie en erreur d'une ouverture : tue NOTRE sidecar et rend le message, ou
 /// rend `CONNEXION_ANNULEE` si l'onglet a été fermé entre-temps.
 ///
@@ -527,11 +523,29 @@ async fn echec(state: &RdpStore, id: u64, pid: Option<u32>, msg: String) -> Stri
 /// diagnostic du nouveau et pouvaient en évincer les premières lignes. Le
 /// lecteur d'un sidecar remplacé écrit désormais dans un tampon que plus rien
 /// ne lit.
-fn suivre_diagnostic(state: &RdpStore, id: u64, flux: tokio::process::ChildStderr) {
+///
+/// Rend `false`, sans rien inscrire, si l'enfant enregistré sous `id` n'est
+/// plus le processus `pid` (onglet fermé, ou session remplacée entre-temps).
+/// La vérification et l'inscription se font sous le verrou des enfants
+/// (relecture adverse du 2 décembre 2026) : séparées, un `rdp_close` entre
+/// les deux laissait un journal inscrit pour un onglet fermé, que plus rien
+/// ne retirait.
+fn suivre_diagnostic(
+    state: &RdpStore,
+    id: u64,
+    pid: Option<u32>,
+    flux: tokio::process::ChildStderr,
+) -> bool {
     let journal = std::sync::Arc::new(Mutex::new(std::collections::VecDeque::new()));
-    state.journaux.verrou().insert(id, journal.clone());
     let fini = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    state.journaux_finis.verrou().insert(id, fini.clone());
+    {
+        let enfants = state.inner.verrou();
+        if enfants.get(&id).is_none_or(|c| c.id() != pid) {
+            return false;
+        }
+        state.journaux.verrou().insert(id, journal.clone());
+        state.journaux_finis.verrou().insert(id, fini.clone());
+    }
     tokio::spawn(async move {
         let mut sorties = BufReader::new(flux).lines();
         while let Ok(Some(l)) = sorties.next_line().await {
@@ -543,6 +557,7 @@ fn suivre_diagnostic(state: &RdpStore, id: u64, flux: tokio::process::ChildStder
         }
         fini.store(true, std::sync::atomic::Ordering::Release);
     });
+    true
 }
 
 /// Lit l'annonce « PORT JETON » que le sidecar imprime quand il est prêt.
@@ -681,13 +696,26 @@ fn expliquer_code_de_sortie(statut: std::process::ExitStatus) -> String {
 /// bout garde aussi le tube ouvert : libérée après l'annonce comme avant, la
 /// première écriture du sidecar y aurait échoué. Un état neuf par sidecar :
 /// celui d'un sidecar remplacé n'est plus lu (même règle que le journal,
-/// #163).
-fn suivre_sortie(state: &RdpStore, id: u64, hote: &str, mut lignes: SuiteSortie) {
+/// #163), et rien ne s'inscrit pour un onglet dont l'enfant n'est plus
+/// `pid` (vérifié sous le verrou des enfants, comme `suivre_diagnostic`).
+fn suivre_sortie(
+    state: &RdpStore,
+    id: u64,
+    pid: Option<u32>,
+    hote: &str,
+    mut lignes: SuiteSortie,
+) -> bool {
     let sortie = std::sync::Arc::new(Mutex::new(rdp_reception::Sortie {
         hote: hote.to_owned(),
         lot: None,
     }));
-    state.sorties.verrou().insert(id, sortie.clone());
+    {
+        let enfants = state.inner.verrou();
+        if enfants.get(&id).is_none_or(|c| c.id() != pid) {
+            return false;
+        }
+        state.sorties.verrou().insert(id, sortie.clone());
+    }
     tokio::spawn(async move {
         while let Ok(Some(l)) = lignes.next_line().await {
             if let Some(lot) = rdp_reception::lot_depuis_ligne(&l) {
@@ -695,6 +723,7 @@ fn suivre_sortie(state: &RdpStore, id: u64, hote: &str, mut lignes: SuiteSortie)
             }
         }
     });
+    true
 }
 
 /// Le lot en attente de l'onglet `id` et l'hôte de sa session.
@@ -2207,7 +2236,7 @@ mod tests_sidecar_factice {
                : > \"$D/premier\"\n\
                echo '5000 j'\n\
                echo 'Error: avant, de la première session' >&2\n\
-               ( while [ ! -e \"$D/second\" ]; do sleep 0.02; done; sleep 0.2;\n\
+               ( i=0; while [ ! -e \"$D/second\" ] && [ $i -lt 250 ]; do sleep 0.02; i=$((i+1)); done; sleep 0.2;\n\
                  echo 'Error: après, de la première session' >&2; : > \"$D/tard\" ) &\n\
                exec sleep 30\n\
              fi\n\
@@ -2233,6 +2262,8 @@ mod tests_sidecar_factice {
         ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
             .await
             .unwrap();
+        // Le sous-processus attend la seconde session au plus 250 tours de
+        // 20 ms : il ne survit pas au test si celui-ci échoue avant.
         // Attendre que l'ancien processus ait écrit sa ligne tardive, puis
         // laisser au lecteur le temps de la consommer.
         for _ in 0..100 {
@@ -2265,6 +2296,42 @@ mod tests_sidecar_factice {
             "lignes de l'ancien sidecar mêlées : {lu_final:?}"
         );
         rdp_close(app.state::<RdpStore>(), 1).unwrap();
+    }
+
+    /// Relecture adverse du 2 décembre 2026 (#163, suite) : la vérification
+    /// « l'enfant est-il toujours le nôtre ? » et l'inscription du journal
+    /// étaient deux temps séparés. Un `rdp_close` entre les deux laissait un
+    /// journal (et désormais un état de sortie) inscrit pour un onglet fermé,
+    /// que plus rien ne retirait. Un sidecar qui n'est pas celui de l'onglet
+    /// n'inscrit plus rien.
+    #[tokio::test]
+    async fn un_sidecar_qui_n_est_plus_celui_de_l_onglet_n_inscrit_pas_de_journal() {
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        let mut enfant = tokio::process::Command::new("sh")
+            .args(["-c", "exec sleep 5"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = enfant.id();
+        let stderr = enfant.stderr.take().unwrap();
+        let stdout = enfant.stdout.take().unwrap();
+        // L'onglet 1 a été fermé : aucun enfant enregistré sous cet id.
+        assert!(!super::suivre_diagnostic(&state, 1, pid, stderr));
+        assert!(!super::suivre_sortie(
+            &state,
+            1,
+            pid,
+            "h",
+            tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout))
+        ));
+        assert!(
+            state.journaux.lock().unwrap().is_empty() && state.sorties.lock().unwrap().is_empty(),
+            "journal inscrit pour un onglet fermé"
+        );
+        let _ = enfant.start_kill();
     }
 
     /// Audit de sécurité du 12 septembre 2026 (C-sidecar-1) : un enfant lâché
