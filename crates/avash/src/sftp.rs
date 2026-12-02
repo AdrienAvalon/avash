@@ -1397,6 +1397,21 @@ impl SftpHandle {
             .map_or(0, russh_sftp::protocol::FileAttributes::len);
         let deja = candidate.filter(|fin| *fin <= distant_len).unwrap_or(0);
         if refuser_ecrasement && deja == 0 && distant.is_some() {
+            // Ticket #160 (revue de `sftp.rs`, décembre 2026) : une carte qui
+            // promet plus d'octets que le distant n'en porte encore (fichier
+            // réécrit plus court côté serveur) était écartée en silence, et
+            // l'envoi tombait sur le refus générique ci-dessous : ni reprise ni
+            // relance, sans que rien dise pourquoi. La cause est nommée ; le
+            // distant reste intact, l'écraser reste le choix de l'utilisateur.
+            if let Some(fin) = candidate {
+                anyhow::bail!(
+                    "Le fichier distant « {remote} » a raccourci depuis l'envoi \
+                     interrompu ({distant_len} octets, la reprise en attendait {fin}) : \
+                     reprise impossible, et envoi refusé pour ne pas l'écraser. \
+                     Supprime-le ou renomme-le sur le serveur pour renvoyer le \
+                     fichier en entier."
+                );
+            }
             anyhow::bail!(
                 "Le fichier distant « {remote} » existe déjà : envoi refusé pour ne pas l'écraser."
             );
