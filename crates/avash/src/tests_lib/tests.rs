@@ -620,3 +620,55 @@ fn trois_fichiers_qui_s_incluent_par_motif_ne_figent_pas() {
     noms.sort_unstable();
     assert_eq!(noms, ["hote-a", "hote-b", "hote-c"], "chaque hôte une fois");
 }
+
+/// Ticket #145 (revue de `lib.rs`, session 1) : OpenSSH sépare le mot-clé de
+/// sa valeur par des blancs OU par un seul `=` entouré de blancs facultatifs
+/// (`strdelim` de `misc.c`, appelé par `process_config_line`). Le parseur ne
+/// découpait que sur le blanc : `HostName=exemple.com` devenait le mot-clé
+/// inconnu `hostname=exemple.com`, et l'hôte restait sans adresse ni
+/// utilisateur alors que `ssh prod` s'y connecte (vérifié par `ssh -G` sur
+/// OpenSSH 10.6p2 pour les quatre formes ci-dessous).
+#[test]
+fn la_forme_cle_egal_valeur_vaut_la_forme_a_espace() {
+    let reference = "Host prod\n  HostName exemple.com\n  User adrien\n  Port 2222\n  \
+                     IdentityFile ~/.ssh/prod\n  ProxyJump bastion\n";
+    // `SshHost` n'implémente pas `PartialEq` : on compare leur rendu `Debug`.
+    let attendu = format!("{:?}", parse_config_str(reference));
+    let attendu_resolu = format!("{:?}", resoudre_hote_dans(reference, "prod"));
+    assert!(attendu.contains("exemple.com"), "{attendu}");
+    for sep in ["=", " =", "= ", " = ", "\t=\t", " "] {
+        let cfg = format!(
+            "Host{sep}prod\n  HostName{sep}exemple.com\n  User{sep}adrien\n  Port{sep}2222\n  \
+             IdentityFile{sep}~/.ssh/prod\n  ProxyJump{sep}bastion\n"
+        );
+        assert_eq!(
+            format!("{:?}", parse_config_str(&cfg)),
+            attendu,
+            "séparateur {sep:?}"
+        );
+        assert_eq!(
+            format!("{:?}", resoudre_hote_dans(&cfg, "prod")),
+            attendu_resolu,
+            "séparateur {sep:?}"
+        );
+    }
+    // Un seul `=` est sauté, comme chez OpenSSH (`HostName==x` y donne
+    // l'adresse `=x`) : le second appartient à la valeur.
+    let double = parse_config_str("Host prod\n  HostName==x\n");
+    assert_eq!(double[0].hostname.as_deref(), Some("=x"));
+}
+
+/// Trouvé par cargo-fuzz (cible `config_ssh`, ticket #145) : depuis que le `=`
+/// séparateur est sauté, un alias ou une valeur qui COMMENCE par `=` (`Host a
+/// =b`, `HostName==x`) perdait ce `=` une fois réécrit par
+/// `render_host_block` puis relu.
+#[test]
+fn une_valeur_commencant_par_egal_survit_au_rendu() {
+    for h in parse_config_str("Host a =b\n  HostName==x\n  User ==u\n") {
+        let relu = parse_config_str(&render_host_block(&h));
+        assert_eq!(relu.len(), 1, "{h:?}");
+        assert_eq!(relu[0].alias, h.alias);
+        assert_eq!(relu[0].hostname.as_deref(), Some("=x"));
+        assert_eq!(relu[0].user.as_deref(), Some("=u"));
+    }
+}

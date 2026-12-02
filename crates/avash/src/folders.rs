@@ -290,9 +290,8 @@ fn alias_a_alias_multiples(content: &str) -> std::collections::HashSet<String> {
         // dans `set_host_folder_at` (bloc non mono-alias) et remplissaient
         // `recales`, faisant échouer tout le renommage sur un message accusant à
         // tort les droits de `~/.ssh/config`. On découpe donc comme les deux autres.
-        let Some((mot, reste)) = l.split_once(char::is_whitespace) else {
-            continue;
-        };
+        // Ticket #145 : `Host=x y` aussi, par le découpage commun.
+        let (mot, reste) = crate::decouper_directive(l);
         if !mot.eq_ignore_ascii_case("host") {
             continue;
         }

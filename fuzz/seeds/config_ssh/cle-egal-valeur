@@ -1,0 +1,10 @@
+# Ticket #145 : la forme OpenSSH `Clé=Valeur`, un seul `=` et des blancs facultatifs.
+Host=prod
+    HostName=exemple.com
+    User = adrien
+    Port =2222
+    ProxyJump= bastion
+    HostName==x
+
+Host	=	web
+    IdentityFile="~/.ssh/ma cle"
