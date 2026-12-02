@@ -229,9 +229,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Les traductions échappent leurs valeurs pour le HTML.** `t()` insérait
   ses variables telles quelles ; aucun appel n'était exploitable, mais un nom
   de fichier distant n'avait qu'un `innerHTML` à rejoindre. Les valeurs sont
-  désormais échappées par défaut, la variante brute `tTexte()` sert au texte
-  simple et au terminal, et une garde de `./check.sh` refuse l'une à la place
-  de l'autre (#192).
+  désormais échappées par défaut (et un `$&` ou `$'` dans une valeur reste du
+  texte), la variante brute `tTexte()` sert au texte simple et au terminal,
+  et une garde de `./check.sh` n'admet `t()` à variables que dans
+  l'expression même d'un puits HTML (#192).
 
 ## [0.18.2] - 2026-12-02
 

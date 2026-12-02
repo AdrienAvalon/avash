@@ -1,13 +1,21 @@
 // #192 (audit du 2 décembre 2026) : `t()` insérait ses variables sans les
 // échapper. Il les échappe désormais (`&`, `<`, `>`, `"`, `'`), et la variante
-// brute `tTexte()` sert à `textContent`, aux boîtes de dialogue et au
-// terminal, où le navigateur n'interprète rien. Cette garde refuse que la
-// variante brute nourrisse un puits HTML (`innerHTML`, `outerHTML`,
-// `insertAdjacentHTML`, `document.write`) : là, seul `t()` est permis.
+// brute `tTexte()` sert à `textContent`, aux boîtes de dialogue, aux
+// notifications et au terminal, où le navigateur n'interprète rien.
 //
-// Limite : la garde lit l'expression écrite dans le puits. Un `tTexte()`
-// rangé d'abord dans une variable puis passé à `innerHTML` lui échappe ;
-// c'est pourquoi le nom par défaut, `t()`, est le chemin sûr.
+// Deux règles, sur web/*.ts (hors tests) :
+// 1. liste blanche : un `t(…, {…})` (avec variables) n'est permis qu'À
+//    L'INTÉRIEUR de l'expression d'un puits HTML. Partout ailleurs (variable,
+//    `return`, `push`, `textContent`, `confirm`, presse-papiers…), ses valeurs
+//    échappées se liraient « a&amp;b » : c'est `tTexte()`. La relecture
+//    adverse a montré qu'une liste noire de puits de texte en oubliait (un
+//    `return`, un `push`, `createTextNode`, `dataset`…) ;
+// 2. `tTexte()` ne nourrit jamais un puits HTML écrit tel quel.
+//
+// Limite : un `tTexte()` rangé d'abord dans une variable puis passé à un
+// `innerHTML` échappe à la règle 2. C'est pourquoi le chemin par défaut,
+// `t()`, est le sûr, et pourquoi la règle 1 oblige à l'écrire dans le puits
+// même : un balisage composé à côté puis injecté ne passe plus.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -15,10 +23,14 @@ import { join } from "node:path";
 
 const WEB = new URL("../../web/", import.meta.url).pathname;
 
-/** L'expression qui suit `debut` jusqu'à la fin de l'instruction (`;` au
- *  niveau zéro) ou de l'appel ouvert (`)` qui le ferme), chaînes et gabarits
- *  (avec leurs `${}`) compris. */
-function expression(src, debut, dansUnAppel) {
+/**
+ * La fin de l'expression qui commence à `debut`, chaînes, gabarits (avec
+ * leurs `${}`) et commentaires de ligne compris :
+ * - "instruction" : au premier `;` de niveau zéro ;
+ * - "appel" : à la `)` qui ferme l'appel ouvert ;
+ * - "propriete" : à la `,` ou la `}` de niveau zéro (clé d'un objet).
+ */
+function finExpression(src, debut, mode) {
   let prof = 0;
   const pile = [];
   for (let i = debut; i < src.length; i++) {
@@ -36,117 +48,162 @@ function expression(src, debut, dansUnAppel) {
       i = k;
       continue;
     }
-    if (c === "/" && src[i + 1] === "/") { i = src.indexOf("\n", i); if (i < 0) break; continue; }
-    if (c === "`") pile.push("`");
-    else if (c === "{") pile.push("{");
-    else if (c === "}") { if (pile.length) pile.pop(); }
-    else if (c === "(" || c === "[") prof++;
-    else if (c === ")" || c === "]") {
-      if (prof === 0 && dansUnAppel && !pile.length) return src.slice(debut, i);
+    if (c === "/" && src[i + 1] === "/") { i = src.indexOf("\n", i); if (i < 0) return src.length; continue; }
+    if (c === "`") { pile.push("`"); continue; }
+    if (pile.length) {
+      if (c === "{") pile.push("{");
+      else if (c === "}") pile.pop();
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") prof++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (prof === 0) return i; // fin d'appel, d'objet ou de bloc englobant
       prof--;
-    } else if (c === ";" && prof === 0 && !pile.length) return src.slice(debut, i);
+    } else if (prof === 0 && (c === ";" || (mode === "propriete" && c === ","))) return i;
   }
-  return src.slice(debut);
+  return src.length;
 }
 
-/** Les puits HTML d'un source nourris par `tTexte(`, avec leur ligne. */
-export function fuitesHtml(src) {
-  const fuites = [];
-  const puits = /\.(?:innerHTML|outerHTML)\s*\+?=(?!=)|\.insertAdjacentHTML\s*\(|document\.write(?:ln)?\s*\(/g;
-  for (const m of src.matchAll(puits)) {
-    const expr = expression(src, m.index + m[0].length, m[0].endsWith("("));
-    if (/\btTexte\s*\(/.test(expr)) fuites.push(src.slice(0, m.index).split("\n").length);
+/** Les puits HTML : leur motif, et où finit l'expression qui les nourrit. */
+const PUITS = [
+  [/\.(?:innerHTML|outerHTML|srcdoc)\s*\+?=(?!=)/g, "instruction"],
+  [/\[\s*["'`](?:innerHTML|outerHTML|srcdoc)["'`]\s*\]\s*\+?=(?!=)/g, "instruction"],
+  [/(?<![\w.$])["']?(?:innerHTML|outerHTML|srcdoc)["']?\s*:(?!:)/g, "propriete"],
+  [/\.(?:insertAdjacentHTML|setHTMLUnsafe|parseFromString|createContextualFragment)\s*\(/g, "appel"],
+  [/\bdocument\.write(?:ln)?\s*\(/g, "appel"],
+];
+
+/** Les plages [début, fin[ des expressions qui nourrissent un puits HTML. */
+function plagesHtml(src) {
+  const plages = [];
+  for (const [motif, mode] of PUITS) {
+    for (const m of src.matchAll(motif)) {
+      const debut = m.index + m[0].length;
+      plages.push([debut, finExpression(src, debut, mode)]);
+    }
   }
-  return fuites;
+  return plages;
 }
 
-/** Les appels `t(` à variables (une virgule au niveau zéro) d'une expression. */
-function appelsTAVariables(expr) {
-  let n = 0;
-  for (const m of expr.matchAll(/(?<![\w.$])t\(/g)) {
-    const args = expression(expr, m.index + m[0].length, true);
-    if (virguleAuNiveauZero(args)) n++;
-  }
-  return n;
-}
-
-function virguleAuNiveauZero(args) {
+/** Un appel ouvert à `debut` (juste après sa parenthèse) a-t-il plusieurs
+ *  arguments ? */
+function aDesVariables(src, debut) {
+  const fin = finExpression(src, debut, "appel");
   let prof = 0;
   const pile = [];
-  for (let i = 0; i < args.length; i++) {
-    const c = args[i];
+  for (let i = debut; i < fin; i++) {
+    const c = src[i];
     const haut = pile[pile.length - 1];
     if (haut === "`") {
       if (c === "\\") i++;
       else if (c === "`") pile.pop();
-      else if (c === "$" && args[i + 1] === "{") { pile.push("${"); i++; }
+      else if (c === "$" && src[i + 1] === "{") { pile.push("${"); i++; }
       continue;
     }
     if (c === "\"" || c === "'") {
       let k = i + 1;
-      while (k < args.length && args[k] !== c) k += args[k] === "\\" ? 2 : 1;
+      while (k < fin && src[k] !== c) k += src[k] === "\\" ? 2 : 1;
       i = k;
       continue;
     }
-    if (c === "`") pile.push("`");
-    else if (c === "{") pile.push("{");
-    else if (c === "}") pile.pop();
-    else if (c === "(" || c === "[") prof++;
-    else if (c === ")" || c === "]") prof--;
-    else if (c === "," && prof === 0 && !pile.length) return true;
+    if (c === "`") { pile.push("`"); continue; }
+    if (pile.length) {
+      if (c === "{") pile.push("{");
+      else if (c === "}") pile.pop();
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") prof++;
+    else if (c === ")" || c === "]" || c === "}") prof--;
+    else if (c === "," && prof === 0) return true;
   }
   return false;
 }
 
-/** Les puits de TEXTE (rien n'y est interprété) nourris par `t(…, {…})` :
- *  les valeurs y apparaîtraient échappées, « a&amp;b » à l'écran. C'est la
- *  preuve, côté source, que la bascule de `t()` ne change rien de visible. */
-export function doublesEchappements(src) {
-  const fuites = [];
-  const puits = /\.(?:textContent|innerText|nodeValue|title|placeholder|value)\s*\+?=(?!=)|\b(?:setAttribute|notify|notifyErreur|askConfirm|askPassword|askText|markClosed|montrerConnexion|nettoyerPourTerminal|libelleSur)\s*\(|\.write(?:ln)?\s*\(/g;
-  for (const m of src.matchAll(puits)) {
-    const expr = expression(src, m.index + m[0].length, m[0].endsWith("("));
-    if (appelsTAVariables(expr) > 0) fuites.push(src.slice(0, m.index).split("\n").length);
+const ligneDe = (src, i) => src.slice(0, i).split("\n").length;
+const dedans = (plages, i) => plages.some(([a, b]) => i >= a && i < b);
+
+/** Règle 1 : les `t(…, {…})` hors de toute expression de puits HTML. */
+export function tHorsHtml(src) {
+  const plages = plagesHtml(src);
+  const fautes = [];
+  for (const m of src.matchAll(/(?<![\w.$])t\(/g)) {
+    if (aDesVariables(src, m.index + m[0].length) && !dedans(plages, m.index)) fautes.push(ligneDe(src, m.index));
   }
-  return fuites;
+  return fautes;
 }
 
-test("aucun puits de texte ne reçoit une traduction échappée pour le HTML", () => {
-  const fautifs = [];
-  for (const f of readdirSync(WEB).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && !n.endsWith(".d.ts"))) {
-    for (const ligne of doublesEchappements(readFileSync(join(WEB, f), "utf8"))) fautifs.push(`web/${f}:${ligne}`);
-  }
-  assert.deepEqual(fautifs, [], `t() à variables dans un puits de texte (utiliser tTexte()) :\n${fautifs.join("\n")}`);
+/** Règle 2 : les `tTexte(` écrits dans l'expression d'un puits HTML. */
+export function tTexteDansHtml(src) {
+  const plages = plagesHtml(src);
+  return [...src.matchAll(/(?<![\w.$])tTexte\(/g)].filter((m) => dedans(plages, m.index)).map((m) => ligneDe(src, m.index));
+}
+
+function sourcesDuFront() {
+  return readdirSync(WEB)
+    .filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && !n.endsWith(".d.ts") && n !== "i18n.ts")
+    .map((n) => [n, readFileSync(join(WEB, n), "utf8")]);
+}
+
+test("règle 1 : t() à variables n'apparaît que dans l'expression d'un puits HTML", () => {
+  const fautifs = sourcesDuFront().flatMap(([f, src]) => tHorsHtml(src).map((l) => `web/${f}:${l}`));
+  assert.deepEqual(fautifs, [], `t() à variables hors d'un puits HTML (utiliser tTexte()) :\n${fautifs.join("\n")}`);
 });
 
-test("la garde du double échappement voit t() à variables, pas t() sans variable ni tTexte()", () => {
-  assert.deepEqual(doublesEchappements('el.textContent = t("x", { nom });'), [1]);
-  assert.deepEqual(doublesEchappements('notify(\n  t(n > 1 ? "a" : "b", { n }),\n  "info");'), [1]);
-  assert.deepEqual(doublesEchappements('term.write(`\\x1b[90m${t("x", { e })}\\x1b[0m`);'), [1]);
-  assert.deepEqual(doublesEchappements('el.textContent = t("x");'), []);
-  assert.deepEqual(doublesEchappements('el.textContent = tTexte("x", { nom });'), []);
-  assert.deepEqual(doublesEchappements('el.title = f(t("x"), 2);'), []);
-});
-
-test("aucun puits HTML du front n'est nourri par la variante brute tTexte()", () => {
-  const fautifs = [];
-  for (const f of readdirSync(WEB).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && !n.endsWith(".d.ts"))) {
-    for (const ligne of fuitesHtml(readFileSync(join(WEB, f), "utf8"))) fautifs.push(`web/${f}:${ligne}`);
-  }
+test("règle 2 : aucun puits HTML n'est nourri par tTexte()", () => {
+  const fautifs = sourcesDuFront().flatMap(([f, src]) => tTexteDansHtml(src).map((l) => `web/${f}:${l}`));
   assert.deepEqual(fautifs, [], `tTexte() dans un puits HTML (utiliser t(), qui échappe) :\n${fautifs.join("\n")}`);
 });
 
-test("la garde voit la variante brute dans un gabarit, une concaténation, un appel", () => {
-  assert.deepEqual(fuitesHtml('el.innerHTML = `<p>${tTexte("x", { nom })}</p>`;'), [1]);
-  assert.deepEqual(fuitesHtml('el.innerHTML =\n  "<p>" +\n  tTexte("x", { nom }) + "</p>";'), [1]);
-  assert.deepEqual(fuitesHtml('a;\nel.insertAdjacentHTML("beforeend", `<i>${tTexte("x", { n })}</i>`);'), [2]);
-  assert.deepEqual(fuitesHtml('el.outerHTML += tTexte("x", { n });'), [1]);
-  assert.deepEqual(fuitesHtml('el.innerHTML = `<p>${cond ? `<b>${tTexte("x", { n })}</b>` : ""}</p>`;'), [1]);
+test("la liste blanche refuse t() à variables partout hors d'un puits HTML (cas de la relecture)", () => {
+  for (const src of [
+    'el.textContent = t("x", { n });',
+    'el.appendChild(document.createTextNode(t("x", { n })));',
+    'el.append(t("x", { n }));',
+    'el.ariaLabel = t("x", { n });',
+    'const m = t("x", { n }); el.textContent = m;',
+    'function f() { return t("x", { n }); }',
+    'parties.push(t("x", { n })); el.textContent = parties.join(" ");',
+    'confirm(t("x", { n }));',
+    'invoke("dialogue", { message: t("x", { n }) });',
+    'navigator.clipboard.writeText(t("x", { n }));',
+    'new Option(t("x", { n }));',
+    'opt.label = t("x", { n });',
+    'document.title = t("x", { n });',
+    'el.dataset.tip = t("x", { n });',
+    'notify(\n  t(n > 1 ? "a" : "b", { n }),\n  "info");',
+    'el.innerHTML = "";\nautre.textContent = t("x", { n });',
+    'const html = `<p>${t("x", { n })}</p>`;\nel.innerHTML = html;',
+  ]) assert.equal(tHorsHtml(src).length, 1, `non vu : ${src}`);
 });
 
-test("la garde laisse passer t(), textContent et une instruction voisine", () => {
-  assert.deepEqual(fuitesHtml('el.innerHTML = `<p>${t("x", { nom })}</p>`;'), []);
-  assert.deepEqual(fuitesHtml('el.textContent = tTexte("x", { nom });'), []);
-  assert.deepEqual(fuitesHtml('el.innerHTML = "";\nautre.textContent = tTexte("x", { n });'), []);
-  assert.deepEqual(fuitesHtml('if (el.innerHTML === tTexte("x", { n })) {}'), []);
+test("la liste blanche laisse passer t() dans un puits HTML, et t() sans variable partout", () => {
+  for (const src of [
+    'el.innerHTML = `<p>${t("x", { nom })}</p>`;',
+    'el.innerHTML =\n  "<p>" +\n  t("x", { nom }) + "</p>";',
+    'el.insertAdjacentHTML("beforeend", `<i>${t("x", { n })}</i>`);',
+    'el["innerHTML"] = t("x", { n });',
+    'Object.assign(el, { innerHTML: t("x", { n }), title: "a" });',
+    'f.srcdoc = t("x", { n });',
+    'el.setHTMLUnsafe(t("x", { n }));',
+    'new DOMParser().parseFromString(t("x", { n }), "text/html");',
+    'el.innerHTML = `<p>${c ? `<b>${t("x", { n })}</b>` : ""}</p>`;',
+    'el.textContent = t("x");',
+    'el.title = f(t("x"), 2);',
+  ]) assert.deepEqual(tHorsHtml(src), [], `refusé à tort : ${src}`);
+});
+
+test("la règle 2 voit tTexte() dans chaque forme de puits HTML", () => {
+  for (const src of [
+    'el.innerHTML = `<p>${tTexte("x", { nom })}</p>`;',
+    'el.innerHTML = s.replace(/x/g, "") + tTexte("x", { n });',
+    'el["innerHTML"] = tTexte("x", { n });',
+    'Object.assign(el, { innerHTML: tTexte("x", { n }) });',
+    'new DOMParser().parseFromString(tTexte("x", { n }), "text/html");',
+    'f.srcdoc = tTexte("x", { n });',
+    'el.setHTMLUnsafe(tTexte("x", { n }));',
+    'el.outerHTML += tTexte("x", { n });',
+    'document.write(tTexte("x", { n }));',
+  ]) assert.equal(tTexteDansHtml(src).length, 1, `non vu : ${src}`);
+  assert.deepEqual(tTexteDansHtml('el.textContent = tTexte("x", { n });'), []);
+  assert.deepEqual(tTexteDansHtml('if (el.innerHTML === tTexte("x", { n })) {}'), []);
 });

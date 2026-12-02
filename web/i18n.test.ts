@@ -75,6 +75,16 @@ describe("t()", () => {
     delete FR["fichier"];
   });
 
+  it("une valeur garde ses « $ » : ni $&, ni $', ni $$ ne sont interprétés (#192, relecture)", () => {
+    // `replaceAll(motif, chaîne)` lit les motifs spéciaux de la chaîne de
+    // remplacement : « $' » recopiait la suite du texte traduit dans la valeur,
+    // et donc, dans t(), du balisage du dictionnaire hors échappement.
+    FR["fichier"] = "<b>{a}</b> {b}";
+    expect(t("fichier", { a: "$'", b: "zz" })).toBe("<b>$'</b> zz".replace("'", "&#39;"));
+    expect(tTexte("fichier", { a: "x$&y", b: "$$" })).toBe("<b>x$&y</b> $$");
+    delete FR["fichier"];
+  });
+
   it("tTexte() rend les valeurs telles quelles, pour textContent et le terminal (#192)", () => {
     // Le texte brut ne doit pas montrer « &amp; » à l'écran : il sert là où le
     // navigateur n'interprète rien.

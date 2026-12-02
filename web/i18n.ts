@@ -1531,17 +1531,26 @@ export function setLangue(l: Langue): void {
   appliquerLangue();
 }
 
-/** Traduit une clé, en remplaçant `{nom}` par les valeurs données. Une clé
- *  absente du dictionnaire courant retombe sur le français, puis sur la clé
- *  elle-même : un oubli se voit, il ne casse rien. */
 /** Les cinq caractères actifs du HTML, échappés pour un contenu comme pour
  *  un attribut entre guillemets. Recopié de `escapeHtml` (filters.ts) : ce
  *  module n'importe rien. */
 const ECHAPPEMENTS: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
+/** Traduit une clé, en remplaçant `{nom}` par les valeurs données, passées
+ *  par `valeur` (échappement ou rien). Une clé absente du dictionnaire courant
+ *  retombe sur le français, puis sur la clé elle-même : un oubli se voit, il
+ *  ne casse rien. Le remplacement passe par une fonction : une chaîne de
+ *  remplacement interpréterait `$&`, `$'` ou `$$` venus de la valeur
+ *  (relecture adverse de #192 : « $' » recopiait la suite du texte traduit,
+ *  balisage compris, hors échappement). */
 function traduire(cle: string, vars: Record<string, string | number> | undefined, valeur: (v: string) => string): string {
   let s = DICOS[courante][cle] ?? FR[cle] ?? cle;
-  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, valeur(String(v)));
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      const remplacement = valeur(String(v));
+      s = s.replaceAll(`{${k}}`, () => remplacement);
+    }
+  }
   return s;
 }
 

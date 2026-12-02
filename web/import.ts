@@ -59,13 +59,12 @@ function rendre(bilan: Bilan) {
     const cible = `${c.host.user ? c.host.user + "@" : ""}${c.host.hostname ?? "?"}:${port}`;
     const dossier = c.host.folder ? ` · ${t("import-dossier")} ${escapeHtml(c.host.folder)}` : "";
     const cle = c.host.identity_file ? ` · ${t("import-cle")} ${escapeHtml(c.host.identity_file)}` : "";
-    const doublon = c.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: c.doublon })}</div>` : "";
     const remarques = c.remarques.map((r) => `<div class="import-remarque">${escapeHtml(r)}</div>`).join("");
     row.innerHTML = `
       <input type="checkbox" id="import-c-${i}" ${c.doublon ? "" : "checked"} aria-label="${escapeHtml(t("importer"))} ${escapeHtml(c.nom_origine)}" />
       <label class="import-alias" for="import-c-${i}"><input type="text" value="${escapeHtml(c.host.alias)}" aria-label="Alias" spellcheck="false" /><span class="import-source">${c.source === "putty" ? "PuTTY" : "MobaXterm"}</span></label>
       <div class="import-detail">${escapeHtml(c.nom_origine)} → ${escapeHtml(cible)}${dossier}${cle}</div>
-      ${doublon}${remarques}`;
+      ${c.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: c.doublon })}</div>` : ""}${remarques}`;
     l.appendChild(row);
   });
   bureaux.forEach((b, i) => {
@@ -74,12 +73,11 @@ function rendre(bilan: Bilan) {
     row.dataset.bureau = b.name;
     const cible = `${b.user ? b.user + "@" : ""}${b.host}:${b.port}`;
     const dossier = b.folder ? ` · ${t("import-dossier")} ${escapeHtml(b.folder)}` : "";
-    const doublon = b.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: b.doublon })}</div>` : "";
     row.innerHTML = `
       <input type="checkbox" id="import-b-${i}" ${b.doublon ? "" : "checked"} aria-label="${escapeHtml(t("importer"))} ${escapeHtml(b.nom_origine)}" />
       <label class="import-alias" for="import-b-${i}"><input type="text" value="${escapeHtml(b.name)}" aria-label="${escapeHtml(t("nom"))}" spellcheck="false" /><span class="import-source">RDP · ${b.source === "putty" ? "PuTTY" : "MobaXterm"}</span></label>
       <div class="import-detail">${escapeHtml(b.nom_origine)} → ${escapeHtml(cible)}${dossier}</div>
-      ${doublon}`;
+      ${b.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: b.doublon })}</div>` : ""}`;
     l.appendChild(row);
   });
   const bilanEl = $("import-bilan");

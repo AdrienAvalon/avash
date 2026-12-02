@@ -1257,10 +1257,14 @@ un message venu d'un serveur peut rejoindre un `innerHTML` par ce chemin sans
 y devenir du balisage (#192, durcissement préventif du 2 décembre 2026 : aucun
 appel n'était exploitable). Là où rien n'est interprété (`textContent`, boîtes
 de dialogue, notifications, terminal), `tTexte()` rend les valeurs brutes,
-pour qu'un « & » ne s'affiche pas « &amp; ». Une garde de `./check.sh`
-(`scripts/tests/i18n-html-echappe.test.mjs`) refuse `tTexte()` dans un puits
-HTML et `t()` à variables dans un puits de texte ; elle lit l'expression écrite
-dans le puits, pas une valeur rangée d'abord dans une variable.
+pour qu'un « & » ne s'affiche pas « &amp; ». Les valeurs passent par une
+fonction de remplacement : `$&`, `$'` ou `$$` dans une valeur restent du texte.
+Une garde de `./check.sh` (`scripts/tests/i18n-html-echappe.test.mjs`) tient
+une liste blanche : un `t()` à variables n'est permis que dans l'expression
+même d'un puits HTML (`innerHTML`, `outerHTML`, `srcdoc`, `insertAdjacentHTML`,
+`setHTMLUnsafe`, `parseFromString`, `document.write`, sous toutes leurs
+formes d'écriture), et `tTexte()` n'y paraît jamais. Limite : un `tTexte()`
+rangé d'abord dans une variable puis injecté échappe à la seconde règle.
 
 ### Protection contre l'injection dans `~/.ssh/config`
 
