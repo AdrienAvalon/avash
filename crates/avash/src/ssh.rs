@@ -1098,30 +1098,86 @@ impl russh::client::Handler for AvashAuth {
         reply: russh::client::ChannelOpenHandle,
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
-        let dest = self.forwards.verrou().get(&connected_port).cloned();
-        let Some(target) = dest else {
+        let (dest, port_zero_en_cours) = {
+            let f = self.forwards.verrou();
+            (f.get(&connected_port).cloned(), f.contains_key(&0))
+        };
+        if let Some(target) = dest {
+            // On accepte AVANT de joindre la destination : le serveur attend une
+            // reponse rapide, et un echec local ferme simplement le canal.
+            reply.accept().await;
+            tokio::spawn(relayer_vers_le_poste(channel, target));
+            return Ok(());
+        }
+        if !port_zero_en_cours {
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
-        };
-        // On accepte AVANT de joindre la destination : le serveur attend une
-        // reponse rapide, et un echec local ferme simplement le canal.
-        reply.accept().await;
+        }
+        // Ticket #153 (revue de `ssh.rs`, décembre 2026) : une demande d'écoute
+        // en port 0 est en vol, et le serveur, qui écoute déjà, peut nous
+        // envoyer une connexion avant que sa réponse (le port alloué) n'ait été
+        // enregistrée par `remote_forward`. On attend donc, dans une tâche (le
+        // gestionnaire tourne dans la boucle de la session, celle-là même qui
+        // doit livrer la réponse), que ce port soit enregistré. La garde ne
+        // change pas : on ne relaie que vers une destination enregistrée, et
+        // tout autre port est refusé dès que la demande en vol est tranchée.
+        let forwards = self.forwards.clone();
         tokio::spawn(async move {
-            let Ok(mut local) =
-                tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await
-            else {
-                let _ = channel.close().await;
-                return;
-            };
-            let mut remote = channel.into_stream();
-            // En `-R`, le client est chez le serveur : le poste est la
-            // destination. Le relais garde le canal lu (FI-1).
-            if target.counters.relay(&mut local, &mut remote, false).await == FinRelais::ClientMuet
-            {
-                tracing::warn!("{MESSAGE_CLIENT_MUET}");
+            match attendre_port_alloue(&forwards, connected_port).await {
+                Some(target) => {
+                    reply.accept().await;
+                    relayer_vers_le_poste(channel, target).await;
+                }
+                None => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
             }
         });
         Ok(())
+    }
+}
+
+/// Le plus long qu'une connexion arrivée sur un port alloué attend que
+/// `remote_forward` l'enregistre (ticket #153). La réponse du serveur suit de
+/// près sa connexion : quelques millisecondes en pratique.
+const ATTENTE_PORT_ALLOUE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// La destination enregistrée pour `port` dès qu'elle l'est, tant qu'une
+/// demande d'écoute en port 0 est en vol (clé 0 de la table) et au plus
+/// [`ATTENTE_PORT_ALLOUE`]. `None` quand la demande est tranchée sans ce port,
+/// ou à l'échéance.
+async fn attendre_port_alloue(forwards: &RemoteForwards, port: u32) -> Option<Arc<RemoteTarget>> {
+    let echeance = tokio::time::Instant::now() + ATTENTE_PORT_ALLOUE;
+    loop {
+        {
+            let f = forwards.verrou();
+            if let Some(target) = f.get(&port) {
+                return Some(target.clone());
+            }
+            if !f.contains_key(&0) {
+                return None;
+            }
+        }
+        if tokio::time::Instant::now() >= echeance {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+/// Relaie un canal `forwarded-tcpip` accepté vers sa destination sur le poste.
+async fn relayer_vers_le_poste(
+    channel: russh::Channel<russh::client::Msg>,
+    target: Arc<RemoteTarget>,
+) {
+    let Ok(mut local) = tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await
+    else {
+        let _ = channel.close().await;
+        return;
+    };
+    let mut remote = channel.into_stream();
+    // En `-R`, le client est chez le serveur : le poste est la
+    // destination. Le relais garde le canal lu (FI-1).
+    if target.counters.relay(&mut local, &mut remote, false).await == FinRelais::ClientMuet {
+        tracing::warn!("{MESSAGE_CLIENT_MUET}");
     }
 }
 
@@ -2313,11 +2369,19 @@ impl AvashSession {
             counters,
         });
         self.forwards.verrou().insert(u32::from(port), dest.clone());
-        let bound = self
-            .session
-            .tcpip_forward(bind_addr, u32::from(port))
-            .await
-            .with_context(|| format!("Le serveur refuse d'écouter sur {bind_addr}:{port}"))?;
+        let demande = self.session.tcpip_forward(bind_addr, u32::from(port)).await;
+        let bound = match demande {
+            Ok(b) => b,
+            Err(e) => {
+                // Refusée : l'entrée posée d'avance ne doit pas survivre. En
+                // port 0, elle ferait attendre pour rien toute connexion
+                // inconnue (ticket #153).
+                self.forwards.verrou().remove(&u32::from(port));
+                return Err(e).with_context(|| {
+                    format!("Le serveur refuse d'écouter sur {bind_addr}:{port}")
+                });
+            }
+        };
         // Port 0 : le serveur a choisi, on retient le vrai numero.
         let bound = if port == 0 && bound != 0 {
             let mut f = self.forwards.verrou();
