@@ -215,6 +215,7 @@ mod codec;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod presse_papiers;
 
 pub use client::connector::TlsUpgrader;
 pub use client::VncClient;

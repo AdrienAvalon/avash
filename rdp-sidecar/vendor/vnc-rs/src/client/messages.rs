@@ -8,7 +8,9 @@ pub(super) enum ClientMsg {
     FramebufferUpdateRequest(Rect, u8),
     KeyEvent(u32, bool),
     PointerEvent(u16, u16, u8),
-    ClientCutText(String),
+    /// Le texte, et s'il part en UTF-8 (le serveur l'a montré) plutôt qu'en
+    /// Latin-1 : voir `crate::presse_papiers`.
+    ClientCutText(String, bool),
 }
 
 impl ClientMsg {
@@ -101,7 +103,7 @@ impl ClientMsg {
                 writer.write_all(&payload).await?;
                 Ok(())
             }
-            ClientMsg::ClientCutText(s) => {
+            ClientMsg::ClientCutText(s, utf8) => {
                 //   +--------------+--------------+--------------+
                 //   | No. of bytes | Type [Value] | Description  |
                 //   +--------------+--------------+--------------+
@@ -110,14 +112,18 @@ impl ClientMsg {
                 //   | 4            | U32          | length       |
                 //   | length       | U8 array     | text         |
                 //   +--------------+--------------+--------------+
-                // Le texte voyage en Latin-1 (RFC 6143, 7.5.6), un octet par
-                // caractère : les octets UTF-8 envoyés tels quels arrivaient
-                // doublés pour tout ce qui dépasse l'ASCII (« é » devenait
-                // « Ã© »). Ce qui n'a pas de place en Latin-1 devient « ? ».
-                let octets: Vec<u8> = s
-                    .chars()
-                    .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
-                    .collect();
+                // Latin-1 (RFC 6143, 7.5.6) tant que le serveur n'a pas montré
+                // qu'il parle UTF-8, puis UTF-8 (#191, voir
+                // `crate::presse_papiers`). Borné comme le texte reçu : un
+                // collage démesuré ne part pas.
+                let octets = crate::presse_papiers::encoder_texte_coupe(&s, utf8);
+                if octets.len() > crate::codec::TEXTE_MAX {
+                    return Err(VncError::General(format!(
+                        "texte du presse-papiers de {} octets, plus que la borne de {}",
+                        octets.len(),
+                        crate::codec::TEXTE_MAX
+                    )));
+                }
                 let mut payload = vec![6_u8, 0, 0, 0];
                 payload.write_u32(octets.len() as u32).await?;
                 payload.write_all(&octets).await?;
@@ -133,7 +139,8 @@ pub(super) enum ServerMsg {
     FramebufferUpdate(u16),
     // SetColorMapEntries,
     Bell,
-    ServerCutText(String),
+    /// Les octets bruts : leur codage se décide dans `crate::presse_papiers`.
+    ServerCutText(Vec<u8>),
 }
 
 impl ServerMsg {
@@ -200,10 +207,9 @@ impl ServerMsg {
                 // était bien trop large pour un presse-papiers.
                 let mut buffer_str = crate::codec::tampon_texte(len as usize)?;
                 reader.read_exact(&mut buffer_str).await?;
-                // Latin-1, un octet par caractère (voir ClientCutText).
-                Ok(Self::ServerCutText(
-                    buffer_str.iter().map(|&o| char::from(o)).collect(),
-                ))
+                // Le codage (Latin-1 ou UTF-8) se décide à la lecture de
+                // l'événement, qui sait aussi en tenir compte pour l'envoi.
+                Ok(Self::ServerCutText(buffer_str))
             }
             _ => Err(VncError::WrongServerMessage),
         }

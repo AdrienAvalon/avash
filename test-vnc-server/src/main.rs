@@ -7,14 +7,15 @@
 //! Le bureau : moitié gauche rouge, moitié droite bleue. Puis :
 //! - la touche « g » (keysym 0x67) repeint tout en vert ;
 //! - un clic gauche pose un carré magenta de 40 pixels à l'endroit du clic ;
-//! - un texte ASCII collé par le client revient sur son presse-papiers,
-//!   précédé de « recu: ». L'aller-retour se limite à l'ASCII : le serveur
-//!   rustvncserver code le fil en UTF-8 alors que le client d'avash le lit en
-//!   Latin-1 (RFC 6143), si bien qu'un caractère hors ASCII repartirait doublé
-//!   (« é » relu « Ã© ») ; le préfixe est « recu: » sans cédille pour que le
-//!   texte ASCII revienne verbatim. Aucun scénario bout en bout ne colle
-//!   encore de texte : c'est une capacité offerte au scénario, pas un chemin
-//!   déjà couvert.
+//! - un texte collé par le client revient sur son presse-papiers, précédé
+//!   de « recu: ». rustvncserver code le fil en UTF-8 et jette tout texte
+//!   reçu qui n'en est pas. Depuis #191 (2 décembre 2026), le client d'avash
+//!   relit en UTF-8 un texte qui en forme (avec au moins un caractère hors
+//!   ASCII), mais n'écrit en UTF-8 qu'après en avoir reçu : un premier collage
+//!   accentué part en Latin-1 (RFC 6143) et ce serveur l'ignore. Le préfixe
+//!   reste « recu: » sans cédille. Aucun scénario bout en bout ne colle encore
+//!   de texte : c'est une capacité offerte au scénario, pas un chemin déjà
+//!   couvert.
 //!
 //! Chaque entrée est aussi écrite sur la sortie standard, une ligne par
 //! événement, pour que le scénario lise ce que le serveur a compris (le
@@ -82,11 +83,10 @@ fn bureau(largeur: u16, hauteur: u16) -> Vec<u8> {
 /// Trouvé par l'audit du 8 septembre 2026 : l'en-tête promettait l'aller-retour
 /// du presse-papiers pour « un texte » quelconque, mais seul l'ASCII tient, et
 /// même le préfixe devait devenir ASCII. `send_cut_text_to_all` code la chaîne
-/// en UTF-8 (rustvncserver) là où le client porté d'avash lit le fil en Latin-1
-/// (RFC 6143) : tout octet hors ASCII repart doublé (« é » relu « Ã© »), et le
-/// préfixe « reçu: » d'origine arrivait déjà « reÃ§u: ». Préfixe « recu: » sans
-/// cédille pour que le texte ASCII revienne verbatim ; extrait en fonction pour
-/// être testable.
+/// en UTF-8 (rustvncserver) là où le client porté d'avash lisait le fil en
+/// Latin-1 (RFC 6143) : tout octet hors ASCII repartait doublé (« é » relu
+/// « Ã© »). Le client relit désormais l'UTF-8 (#191) ; le préfixe reste
+/// « recu: » sans cédille. Extrait en fonction pour être testable.
 #[must_use]
 fn echo_presse_papiers(texte: &str) -> String {
     format!("recu:{texte}")
@@ -199,11 +199,17 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::{bureau, carre, echo_presse_papiers};
 
-    /// Ce que le client, qui lit le fil en Latin-1 (RFC 6143), reposerait dans
-    /// son presse-papiers à partir des octets envoyés par le serveur : un
-    /// caractère par octet, comme le fait le client porté (messages.rs).
-    fn relu_en_latin1(echo: &str) -> String {
-        echo.as_bytes().iter().map(|&o| char::from(o)).collect()
+    /// Ce que le client porté reposerait dans son presse-papiers à partir des
+    /// octets envoyés par le serveur (`vnc::presse_papiers`, #191) : UTF-8 si
+    /// les octets en forment avec au moins un caractère hors ASCII, sinon
+    /// Latin-1, un caractère par octet. Recopié ici : ce serveur ne dépend pas
+    /// du client.
+    fn relu_par_le_client(echo: &str) -> String {
+        let octets = echo.as_bytes();
+        match std::str::from_utf8(octets) {
+            Ok(t) if !octets.is_ascii() => t.to_owned(),
+            _ => octets.iter().map(|&o| char::from(o)).collect(),
+        }
     }
 
     /// Un texte ASCII fait l'aller-retour verbatim (« abc » -> « recu:abc ») :
@@ -215,19 +221,16 @@ mod tests {
     fn l_echo_ascii_revient_verbatim_au_client_latin1() {
         let echo = echo_presse_papiers("abc");
         assert_eq!(echo, "recu:abc");
-        assert_eq!(relu_en_latin1(&echo), "recu:abc");
+        assert_eq!(relu_par_le_client(&echo), "recu:abc");
     }
 
-    /// Au-delà de l'ASCII, l'aller-retour ne tient pas : l'écho part en UTF-8
-    /// et le client Latin-1 le relit doublé. Ce test verrouille la limite
-    /// documentée dans l'en-tête ; s'il devenait possible de préserver le
-    /// non-ASCII, il faudra corriger l'en-tête.
+    /// Au-delà de l'ASCII, l'écho part en UTF-8 (0xC3 0xA9 pour « é ») : le
+    /// client le relisait « Ã© » avant #191, il le relit désormais intact.
     #[test]
-    fn l_echo_non_ascii_ne_survit_pas_au_client_latin1() {
+    fn l_echo_non_ascii_revient_intact_au_client() {
         let echo = echo_presse_papiers("é");
         assert_eq!(echo, "recu:é");
-        // « é » (U+00E9) part en deux octets UTF-8 (0xC3 0xA9), relus « Ã© ».
-        assert_eq!(relu_en_latin1(&echo), "recu:Ã©");
+        assert_eq!(relu_par_le_client(&echo), "recu:é");
     }
 
     #[test]

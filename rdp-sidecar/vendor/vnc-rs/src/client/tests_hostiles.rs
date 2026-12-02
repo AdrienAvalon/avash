@@ -843,3 +843,95 @@ async fn un_texte_du_presse_papiers_demesure_est_refuse_avant_toute_allocation()
         }
     }
 }
+
+/// Un serveur scénarisé qui garde son côté ouvert et rend, à la demande, tout
+/// ce que le client lui a écrit.
+fn serveur_attentif(script: Vec<u8>) -> (DuplexStream, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+    let (client, mut serveur) = duplex(1 << 16);
+    let (rendre, recu) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        serveur.write_all(&script).await.unwrap();
+        let mut lu = Vec::new();
+        let mut tampon = [0u8; 4096];
+        // Tout ce qui arrive en une seconde de silence au plus.
+        while let Ok(Ok(n)) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            tokio::io::AsyncReadExt::read(&mut serveur, &mut tampon),
+        )
+        .await
+        {
+            if n == 0 {
+                break;
+            }
+            lu.extend_from_slice(&tampon[..n]);
+        }
+        let _ = rendre.send(lu);
+    });
+    (client, recu)
+}
+
+/// Le `ClientCutText` (type 6) que le client a écrit, s'il y en a un.
+fn texte_coupe_ecrit(flux: &[u8]) -> Option<Vec<u8>> {
+    let debut = flux.windows(4).position(|f| f == [6, 0, 0, 0])?;
+    let longueur = u32::from_be_bytes(flux[debut + 4..debut + 8].try_into().ok()?) as usize;
+    flux.get(debut + 8..debut + 8 + longueur).map(<[u8]>::to_vec)
+}
+
+/// Le texte du presse-papiers distant attendu dans la file des événements.
+async fn texte_recu(evenements: &mut tokio::sync::mpsc::Receiver<VncEvent>) -> String {
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), evenements.recv()).await {
+            Ok(Some(VncEvent::Text(t))) => return t,
+            Ok(Some(VncEvent::Error(m))) => panic!("erreur au lieu du texte : {m}"),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => panic!("aucun texte de presse-papiers"),
+        }
+    }
+}
+
+/// #191 (audit du 2 décembre 2026) : rustvncserver, le serveur de la suite
+/// bout en bout, écrit son presse-papiers en UTF-8 (`text.as_bytes()`), et le
+/// client le relisait en Latin-1 : « é » arrivait « Ã© ». Il arrive désormais
+/// tel quel, et le texte du poste repart ensuite en UTF-8, que ce serveur
+/// exige (il jette en silence tout texte qui n'en est pas).
+#[tokio::test]
+async fn un_presse_papiers_utf8_arrive_intact_et_la_reponse_part_en_utf8() {
+    let mut s = script_sans_auth(4, 4);
+    let texte = "reçu: été €".as_bytes();
+    s.extend_from_slice(&[3, 0, 0, 0]);
+    s.extend_from_slice(&u32::try_from(texte.len()).unwrap().to_be_bytes());
+    s.extend_from_slice(texte);
+    let (flux, ecrit) = serveur_attentif(s);
+    let client = connecteur(flux).try_start().await.unwrap().finish().unwrap();
+    let mut evenements = client.take_events().await.expect("file des événements");
+    assert_eq!(texte_recu(&mut evenements).await, "reçu: été €");
+    client
+        .input(crate::X11Event::CopyText("déjà".to_owned()))
+        .await
+        .unwrap();
+    let ecrit = ecrit.await.unwrap();
+    assert_eq!(texte_coupe_ecrit(&ecrit).as_deref(), Some("déjà".as_bytes()));
+}
+
+/// Un serveur fidèle à la norme (Latin-1) : 0xE9 reste « é », et le texte du
+/// poste part en Latin-1 tant que le serveur n'a rien montré d'autre.
+#[tokio::test]
+async fn un_presse_papiers_latin1_reste_latin1_dans_les_deux_sens() {
+    let mut s = script_sans_auth(4, 4);
+    s.extend_from_slice(&[3, 0, 0, 0]);
+    s.extend_from_slice(&3u32.to_be_bytes());
+    s.extend_from_slice(&[b'c', 0xE9, b'!']);
+    let (flux, ecrit) = serveur_attentif(s);
+    let client = connecteur(flux).try_start().await.unwrap().finish().unwrap();
+    let mut evenements = client.take_events().await.expect("file des événements");
+    assert_eq!(texte_recu(&mut evenements).await, "cé!");
+    client
+        .input(crate::X11Event::CopyText("déjà".to_owned()))
+        .await
+        .unwrap();
+    let ecrit = ecrit.await.unwrap();
+    assert_eq!(
+        texte_coupe_ecrit(&ecrit).as_deref(),
+        Some(&[b'd', 0xE9, b'j', 0xE0][..])
+    );
+}
