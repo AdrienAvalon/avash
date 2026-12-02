@@ -7,6 +7,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **ProxyJump : `alias:port` et `user@alias` sont résolus comme alias.** Un
+  maillon de rebond écrit `bastion:2200` ou `admin@bastion` partait vers
+  l'hôte littéral `bastion` (qui ne résout rien) au lieu de reprendre
+  l'adresse et la clé de l'entrée `Host bastion` : le maillon est désormais
+  toujours résolu dans la configuration, le port et l'utilisateur explicites
+  l'emportant sur ceux de l'alias, comme `ssh`.
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté

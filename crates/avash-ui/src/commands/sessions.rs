@@ -310,14 +310,14 @@ fn resolve_jumps(
     avash::split_proxy_jump(spec)
         .into_iter()
         .map(|hop| {
-            // Un maillon sans user ni port explicite peut être un alias. On le
-            // résout comme la cible (`resoudre_hote_dans`) pour qu'un bastion
-            // sans `User` propre hérite de celui du `Host *`, comme `ssh`.
-            let alias = if hop.user.is_none() && hop.port.is_none() {
-                avash::resoudre_hote_dans(conf, &hop.host)
-            } else {
-                None
-            };
+            // Le maillon est peut-être un alias, même écrit « alias:port » ou
+            // « user@alias » : on le résout comme la cible
+            // (`resoudre_hote_dans`) pour qu'un bastion sans `User` propre
+            // hérite de celui du `Host *`, comme `ssh`. Le port et
+            // l'utilisateur explicites du maillon l'emportent sur ceux de
+            // l'alias ; la clé, elle, vient de l'alias quand il en désigne
+            // une (`IdentityFile`), sinon de la cible.
+            let alias = avash::resoudre_hote_dans(conf, &hop.host);
             let (addr, port, user, key_path) = match alias {
                 Some(h) => {
                     let (addr, port, user) = cible_de(&h);
@@ -326,7 +326,12 @@ fn resolve_jumps(
                         .as_deref()
                         .map(avash::developper_tilde)
                         .or_else(|| fallback_key.cloned());
-                    (addr, port, user, cle)
+                    (
+                        addr,
+                        hop.port.unwrap_or(port),
+                        hop.user.clone().unwrap_or(user),
+                        cle,
+                    )
                 }
                 None => (
                     hop.host.clone(),

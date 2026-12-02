@@ -586,6 +586,39 @@ fn un_rebond_explicite_reutilise_la_cle_de_la_cible() {
     );
 }
 
+/// `alias:port` et `user@alias` restent des alias de la config : le port et
+/// l'utilisateur explicites l'emportent, mais l'adresse (et la clé) viennent
+/// de l'entrée `Host` du bastion. Auparavant, le moindre suffixe `:port` ou
+/// préfixe `user@` faisait connecter à l'alias littéral, qui ne résout rien.
+#[test]
+fn un_rebond_alias_avec_port_ou_utilisateur_est_toujours_resolu() {
+    let _g = with_ssh_config(
+        "Host bastion\\n  HostName 10.0.0.1\\n  User rebond\\n  Port 2222\\n  IdentityFile /k/b\\n\\n\
+         Host cible\\n  HostName 10.0.0.2\\n  IdentityFile /k/c\\n  ProxyJump bastion:2200\\n\\n\
+         Host cible2\\n  HostName 10.0.0.4\\n  IdentityFile /k/c\\n  ProxyJump admin@bastion\\n",
+    );
+    let t = Target::from_alias("cible").unwrap();
+    assert_eq!(t.jumps.len(), 1);
+    let h = &t.jumps[0];
+    assert_eq!(
+        (h.addr.as_str(), h.port, h.auth.user.as_str()),
+        ("10.0.0.1", 2200, "rebond"),
+        "le port explicite l'emporte, l'utilisateur vient de l'alias"
+    );
+    assert_eq!(
+        h.auth.key_path.as_deref(),
+        Some(std::path::Path::new("/k/b")),
+        "la clé du bastion s'applique malgré le port explicite"
+    );
+    let t2 = Target::from_alias("cible2").unwrap();
+    let h2 = &t2.jumps[0];
+    assert_eq!(
+        (h2.addr.as_str(), h2.port, h2.auth.user.as_str()),
+        ("10.0.0.1", 2222, "admin"),
+        "l'utilisateur explicite l'emporte, le port vient de l'alias"
+    );
+}
+
 /// Une chaîne `a,b` donne deux rebonds dans l'ordre ; `none` et l'absence
 /// de directive n'en donnent aucun.
 #[test]
