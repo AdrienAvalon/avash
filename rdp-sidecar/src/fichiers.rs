@@ -136,9 +136,17 @@ pub(crate) fn ligne_lot(lot: u64, liste: &[FileDescriptor]) -> String {
     let tous = annonce(liste);
     let nombre = tous.len();
     let premiers: Vec<_> = tous.into_iter().take(NOMS_ANNONCES_MAX).collect();
+    // Les éléments dont un composant commence par un point (`.bashrc`,
+    // `.config/autostart/…`) : cachés dans un gestionnaire de fichiers, la
+    // boîte native les signale (relecture adverse du 2 décembre 2026).
+    let caches = liste
+        .iter()
+        .filter(|d| chemin_relatif(d).split('/').any(|c| c.starts_with('.')))
+        .count();
     let json = serde_json::json!({
         "lot": lot,
         "nombre": nombre,
+        "caches": caches,
         "octets": octets_annonces(liste),
         "fichiers": premiers,
     });
@@ -394,7 +402,7 @@ async fn creer_sous(dossier: &Path, chemin: &Path) -> Result<()> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("lecture de {}", courant.display())),
         }
-        match tokio::fs::create_dir(&courant).await {
+        match creer_dossier_prive(&courant).await {
             Ok(()) => {}
             // Course avec un autre écrivain : on repasse par la même règle,
             // c'est le lien qu'on refuse, pas la simultanéité.
@@ -447,12 +455,7 @@ async fn ouvrir_travail(base: &Path) -> std::io::Result<(PathBuf, tokio::fs::Fil
     let mut chemin = base.to_path_buf();
     let mut n = 2u32;
     loop {
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&chemin)
-            .await
-        {
+        match ouvrir_neuf_prive().open(&chemin).await {
             Ok(f) => return Ok((chemin, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => {
                 chemin = base.with_file_name(format!("{tige} ({n}).part"));
@@ -914,6 +917,27 @@ pub(crate) fn octets_annonces(liste: &[FileDescriptor]) -> u64 {
         .fold(0u64, u64::saturating_add)
 }
 
+/// Les options d'ouverture d'un fichier reçu : neuf (jamais un fichier déjà
+/// là) et, sous Unix, en 0600. Relecture adverse du 2 décembre 2026, tour 1 :
+/// les fichiers naissaient avec les droits du masque, lisibles par tous les
+/// comptes du poste.
+fn ouvrir_neuf_prive() -> tokio::fs::OpenOptions {
+    let mut o = tokio::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    o
+}
+
+/// Crée le dossier `chemin` (sans ses parents) en 0700 sous Unix, pour la
+/// même raison que [`ouvrir_neuf_prive`].
+async fn creer_dossier_prive(chemin: &Path) -> std::io::Result<()> {
+    let mut b = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    b.mode(0o700);
+    b.create(chemin).await
+}
+
 /// Crée un fichier vide à `cible`, ou sous un nom dérivé si la place est prise
 /// entre-temps : jamais de troncature. Rend le chemin retenu.
 ///
@@ -922,12 +946,7 @@ pub(crate) fn octets_annonces(liste: &[FileDescriptor]) -> u64 {
 async fn creer_vide(cible: &Path) -> Result<PathBuf> {
     let mut chemin = cible.to_path_buf();
     for _ in 0..16 {
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&chemin)
-            .await
-        {
+        match ouvrir_neuf_prive().open(&chemin).await {
             Ok(_) => return Ok(chemin),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 chemin = sans_collision(cible);
@@ -1729,6 +1748,30 @@ mod tests {
         assert!(r.terminee() && r.erreurs().is_empty(), "{:?}", r.erreurs());
         assert_eq!(std::fs::read(d.join("f.txt")).unwrap(), b"ok");
         let _ = std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap());
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 1 : les fichiers reçus
+    /// naissaient avec les droits du masque (0644 d'ordinaire), lisibles par
+    /// tous les comptes du poste, comme les sous-dossiers annoncés par le
+    /// serveur (0755). Ils naissent désormais en 0600, et les sous-dossiers
+    /// en 0700, comme le dossier du lot que crée le parent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn un_fichier_recu_nait_prive() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = temp("prive");
+        let mut r = Reception::nouvelle(
+            d.clone(),
+            vec![fichier("f.txt", 2).with_relative_path("sous".to_owned())],
+            None,
+            1,
+        );
+        jouer(&mut r, &[b"ok".to_vec()]).await;
+        assert!(r.terminee() && r.erreurs().is_empty(), "{:?}", r.erreurs());
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&d.join("sous").join("f.txt")), 0o600);
+        assert_eq!(mode(&d.join("sous")), 0o700);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Un descripteur sans FD_FILESIZE (`file_size` à `None`) ne doit pas être
