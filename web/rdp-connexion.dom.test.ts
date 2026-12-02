@@ -468,7 +468,7 @@ describe("pause d'un bureau que personne ne regarde (audit du 27 novembre 2026)"
   it("partage_coupe_la_liste_des_fichiers_copies_sur_le_distant_ne_s_affiche_pas", async () => {
     // PF-3 : le bras « fichiers copiés » ne regardait pas le réglage ; la
     // pastille apparaissait et la réception restait possible.
-    const liste = { dossier: "/tmp", fichiers: [{ chemin: "a.txt", taille: 3, dossier: false }], octets: 3 };
+    const liste = { fichiers: [{ chemin: "a.txt", taille: 3, dossier: false }], octets: 3 };
     // Contrôle : partage actif, la pastille apparaît.
     const actif = await ouvrir("v5");
     actif.ws.recoitJson(15, liste);

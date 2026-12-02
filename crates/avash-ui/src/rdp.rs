@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Child;
 
+use crate::rdp_reception;
+
 /// Sessions RDP vivantes, par id d'onglet.
 #[derive(Default)]
 pub struct RdpStore {
@@ -25,6 +27,10 @@ pub struct RdpStore {
     /// du sidecar s'est fermée, c'est-à-dire quand il a fini d'écrire (voir
     /// `rdp_diagnostic`, audit du 27 novembre 2026, FI-10).
     pub journaux_finis: Mutex<HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// Ce que chaque sidecar annonce sur sa sortie standard : le dernier lot
+    /// de fichiers que le distant a copiés, en attente du consentement natif
+    /// (voir `rdp_reception`). Un état neuf par processus, comme le journal.
+    pub(crate) sorties: Mutex<HashMap<u64, std::sync::Arc<Mutex<rdp_reception::Sortie>>>>,
 }
 
 /// Point de connexion WebSocket renvoyé au front.
@@ -279,6 +285,7 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
         // les lignes de l'ancienne, `Error:` comprise.
         state.journaux.verrou().remove(&id);
         state.journaux_finis.verrou().remove(&id);
+        state.sorties.verrou().remove(&id);
     }
 
     // À partir d'ici, toute sortie en erreur doit emporter l'enfant enregistré.
@@ -319,7 +326,7 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
             DELAI_ANNONCE.as_secs()
         )),
     };
-    let (port, token) = match annonce {
+    let (port, token, suite) = match annonce {
         Ok(v) => v,
         Err(e) if e == ARRET_MUET => {
             // Rien sur stderr : le chargeur du système a pu refuser le
@@ -341,6 +348,7 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
     }
 
     suivre_diagnostic(&state, id, stderr);
+    suivre_sortie(&state, id, &d.host, suite);
     Ok(RdpConn { port, token })
 }
 
@@ -538,17 +546,21 @@ fn suivre_diagnostic(state: &RdpStore, id: u64, flux: tokio::process::ChildStder
 ///
 /// S'il s'arrête avant (authentification, TLS, NLA…), on remonte la dernière
 /// ligne de son diagnostic plutôt qu'un message générique.
+/// Les lignes de la sortie standard du sidecar qui suivent l'annonce.
+type SuiteSortie = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
+
 async fn lire_annonce(
     stdout: tokio::process::ChildStdout,
     stderr: &mut tokio::process::ChildStderr,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, String, SuiteSortie), String> {
     let mut lines = BufReader::new(stdout).lines();
     let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? else {
         let mut diag = String::new();
         let _ = stderr.read_to_string(&mut diag).await;
         return Err(message_arret(&diag));
     };
-    analyser_annonce(&line)
+    let (port, jeton) = analyser_annonce(&line)?;
+    Ok((port, jeton, lines))
 }
 
 /// Analyse la ligne « PORT JETON » émise par le sidecar. Pure et testée : c'est
@@ -659,6 +671,128 @@ fn expliquer_code_de_sortie(statut: std::process::ExitStatus) -> String {
     }
 }
 
+/// Lit la sortie standard du sidecar après l'annonce, jusqu'à sa fin.
+///
+/// Elle porte les lots de fichiers que le distant a copiés (`FICHIERS
+/// <json>`), que la boîte native de consentement montre. La lire jusqu'au
+/// bout garde aussi le tube ouvert : libérée après l'annonce comme avant, la
+/// première écriture du sidecar y aurait échoué. Un état neuf par sidecar :
+/// celui d'un sidecar remplacé n'est plus lu (même règle que le journal,
+/// #163).
+fn suivre_sortie(state: &RdpStore, id: u64, hote: &str, mut lignes: SuiteSortie) {
+    let sortie = std::sync::Arc::new(Mutex::new(rdp_reception::Sortie {
+        hote: hote.to_owned(),
+        lot: None,
+    }));
+    state.sorties.verrou().insert(id, sortie.clone());
+    tokio::spawn(async move {
+        while let Ok(Some(l)) = lignes.next_line().await {
+            if let Some(lot) = rdp_reception::lot_depuis_ligne(&l) {
+                sortie.verrou().lot = Some(lot);
+            }
+        }
+    });
+}
+
+/// Le lot en attente de l'onglet `id` et l'hôte de sa session.
+fn lot_en_attente(state: &RdpStore, id: u64) -> Option<(rdp_reception::Lot, String)> {
+    let sortie = state.sorties.verrou().get(&id).cloned()?;
+    let g = sortie.verrou();
+    Some((g.lot.clone()?, g.hote.clone()))
+}
+
+/// Consomme le lot `lot` de l'onglet `id` s'il est toujours le dernier
+/// annoncé : un accord ne sert qu'une fois, et pas pour une copie que le
+/// distant a remplacée pendant que la boîte était ouverte.
+fn prendre_lot(state: &RdpStore, id: u64, lot: u64) -> bool {
+    let Some(sortie) = state.sorties.verrou().get(&id).cloned() else {
+        return false;
+    };
+    let mut g = sortie.verrou();
+    if g.lot.as_ref().is_some_and(|l| l.numero == lot) {
+        g.lot = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// Écrit l'accord du lot `lot`, à recevoir dans `dossier`, sur l'entrée
+/// standard du sidecar de l'onglet `id`.
+pub(crate) async fn accorder(
+    state: &RdpStore,
+    id: u64,
+    lot: u64,
+    dossier: &std::path::Path,
+) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt as _;
+    let ligne = rdp_reception::ligne_accord(lot, dossier).ok_or_else(|| {
+        format!(
+            "Le dossier {} ne peut pas être transmis au processus de bureau distant.",
+            dossier.display()
+        )
+    })?;
+    let mut stdins = state.stdins.lock().await;
+    let stdin = stdins
+        .get_mut(&id)
+        .ok_or("La session de bureau distant est fermée.")?;
+    let envoi = async {
+        stdin.write_all(ligne.as_bytes()).await?;
+        stdin.flush().await
+    };
+    envoi
+        .await
+        .map_err(|e| format!("Accord non transmis au processus de bureau distant : {e}"))
+}
+
+/// Recevoir les fichiers que le distant a copiés : la boîte native montre la
+/// liste (noms, nombre, taille, destination) et, sur « Recevoir » seulement,
+/// le dossier du lot est créé et l'accord écrit au sidecar. Rend `true` si
+/// l'utilisateur a accepté ; la page envoie alors son `[16]`, simple signal
+/// de départ. Native et non dans la page : un script de la webview peut
+/// appeler cette commande, pas répondre à la boîte à la place de
+/// l'utilisateur (tour 1 de la relecture adverse du 2 décembre 2026).
+#[tauri::command]
+pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    id: u64,
+    anglais: Option<bool>,
+) -> Result<bool, String> {
+    use tauri::Manager as _;
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+    let state = app.state::<RdpStore>();
+    let (lot, hote) = lot_en_attente(&state, id).ok_or("Aucun fichier distant à recevoir.")?;
+    let base = crate::commands::bloquant(rdp_reception::base_reception).await?;
+    let (titre, texte, oui, non) =
+        rdp_reception::texte_consentement(&lot, &base, anglais == Some(true));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(texte)
+        .title(titre)
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(oui, non))
+        .show(move |ok| {
+            let _ = tx.send(ok);
+        });
+    if !rx.await.unwrap_or(false) {
+        return Ok(false);
+    }
+    if !prendre_lot(&state, id, lot.numero) {
+        return Err(
+            "La copie du bureau distant a changé pendant la confirmation : recommence.".to_owned(),
+        );
+    }
+    let secondes = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let dossier = crate::commands::bloquant(move || {
+        rdp_reception::creer_dossier_de_lot(&base, &hote, secondes)
+    })
+    .await?;
+    accorder(&state, id, lot.numero, &dossier).await?;
+    Ok(true)
+}
+
 /// Nombre de lignes de diagnostic gardées par session. De quoi expliquer une
 /// fin de session sans laisser un serveur bavard remplir la mémoire.
 const JOURNAL_MAX: usize = 32;
@@ -745,6 +879,7 @@ async fn tuer(state: &RdpStore, id: u64, msg: String) -> String {
     }
     state.journaux.verrou().remove(&id);
     state.journaux_finis.verrou().remove(&id);
+    state.sorties.verrou().remove(&id);
     state.stdins.lock().await.remove(&id);
     msg
 }
@@ -777,6 +912,7 @@ pub fn rdp_close(state: tauri::State<'_, RdpStore>, id: u64) -> Result<(), Strin
     }
     state.journaux.verrou().remove(&id);
     state.journaux_finis.verrou().remove(&id);
+    state.sorties.verrou().remove(&id);
     Ok(())
 }
 
@@ -1635,9 +1771,10 @@ mod tests_placement_attributs {
 #[cfg(unix)]
 mod tests_sidecar_factice {
     use super::{
-        ouvrir_avec, rdp_close, rdp_diagnostic, rdp_host_delete, rdp_host_save, rdp_ouvrir_dossier,
-        rdp_password_forget, rdp_password_known, rdp_password_move, rdp_password_save, Demande,
-        Options, RdpStore, CONNEXION_ANNULEE,
+        accorder, lot_en_attente, ouvrir_avec, prendre_lot, rdp_close, rdp_diagnostic,
+        rdp_host_delete, rdp_host_save, rdp_ouvrir_dossier, rdp_password_forget,
+        rdp_password_known, rdp_password_move, rdp_password_save, Demande, Options, RdpStore,
+        CONNEXION_ANNULEE,
     };
     use crate::commands::tests::{app_de_test, with_ssh_config};
     use crate::commands::ChoixLocaux;
@@ -1729,7 +1866,8 @@ mod tests_sidecar_factice {
         let s = app.state::<RdpStore>();
         let vide = s.inner.lock().unwrap().is_empty()
             && s.journaux.lock().unwrap().is_empty()
-            && s.journaux_finis.lock().unwrap().is_empty();
+            && s.journaux_finis.lock().unwrap().is_empty()
+            && s.sorties.lock().unwrap().is_empty();
         vide && s.stdins.try_lock().is_ok_and(|g| g.is_empty())
     }
 
@@ -2394,6 +2532,53 @@ mod tests_sidecar_factice {
         assert!(connu(&app, "srv").await);
         rdp_host_delete("b".into()).await.unwrap();
         assert!(!connu(&app, "srv").await);
+    }
+
+    /// Tour 1 de la relecture adverse du 2 décembre 2026 : le lot que le
+    /// sidecar annonce sur sa sortie standard est retenu pour la boîte native,
+    /// avec l'hôte de la session ; l'accord part sur son entrée standard, une
+    /// ligne `ACCORD <lot> <dossier>`, et ne sert qu'une fois, pour le dernier
+    /// lot annoncé seulement. Fermer l'onglet oublie le lot.
+    #[tokio::test]
+    async fn le_lot_annonce_par_le_sidecar_attend_l_accord_natif() {
+        let f = Factice::nouveau(
+            "IFS= read -r mdp\n\
+             echo '5000 j'\n\
+             echo 'FICHIERS {\"lot\":4,\"nombre\":1,\"octets\":3,\"fichiers\":[{\"chemin\":\"a.txt\",\"taille\":3,\"dossier\":false}]}'\n\
+             while IFS= read -r l; do printf '%s\\n' \"$l\" >> \"$D/suite\"; done\n",
+        );
+        let app = app_de_test();
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
+            .await
+            .unwrap();
+        let state = app.state::<RdpStore>();
+        let mut attendu = None;
+        for _ in 0..100 {
+            attendu = lot_en_attente(&state, 1);
+            if attendu.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (lot, hote) = attendu.expect("le lot annoncé n'a pas été retenu");
+        assert_eq!((lot.numero, lot.nombre, lot.octets), (4, 1, 3));
+        assert_eq!(hote, f.hote);
+        let dossier = f.dir.join("recus");
+        accorder(&state, 1, 4, &dossier).await.unwrap();
+        let mut lu = String::new();
+        for _ in 0..100 {
+            lu = f.lire("suite").unwrap_or_default();
+            if !lu.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(lu, format!("ACCORD 4 {}\n", dossier.display()));
+        assert!(!prendre_lot(&state, 1, 5), "un autre lot ne se prend pas");
+        assert!(prendre_lot(&state, 1, 4));
+        assert!(!prendre_lot(&state, 1, 4), "un lot ne se prend qu'une fois");
+        rdp_close(app.state::<RdpStore>(), 1).unwrap();
+        assert!(lot_en_attente(&state, 1).is_none());
     }
 
     /// Un fichier reçu ne s'ouvre pas d'un clic : seul un dossier existant, en

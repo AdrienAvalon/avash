@@ -26,7 +26,7 @@
 //!                     · [12]CLIPBOARD_AUTORISE autorise:u8
 //!                     · [14]KEYSYM keysym:u32,down (VNC seulement)
 //!                     · [22]COLLER (VNC seulement : pousse le presse-papiers mémorisé)
-//!                     · [16]RECEVOIR json {} · [19]OFFRIR json [chemins]
+//!                     · [16]RECEVOIR (signal de départ, voir ACCORD plus bas) · [19]OFFRIR json [chemins]
 //!                     (fichiers par le presse-papiers ; en retour
 //!                      [15]FICHIERS_DISTANTS, [17]FICHIERS_PROGRESSION,
 //!                      [18]FICHIERS_TERMINE, en JSON)
@@ -37,6 +37,24 @@
 //!         standard, jamais en argument (audit du 12 septembre 2026). Hors
 //!         `--shot`, la fin de l'entrée standard (le parent a disparu) met fin
 //!         au processus.
+//!
+//! Protocole avec le parent (Avash, natif), canal que la page n'atteint pas :
+//!   stdin, une ligne par message, après le mot de passe :
+//!     · `AUTORISE <chemin>` : un fichier ou dossier que l'utilisateur a désigné
+//!       (boîte native, dépôt sur la fenêtre) ; seuls ces chemins s'offrent au
+//!       distant (`[19]`). Audit du 9 septembre 2026.
+//!     · `ACCORD <lot> <dossier>` : l'utilisateur a accepté, dans la boîte
+//!       native du parent, de recevoir le lot `<lot>` ; le parent a créé
+//!       `<dossier>` (absolu) pour lui. Un `[16]` sans accord de son lot est
+//!       refusé, et un accord ne sert qu'une fois (tour 1 de la relecture
+//!       adverse du 2 décembre 2026). Le message `[16]` ne porte ni dossier
+//!       (#168) ni consentement. Une ligne `ACCORD` malformée est journalisée
+//!       sur stderr et ignorée.
+//!   stdout, une ligne par message :
+//!     · `PORT JETON` au départ, une fois ;
+//!     · `FICHIERS <json>` quand le distant copie des fichiers :
+//!       `{"lot", "nombre", "octets", "fichiers": [{"chemin","taille","dossier"}]}`
+//!       (les vingt premiers éléments), ce que la boîte native montre.
 
 // Lints stylistiques assumés pour ce petit binaire d'orchestration :
 // noms de produits en prose (doc_markdown), main() qui séquence tout le
@@ -216,8 +234,11 @@ async fn main() -> Result<()> {
         for ligne in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Some(chemin) = fichiers::designation_depuis_ligne(&ligne) {
                 fichiers::DESIGNATIONS.designer(chemin);
-            } else if let Some(dossier) = fichiers::reception_depuis_ligne(&ligne) {
-                fichiers::DESIGNATIONS.designer_reception(dossier);
+            } else if let Some(accord) = fichiers::accord_depuis_ligne(&ligne) {
+                match accord {
+                    Ok((lot, dossier)) => fichiers::ACCORDS.accorder(lot, dossier),
+                    Err(e) => eprintln!("avash-rdp : {e}"),
+                }
             }
         }
         if lie_au_parent {

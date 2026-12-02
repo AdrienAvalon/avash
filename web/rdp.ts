@@ -224,8 +224,10 @@ export function fichiersARecevoir(): boolean {
   return id !== null && !!rdpSessions.get(id)?.fichiers;
 }
 
-/** Demande à recevoir ce que le bureau distant a copié, après confirmation :
- *  la liste (noms, tailles) est déjà là, le contenu ne vient qu'ensuite. */
+/** Demande à recevoir ce que le bureau distant a copié. La confirmation est
+ *  une boîte native (`rdp_recevoir_fichiers`) : c'est elle qui donne l'accord
+ *  au processus RDP et choisit le dossier, pas la page (relecture adverse du
+ *  2 décembre 2026). Le message [16] n'est plus qu'un signal de départ. */
 export async function recevoirFichiers(id: number): Promise<void> {
   const s = rdpSessions.get(id);
   if (!s) return;
@@ -234,10 +236,8 @@ export async function recevoirFichiers(id: number): Promise<void> {
   const f = s.fichiers;
   if (!f) { notify(t("rdp-fichiers-aucun")); return; }
   if (s.reception) return;
-  const ok = await askConfirm(
-    `${t("rdp-fichiers-recevoir-titre")}\n\n${t("rdp-fichiers-recevoir-detail", { n: f.fichiers.length, taille: humanSize(f.octets, langue()), dossier: f.dossier })}`,
-    { ok: t("rdp-fichiers-recevoir-bouton"), danger: false },
-  );
+  const ok = await invoke<boolean>("rdp_recevoir_fichiers", { id, anglais: langue() === "en" })
+    .catch((e: unknown) => { notifyErreur(String(e)); return false; });
   if (!ok) return;
   if (envoyerJson(s.ws, 16, {})) {
     s.reception = true;

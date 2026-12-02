@@ -124,6 +124,27 @@ fn est_dossier(d: &FileDescriptor) -> bool {
         .is_some_and(|a| a.contains(ClipboardFileAttributes::DIRECTORY))
 }
 
+/// Noms montrés au parent pour un lot, au plus : la boîte native en montre
+/// les premiers et compte le reste.
+const NOMS_ANNONCES_MAX: usize = 20;
+
+/// La ligne `FICHIERS <json>` qui annonce au parent, sur la sortie standard,
+/// le lot `lot` que le distant a copié : ses premiers éléments, leur nombre
+/// et leur taille. Le parent la montre dans sa boîte de consentement, et
+/// c'est sur ce numéro qu'il rend son accord (`Accords`).
+pub(crate) fn ligne_lot(lot: u64, liste: &[FileDescriptor]) -> String {
+    let tous = annonce(liste);
+    let nombre = tous.len();
+    let premiers: Vec<_> = tous.into_iter().take(NOMS_ANNONCES_MAX).collect();
+    let json = serde_json::json!({
+        "lot": lot,
+        "nombre": nombre,
+        "octets": octets_annonces(liste),
+        "fichiers": premiers,
+    });
+    format!("FICHIERS {json}")
+}
+
 /// Ce que l'interface reçoit quand le distant a copié des fichiers.
 pub(crate) fn annonce(files: &[FileDescriptor]) -> Vec<FichierDistant> {
     files
@@ -140,43 +161,116 @@ pub(crate) fn annonce(files: &[FileDescriptor]) -> Vec<FichierDistant> {
         .collect()
 }
 
-/// Le dossier de réception par défaut : celui des téléchargements, sinon le
-/// répertoire personnel, sinon le répertoire courant.
+/// Les fichiers que le distant a copiés, en attente d'une décision : la liste,
+/// le verrou du distant et le numéro de lot annoncé au parent.
+pub(crate) type Distants = (Vec<FileDescriptor>, Option<u32>, u64);
+
+/// Les accords de réception donnés par le parent, une ligne
+/// `ACCORD <lot> <dossier>` sur l'entrée standard par accord.
 ///
-/// Sous `AVASH_HOME`, tout reste sous ce toit : `dirs::download_dir()` ignore
-/// la variable et, sous Windows, rendait le vrai dossier Téléchargements de
-/// l'utilisateur, hors du bac à sable des tests (cinquième passage Windows de
-/// la suite complète, 05/09/2026).
-pub(crate) fn dossier_par_defaut() -> PathBuf {
-    if let Some(foyer) = std::env::var_os("AVASH_HOME").filter(|v| !v.is_empty()) {
-        let foyer = PathBuf::from(foyer);
-        return ["Téléchargements", "Downloads"]
-            .iter()
-            .map(|n| foyer.join(n))
-            .find(|d| d.is_dir())
-            .unwrap_or(foyer);
-    }
-    dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
+/// Relecture adverse du 2 décembre 2026, tour 1 : le consentement à une
+/// réception ne vivait que dans la page, et le dossier venait d'elle (#168).
+/// Un script de la webview, qui atteint le WebSocket avec le jeton, acceptait
+/// donc à la place de l'utilisateur. Le parent montre désormais la liste dans
+/// une boîte native, crée le dossier du lot et seulement alors écrit l'accord ;
+/// ce processus ne reçoit que pour un lot accordé, dans le dossier de l'accord,
+/// et une seule fois. Le message `[16]` n'est plus qu'un signal de départ.
+#[derive(Debug, Default)]
+pub struct Accords {
+    inner: std::sync::Mutex<Vec<(u64, PathBuf)>>,
 }
 
-/// Le dossier où écrire les fichiers reçus, pour une demande `[16]` dont
-/// `corps` est le contenu : celui que le parent a désigné, sinon celui des
-/// téléchargements, et **jamais** un dossier nommé par le message.
-///
-/// Ticket #168 (revue de `session.rs`, session 7b) : le dossier venait du
-/// champ `dossier` du message, que tout script de la webview envoie avec le
-/// jeton. Combiné à un serveur hostile, qui choisit les noms (`.bashrc` est
-/// un composant parfaitement sûr pour `chemin_local`), cela faisait déposer
-/// un fichier au nom choisi par l'un dans le répertoire choisi par l'autre,
-/// `~/.bashrc` par exemple. Même règle que l'offre (`Designations`) et que le
-/// contrat K13 des documents : un chemin d'écriture ne vient que du natif.
-/// Le corps est reçu pour que l'épreuve d'attaque passe par cette entrée
-/// avec un message hostile ; il n'a plus voix au chapitre.
-pub(crate) fn dossier_de_reception(corps: &[u8], designes: &Designations) -> PathBuf {
+/// Accords gardés au plus : le parent n'en écrit qu'un par lot, et un lot
+/// chasse le précédent. Borne de principe contre une entrée qui s'emballe.
+const ACCORDS_MAX: usize = 8;
+
+impl Accords {
+    /// Constructible en `static`.
+    pub const fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Retient l'accord du parent pour le lot `lot`, à recevoir dans `dossier`.
+    pub fn accorder(&self, lot: u64, dossier: PathBuf) {
+        let mut g = self.inner.verrou();
+        if g.len() == ACCORDS_MAX {
+            g.remove(0);
+        }
+        g.push((lot, dossier));
+    }
+
+    /// Consomme l'accord du lot `lot` : il ne sert qu'une fois. Un accord en
+    /// route (le parent écrit sur stdin juste avant que la page n'envoie le
+    /// `[16]`, par deux fils que rien n'ordonne) est attendu au plus
+    /// `DELAI_DESIGNATION`, comme une désignation d'offre.
+    async fn prendre(&self, lot: u64) -> Option<PathBuf> {
+        let debut = std::time::Instant::now();
+        loop {
+            {
+                let mut g = self.inner.verrou();
+                if let Some(i) = g.iter().position(|(l, _)| *l == lot) {
+                    return Some(g.remove(i).1);
+                }
+            }
+            if debut.elapsed() >= DELAI_DESIGNATION {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Une ligne de stdin est-elle un accord (`ACCORD <lot> <dossier absolu>`) ?
+/// `Err` pour une ligne d'accord malformée, que l'appelant journalise.
+pub fn accord_depuis_ligne(ligne: &str) -> Option<std::result::Result<(u64, PathBuf), String>> {
+    let reste = ligne
+        .trim_end_matches(['\n', '\r'])
+        .strip_prefix("ACCORD ")?;
+    let lu = reste.split_once(' ').and_then(|(lot, chemin)| {
+        let chemin = PathBuf::from(chemin);
+        Some((lot.parse::<u64>().ok()?, chemin)).filter(|(_, c)| c.is_absolute())
+    });
+    Some(lu.ok_or_else(|| format!("accord illisible ou dossier non absolu ignoré : {reste:?}")))
+}
+
+/// Les accords de ce processus, alimentés par la lecture de stdin.
+pub static ACCORDS: Accords = Accords::new();
+
+/// La demande `[16] RECEVOIR` du WebSocket, de contenu `corps` : la réception
+/// à démarrer pour les fichiers distants en attente, dans le dossier que le
+/// parent a accordé pour ce lot, ou ce qui l'empêche.
+pub(crate) async fn demande_de_reception(
+    corps: &[u8],
+    distants: &Distants,
+    accords: &Accords,
+    premier_flux: u32,
+) -> std::result::Result<Reception, String> {
+    // Le corps ne compte pas : ni dossier (#168), ni consentement (tour 1).
     let _ = corps;
-    designes.reception()
+    let (liste, data_id, lot) = distants;
+    let dossier = accords
+        .prendre(*lot)
+        .await
+        .ok_or_else(|| "réception non accordée par l'application".to_owned())?;
+    // Le parent vient de créer ce dossier ; il doit l'être encore, et pas
+    // sous la forme d'un lien.
+    let vrai = tokio::fs::symlink_metadata(&dossier)
+        .await
+        .is_ok_and(|m| m.is_dir());
+    if !vrai {
+        return Err(format!(
+            "{} n'est pas un dossier de réception utilisable",
+            dossier.display()
+        ));
+    }
+    Ok(Reception::nouvelle(
+        dossier,
+        liste.clone(),
+        *data_id,
+        premier_flux,
+    ))
 }
 
 /// Un composant de nom sûr : un unique [`Component::Normal`], sans deux-points
@@ -928,11 +1022,6 @@ impl Drop for Partiel {
 #[derive(Debug, Default)]
 pub struct Designations {
     inner: std::sync::Mutex<Vec<PathBuf>>,
-    /// Le dossier de réception désigné par le parent (`RECEPTION <chemin>`),
-    /// le dernier annoncé l'emportant ; `None` vaut le dossier par défaut.
-    /// À part des chemins offrables : désigner un fichier à offrir ne fait
-    /// pas de son dossier une destination d'écriture (ticket #168).
-    reception: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl Designations {
@@ -941,7 +1030,6 @@ impl Designations {
     pub const fn new() -> Self {
         Self {
             inner: std::sync::Mutex::new(Vec::new()),
-            reception: std::sync::Mutex::new(None),
         }
     }
 
@@ -957,20 +1045,6 @@ impl Designations {
     pub fn est_designe(&self, chemin: &Path) -> bool {
         self.inner.verrou().iter().any(|c| c == chemin)
     }
-
-    /// Retient le dossier de réception que le parent a désigné.
-    pub fn designer_reception(&self, dossier: PathBuf) {
-        *self.reception.verrou() = Some(dossier);
-    }
-
-    /// Le dossier où les fichiers reçus s'écrivent : le désigné, sinon le
-    /// dossier par défaut, choisi par ce processus lui-même.
-    pub(crate) fn reception(&self) -> PathBuf {
-        self.reception
-            .verrou()
-            .clone()
-            .unwrap_or_else(dossier_par_defaut)
-    }
 }
 
 /// Les désignations de ce processus, alimentées par la lecture de stdin.
@@ -984,18 +1058,6 @@ pub fn designation_depuis_ligne(ligne: &str) -> Option<PathBuf> {
         .trim_end_matches(['\n', '\r'])
         .strip_prefix("AUTORISE ")?;
     (!chemin.is_empty()).then(|| PathBuf::from(chemin))
-}
-
-/// Une ligne de stdin désigne-t-elle le dossier de réception
-/// (`RECEPTION <chemin>`) ? Seul un chemin absolu est retenu : relatif, il
-/// dépendrait du répertoire courant du processus.
-#[must_use]
-pub fn reception_depuis_ligne(ligne: &str) -> Option<PathBuf> {
-    let chemin = ligne
-        .trim_end_matches(['\n', '\r'])
-        .strip_prefix("RECEPTION ")?;
-    let chemin = PathBuf::from(chemin);
-    chemin.is_absolute().then_some(chemin)
 }
 
 /// Un fichier offert au distant : son chemin sur le poste et ce qu'on en dit.
@@ -1180,21 +1242,6 @@ impl Offre {
 
 #[cfg(test)]
 mod tests {
-    /// Sous `AVASH_HOME`, la réception reste sous ce toit, dans le sous-dossier
-    /// des téléchargements s'il existe ; sans la variable, le dossier du
-    /// système. Sous le verrou partagé avec les autres tests qui la posent.
-    #[test]
-    fn sous_avash_home_la_reception_reste_sous_le_foyer() {
-        let bac = crate::empreintes::BacAvashHome::poser("fichiers-foyer");
-        let foyer = bac.chemin().to_path_buf();
-        std::fs::create_dir_all(&foyer).unwrap();
-        let sous_foyer = super::dossier_par_defaut();
-        std::fs::create_dir_all(foyer.join("Downloads")).unwrap();
-        let sous_downloads = super::dossier_par_defaut();
-        assert_eq!(sous_foyer, foyer);
-        assert_eq!(sous_downloads, foyer.join("Downloads"));
-    }
-
     use super::{
         annonce, chemin_local, designation_depuis_ligne, preparer_offre, Designations, Reception,
         MORCEAU,
@@ -1214,66 +1261,36 @@ mod tests {
         d
     }
 
-    /// Ticket #168 (revue de `session.rs`, session 7b) : le dossier de
-    /// réception venait du message `[16]` du WebSocket, que tout script de la
-    /// webview atteint avec le jeton. Attaque : le script désigne
-    /// `~/` comme dossier, le serveur hostile nomme son fichier `.bashrc`
-    /// (composant parfaitement sûr pour `chemin_local`), et la réception
-    /// l'écrit là. Le message ne doit plus rien pouvoir rediriger : sans
-    /// désignation du parent, la réception va dans le dossier par défaut.
+    /// Tour 1 de la relecture adverse : le protocole d'accord du parent. Un
+    /// accord sans lot, au lot illisible, au dossier relatif ou vide est
+    /// refusé (et journalisé par l'appelant) ; une ligne `AUTORISE` n'en est
+    /// pas un, et un accord n'est pas une désignation d'offre.
     #[test]
-    fn le_websocket_ne_choisit_pas_le_dossier_de_reception() {
-        let bac = crate::empreintes::BacAvashHome::poser("reception-ws");
-        let foyer = bac.chemin().to_path_buf();
-        std::fs::create_dir_all(foyer.join("Downloads")).unwrap();
-        let victime = foyer.join("maison-de-la-victime");
-        std::fs::create_dir_all(&victime).unwrap();
-        let designes = Designations::default();
-        let attaque = serde_json::json!({ "dossier": victime.to_string_lossy() }).to_string();
+    fn un_accord_du_parent_porte_un_lot_et_un_dossier_absolu() {
+        use super::accord_depuis_ligne;
+        // Absolu sur chaque système : `/home/a` ne l'est pas sous Windows.
+        let absolu = std::env::temp_dir().join("Avash").join("hôte-1");
         assert_eq!(
-            super::dossier_de_reception(attaque.as_bytes(), &designes),
-            foyer.join("Downloads"),
-            "le WebSocket a redirigé l'écriture"
+            accord_depuis_ligne(&format!("ACCORD 3 {}\n", absolu.display())),
+            Some(Ok((3, absolu.clone())))
         );
-        // Un message vide ou illisible ne change rien non plus.
-        for corps in [&b"{}"[..], b"", b"pas du json"] {
-            assert_eq!(
-                super::dossier_de_reception(corps, &designes),
-                foyer.join("Downloads")
+        for mauvais in [
+            "ACCORD ",
+            "ACCORD 3",
+            "ACCORD x /tmp",
+            "ACCORD 3 relatif/x",
+            "ACCORD -1 /tmp",
+        ] {
+            assert!(
+                matches!(accord_depuis_ligne(mauvais), Some(Err(_))),
+                "{mauvais:?} accepté"
             );
         }
-        // Désigner un fichier à offrir n'en fait pas une destination.
-        designes.designer(victime.clone());
+        assert_eq!(accord_depuis_ligne("AUTORISE /home/a"), None);
         assert_eq!(
-            super::dossier_de_reception(attaque.as_bytes(), &designes),
-            foyer.join("Downloads")
+            designation_depuis_ligne(&format!("ACCORD 3 {}", absolu.display())),
+            None
         );
-        // Le dossier désigné par le parent fait foi, et le message ne le
-        // détourne pas davantage.
-        let choisi = foyer.join("choisi");
-        designes.designer_reception(choisi.clone());
-        assert_eq!(
-            super::dossier_de_reception(attaque.as_bytes(), &designes),
-            choisi
-        );
-    }
-
-    /// Ticket #168 : le protocole de désignation du dossier de réception.
-    /// Une ligne `AUTORISE` n'en est pas une, un chemin relatif ou vide non
-    /// plus.
-    #[test]
-    fn le_dossier_de_reception_se_designe_par_une_ligne_du_parent() {
-        use super::reception_depuis_ligne;
-        // Absolu sur chaque système : `/home/a` ne l'est pas sous Windows.
-        let absolu = std::env::temp_dir().join("Reçus");
-        assert_eq!(
-            reception_depuis_ligne(&format!("RECEPTION {}\n", absolu.display())),
-            Some(absolu)
-        );
-        assert_eq!(reception_depuis_ligne("RECEPTION \n"), None);
-        assert_eq!(reception_depuis_ligne("RECEPTION relatif/x"), None);
-        assert_eq!(reception_depuis_ligne("AUTORISE /home/a"), None);
-        assert_eq!(designation_depuis_ligne("RECEPTION /home/a"), None);
     }
 
     /// Le protocole d'annonce du parent : préfixe, chemin, fin de ligne.
@@ -1937,8 +1954,8 @@ mod tests {
 #[cfg(test)]
 mod tests_bornes_reception {
     use super::{
-        composant_sur, creer_vide, octets_annonces, preparer_offre, preparer_requetes,
-        Designations, Reception, MORCEAU,
+        composant_sur, creer_vide, demande_de_reception, octets_annonces, preparer_offre,
+        preparer_requetes, Accords, Designations, Reception, MORCEAU,
     };
     use ironrdp::cliprdr::pdu::{ClipboardFileAttributes, FileContentsFlags, FileDescriptor};
     use std::path::PathBuf;
@@ -2008,6 +2025,64 @@ mod tests_bornes_reception {
         assert_eq!(octets_annonces(&enormes), u64::MAX);
         let r = Reception::nouvelle(PathBuf::from("/nulle-part"), enormes, None, 1);
         assert_eq!(r.progression().total, u64::MAX);
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 1 : le consentement à une
+    /// réception ne vivait que dans la page. Le processus démarrait la
+    /// réception sur n'importe quel `[16]`, si bien qu'un script de la webview
+    /// acceptait à la place de l'utilisateur. Le `[16]` est désormais refusé
+    /// sans un accord du parent (boîte native) pour ce lot précis, et l'accord
+    /// ne sert qu'une fois. Épreuve d'attaque par le gestionnaire réel du
+    /// message, corps hostile compris.
+    #[tokio::test]
+    async fn une_reception_sans_accord_natif_du_lot_est_refusee() {
+        let d = temp("accord");
+        let victime = temp("accord-victime");
+        let distants = (vec![fichier("a.txt", 3)], None, 7u64);
+        let accords = Accords::default();
+        // Le corps nomme un autre dossier (#168) : il ne compte pas plus que
+        // l'absence d'accord.
+        let hostile = serde_json::json!({ "dossier": victime.to_string_lossy() }).to_string();
+        assert!(
+            demande_de_reception(hostile.as_bytes(), &distants, &accords, 1)
+                .await
+                .is_err(),
+            "sans accord, la page seule a lancé la réception"
+        );
+        accords.accorder(8, d.clone());
+        assert!(
+            demande_de_reception(b"{}", &distants, &accords, 1)
+                .await
+                .is_err(),
+            "l'accord d'un autre lot a servi"
+        );
+        accords.accorder(7, d.clone());
+        let r = demande_de_reception(hostile.as_bytes(), &distants, &accords, 1)
+            .await
+            .expect("l'accord du lot vaut");
+        assert_eq!(r.dossier(), d.as_path(), "le corps a détourné la réception");
+        assert!(
+            demande_de_reception(b"{}", &distants, &accords, 1)
+                .await
+                .is_err(),
+            "l'accord a été rejoué"
+        );
+        // Un accord vers un lien, ou vers un dossier disparu, ne sert pas.
+        #[cfg(unix)]
+        {
+            let lien = d.join("lien");
+            std::os::unix::fs::symlink(&victime, &lien).unwrap();
+            accords.accorder(7, lien);
+            assert!(demande_de_reception(b"{}", &distants, &accords, 1)
+                .await
+                .is_err());
+        }
+        accords.accorder(7, d.join("disparu"));
+        assert!(demande_de_reception(b"{}", &distants, &accords, 1)
+            .await
+            .is_err());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&victime);
     }
 
     /// Ticket #169 (revue de `fichiers.rs`, session 7c) : le miroir de
