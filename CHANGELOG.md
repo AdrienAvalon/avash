@@ -9,15 +9,23 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Sécurité
 
-- **Le dossier de réception des fichiers d'un bureau distant ne vient plus
-  de la page** (#168). Le message `RECEVOIR` du WebSocket nommait le dossier
-  où écrire les fichiers copiés sur le bureau distant : un script de la
-  webview, allié à un serveur hostile qui choisit les noms (`.bashrc` est un
-  nom sûr), pouvait faire déposer `~/.bashrc`. Le processus RDP écrit
-  désormais dans le dossier que le natif lui désigne sur son entrée standard
-  (`RECEPTION <chemin>`), sinon dans les téléchargements, et ignore tout
-  dossier nommé par le message, comme l'offre ne porte que des chemins
-  désignés et comme les documents suivent le contrat K13.
+- **Recevoir les fichiers d'un bureau distant se confirme dans une boîte
+  native, et ils arrivent dans un dossier neuf** (#168, relecture adverse du
+  2 décembre 2026). Le message `RECEVOIR` du WebSocket portait le dossier
+  d'arrivée et valait consentement : un script de la webview pouvait
+  accepter seul et, allié à un serveur hostile qui choisit les noms, faire
+  déposer `~/.bashrc`. Et sous Linux, un `XDG_DOWNLOAD_DIR="$HOME/"` faisait
+  recevoir directement dans le répertoire personnel (`.config/autostart`
+  à portée). Désormais l'application montre la liste (premiers noms, noms
+  cachés signalés, nombre, taille, destination) dans une boîte native ; sur
+  « Recevoir » seulement, elle crée
+  `Téléchargements/Avash/<hôte>-<AAAAMMJJ-HHMMSS>` en 0700 (jamais le
+  répertoire personnel lui-même) et donne au processus RDP un accord à usage
+  unique, lié au numéro du lot et à l'empreinte SHA-256 de sa liste. Les
+  fichiers reçus naissent en 0600, les sous-dossiers en 0700.
+- **« Ouvrir le dossier » après une réception n'ouvre que les dossiers de
+  réception créés par Avash**, plus n'importe quel dossier nommé par la
+  page.
 
 ### Corrigé
 
@@ -142,8 +150,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   dossier au fil des requêtes, une entrée à la fois, sans tri (MS-RDPEFS
   n'en promet aucun, l'Explorateur retrie).
 - **L'offre de fichiers au bureau distant tient ses bornes** (#169) : le
-  total des tailles sature au lieu de déborder, et les fichiers et dossiers
-  désignés comptent dans la limite de 10 000 éléments, comme leur contenu.
+  total des tailles sature au lieu de déborder, les fichiers et dossiers
+  désignés comptent dans la limite de 10 000 éléments comme leur contenu, et
+  la limite ne dépend plus de l'ordre du dossier (les liens ignorés ne
+  comptent plus). Une date de fichier hors de ce que FILETIME représente est
+  omise au lieu de déborder.
 
 ## [0.18.2] - 2026-12-02
 
