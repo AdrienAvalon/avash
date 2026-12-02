@@ -113,9 +113,31 @@ fn composant_d_hote(hote: &str) -> String {
     let nom = nom.trim_start_matches('.');
     if nom.is_empty() {
         "bureau".to_owned()
+    } else if peripherique_windows(nom) {
+        format!("rdp-{nom}")
     } else {
         nom.to_owned()
     }
+}
+
+/// La tête du nom (avant le premier point ou tiret) est-elle un périphérique
+/// réservé de Windows ? Sous Windows, `con.example.com-…` n'est pas un
+/// dossier ordinaire (relecture adverse du 2 décembre 2026, tour 2, m4).
+/// `$` est déjà devenu `_` (`conin$` → `conin_`).
+fn peripherique_windows(nom: &str) -> bool {
+    let tete = nom
+        .split(['.', '-'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let numerote = |prefixe: &str| {
+        tete.len() == 4 && tete.starts_with(prefixe) && tete.as_bytes()[3].is_ascii_digit()
+    };
+    matches!(
+        tete.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin_" | "conout_"
+    ) || numerote("com")
+        || numerote("lpt")
 }
 
 /// Ce dossier est-il au compte courant, et à lui seul en écriture ?
@@ -560,6 +582,44 @@ mod tests {
         // Un ancêtre illisible : refusé (on ferme).
         let trou = table(&[("/", 0, 0o755), ("/tmp/d", 1000, 0o700)]);
         assert!(ancetres_surs(std::path::Path::new("/tmp/d"), moi, &trou).is_err());
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 2 (m4) : sous Windows, un
+    /// nom de dossier dont la partie avant le premier point est un
+    /// périphérique réservé (`con.example.com-…`, `aux.lan-…`) n'est pas un
+    /// dossier ordinaire. Le dossier d'un tel hôte est préfixé `rdp-`.
+    #[test]
+    fn un_hote_au_nom_de_peripherique_windows_est_prefixe() {
+        let base =
+            std::env::temp_dir().join(format!("avash-reception-reserves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for hote in [
+            "con.example.com",
+            "AUX.lan",
+            "nul",
+            "com1.local",
+            "Lpt9.x",
+            "conin$.x",
+        ] {
+            let d = super::creer_dossier_de_lot(&base, hote, 0).unwrap();
+            let nom = d.file_name().unwrap().to_string_lossy().to_lowercase();
+            let tete = nom.split('.').next().unwrap();
+            let tete = tete.split('-').next().unwrap();
+            assert!(
+                !matches!(tete, "con" | "prn" | "aux" | "nul" | "conin_" | "conout_")
+                    && !(tete.len() == 4
+                        && (tete.starts_with("com") || tete.starts_with("lpt"))
+                        && tete.as_bytes()[3].is_ascii_digit()),
+                "{nom} commence par un nom réservé"
+            );
+        }
+        let ordinaire = super::creer_dossier_de_lot(&base, "console.lan", 0).unwrap();
+        assert!(ordinaire
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("console.lan-"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
