@@ -166,11 +166,51 @@ export function nettoyerPourTerminal(text: string): string {
  * rien ne garantit que le fichier lu vienne de lui.
  *
  * La composition vit ici, en un seul endroit, parce que la même étiquette sert
- * au terminal, à la modale de mot de passe et au titre d'onglet : le nettoyage
- * ne peut donc plus être oublié sur l'un des trois.
+ * au terminal et à la modale de mot de passe : le nettoyage ne peut donc plus
+ * être oublié sur l'un des deux. C'est une cible d'identifiant : le port y
+ * reste toujours (#185).
  */
 export function etiquetteHote(h: Pick<Host, "alias" | "hostname" | "user" | "port">): string {
-  return nettoyerPourTerminal(`${h.user ?? "?"}@${h.hostname ?? h.alias}:${h.port ?? 22}`);
+  return cibleIdentifiants({ user: h.user ?? "?", host: h.hostname ?? h.alias, port: h.port }, "ssh");
+}
+
+/** Protocole d'une connexion, pour son port par défaut. */
+export type ProtocoleConnexion = "ssh" | "rdp" | "vnc";
+
+/** Le port qu'un client prend quand on n'en dit pas : 22, 3389, 5900. */
+const PORT_PAR_DEFAUT: Record<ProtocoleConnexion, number> = { ssh: 22, rdp: 3389, vnc: 5900 };
+
+/** Ce qui désigne une machine : utilisateur (facultatif en VNC), adresse, port. */
+export type CibleConnexion = { user?: string | null; host: string; port?: number | null };
+
+/** « utilisateur@adresse:port », adresse IPv6 entre crochets quand un port la suit. */
+function composerCible(c: CibleConnexion, port: number | null): string {
+  const hote = port !== null && c.host.includes(":") ? `[${c.host}]` : c.host;
+  return `${c.user ? `${c.user}@` : ""}${hote}${port !== null ? `:${port}` : ""}`;
+}
+
+/**
+ * La cible d'un identifiant : ce que montre la boîte de mot de passe, ce que
+ * l'utilisateur relit avant d'envoyer son secret. Le port y est TOUJOURS, par
+ * défaut compris (décision du mainteneur, #185) : c'est la seule façon de voir
+ * qu'un mot de passe part au 2222 d'une machine plutôt qu'à son 22. Ni
+ * contrôle ni inversion de sens (`libelleSur`) : un U+202E y retournerait
+ * l'adresse lue.
+ */
+export function cibleIdentifiants(c: CibleConnexion, protocole: ProtocoleConnexion): string {
+  return libelleSur(composerCible(c, c.port ?? PORT_PAR_DEFAUT[protocole]));
+}
+
+/**
+ * Le titre d'onglet d'une connexion directe : le port par défaut du protocole
+ * n'y apporte rien et se tait (audit UX du 2 décembre 2026, #185), un autre
+ * port se garde. Avant, ces onglets n'avaient jamais de port, et deux bureaux
+ * sur la même adresse ne se distinguaient pas. Jamais pour une boîte de mot
+ * de passe : c'est `cibleIdentifiants`.
+ */
+export function libelleOnglet(c: CibleConnexion, protocole: ProtocoleConnexion): string {
+  const port = c.port ?? PORT_PAR_DEFAUT[protocole];
+  return libelleSur(composerCible(c, port === PORT_PAR_DEFAUT[protocole] ? null : port));
 }
 
 /**

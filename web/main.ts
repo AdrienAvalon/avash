@@ -11,7 +11,7 @@ import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus,
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal } from "./prefs";
-import { filterHosts, isPasswordRequired, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
+import { filterHosts, isPasswordRequired, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirGenerationDoc } from "./journal-doc";
@@ -1073,7 +1073,9 @@ function markClosed(s: Session, raison: string) {
 /// l'onglet et se reconnecter depuis la liste pour retrouver le bon nom.
 export async function openManualSession(cible: ManualTarget, alias?: string) {
   await ensureFontLoaded();
-  const { id, term, session } = await newSessionShell(alias?.trim() || `${cible.user}@${cible.addr}`);
+  // Sans alias, « utilisateur@adresse », et le port quand ce n'est pas le 22 :
+  // deux connexions directes à la même machine se distinguent (#185).
+  const { id, term, session } = await newSessionShell(alias?.trim() || libelleOnglet({ user: cible.user, host: cible.addr, port: cible.port }, "ssh"));
   warnIfDeaf(term);
   try {
     await connectManual(session, cible);

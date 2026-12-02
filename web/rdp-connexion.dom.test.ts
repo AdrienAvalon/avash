@@ -243,6 +243,28 @@ describe("connexion d'un bureau enregistré", () => {
     expect((appels("rdp_open")[0] as unknown[])[1]).toMatchObject({ password: "secret" });
   });
 
+  it("la_boite_de_mot_de_passe_d_un_bureau_dit_toujours_le_port_meme_par_defaut", async () => {
+    // #185, décision du mainteneur : l'utilisateur relit dans cette boîte à
+    // qui part son mot de passe ; le port n'y est jamais tu, défaut compris.
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_password_known" ? false : undefined));
+    dialogues.askPassword.mockResolvedValue(null);
+    await rdp.connectRdpSaved({ id: "m1", name: "bureau", host: "10.0.0.9", port: 3389, user: "moi", width: 0, height: 0, folder: "" });
+    await rdp.connectRdpSaved({ id: "v1", name: "vm", host: "10.0.0.8", port: 5900, user: "", width: 0, height: 0, folder: "", protocole: "vnc" });
+    expect(dialogues.askPassword.mock.calls.map((c) => c[0])).toEqual(["moi@10.0.0.9:3389", "10.0.0.8:5900"]);
+  });
+
+  it("l_onglet_d_un_bureau_direct_tait_le_port_par_defaut_et_garde_les_autres", async () => {
+    // #185 : l'onglet d'une connexion directe s'intitulait « utilisateur@adresse »,
+    // sans port même quand il n'était pas celui du protocole : deux bureaux sur la
+    // même adresse ne se distinguaient pas.
+    invoke.mockImplementation((cmd: string) => (cmd === "rdp_open" ? new Promise(() => {}) : Promise.resolve(undefined)));
+    void rdp.openRdp({ host: "10.0.0.9", port: 3389, user: "moi", password: "x" });
+    void rdp.openRdp({ host: "10.0.0.9", port: 3390, user: "moi", password: "x" });
+    await pause();
+    const libelles = [...document.querySelectorAll("#tabs .tab .label")].map((e) => e.textContent).slice(-2);
+    expect(libelles).toEqual(["moi@10.0.0.9", "moi@10.0.0.9:3390"]);
+  });
+
   it("la_raison_d_un_repli_sans_nla_est_nettoyee_avant_la_confirmation", async () => {
     // C-front-13 : la raison, reprise du serveur par le processus, partait
     // telle quelle dans la boîte ; ses retours à la ligne repoussaient les
