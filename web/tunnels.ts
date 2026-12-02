@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { ic } from "./icons";
-import { etiquetteHote, libelleSur, isPasswordRequired, describeTunnel, tunnelFlag, tunnelTraffic, activeTunnelsByHost, type TunnelDef, type TunnelStatus, type TunnelKind } from "./filters";
+import { etiquetteHote, isPasswordRequired, describeTunnel, tunnelFlag, tunnelTraffic, activeTunnelsByHost, type TunnelDef, type TunnelStatus, type TunnelKind } from "./filters";
 import { $, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { notifyErreur } from "./notifications";
@@ -216,7 +216,9 @@ async function tunnelStart(d: TunnelDef) {
   const h = state.hosts.find((x) => x.alias === d.alias);
   // La même cible que la boîte de mot de passe d'un onglet, port compris et
   // nettoyée : la copie locale ne neutralisait ni contrôle ni inversion (#185).
-  const label = h ? etiquetteHote(h) : libelleSur(d.alias);
+  // Hôte disparu de la configuration : l'alias, avec le port que ssh prendrait
+  // (22) ; une boîte de mot de passe dit toujours son port.
+  const label = etiquetteHote(h ?? { alias: d.alias, hostname: null, user: null, port: null });
   let password: string | null = null;
   let rememberAsked = false;
   try {

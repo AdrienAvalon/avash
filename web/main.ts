@@ -11,7 +11,7 @@ import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus,
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal } from "./prefs";
-import { filterHosts, isPasswordRequired, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
+import { filterHosts, isPasswordRequired, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirGenerationDoc } from "./journal-doc";
@@ -1104,7 +1104,8 @@ async function connectManual(s: Session, cible: ManualTarget) {
   const { id, term } = s;
   s.closed = false;
   setSessionState(id, "connecting");
-  term.write(`\x1b[90m${nettoyerPourTerminal(tTexte("connexion-a", { cible: `${cible.user}@${cible.addr}` }))}\x1b[0m\r\n`);
+  // Le port, toujours, comme pour un hôte déclaré (#185, relecture).
+  term.write(`\x1b[90m${nettoyerPourTerminal(tTexte("connexion-a", { cible: cibleIdentifiants({ user: cible.user, host: cible.addr, port: cible.port }, "ssh") }))}\x1b[0m\r\n`);
   const label = await invoke<string>("pty_open_manual", {
     id,
     addr: cible.addr,

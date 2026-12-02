@@ -352,6 +352,16 @@ describe("connexion", () => {
     expect(appels("pty_write")).toHaveLength(0);
   });
 
+  it("la_ligne_connexion_a_d_une_connexion_directe_dit_le_port", async () => {
+    // #185, relecture adverse : la cible écrite dans le terminal d'une
+    // connexion directe n'avait jamais de port, même par défaut, alors que
+    // celle d'un hôte déclaré le dit toujours.
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "pty_open_manual" ? "deploy@203.0.113.9" : reponsesParDefaut(cmd)));
+    await main.openManualSession({ addr: "203.0.113.9", port: null, user: "deploy", password: "x", key_path: null });
+    const { term } = derniere();
+    expect(term.ecrits.map((e) => e.data).join("")).toContain("Connexion à deploy@203.0.113.9:22");
+  });
+
   it("la_reconnexion_serie_ne_rejette_pas", async () => {
     // C-SIL-11 : Entrée sur un onglet série mort relançait une connexion dont
     // l'échec partait en promesse rejetée non gérée.
