@@ -52,7 +52,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   Seuls l'hôte, le port et l'utilisateur sont retenus, au plus huit, jamais un
   mot de passe, une clé ni une phrase de passe ; « Rouvrir » demande le mot de
   passe de chacune, cible entière affichée, et une boîte annulée passe à la
-  suivante (#189).
+  suivante. Une connexion n'est retenue qu'une fois établie ; une adresse
+  porteuse de « @ » ou d'un espace, un utilisateur porteur de « : » sont
+  refusés dès le formulaire (« alice:motdepasse@srv » glissait le mot de
+  passe dans la mémoire) (#189).
 
 ### Corrigé
 

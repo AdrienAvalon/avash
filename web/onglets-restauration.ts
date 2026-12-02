@@ -15,9 +15,16 @@ import { rdpSessions } from "./rdp";
 import { orderedTabs } from "./raccourcis";
 import { existeEncore, listeAMemoriser, nombreARestaurer, type ConnexionDirecte, type OngletMemorise, type OngletOuvert } from "./onglets-memoire";
 
+/** Les écritures, l'une après l'autre. Relecture adverse : deux
+ *  `majMemoireOnglets` non attendus (ouverture puis connexion, fermetures
+ *  rapprochées) pouvaient se croiser, et la liste la plus ancienne, arrivée la
+ *  dernière, écrasait la plus récente. */
+let ecritures: Promise<void> = Promise.resolve();
+
 /** Écrit la mémoire ; une erreur ici n'a pas à gêner l'utilisateur. */
-async function memoriser(liste: OngletMemorise[]): Promise<void> {
-  await invoke("onglets_memoriser", { onglets: liste }).catch(() => {});
+function memoriser(liste: OngletMemorise[]): Promise<void> {
+  ecritures = ecritures.then(() => invoke("onglets_memoriser", { onglets: liste }).then(() => {}, () => {}));
+  return ecritures;
 }
 
 async function memorises(): Promise<OngletMemorise[]> {
@@ -35,7 +42,8 @@ export function majMemoireOnglets(): void {
     // Champs nommés : la cible garde le mot de passe pour la reconnexion, il
     // ne doit pas suivre (`listeAMemoriser` recopie encore champ par champ).
     const c = b?.target;
-    const directe: ConnexionDirecte | undefined = c && !c.hostId
+    // Un bureau direct n'est retenu qu'une fois connecté (relecture adverse).
+    const directe: ConnexionDirecte | undefined = c && !c.hostId && b?.etat === "live"
       ? { protocole: c.vnc ? "vnc" : "rdp", host: c.host, port: c.port ?? (c.vnc ? 5900 : 3389), user: c.user }
       : undefined;
     return { kind: "rdp", hostId: b?.hostId, directe };

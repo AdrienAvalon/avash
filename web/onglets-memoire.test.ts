@@ -111,4 +111,22 @@ describe("connexions directes dans la mémoire des onglets (#189)", () => {
   it("une connexion directe mémorisée compte toujours dans la proposition", () => {
     expect(nombreARestaurer([{ kind: "directe", ...ssh }, { kind: "ssh", alias: "disparu" }], aucun, aucun)).toBe(1);
   });
+
+  it("une adresse qui porte un identifiant n'est jamais retenue (relecture)", () => {
+    // « alice:motdepasse@srv » saisi dans l'adresse aurait été écrit sur le
+    // disque puis réaffiché au lancement suivant.
+    for (const d of [
+      { ...ssh, host: "alice:motdepasse@srv" },
+      { ...ssh, host: "srv motdepasse" },
+      { ...ssh, host: "srv\tx" },
+      { ...ssh, user: "alice:motdepasse" },
+    ]) expect(listeAMemoriser([{ kind: "ssh", alias: "x", directe: d }], aucun, aucun), JSON.stringify(d)).toEqual([]);
+  });
+
+  it("la borne de longueur se compte en octets, comme dans le cœur (relecture)", () => {
+    // 200 « é » font 200 unités UTF-16 mais 400 octets : au-delà des 255 du cœur.
+    expect(listeAMemoriser([{ kind: "ssh", alias: "x", directe: { ...ssh, host: "é".repeat(200) } }], aucun, aucun)).toEqual([]);
+    expect(listeAMemoriser([{ kind: "ssh", alias: "x", directe: { ...ssh, user: "é".repeat(129) } }], aucun, aucun)).toEqual([]);
+    expect(listeAMemoriser([{ kind: "ssh", alias: "x", directe: { ...ssh, host: "é".repeat(127) } }], aucun, aucun)).toHaveLength(1);
+  });
 });

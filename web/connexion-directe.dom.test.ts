@@ -245,3 +245,43 @@ describe("connexion directe : ports série", () => {
     expect(options[0].label).toBe("FT232R");
   });
 });
+
+describe("connexion directe : pas d'identifiant dans l'adresse (#189, relecture)", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    monterDom();
+  });
+
+  // Relecture adverse : « alice:motdepasse@srv » saisi dans l'adresse était
+  // accepté, puis retenu par la mémoire des onglets et réaffiché au lancement
+  // suivant. L'adresse refuse « @ » et les espaces, l'utilisateur « : », avec
+  // un message traduit, avant toute connexion.
+  for (const proto of ["ssh", "rdp", "vnc"]) {
+    it(`refuse un « @ » dans l'adresse en ${proto}`, async () => {
+      const { manualSubmit } = await import("./connexion-directe");
+      (document.querySelector(`input[name="proto"][value="${proto}"]`) as HTMLInputElement).checked = true;
+      (document.getElementById("m-addr") as HTMLInputElement).value = "alice:motdepasse@srv";
+      (document.getElementById("m-user") as HTMLInputElement).value = "alice";
+      await manualSubmit(new Event("submit"));
+      const erreur = document.getElementById("m-error") as HTMLElement;
+      expect(erreur.hidden).toBe(false);
+      expect(erreur.textContent).toBe(t("cd-adresse-sans-identifiant"));
+      expect(openManualSession).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    });
+  }
+
+  it("refuse un « : » dans l'utilisateur et un espace dans l'adresse", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    (document.getElementById("m-addr") as HTMLInputElement).value = "srv";
+    (document.getElementById("m-user") as HTMLInputElement).value = "alice:motdepasse";
+    await manualSubmit(new Event("submit"));
+    expect(document.getElementById("m-error")!.textContent).toBe(t("cd-utilisateur-sans-deux-points"));
+    (document.getElementById("m-addr") as HTMLInputElement).value = "srv motdepasse";
+    (document.getElementById("m-user") as HTMLInputElement).value = "alice";
+    await manualSubmit(new Event("submit"));
+    expect(document.getElementById("m-error")!.textContent).toBe(t("cd-adresse-sans-identifiant"));
+    expect(openManualSession).not.toHaveBeenCalled();
+  });
+});
