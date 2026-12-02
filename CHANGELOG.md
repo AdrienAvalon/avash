@@ -7,6 +7,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Journal : un snippet refusé par une session mourante est dit non livré.** Une commande envoyée par `snippet_send` était notée au journal de chaque session visée, même quand le canal du terminal venait de se fermer : le journal montrait un collage que le serveur n'avait jamais vu, sans la note qui dit le contraire. La note « snippet not delivered », calquée sur celle des frappes, l'écrit désormais.
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté

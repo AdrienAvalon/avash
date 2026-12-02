@@ -114,6 +114,12 @@ pub async fn snippet_send(
         crate::journal_session::noter_entree(&journal, &texte, true, false);
         if tx.send(payload.to_vec()).await.is_ok() {
             sent += 1;
+        } else {
+            // Notée avant l'envoi, la commande n'est pas arrivée : le journal
+            // le dit, comme `pty_write` et sa note « keystrokes not
+            // delivered », sinon il montrerait un collage que le serveur
+            // n'a jamais vu.
+            crate::journal_session::noter_note(&journal, "snippet not delivered");
         }
     }
     Ok(sent)
