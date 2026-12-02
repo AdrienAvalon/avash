@@ -136,6 +136,11 @@ pub(crate) fn local_target(remote: &str) -> Result<String, String> {
     let name = std::path::Path::new(remote)
         .file_name()
         .ok_or_else(|| format!("Chemin distant sans nom de fichier : {remote}"))?;
+    // Relecture adverse du ticket #158 (décembre 2026) : sous Windows, un nom
+    // `C:evil.dll` joint au dossier de téléchargement remplaçait tout le chemin
+    // et le fichier sortait du dossier. Le nom se vérifie avant la jointure.
+    avash::sftp::nom_distant_telechargeable(&name.to_string_lossy(), cfg!(windows))
+        .map_err(|e| format!("{e:#}"))?;
     let base = avash::sftp::default_local_dir().join(name);
     Ok(chemin_local_libre(&base).to_string_lossy().into_owned())
 }
