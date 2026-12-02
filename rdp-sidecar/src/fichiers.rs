@@ -132,7 +132,8 @@ const NOMS_ANNONCES_MAX: usize = 20;
 /// le lot `lot` que le distant a copié : ses premiers éléments, leur nombre
 /// et leur taille. Le parent la montre dans sa boîte de consentement, et
 /// c'est sur ce numéro qu'il rend son accord (`Accords`).
-pub(crate) fn ligne_lot(lot: u64, liste: &[FileDescriptor]) -> String {
+pub(crate) fn ligne_lot(distants: &Distants) -> String {
+    let (lot, liste) = (distants.lot, distants.liste.as_slice());
     let tous = annonce(liste);
     let nombre = tous.len();
     let premiers: Vec<_> = tous.into_iter().take(NOMS_ANNONCES_MAX).collect();
@@ -145,6 +146,7 @@ pub(crate) fn ligne_lot(lot: u64, liste: &[FileDescriptor]) -> String {
         .count();
     let json = serde_json::json!({
         "lot": lot,
+        "empreinte": distants.empreinte,
         "nombre": nombre,
         "caches": caches,
         "octets": octets_annonces(liste),
@@ -169,12 +171,66 @@ pub(crate) fn annonce(files: &[FileDescriptor]) -> Vec<FichierDistant> {
         .collect()
 }
 
-/// Les fichiers que le distant a copiés, en attente d'une décision : la liste,
-/// le verrou du distant et le numéro de lot annoncé au parent.
-pub(crate) type Distants = (Vec<FileDescriptor>, Option<u32>, u64);
+/// Les fichiers que le distant a copiés, en attente d'une décision, tels
+/// qu'annoncés au parent (voir [`annoncer_lot`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Distants {
+    pub(crate) liste: Vec<FileDescriptor>,
+    /// Le verrou du distant sur sa copie (`lockId`), s'il en a posé un.
+    pub(crate) data_id: Option<u32>,
+    /// Numéro du lot, unique dans tout le processus.
+    pub(crate) lot: u64,
+    /// SHA-256 de la liste (noms, chemins, tailles, attributs), en hexadécimal.
+    pub(crate) empreinte: String,
+}
+
+/// Le prochain numéro de lot. Global au processus, jamais remis à zéro.
+///
+/// Revue de sécurité du tour 1 (2 décembre 2026) : le compteur vivait dans
+/// `session::executer` et repartait de 1 à chaque tour (reconnexion,
+/// redirection), alors que les accords vivent dans tout le processus : un
+/// accord resté d'un tour précédent valait pour une autre liste annoncée
+/// sous le même numéro.
+static PROCHAIN_LOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// L'empreinte d'une liste de fichiers distants : ce que le parent a montré
+/// à l'utilisateur, et à quoi son accord est lié.
+fn empreinte_liste(liste: &[FileDescriptor]) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    for d in liste {
+        // Longueurs en tête : deux listes différentes ne s'enchaînent jamais
+        // en un même flux d'octets.
+        let rel = chemin_relatif(d);
+        h.update((rel.len() as u64).to_le_bytes());
+        h.update(rel.as_bytes());
+        h.update(d.file_size.unwrap_or(u64::MAX).to_le_bytes());
+        h.update([u8::from(est_dossier(d))]);
+    }
+    h.finalize().iter().map(|o| format!("{o:02x}")).collect()
+}
+
+/// Un nouveau lot de fichiers distants : numéro neuf, empreinte de la liste,
+/// et tout accord encore en attente oublié (il visait une copie que le
+/// distant vient de remplacer).
+pub(crate) fn annoncer_lot(
+    accords: &Accords,
+    liste: Vec<FileDescriptor>,
+    data_id: Option<u32>,
+) -> Distants {
+    accords.vider();
+    let lot = PROCHAIN_LOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let empreinte = empreinte_liste(&liste);
+    Distants {
+        liste,
+        data_id,
+        lot,
+        empreinte,
+    }
+}
 
 /// Les accords de réception donnés par le parent, une ligne
-/// `ACCORD <lot> <dossier>` sur l'entrée standard par accord.
+/// `ACCORD <lot> <empreinte> <dossier>` sur l'entrée standard par accord.
 ///
 /// Relecture adverse du 2 décembre 2026, tour 1 : le consentement à une
 /// réception ne vivait que dans la page, et le dossier venait d'elle (#168).
@@ -185,7 +241,16 @@ pub(crate) type Distants = (Vec<FileDescriptor>, Option<u32>, u64);
 /// et une seule fois. Le message `[16]` n'est plus qu'un signal de départ.
 #[derive(Debug, Default)]
 pub struct Accords {
-    inner: std::sync::Mutex<Vec<(u64, PathBuf)>>,
+    inner: std::sync::Mutex<Vec<Accord>>,
+}
+
+/// Un accord du parent : le lot, l'empreinte de la liste qu'il a montrée,
+/// et le dossier qu'il a créé pour elle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accord {
+    pub lot: u64,
+    pub empreinte: String,
+    pub dossier: PathBuf,
 }
 
 /// Accords gardés au plus : le parent n'en écrit qu'un par lot, et un lot
@@ -200,26 +265,35 @@ impl Accords {
         }
     }
 
-    /// Retient l'accord du parent pour le lot `lot`, à recevoir dans `dossier`.
-    pub fn accorder(&self, lot: u64, dossier: PathBuf) {
+    /// Retient un accord du parent.
+    pub fn accorder(&self, accord: Accord) {
         let mut g = self.inner.verrou();
         if g.len() == ACCORDS_MAX {
             g.remove(0);
         }
-        g.push((lot, dossier));
+        g.push(accord);
+    }
+
+    /// Oublie tous les accords : à chaque nouveau lot et à chaque tour de
+    /// session, un accord en attente ne vise plus rien de vivant.
+    pub fn vider(&self) {
+        self.inner.verrou().clear();
     }
 
     /// Consomme l'accord du lot `lot` : il ne sert qu'une fois. Un accord en
     /// route (le parent écrit sur stdin juste avant que la page n'envoie le
     /// `[16]`, par deux fils que rien n'ordonne) est attendu au plus
     /// `DELAI_DESIGNATION`, comme une désignation d'offre.
-    async fn prendre(&self, lot: u64) -> Option<PathBuf> {
+    async fn prendre(&self, distants: &Distants) -> Option<PathBuf> {
         let debut = std::time::Instant::now();
         loop {
             {
                 let mut g = self.inner.verrou();
-                if let Some(i) = g.iter().position(|(l, _)| *l == lot) {
-                    return Some(g.remove(i).1);
+                if let Some(i) = g.iter().position(|a| a.lot == distants.lot) {
+                    let a = g.remove(i);
+                    // Le bon numéro pour une autre liste : refusé, et
+                    // consommé quand même.
+                    return (a.empreinte == distants.empreinte).then_some(a.dossier);
                 }
             }
             if debut.elapsed() >= DELAI_DESIGNATION {
@@ -230,15 +304,22 @@ impl Accords {
     }
 }
 
-/// Une ligne de stdin est-elle un accord (`ACCORD <lot> <dossier absolu>`) ?
-/// `Err` pour une ligne d'accord malformée, que l'appelant journalise.
-pub fn accord_depuis_ligne(ligne: &str) -> Option<std::result::Result<(u64, PathBuf), String>> {
+/// Une ligne de stdin est-elle un accord
+/// (`ACCORD <lot> <empreinte> <dossier absolu>`) ? `Err` pour une ligne
+/// d'accord malformée, que l'appelant journalise.
+pub fn accord_depuis_ligne(ligne: &str) -> Option<std::result::Result<Accord, String>> {
     let reste = ligne
         .trim_end_matches(['\n', '\r'])
         .strip_prefix("ACCORD ")?;
-    let lu = reste.split_once(' ').and_then(|(lot, chemin)| {
-        let chemin = PathBuf::from(chemin);
-        Some((lot.parse::<u64>().ok()?, chemin)).filter(|(_, c)| c.is_absolute())
+    let lu = reste.split_once(' ').and_then(|(lot, suite)| {
+        let (empreinte, chemin) = suite.split_once(' ')?;
+        let dossier = PathBuf::from(chemin);
+        let bonne = empreinte.len() == 64 && empreinte.bytes().all(|o| o.is_ascii_hexdigit());
+        (bonne && dossier.is_absolute()).then_some(Accord {
+            lot: lot.parse().ok()?,
+            empreinte: empreinte.to_owned(),
+            dossier,
+        })
     });
     Some(lu.ok_or_else(|| format!("accord illisible ou dossier non absolu ignoré : {reste:?}")))
 }
@@ -257,9 +338,8 @@ pub(crate) async fn demande_de_reception(
 ) -> std::result::Result<Reception, String> {
     // Le corps ne compte pas : ni dossier (#168), ni consentement (tour 1).
     let _ = corps;
-    let (liste, data_id, lot) = distants;
     let dossier = accords
-        .prendre(*lot)
+        .prendre(distants)
         .await
         .ok_or_else(|| "réception non accordée par l'application".to_owned())?;
     // Le parent vient de créer ce dossier ; il doit l'être encore, et pas
@@ -275,8 +355,8 @@ pub(crate) async fn demande_de_reception(
     }
     Ok(Reception::nouvelle(
         dossier,
-        liste.clone(),
-        *data_id,
+        distants.liste.clone(),
+        distants.data_id,
         premier_flux,
     ))
 }
@@ -1289,17 +1369,26 @@ mod tests {
         use super::accord_depuis_ligne;
         // Absolu sur chaque système : `/home/a` ne l'est pas sous Windows.
         let absolu = std::env::temp_dir().join("Avash").join("hôte-1");
+        let e = "ab".repeat(32);
         assert_eq!(
-            accord_depuis_ligne(&format!("ACCORD 3 {}\n", absolu.display())),
-            Some(Ok((3, absolu.clone())))
+            accord_depuis_ligne(&format!("ACCORD 3 {e} {}\n", absolu.display())),
+            Some(Ok(super::Accord {
+                lot: 3,
+                empreinte: e.clone(),
+                dossier: absolu.clone()
+            }))
         );
         for mauvais in [
-            "ACCORD ",
-            "ACCORD 3",
-            "ACCORD x /tmp",
-            "ACCORD 3 relatif/x",
-            "ACCORD -1 /tmp",
+            "ACCORD ".to_owned(),
+            "ACCORD 3".to_owned(),
+            format!("ACCORD 3 {}", absolu.display()),
+            format!("ACCORD x {e} {}", absolu.display()),
+            format!("ACCORD 3 {e} relatif/x"),
+            format!("ACCORD -1 {e} {}", absolu.display()),
+            format!("ACCORD 3 zz{} {}", &e[2..], absolu.display()),
+            format!("ACCORD 3 {} {}", &e[1..], absolu.display()),
         ] {
+            let mauvais = mauvais.as_str();
             assert!(
                 matches!(accord_depuis_ligne(mauvais), Some(Err(_))),
                 "{mauvais:?} accepté"
@@ -1997,8 +2086,8 @@ mod tests {
 #[cfg(test)]
 mod tests_bornes_reception {
     use super::{
-        composant_sur, creer_vide, demande_de_reception, octets_annonces, preparer_offre,
-        preparer_requetes, Accords, Designations, Reception, MORCEAU,
+        annoncer_lot, composant_sur, creer_vide, demande_de_reception, octets_annonces,
+        preparer_offre, preparer_requetes, Accord, Accords, Designations, Reception, MORCEAU,
     };
     use ironrdp::cliprdr::pdu::{ClipboardFileAttributes, FileContentsFlags, FileDescriptor};
     use std::path::PathBuf;
@@ -2081,8 +2170,13 @@ mod tests_bornes_reception {
     async fn une_reception_sans_accord_natif_du_lot_est_refusee() {
         let d = temp("accord");
         let victime = temp("accord-victime");
-        let distants = (vec![fichier("a.txt", 3)], None, 7u64);
         let accords = Accords::default();
+        let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
+        let accord = |dossier: PathBuf| Accord {
+            lot: distants.lot,
+            empreinte: distants.empreinte.clone(),
+            dossier,
+        };
         // Le corps nomme un autre dossier (#168) : il ne compte pas plus que
         // l'absence d'accord.
         let hostile = serde_json::json!({ "dossier": victime.to_string_lossy() }).to_string();
@@ -2092,14 +2186,17 @@ mod tests_bornes_reception {
                 .is_err(),
             "sans accord, la page seule a lancé la réception"
         );
-        accords.accorder(8, d.clone());
+        accords.accorder(Accord {
+            lot: distants.lot + 1,
+            ..accord(d.clone())
+        });
         assert!(
             demande_de_reception(b"{}", &distants, &accords, 1)
                 .await
                 .is_err(),
             "l'accord d'un autre lot a servi"
         );
-        accords.accorder(7, d.clone());
+        accords.accorder(accord(d.clone()));
         let r = demande_de_reception(hostile.as_bytes(), &distants, &accords, 1)
             .await
             .expect("l'accord du lot vaut");
@@ -2115,17 +2212,70 @@ mod tests_bornes_reception {
         {
             let lien = d.join("lien");
             std::os::unix::fs::symlink(&victime, &lien).unwrap();
-            accords.accorder(7, lien);
+            accords.accorder(accord(lien));
             assert!(demande_de_reception(b"{}", &distants, &accords, 1)
                 .await
                 .is_err());
         }
-        accords.accorder(7, d.join("disparu"));
+        accords.accorder(accord(d.join("disparu")));
         assert!(demande_de_reception(b"{}", &distants, &accords, 1)
             .await
             .is_err());
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&victime);
+    }
+
+    /// Revue de sécurité du tour 1 : le compteur de lots repartait de 1 à
+    /// chaque tour de session (reconnexion, redirection) alors que les accords
+    /// vivent dans tout le processus. Un accord resté d'un tour précédent
+    /// valait pour une autre liste annoncée sous le même numéro. Les numéros
+    /// ne se répètent plus, une annonce oublie les accords en attente, et un
+    /// accord est lié à l'empreinte de la liste montrée : le bon numéro pour
+    /// une autre liste ne vaut pas.
+    #[tokio::test]
+    async fn un_accord_d_un_tour_precedent_ne_vaut_pas_pour_un_nouveau_lot() {
+        let d = temp("accord-perime");
+        let accords = Accords::default();
+        let ancien = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
+        accords.accorder(Accord {
+            lot: ancien.lot,
+            empreinte: ancien.empreinte.clone(),
+            dossier: d.clone(),
+        });
+        // Nouveau tour, nouvelle annonce : une autre liste.
+        let nouveau = annoncer_lot(&accords, vec![fichier(".bashrc", 3)], None);
+        assert_ne!(nouveau.lot, ancien.lot, "numéro de lot répété");
+        // Même avec le numéro du nouveau lot, l'empreinte de l'ancien ne vaut pas.
+        accords.accorder(Accord {
+            lot: nouveau.lot,
+            empreinte: ancien.empreinte.clone(),
+            dossier: d.clone(),
+        });
+        assert!(
+            demande_de_reception(b"{}", &nouveau, &accords, 1)
+                .await
+                .is_err(),
+            "l'accord d'une autre liste a servi"
+        );
+        // Un accord en attente est oublié par l'annonce suivante.
+        let troisieme = annoncer_lot(&accords, vec![fichier("b.txt", 1)], None);
+        accords.accorder(Accord {
+            lot: troisieme.lot,
+            empreinte: troisieme.empreinte.clone(),
+            dossier: d.clone(),
+        });
+        let quatrieme = annoncer_lot(&accords, troisieme.liste.clone(), None);
+        assert_eq!(
+            quatrieme.empreinte, troisieme.empreinte,
+            "même liste, même empreinte"
+        );
+        assert!(
+            demande_de_reception(b"{}", &troisieme, &accords, 1)
+                .await
+                .is_err(),
+            "un accord a survécu à l'annonce suivante"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Ticket #169 (revue de `fichiers.rs`, session 7c) : le miroir de

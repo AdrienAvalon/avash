@@ -29,6 +29,9 @@ pub(crate) struct ElementLot {
 pub(crate) struct Lot {
     #[serde(rename = "lot")]
     pub(crate) numero: u64,
+    /// SHA-256 de la liste entière, que l'accord renvoie : il ne vaut que
+    /// pour la liste que la boîte a montrée.
+    pub(crate) empreinte: String,
     pub(crate) nombre: u64,
     /// Éléments dont un composant commence par un point, sur toute la liste.
     #[serde(default)]
@@ -282,14 +285,18 @@ pub(crate) fn texte_consentement(
 }
 
 /// La ligne d'accord à écrire sur l'entrée standard du sidecar, ou `None`
-/// si le dossier ne peut pas s'écrire sur ce protocole ligne à ligne.
+/// si le dossier ou l'empreinte ne peuvent pas s'écrire sur ce protocole
+/// ligne à ligne.
 #[must_use]
-pub(crate) fn ligne_accord(lot: u64, dossier: &Path) -> Option<String> {
+pub(crate) fn ligne_accord(lot: &Lot, dossier: &Path) -> Option<String> {
     let texte = dossier.to_str()?;
-    if texte.contains(['\n', '\r']) || !dossier.is_absolute() {
+    let empreinte = &lot.empreinte;
+    let empreinte_lisible =
+        empreinte.len() == 64 && empreinte.bytes().all(|o| o.is_ascii_hexdigit());
+    if !empreinte_lisible || texte.contains(['\n', '\r']) || !dossier.is_absolute() {
         return None;
     }
-    Some(format!("ACCORD {lot} {texte}\n"))
+    Some(format!("ACCORD {} {empreinte} {texte}\n", lot.numero))
 }
 
 #[cfg(test)]
@@ -420,7 +427,7 @@ mod tests {
     #[test]
     fn un_lot_se_lit_sur_la_sortie_du_sidecar() {
         let l = lot_depuis_ligne(
-            r#"FICHIERS {"lot":3,"nombre":2,"octets":9,"fichiers":[{"chemin":"d","taille":0,"dossier":true},{"chemin":"d/a.txt","taille":9,"dossier":false}]}"#,
+            r#"FICHIERS {"lot":3,"empreinte":"ab","nombre":2,"octets":9,"fichiers":[{"chemin":"d","taille":0,"dossier":true},{"chemin":"d/a.txt","taille":9,"dossier":false}]}"#,
         )
         .unwrap();
         assert_eq!(
@@ -450,6 +457,7 @@ mod tests {
             .collect();
         let lot = Lot {
             numero: 1,
+            empreinte: String::new(),
             nombre: 40,
             caches: 2,
             octets: 3 * 1024 * 1024 / 2,
@@ -479,12 +487,29 @@ mod tests {
     /// s'accorde pas.
     #[test]
     fn l_accord_s_ecrit_sur_une_ligne_et_refuse_un_dossier_piege() {
+        let e = "0f".repeat(32);
+        let lot = Lot {
+            numero: 4,
+            empreinte: e.clone(),
+            nombre: 1,
+            caches: 0,
+            octets: 1,
+            fichiers: Vec::new(),
+        };
         let absolu = std::env::temp_dir().join("Avash").join("h-1");
         assert_eq!(
-            ligne_accord(4, &absolu),
-            Some(format!("ACCORD 4 {}\n", absolu.display()))
+            ligne_accord(&lot, &absolu),
+            Some(format!("ACCORD 4 {e} {}\n", absolu.display()))
         );
-        assert_eq!(ligne_accord(4, &absolu.join("x\nAUTORISE /etc")), None);
-        assert_eq!(ligne_accord(4, &PathBuf::from("relatif")), None);
+        assert_eq!(ligne_accord(&lot, &absolu.join("x\nAUTORISE /etc")), None);
+        assert_eq!(ligne_accord(&lot, &PathBuf::from("relatif")), None);
+        // Une empreinte qui n'en est pas une (espace, saut de ligne) ne passe pas.
+        for e in ["x /etc".to_owned(), format!("{}\nACCORD", "0".repeat(57))] {
+            let piege = Lot {
+                empreinte: e,
+                ..lot.clone()
+            };
+            assert_eq!(ligne_accord(&piege, &absolu), None);
+        }
     }
 }

@@ -171,9 +171,10 @@ describe("RDP — fichiers par le presse-papiers", () => {
     expect(existsSync(join(recuParLePoste, basename(offertParLeServeur)))).toBe(false);
     expect(readdirSync(choisiParLaPage)).toEqual([]);
 
-    // Le parent accorde ce lot, dans le dossier qu'il a choisi ; le message
+    // Le parent accorde ce lot (numéro et empreinte de la liste montrée),
+    // dans le dossier qu'il a choisi ; le message
     // RECEVOIR qui nomme un autre dossier ne détourne pas l'écriture (#168).
-    sidecar.stdin.write(`ACCORD ${lot.lot} ${recuParLePoste}\n`);
+    sidecar.stdin.write(`ACCORD ${lot.lot} ${lot.empreinte} ${recuParLePoste}\n`);
     const fin = attendre(MSG_TERMINE, 30000, "fin de réception");
     envoyerJson(MSG_RECEVOIR, { dossier: choisiParLaPage });
     const bilan = await fin;
