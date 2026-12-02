@@ -269,8 +269,9 @@ pub async fn executer(
     // Ce que le distant a copié (liste et verrou), en attente que l'utilisateur
     // demande à recevoir ; la réception en cours ; l'offre du poste, et ses
     // copies verrouillées par le distant (servies même si l'offre change).
-    let mut fichiers_distants: Option<(Vec<ironrdp::cliprdr::pdu::FileDescriptor>, Option<u32>)> =
-        None;
+    let mut fichiers_distants: Option<fichiers::Distants> = None;
+    // Numéro du dernier lot de fichiers distants annoncé au parent.
+    let mut lot: u64 = 0;
     let mut reception: Option<Reception> = None;
     let mut offre: Option<std::sync::Arc<Offre>> = None;
     // Une offre déposée pendant que le canal du presse-papiers n'était pas
@@ -516,20 +517,28 @@ pub async fn executer(
                         }
                     }
                     Some(Ok(Message::Binary(b))) if b.first() == Some(&16) => {
-                        // RECEVOIR : l'utilisateur a accepté les fichiers que le
-                        // distant a copiés. Le dossier est celui que le parent a
-                        // désigné, sinon celui des téléchargements, jamais un
-                        // dossier nommé par le message (ticket #168).
+                        // RECEVOIR : signal de départ. Le consentement et le
+                        // dossier viennent de l'accord du parent pour ce lot
+                        // (`fichiers::Accords`), jamais du message (#168, tour 1).
                         // Partage coupé depuis l'arrivée de la liste : rien ne
                         // se reçoit (audit du 27 novembre 2026, PF-3).
                         if reception.is_none() && partage_clip.load(std::sync::atomic::Ordering::Relaxed) {
-                            if let Some((liste, data_id)) = fichiers_distants.clone() {
-                                let dossier = fichiers::dossier_de_reception(&b[1..], &fichiers::DESIGNATIONS);
-                                let mut r = Reception::nouvelle(dossier, liste, data_id, plage_flux);
-                                let reqs = r.demarrer().await;
-                                reception = Some(r);
-                                demander_contenus!(reqs);
-                                suivre_reception!();
+                            if let Some(distants) = fichiers_distants.as_ref() {
+                                match fichiers::demande_de_reception(&b[1..], distants, &fichiers::ACCORDS, plage_flux).await {
+                                    Ok(mut r) => {
+                                        let reqs = r.demarrer().await;
+                                        reception = Some(r);
+                                        demander_contenus!(reqs);
+                                        suivre_reception!();
+                                    }
+                                    Err(e) => {
+                                        eprintln!("avash-rdp : réception refusée : {e}");
+                                        envoyer_json!(
+                                            18u8,
+                                            serde_json::json!({ "sens": "reception", "fichiers": 0, "octets": 0, "erreurs": [e] })
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -795,16 +804,26 @@ pub async fn executer(
                     ClipReq::FichiersDistants(liste, data_id) => {
                         // Le distant a copié des fichiers : l'interface le montre,
                         // l'utilisateur décide. Rien n'est téléchargé d'ici.
+                        // Le parent l'apprend par la sortie standard, canal que la
+                        // page n'atteint pas : c'est lui qui demandera le
+                        // consentement, dans une boîte native, et qui rendra
+                        // l'accord de ce lot (tour 1 de la relecture adverse).
                         let octets = fichiers::octets_annonces(&liste);
+                        lot = lot.wrapping_add(1);
+                        {
+                            use std::io::Write as _;
+                            let mut sortie = std::io::stdout().lock();
+                            let _ = writeln!(sortie, "{}", fichiers::ligne_lot(lot, &liste));
+                            let _ = sortie.flush();
+                        }
                         envoyer_json!(
                             15u8,
                             serde_json::json!({
-                                "dossier": fichiers::DESIGNATIONS.reception().to_string_lossy(),
                                 "fichiers": fichiers::annonce(&liste),
                                 "octets": octets,
                             })
                         );
-                        fichiers_distants = Some((liste, data_id));
+                        fichiers_distants = Some((liste, data_id, lot));
                     }
                     ClipReq::ContenuRecu(flux, donnees) => {
                         if let Some(r) = reception.as_mut() {

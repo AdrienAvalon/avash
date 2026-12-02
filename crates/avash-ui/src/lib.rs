@@ -7,6 +7,7 @@ pub mod journal;
 pub mod journal_session;
 pub mod langue;
 pub mod rdp;
+mod rdp_reception;
 
 pub use commands::*;
 
@@ -356,6 +357,7 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         rdp::rdp_open,
         rdp::rdp_close,
         rdp::rdp_ouvrir_dossier,
+        rdp::rdp_recevoir_fichiers,
         rdp::rdp_hosts,
         rdp::rdp_host_save,
         rdp::rdp_host_delete,

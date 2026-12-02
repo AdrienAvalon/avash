@@ -65,14 +65,37 @@ describe("RDP — fichiers par le presse-papiers", () => {
       { stdio: ["pipe", "pipe", "ignore"] },
     );
     sidecar.stdin.write("test\n");
-    // Le dossier de réception vient du parent Tauri, sur stdin, jamais du
-    // message RECEVOIR du WebSocket (ticket #168). Ici le test joue ce parent.
+    // La sortie standard, ligne à ligne : l'annonce « PORT JETON », puis les
+    // lots de fichiers distants (« FICHIERS <json> ») que le parent Tauri
+    // montre dans sa boîte native. Ici le test joue ce parent.
+    const lignes = [];
+    let reste = "";
+    sidecar.stdout.setEncoding("utf8");
+    sidecar.stdout.on("data", (d) => {
+      reste += d;
+      const morceaux = reste.split("\n");
+      reste = morceaux.pop();
+      lignes.push(...morceaux);
+    });
+    const ligneSortie = async (prefixe, delai, quoi) => {
+      const debut = Date.now();
+      for (;;) {
+        const i = lignes.findIndex((l) => l.startsWith(prefixe));
+        if (i >= 0) return lignes.splice(i, 1)[0];
+        if (Date.now() - debut > delai) throw new Error(`${quoi} : rien sur la sortie du sidecar en ${delai} ms`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
     mkdirSync(recuParLePoste, { recursive: true });
     mkdirSync(choisiParLaPage, { recursive: true });
-    sidecar.stdin.write(`RECEPTION ${recuParLePoste}\n`);
     const [wsPort, token] = await new Promise((ok, ko) => {
       const t = setTimeout(() => ko(new Error("le sidecar n'a rien annoncé")), 15000);
-      sidecar.stdout.once("data", (b) => { clearTimeout(t); ok(b.toString().trim().split(/\s+/)); });
+      const guetter = setInterval(() => {
+        if (lignes.length === 0) return;
+        clearInterval(guetter);
+        clearTimeout(t);
+        ok(lignes.shift().trim().split(/\s+/));
+      }, 20);
     });
 
     const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
@@ -131,12 +154,27 @@ describe("RDP — fichiers par le presse-papiers", () => {
     expect(annonce.fichiers[0].chemin).toBe(basename(offertParLeServeur));
     expect(annonce.fichiers[0].taille).toBe(2_500_000 + 123);
     expect(annonce.fichiers[0].dossier).toBe(false);
-    expect(annonce.dossier).toBe(recuParLePoste);
+    // Le même lot, annoncé au parent sur la sortie standard.
+    const lot = JSON.parse((await ligneSortie("FICHIERS ", 15000, "lot annoncé au parent")).slice("FICHIERS ".length));
+    expect(lot.nombre).toBe(1);
+    expect(lot.fichiers[0].chemin).toBe(basename(offertParLeServeur));
 
-    // Rien n'a été écrit avant l'accord.
+    // Relecture adverse du 2 décembre 2026, tour 1 : un RECEVOIR sans accord
+    // du parent (un script de la page qui accepterait seul) est refusé, et
+    // rien ne s'écrit.
+    const refus = attendre(MSG_TERMINE, 15000, "refus d'une réception non accordée");
+    envoyerJson(MSG_RECEVOIR, { dossier: choisiParLaPage });
+    const sansAccord = await refus;
+    expect(sansAccord.sens).toBe("reception");
+    expect(sansAccord.fichiers).toBe(0);
+    expect(sansAccord.erreurs.join(" ")).toContain("non accordée");
     expect(existsSync(join(recuParLePoste, basename(offertParLeServeur)))).toBe(false);
+    expect(readdirSync(choisiParLaPage)).toEqual([]);
+
+    // Le parent accorde ce lot, dans le dossier qu'il a choisi ; le message
+    // RECEVOIR qui nomme un autre dossier ne détourne pas l'écriture (#168).
+    sidecar.stdin.write(`ACCORD ${lot.lot} ${recuParLePoste}\n`);
     const fin = attendre(MSG_TERMINE, 30000, "fin de réception");
-    // Un message qui nomme un autre dossier ne détourne pas l'écriture.
     envoyerJson(MSG_RECEVOIR, { dossier: choisiParLaPage });
     const bilan = await fin;
     expect(bilan.sens).toBe("reception");

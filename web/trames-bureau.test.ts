@@ -122,7 +122,7 @@ describe("decoderTrame : messages courts", () => {
 });
 
 describe("decoderTrame : fichiers par le presse-papiers (JSON gardé)", () => {
-  const liste = { dossier: "/home/moi/Téléchargements", octets: 12, fichiers: [{ chemin: "a.txt", taille: 12, dossier: false }] };
+  const liste = { octets: 12, fichiers: [{ chemin: "a.txt", taille: 12, dossier: false }] };
 
   it("la_liste_des_fichiers_copies_est_rendue_telle_quelle", () => {
     expect(decoderTrame(json(15, liste))).toEqual({ type: "fichiers-copies", liste });

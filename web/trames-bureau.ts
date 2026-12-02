@@ -21,7 +21,7 @@
 type Rect = { x: number; y: number; largeur: number; hauteur: number; decalage: number };
 
 /** Ce que le bureau distant a copié en dernier (message [15]). */
-export type FichiersDistants = { dossier: string; octets: number; fichiers: { chemin: string; taille: number; dossier: boolean }[] };
+export type FichiersDistants = { octets: number; fichiers: { chemin: string; taille: number; dossier: boolean }[] };
 type ProgressionFichiers = { fichier: string; fait: number; total: number; termines: number; nombre: number };
 /** Bilan d'une réception ou d'une offre de fichiers (message [18]). */
 export type BilanFichiers = { sens: string; dossier?: string; fichiers: number; octets: number; erreurs: string[] };
@@ -61,7 +61,7 @@ function lireJson(buf: ArrayBuffer): unknown {
 }
 
 function estListe(v: unknown): v is FichiersDistants {
-  return objet(v) && typeof v.dossier === "string" && nombre(v.octets) && Array.isArray(v.fichiers)
+  return objet(v) && nombre(v.octets) && Array.isArray(v.fichiers)
     && v.fichiers.every((f) => objet(f) && typeof f.chemin === "string" && nombre(f.taille) && typeof f.dossier === "boolean");
 }
 
