@@ -237,6 +237,7 @@ impl SftpHandle {
         local: &Path,
         progress: impl FnMut(u64, u64),
     ) -> Result<u64> {
+        cible_locale_nommable(local, cfg!(windows))?;
         let total = self.sftp.metadata(remote).await.map_or(0, |m| m.len());
         self.telecharger_connu(remote, local, total, None, progress)
             .await
@@ -1170,6 +1171,7 @@ impl SftpHandle {
         annulation: Option<&Annulation>,
         progress: impl FnMut(u64, u64),
     ) -> Result<u64> {
+        cible_locale_nommable(local, cfg!(windows))?;
         let meta = self.sftp.metadata(remote).await.ok();
         let total = meta
             .as_ref()
@@ -1851,6 +1853,31 @@ pub(crate) fn nom_representable_localement(nom: &str, windows: bool) -> bool {
             || nom.chars().any(|c| u32::from(c) < 0x20))
 }
 
+/// Refuse la cible locale d'un fichier unique dont le nom ne se crée pas tel
+/// quel sur le disque du poste (`windows` : la règle NTFS s'applique).
+///
+/// Ticket #158 (revue de `sftp.rs`, décembre 2026) : le téléchargement d'un
+/// dossier écarte ses noms impossibles (`ecarter_les_noms_impossibles`), celui
+/// d'un fichier unique n'en vérifiait aucun. Or l'interface nomme la cible
+/// d'après le nom distant : sous Windows, `cur:x` (Maildir) s'écrivait dans le
+/// flux de données alternatif `x` d'un fichier `cur`, invisible de
+/// l'explorateur, et `CON` dans le périphérique console, sans un mot. Même
+/// règle que le dossier (`nom_representable_localement`), mais ici il n'y a
+/// rien d'autre à faire arriver : on refuse et on dit pourquoi.
+pub(crate) fn cible_locale_nommable(local: &Path, windows: bool) -> Result<()> {
+    let Some(nom) = local.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    if !nom_representable_localement(nom, windows) {
+        anyhow::bail!(
+            "Le nom « {nom} » ne peut pas être créé tel quel sous Windows (caractère \
+             interdit, nom réservé ou point final) : téléchargement refusé, rien \
+             n'est écrit. Renomme le fichier sur le serveur pour le récupérer."
+        );
+    }
+    Ok(())
+}
+
 /// Les pièges NTFS d'un nom que le reste du chemin ne voit pas : flux de
 /// données alternatif (« : »), point ou espace final retiré, nom réservé.
 fn piege_ntfs(nom: &str) -> bool {
@@ -2098,6 +2125,28 @@ mod tests_bandes {
         assert!(nom_representable_localement("rapport.md", true));
         assert!(!nom_sans_evasion(".."));
         assert!(!nom_sans_evasion("a\\b"));
+    }
+
+    /// Ticket #158 (revue de `sftp.rs`, décembre 2026) : le téléchargement d'un
+    /// dossier écarte ses noms impossibles sous NTFS, celui d'un fichier unique
+    /// n'appliquait aucune garde. Or l'interface nomme la cible locale d'après
+    /// le nom distant : `cur:x` (Maildir) s'écrivait dans le flux de données
+    /// alternatif `x` d'un fichier `cur`, invisible, et `CON` dans le
+    /// périphérique console. La même règle (`nom_representable_localement`)
+    /// refuse désormais la cible, avec un message qui dit pourquoi.
+    #[test]
+    fn un_fichier_unique_au_nom_impossible_sous_windows_est_refuse() {
+        use super::cible_locale_nommable;
+        let dossier = std::path::Path::new("telechargements");
+        for nom in ["cur:x", "CON", "nul.txt", "a?b", "fin."] {
+            let e = cible_locale_nommable(&dossier.join(nom), true)
+                .expect_err(nom)
+                .to_string();
+            assert!(e.contains(nom) && e.contains("Windows"), "{nom} : {e}");
+            cible_locale_nommable(&dossier.join(nom), false)
+                .unwrap_or_else(|e| panic!("{nom} hors Windows : {e}"));
+        }
+        cible_locale_nommable(&dossier.join("rapport.md"), true).unwrap();
     }
 
     /// Le dossier se télécharge sans ce qu'il ne peut pas nommer : l'entrée est
