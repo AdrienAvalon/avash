@@ -114,6 +114,12 @@ pub async fn snippet_send(
         crate::journal_session::noter_entree(&journal, &texte, true, false);
         if tx.send(payload.to_vec()).await.is_ok() {
             sent += 1;
+        } else {
+            // Ticket #166 (revue de `snippets.rs`, décembre 2026) : noté avant
+            // l'envoi, le collage refusé par un canal fermé restait au journal
+            // comme une commande que le serveur aurait reçue. Même règle que
+            // `pty_write` : le journal dit qu'elle n'est pas arrivée.
+            crate::journal_session::noter_note(&journal, "snippet not delivered");
         }
     }
     Ok(sent)

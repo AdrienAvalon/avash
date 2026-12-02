@@ -1155,6 +1155,57 @@ async fn une_frappe_non_remise_est_signalee_dans_le_journal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Ticket #166 (revue de `snippets.rs`, décembre 2026) : jumeau du précédent
+/// pour les snippets. `snippet_send` notait le collage au journal de chaque
+/// cible avant l'envoi, sans rien dire quand le canal le refusait : la
+/// relecture montrait une commande que le serveur n'avait jamais reçue.
+#[tokio::test]
+async fn un_snippet_non_remis_est_signale_dans_le_journal() {
+    let dir = std::env::temp_dir().join(format!("avash-snippet-non-remis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueSimule::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let chemin = ecrivain.chemin().to_owned();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    let app = super::tests::app_de_test();
+    let mut h = super::tests::poignee(1); // clavier sans récepteur
+    h.journal = onglet.clone();
+    enregistrer_session(&app.state::<SessionStore>(), 1, h).unwrap();
+    let remis = snippet_send(
+        app.state::<SessionStore>(),
+        vec![1],
+        "reboot".into(),
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(remis, 0, "le canal fermé n'a rien reçu");
+    let pris = onglet.lock().unwrap().take().unwrap();
+    pris.clore_pour_test();
+    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let r = relire(&chemin, &[cle]).unwrap();
+    let apres_in: Vec<&Evenement> = r
+        .evenements
+        .iter()
+        .skip_while(|e| !matches!(e, Evenement::In { .. }))
+        .collect();
+    assert!(
+        matches!(apres_in.as_slice(), [Evenement::In { data, .. }, Evenement::Note { text, .. }, ..]
+            if data == "reboot\r" && text == "snippet not delivered"),
+        "{apres_in:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 async fn ecrire_brut(app: &AppDeTest, id: u64, data: &str) -> Result<(), String> {
     pty_write(app.state::<SessionStore>(), id, data.into(), None).await
 }
