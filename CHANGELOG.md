@@ -56,6 +56,56 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   la liste des clés mais occupant le nom (« une clé nommée X existe déjà »).
   Une écriture interrompue (disque plein) ne laisse plus non plus de clé
   tronquée.
+- **Un caractère accentué coupé entre deux blocs reste entier** (#151). La
+  sortie d'une commande (sonde d'OS, dépôt de clé, copie directe) était
+  décodée bloc par bloc : un « é » à cheval sur deux messages du serveur
+  devenait deux « � ». Les octets sont décodés une seule fois, à la fin.
+- **Sécurité : une sortie plafonnée ne passe plus pour un succès** (#152).
+  Au plafond de 1 Mio, la commande rendait sa sortie tronquée avec un code
+  de sortie 0 que le serveur n'avait jamais envoyé : un dépôt de clé ou une
+  copie directe bavards étaient annoncés réussis. Le canal est toujours
+  fermé au plafond, et la commande rend désormais une erreur « code de
+  sortie inconnu ».
+- **Une redirection distante sur le port 0 ne refuse plus sa première
+  connexion** (#153). Une connexion arrivée avant que la réponse du serveur
+  (le port choisi) soit enregistrée était refusée ; elle attend désormais
+  cet enregistrement, au plus deux secondes, et seule une destination
+  enregistrée est relayée, comme avant.
+- **La liste en mémoire des clés d'hôte à montrer est bornée** (#157), comme
+  son fichier : 512 entrées au plus.
+- **Sécurité : un fichier au nom impossible sous Windows n'est plus écrit
+  dans un flux caché** (#158). Télécharger seul un fichier distant nommé
+  `cur:x` (Maildir) l'écrivait dans un flux de données alternatif NTFS,
+  invisible, et `CON` dans le périphérique console, sans un mot. Le
+  téléchargement est refusé avec un message, comme le dossier écarte déjà
+  ces noms.
+- **La progression d'un transfert ne dépasse plus 100 %** (#159) quand un
+  fichier grossit pendant l'envoi (journal vivant). Le fichier part en entier
+  et le total suit ce qui passe ; un gros fichier qui avait grossi n'est plus
+  refusé pour « envoi incomplet ».
+- **Une reprise d'envoi impossible dit pourquoi** (#160). Quand le fichier
+  distant a raccourci depuis l'envoi interrompu, l'erreur le dit, tailles à
+  l'appui, au lieu du seul refus d'écrasement.
+- **Une `.ppk` protégée par phrase de passe échoue aussitôt** (#161). Avash
+  lancé depuis un terminal restait bloqué sur la question de `puttygen`
+  (« Enter passphrase to load key ») jusqu'à un Ctrl-C ; l'import échoue
+  désormais tout de suite, avec la marche à suivre.
+- **Une session PuTTY copiée d'un poste Windows n'est plus perdue en silence**
+  (#162). Un fichier de session hors UTF-8 était sauté sans même compter
+  dans le bilan ; il est décodé comme `MobaXterm.ini`, et compté comme
+  ignoré si un champ repris reste illisible.
+- **ProxyJump : `bastion:2200` et `admin@bastion` se résolvent comme avec
+  `ssh -J`** (#164). Seul un maillon nu était cherché dans `~/.ssh/config` :
+  avec un port ou un utilisateur, Avash visait l'hôte littéral `bastion`,
+  sans son adresse ni sa clé. Le port et l'utilisateur du maillon priment
+  sur ceux du bloc, comme pour OpenSSH.
+- **Tunnels : une ancienne erreur ne reste plus affichée indéfiniment**
+  (#156). Une connexion réussie l'efface, une fois restée visible une
+  minute ; un tunnel qui échoue à s'ouvrir ne reste plus noté « en cours »
+  (#165), et la doc de `TunnelDef::bind_port` ne promet plus un port 0 que la
+  validation refuse, comme OpenSSH le refuse en `-L` et `-D` (#155).
+- **Journal de session : un snippet non remis est signalé** (#166), comme
+  une frappe non remise (« snippet not delivered »).
 
 ## [0.18.2] - 2026-12-02
 
