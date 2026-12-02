@@ -93,6 +93,34 @@ pub async fn tunnel_def_delete(
     Ok(())
 }
 
+/// L'ouverture d'un tunnel en vol, inscrite dans `en_cours` le temps de la
+/// connexion.
+///
+/// Ticket #165 (revue de `tunnels.rs`, décembre 2026) : `tunnel_start` ne
+/// retirait l'identifiant de `en_cours` que sur le chemin réussi. Une
+/// connexion ou une ouverture en échec le laissait donc décrire une ouverture
+/// qui n'existait plus, et un `tunnel_stop` ensuite notait une annulation
+/// pour rien. Le défaut déjà corrigé pour les sessions SSH dans
+/// `open_on_target` ; ici, une garde le règle pour tous les chemins de sortie,
+/// abandon de la commande compris. Le chemin réussi la désarme sous le verrou
+/// où il retire lui-même l'identifiant, pour ne pas effacer, en sortant,
+/// l'ouverture d'un « relancer » arrivé entre-temps.
+struct OuvertureEnCours<'a> {
+    store: &'a TunnelStore,
+    id: &'a str,
+    en_vol: bool,
+}
+
+impl Drop for OuvertureEnCours<'_> {
+    fn drop(&mut self) {
+        if self.en_vol {
+            let _inner = self.store.inner.verrou();
+            self.store.en_cours.verrou().remove(self.id);
+            self.store.annules.verrou().remove(self.id);
+        }
+    }
+}
+
 /// Ouvre un tunnel. `password` suit la meme convention que `pty_open` : le
 /// marqueur `PASSWORD_REQUIRED` dans l'erreur invite l'interface a le
 /// demander puis a reessayer.
@@ -127,6 +155,13 @@ pub async fn tunnel_start<R: tauri::Runtime>(
         tunnels.annules.verrou().remove(&id);
         inner.remove(&id)
     };
+    // Tout chemin qui sort sans installer le tunnel (connexion ou ouverture en
+    // échec, commande abandonnée) retire l'ouverture en vol (ticket #165).
+    let mut ouverture = OuvertureEnCours {
+        store: &tunnels,
+        id: &id,
+        en_vol: true,
+    };
     if let Some(t) = previous {
         t.close().await;
     }
@@ -147,12 +182,14 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     let evince = {
         let mut inner = tunnels.inner.verrou();
         tunnels.en_cours.verrou().remove(&id);
+        ouverture.en_vol = false;
         if tunnels.annules.verrou().remove(&id) {
             Some(tunnel) // arrêté entre-temps : à fermer, pas à installer
         } else {
             inner.insert(id.clone(), tunnel)
         }
     };
+    drop(ouverture);
     if let Some(t) = evince {
         t.close().await;
         if !tunnels.inner.verrou().contains_key(&id) {

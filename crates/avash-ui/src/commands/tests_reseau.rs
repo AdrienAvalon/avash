@@ -250,6 +250,50 @@ async fn un_tunnel_arrete_pendant_son_ouverture_n_est_pas_installe() {
         .expect("la socket d'écoute du tunnel arrêté est refermée");
 }
 
+/// Ticket #165 (revue de `tunnels.rs`, décembre 2026) : `tunnel_start`
+/// inscrivait l'identifiant dans `en_cours` avant de se connecter, et ne l'en
+/// retirait que sur le chemin réussi. Un échec (port local déjà pris, serveur
+/// injoignable) laissait donc une « ouverture en cours » qui n'existait pas, et
+/// un `tunnel_stop` ensuite notait une annulation pour rien. Les deux chemins
+/// d'échec sont éprouvés : `Tunnel::open` refusé, puis connexion refusée.
+#[tokio::test]
+async fn un_tunnel_qui_echoue_a_s_ouvrir_ne_reste_pas_en_cours() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config(&format!(
+        "{}\nHost mort\n  HostName 127.0.0.1\n  Port {}\n  User testuser\n",
+        config_du_serveur(serveur.port),
+        port_libre()
+    ));
+    let app = app_de_test();
+    let tunnels = || app.state::<TunnelStore>();
+    let occupe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_pris = occupe.local_addr().unwrap().port();
+    for (alias, port_local) in [("srv", port_pris), ("mort", port_libre())] {
+        let def = tunnel_def_save(
+            None,
+            alias.into(),
+            "local".into(),
+            port_local,
+            Some("cible".into()),
+            Some(80),
+            None,
+        )
+        .unwrap();
+        let issue = tunnel_start(app.handle().clone(), tunnels(), def.id.clone(), None).await;
+        assert!(issue.is_err(), "{alias} : l'ouverture devait échouer");
+        assert!(
+            !tunnels().en_cours.lock().unwrap().contains(&def.id),
+            "{alias} : l'échec laisse l'identifiant dans en_cours"
+        );
+        tunnel_stop(tunnels(), def.id.clone()).await.unwrap();
+        assert!(
+            !tunnels().annules.lock().unwrap().contains(&def.id),
+            "{alias} : un arrêt après l'échec note une annulation pour rien"
+        );
+    }
+    drop(occupe);
+}
+
 /// C-couv-4.8 : relancer un tunnel ferme l'ancien avant d'ouvrir le nouveau
 /// (sans quoi la seconde écoute sur le même port échouerait), et le magasin
 /// n'en garde qu'un. Le relancer deux fois à la fois n'est pas jouable ici :
