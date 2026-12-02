@@ -59,6 +59,23 @@ pour un serveur hostile de faire tomber le client — une écriture hors tampon 
 un débordement arithmétique — l'une et l'autre corrigées. Détails dans
 [SECURITY.md](../SECURITY.md).
 
+**Exemption de fuzzing (décembre 2026).** La règle veut qu'un nouveau
+parseur reçoive une cible dans `fuzz/`. Deux lecteurs de lignes du protocole
+entre l'application et le processus RDP en sont exemptés, par décision écrite
+ici : `accord_depuis_ligne` (entrée standard du processus,
+`ACCORD <lot> <empreinte> <dossier>`) et `lot_depuis_ligne` (sortie standard,
+`FICHIERS <json>`). Ni l'un ni l'autre ne lit d'octets d'un serveur ni de la
+page : chacun lit ce qu'écrit l'autre moitié d'Avash, sur un tube que la page
+n'atteint pas. Le premier n'est qu'un retrait de préfixe et deux découpes
+(numéro, 64 chiffres hexadécimaux, chemin absolu), le second un retrait de
+préfixe puis `serde_json`, déjà éprouvé ailleurs ; tous deux refusent ce qui
+ne leur ressemble pas, et leurs tests couvrent les formes piégées (saut de
+ligne, empreinte courte, dossier relatif). Les noms hostiles venus du serveur
+sont, eux, gardés par une fixture commune écrite par `ligne_lot` et relue
+par l'interface (`crates/avash-ui/tests/fixtures/lot-fichiers-hostile.txt`).
+Leur jumeau plus ancien, `designation_depuis_ligne` (`AUTORISE <chemin>`),
+n'est pas fuzzé non plus, pour la même raison.
+
 ### Conformité RDP : de vrais serveurs, pas des simulacres
 
 Trois défauts RDP corrigés en 0.3.3 — image cisaillée en diagonale, clavier
