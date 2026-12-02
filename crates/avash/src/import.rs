@@ -1207,6 +1207,20 @@ mod tests {
         );
     }
 
+    /// Un test qui ne peut pas se jouer faute d'outil le dit, et échoue si la
+    /// chaîne exige l'outil (`AVASH_EXIGER_PUTTYGEN`, posée par les jobs Linux
+    /// qui installent `putty-tools`). Relecture adverse du ticket #161 : sans
+    /// `puttygen`, le test sortait vert sans rien avoir éprouvé, et la CI n'en
+    /// installait pas.
+    #[cfg(unix)]
+    fn test_non_joue(raison: &str) {
+        assert!(
+            std::env::var_os("AVASH_EXIGER_PUTTYGEN").is_none(),
+            "{raison}, alors que AVASH_EXIGER_PUTTYGEN est posée : test non joué"
+        );
+        eprintln!("TEST NON JOUÉ : {raison}");
+    }
+
     /// Ticket #161 (revue d'`import.rs`, décembre 2026) : `puttygen` ne lit pas
     /// la phrase de passe sur son entrée standard (`Stdio::null()` n'y
     /// changeait rien) mais sur le terminal de contrôle. Avash lancé depuis un
@@ -1227,7 +1241,7 @@ mod tests {
             .stderr(Stdio::null())
             .status();
         if !puttygen_disponible() || !script.is_ok_and(|s| s.success()) {
-            eprintln!("puttygen ou script absent : blocage au terminal non testé ici");
+            test_non_joue("puttygen ou script absent : blocage au terminal non testé ici");
             return;
         }
         let dir = std::env::temp_dir().join(format!("avash-ppk-protegee-{}", std::process::id()));
@@ -1314,7 +1328,7 @@ mod tests {
     #[test]
     fn une_ppk_se_convertit_avec_puttygen_quand_il_est_present() {
         if !puttygen_disponible() {
-            eprintln!("puttygen absent : conversion non testée ici");
+            test_non_joue("puttygen absent : conversion non testée ici");
             return;
         }
         let dir = std::env::temp_dir().join(format!("avash-ppk-{}", std::process::id()));
