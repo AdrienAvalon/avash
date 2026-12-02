@@ -136,7 +136,7 @@ pub struct Tunnel {
     def: TunnelDef,
     bound_port: u16,
     counters: Arc<ForwardCounters>,
-    last_error: Arc<std::sync::Mutex<Option<String>>>,
+    last_error: DerniereErreur,
     session: Arc<AvashSession>,
     /// Boucle d'acceptation (`-L`, `-D`). Aucune en `-R` : c'est le serveur
     /// qui nous ouvre les canaux.
@@ -217,7 +217,7 @@ impl Tunnel {
             bytes_up: self.counters.bytes_up.load(Ordering::Relaxed),
             bytes_down: self.counters.bytes_down.load(Ordering::Relaxed),
             alive,
-            last_error: self.last_error.verrou().clone(),
+            last_error: self.last_error.verrou().as_ref().map(|(_, m)| m.clone()),
         }
     }
 
@@ -273,7 +273,7 @@ async fn accept_loop(
     session: Arc<AvashSession>,
     def: TunnelDef,
     counters: Arc<ForwardCounters>,
-    last_error: Arc<std::sync::Mutex<Option<String>>>,
+    last_error: DerniereErreur,
 ) {
     let mut relais = tokio::task::JoinSet::new();
     loop {
@@ -286,7 +286,10 @@ async fn accept_loop(
         let (stream, peer) = match accepte {
             Ok(x) => x,
             Err(e) => {
-                *last_error.verrou() = Some(format!("Écoute interrompue : {e}"));
+                *last_error.verrou() = Some((
+                    std::time::Instant::now(),
+                    format!("Écoute interrompue : {e}"),
+                ));
                 break;
             }
         };
@@ -295,15 +298,42 @@ async fn accept_loop(
         let counters = counters.clone();
         let last_error = last_error.clone();
         relais.spawn(async move {
-            // Ticket #156 (revue de `tunnel.rs`, décembre 2026) : l'erreur
-            // n'était jamais effacée, et une panne passagère restait affichée
-            // des jours sur un tunnel qui marchait. Une connexion relayée
-            // jusqu'au bout dit que le tunnel fonctionne : elle l'efface.
-            *last_error.verrou() = relay_one(stream, peer, &session, &def, &counters)
-                .await
-                .err()
-                .map(|e| e.to_string());
+            let issue = relay_one(stream, peer, &session, &def, &counters).await;
+            noter_issue(&mut last_error.verrou(), issue, std::time::Instant::now());
         });
+    }
+}
+
+/// La dernière erreur d'un tunnel, avec l'instant où elle est survenue.
+type DerniereErreur = Arc<std::sync::Mutex<Option<(std::time::Instant, String)>>>;
+
+/// Le moins longtemps qu'une erreur reste affichée avant qu'une connexion
+/// réussie ne l'efface (ticket #156).
+const ERREUR_VISIBLE_AU_MOINS: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Retient l'issue d'une connexion relayée dans la dernière erreur du tunnel.
+///
+/// Ticket #156 (revue de `tunnel.rs`, décembre 2026) : l'erreur n'était jamais
+/// effacée, et une panne passagère restait affichée des jours sur un tunnel
+/// qui marchait. Une connexion relayée jusqu'au bout l'efface désormais, mais
+/// pas avant [`ERREUR_VISIBLE_AU_MOINS`] : l'effacer aussitôt cachait la
+/// coupure d'un client muet derrière la réussite d'une connexion voisine,
+/// alors que l'audit FI-1 veut que la ligne du tunnel la dise (régression vue
+/// par `un_client_local_muet_ne_gele_pas_les_autres_connexions_du_tunnel`).
+fn noter_issue(
+    derniere: &mut Option<(std::time::Instant, String)>,
+    issue: Result<()>,
+    maintenant: std::time::Instant,
+) {
+    match issue {
+        Err(e) => *derniere = Some((maintenant, e.to_string())),
+        Ok(()) => {
+            if derniere.as_ref().is_some_and(|(quand, _)| {
+                maintenant.saturating_duration_since(*quand) >= ERREUR_VISIBLE_AU_MOINS
+            }) {
+                *derniere = None;
+            }
+        }
     }
 }
 
@@ -524,6 +554,36 @@ mod tests {
             d.bind_port = 0;
             assert!(d.validate().is_err(), "{kind:?}");
         }
+    }
+
+    /// Ticket #156 : une connexion réussie efface la dernière erreur, mais
+    /// seulement une fois celle-ci restée visible une minute ; une nouvelle
+    /// erreur la remplace aussitôt.
+    #[test]
+    fn une_connexion_reussie_efface_l_erreur_apres_l_avoir_laissee_voir() {
+        use super::{noter_issue, ERREUR_VISIBLE_AU_MOINS};
+        let t0 = std::time::Instant::now();
+        let mut derniere = None;
+        noter_issue(&mut derniere, Err(anyhow::anyhow!("refusée")), t0);
+        let message = |d: &Option<(std::time::Instant, String)>| d.as_ref().map(|(_, m)| m.clone());
+        noter_issue(
+            &mut derniere,
+            Ok(()),
+            t0 + std::time::Duration::from_secs(1),
+        );
+        assert_eq!(
+            message(&derniere).as_deref(),
+            Some("refusée"),
+            "encore fraîche"
+        );
+        noter_issue(&mut derniere, Ok(()), t0 + ERREUR_VISIBLE_AU_MOINS);
+        assert_eq!(message(&derniere), None, "le tunnel marche : effacée");
+        noter_issue(
+            &mut derniere,
+            Err(anyhow::anyhow!("client muet")),
+            t0 + ERREUR_VISIBLE_AU_MOINS * 2,
+        );
+        assert_eq!(message(&derniere).as_deref(), Some("client muet"));
     }
 
     #[test]
