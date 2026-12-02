@@ -1414,18 +1414,108 @@ fn remettre_sortie(
     }
 }
 
-/// L'erreur d'une commande dont la sortie a atteint le plafond de 1 Mio.
+/// Plafond de la sortie GARDÉE d'une commande one-shot.
+const PLAFOND_SORTIE: usize = 1024 * 1024;
+
+/// Au-delà du plafond, ce qu'on accepte encore de lire, sans le garder, pour
+/// obtenir le vrai code de sortie : 64 Mio ou 2 s, le premier atteint.
+const PURGE_MAX_OCTETS: u64 = 64 * 1024 * 1024;
+const PURGE_MAX_DUREE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// L'erreur d'une commande plafonnée dont le code de sortie n'a pas pu être
+/// obtenu, pour les appelants qui exigent un code (voir [`Sortie::en_paire`]).
+const SORTIE_PLAFONNEE: &str = "La sortie de la commande distante dépasse le plafond de 1 Mio, \
+     et son code de sortie n'est pas arrivé : code de sortie inconnu.";
+
+/// Le résultat d'une commande one-shot.
 ///
-/// Ticket #152 (revue de `ssh.rs`, décembre 2026) : au plafond, `run` et
-/// `run_avec_agent` rendaient la sortie tronquée avec un code de sortie à 0,
-/// valeur initiale que le serveur n'avait jamais confirmée (son `exit-status`
-/// arrive après les données). Un dépôt de clé ou une copie directe bavards
-/// passaient donc pour réussis, le défaut des audits de septembre revenu par
-/// une autre porte. Continuer de lire jusqu'au statut rouvrirait le flux que
-/// le plafond arrête (un serveur hostile répond `cat /dev/zero`) : on ferme le
-/// canal comme avant, et l'issue, inconnue, est une erreur.
-const SORTIE_PLAFONNEE: &str = "La sortie de la commande distante dépasse le plafond de 1 Mio : \
-     lecture interrompue, code de sortie inconnu.";
+/// Ticket #152 (revue de `ssh.rs`, décembre 2026, puis décision du
+/// mainteneur) : au plafond de 1 Mio, `run` rendait la sortie tronquée avec un
+/// code 0 que le serveur n'avait jamais envoyé (son `exit-status` arrive après
+/// les données). Une erreur aurait tout perdu. On garde le premier mébioctet,
+/// on le dit (`tronquee`), et on continue de lire SANS garder, dans une borne
+/// (`PURGE_MAX_OCTETS`, `PURGE_MAX_DUREE`), pour obtenir le vrai code ; s'il
+/// n'arrive pas, `code` vaut `None`, jamais un 0 supposé. La borne garde la
+/// protection d'origine : un serveur qui répond `cat /dev/zero` voit son canal
+/// fermé au plus tard 2 s ou 64 Mio après le plafond.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sortie {
+    /// Sortie standard et d'erreur mêlées, au plus 1 Mio.
+    pub texte: String,
+    /// Le code envoyé par le serveur ; `None` seulement quand la sortie a été
+    /// tronquée et que le code n'est pas arrivé dans la borne.
+    pub code: Option<u32>,
+    /// La sortie dépassait 1 Mio : `texte` n'en porte que le début.
+    pub tronquee: bool,
+}
+
+impl Sortie {
+    /// La mention qu'un affichage ajoute à une sortie tronquée.
+    pub const MENTION_TRONQUEE: &'static str = "[sortie tronquée : seul le premier Mio est gardé]";
+
+    /// Pour les appelants qui exigent un code : le texte (mention de
+    /// troncature ajoutée s'il y a lieu) et le code, ou une erreur quand le
+    /// code est inconnu.
+    ///
+    /// # Errors
+    /// Si la sortie a été tronquée sans que le code de sortie arrive.
+    pub fn en_paire(self) -> Result<(String, u32)> {
+        let Some(code) = self.code else {
+            anyhow::bail!(SORTIE_PLAFONNEE);
+        };
+        let mut texte = self.texte;
+        if self.tronquee {
+            texte.push('\n');
+            texte.push_str(Self::MENTION_TRONQUEE);
+            texte.push('\n');
+        }
+        Ok((texte, code))
+    }
+}
+
+/// Accumule la sortie d'une commande : octets bruts jusqu'au plafond (décodés
+/// une fois à la fin, ticket #151), puis purge bornée (ticket #152).
+#[derive(Default)]
+struct Collecte {
+    octets: Vec<u8>,
+    tronquee: bool,
+    purges: u64,
+    fin_purge: Option<tokio::time::Instant>,
+}
+
+impl Collecte {
+    /// Reçoit un bloc ; `false` quand la purge a atteint sa borne d'octets.
+    fn recevoir(&mut self, data: &[u8]) -> bool {
+        if self.tronquee {
+            self.purges += data.len() as u64;
+        } else {
+            let place = PLAFOND_SORTIE - self.octets.len();
+            if data.len() <= place {
+                self.octets.extend_from_slice(data);
+                return true;
+            }
+            self.octets.extend_from_slice(&data[..place]);
+            self.tronquee = true;
+            self.fin_purge = Some(tokio::time::Instant::now() + PURGE_MAX_DUREE);
+            self.purges = (data.len() - place) as u64;
+        }
+        self.purges < PURGE_MAX_OCTETS
+    }
+
+    /// Le texte gardé. Tronqué, il peut finir au milieu d'un caractère : la
+    /// fin incomplète est retirée plutôt que changée en U+FFFD.
+    fn texte(&self) -> String {
+        let mut octets = &self.octets[..];
+        if self.tronquee {
+            if let Err(e) = std::str::from_utf8(octets) {
+                if e.error_len().is_none() {
+                    octets = &octets[..e.valid_up_to()];
+                }
+            }
+        }
+        String::from_utf8_lossy(octets).into_owned()
+    }
+}
 
 impl AvashSession {
     /// Config russh commune (keepalive : detecte une coupure NAT au lieu de
@@ -1923,9 +2013,17 @@ impl AvashSession {
     /// Un code de sortie n'est rendu que si le serveur en a envoyé un : une
     /// commande tuée par un signal, ou un canal fermé sans statut, rend une
     /// erreur et non un `0` de complaisance (audit du 9 septembre 2026). Une
-    /// sortie qui dépasse 1 Mio aussi : le canal est fermé au plafond, avant le
-    /// statut (ticket #152, voir `SORTIE_PLAFONNEE`).
+    /// sortie de plus de 1 Mio rend son début, la mention de troncature et le
+    /// vrai code, ou une erreur si ce code n'arrive pas (ticket #152, voir
+    /// [`Sortie`] et [`run_detaille`](Self::run_detaille)).
     pub async fn run(&mut self, command: &str) -> Result<(String, u32)> {
+        self.executer_borne(command, None).await?.en_paire()
+    }
+
+    /// Comme [`run`](Self::run), avec le détail d'une sortie tronquée : le
+    /// premier Mio, le drapeau `tronquee`, et le code de sortie s'il a pu être
+    /// obtenu (ticket #152). Une sortie non tronquée sans code reste une erreur.
+    pub async fn run_detaille(&mut self, command: &str) -> Result<Sortie> {
         self.executer_borne(command, None).await
     }
 
@@ -1949,7 +2047,8 @@ impl AvashSession {
         delai: std::time::Duration,
     ) -> Result<(String, u32)> {
         self.executer_borne(command, Some(tokio::time::Instant::now() + delai))
-            .await
+            .await?
+            .en_paire()
     }
 
     /// Boucle d'exécution one-shot partagée par `run` (échéance `None`) et
@@ -1958,14 +2057,13 @@ impl AvashSession {
         &mut self,
         command: &str,
         echeance: Option<tokio::time::Instant>,
-    ) -> Result<(String, u32)> {
-        const PLAFOND: usize = 1024 * 1024;
+    ) -> Result<Sortie> {
         let mut channel = self.session.channel_open_session().await?;
         channel.exec(false, command).await?;
         // Octets bruts, décodés une seule fois à la fin : un caractère
         // multi-octets peut tomber à cheval sur deux `CHANNEL_DATA`, et le
         // décoder bloc par bloc le changeait en deux U+FFFD (ticket #151).
-        let mut stdout: Vec<u8> = Vec::new();
+        let mut stdout = Collecte::default();
         let mut exit_code = 0u32;
         let mut statut_recu = false;
         let mut signal_recu: Option<String> = None;
@@ -1982,7 +2080,6 @@ impl AvashSession {
         // d'onglet : plusieurs gigaoctets alloués d'un bloc, et c'est tout Avash
         // qui tombe, avec tous ses autres onglets, tunnels et transferts. Aucun
         // appelant de `run` n'attend plus que quelques kilo-octets.
-        let mut tronquee = false;
         let mut expire = false;
         loop {
             tokio::select! {
@@ -1991,11 +2088,9 @@ impl AvashSession {
                     match msg {
                         russh::ChannelMsg::Data { ref data }
                         | russh::ChannelMsg::ExtendedData { ref data, .. } => {
-                            if stdout.len() >= PLAFOND {
-                                tronquee = true;
-                                break;
+                            if !stdout.recevoir(data) {
+                                break; // purge au bout de sa borne d'octets
                             }
-                            stdout.extend_from_slice(data);
                         }
                         russh::ChannelMsg::ExitStatus { exit_status } => {
                             exit_code = exit_status;
@@ -2022,6 +2117,9 @@ impl AvashSession {
                     expire = true;
                     break;
                 }
+                // Purge au bout de sa durée (ticket #152) : sans plafond
+                // atteint, ce bras ne se résout jamais.
+                () = attendre_echeance(stdout.fin_purge) => break,
             }
         }
         // Trouvé par l'audit du 7 septembre 2026 : on sortait au plafond sans
@@ -2039,10 +2137,13 @@ impl AvashSession {
         if let Some(signal) = signal_recu {
             anyhow::bail!("La commande distante a été interrompue par un signal ({signal}).");
         }
-        if tronquee {
-            anyhow::bail!(SORTIE_PLAFONNEE);
+        if stdout.tronquee {
+            return Ok(Sortie {
+                texte: stdout.texte(),
+                code: statut_recu.then_some(exit_code),
+                tronquee: true,
+            });
         }
-        let stdout = String::from_utf8_lossy(&stdout).into_owned();
         // Trouvé par l'audit du 9 septembre 2026 : `exit_code` valait 0 par
         // défaut et n'était renseigné que par `ExitStatus`. Un canal fermé sans
         // statut rendait donc 0, « réussi », alors que la commande avait été
@@ -2056,15 +2157,20 @@ impl AvashSession {
                  (canal fermé prématurément) : issue inconnue."
             );
         }
-        Ok((stdout, exit_code))
+        Ok(Sortie {
+            texte: stdout.texte(),
+            code: Some(exit_code),
+            tronquee: false,
+        })
     }
 
     /// Exécution one-shot avec l'agent SSH du poste redirigé vers le serveur,
     /// le temps de la commande : c'est ce qui permet à ce serveur de se
     /// connecter à un autre avec les clés du poste (copie directe d'un hôte à
     /// un autre, `scp` lancé là-bas). Sortie standard et d'erreur mêlées,
-    /// bornées à un mébioctet (au-delà, une erreur : voir `SORTIE_PLAFONNEE`),
-    /// et le code de sortie.
+    /// bornées à un mébioctet (au-delà, voir [`Sortie`] : le début, la mention
+    /// de troncature et le vrai code, ou une erreur s'il n'arrive pas), et le
+    /// code de sortie.
     ///
     /// La redirection n'est ouverte que pendant cet appel : avant, après, ou
     /// pour toute autre commande, un canal d'agent demandé par le serveur est
@@ -2087,7 +2193,6 @@ impl AvashSession {
         command: &str,
         annulation: Option<&crate::sftp::Annulation>,
     ) -> Result<(String, u32)> {
-        const PLAFOND: usize = 1024 * 1024;
         let drapeau = self.agent_redirige.clone();
         drapeau.store(true, std::sync::atomic::Ordering::Relaxed);
         // Quoi qu'il arrive, la redirection se referme avec la commande : le
@@ -2140,11 +2245,10 @@ impl AvashSession {
         channel.exec(false, command).await?;
         // Décodée une seule fois à la fin, comme dans `executer_borne`
         // (ticket #151).
-        let mut sortie: Vec<u8> = Vec::new();
+        let mut sortie = Collecte::default();
         let mut exit_code = 0u32;
         let mut statut_recu = false;
         let mut signal_recu: Option<String> = None;
-        let mut tronquee = false;
         let mut annule = false;
         loop {
             tokio::select! {
@@ -2153,11 +2257,9 @@ impl AvashSession {
                     match msg {
                         russh::ChannelMsg::Data { ref data }
                         | russh::ChannelMsg::ExtendedData { ref data, .. } => {
-                            if sortie.len() >= PLAFOND {
-                                tronquee = true;
-                                break;
+                            if !sortie.recevoir(data) {
+                                break; // purge au bout de sa borne d'octets
                             }
-                            sortie.extend_from_slice(data);
                         }
                         russh::ChannelMsg::ExitStatus { exit_status } => {
                             exit_code = exit_status;
@@ -2187,6 +2289,7 @@ impl AvashSession {
                     annule = true;
                     break;
                 }
+                () = attendre_echeance(sortie.fin_purge) => break,
             }
         }
         // On ferme le canal sur TOUTE sortie de la boucle, pas seulement à
@@ -2205,10 +2308,15 @@ impl AvashSession {
                 "La commande distante a été interrompue par un signal ({signal})."
             ));
         }
-        if tronquee {
-            anyhow::bail!(SORTIE_PLAFONNEE);
+        if sortie.tronquee {
+            return Sortie {
+                texte: sortie.texte(),
+                code: statut_recu.then_some(exit_code),
+                tronquee: true,
+            }
+            .en_paire();
         }
-        let sortie = String::from_utf8_lossy(&sortie).into_owned();
+        let sortie = sortie.texte();
         // Trouvé par l'audit du 7 septembre 2026 : `exit_code` valait 0 par
         // défaut et n'était renseigné que par `ExitStatus`. Un canal fermé sans
         // statut (lien coupé, processus disparu) rendait donc 0 — « réussi » —
@@ -3445,6 +3553,36 @@ mod tests_apprentissage {
             })
             .collect();
         assert_eq!(perdues, [] as [u16; 0], "clés apprises perdues (ports)");
+    }
+}
+
+#[cfg(test)]
+mod tests_collecte {
+    use super::{Collecte, PLAFOND_SORTIE, PURGE_MAX_OCTETS};
+
+    /// Ticket #152 : le premier Mio est gardé à l'octet près, un caractère
+    /// coupé par le plafond est retiré plutôt que changé en U+FFFD, et la
+    /// purge s'arrête à sa borne d'octets.
+    #[test]
+    fn la_collecte_garde_le_premier_mio_et_borne_la_purge() {
+        let mut c = Collecte::default();
+        assert!(c.recevoir(&vec![b'a'; PLAFOND_SORTIE - 1]));
+        assert!(c.recevoir("éé".as_bytes()), "la purge continue");
+        assert!(c.tronquee);
+        assert_eq!(c.octets.len(), PLAFOND_SORTIE);
+        let texte = c.texte();
+        assert_eq!(texte.len(), PLAFOND_SORTIE - 1, "le « é » coupé est retiré");
+        assert!(!texte.contains('\u{fffd}'));
+        let bloc = vec![0u8; 1024 * 1024];
+        let mut tours = 0u64;
+        while c.recevoir(&bloc) {
+            tours += 1;
+            assert!(
+                tours <= PURGE_MAX_OCTETS / (1024 * 1024),
+                "purge sans borne"
+            );
+        }
+        assert_eq!(c.octets.len(), PLAFOND_SORTIE, "rien de plus n'est gardé");
     }
 }
 

@@ -120,9 +120,25 @@ async fn cmd_run(host: avash::SshHost, command: String) -> anyhow::Result<()> {
     };
     let mut session =
         avash::ssh::AvashSession::connect(&addr, host.port.unwrap_or(22), &auth).await?;
-    let (stdout, code) = session.run(&command).await?;
-    print!("{stdout}");
+    let resultat = session.run_detaille(&command).await?;
+    print!("{}", resultat.texte);
     session.disconnect().await?;
+    // Ticket #152 : une sortie de plus de 1 Mio n'en garde que le début ; la
+    // dernière ligne de la sortie d'erreur le dit, et le code de sortie est le
+    // vrai, lu après coup, ou 255 (comme `ssh` en échec) s'il n'est pas venu.
+    if resultat.tronquee {
+        eprintln!(
+            "\navash : sortie tronquée, seul le premier Mio est affiché{}.",
+            if resultat.code.is_some() {
+                ""
+            } else {
+                " ; code de sortie inconnu (pas arrivé dans les 2 s ou 64 Mio lus après)"
+            }
+        );
+    }
+    let Some(code) = resultat.code else {
+        std::process::exit(255);
+    };
     // Un code de sortie Unix tient sur 8 bits. Borner evite le
     // debordement u32 -> i32 signale par clippy, et reflete la realite.
     std::process::exit(i32::from((code & 0xFF) as u8));

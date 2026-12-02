@@ -29,22 +29,47 @@ use tokio::sync::Mutex;
 
 // ---------- Serveur SSH de test ----------
 
-/// Réponse au marqueur `UTF8_COUPE` : « é » puis « è » coupés chacun entre
-/// deux messages `CHANNEL_DATA`, comme un vrai serveur peut le faire au gré de
-/// ses tampons, puis la fin normale d'une commande (EOF, statut 0,
-/// fermeture). Ticket #151. Rend `false`, sans rien émettre, pour toute autre
-/// commande.
-fn repondre_utf8_coupe(cmd: &str, channel_id: ChannelId, session: &mut Session) -> bool {
-    if !cmd.contains("UTF8_COUPE") {
-        return false;
+/// Réponses aux marqueurs des tickets #151 et #152 ; rend le canal, intact,
+/// pour toute autre commande.
+///
+/// - `UTF8_COUPE` : « é » puis « è » coupés chacun entre deux messages
+///   `CHANNEL_DATA`, comme un vrai serveur peut le faire au gré de ses
+///   tampons, puis la fin normale d'une commande (EOF, statut 0, fermeture).
+/// - `DEBORDE_PUIS_SORT` : 1,5 Mio (au-delà du plafond de 1 Mio du client),
+///   puis EOF, statut 7 et fermeture, dans l'ordre d'OpenSSH. Émis depuis une
+///   tâche : la fenêtre du canal se réalimente par la boucle de la session.
+fn repondre_marqueurs(
+    cmd: &str,
+    channel_id: ChannelId,
+    session: &mut Session,
+    channel: Channel<Msg>,
+) -> Option<Channel<Msg>> {
+    if cmd.contains("UTF8_COUPE") {
+        for bloc in [&b"avant \xC3"[..], &b"\xA9 apr\xC3"[..], &b"\xA8s"[..]] {
+            let _ = session.data(channel_id, bytes::Bytes::copy_from_slice(bloc));
+        }
+        let _ = session.eof(channel_id);
+        let _ = session.exit_status_request(channel_id, 0);
+        let _ = session.close(channel_id);
+        return None;
     }
-    for bloc in [&b"avant \xC3"[..], &b"\xA9 apr\xC3"[..], &b"\xA8s"[..]] {
-        let _ = session.data(channel_id, bytes::Bytes::copy_from_slice(bloc));
+    if cmd.contains("DEBORDE_PUIS_SORT") {
+        let handle = session.handle();
+        tokio::spawn(async move {
+            let bloc = bytes::Bytes::from(vec![b'D'; 64 * 1024]);
+            for _ in 0..24 {
+                if handle.data(channel_id, bloc.clone()).await.is_err() {
+                    return;
+                }
+            }
+            let _ = handle.eof(channel_id).await;
+            let _ = handle.exit_status_request(channel_id, 7).await;
+            let _ = handle.close(channel_id).await;
+            drop(channel);
+        });
+        return None;
     }
-    let _ = session.eof(channel_id);
-    let _ = session.exit_status_request(channel_id, 0);
-    let _ = session.close(channel_id);
-    true
+    Some(channel)
 }
 
 /// Reponses recues par le serveur sur ses canaux `forwarded-tcpip` (test -R).
@@ -432,10 +457,10 @@ impl russh::server::Handler for TestSshSession {
             });
             return Ok(());
         }
-        // Caractères coupés entre deux blocs (ticket #151).
-        if repondre_utf8_coupe(&cmd, channel_id, session) {
+        // Marqueurs des tickets #151 et #152.
+        let Some(channel) = repondre_marqueurs(&cmd, channel_id, session, channel) else {
             return Ok(());
-        }
+        };
         let output = format!("CMD:{cmd}\r\n");
         let _ = session.data(channel_id, bytes::Bytes::from(output.into_bytes()));
         let _ = session.extended_data(channel_id, 1, bytes::Bytes::from_static(b"stderr-ok"));

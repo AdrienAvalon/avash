@@ -385,9 +385,22 @@ pub async fn run_command(alias: String, command: String) -> Result<String, Strin
         AvashSession::connect_via(&target.jumps, &target.addr, target.port, &target.auth())
             .await
             .map_err(|e| e.to_string())?;
-    let (stdout, code) = session.run(&command).await.map_err(|e| e.to_string())?;
+    let resultat = session
+        .run_detaille(&command)
+        .await
+        .map_err(|e| e.to_string())?;
     session.disconnect().await.map_err(|e| e.to_string())?;
-    Ok(format!("{stdout}\n[exit {code}]"))
+    // Ticket #152 : une sortie tronquée le dit, et un code inconnu aussi.
+    let mention = if resultat.tronquee {
+        format!("\n{}", avash::ssh::Sortie::MENTION_TRONQUEE)
+    } else {
+        String::new()
+    };
+    let code = resultat.code.map_or_else(
+        || "code de sortie inconnu".to_owned(),
+        |c| format!("exit {c}"),
+    );
+    Ok(format!("{}{mention}\n[{code}]", resultat.texte))
 }
 
 /// Decodeur UTF-8 incremental pour la sortie d'un PTY.
