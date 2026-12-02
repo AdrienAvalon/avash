@@ -8,7 +8,7 @@ import { ic } from "./icons";
 import { partageClipboard, sonBureau } from "./prefs";
 import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, FileCollage, LECTURE_MAX_MS } from "./collage-rdp";
 import { LecteurAudio } from "./audio";
-import { rdpScancode, le16, rdpMousePos, humanSize, tailleBureau, libelleSur, nettoyerPourTerminal } from "./filters";
+import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, nettoyerPourTerminal } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
 import { langue } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
@@ -743,7 +743,7 @@ export async function openRdp(cible: RdpTarget) {
         }
         case "qualite": {
           const q = tr.latence < 40 ? "q-ok" : tr.latence < 100 ? "q-mid" : "q-bad";
-          const rate = tr.kbps >= 1024 ? `${(tr.kbps / 1024).toFixed(1)} Mo/s` : `${tr.kbps} Ko/s`;
+          const rate = debitLisible(tr.kbps, langue());
           hud.innerHTML = `<b>${tr.fps}</b> fps · ${rate} · <span class="${q}">${tr.latence} ms</span>`;
           break;
         }

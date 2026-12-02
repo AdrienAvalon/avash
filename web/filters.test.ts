@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { allFolderPaths, humanSize, matchHost, filterHosts, remoteJoin, type Host } from "./filters";
+import { allFolderPaths, debitLisible, humanSize, matchHost, filterHosts, remoteJoin, type Host } from "./filters";
 
 const host = (o: Partial<Host>): Host => ({
   alias: "srv", hostname: null, user: null, port: null,
@@ -12,12 +12,16 @@ describe("humanSize", () => {
     expect(humanSize(1023)).toBe("1023 o");
   });
 
-  it("bascule sur l'unite superieure a 1024", () => {
-    expect(humanSize(1024)).toBe("1.0 Ko");
-    expect(humanSize(1536)).toBe("1.5 Ko");
-    expect(humanSize(1024 ** 2)).toBe("1.0 Mo");
-    expect(humanSize(1024 ** 3)).toBe("1.0 Go");
-    expect(humanSize(1024 ** 4)).toBe("1.0 To");
+  it("bascule sur l'unite superieure a 1024, en unités binaires (#183)", () => {
+    // Les multiples de 1024 portent leur nom binaire : « Ko » s'affichait dans
+    // le SFTP et les tunnels alors que les Paramètres du journal disaient déjà
+    // « Kio » pour la même mesure (audit UX du 2 décembre 2026).
+    expect(humanSize(1024)).toBe("1,0 Kio");
+    expect(humanSize(1536)).toBe("1,5 Kio");
+    expect(humanSize(1024 ** 2)).toBe("1,0 Mio");
+    expect(humanSize(1024 ** 3)).toBe("1,0 Gio");
+    expect(humanSize(1024 ** 4)).toBe("1,0 Tio");
+    expect(humanSize(1024 ** 5)).toBe("1,0 Pio");
   });
 
   it("ne deborde pas au-dela du dernier prefixe", () => {
@@ -273,8 +277,15 @@ describe("describeTunnel", () => {
 describe("tunnelTraffic", () => {
   it("montre les connexions en cours quand il y en a, sinon le cumul", () => {
     expect(tunnelTraffic(tstatus({ active: 2, total: 5, bytes_up: 1024, bytes_down: 3481 })))
-      .toBe("2 conn · ↑1.0 Ko ↓3.4 Ko");
+      .toBe("2 conn · ↑1,0 Kio ↓3,4 Kio");
     expect(tunnelTraffic(tstatus({ total: 5 }))).toBe("5 au total · ↑0 o ↓0 o");
+  });
+
+  it("écrit le trafic dans la langue de l'interface, en unités binaires (#183)", () => {
+    // Le trafic restait en « Ko » français quelle que soit la langue : la
+    // fonction n'en recevait aucune.
+    expect(tunnelTraffic(tstatus({ active: 1, total: 1, bytes_up: 1024, bytes_down: 0 }), "en"))
+      .toBe("1 conn · ↑1.0 KiB ↓0 B");
   });
 });
 
@@ -707,8 +718,24 @@ describe("tailles et dates selon la langue", () => {
   it("humanSize écrit des octets en français et des bytes en anglais", () => {
     expect(humanSize(512)).toBe("512 o");
     expect(humanSize(512, "en")).toBe("512 B");
-    expect(humanSize(1536, "en")).toBe("1.5 KB");
-    expect(humanSize(3 * 1024 * 1024)).toBe("3.0 Mo");
+    expect(humanSize(1536, "en")).toBe("1.5 KiB");
+    expect(humanSize(3 * 1024 * 1024)).toBe("3,0 Mio");
+    expect(humanSize(3 * 1024 * 1024, "en")).toBe("3.0 MiB");
+    expect(humanSize(5 * 1024 ** 3, "en")).toBe("5.0 GiB");
+  });
+
+  it("le débit d'un bureau s'écrit avec la même unité binaire (#183)", () => {
+    // Le bandeau de qualité RDP écrivait « Ko/s » et « Mo/s » à la main.
+    expect(debitLisible(512)).toBe("512,0 Kio/s");
+    expect(debitLisible(2048, "en")).toBe("2.0 MiB/s");
+    expect(debitLisible(0)).toBe("0 o/s");
+  });
+
+  it("un seul format de taille : le chiffre ne se groupe pas, la virgule est française (#183)", () => {
+    // 1023,9 Kio et non « 1 023,9 Kio » : la largeur reste stable pendant un
+    // transfert, et la même mesure se lit pareil partout.
+    expect(humanSize(1024 * 1024 - 100)).toBe("1023,9 Kio");
+    expect(humanSize(1024 * 1024 - 100, "en")).toBe("1023.9 KiB");
   });
 
   it("shortDate garde jj/mm/aa en français et passe en ISO en anglais", () => {

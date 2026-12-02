@@ -7,8 +7,8 @@
   const DEPOT = "AdrienAvalon/avash";
   const langue = document.documentElement.lang === "en" ? "en" : "fr";
   const T = langue === "en"
-    ? { taille: (o) => `${(o / 1048576).toFixed(1)} MB`, version: (v) => `Latest version: ${v}` }
-    : { taille: (o) => `${(o / 1048576).toFixed(1).replace(".", ",")} Mo`, version: (v) => `Dernière version : ${v}` };
+    ? { taille: (o) => `${(o / 1048576).toFixed(1)} MiB`, version: (v) => `Latest version: ${v}` }
+    : { taille: (o) => `${(o / 1048576).toFixed(1).replace(".", ",")} Mio`, version: (v) => `Dernière version : ${v}` };
 
   // Onglets Linux / Windows / macOS : le premier ouvert est celui du système
   // du visiteur, quand on le devine.

@@ -7,7 +7,7 @@ import { $, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { notifyErreur } from "./notifications";
 import { rafraichirLignes } from "./main";
-import { t } from "./i18n";
+import { langue, t } from "./i18n";
 
 // ---------- Tunnels SSH ----------
 
@@ -130,7 +130,7 @@ export function renderTunnels() {
     desc.textContent = describeTunnel(d);
     desc.title = describeTunnel(d); // la ligne est tronquee si longue
     const stats = row.querySelector(".tstats")!;
-    if (st && alive) stats.textContent = tunnelTraffic(st);
+    if (st && alive) stats.textContent = tunnelTraffic(st, langue());
     else if (st) stats.textContent = t("tunnels-connexion-perdue");
     else stats.textContent = t("tunnels-arrete");
     const err = row.querySelector(".terr") as HTMLElement;
