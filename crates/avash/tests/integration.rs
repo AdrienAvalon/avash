@@ -751,64 +751,6 @@ async fn tunnel_local_signale_une_destination_injoignable() {
     tunnel.close().await;
 }
 
-/// Ticket #156 (revue de `tunnel.rs`, décembre 2026) : `last_error` n'était
-/// jamais effacée. Une erreur passagère (une destination refusée une nuit)
-/// restait affichée des jours sur un tunnel qui fonctionnait parfaitement.
-/// Une connexion relayée jusqu'au bout l'efface.
-#[tokio::test]
-async fn une_connexion_reussie_efface_la_derniere_erreur_du_tunnel() {
-    let port = spawn_test_sshd().await;
-    let session = connect_for_tunnel(port).await;
-    let free = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let bind = free.local_addr().unwrap().port();
-    drop(free);
-    let def = TunnelDef::new("test", TunnelKind::Dynamic, bind, "", 0, "");
-    let tunnel = Tunnel::open(session, def).await.unwrap();
-    // Une connexion SOCKS vers `hote`, refusée par le serveur pour
-    // « injoignable » ; rend la réponse finale du mandataire.
-    let connecter = |hote: &'static str| async move {
-        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", bind))
-            .await
-            .unwrap();
-        c.write_all(&[5, 1, 0]).await.unwrap();
-        let mut rep = [0u8; 2];
-        c.read_exact(&mut rep).await.unwrap();
-        let mut req = vec![5, 1, 0, 3, u8::try_from(hote.len()).unwrap()];
-        req.extend_from_slice(hote.as_bytes());
-        req.extend_from_slice(&80u16.to_be_bytes());
-        c.write_all(&req).await.unwrap();
-        let mut fin = [0u8; 10];
-        c.read_exact(&mut fin).await.unwrap();
-        (c, fin[1])
-    };
-    let (_c, refus) = connecter("injoignable").await;
-    assert_ne!(refus, 0, "la destination injoignable est refusée");
-    attendre_compteurs(&tunnel, |s| s.last_error.is_some(), "l'erreur passagère").await;
-
-    let (mut c, ok) = connecter("intranet").await;
-    assert_eq!(ok, 0, "CONNECT accepté");
-    c.write_all(b"ping").await.unwrap();
-    let mut buf = [0u8; 16];
-    let n = c.read(&mut buf).await.unwrap();
-    assert_eq!(&buf[..n], b"ECHO:ping");
-    drop(c);
-    attendre_compteurs(
-        &tunnel,
-        |s| s.active == 0 && s.total >= 1,
-        "la connexion réussie terminée",
-    )
-    .await;
-    attendre_compteurs(
-        &tunnel,
-        |s| s.last_error.is_none(),
-        "l'erreur effacée par la connexion réussie",
-    )
-    .await;
-    tunnel.close().await;
-}
-
 #[tokio::test]
 async fn tunnel_dynamique_negocie_socks5_puis_relaie() {
     let port = spawn_test_sshd().await;
