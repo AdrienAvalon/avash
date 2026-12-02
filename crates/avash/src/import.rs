@@ -459,17 +459,43 @@ pub fn putty_sessions_dans(dir: &Path) -> Lecture {
         let Some(nom) = chemin.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Ok(contenu) = std::fs::read_to_string(&chemin) else {
+        // Ticket #162 (revue d'`import.rs`, décembre 2026) : `read_to_string`
+        // exigeait de l'UTF-8, et un fichier copié d'un poste Windows (page
+        // CP1252) était sauté sans même compter dans le bilan. Même décodage
+        // que `MobaXterm.ini` (WI-16) : UTF-8, sinon page ANSI sous Windows,
+        // permissif ailleurs. Un fichier illisible compte comme ignoré.
+        let Ok(octets) = std::fs::read(&chemin) else {
+            lecture.ignorees += 1;
             continue;
         };
+        let contenu = texte_mobaxterm(&octets);
         let nom = decoder_nom_putty(nom);
         match parse_putty_session(&nom, &contenu) {
+            // Un champ repris dans `~/.ssh/config` qui n'a pas pu être décodé
+            // (U+FFFD du décodage permissif) donnerait un hôte, un compte ou
+            // une clé faux : la session est comptée, pas importée, comme un
+            // nom mal décodé du registre (`parse_reg_query`).
+            Some(s) if session_mal_decodee(&s) => lecture.ignorees += 1,
             Some(s) => lecture.sessions.push(s),
             None if nom != "Default Settings" => lecture.ignorees += 1,
             None => {}
         }
     }
     lecture
+}
+
+/// Une session dont un champ repris porte un caractère de remplacement.
+fn session_mal_decodee(s: &SessionImportee) -> bool {
+    let h = &s.host;
+    [
+        Some(h.alias.as_str()),
+        h.hostname.as_deref(),
+        h.user.as_deref(),
+        h.identity_file.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|champ| champ.contains('\u{fffd}'))
 }
 
 /// Emplacement des sessions `PuTTY` sous Unix.
@@ -935,6 +961,44 @@ mod tests {
         assert_eq!(noms, vec!["a", "b serveur"]);
         assert_eq!(l.ignorees, 1, "la session série est comptée, pas reprise");
         assert!(putty_sessions_dans(&dir.join("absent")).sessions.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ticket #162 (revue d'`import.rs`, décembre 2026) : jumeau de WI-16 pour
+    /// les sessions `PuTTY`. `read_to_string` exigeait de l'UTF-8 : un fichier de
+    /// session copié d'un poste Windows (page CP1252) était sauté par un
+    /// `continue`, sans même compter dans les sessions ignorées. Un octet hors
+    /// UTF-8 dans un champ qu'on ne reprend pas (titre de fenêtre) ne doit plus
+    /// coûter la session ; dans un champ repris (utilisateur), la session ne
+    /// s'importe pas avec un U+FFFD dans `~/.ssh/config`, mais le bilan la
+    /// compte.
+    #[test]
+    fn une_session_putty_hors_utf8_n_est_plus_perdue_en_silence() {
+        let dir = std::env::temp_dir().join(format!("avash-putty-cp1252-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("chateau"),
+            b"HostName=chateau.local\nWinTitle=Ch\xe2teau\nProtocol=ssh\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("rene"),
+            b"HostName=rene.local\nUserName=ren\xe9\nProtocol=ssh\n",
+        )
+        .unwrap();
+        let l = putty_sessions_dans(&dir);
+        let noms: Vec<&str> = l.sessions.iter().map(|s| s.nom_origine.as_str()).collect();
+        #[cfg(not(windows))]
+        {
+            assert_eq!(noms, vec!["chateau"]);
+            assert_eq!(l.ignorees, 1, "la session illisible est comptée");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(noms, vec!["chateau", "rene"]);
+            assert_eq!(l.sessions[1].host.user.as_deref(), Some("rené"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

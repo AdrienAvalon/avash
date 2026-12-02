@@ -1,0 +1,4 @@
+HostName=chateau.local
+WinTitle=Château
+UserName=rené
+Protocol=ssh
