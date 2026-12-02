@@ -711,3 +711,23 @@ fn un_commentaire_de_fin_de_ligne_n_entre_pas_dans_la_valeur() {
     assert_eq!(guillemets[0].hostname.as_deref(), Some("a # b"));
     assert_eq!(guillemets[0].user.as_deref(), Some("'x # y'"));
 }
+
+/// Relecture adverse du ticket #145 : OpenSSH relit le mot-clé quand le
+/// premier découpage le laisse vide (`=Host b`, ` = HostName zz`) et retire les
+/// guillemets d'un mot-clé guillemeté (`"User" u1`). Vérifié par `ssh -G` sur
+/// OpenSSH 10.6p2 : `=Host b` ouvre le bloc `b`, `"User" u1` vaut `User u1`.
+#[test]
+fn un_mot_cle_vide_ou_guillemete_se_lit_comme_openssh() {
+    let cfg = "Host a\n  User ua\n = HostName zz\n=Host b\n  \"User\" ub\n\"Host\" c\n  User uc\n";
+    let a = resoudre_hote_dans(cfg, "a").unwrap();
+    assert_eq!(a.user.as_deref(), Some("ua"));
+    assert_eq!(a.hostname.as_deref(), Some("zz"));
+    let b = resoudre_hote_dans(cfg, "b").expect("`=Host b` ouvre un bloc");
+    assert_eq!(b.user.as_deref(), Some("ub"));
+    let c = resoudre_hote_dans(cfg, "c").expect("`\"Host\" c` ouvre un bloc");
+    assert_eq!(c.user.as_deref(), Some("uc"));
+    // Deux mots-clés vides de suite (`==Host x`) : OpenSSH ignore la ligne.
+    assert!(resoudre_hote_dans("==Host x\n  User u\n", "x").is_none());
+    // Guillemet de mot-clé jamais fermé : ligne ignorée aussi.
+    assert!(resoudre_hote_dans("\"Host x\n  User u\n", "x").is_none());
+}

@@ -305,6 +305,36 @@ fn dequote(value: &str) -> &str {
 /// `Host=b` n'était pas vu comme un bloc, et `remove_host` du bloc précédent
 /// l'emportait. Tous les lecteurs de directives passent désormais par ici.
 pub(crate) fn decouper_directive(ligne: &str) -> (&str, &str) {
+    let (cle, reste) = decouper_directive_brute(ligne);
+    (cle, sans_commentaire_final(reste).trim_end())
+}
+
+/// Comme [`decouper_directive`], sans couper le commentaire final de la valeur.
+///
+/// Relecture adverse du ticket #145 : comme `process_config_line`, un mot-clé
+/// vide au premier découpage (`=Host b`, ` = HostName zz`) se relit une fois
+/// dans la suite de la ligne ; vide encore (`==Host b`), la ligne est ignorée.
+/// Vérifié par `ssh -G` sur OpenSSH 10.6p2 : `=Host b` ouvre le bloc `b`.
+fn decouper_directive_brute(ligne: &str) -> (&str, &str) {
+    match decouper_un_mot_cle(ligne) {
+        ("", reste) if !reste.is_empty() => match decouper_un_mot_cle(reste) {
+            ("", _) => ("", ""),
+            trouve => trouve,
+        },
+        trouve => trouve,
+    }
+}
+
+/// Un passage de `strdelim` : le mot-clé, puis la valeur brute.
+fn decouper_un_mot_cle(ligne: &str) -> (&str, &str) {
+    // Mot-clé guillemeté (`"User" u1`) : `strdelim` retire les guillemets et
+    // ne saute ensuite que les blancs. Sans guillemet fermant, il rend NULL et
+    // OpenSSH ignore la ligne. Relecture adverse du ticket #145.
+    if let Some(apres) = ligne.strip_prefix('"') {
+        return apres
+            .split_once('"')
+            .map_or(("", ""), |(cle, reste)| (cle, reste.trim_start()));
+    }
     let Some(fin_cle) = ligne.find(|c: char| c.is_whitespace() || c == '=') else {
         return (ligne, "");
     };
@@ -318,8 +348,7 @@ pub(crate) fn decouper_directive(ligne: &str) -> (&str, &str) {
         },
         |apres| apres,
     );
-    let reste = reste.trim_start();
-    (cle, sans_commentaire_final(reste).trim_end())
+    (cle, reste.trim_start())
 }
 
 /// Coupe la valeur d'une directive au commentaire qui la termine.
