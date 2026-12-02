@@ -250,6 +250,19 @@ impl VncInner {
                     ClientMsg::PointerEvent(mouse.position_x, mouse.position_y, mouse.bottons)
                 }
                 X11Event::CopyText(text) => {
+                    // Relecture adverse de #191 : au-delà de la borne, l'écriture
+                    // du message échouait et sortait de la boucle réseau, la
+                    // session mourait sans un mot. Écarté avant tout codage :
+                    // `text.len()` (UTF-8) majore la taille codée, 1252 comme
+                    // UTF-8. L'interface prévient l'utilisateur avant d'envoyer.
+                    if text.len() > codec::TEXTE_MAX {
+                        warn!(
+                            "presse-papiers du poste écarté : {} octets, plus que la borne de {}",
+                            text.len(),
+                            codec::TEXTE_MAX
+                        );
+                        return Ok(());
+                    }
                     ClientMsg::ClientCutText(text, self.utf8_vu.load(Ordering::Relaxed))
                 }
             };

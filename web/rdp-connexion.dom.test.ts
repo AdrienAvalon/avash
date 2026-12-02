@@ -334,6 +334,24 @@ describe("collage au clavier dans un bureau RDP", () => {
     expect(iEnfonce).toBeLessThan(iRelache);
   });
 
+  it("un_collage_vnc_demesure_est_ecarte_et_l_utilisateur_le_sait", async () => {
+    // Relecture adverse de #191 : au-delà de 16 Mio, le ClientCutText faisait
+    // tomber la session VNC sans un mot. L'interface ne demande pas le collage
+    // et dit pourquoi ; un collage ordinaire part toujours.
+    await rdp.openRdp({ host: "10.0.0.8", port: 5900, user: "", password: "", vnc: true });
+    const id = [...rdp.rdpSessions.keys()].at(-1)!;
+    const ws = FauxWebSocket.toutes.at(-1)!;
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    const s = rdp.rdpSessions.get(id)!;
+    s.texteAnnonce = "é".repeat(8 * 1024 * 1024 + 1); // 16 Mio + 2 octets en UTF-8
+    touche(s.canvas, "keydown", "KeyV", { ctrlKey: true });
+    expect(ws.envoyes.some((m) => m.length === 1 && m[0] === 22)).toBe(false);
+    expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("16"));
+    s.texteAnnonce = "court";
+    touche(s.canvas, "keydown", "KeyV", { ctrlKey: true });
+    expect(ws.envoyes.some((m) => m.length === 1 && m[0] === 22)).toBe(true);
+  });
+
   it("un_texte_deja_sur_le_bureau_n_est_pas_reannonce", async () => {
     // Le bureau vient de copier ce texte : il en est le propriétaire, le lui
     // réannoncer ne servirait à rien et la touche partirait 150 ms plus tard.

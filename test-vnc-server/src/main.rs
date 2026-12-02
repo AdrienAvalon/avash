@@ -12,7 +12,7 @@
 //!   reçu qui n'en est pas. Depuis #191 (2 décembre 2026), le client d'avash
 //!   relit en UTF-8 un texte qui en forme (avec au moins un caractère hors
 //!   ASCII), mais n'écrit en UTF-8 qu'après en avoir reçu : un premier collage
-//!   accentué part en Latin-1 (RFC 6143) et ce serveur l'ignore. Le préfixe
+//!   accentué part en windows-1252 et ce serveur l'ignore. Le préfixe
 //!   reste « recu: » sans cédille. Aucun scénario bout en bout ne colle encore
 //!   de texte : c'est une capacité offerte au scénario, pas un chemin déjà
 //!   couvert.
@@ -201,9 +201,10 @@ mod tests {
 
     /// Ce que le client porté reposerait dans son presse-papiers à partir des
     /// octets envoyés par le serveur (`vnc::presse_papiers`, #191) : UTF-8 si
-    /// les octets en forment avec au moins un caractère hors ASCII, sinon
-    /// Latin-1, un caractère par octet. Recopié ici : ce serveur ne dépend pas
-    /// du client.
+    /// les octets en forment avec au moins un caractère hors ASCII, sinon un
+    /// caractère par octet (windows-1252 côté client ; Latin-1 suffit ici, les
+    /// échos testés n'ont pas d'octet 0x80 à 0x9F). Recopié ici : ce serveur
+    /// ne dépend pas du client.
     fn relu_par_le_client(echo: &str) -> String {
         let octets = echo.as_bytes();
         match std::str::from_utf8(octets) {
