@@ -118,6 +118,40 @@ fn composant_d_hote(hote: &str) -> String {
     }
 }
 
+/// Ce dossier est-il au compte courant, et à lui seul en écriture ?
+///
+/// Relecture adverse du 2 décembre 2026, tour 2 (M1) : avec un dossier des
+/// téléchargements partagé (`XDG_DOWNLOAD_DIR=/tmp`), un autre compte pouvait
+/// créer `Avash` avant nous, inscriptible par tous, et y substituer un lien au
+/// dossier du lot. Sous Unix : propriétaire = utilisateur effectif, et ni le
+/// groupe ni les autres n'y écrivent. Ailleurs, les droits du profil font foi.
+#[cfg(unix)]
+fn a_nous_seul(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: geteuid n'a ni argument ni précondition et ne peut pas échouer.
+    let moi = unsafe { libc::geteuid() };
+    m.uid() == moi && m.mode() & 0o022 == 0
+}
+
+#[cfg(not(unix))]
+fn a_nous_seul(_m: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Le dossier sous lequel `Avash` vit ne laisse-t-il pas d'autres comptes
+/// renommer ce qu'il contient ? Inscriptible par le groupe ou les autres, il
+/// doit porter le bit collant (comme `/tmp`).
+#[cfg(unix)]
+fn base_sans_echange(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0
+}
+
+#[cfg(not(unix))]
+fn base_sans_echange(_m: &std::fs::Metadata) -> bool {
+    true
+}
+
 /// Crée `chemin` (et ses parents manquants) en 0700 sous Unix ; un dossier
 /// déjà là garde ses droits.
 fn creer_prive(chemin: &Path, recursif: bool) -> std::io::Result<()> {
@@ -144,11 +178,22 @@ pub(crate) fn creer_dossier_de_lot(
 ) -> Result<PathBuf, String> {
     let racine = base.join("Avash");
     creer_prive(&racine, true).map_err(|e| format!("Création de {} : {e}", racine.display()))?;
-    let vrai = std::fs::symlink_metadata(&racine).is_ok_and(|m| m.is_dir());
-    if !vrai {
+    let sur = std::fs::symlink_metadata(&racine).is_ok_and(|m| m.is_dir() && a_nous_seul(&m));
+    if !sur {
         return Err(format!(
-            "{} n'est pas un dossier : réception refusée.",
+            "{} n'est pas un dossier à toi seul (lien, autre propriétaire, ou modifiable par d'autres comptes) : réception refusée.",
             racine.display()
+        ));
+    }
+    // Le dossier des téléchargements lui-même : modifiable par d'autres
+    // comptes sans bit collant, ils pourraient renommer `Avash` et le
+    // remplacer par un lien.
+    let base_sure =
+        std::fs::symlink_metadata(base).is_ok_and(|m| m.is_dir() && base_sans_echange(&m));
+    if !base_sure {
+        return Err(format!(
+            "{} est modifiable par d'autres comptes sans protection : réception refusée.",
+            base.display()
         ));
     }
     let nom = format!(
@@ -387,6 +432,40 @@ mod tests {
     /// Chaque lot arrive dans un dossier neuf, jamais dans un dossier déjà là :
     /// deux lots de la même seconde ne se mêlent pas, et un nom d'hôte ne
     /// sort pas du dossier `Avash`.
+    /// Relecture adverse du 2 décembre 2026, tour 2 (M1) : avec un dossier
+    /// des téléchargements partagé (`XDG_DOWNLOAD_DIR=/tmp`), un autre compte
+    /// du poste pouvait créer `/tmp/Avash` avant nous, inscriptible par tous,
+    /// et y substituer un lien au dossier du lot entre sa création et
+    /// l'écriture. Un `Avash` que d'autres comptes peuvent modifier (ou qui
+    /// n'est pas à nous) est refusé.
+    #[cfg(unix)]
+    #[test]
+    fn un_dossier_avash_modifiable_par_d_autres_comptes_est_refuse() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base =
+            std::env::temp_dir().join(format!("avash-reception-partage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Avash")).unwrap();
+        for mode in [0o777, 0o770, 0o702] {
+            std::fs::set_permissions(base.join("Avash"), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+            assert!(
+                super::creer_dossier_de_lot(&base, "h", 0).is_err(),
+                "Avash en {mode:o} accepté"
+            );
+        }
+        std::fs::set_permissions(base.join("Avash"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(super::creer_dossier_de_lot(&base, "h", 0).is_ok());
+        // Une base inscriptible par tous sans bit collant : refusée ; avec
+        // (comme `/tmp`), acceptée.
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(super::creer_dossier_de_lot(&base, "h", 0).is_err());
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(super::creer_dossier_de_lot(&base, "h", 0).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn chaque_lot_arrive_dans_un_dossier_neuf() {
         // La maison, un de ses ancêtres ou un chemin relatif ne sont pas un

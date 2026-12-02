@@ -342,14 +342,15 @@ pub(crate) async fn demande_de_reception(
         .prendre(distants)
         .await
         .ok_or_else(|| "réception non accordée par l'application".to_owned())?;
-    // Le parent vient de créer ce dossier ; il doit l'être encore, et pas
-    // sous la forme d'un lien.
-    let vrai = tokio::fs::symlink_metadata(&dossier)
-        .await
-        .is_ok_and(|m| m.is_dir());
-    if !vrai {
+    // Le parent vient de créer ce dossier ; il doit l'être encore, pas sous
+    // la forme d'un lien, et ni lui ni son parent `Avash` ne doivent être
+    // modifiables par un autre compte (tour 2, M1 : dossier des
+    // téléchargements partagé).
+    let sur = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && a_nous_seul(&m));
+    let parent_sur = dossier.parent().is_some_and(sur);
+    if !sur(&dossier) || !parent_sur {
         return Err(format!(
-            "{} n'est pas un dossier de réception utilisable",
+            "{} n'est pas un dossier de réception à toi seul",
             dossier.display()
         ));
     }
@@ -359,6 +360,21 @@ pub(crate) async fn demande_de_reception(
         distants.data_id,
         premier_flux,
     ))
+}
+
+/// Ce dossier est-il au compte courant, et à lui seul en écriture ? Voir
+/// [`demande_de_reception`].
+#[cfg(unix)]
+fn a_nous_seul(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: geteuid n'a ni argument ni précondition et ne peut pas échouer.
+    let moi = unsafe { libc::geteuid() };
+    m.uid() == moi && m.mode() & 0o022 == 0
+}
+
+#[cfg(not(unix))]
+fn a_nous_seul(_m: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// Un composant de nom sûr : un unique [`Component::Normal`], sans deux-points
@@ -2191,7 +2207,10 @@ mod tests_bornes_reception {
     /// message, corps hostile compris.
     #[tokio::test]
     async fn une_reception_sans_accord_natif_du_lot_est_refusee() {
-        let d = temp("accord");
+        // Le dossier du lot sous un parent à nous, comme `Avash/<lot>`.
+        let parent = temp("accord");
+        let d = parent.join("lot");
+        std::fs::create_dir(&d).unwrap();
         let victime = temp("accord-victime");
         let accords = Accords::default();
         let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
@@ -2244,8 +2263,57 @@ mod tests_bornes_reception {
         assert!(demande_de_reception(b"{}", &distants, &accords, 1)
             .await
             .is_err());
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&parent);
         let _ = std::fs::remove_dir_all(&victime);
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 2 (M1) : le processus ne
+    /// vérifiait du dossier accordé que d'être un vrai dossier. Dans un dossier
+    /// des téléchargements partagé, un autre compte pouvait y substituer un
+    /// lien, ou y écrire, après le contrôle. Un dossier de lot (ou son parent
+    /// `Avash`) modifiable par d'autres comptes est refusé.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn un_dossier_de_lot_modifiable_par_d_autres_comptes_est_refuse() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let racine = temp("lot-partage");
+        let lot = racine.join("Avash").join("h-1");
+        std::fs::create_dir_all(&lot).unwrap();
+        let accords = Accords::default();
+        let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
+        let accorder = || {
+            accords.accorder(Accord {
+                lot: distants.lot,
+                empreinte: distants.empreinte.clone(),
+                dossier: lot.clone(),
+            });
+        };
+        let mode = |p: &std::path::Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(&lot, 0o777);
+        accorder();
+        assert!(
+            demande_de_reception(b"{}", &distants, &accords, 1)
+                .await
+                .is_err(),
+            "dossier de lot en 777 accepté"
+        );
+        mode(&lot, 0o700);
+        mode(&racine.join("Avash"), 0o777);
+        accorder();
+        assert!(
+            demande_de_reception(b"{}", &distants, &accords, 1)
+                .await
+                .is_err(),
+            "parent Avash en 777 accepté"
+        );
+        mode(&racine.join("Avash"), 0o700);
+        accorder();
+        assert!(demande_de_reception(b"{}", &distants, &accords, 1)
+            .await
+            .is_ok());
+        let _ = std::fs::remove_dir_all(&racine);
     }
 
     /// Revue de sécurité du tour 1 : le compteur de lots repartait de 1 à
