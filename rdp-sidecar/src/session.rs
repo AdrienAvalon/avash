@@ -528,10 +528,16 @@ pub async fn executer(
                         // se reçoit (audit du 27 novembre 2026, PF-3).
                         if reception.is_none() && partage_clip.load(std::sync::atomic::Ordering::Relaxed) {
                             if let Some((liste, data_id)) = fichiers_distants.clone() {
-                                let dossier = demande
-                                    .dossier
-                                    .filter(|d| !d.trim().is_empty())
-                                    .map_or_else(fichiers::dossier_par_defaut, std::path::PathBuf::from);
+                                // Revue de la session 7b : le dossier demandé par
+                                // le WebSocket ne compte que s'il a été désigné
+                                // par le parent (boîte de sélection native,
+                                // `AUTORISE <chemin>` sur stdin) ; la webview
+                                // n'est pas une source de chemins fiable, ni
+                                // seule à décider où le distant écrit.
+                                let dossier = fichiers::dossier_de_reception(
+                                    demande.dossier.as_deref(),
+                                    &fichiers::DESIGNATIONS,
+                                );
                                 let mut r = Reception::nouvelle(dossier, liste, data_id, plage_flux);
                                 let reqs = r.demarrer().await;
                                 reception = Some(r);

@@ -160,6 +160,41 @@ pub(crate) fn dossier_par_defaut() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Le dossier où recevoir les fichiers copiés par le bureau distant :
+/// celui que demande le front **s'il a été désigné par le parent** sur
+/// l'entrée standard (`AUTORISE <chemin>`, la boîte de sélection native),
+/// sinon le dossier par défaut.
+///
+/// Revue de la session 7b : le message `[16] RECEVOIR` du WebSocket fixait
+/// ce dossier seul, alors que `preparer_offre` pose explicitement que la
+/// webview n'est pas une source de chemins fiable (un script hostile, avec
+/// le jeton, y faisait écrire les fichiers n'importe où sous les droits de
+/// l'utilisateur ; avec un serveur hostile qui choisit `.bashrc` comme nom,
+/// le risque était maximal). Un dossier non désigné ne fait pas échouer la
+/// réception : les fichiers vont au dossier par défaut, choisi par ce
+/// processus, et le diagnostic le dit.
+pub(crate) fn dossier_de_reception(
+    demande: Option<&str>,
+    designes: &Designations,
+) -> PathBuf {
+    match demande.filter(|d| !d.trim().is_empty()) {
+        None => dossier_par_defaut(),
+        Some(d) => {
+            let p = PathBuf::from(d);
+            if designes.est_designe(&p) {
+                p
+            } else {
+                eprintln!(
+                    "avash-rdp : le dossier de réception demandé ({d}) n'a pas été \
+                     désigné par l'application : les fichiers iront dans le dossier \
+                     de téléchargement."
+                );
+                dossier_par_defaut()
+            }
+        }
+    }
+}
+
 /// Un composant de nom sûr : un unique [`Component::Normal`], sans deux-points
 /// (préfixe de disque « C: » ou flux ADS sous Windows), sans séparateur ni
 /// octet nul, sans caractère trompeur ([`caractere_trompeur`]), et qui n'est
@@ -1112,6 +1147,40 @@ impl Offre {
 
 #[cfg(test)]
 mod tests {
+    /// Revue de la session 7b : un dossier demandé par le WebSocket qui
+    /// n'a pas été désigné par le parent (boîte de sélection native,
+    /// `AUTORISE <chemin>` sur stdin) ne dirige pas la réception ; le
+    /// dossier par défaut la prend, et le diagnostic le dit. Un dossier
+    /// désigné, seul, passe ; une demande vide ou absente aussi.
+    #[test]
+    fn un_dossier_de_reception_non_designe_retombe_sur_le_dossier_par_defaut() {
+        use super::{dossier_de_reception, Designations};
+        // Le verrou de `AVASH_HOME` : sans lui, un test voisin qui la pose
+        // entre les deux lectures rendait `dossier_par_defaut()` mouvant.
+        let _verrou = crate::empreintes::VERROU_AVASH_HOME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let designes = Designations::default();
+        assert_eq!(
+            dossier_de_reception(Some("/home/a/.config"), &designes),
+            super::dossier_par_defaut(),
+            "un chemin venu du WebSocket seul ne peut pas recevoir"
+        );
+        let bon = std::path::PathBuf::from("/home/a/telecharges");
+        let designes = Designations::default();
+        designes.designer(bon.clone());
+        assert_eq!(dossier_de_reception(Some(&bon.to_string_lossy()), &designes), bon);
+        assert_eq!(
+            dossier_de_reception(None, &designes),
+            super::dossier_par_defaut()
+        );
+        assert_eq!(
+            dossier_de_reception(Some("   "), &designes),
+            super::dossier_par_defaut(),
+            "un dossier tout en blancs vaut absent"
+        );
+    }
+
     /// Sous `AVASH_HOME`, la réception reste sous ce toit, dans le sous-dossier
     /// des téléchargements s'il existe ; sans la variable, le dossier du
     /// système. Sous le verrou partagé avec les autres tests qui la posent.

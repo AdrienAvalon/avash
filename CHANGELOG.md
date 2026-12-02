@@ -7,6 +7,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Bureau distant : le dossier de réception ne vient plus du WebSocket seul.** Le message qui lance la réception des fichiers copiés par le distant fixait le dossier où les écrire ; un script de la webview pouvait y faire écrire n'importe où sous les droits de l'utilisateur (avec un serveur hostile qui choisit `.bashrc` comme nom de fichier). Le dossier demandé ne compte désormais que s'il a été désigné par l'application (boîte de sélection native, comme les fichiers offerts) ; sinon les fichiers vont au dossier de téléchargement, et le diagnostic le dit.
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté
