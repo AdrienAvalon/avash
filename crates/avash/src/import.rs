@@ -471,7 +471,10 @@ pub fn putty_sessions_dans(dir: &Path) -> Lecture {
     let mut fichiers: Vec<_> = entrees.flatten().map(|e| e.path()).collect();
     fichiers.sort();
     for chemin in fichiers {
+        // Un nom de fichier hors UTF-8 ne donne pas d'alias sûr : la session
+        // est comptée, pas sautée en silence (relecture adverse du ticket #162).
         let Some(nom) = chemin.file_name().and_then(|n| n.to_str()) else {
+            lecture.ignorees += 1;
             continue;
         };
         // Ticket #162 (revue d'`import.rs`, décembre 2026) : `read_to_string`
@@ -507,6 +510,9 @@ fn session_mal_decodee(s: &SessionImportee) -> bool {
         h.hostname.as_deref(),
         h.user.as_deref(),
         h.identity_file.as_deref(),
+        // Le chemin d'une clé `.ppk` aussi : la conversion viserait un fichier
+        // qui n'existe pas (relecture adverse du ticket #162).
+        s.ppk.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -976,6 +982,33 @@ mod tests {
         assert_eq!(noms, vec!["a", "b serveur"]);
         assert_eq!(l.ignorees, 1, "la session série est comptée, pas reprise");
         assert!(putty_sessions_dans(&dir.join("absent")).sessions.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Relecture adverse du ticket #162 : le chemin d'une clé `.ppk` mal
+    /// décodé entrait tel quel dans la session (la conversion visait un
+    /// fichier qui n'existe pas), et un fichier de session au NOM hors UTF-8
+    /// était encore sauté sans être compté.
+    #[cfg(unix)]
+    #[test]
+    fn une_cle_ppk_ou_un_nom_de_session_illisibles_sont_comptes() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = std::env::temp_dir().join(format!("avash-putty-ppk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("cle"),
+            b"HostName=cle.local\nPublicKeyFile=/home/ren\xe9/cle.ppk\nProtocol=ssh\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(std::ffi::OsStr::from_bytes(b"s\xe9ance")),
+            b"HostName=seance.local\nProtocol=ssh\n",
+        )
+        .unwrap();
+        let l = putty_sessions_dans(&dir);
+        assert!(l.sessions.is_empty(), "{:?}", l.sessions);
+        assert_eq!(l.ignorees, 2, "les deux sessions illisibles sont comptées");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
