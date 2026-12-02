@@ -33,8 +33,9 @@ pub struct TunnelDef {
     pub id: String,
     pub alias: String,
     pub kind: TunnelKind,
-    /// Port ecoute : chez nous (`-L`, `-D`) ou sur le serveur (`-R`).
-    /// 0 = choisi automatiquement.
+    /// Port écouté : chez nous (`-L`, `-D`) ou sur le serveur (`-R`). Jamais
+    /// 0 : [`TunnelDef::validate`] le refuse dans les trois sens (ticket #155,
+    /// la doc promettait « 0 = choisi automatiquement »).
     pub bind_port: u16,
     /// Destination : jointe par le serveur (`-L`) ou chez nous (`-R`).
     /// Sans objet en `-D`.
@@ -87,9 +88,11 @@ impl TunnelDef {
                 if self.target_port == 0 {
                     bail!("Le port de destination est vide.");
                 }
-                // Un port a 0 est valide en SSH (choisi automatiquement) mais
-                // inutilisable pour un humain : il ne saurait pas ou se
-                // connecter.
+                // Un port à 0 n'est valide en SSH qu'en `-R` (le serveur le
+                // choisit), et il y serait inutilisable pour un humain : il ne
+                // saurait pas où se connecter. OpenSSH refuse lui-même `-L 0:…`
+                // et `-D 0` (« Bad local/dynamic forwarding specification »,
+                // vérifié avec OpenSSH 10.6, ticket #155).
                 if self.bind_port == 0 {
                     bail!("Le port d'écoute est vide.");
                 }
@@ -196,7 +199,8 @@ impl Tunnel {
         &self.def
     }
 
-    /// Port reellement ecoute (utile quand la definition demandait 0).
+    /// Port réellement écouté. Égal à celui de la définition, qui ne peut pas
+    /// valoir 0 (voir [`TunnelDef::validate`]).
     #[must_use]
     pub fn bound_port(&self) -> u16 {
         self.bound_port
@@ -506,6 +510,13 @@ mod tests {
         assert!(d.validate().is_ok(), "SOCKS n'a pas de destination fixe");
     }
 
+    /// Ticket #155 (revue de `tunnel.rs`, décembre 2026) : la doc du champ
+    /// promettait « 0 = choisi automatiquement », que `validate` refuse. Le
+    /// ticket proposait d'autoriser 0 en `-D` : OpenSSH le refuse aussi
+    /// (`ssh -G -D 0 h` : « Bad dynamic forwarding specification '0' »), et un
+    /// mandataire dont le port change à chaque démarrage obligerait à
+    /// reconfigurer le navigateur. C'est la doc qui a été corrigée ; ce test
+    /// verrouille le refus.
     #[test]
     fn validation_refuse_un_port_d_ecoute_a_zero() {
         for kind in [TunnelKind::Local, TunnelKind::Remote, TunnelKind::Dynamic] {
