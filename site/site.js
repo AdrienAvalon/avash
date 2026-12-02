@@ -25,6 +25,13 @@
   const ua = navigator.userAgent;
   ouvrir(/Windows/.test(ua) ? "windows" : /Mac OS X|Macintosh/.test(ua) ? "macos" : "linux");
 
+  // Seule une URL de téléchargement d'une version de CE dépôt devient un lien
+  // (#190, audit du 2 décembre 2026) : la réponse de l'API était posée en
+  // `href` sans examen, et rien n'y interdisait une URL en clair, hors de
+  // GitHub ou en `javascript:`. Sinon, la page garde son lien statique.
+  const TELECHARGEMENT = new RegExp(`^https://github\\.com/${DEPOT}/releases/download/`);
+  const urlSure = (u) => typeof u === "string" && TELECHARGEMENT.test(u);
+
   // Fichiers de la dernière version, rangés par système d'après leur nom.
   const familles = {
     linux: [/\.AppImage$/, /\.deb$/, /\.rpm$/],
@@ -38,7 +45,7 @@
       for (const [nom, motifs] of Object.entries(familles)) {
         const ul = document.querySelector(`.fichiers[data-famille="${nom}"]`);
         if (!ul) continue;
-        const items = rel.assets.filter((a) => motifs.some((m) => m.test(a.name)));
+        const items = rel.assets.filter((a) => motifs.some((m) => m.test(a.name)) && urlSure(a.browser_download_url));
         if (items.length === 0) continue;
         ul.textContent = "";
         for (const a of items) {

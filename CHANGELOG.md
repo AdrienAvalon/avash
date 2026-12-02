@@ -200,6 +200,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   celle d'un tunnel en composait une copie non nettoyée des caractères de
   contrôle et d'inversion de sens, elle passe par la même fonction (#185).
 
+### Sécurité
+
+- **Le site ne pose en lien de téléchargement qu'une URL de version du
+  dépôt, en https.** La liste des fichiers de la dernière version reprenait
+  telle quelle l'URL rendue par l'API GitHub ; une URL en clair, hors de
+  GitHub ou en `javascript:` y serait devenue un lien. Elle est maintenant
+  écartée et la page garde son lien statique vers la page des versions ;
+  un test joue `site/site.js` dans `./check.sh` (#190).
+
 ## [0.18.2] - 2026-12-02
 
 ### Corrigé
