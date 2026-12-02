@@ -1978,6 +1978,56 @@ async fn un_dossier_dont_un_fichier_grossit_ne_depasse_pas_cent_pour_cent() {
     sftp.close().await.unwrap();
 }
 
+/// Ticket #160 (revue de `sftp.rs`, décembre 2026) : la carte de reprise d'un
+/// envoi interrompu promettait plus d'octets que le fichier distant n'en
+/// portait encore (réécrit plus court côté serveur). La reprise était alors
+/// écartée en silence, et l'envoi unitaire refusé « pour ne pas écraser » :
+/// ni reprise ni relance possibles, sans que rien dise pourquoi. L'erreur
+/// nomme désormais la cause, et le fichier distant reste intact.
+#[tokio::test]
+async fn une_reprise_d_envoi_impossible_dit_que_le_distant_a_raccourci() {
+    let gros = motif(12 * 1024 * 1024 + 5, 7);
+    let local = dossier_temp("raccourci").join("gros.bin");
+    std::fs::write(&local, &gros).unwrap();
+    let sftp = sftp_de_test().await;
+    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
+    let a = annulation.clone();
+    let issue = sftp
+        .upload_reprise(
+            &local,
+            "/fs/raccourci/gros.bin",
+            true,
+            Some(&annulation),
+            move |fait, _| {
+                if fait >= 9 * 1024 * 1024 {
+                    a.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        )
+        .await;
+    assert!(issue.is_err());
+    assert!(local.with_file_name("gros.bin.envoi.reprise").exists());
+    // Le serveur réécrit le fichier, plus court que ce que la carte promet.
+    fs_poser("/fs/raccourci/gros.bin", &gros[..1024 * 1024]);
+
+    let e = sftp
+        .upload_reprise(&local, "/fs/raccourci/gros.bin", true, None, |_, _| {})
+        .await
+        .expect_err("ni reprise possible, ni écrasement silencieux")
+        .to_string();
+    assert!(
+        e.contains("raccourci") && e.contains("reprise"),
+        "l'erreur doit dire pourquoi la reprise est impossible : {e}"
+    );
+    assert_eq!(
+        fs_lire("/fs/raccourci/gros.bin").unwrap().len(),
+        1024 * 1024,
+        "le fichier distant reste intact"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
 /// Trouvé par l'audit du 7 septembre 2026 : un envoi de fichier unitaire faisait
 /// `create(remote)`, qui tronque une cible du même nom sans un mot. Avec
 /// `refuser_ecrasement`, une cible distante déjà présente fait refuser l'envoi et
