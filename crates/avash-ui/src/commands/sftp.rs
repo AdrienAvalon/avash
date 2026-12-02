@@ -136,6 +136,19 @@ pub(crate) fn local_target(remote: &str) -> Result<String, String> {
     let name = std::path::Path::new(remote)
         .file_name()
         .ok_or_else(|| format!("Chemin distant sans nom de fichier : {remote}"))?;
+    // La garde du parcours d'un dossier (`ecarter_les_noms_impossibles`)
+    // manquait au téléchargement unitaire : sous Windows, un nom distant
+    // `cur:x` (Maildir) s'écrivait dans un flux de données alternatif NTFS
+    // invisible, et `CON` ou `NUL` dans un périphérique. On refuse avec un
+    // message plutôt que de faire croire à un téléchargement réussi.
+    let nom = name.to_string_lossy();
+    if !avash::sftp::nom_representable_localement(&nom, cfg!(windows)) {
+        return Err(format!(
+            "Le nom distant « {nom} » ne peut pas être écrit tel quel sur ce disque \
+             (caractère interdit, nom réservé ou piège NTFS) : renommez-le sur le serveur, \
+             ou téléchargez-le dans un dossier, qui écarte et signale ces noms."
+        ));
+    }
     let base = avash::sftp::default_local_dir().join(name);
     Ok(chemin_local_libre(&base).to_string_lossy().into_owned())
 }

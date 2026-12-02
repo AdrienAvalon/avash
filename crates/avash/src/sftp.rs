@@ -1844,7 +1844,12 @@ pub(crate) fn ecarter_les_noms_impossibles(
 /// retire un point ou une espace final (et retombe sur un autre nom), et lit
 /// CON, NUL, COM1… comme des périphériques. Pure, la plateforme en paramètre :
 /// la règle se teste partout.
-pub(crate) fn nom_representable_localement(nom: &str, windows: bool) -> bool {
+///
+/// Publique depuis la revue de la session 3 (issue du téléchargement
+/// unitaire) : l'interface s'en sert pour refuser, avant d'écrire, une cible
+/// locale dont le nom vient du serveur (`local_target` dans
+/// `commands/sftp.rs`), comme le parcours d'un dossier l'écarte déjà.
+pub fn nom_representable_localement(nom: &str, windows: bool) -> bool {
     !windows
         || !(piege_ntfs(nom)
             || nom.contains(['<', '>', '"', '|', '?', '*'])

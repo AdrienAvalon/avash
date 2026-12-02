@@ -7,6 +7,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Téléchargement unitaire : les noms impossibles sur le disque du poste sont refusés.** Sous Windows, un fichier distant nommé `cur:x` (classique sur un serveur Maildir) s'écrivait dans un flux de données alternatif NTFS invisible, et `CON` ou `NUL` dans un périphérique : le téléchargement semblait réussi et le fichier était introuvable. La garde qui écartait déjà ces noms dans un dossier entier refuse désormais le téléchargement unitaire, avec un message explicite.
 ## [0.18.1] - 2026-11-30
 
 ### Ajouté
