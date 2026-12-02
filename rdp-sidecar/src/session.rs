@@ -517,21 +517,14 @@ pub async fn executer(
                     }
                     Some(Ok(Message::Binary(b))) if b.first() == Some(&16) => {
                         // RECEVOIR : l'utilisateur a accepté les fichiers que le
-                        // distant a copiés. Le dossier vient du message, sinon
-                        // celui des téléchargements.
-                        #[derive(serde::Deserialize, Default)]
-                        struct Demande {
-                            dossier: Option<String>,
-                        }
-                        let demande: Demande = serde_json::from_slice(&b[1..]).unwrap_or_default();
+                        // distant a copiés. Le dossier est celui que le parent a
+                        // désigné, sinon celui des téléchargements, jamais un
+                        // dossier nommé par le message (ticket #168).
                         // Partage coupé depuis l'arrivée de la liste : rien ne
                         // se reçoit (audit du 27 novembre 2026, PF-3).
                         if reception.is_none() && partage_clip.load(std::sync::atomic::Ordering::Relaxed) {
                             if let Some((liste, data_id)) = fichiers_distants.clone() {
-                                let dossier = demande
-                                    .dossier
-                                    .filter(|d| !d.trim().is_empty())
-                                    .map_or_else(fichiers::dossier_par_defaut, std::path::PathBuf::from);
+                                let dossier = fichiers::dossier_de_reception(&b[1..], &fichiers::DESIGNATIONS);
                                 let mut r = Reception::nouvelle(dossier, liste, data_id, plage_flux);
                                 let reqs = r.demarrer().await;
                                 reception = Some(r);
@@ -806,7 +799,7 @@ pub async fn executer(
                         envoyer_json!(
                             15u8,
                             serde_json::json!({
-                                "dossier": fichiers::dossier_par_defaut().to_string_lossy(),
+                                "dossier": fichiers::DESIGNATIONS.reception().to_string_lossy(),
                                 "fichiers": fichiers::annonce(&liste),
                                 "octets": octets,
                             })

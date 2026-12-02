@@ -6,7 +6,7 @@
 // presse-papiers du système ni d'un bureau. Les octets sont comparés de bout
 // en bout, sur un fichier assez gros pour traverser plusieurs morceaux.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -29,6 +29,9 @@ describe("RDP — fichiers par le presse-papiers", () => {
   const racine = mkdtempSync(join(tmpdir(), "avash-fichiers-"));
   const recuParLeServeur = join(racine, "serveur");
   const recuParLePoste = join(racine, "poste");
+  // Le dossier qu'un script de la webview nommerait dans le message RECEVOIR :
+  // rien ne doit s'y écrire (ticket #168).
+  const choisiParLaPage = join(racine, "page");
   // Assez gros pour plusieurs morceaux d'un mégaoctet côté poste, et
   // plusieurs de 64 Kio côté serveur ; aléatoire pour qu'un décalage se voie.
   const offertParLeServeur = join(racine, "du-serveur.bin");
@@ -62,6 +65,11 @@ describe("RDP — fichiers par le presse-papiers", () => {
       { stdio: ["pipe", "pipe", "ignore"] },
     );
     sidecar.stdin.write("test\n");
+    // Le dossier de réception vient du parent Tauri, sur stdin, jamais du
+    // message RECEVOIR du WebSocket (ticket #168). Ici le test joue ce parent.
+    mkdirSync(recuParLePoste, { recursive: true });
+    mkdirSync(choisiParLaPage, { recursive: true });
+    sidecar.stdin.write(`RECEPTION ${recuParLePoste}\n`);
     const [wsPort, token] = await new Promise((ok, ko) => {
       const t = setTimeout(() => ko(new Error("le sidecar n'a rien annoncé")), 15000);
       sidecar.stdout.once("data", (b) => { clearTimeout(t); ok(b.toString().trim().split(/\s+/)); });
@@ -123,12 +131,13 @@ describe("RDP — fichiers par le presse-papiers", () => {
     expect(annonce.fichiers[0].chemin).toBe(basename(offertParLeServeur));
     expect(annonce.fichiers[0].taille).toBe(2_500_000 + 123);
     expect(annonce.fichiers[0].dossier).toBe(false);
-    expect(typeof annonce.dossier).toBe("string");
+    expect(annonce.dossier).toBe(recuParLePoste);
 
     // Rien n'a été écrit avant l'accord.
     expect(existsSync(join(recuParLePoste, basename(offertParLeServeur)))).toBe(false);
     const fin = attendre(MSG_TERMINE, 30000, "fin de réception");
-    envoyerJson(MSG_RECEVOIR, { dossier: recuParLePoste });
+    // Un message qui nomme un autre dossier ne détourne pas l'écriture.
+    envoyerJson(MSG_RECEVOIR, { dossier: choisiParLaPage });
     const bilan = await fin;
     expect(bilan.sens).toBe("reception");
     expect(bilan.erreurs).toEqual([]);
@@ -137,6 +146,7 @@ describe("RDP — fichiers par le presse-papiers", () => {
     const recu = readFileSync(join(recuParLePoste, basename(offertParLeServeur)));
     expect(recu.equals(readFileSync(offertParLeServeur))).toBe(true);
     expect(existsSync(join(recuParLePoste, `${basename(offertParLeServeur)}.part`))).toBe(false);
+    expect(readdirSync(choisiParLaPage)).toEqual([]);
 
     // 2) Poste → distant. Le poste offre un fichier ; le serveur de test, qui
     //    joue l'utilisateur distant, en demande la liste puis le contenu.

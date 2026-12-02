@@ -26,7 +26,7 @@
 //!                     · [12]CLIPBOARD_AUTORISE autorise:u8
 //!                     · [14]KEYSYM keysym:u32,down (VNC seulement)
 //!                     · [22]COLLER (VNC seulement : pousse le presse-papiers mémorisé)
-//!                     · [16]RECEVOIR json {dossier?} · [19]OFFRIR json [chemins]
+//!                     · [16]RECEVOIR json {} · [19]OFFRIR json [chemins]
 //!                     (fichiers par le presse-papiers ; en retour
 //!                      [15]FICHIERS_DISTANTS, [17]FICHIERS_PROGRESSION,
 //!                      [18]FICHIERS_TERMINE, en JSON)
@@ -216,6 +216,8 @@ async fn main() -> Result<()> {
         for ligne in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Some(chemin) = fichiers::designation_depuis_ligne(&ligne) {
                 fichiers::DESIGNATIONS.designer(chemin);
+            } else if let Some(dossier) = fichiers::reception_depuis_ligne(&ligne) {
+                fichiers::DESIGNATIONS.designer_reception(dossier);
             }
         }
         if lie_au_parent {
