@@ -222,7 +222,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Le site ne pose en lien de téléchargement qu'une URL de version du
   dépôt, en https.** La liste des fichiers de la dernière version reprenait
   telle quelle l'URL rendue par l'API GitHub ; une URL en clair, hors de
-  GitHub ou en `javascript:` y serait devenue un lien. Elle est maintenant
+  GitHub ou en `javascript:` y serait devenue un lien. L'URL est analysée et
+  normalisée (`..`, `%2e%2e` compris) avant d'être jugée ; refusée, elle est
   écartée et la page garde son lien statique vers la page des versions ;
   un test joue `site/site.js` dans `./check.sh` (#190).
 - **Les traductions échappent leurs valeurs pour le HTML.** `t()` insérait

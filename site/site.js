@@ -28,9 +28,22 @@
   // Seule une URL de téléchargement d'une version de CE dépôt devient un lien
   // (#190, audit du 2 décembre 2026) : la réponse de l'API était posée en
   // `href` sans examen, et rien n'y interdisait une URL en clair, hors de
-  // GitHub ou en `javascript:`. Sinon, la page garde son lien statique.
-  const TELECHARGEMENT = new RegExp(`^https://github\\.com/${DEPOT}/releases/download/`);
-  const urlSure = (u) => typeof u === "string" && TELECHARGEMENT.test(u);
+  // GitHub ou en `javascript:`. L'URL est analysée puis normalisée avant
+  // d'être jugée (relecture adverse : `..` ou `%2e%2e` sortaient d'un préfixe
+  // vérifié sur le texte brut) ; c'est la forme normalisée qui est posée.
+  // Sinon, la page garde son lien statique.
+  const PREFIXE = `/${DEPOT}/releases/download/`;
+  function urlSure(u) {
+    if (typeof u !== "string") return null;
+    let url;
+    try {
+      url = new URL(u);
+    } catch {
+      return null;
+    }
+    if (url.origin !== "https://github.com" || url.username || url.password) return null;
+    return url.pathname.startsWith(PREFIXE) ? url.href : null;
+  }
 
   // Fichiers de la dernière version, rangés par système d'après leur nom.
   const familles = {
@@ -45,13 +58,16 @@
       for (const [nom, motifs] of Object.entries(familles)) {
         const ul = document.querySelector(`.fichiers[data-famille="${nom}"]`);
         if (!ul) continue;
-        const items = rel.assets.filter((a) => motifs.some((m) => m.test(a.name)) && urlSure(a.browser_download_url));
+        const items = rel.assets
+          .filter((a) => motifs.some((m) => m.test(a.name)))
+          .map((a) => ({ a, href: urlSure(a.browser_download_url) }))
+          .filter((x) => x.href !== null);
         if (items.length === 0) continue;
         ul.textContent = "";
-        for (const a of items) {
+        for (const { a, href } of items) {
           const li = document.createElement("li");
           const lien = document.createElement("a");
-          lien.href = a.browser_download_url;
+          lien.href = href;
           lien.textContent = a.name;
           const taille = document.createElement("span");
           taille.textContent = T.taille(a.size);
