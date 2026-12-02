@@ -878,7 +878,7 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
     let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
     let base = crate::commands::bloquant(rdp_reception::base_reception).await?;
     let (titre, texte, oui, non) =
-        rdp_reception::texte_consentement(&lot, &base.join("Avash"), anglais == Some(true));
+        rdp_reception::texte_consentement(&lot, &hote, &base.join("Avash"), anglais == Some(true));
     let (premier, second) = boutons_consentement(&oui, &non);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()

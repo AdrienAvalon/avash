@@ -327,11 +327,17 @@ fn taille_lisible(octets: u64, anglais: bool) -> String {
 }
 
 /// Le titre, le texte et les deux boutons de la boîte de consentement.
+///
+/// La boîte nomme le bureau d'où viennent les fichiers (`hote`, neutralisé
+/// comme les noms) : avec plusieurs onglets, l'utilisateur sait ce qu'il
+/// accepte (relecture adverse du 2 décembre 2026, tour 2, m2).
 pub(crate) fn texte_consentement(
     lot: &Lot,
+    hote: &str,
     destination: &Path,
     anglais: bool,
 ) -> (String, String, String, String) {
+    let hote = affichable(hote);
     let mut liste = String::new();
     for e in lot.fichiers.iter().take(NOMS_MONTRES) {
         let suffixe = if e.dossier { "/" } else { "" };
@@ -362,9 +368,9 @@ pub(crate) fn texte_consentement(
             );
         }
         (
-            "Receive files from the remote desktop?".to_owned(),
+            format!("Receive files from {hote}?"),
             format!(
-                "{} item(s), {taille}:\n{liste}\nThey will be written into a new folder under:\n{dest}\n\nNothing has been downloaded yet, and an existing file is never overwritten.",
+                "The remote desktop {hote} copied {} item(s), {taille}:\n{liste}\nThey will be written into a new folder under:\n{dest}\n\nNothing has been downloaded yet, and an existing file is never overwritten.",
                 lot.nombre
             ),
             "Receive".to_owned(),
@@ -382,9 +388,9 @@ pub(crate) fn texte_consentement(
             );
         }
         (
-            "Recevoir les fichiers du bureau distant ?".to_owned(),
+            format!("Recevoir les fichiers de {hote} ?"),
             format!(
-                "{} élément(s), {taille} :\n{liste}\nIls seront écrits dans un nouveau dossier sous :\n{dest}\n\nRien n'a encore été téléchargé, et un fichier déjà présent n'est jamais écrasé.",
+                "Le bureau distant {hote} a copié {} élément(s), {taille} :\n{liste}\nIls seront écrits dans un nouveau dossier sous :\n{dest}\n\nRien n'a encore été téléchargé, et un fichier déjà présent n'est jamais écrasé.",
                 lot.nombre
             ),
             "Recevoir".to_owned(),
@@ -698,7 +704,16 @@ mod tests {
             octets: 3 * 1024 * 1024 / 2,
             fichiers,
         };
-        let (_, texte, oui, _) = texte_consentement(&lot, &PathBuf::from("/home/a/Avash"), false);
+        let (titre, texte, oui, _) = texte_consentement(
+            &lot,
+            "serveur\u{202E}lmth.exe",
+            &PathBuf::from("/home/a/Avash"),
+            false,
+        );
+        // Tour 2 (m2) : la boîte nomme le bureau dont viennent les fichiers,
+        // neutralisé lui aussi.
+        assert!(titre.contains("serveur\u{FFFD}lmth.exe"), "{titre}");
+        assert!(texte.contains("serveur\u{FFFD}lmth.exe"), "{texte}");
         assert!(texte.contains("40 élément(s), 1,5 Mio"), "{texte}");
         assert!(texte.contains("malware\u{FFFD}txt.exe"), "{texte}");
         assert!(!texte.contains('\u{202E}'));
