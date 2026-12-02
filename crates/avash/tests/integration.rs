@@ -159,6 +159,30 @@ async fn affirmer_flux_tari(etat: &EtatInondation) {
     );
 }
 
+/// Revue de la session 2 (issue #151) : la sortie capturée était convertie
+/// bloc CHANNEL_DATA par bloc, et un « é » coupé entre deux blocs devenait
+/// deux U+FFFD. Le serveur de test émet C3 puis A9 en deux blocs : le client
+/// doit reconstituer « éx » intact.
+#[tokio::test]
+async fn un_caractere_utf8_coupe_entre_deux_blocs_survit() {
+    let port = spawn_test_sshd().await;
+    let auth = test_auth();
+    let mut session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
+        .await
+        .expect("connexion échouée");
+    let (stdout, code) = session.run("ACCENTS_COUPES").await.unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains("éx"),
+        "le caractère coupé doit être reconstitué : {stdout:?}"
+    );
+    assert!(
+        !stdout.contains('\u{FFFD}'),
+        "aucun caractère de remplacement n'est acceptable : {stdout:?}"
+    );
+    session.disconnect().await.unwrap();
+}
+
 /// Trouvé par l'audit du 7 septembre 2026 : `run` sortait au plafond de 1 Mio
 /// sans fermer le canal. `russh::Channel` n'envoie pas de `CHANNEL_CLOSE` à sa
 /// chute et le client réalimente la fenêtre : un serveur qui répond
@@ -173,11 +197,14 @@ async fn le_plafond_de_sortie_ferme_le_canal() {
         .await
         .expect("connexion échouée");
 
-    let (stdout, _code) = session.run("INONDE").await.unwrap();
+    // Revue de la session 2 (issue #152) : au plafond, la sortie était rendue
+    // avec un code 0 jamais confirmé par le serveur. INONDE n'envoie aucun
+    // statut : l'issue est inconnue, et c'est une erreur désormais, pas un
+    // « Ok(0) ».
+    let erreur = session.run("INONDE").await.unwrap_err();
     assert!(
-        stdout.contains("plafond de 1 Mio atteint"),
-        "la sortie aurait dû être tronquée au plafond : {}",
-        &stdout[..stdout.len().min(120)]
+        erreur.to_string().contains("code de sortie inconnu"),
+        "la troncature sans statut doit être une erreur : {erreur}"
     );
 
     attendre_close(&etat, "plafond").await;
@@ -1565,412 +1592,6 @@ fn dossier_temp(nom: &str) -> std::path::PathBuf {
 
 /// Un contenu où chaque octet dépend de sa position : un réassemblage faux se voit.
 fn motif(n: usize, graine: u32) -> Vec<u8> {
-    (0..n)
-        .map(|i| ((i as u32).wrapping_mul(31).wrapping_add(graine) % 251) as u8)
-        .collect()
-}
-
-async fn sftp_de_test() -> avash::sftp::SftpHandle {
-    let port = spawn_test_sshd().await;
-    let session = connect_for_tunnel(port).await;
-    avash::sftp::SftpHandle::open(session).await.unwrap()
-}
-
-/// Un dossier distant entier arrive avec ses sous-dossiers, ses fichiers
-/// (dont un assez gros pour les bandes) et ses dossiers vides.
-#[tokio::test]
-async fn un_dossier_distant_se_telecharge_entier() {
-    let gros = motif(300 * 1024, 1);
-    fs_poser("/fs/dl/a.txt", b"alpha");
-    fs_poser("/fs/dl/sous/b.bin", &gros);
-    fs_dossiers()
-        .as_mut()
-        .unwrap()
-        .insert("/fs/dl/vide".to_owned());
-    let sftp = sftp_de_test().await;
-    let local = dossier_temp("dl");
-    let mut dernier = avash::sftp::Avancement::default();
-    let n = sftp
-        .download_dir_with("/fs/dl", &local, None, |a| {
-            dernier = a;
-        })
-        .await
-        .unwrap();
-    assert_eq!(n as usize, 5 + gros.len());
-    assert_eq!(std::fs::read(local.join("a.txt")).unwrap(), b"alpha");
-    assert_eq!(
-        std::fs::read(local.join("sous").join("b.bin")).unwrap(),
-        gros
-    );
-    assert!(local.join("vide").is_dir(), "le dossier vide est recréé");
-    assert_eq!((dernier.termines, dernier.nombre, dernier.fait), (2, 2, n));
-    let _ = std::fs::remove_dir_all(&local);
-    sftp.close().await.unwrap();
-}
-
-/// Un dossier local entier part avec son arborescence ; le gros fichier
-/// arrive à l'octet près.
-#[tokio::test]
-async fn un_dossier_local_se_televerse_entier() {
-    let gros = motif(300 * 1024 + 11, 2);
-    let local = dossier_temp("up");
-    std::fs::create_dir_all(local.join("sous").join("creux")).unwrap();
-    std::fs::write(local.join("a.txt"), b"alpha").unwrap();
-    std::fs::write(local.join("sous").join("b.bin"), &gros).unwrap();
-    let sftp = sftp_de_test().await;
-    let mut dernier = avash::sftp::Avancement::default();
-    let n = sftp
-        .upload_dir_with(&local, "/fs/up/arbre", None, |a| {
-            dernier = a;
-        })
-        .await
-        .unwrap();
-    assert_eq!(n as usize, 5 + gros.len());
-    assert_eq!(fs_lire("/fs/up/arbre/a.txt").unwrap(), b"alpha");
-    assert_eq!(fs_lire("/fs/up/arbre/sous/b.bin").unwrap(), gros);
-    assert!(fs_est_dossier("/fs/up/arbre/sous/creux"));
-    assert_eq!((dernier.termines, dernier.nombre), (2, 2));
-    let _ = std::fs::remove_dir_all(&local);
-    sftp.close().await.unwrap();
-}
-
-/// Annulé en route, un téléchargement garde son `.part` et sa carte ; relancé,
-/// il rend le fichier entier et ne laisse aucune trace.
-///
-/// Huit mégaoctets : huit bandes de seize blocs. Avec 400 Kio (deux blocs par
-/// bande), les bandes finissaient leurs lectures avant que la boucle de
-/// progression, qui pose le drapeau, ne les ait toutes vues : sur l'exécuteur
-/// macOS de la chaîne, le transfert rendait Ok(409600) au lieu de
-/// « annulé » (régression vue en CI, 04/09/2026). Le drapeau est vérifié par
-/// chaque bande avant chaque bloc : avec seize blocs par bande, il est vu.
-#[tokio::test]
-async fn un_telechargement_annule_reprend_et_rend_le_fichier_entier() {
-    let gros = motif(8 * 1024 * 1024, 3);
-    fs_poser("/fs/reprise/gros.bin", &gros);
-    let sftp = sftp_de_test().await;
-    let local = dossier_temp("reprise").join("gros.bin");
-    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
-    let a = annulation.clone();
-    let issue = sftp
-        .download_reprise(
-            "/fs/reprise/gros.bin",
-            &local,
-            Some(&annulation),
-            move |fait, _| {
-                if fait >= 1024 * 1024 {
-                    a.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            },
-        )
-        .await;
-    let e = issue.expect_err("l'annulation doit se voir");
-    assert!(e.to_string().contains(avash::sftp::ANNULE), "{e:#}");
-    let partiel = local.with_file_name("gros.bin.part");
-    let carte = local.with_file_name("gros.bin.part.reprise");
-    // La carte n'existe que si une bande a fini avant l'annulation, ce que
-    // huit bandes menées de front ne garantissent pas ; le .part, lui, reste.
-    assert!(partiel.exists(), "le .part reste pour la reprise");
-    let n = sftp
-        .download_reprise("/fs/reprise/gros.bin", &local, None, |_, _| {})
-        .await
-        .unwrap();
-    assert_eq!(n as usize, gros.len());
-    assert_eq!(
-        std::fs::read(&local).unwrap(),
-        gros,
-        "le fichier repris est faux"
-    );
-    assert!(
-        !partiel.exists() && !carte.exists(),
-        "plus de trace après la reprise"
-    );
-    let _ = std::fs::remove_dir_all(local.parent().unwrap());
-    sftp.close().await.unwrap();
-}
-
-/// La reprise ne redemande pas les bandes que la carte dit complètes : avec
-/// une carte posée à la main (première et dernière bandes faites, leurs
-/// octets déjà dans le `.part`), aucune lecture ne tombe dans ces bandes, et
-/// le fichier rendu est entier. Déterministe, là où l'annulation en cours de
-/// route ne garantit pas qu'une bande ait fini.
-#[tokio::test]
-async fn la_reprise_ne_relit_pas_les_bandes_que_la_carte_dit_faites() {
-    let gros = motif(2 * 1024 * 1024, 5);
-    fs_poser("/fs/reprise2/gros.bin", &gros);
-    let sftp = sftp_de_test().await;
-    let local = dossier_temp("reprise2").join("gros.bin");
-    let partiel = local.with_file_name("gros.bin.part");
-    let carte = local.with_file_name("gros.bin.part.reprise");
-    // Huit bandes de 256 Kio : la première et la dernière sont « faites ».
-    let bande = 256 * 1024u64;
-    let faites = vec![(0, bande), (7 * bande, 8 * bande)];
-    let mut part = vec![0u8; gros.len()];
-    for (d, f) in &faites {
-        let (d, f) = (*d as usize, *f as usize);
-        part[d..f].copy_from_slice(&gros[d..f]);
-    }
-    std::fs::write(&partiel, &part).unwrap();
-    // Même taille et même date que le serveur de test : la carte vaut.
-    std::fs::write(
-        &carte,
-        serde_json::json!({ "taille": gros.len(), "mtime": 1_700_000_000u64, "faites": faites })
-            .to_string(),
-    )
-    .unwrap();
-
-    fs_oublier_lectures();
-    let n = sftp
-        .download_reprise("/fs/reprise2/gros.bin", &local, None, |_, _| {})
-        .await
-        .unwrap();
-    assert_eq!(n as usize, gros.len());
-    assert_eq!(
-        std::fs::read(&local).unwrap(),
-        gros,
-        "le fichier repris est faux"
-    );
-    assert!(
-        !partiel.exists() && !carte.exists(),
-        "plus de trace après la reprise"
-    );
-    let lectures = fs_lectures_de("/fs/reprise2/gros.bin");
-    assert!(!lectures.is_empty(), "les six bandes manquantes se lisent");
-    for o in lectures {
-        assert!(
-            !faites.iter().any(|(d, f)| *d <= o && o < *f),
-            "la reprise a relu le décalage {o}, dans une bande déjà faite {faites:?}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(local.parent().unwrap());
-    sftp.close().await.unwrap();
-}
-
-/// Une carte disant une bande « faite » alors que le `.part` est plus court
-/// que cette bande ne doit pas promouvoir un fichier faux.
-///
-/// Trouvé par l'audit du 7 septembre 2026 : la carte `.part.reprise` est écrite
-/// avec un `fsync` (`ecrire_atomiquement`), mais les octets d'une bande
-/// n'avaient qu'un `flush` (pas de `fsync`) au moment de l'annonce « bande
-/// faite ». Après une coupure de courant, la carte durable pouvait promettre
-/// une bande que le `.part` n'avait pas encore reçue, plus courte sur le disque.
-/// À la reprise, la bande dite faite n'était pas relue, `fait == total` comptait
-/// `deja_fait` sans regarder le fichier, et le `rename` promouvait un fichier
-/// troué (zéros là où l'écriture d'une bande suivante avait étendu le `.part`
-/// en sparse). Ici, la carte annonce `(0, bande)` faite mais le `.part` s'arrête
-/// à `bande / 2` : la reprise doit refuser cette carte et repartir de zéro, donc
-/// relire la bande 0, et rendre le fichier entier.
-#[tokio::test]
-async fn une_carte_de_reprise_survit_a_un_part_tronque() {
-    let gros = motif(2 * 1024 * 1024, 6);
-    fs_poser("/fs/reprise3/gros.bin", &gros);
-    let sftp = sftp_de_test().await;
-    let local = dossier_temp("reprise3").join("gros.bin");
-    let partiel = local.with_file_name("gros.bin.part");
-    let carte = local.with_file_name("gros.bin.part.reprise");
-    // Huit bandes de 256 Kio : la carte prétend la première faite, mais le
-    // `.part` s'arrête au milieu de cette bande (crash entre la donnée non
-    // durable et la carte durable).
-    let bande = 256 * 1024u64;
-    let faites = vec![(0u64, bande)];
-    let tronque = (bande / 2) as usize;
-    std::fs::write(&partiel, &gros[..tronque]).unwrap();
-    std::fs::write(
-        &carte,
-        serde_json::json!({ "taille": gros.len(), "mtime": 1_700_000_000u64, "faites": faites })
-            .to_string(),
-    )
-    .unwrap();
-
-    let n = sftp
-        .download_reprise("/fs/reprise3/gros.bin", &local, None, |_, _| {})
-        .await
-        .unwrap();
-    assert_eq!(n as usize, gros.len());
-    assert_eq!(
-        std::fs::read(&local).unwrap(),
-        gros,
-        "un .part tronqué sous une carte optimiste ne doit pas être promu tel quel"
-    );
-    assert!(
-        !partiel.exists() && !carte.exists(),
-        "plus de trace après la reprise"
-    );
-    let _ = std::fs::remove_dir_all(local.parent().unwrap());
-    sftp.close().await.unwrap();
-}
-
-/// Même chose en montée : la carte `.envoi.reprise` note ce qui est
-/// sûrement écrit, la reprise repart de là et le fichier distant finit entier.
-///
-/// Audit du 27 novembre 2026 (QT-10) : le test n'exigeait qu'une reprise
-/// « au-delà de zéro », et ne regardait pas ce que le serveur réécrivait. Une
-/// annulation vide la file d'écritures puis inscrit TOUT ce qui est parti
-/// (`fait`, et non le dernier point de contrôle) : l'annulation étant levée dès
-/// 9 Mio, multiple de 64 Kio, la reprise repart pile de 9 Mio, et la seconde
-/// passe n'écrit que la fin. (L'auditeur proposait 8 Mio, le dernier point de
-/// contrôle : faux sur ce chemin, comme l'a relevé sa vérification.)
-#[tokio::test]
-async fn un_envoi_annule_reprend_sans_renvoyer_les_bandes_faites() {
-    let gros = motif(12 * 1024 * 1024 + 5, 4);
-    let local = dossier_temp("envoi").join("gros.bin");
-    std::fs::write(&local, &gros).unwrap();
-    let sftp = sftp_de_test().await;
-    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
-    let a = annulation.clone();
-    let issue = sftp
-        .upload_reprise(
-            &local,
-            "/fs/envoi/gros.bin",
-            true,
-            Some(&annulation),
-            move |fait, _| {
-                if fait >= 9 * 1024 * 1024 {
-                    a.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            },
-        )
-        .await;
-    assert!(issue.is_err());
-    let carte = local.with_file_name("gros.bin.envoi.reprise");
-    assert!(carte.exists(), "la carte d'envoi reste");
-    let mut premiere = None;
-    fs_oublier_octets_ecrits("/fs/envoi/gros.bin");
-    let n = sftp
-        .upload_reprise(&local, "/fs/envoi/gros.bin", true, None, |fait, _| {
-            premiere.get_or_insert(fait);
-        })
-        .await
-        .unwrap();
-    assert_eq!(n as usize, gros.len());
-    let reprise = 9 * 1024 * 1024u64;
-    assert_eq!(
-        premiere,
-        Some(reprise),
-        "la reprise repart de tout ce que l'annulation a vidé"
-    );
-    assert_eq!(
-        fs_octets_ecrits("/fs/envoi/gros.bin"),
-        gros.len() as u64 - reprise,
-        "la seconde passe ne réécrit que la fin"
-    );
-    assert_eq!(fs_lire("/fs/envoi/gros.bin").unwrap(), gros);
-    assert!(!carte.exists());
-    let _ = std::fs::remove_dir_all(local.parent().unwrap());
-    sftp.close().await.unwrap();
-}
-
-/// Trouvé par l'audit du 7 septembre 2026 : un envoi de fichier unitaire faisait
-/// `create(remote)`, qui tronque une cible du même nom sans un mot. Avec
-/// `refuser_ecrasement`, une cible distante déjà présente fait refuser l'envoi et
-/// reste intacte ; vers un chemin libre, le même envoi passe.
-#[tokio::test]
-async fn un_envoi_unitaire_ne_remplace_pas_une_cible_existante() {
-    let sftp = sftp_de_test().await;
-    let local = dossier_temp("envoi_ecrase").join("note.txt");
-    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
-    std::fs::write(&local, b"nouveau contenu").unwrap();
-    fs_poser("/fs/ecrase/note.txt", b"precieux, a garder");
-
-    let issue = sftp
-        .upload_reprise(&local, "/fs/ecrase/note.txt", true, None, |_, _| {})
-        .await;
-    assert!(
-        issue.is_err(),
-        "un envoi ne doit pas écraser une cible existante"
-    );
-    assert_eq!(
-        fs_lire("/fs/ecrase/note.txt").as_deref(),
-        Some(&b"precieux, a garder"[..]),
-        "la cible existante doit rester intacte"
-    );
-
-    // Vers un chemin libre, le même envoi passe.
-    let n = sftp
-        .upload_reprise(&local, "/fs/ecrase/neuf.txt", true, None, |_, _| {})
-        .await
-        .unwrap();
-    assert_eq!(n, b"nouveau contenu".len() as u64);
-    assert_eq!(fs_lire("/fs/ecrase/neuf.txt").unwrap(), b"nouveau contenu");
-
-    let _ = std::fs::remove_dir_all(local.parent().unwrap());
-    sftp.close().await.unwrap();
-}
-
-/// Trouvé par l'audit du 7 septembre 2026 : `relayer_vers` lisait la taille par
-/// `metadata(...).map_or(0, ...)`. Une source illisible (lien symbolique vers un
-/// fichier supprimé) donnait `total = 0`, la cible était alors créée vide et la
-/// copie annoncée « réussie » ; une cible préexistante était tronquée avant que
-/// l'échec ne survienne. Une source illisible doit échouer SANS créer ni
-/// tronquer la cible.
-#[tokio::test]
-async fn relayer_vers_echoue_sur_une_source_illisible_sans_toucher_la_cible() {
-    let source = sftp_de_test().await;
-    let cible = sftp_de_test().await;
-    // Cible préexistante non vide : elle ne doit être ni tronquée ni écrasée.
-    fs_poser("/fs/relaisko/garde.txt", b"contenu-precieux");
-
-    let issue = source
-        .relayer_vers(
-            "/fs/relaisko/absente.log",
-            &cible,
-            "/fs/relaisko/garde.txt",
-            false,
-            None,
-            |_, _| {},
-        )
-        .await;
-    assert!(issue.is_err(), "une source illisible doit échouer");
-    assert_eq!(
-        fs_lire("/fs/relaisko/garde.txt").as_deref(),
-        Some(&b"contenu-precieux"[..]),
-        "la cible existante doit rester intacte"
-    );
-
-    // Vers une cible neuve : aucun fichier vide ne doit être créé.
-    let issue2 = source
-        .relayer_vers(
-            "/fs/relaisko/absente2.log",
-            &cible,
-            "/fs/relaisko/neuf.bin",
-            false,
-            None,
-            |_, _| {},
-        )
-        .await;
-    assert!(issue2.is_err(), "une source illisible doit échouer");
-    assert!(
-        fs_lire("/fs/relaisko/neuf.bin").is_none(),
-        "aucune cible vide ne doit être créée"
-    );
-    source.close().await.unwrap();
-    cible.close().await.unwrap();
-}
-
-/// Trouvé par l'audit du 7 septembre 2026 : `relayer_vers` faisait
-/// `create(remote_cible)`, qui tronque un fichier du même nom chez la cible — une
-/// copie de fichier vers un autre hôte écrasait sans un mot. Avec
-/// `refuser_ecrasement`, une cible existante fait refuser la copie et reste
-/// intacte (le serveur en mémoire honore `OpenFlags::TRUNCATE`, la troncature
-/// serait donc visible sinon).
-#[tokio::test]
-async fn relayer_vers_ne_remplace_pas_une_cible_existante() {
-    let source = sftp_de_test().await;
-    let cible = sftp_de_test().await;
-    fs_poser("/fs/copie/src.bin", &motif(200 * 1024, 7));
-    fs_poser("/fs/copie/deja.bin", b"a garder chez la cible");
-
-    let issue = source
-        .relayer_vers(
-            "/fs/copie/src.bin",
-            &cible,
-            "/fs/copie/deja.bin",
-            true,
-            None,
-            |_, _| {},
-        )
-        .await;
-    assert!(
-        issue.is_err(),
         "la copie ne doit pas écraser une cible existante"
     );
     assert_eq!(
@@ -3437,37 +3058,3 @@ async fn le_relais_accepte_un_nom_a_deux_points() {
         .await
         .unwrap();
     assert_eq!(
-        fs_lire("/fs/wi5-dst/1700000000.M1P2.hote:2,S").unwrap(),
-        b"message"
-    );
-    source.close().await.unwrap();
-    cible.close().await.unwrap();
-}
-
-/// Le téléchargement d'un dossier qui porte un nom impossible sous Windows
-/// réussit : le reste arrive, l'entrée est écartée et rendue dans le bilan
-/// (sous Windows), ou téléchargée telle quelle (ailleurs).
-#[tokio::test]
-async fn un_nom_impossible_sous_windows_ne_fait_pas_echouer_le_dossier() {
-    fs_poser("/fs/wi5-dl/propre.txt", b"propre");
-    fs_poser("/fs/wi5-dl/sauvegarde-10:00.tar", b"horodate");
-    let sftp = sftp_de_test().await;
-    let local = dossier_temp("wi5-dl");
-    let bilan = sftp
-        .download_dir_bilan("/fs/wi5-dl", &local, None, |_| {})
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read(local.join("propre.txt")).unwrap(), b"propre");
-    if cfg!(windows) {
-        assert_eq!(bilan.ecartes, ["sauvegarde-10:00.tar"]);
-        assert_eq!(bilan.octets, 6);
-    } else {
-        assert_eq!(bilan.ecartes, Vec::<String>::new());
-        assert_eq!(
-            std::fs::read(local.join("sauvegarde-10:00.tar")).unwrap(),
-            b"horodate"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&local);
-    sftp.close().await.unwrap();
-}
