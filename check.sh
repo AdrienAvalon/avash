@@ -548,6 +548,9 @@ run "nettoyage des temporaires (e2e)" "$ROOT" node --test scripts/tests/e2e-nett
 # Le banc de mesures ne juge pas les chiffres qu'il relève, mais ce qu'il
 # calcule (statistiques, verdict, ordre des exécutions) doit être juste : un
 # comparateur faux bloquerait une PR saine ou laisserait passer une régression.
+# Le site ne pose en lien de téléchargement qu'une URL de version du dépôt en
+# https (#190) : la réponse de l'API GitHub était prise telle quelle.
+run "site : liens de téléchargement sûrs" "$ROOT" node --test scripts/tests/site-liens-telechargement.test.mjs
 run "banc de mesures (calculs)" "$ROOT" node --test scripts/tests/banc-commun.test.mjs scripts/tests/banc-comparer.test.mjs scripts/tests/banc-lanceur.test.mjs
 run "lint"             "$WEB" npx eslint .
 # Le CSS vit dans index.html : stylelint le lit à travers postcss-html.
