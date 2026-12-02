@@ -86,7 +86,8 @@ Le fichier `Cargo.toml` à la racine définit un workspace de deux crates, et en
     relecture, génération), `cles`, `secrets`, `dossiers`, `import`, `sante`,
     `serie` (une session série est une session du magasin comme les autres,
     sans SFTP ni commande à distance), `onglets` (la mémoire de ce qui était
-    ouvert, `onglets.json`), `diagnostic` (le texte exporté pour un ticket) ;
+    ouvert, `onglets.json` : alias, bureaux, et connexions directes par hôte,
+    port et utilisateur seulement), `diagnostic` (le texte exporté pour un ticket) ;
     `mod.rs` réexporte tout, si bien que `commands::x` reste le chemin de chaque
     commande ;
   - `journal_session.rs` — le journal de session des onglets : l'état

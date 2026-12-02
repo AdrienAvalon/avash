@@ -1158,6 +1158,20 @@ elle interroge seulement son existence. Le volet SSH procède ainsi depuis
 toujours ; le volet RDP rapatriait le secret dans la webview, où il séjournait
 toute la durée de l'onglet.
 
+### La mémoire des onglets ne garde aucun secret
+
+Au lancement, l'accueil propose de rouvrir les onglets de la dernière fois
+(`<config>/avash/onglets.json`, écrit atomiquement en 0600). Un hôte déclaré y
+figure par son alias, un bureau enregistré par son identifiant, et depuis #189
+une connexion directe par son seul protocole, hôte, port et utilisateur, au
+plus huit. Jamais un mot de passe, un chemin de clé ni une phrase de passe :
+le front recopie quatre champs nommés (jamais la cible entière, qui garde le
+mot de passe en mémoire pour la reconnexion), et le cœur n'a de champ que pour
+eux, si bien qu'un secret envoyé par erreur est écarté avant l'écriture ; un
+test le vérifie de chaque côté. Rien ne se reconnecte seul : « Rouvrir » est un
+geste, puis chaque connexion directe redemande son mot de passe dans la boîte
+qui dit la cible entière, port compris.
+
 ### Authentification par PAM : ce à quoi nous répondons, et ce à quoi nous refusons de répondre
 
 Quand un serveur confie l'authentification à PAM (`keyboard-interactive`), il

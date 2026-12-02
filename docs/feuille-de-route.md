@@ -546,7 +546,8 @@ Par ordre de valeur décroissante :
    onglets ouverts (hôtes déclarés et bureaux enregistrés) suit chaque
    ouverture et fermeture dans `onglets.json` ; l'accueil propose de les
    rouvrir, dans l'ordre, ou d'oublier. Scénario bout en bout qui recharge le
-   front sur le sshd local.
+   front sur le sshd local. Depuis #189 (02/12/2026), les connexions directes
+   aussi, par hôte, port et utilisateur, le mot de passe redemandé.
 8. **Vue partagée** — **fait** (05/09/2026) : `Ctrl+Maj+E` met l'onglet actif et
    le suivant côte à côte, terminal ou bureau distant indifféremment ; l'affichage
    de la zone centrale passe par un seul module. Scénario bout en bout sur

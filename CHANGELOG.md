@@ -43,6 +43,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   avec la version installée ; le résultat (« à jour ») s'y lit aussi. Le
   numéro de version de la barre latérale, qui fait la même chose, se souligne
   au survol et au focus clavier : rien ne disait qu'il était cliquable (#186).
+- **Les connexions directes se rouvrent aussi au lancement.** L'accueil, qui
+  proposait de rouvrir les hôtes déclarés et les bureaux enregistrés, propose
+  désormais les connexions directes SSH, RDP et VNC ouvertes à la fermeture.
+  Seuls l'hôte, le port et l'utilisateur sont retenus, au plus huit, jamais un
+  mot de passe, une clé ni une phrase de passe ; « Rouvrir » demande le mot de
+  passe de chacune, cible entière affichée, et une boîte annulée passe à la
+  suivante (#189).
 
 ### Corrigé
 

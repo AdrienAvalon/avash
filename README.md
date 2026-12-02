@@ -236,7 +236,9 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
 - **Accessible** : navigation complète au clavier, contrastes vérifiés par
   `axe-core` sur les deux thèmes.
 - **Les onglets de la dernière fois** : au lancement, l'accueil propose de
-  rouvrir ce qui était ouvert ; proposé, jamais imposé.
+  rouvrir ce qui était ouvert, connexions directes comprises (hôte, port et
+  utilisateur, jamais le mot de passe, redemandé à la réouverture) ; proposé,
+  jamais imposé.
 - **Un diagnostic à joindre à un ticket** : « Exporter un diagnostic… » dans
   la palette écrit versions, système, configuration en nombre et journaux des
   bureaux distants ; jamais un mot de passe ni un nom d'hôte.
