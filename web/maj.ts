@@ -130,9 +130,18 @@ let updateBusy = false;
 async function checkForUpdates() {
   if (updateBusy) return;
   updateBusy = true;
-  const ver = $("app-version");
-  const prev = ver.textContent;
-  ver.textContent = "…";
+  const pastille = $("app-version");
+  const prev = pastille.textContent;
+  // L'état se dit à deux endroits : la pastille de version, et la ligne des
+  // Paramètres d'où la vérification peut aussi partir (#186). `null` rend à la
+  // pastille sa version et vide la ligne. Absente (tests qui ne montent que la
+  // pastille), la ligne est simplement ignorée.
+  const montrer = (texte: string | null) => {
+    pastille.textContent = texte ?? prev;
+    const etat = document.getElementById("param-maj-etat");
+    if (etat) etat.textContent = texte ?? "";
+  };
+  montrer("…");
   try {
     // Trouvé par l'audit du 7 septembre 2026 (et complété par la relecture) : le
     // greffon updater ne peut pas installer sur plusieurs emballages, car
@@ -146,7 +155,7 @@ async function checkForUpdates() {
     // intégrée, les autres canaux la court-circuitent avec le bon message.
     const canal = await invoke<string>("canal_de_mise_a_jour").catch(() => "greffon");
     if (canal === "gestionnaire") {
-      ver.textContent = prev;
+      montrer(null);
       notify(t("maj-gere-par-paquet"), "info");
       return;
     }
@@ -159,21 +168,21 @@ async function checkForUpdates() {
       // est celle du setup NSIS, qui s'installerait hors du dossier portable.
       const update = await checkUpdate();
       if (!update) {
-        ver.textContent = t("maj-a-jour");
-        setTimeout(() => (ver.textContent = prev), 1800);
+        montrer(t("maj-a-jour"));
+        setTimeout(() => (pastille.textContent = prev), 1800);
         return;
       }
-      ver.textContent = prev;
+      montrer(null);
       notify(t("maj-archive-portable", { version: update.version }), "info");
       return;
     }
     const update = await checkUpdate();
     if (!update) {
-      ver.textContent = t("maj-a-jour");
-      setTimeout(() => (ver.textContent = prev), 1800);
+      montrer(t("maj-a-jour"));
+      setTimeout(() => (pastille.textContent = prev), 1800);
       return;
     }
-    ver.textContent = prev;
+    montrer(null);
     const ok = await askConfirm(
       t("maj-disponible", { version: update.version, actuelle: update.currentVersion }) +
         `\n\n${update.body ?? ""}\n\n` + t("maj-installer-question"),
@@ -189,7 +198,7 @@ async function checkForUpdates() {
     // invalide, un réseau coupé pendant le téléchargement ou un AppImage non
     // inscriptible étaient annoncés comme « Vérification impossible » alors que la
     // vérification avait réussi. On distingue donc chaque étape par un catch
-    // propre. `ver` affiche déjà `prev` (posé plus haut), rien à restaurer ici.
+    // propre. La pastille affiche déjà `prev` (posé plus haut), rien à restaurer ici.
     try {
       await update.downloadAndInstall();
     } catch (e) {
@@ -211,11 +220,12 @@ async function checkForUpdates() {
   } catch (e) {
     // Endpoint injoignable / pas encore configuré / hors ligne : on le dit
     // sans dramatiser. Ne reste ici que l'échec de vérification (checkUpdate).
-    ver.textContent = prev;
+    montrer(null);
     notifyErreur(t("maj-verification-impossible", { e: String(e) }));
   } finally {
     updateBusy = false;
   }
 }
 $("app-version").addEventListener("click", checkForUpdates);
+document.getElementById("param-maj")?.addEventListener("click", () => void checkForUpdates());
 void installerLaMajReportee();

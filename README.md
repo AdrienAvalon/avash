@@ -182,7 +182,8 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
 - **Paramètres** : la roue crantée en haut de la barre latérale réunit tous les
   réglages (langue, thème, taille du texte, `Ctrl+C`/`Ctrl+V`, presse-papiers
   et son des bureaux distants, journal des commandes, journal des sessions) ;
-  la palette les garde aussi.
+  la palette les garde aussi. On y vérifie les mises à jour, comme d'un clic
+  sur le numéro de version.
 - Interface en **français** et en **anglais** : suit la locale, se change dans les
   paramètres ou la palette, ou `AVASH_LANGUE=fr|en`.
 - **Sombre ou clair** : le thème se change d'un clic en haut de la barre

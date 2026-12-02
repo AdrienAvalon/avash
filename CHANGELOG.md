@@ -37,6 +37,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   réception créés par Avash**, plus n'importe quel dossier nommé par la
   page.
 
+### Ajouté
+
+- **« Vérifier les mises à jour » dans les Paramètres**, section « À propos »,
+  avec la version installée ; le résultat (« à jour ») s'y lit aussi. Le
+  numéro de version de la barre latérale, qui fait la même chose, se souligne
+  au survol et au focus clavier : rien ne disait qu'il était cliquable (#186).
+
 ### Corrigé
 
 - **La forme `Clé=Valeur` de `~/.ssh/config` est lue** (#145). OpenSSH

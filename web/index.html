@@ -301,6 +301,11 @@
     }
     .brand .ver:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 
+    /* Le numéro de version vérifie les mises à jour : rien ne le disait (#186,
+       audit UX du 2 décembre 2026). Souligné au survol comme au focus clavier ;
+       l'anneau de focus reste celui de :focus-visible. */
+    .brand .ver:hover, .brand .ver:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+
     .theme-toggle {
       width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent;
       background: transparent; color: var(--text-dim); display: grid; place-items: center;
@@ -911,6 +916,7 @@
     .jsess-ligne > span:last-child { color: var(--text); text-align: right; }
     .jsess-ligne > span.alerte { color: var(--warn); }
     .jsess-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .param-maj-etat { align-self: center; font-size: 13px; color: var(--text-dim); }
     .jsess-verif { font-size: 12px; color: var(--text-dim); }
     .jsess-verif p { margin: 0 0 6px; }
     .jsess-verif ul { margin: 0; padding-left: 18px; max-height: 30vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
@@ -1613,6 +1619,15 @@
           <p class="field-hint" id="param-jsess-classif-aide" data-i18n="jsess-classif-aide">Éteints par défaut. Réservés aux personnes autorisées, sur un système homologué pour ce niveau.</p>
           <div class="jsess-actions">
             <button type="button" class="btn-ghost" id="param-jsess-doc" data-i18n="jdoc-ouvrir">Générer une doc…</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="param-section" id="param-a-propos">
+          <legend data-i18n="param-a-propos">À propos</legend>
+          <p class="jsess-ligne"><span data-i18n="param-version">Version</span><span id="param-version">…</span></p>
+          <div class="jsess-actions">
+            <button type="button" class="btn-ghost" id="param-maj" data-i18n="verifier-les-mises-a-jour">Vérifier les mises à jour</button>
+            <span class="param-maj-etat" id="param-maj-etat" aria-live="polite"></span>
           </div>
         </fieldset>
 

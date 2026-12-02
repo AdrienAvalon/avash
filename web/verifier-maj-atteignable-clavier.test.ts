@@ -59,4 +59,16 @@ describe("La vérification des mises à jour est atteignable au clavier", () => 
     expect(regle![1]).toMatch(/font:\s*inherit/);
     expect(regle![1]).toMatch(/border:\s*none/);
   });
+
+  it("la pastille se lit comme cliquable : curseur, soulignement au survol et au focus (#186)", () => {
+    // Audit UX du 2 décembre 2026 : rien ne disait que le numéro de version
+    // vérifie les mises à jour. Le soulignement apparaît au survol comme au
+    // focus clavier, et la règle ne retire pas l'anneau de focus global.
+    const regle = css().match(/\.brand\s+\.ver\s*\{([^}]*)\}/)![1];
+    expect(regle).toMatch(/cursor:\s*pointer/);
+    expect(regle).not.toMatch(/outline:\s*(none|0)/);
+    const survol = css().match(/\.brand\s+\.ver:hover\s*,\s*\.brand\s+\.ver:focus-visible\s*\{([^}]*)\}/);
+    expect(survol, "règle .brand .ver:hover, .brand .ver:focus-visible introuvable").not.toBeNull();
+    expect(survol![1]).toMatch(/text-decoration:\s*underline/);
+  });
 });
