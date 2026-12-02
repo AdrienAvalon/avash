@@ -360,7 +360,11 @@ fn decouper_un_mot_cle(ligne: &str) -> (&str, &str) {
 /// (`argv_split` de `misc.c`, `terminate_on_comment`) : un `#` qui OUVRE un
 /// mot, hors guillemets doubles ou simples, termine la ligne. `srv#note` et
 /// `"a # b"` restent entiers ; une barre oblique inverse protège le caractère
-/// qui la suit, comme dans `argv_split`.
+/// qui la suit, comme dans `argv_split`. Exception d'OpenSSH : les directives
+/// qui prennent la fin de ligne brute (`ProxyCommand`, `LocalCommand`,
+/// `RemoteCommand`, `KnownHostsCommand`) gardent leur `#` (`ssh -G` rend
+/// `ProxyCommand ssh -o X=Y %h # c` entier). Avash ne les interprète pas : il
+/// les reconduit telles quelles à l'édition, sans jamais les couper.
 fn sans_commentaire_final(valeur: &str) -> &str {
     let mut guillemet: Option<char> = None;
     let mut debut_de_mot = true;
@@ -382,6 +386,14 @@ fn sans_commentaire_final(valeur: &str) -> &str {
         debut_de_mot = guillemet.is_none() && (c == ' ' || c == '\t');
     }
     valeur
+}
+
+/// Le commentaire qui termine une ligne de directive (`# note`), s'il y en a
+/// un : ce que [`decouper_directive`] retire de la valeur.
+fn commentaire_final(ligne: &str) -> Option<&str> {
+    let (_, brut) = decouper_directive_brute(ligne.trim_start());
+    let valeur = sans_commentaire_final(brut);
+    (valeur.len() < brut.len()).then(|| brut[valeur.len()..].trim_end())
 }
 
 /// Blocs `Host` du fichier, motifs bruts et champs parsés, dans l'ordre.
@@ -1003,6 +1015,36 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Émet pour `update_host` le bloc cible régénéré (commentaires de fin de
+/// ligne reposés, voir `commentaires` là-bas), ses directives préservées, puis
+/// le tampon de fin (séparateur et commentaire annonçant le bloc suivant).
+fn emettre_bloc_regenere(
+    out: &mut String,
+    host: &SshHost,
+    fin: &str,
+    preserves: &mut Vec<&str>,
+    tampon: &mut Vec<&str>,
+    commentaires: &mut Vec<(String, &str)>,
+) {
+    for l in render_host_block(host).lines() {
+        out.push_str(l);
+        let cle = decouper_directive(l.trim_start()).0.to_ascii_lowercase();
+        if let Some(i) = commentaires.iter().position(|(k, _)| *k == cle) {
+            out.push(' ');
+            out.push_str(commentaires.remove(i).1);
+        }
+        out.push_str(fin);
+    }
+    for (_, c) in commentaires.drain(..) {
+        out.push_str("    ");
+        out.push_str(c);
+        out.push_str(fin);
+    }
+    for l in preserves.drain(..).chain(tampon.drain(..)) {
+        out.push_str(l);
+    }
+}
+
 /// Modifie un hôte de `~/.ssh/config` : remplace son bloc, en préservant sa
 /// position et tout le reste du fichier.
 ///
@@ -1047,16 +1089,17 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
     // intérieurs (commentaires reconduits, lignes vides régénérées). Sans ce
     // tampon, le séparateur était avalé et le bloc réécrit se collait au suivant.
     let mut tampon: Vec<&str> = Vec::new();
-    // Émet le bloc cible (régénéré), ses directives préservées, puis le tampon de
-    // fin (séparateur et commentaire annonçant le bloc suivant).
-    let emettre = |out: &mut String, preserves: &mut Vec<&str>, tampon: &mut Vec<&str>| {
-        for l in render_host_block(host).lines() {
-            out.push_str(l);
-            out.push_str(fin);
-        }
-        for l in preserves.drain(..).chain(tampon.drain(..)) {
-            out.push_str(l);
-        }
+    // Relecture adverse du ticket #147 : les commentaires de fin de ligne des
+    // lignes que `render_host_block` régénère (`Host prod # note`,
+    // `HostName srv # note`), par mot-clé en minuscules. Ils étaient perdus à
+    // chaque édition ; on les repose sur la directive régénérée, ou seuls si
+    // le champ a été vidé.
+    let mut commentaires: Vec<(String, &str)> = Vec::new();
+    let emettre = |out: &mut String,
+                   preserves: &mut Vec<&str>,
+                   tampon: &mut Vec<&str>,
+                   commentaires: &mut Vec<(String, &str)>| {
+        emettre_bloc_regenere(out, host, fin, preserves, tampon, commentaires);
     };
     for morceau in content.split_inclusive('\n') {
         let line = sans_fin_de_ligne(morceau);
@@ -1067,16 +1110,19 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
         if key_lower == "host" {
             // Un nouveau bloc met fin au bloc cible : on l'émet d'abord.
             if skipping {
-                emettre(&mut out, &mut preserves, &mut tampon);
+                emettre(&mut out, &mut preserves, &mut tampon, &mut commentaires);
                 skipping = false;
             }
             if value.split_whitespace().eq(std::iter::once(old_alias)) {
                 skipping = true;
                 replaced = true;
+                if let Some(c) = commentaire_final(line) {
+                    commentaires.push(("host".to_owned(), c));
+                }
                 continue;
             }
         } else if key_lower == "match" && skipping {
-            emettre(&mut out, &mut preserves, &mut tampon);
+            emettre(&mut out, &mut preserves, &mut tampon, &mut commentaires);
             skipping = false;
         }
         if skipping {
@@ -1097,6 +1143,8 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
                 // Ligne interne au bloc cible : préservée si Avash ne la régénère pas.
                 if !directive_regeneree(line) {
                     preserves.push(morceau);
+                } else if let Some(c) = commentaire_final(line) {
+                    commentaires.push((key_lower.clone(), c));
                 }
             }
             continue;
@@ -1105,7 +1153,7 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
     }
     // Bloc cible en fin de fichier : rien après lui ne l'a émis.
     if skipping {
-        emettre(&mut out, &mut preserves, &mut tampon);
+        emettre(&mut out, &mut preserves, &mut tampon, &mut commentaires);
     }
 
     if !replaced {

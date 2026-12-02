@@ -1298,3 +1298,34 @@ fn retirer_ou_editer_est_exact_en_fin_de_fichier() {
         );
     }
 }
+
+/// Relecture adverse du ticket #147 : `update_host` régénère les directives
+/// qu'il connaît, et perdait avec elles le commentaire de fin de ligne que
+/// l'utilisateur y avait mis (`Host prod # note`, `HostName srv # note`).
+/// Ils sont reposés sur la directive régénérée, ou gardés seuls si le champ a
+/// été vidé.
+#[test]
+fn update_host_garde_les_commentaires_de_fin_de_ligne() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "Host prod # serveur principal\n  HostName srv # derrière le NAT\n  \
+         User root # à changer\n  ProxyJump bastion # plus utile\n",
+    )
+    .unwrap();
+    update_host("prod", &host("prod")).unwrap();
+    let apres = std::fs::read_to_string(&path).unwrap();
+    assert!(apres.contains("Host prod # serveur principal\n"), "{apres}");
+    assert!(
+        apres.contains("HostName 10.0.0.7 # derrière le NAT\n"),
+        "{apres}"
+    );
+    assert!(apres.contains("User adrien # à changer\n"), "{apres}");
+    assert!(apres.contains("# plus utile\n"), "{apres}");
+    let relu = parse_config_str(&apres);
+    assert_eq!(relu.len(), 1, "{apres}");
+    assert_eq!(relu[0].hostname.as_deref(), Some("10.0.0.7"));
+    assert_eq!(relu[0].proxy_jump, None, "{apres}");
+}
