@@ -796,6 +796,14 @@ pub async fn executer(
                         // la pastille du front, sauf réception en cours (ses
                         // verrous sont gardés en grâce, sa progression reste).
                         if presse_papiers_distant_a_change(&mut fichiers_distants, reception.is_some()) {
+                            // Le parent oublie le lot, les accords en attente
+                            // sont effacés (tour 2, m3).
+                            {
+                                use std::io::Write as _;
+                                let mut sortie = std::io::stdout().lock();
+                                let _ = writeln!(sortie, "{}", fichiers::rendre_caduc(&fichiers::ACCORDS));
+                                let _ = sortie.flush();
+                            }
                             // PRESSE-PAPIERS DISTANT VIDÉ [14] : le front efface
                             // `s.fichiers` et la pastille (si aucune réception).
                             sink.send(Message::Binary(vec![14u8].into()))

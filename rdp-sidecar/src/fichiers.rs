@@ -210,6 +210,15 @@ fn empreinte_liste(liste: &[FileDescriptor]) -> String {
     h.finalize().iter().map(|o| format!("{o:02x}")).collect()
 }
 
+/// Le distant a changé son presse-papiers : la liste en attente est caduque.
+/// Tout accord en attente est oublié, et rend la ligne à écrire au parent
+/// sur la sortie standard pour qu'il oublie son lot (relecture adverse du
+/// 2 décembre 2026, tour 2, m3).
+pub(crate) fn rendre_caduc(accords: &Accords) -> &'static str {
+    accords.vider();
+    "FICHIERS_CADUC"
+}
+
 /// Un nouveau lot de fichiers distants : numéro neuf, empreinte de la liste,
 /// et tout accord encore en attente oublié (il visait une copie que le
 /// distant vient de remplacer).
@@ -2314,6 +2323,29 @@ mod tests_bornes_reception {
             .await
             .is_ok());
         let _ = std::fs::remove_dir_all(&racine);
+    }
+
+    /// Relecture adverse du 2 décembre 2026, tour 2 (m3) : quand le distant
+    /// change son presse-papiers, la liste en attente devient caduque ; un
+    /// accord en attente pour elle est oublié, et le parent en est prévenu
+    /// par la ligne `FICHIERS_CADUC`.
+    #[tokio::test]
+    async fn un_lot_caduc_oublie_ses_accords() {
+        let parent = temp("caduc");
+        let d = parent.join("lot");
+        std::fs::create_dir(&d).unwrap();
+        let accords = Accords::default();
+        let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
+        accords.accorder(Accord {
+            lot: distants.lot,
+            empreinte: distants.empreinte.clone(),
+            dossier: d.clone(),
+        });
+        assert_eq!(super::rendre_caduc(&accords), "FICHIERS_CADUC");
+        assert!(demande_de_reception(b"{}", &distants, &accords, 1)
+            .await
+            .is_err());
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     /// Revue de sécurité du tour 1 : le compteur de lots repartait de 1 à

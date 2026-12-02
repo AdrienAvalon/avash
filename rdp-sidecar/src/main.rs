@@ -59,7 +59,9 @@
 //!       `{"lot", "empreinte", "nombre", "caches", "octets",
 //!       "fichiers": [{"chemin","taille","dossier"}]}` (les vingt premiers
 //!       éléments ; `caches` compte les noms à point de toute la liste), ce
-//!       que la boîte native montre.
+//!       que la boîte native montre ;
+//!     · `FICHIERS_CADUC` quand le distant change son presse-papiers : le lot
+//!       annoncé n'existe plus, les accords en attente sont oubliés.
 
 // Lints stylistiques assumés pour ce petit binaire d'orchestration :
 // noms de produits en prose (doc_markdown), main() qui séquence tout le
