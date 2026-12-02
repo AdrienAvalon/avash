@@ -877,11 +877,26 @@ fn erreur_alias_non_editable(content: &str, alias: &str, path: &std::path::Path)
     }
 }
 
-/// Vrai si le texte émis est vide ou finit par une ligne vide (blancs seuls).
-fn finit_par_ligne_vide(out: &str) -> bool {
-    out.strip_suffix('\n').map_or(out.is_empty(), |s| {
-        s.rsplit('\n').next().is_none_or(|l| l.trim().is_empty())
-    })
+/// Vrai si un morceau de ligne (fin de ligne comprise) est une ligne vide.
+fn ligne_vide(morceau: &str) -> bool {
+    morceau.trim().is_empty()
+}
+
+/// Une ligne du fichier sans sa fin de ligne (`\n` ou `\r\n`).
+fn sans_fin_de_ligne(morceau: &str) -> &str {
+    let l = morceau.strip_suffix('\n').unwrap_or(morceau);
+    l.strip_suffix('\r').unwrap_or(l)
+}
+
+/// Rend le tampon de `remove_host` derrière le bloc retiré : ses lignes vides
+/// de tête partent si ce qui précède finit déjà par une ligne vide (ou si le
+/// bloc ouvrait le fichier), car elles sont le séparateur devenu orphelin.
+fn vider_tampon<'a>(out: &mut Vec<&'a str>, tampon: &mut Vec<&'a str>) {
+    let mut lignes = tampon.drain(..).peekable();
+    if out.last().is_none_or(|l| ligne_vide(l)) {
+        while lignes.next_if(|l| ligne_vide(l)).is_some() {}
+    }
+    out.extend(lignes);
 }
 
 /// Supprime un hôte de `~/.ssh/config`, en préservant tout le reste.
@@ -898,7 +913,11 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(&path)
         .map_err(|e| anyhow::anyhow!("Lecture de {} : {e}", path.display()))?;
 
-    let mut out = String::with_capacity(content.len());
+    // Relecture adverse du ticket #148 : chaque ligne garde SA fin de ligne
+    // (`split_inclusive`) et le fichier se réécrit morceau par morceau. Les
+    // lignes conservées restent ainsi à l'octet près, fichier mixte LF/CRLF ou
+    // sans saut de ligne final compris (il en gagnait un à chaque retrait).
+    let mut out: Vec<&str> = Vec::with_capacity(content.len() / 16);
     let mut skipping = false;
     let mut removed = false;
     // Trouvé par l'audit du 7 septembre 2026 : le saut du bloc emportait les
@@ -918,17 +937,8 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
     // compris celles posées par l'utilisateur loin du bloc, ce qui remplissait
     // `git diff` d'un dépôt de dotfiles.
     let mut tampon: Vec<&str> = Vec::new();
-    let vider = |out: &mut String, tampon: &mut Vec<&str>| {
-        let mut lignes = tampon.drain(..).peekable();
-        if finit_par_ligne_vide(out) {
-            while lignes.next_if(|l| l.trim().is_empty()).is_some() {}
-        }
-        for l in lignes {
-            out.push_str(l);
-            out.push('\n');
-        }
-    };
-    for line in content.lines() {
+    for morceau in content.split_inclusive('\n') {
+        let line = sans_fin_de_ligne(morceau);
         let trimmed = line.trim_start();
         let (key, value) = decouper_directive(trimmed);
         let key_lower = key.to_lowercase();
@@ -940,14 +950,14 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
             let matche = value.split_whitespace().eq(std::iter::once(alias));
             // Ce que le tampon gardait annonçait ce nouveau bloc (ou la fin du
             // bloc précédent non supprimé) : on le rend avant de décider.
-            vider(&mut out, &mut tampon);
+            vider_tampon(&mut out, &mut tampon);
             skipping = matche;
             if matche {
                 removed = true;
                 continue;
             }
         } else if key_lower == "match" {
-            vider(&mut out, &mut tampon);
+            vider_tampon(&mut out, &mut tampon);
             skipping = false;
         }
         if skipping {
@@ -955,7 +965,7 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
                 || (trimmed.starts_with('#') && !is_tags_comment(line) && !is_folder_comment(line))
             {
                 // Vide ou commentaire libre : peut annoncer le bloc suivant.
-                tampon.push(line);
+                tampon.push(morceau);
             } else {
                 // Directive du bloc sauté (marqueur Avash compris) : ce qui était
                 // en tampon lui était intérieur, on le jette avec.
@@ -963,23 +973,27 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
             }
             continue;
         }
-        out.push_str(line);
-        out.push('\n');
+        out.push(morceau);
     }
-    // Bloc cible en fin de fichier : le tampon garde d'éventuels commentaires ou
-    // lignes vides de fin qui n'appartiennent pas au bloc supprimé.
-    vider(&mut out, &mut tampon);
+    if skipping && tampon.iter().all(|l| ligne_vide(l)) {
+        // Relecture adverse du ticket #148 : le bloc retiré était le dernier,
+        // et rien d'autre que des lignes vides ne le suit. Le séparateur qui le
+        // PRÉCÉDAIT ne sépare plus rien : il part, et ce qui suivait le bloc
+        // (la fin du fichier telle qu'elle était) reste.
+        while out.last().is_some_and(|l| ligne_vide(l)) {
+            out.pop();
+        }
+        out.append(&mut tampon);
+    } else {
+        // Bloc cible en fin de fichier suivi de commentaires, ou tampon vide :
+        // ce qu'il garde n'appartient pas au bloc supprimé.
+        vider_tampon(&mut out, &mut tampon);
+    }
 
     if !removed {
         return Err(erreur_alias_non_editable(&content, alias, &path));
     }
-    // On a travaillé en LF : rétablir la fin de ligne d'origine juste avant
-    // l'écriture. Plus de compaction globale ici (ticket #148, voir `vider`).
-    let sortie = if fin_de_ligne(&content) == "\r\n" {
-        out.replace('\n', "\r\n")
-    } else {
-        out
-    };
+    let sortie = out.concat();
     ecrire_atomiquement(&path, sortie.as_bytes())?;
     #[cfg(unix)]
     {
@@ -1016,7 +1030,11 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
         ));
     }
 
-    let mut out = String::with_capacity(content.len());
+    // Relecture adverse du ticket #148 : comme `remove_host`, chaque ligne
+    // conservée garde SA fin de ligne (`split_inclusive`) ; seul le bloc
+    // régénéré prend celle du fichier (`fin_de_ligne`).
+    let fin = fin_de_ligne(&content);
+    let mut out = String::with_capacity(content.len() + 64);
     let mut skipping = false;
     let mut replaced = false;
     // Directives du bloc cible qu'Avash ne régénère pas : on les reconduit après
@@ -1032,18 +1050,16 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
     // Émet le bloc cible (régénéré), ses directives préservées, puis le tampon de
     // fin (séparateur et commentaire annonçant le bloc suivant).
     let emettre = |out: &mut String, preserves: &mut Vec<&str>, tampon: &mut Vec<&str>| {
-        out.push_str(render_host_block(host).trim_end());
-        out.push('\n');
-        for l in preserves.drain(..) {
+        for l in render_host_block(host).lines() {
             out.push_str(l);
-            out.push('\n');
+            out.push_str(fin);
         }
-        for l in tampon.drain(..) {
+        for l in preserves.drain(..).chain(tampon.drain(..)) {
             out.push_str(l);
-            out.push('\n');
         }
     };
-    for line in content.lines() {
+    for morceau in content.split_inclusive('\n') {
+        let line = sans_fin_de_ligne(morceau);
         let trimmed = line.trim_start();
         let (key, value) = decouper_directive(trimmed);
         let key_lower = key.to_lowercase();
@@ -1069,24 +1085,23 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
             {
                 // Vide ou commentaire libre : en attente, on ne tranche entre
                 // « intérieur » et « annonce du bloc suivant » qu'à la ligne d'après.
-                tampon.push(line);
+                tampon.push(morceau);
             } else {
                 // Directive réelle (ou marqueur Avash) : le bloc continue, donc le
                 // tampon lui est intérieur — commentaires reconduits, vides jetés.
                 for l in tampon.drain(..) {
-                    if !l.trim().is_empty() {
+                    if !ligne_vide(l) {
                         preserves.push(l);
                     }
                 }
                 // Ligne interne au bloc cible : préservée si Avash ne la régénère pas.
                 if !directive_regeneree(line) {
-                    preserves.push(line);
+                    preserves.push(morceau);
                 }
             }
             continue;
         }
-        out.push_str(line);
-        out.push('\n');
+        out.push_str(morceau);
     }
     // Bloc cible en fin de fichier : rien après lui ne l'a émis.
     if skipping {
@@ -1100,14 +1115,17 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
     // réécrit à sa place et le tampon rend tel quel le séparateur qui le
     // suivait ; réduire les suites de lignes vides du fichier entier touchait
     // celles que l'utilisateur avait posées ailleurs.
-    // On a travaillé en LF (`render_host_block` est en LF) : rétablir la fin de
-    // ligne d'origine juste avant l'écriture, sans quoi une édition
-    // convertissait tout un `~/.ssh/config` CRLF en LF.
-    let sortie = if fin_de_ligne(&content) == "\r\n" {
-        out.replace('\n', "\r\n")
-    } else {
-        out
-    };
+    //
+    // Relecture adverse : un fichier sans saut de ligne final n'en gagne pas
+    // quand son dernier bloc est régénéré (ou qu'une ligne reconduite se
+    // retrouve en dernier après lui).
+    if !content.is_empty() && !content.ends_with('\n') {
+        if let Some(sans) = out.strip_suffix('\n') {
+            let longueur = sans.strip_suffix('\r').unwrap_or(sans).len();
+            out.truncate(longueur);
+        }
+    }
+    let sortie = out;
     ecrire_atomiquement(&path, sortie.as_bytes())?;
     #[cfg(unix)]
     {
