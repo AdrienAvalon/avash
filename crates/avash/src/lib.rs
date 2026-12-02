@@ -524,7 +524,15 @@ pub fn parse_config_str(content: &str) -> Vec<SshHost> {
             });
         }
     }
-    expanded.retain(|h| !h.alias.contains('*') && !h.alias.starts_with('!'));
+    // Un alias qui commence par `#` ne vient que d'un motif guillemeté que la
+    // liste découpe aux blancs (`Host "x #y"` donne `"x` et `#y"`). Réécrit
+    // `Host #y"`, il serait relu comme un commentaire et l'hôte disparaîtrait à
+    // la première sauvegarde ; l'écriture le refuse d'ailleurs
+    // (`refuser_diese_en_tete`). Trouvé par la relecture adverse du ticket
+    // #147 (invariant de la cible de fuzz `config_ssh`).
+    expanded.retain(|h| {
+        !h.alias.contains('*') && !h.alias.starts_with('!') && !h.alias.starts_with('#')
+    });
     expanded
 }
 
@@ -1593,12 +1601,32 @@ fn validate_config_value(label: &str, value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Refuse un mot qui commence par `#` dans une valeur écrite sans guillemets.
+///
+/// Relecture adverse du ticket #147 : OpenSSH coupe la ligne au `#` qui ouvre
+/// un mot (`argv_split`). `Host #prod` est un commentaire (hôte invisible),
+/// `User #root` vaut « Missing argument » et fait rejeter TOUT le fichier par
+/// `ssh`, `ProxyJump bastion, #relais` sort « Invalid `ProxyJump` » (vérifié par
+/// `ssh -G` sur OpenSSH 10.6p2), `IdentityFile #cle` perd la clé. Un `#` au
+/// milieu d'un mot (`a#b`) reste une valeur ordinaire. `ProxyJump` passe ici
+/// maillon par maillon (`validate_proxy_jump`), ce qui couvre `bastion,#relais`.
+fn refuser_diese_en_tete(label: &str, value: &str) -> anyhow::Result<()> {
+    if value.split_whitespace().any(|mot| mot.starts_with('#')) {
+        return Err(anyhow::anyhow!(
+            "{label} : un mot ne doit pas commencer par « # », qu'OpenSSH lirait \
+             comme le début d'un commentaire : « {value} »"
+        ));
+    }
+    Ok(())
+}
+
 /// Comme [`validate_config_value`], en refusant aussi l'espace : pour un champ
 /// où rien de légitime n'en contient (`HostName`, `User`, `ProxyJump`). Trouvé
 /// par l'audit du 7 septembre 2026 : une espace y était écrite telle quelle et
 /// faisait rejeter toute la configuration par OpenSSH.
 fn validate_config_value_sans_espace(label: &str, value: &str) -> anyhow::Result<()> {
     validate_config_value(label, value)?;
+    refuser_diese_en_tete(label, value)?;
     if value.contains(char::is_whitespace) {
         return Err(anyhow::anyhow!(
             "{label} ne doit pas contenir d'espace : « {value} »"
@@ -1655,6 +1683,7 @@ fn validate_host(host: &SshHost) -> anyhow::Result<()> {
         // guillemète à l'écriture. Restent refusés le guillemet et les
         // caractères de contrôle.
         validate_config_value("IdentityFile", v)?;
+        refuser_diese_en_tete("IdentityFile", v)?;
     }
     if let Some(v) = &host.proxy_jump {
         validate_proxy_jump(v)?;
@@ -1686,6 +1715,7 @@ fn validate_alias(alias: &str) -> anyhow::Result<()> {
             "Le nom d'hôte ne doit pas contenir d'espace : « {alias} »"
         ));
     }
+    refuser_diese_en_tete("Le nom d'hôte", alias)?;
     // `Host *` s'appliquerait a toutes les connexions.
     if alias.contains(['*', '?', '!']) {
         return Err(anyhow::anyhow!(
