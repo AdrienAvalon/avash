@@ -124,7 +124,11 @@ répondent.
   prêtée. Ne cochez la copie directe que pour un hôte source que vous
   administrez.
 - **Un autre compte sur votre machine.** Fichiers d'état, empreintes, clés
-  générées et traces sont créés en 0600 dans un répertoire en 0700 ; le canal
+  générées et traces sont créés en 0600 dans un répertoire en 0700 ; une clé
+  générée et sa `.pub` (0644) naissent dans des fichiers neufs, sans jamais
+  suivre un lien symbolique posé sous leur nom (`O_EXCL`, `O_NOFOLLOW`), et
+  un échec de la `.pub` retire la clé privée au lieu de la laisser orpheline
+  (ticket #150) ; le canal
   entre l'interface et le processus RDP n'écoute que sur l'adresse locale, avec
   un jeton d'une seule vie et un contrôle d'origine ; le mot de passe RDP passe
   par l'entrée standard, jamais par la ligne de commande visible de tous.
