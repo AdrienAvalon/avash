@@ -717,12 +717,12 @@ fn prendre_lot(state: &RdpStore, id: u64, lot: u64) -> bool {
     }
 }
 
-/// Écrit l'accord du lot `lot`, à recevoir dans `dossier`, sur l'entrée
+/// Écrit l'accord du lot `lot` (numéro et empreinte), à recevoir dans `dossier`, sur l'entrée
 /// standard du sidecar de l'onglet `id`.
 pub(crate) async fn accorder(
     state: &RdpStore,
     id: u64,
-    lot: u64,
+    lot: &rdp_reception::Lot,
     dossier: &std::path::Path,
 ) -> Result<(), String> {
     use tokio::io::AsyncWriteExt as _;
@@ -789,7 +789,7 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
         rdp_reception::creer_dossier_de_lot(&base, &hote, secondes)
     })
     .await?;
-    accorder(&state, id, lot.numero, &dossier).await?;
+    accorder(&state, id, &lot, &dossier).await?;
     Ok(true)
 }
 
@@ -2544,7 +2544,7 @@ mod tests_sidecar_factice {
         let f = Factice::nouveau(
             "IFS= read -r mdp\n\
              echo '5000 j'\n\
-             echo 'FICHIERS {\"lot\":4,\"nombre\":1,\"octets\":3,\"fichiers\":[{\"chemin\":\"a.txt\",\"taille\":3,\"dossier\":false}]}'\n\
+             echo 'FICHIERS {\"lot\":4,\"empreinte\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"nombre\":1,\"octets\":3,\"fichiers\":[{\"chemin\":\"a.txt\",\"taille\":3,\"dossier\":false}]}'\n\
              while IFS= read -r l; do printf '%s\\n' \"$l\" >> \"$D/suite\"; done\n",
         );
         let app = app_de_test();
@@ -2564,7 +2564,7 @@ mod tests_sidecar_factice {
         assert_eq!((lot.numero, lot.nombre, lot.octets), (4, 1, 3));
         assert_eq!(hote, f.hote);
         let dossier = f.dir.join("recus");
-        accorder(&state, 1, 4, &dossier).await.unwrap();
+        accorder(&state, 1, &lot, &dossier).await.unwrap();
         let mut lu = String::new();
         for _ in 0..100 {
             lu = f.lire("suite").unwrap_or_default();
@@ -2573,7 +2573,10 @@ mod tests_sidecar_factice {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert_eq!(lu, format!("ACCORD 4 {}\n", dossier.display()));
+        assert_eq!(
+            lu,
+            format!("ACCORD 4 {} {}\n", "0f".repeat(32), dossier.display())
+        );
         assert!(!prendre_lot(&state, 1, 5), "un autre lot ne se prend pas");
         assert!(prendre_lot(&state, 1, 4));
         assert!(!prendre_lot(&state, 1, 4), "un lot ne se prend qu'une fois");

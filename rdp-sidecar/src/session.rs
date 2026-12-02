@@ -270,8 +270,10 @@ pub async fn executer(
     // demande à recevoir ; la réception en cours ; l'offre du poste, et ses
     // copies verrouillées par le distant (servies même si l'offre change).
     let mut fichiers_distants: Option<fichiers::Distants> = None;
-    // Numéro du dernier lot de fichiers distants annoncé au parent.
-    let mut lot: u64 = 0;
+    // Un tour neuf (reconnexion, redirection) : rien de ce que le parent a
+    // accordé au tour précédent ne vaut pour ce qui sera annoncé (revue de
+    // sécurité du tour 1).
+    fichiers::ACCORDS.vider();
     let mut reception: Option<Reception> = None;
     let mut offre: Option<std::sync::Arc<Offre>> = None;
     // Une offre déposée pendant que le canal du presse-papiers n'était pas
@@ -808,22 +810,24 @@ pub async fn executer(
                         // page n'atteint pas : c'est lui qui demandera le
                         // consentement, dans une boîte native, et qui rendra
                         // l'accord de ce lot (tour 1 de la relecture adverse).
+                        // Numéro unique dans le processus, empreinte de la liste,
+                        // accords en attente oubliés (`fichiers::annoncer_lot`).
                         let octets = fichiers::octets_annonces(&liste);
-                        lot = lot.wrapping_add(1);
+                        let distants = fichiers::annoncer_lot(&fichiers::ACCORDS, liste, data_id);
                         {
                             use std::io::Write as _;
                             let mut sortie = std::io::stdout().lock();
-                            let _ = writeln!(sortie, "{}", fichiers::ligne_lot(lot, &liste));
+                            let _ = writeln!(sortie, "{}", fichiers::ligne_lot(&distants));
                             let _ = sortie.flush();
                         }
                         envoyer_json!(
                             15u8,
                             serde_json::json!({
-                                "fichiers": fichiers::annonce(&liste),
+                                "fichiers": fichiers::annonce(&distants.liste),
                                 "octets": octets,
                             })
                         );
-                        fichiers_distants = Some((liste, data_id, lot));
+                        fichiers_distants = Some(distants);
                     }
                     ClipReq::ContenuRecu(flux, donnees) => {
                         if let Some(r) = reception.as_mut() {

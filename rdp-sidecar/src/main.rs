@@ -43,18 +43,23 @@
 //!     · `AUTORISE <chemin>` : un fichier ou dossier que l'utilisateur a désigné
 //!       (boîte native, dépôt sur la fenêtre) ; seuls ces chemins s'offrent au
 //!       distant (`[19]`). Audit du 9 septembre 2026.
-//!     · `ACCORD <lot> <dossier>` : l'utilisateur a accepté, dans la boîte
-//!       native du parent, de recevoir le lot `<lot>` ; le parent a créé
-//!       `<dossier>` (absolu) pour lui. Un `[16]` sans accord de son lot est
-//!       refusé, et un accord ne sert qu'une fois (tour 1 de la relecture
-//!       adverse du 2 décembre 2026). Le message `[16]` ne porte ni dossier
+//!     · `ACCORD <lot> <empreinte> <dossier>` : l'utilisateur a accepté, dans
+//!       la boîte native du parent, de recevoir le lot `<lot>` dont la liste a
+//!       l'empreinte `<empreinte>` (SHA-256 hexadécimal, celle de l'annonce) ;
+//!       le parent a créé `<dossier>` (absolu, neuf) pour lui. Un `[16]` sans
+//!       accord de son lot et de sa liste est refusé ; un accord ne sert
+//!       qu'une fois, et tous sont oubliés à chaque nouveau lot comme à chaque
+//!       tour de session ; les numéros de lot ne se répètent pas dans le
+//!       processus (tour 1 de la relecture adverse du 2 décembre 2026). Le message `[16]` ne porte ni dossier
 //!       (#168) ni consentement. Une ligne `ACCORD` malformée est journalisée
 //!       sur stderr et ignorée.
 //!   stdout, une ligne par message :
 //!     · `PORT JETON` au départ, une fois ;
 //!     · `FICHIERS <json>` quand le distant copie des fichiers :
-//!       `{"lot", "nombre", "octets", "fichiers": [{"chemin","taille","dossier"}]}`
-//!       (les vingt premiers éléments), ce que la boîte native montre.
+//!       `{"lot", "empreinte", "nombre", "caches", "octets",
+//!       "fichiers": [{"chemin","taille","dossier"}]}` (les vingt premiers
+//!       éléments ; `caches` compte les noms à point de toute la liste), ce
+//!       que la boîte native montre.
 
 // Lints stylistiques assumés pour ce petit binaire d'orchestration :
 // noms de produits en prose (doc_markdown), main() qui séquence tout le
@@ -236,7 +241,7 @@ async fn main() -> Result<()> {
                 fichiers::DESIGNATIONS.designer(chemin);
             } else if let Some(accord) = fichiers::accord_depuis_ligne(&ligne) {
                 match accord {
-                    Ok((lot, dossier)) => fichiers::ACCORDS.accorder(lot, dossier),
+                    Ok(accord) => fichiers::ACCORDS.accorder(accord),
                     Err(e) => eprintln!("avash-rdp : {e}"),
                 }
             }
