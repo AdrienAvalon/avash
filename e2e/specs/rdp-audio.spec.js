@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { waitForPort } from "./helpers.js";
+import { envSidecarIsole } from "./sidecar-isole.js";
 
 const PORT = 33894;
 const MSG_CONNECTE = 1;
@@ -17,7 +18,7 @@ async function connecter(argsSup) {
   const sidecar = spawn(
     resolve("../rdp-sidecar/target/release/avash-rdp"),
     ["--host", "127.0.0.1", "--port", String(PORT), "-u", "test", "--width", "800", "--height", "600", ...argsSup],
-    { stdio: ["pipe", "pipe", "ignore"] },
+    { stdio: ["pipe", "pipe", "ignore"], env: envSidecarIsole() },
   );
   sidecar.stdin.write("test\n");
   const [wsPort, token] = await new Promise((ok, ko) => {
