@@ -180,7 +180,8 @@ with the remote shell (tmux prefix, readline's kill to end of line).
 
 - **Settings**: the gear at the top of the sidebar gathers every setting
   (language, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and
-  sound, command log, session log); the palette keeps them too.
+  sound, command log, session log); the palette keeps them too. It also checks
+  for updates, like a click on the version number.
 - Interface in **French** and **English**: follows the locale, switchable from
   the settings or the palette, or `AVASH_LANGUE=fr|en`.
 - **Dark or light**: the theme switches with one click at the top of the

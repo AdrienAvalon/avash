@@ -318,6 +318,8 @@ void getVersion()
   .then((v) => {
     $("app-version").textContent = `v${v}`;
     $("footer-version").textContent = `avash v${v}`;
+    // La ligne « Version » des Paramètres (#186), à côté de la vérification.
+    $("param-version").textContent = `v${v}`;
   })
   .catch(() => {
     $("app-version").textContent = "v?";
