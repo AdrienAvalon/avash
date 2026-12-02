@@ -517,6 +517,10 @@ run "isolation stockage web (e2e)" "$ROOT" node --test scripts/tests/e2e-isolati
 # dans ENV_APP, dérogations simulées seulement (la suite écrivait les clés du
 # journal des sessions dans le Secret Service du poste, 28 novembre 2026).
 run "trousseau simulé (e2e)" "$ROOT" node --test scripts/tests/e2e-trousseau-isole.mjs
+# Les processus RDP que les scénarios lancent eux-mêmes ont leur AVASH_HOME
+# jetable : sans lui, ils épinglaient le certificat de test dans le VRAI
+# rdp_known_hosts du poste (relecture adverse du 2 décembre 2026).
+run "processus RDP isolé (e2e)" "$ROOT" node --test scripts/tests/e2e-sidecar-isole.mjs
 # La relance du pilote WebDriver doit vivre dans le LANCEUR (onWorkerStart), pas
 # dans beforeSession (processus de travail) : là-bas la poignée tauriDriver vaut
 # undefined et relances repart de zéro, si bien qu'un pilote orphelin gardait le

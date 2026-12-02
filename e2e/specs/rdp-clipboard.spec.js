@@ -8,6 +8,7 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { startRdpServer, waitForPort } from "./helpers.js";
+import { envSidecarIsole } from "./sidecar-isole.js";
 
 const PORT = 33897;
 const ATTENDU = "avash-cliprdr-test"; // cf. CLIP_TEXT du serveur de test
@@ -32,7 +33,7 @@ describe("RDP — presse-papiers du bureau distant vers le poste", () => {
     sidecar = spawn(
       resolve("../rdp-sidecar/target/release/avash-rdp"),
       ["--host", "127.0.0.1", "--port", String(PORT), "-u", "test", "--width", "1024", "--height", "768"],
-      { stdio: ["pipe", "pipe", "ignore"] },
+      { stdio: ["pipe", "pipe", "ignore"], env: envSidecarIsole() },
     );
     sidecar.stdin.write("test\n");
 
@@ -93,7 +94,7 @@ describe("RDP — l'annonce du presse-papiers du poste précède la touche qui c
     sidecar = spawn(
       resolve("../rdp-sidecar/target/release/avash-rdp"),
       ["--host", "127.0.0.1", "--port", String(PORT_ORDRE), "-u", "test", "--width", "1024", "--height", "768"],
-      { stdio: ["pipe", "pipe", "ignore"] },
+      { stdio: ["pipe", "pipe", "ignore"], env: envSidecarIsole() },
     );
     sidecar.stdin.write("test\n");
     const [wsPort, token] = await new Promise((ok, ko) => {

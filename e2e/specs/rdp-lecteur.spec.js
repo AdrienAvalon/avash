@@ -13,6 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startRdpServer, waitForPort, attendreBureauConnecte, confirmerFermeture } from "./helpers.js";
+import { envSidecarIsole } from "./sidecar-isole.js";
 
 const PORT = 33895;
 const CONTENU = "Bonjour depuis le poste.\nDeuxième ligne, avec des accents : é à ü.\n";
@@ -123,7 +124,7 @@ describe("RDP — lecteur partagé (redirection de lecteur)", () => {
       resolve("../rdp-sidecar/target/release/avash-rdp"),
       ["--host", "127.0.0.1", "--port", String(PORT), "-u", "test", "--width", "800", "--height", "600",
        "--sans-son", "--lecteur", dossier],
-      { stdio: ["pipe", "pipe", "ignore"] },
+      { stdio: ["pipe", "pipe", "ignore"], env: envSidecarIsole() },
     );
     sidecar.stdin.write("test\n");
     try {

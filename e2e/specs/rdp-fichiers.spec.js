@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { waitForPort } from "./helpers.js";
+import { envSidecarIsole } from "./sidecar-isole.js";
 
 const PORT = 33896;
 const MSG_CONNECTE = 1;
@@ -62,7 +63,7 @@ describe("RDP — fichiers par le presse-papiers", () => {
     sidecar = spawn(
       resolve("../rdp-sidecar/target/release/avash-rdp"),
       ["--host", "127.0.0.1", "--port", String(PORT), "-u", "test", "--width", "1024", "--height", "768"],
-      { stdio: ["pipe", "pipe", "ignore"] },
+      { stdio: ["pipe", "pipe", "ignore"], env: envSidecarIsole() },
     );
     sidecar.stdin.write("test\n");
     // La sortie standard, ligne à ligne : l'annonce « PORT JETON », puis les
