@@ -728,6 +728,32 @@ mod tests {
         assert!(lot_depuis_ligne("FICHIERS {pas du json").is_none());
     }
 
+    /// Tour 2 (m6) : la fixture commune, écrite par `ligne_lot` du processus
+    /// RDP avec des noms hostiles, se relit telle quelle.
+    #[test]
+    fn la_fixture_commune_du_sidecar_se_relit() {
+        let texte = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/lot-fichiers-hostile.txt"),
+        )
+        .expect("fixture commune absente");
+        let l = lot_depuis_ligne(texte.trim_end_matches('\n')).expect("ligne illisible");
+        assert_eq!((l.numero, l.nombre, l.caches, l.octets), (42, 5, 1, 15));
+        assert_eq!(l.empreinte.len(), 64);
+        let noms: Vec<&str> = l.fichiers.iter().map(|e| e.chemin.as_str()).collect();
+        assert!(noms.contains(&"guillemets \"x\".txt"), "{noms:?}");
+        // U+2028 (séparateur de ligne) arrive déjà neutralisé par l'annonce
+        // du processus : jamais brut dans la ligne ni dans la boîte.
+        assert!(noms.contains(&"sep\u{FFFD}ligne.txt"), "{noms:?}");
+        assert!(!texte.contains('\u{2028}'));
+        assert!(noms.iter().any(|n| n.chars().count() == 260), "{noms:?}");
+        assert!(
+            noms.iter()
+                .any(|n| n.contains("barre") && n.contains("inverse")),
+            "{noms:?}"
+        );
+    }
+
     /// La boîte native montre les premiers noms, neutralisés, et compte le
     /// reste ; un contrôle de direction ne ment pas sur l'extension.
     #[test]
