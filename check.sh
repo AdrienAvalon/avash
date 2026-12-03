@@ -593,7 +593,9 @@ if [ ${#FAILED[@]} -eq 0 ]; then
   # hook n'a pas à rejouer clippy, tests, sidecar et front tant qu'il n'a pas
   # bougé d'un octet (empreinte par scripts/temoin-arbre.sh). Un --quick suffit,
   # le hook ne construit pas la release non plus.
-  ./scripts/temoin-arbre.sh > .git/avash-temoin-check 2>/dev/null || true
+  # Par `git rev-parse --git-path` : dans un worktree, `.git` est un fichier
+  # et le témoin vit dans le dossier git propre à ce worktree (#197).
+  ./scripts/temoin-arbre.sh > "$(git rev-parse --git-path avash-temoin-check)" 2>/dev/null || true
   printf '\033[1;32m✓ Tout est vert.\033[0m\n'
   exit 0
 fi
