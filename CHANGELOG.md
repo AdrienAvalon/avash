@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.4] - 2026-12-04
+
 ### Sécurité
 
 - **La sécurité RDP standard est un mode dégradé, et gardé comme tel** (#212).
