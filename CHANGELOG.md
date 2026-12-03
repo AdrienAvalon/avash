@@ -105,6 +105,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   mesurée telle que le bureau l'occupera, et le rattrapage de taille au
   changement d'onglet attend que la page soit posée.
 
+- **Les portes locales ne touchent plus le trousseau du poste.** `check.sh` et
+  le crochet pre-commit détournent le bus de session avant leurs tests Rust :
+  un commit lancé depuis une session graphique ouvrait une demande de
+  déverrouillage du trousseau et attendait la réponse (1 h 08 le 3 décembre
+  2026). `AVASH_TESTS_TROUSSEAU_REEL=1` rejoue ces tests contre le vrai
+  trousseau.
+
 ## [0.18.3] - 2026-12-03
 
 ### Sécurité

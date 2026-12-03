@@ -64,6 +64,15 @@ run "depot du sidecar"   "$SIDECAR" cp "target/release/avash-rdp" "$cible"
 # audit du 12 septembre 2026, C-chaine-4).
 step "Rust (workspace : avash + avash-ui)"
 run "compilation"        "$ROOT" cargo check --locked --workspace --all-targets
+# Les tests ne touchent pas le trousseau du poste : sans cela, ceux qui
+# écrivent exprès dans le vrai Secret Service (isolation du backend mémoire)
+# ouvraient une demande de déverrouillage à l'écran du mainteneur, et le commit
+# attendait sa réponse (1 h 08 de blocage le 3 décembre 2026). Un bus de session
+# introuvable les fait passer par leur branche « pas de trousseau », celle de la
+# CI. Pour les jouer contre le vrai trousseau : AVASH_TESTS_TROUSSEAU_REEL=1.
+if [ "${AVASH_TESTS_TROUSSEAU_REEL:-}" != 1 ] && [ "$(uname -s)" = Linux ]; then
+  export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-avash-tests
+fi
 run "tests"              "$ROOT" cargo test --locked --workspace --all-targets
 run "format"             "$ROOT" cargo fmt --all --check
 run "clippy"             "$ROOT" cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -517,6 +526,8 @@ run "isolation stockage web (e2e)" "$ROOT" node --test scripts/tests/e2e-isolati
 # dans ENV_APP, dérogations simulées seulement (la suite écrivait les clés du
 # journal des sessions dans le Secret Service du poste, 28 novembre 2026).
 run "trousseau simulé (e2e)" "$ROOT" node --test scripts/tests/e2e-trousseau-isole.mjs
+# Et les tests Rust des deux portes locales non plus (3 décembre 2026).
+run "tests hors trousseau du poste" "$ROOT" ./scripts/tests/tests-hors-trousseau-du-poste.sh
 # Les processus RDP que les scénarios lancent eux-mêmes ont leur AVASH_HOME
 # jetable : sans lui, ils épinglaient le certificat de test dans le VRAI
 # rdp_known_hosts du poste (relecture adverse du 2 décembre 2026).
