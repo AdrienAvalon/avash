@@ -1,0 +1,36 @@
+# xrdp qui ne parle que l'ancienne sécurité RDP (RC4, sans TLS) : ticket #212.
+#
+# C'est le serveur d'Adrien, signalé le 2 décembre 2026 : Debian 12, xrdp
+# 0.9.21.1 du paquet, `security_layer=negotiate`, `crypt_level=high`. Sur le
+# papier il sait faire TLS. En pratique le paquet Debian fait tourner le
+# service sous l'utilisateur `xrdp`, pointe /etc/xrdp/key.pem vers la clé
+# « snakeoil » du paquet ssl-cert (lisible du seul groupe `ssl-cert`), et ne
+# met pas `xrdp` dans ce groupe. xrdp écrit alors dans son journal
+#   Cannot read private key file /etc/xrdp/key.pem: Permission denied
+# et retient l'ancienne sécurité RDP pour toute connexion, quoi qu'on lui
+# offre. Remède côté serveur : `adduser xrdp ssl-cert`, puis redémarrer xrdp.
+#
+# L'image reproduit ce montage tel quel, et le vérifie à la construction : si
+# une version future de Debian corrige le paquet, la construction échoue au
+# lieu de laisser la conformité éprouver autre chose que ce qu'elle annonce.
+# Le conteneur XFCE voisin lance xrdp sous root, qui lit la clé : c'est pour
+# cela qu'il sait faire TLS avec les mêmes réglages.
+FROM debian:12-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xrdp xorgxrdp xfce4 xfce4-terminal dbus-x11 x11-utils ssl-cert \
+      locales sudo procps util-linux \
+ && sed -i 's/# fr_FR.UTF-8/fr_FR.UTF-8/' /etc/locale.gen && locale-gen \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -s /bin/bash essai && echo 'essai:essai-mot-de-passe' | chpasswd \
+ && echo 'xfce4-session' > /home/essai/.xsession && chown essai: /home/essai/.xsession
+# Le montage du paquet, constaté et non supposé.
+RUN grep -q '^security_layer=negotiate' /etc/xrdp/xrdp.ini \
+ && grep -q '^crypt_level=high' /etc/xrdp/xrdp.ini \
+ && grep -q '^User=xrdp' /lib/systemd/system/xrdp.service \
+ && test "$(readlink /etc/xrdp/key.pem)" = /etc/ssl/private/ssl-cert-snakeoil.key \
+ && ! id -nG xrdp | grep -qw ssl-cert \
+ && ! runuser -u xrdp -- test -r /etc/xrdp/key.pem
+COPY demarrer-xrdp-standard.sh /usr/local/bin/demarrer-xrdp-standard.sh
+EXPOSE 3389
+CMD ["/bin/sh","/usr/local/bin/demarrer-xrdp-standard.sh"]

@@ -7,7 +7,7 @@
 # et AUCUN n'aurait été vu par les tests d'alors. Ce parc existe pour que la
 # prochaine fois, ce soit la machine qui le dise, pas l'utilisateur.
 #
-#   scripts/parc-rdp.sh up [xfce|gnome|ssh|tous]   démarre
+#   scripts/parc-rdp.sh up [xfce|gnome|ssh|standard|tous]   démarre
 #   scripts/parc-rdp.sh down                   arrête et nettoie
 #   scripts/parc-rdp.sh status                 état et ports
 #   scripts/parc-rdp.sh cible <nom>            « hôte port » à joindre
@@ -22,6 +22,12 @@ PARC_NOM="${PARC_NOM:-avash-parc}"
 PORT_XFCE="${PARC_PORT_XFCE:-3390}"
 PORT_GNOME="${PARC_PORT_GNOME:-3391}"
 PORT_SSH="${PARC_PORT_SSH:-2222}"
+# Les trois xrdp qui ne parlent que l'ancienne sécurité RDP (ticket #212), une
+# même image réglée au lancement : voir tests-parc/Containerfile.standard.
+PORT_STANDARD="${PARC_PORT_STANDARD:-3392}"
+PORT_STANDARD_RDP="${PARC_PORT_STANDARD_RDP:-3393}"
+PORT_STANDARD_FAIBLE="${PARC_PORT_STANDARD_FAIBLE:-3394}"
+STANDARDS="standard standard-rdp standard-faible"
 # podman en local, docker sur les serveurs d'intégration : on prend ce qui est là
 # plutôt que d'imposer l'un des deux.
 MOTEUR="${MOTEUR:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"
@@ -73,31 +79,55 @@ options_de() { # nom
 }
 
 port_interne() { case "$1" in ssh) echo 22 ;; *) echo 3389 ;; esac; }
-port_publie()  { case "$1" in xfce) echo "$PORT_XFCE" ;; gnome) echo "$PORT_GNOME" ;; ssh) echo "$PORT_SSH" ;; esac; }
+port_publie()  {
+  case "$1" in
+    xfce) echo "$PORT_XFCE" ;; gnome) echo "$PORT_GNOME" ;; ssh) echo "$PORT_SSH" ;;
+    standard) echo "$PORT_STANDARD" ;; standard-rdp) echo "$PORT_STANDARD_RDP" ;;
+    standard-faible) echo "$PORT_STANDARD_FAIBLE" ;;
+  esac
+}
+
+# Image d'un conteneur : la sienne, sauf les trois « standard » qui partagent
+# la même et ne diffèrent que par deux réglages de xrdp.ini, posés au lancement.
+image_de() { case "$1" in standard*) echo "$PARC_NOM-standard" ;; *) echo "$PARC_NOM-$1" ;; esac; }
+reglages_de() { # nom → options « -e » du lancement
+  case "$1" in
+    # Le cas d'Adrien : `negotiate`, mais TLS ne démarre pas (clé illisible).
+    standard) echo "-e XRDP_COUCHE=negotiate -e XRDP_NIVEAU=high" ;;
+    # La sécurité RDP posée exprès, au même niveau de chiffrement.
+    standard-rdp) echo "-e XRDP_COUCHE=rdp -e XRDP_NIVEAU=high" ;;
+    # RC4 à 40 bits : celui-là doit être REFUSÉ, même avec le consentement.
+    standard-faible) echo "-e XRDP_COUCHE=rdp -e XRDP_NIVEAU=low" ;;
+  esac
+}
 
 demarrer() { # nom
-  local nom="$PARC_NOM-$1" interne cf="tests-parc/Containerfile.$1" empreinte
+  local nom="$PARC_NOM-$1" interne image cf reglages empreinte
+  image="$(image_de "$1")"
+  cf="tests-parc/Containerfile.${image#"$PARC_NOM"-}"
+  reglages="$(reglages_de "$1")"
   interne="$(port_interne "$1")"
   # L'image porte l'empreinte du Containerfile qui l'a construite. Sans elle,
   # une image déjà là n'était jamais reconstruite : sur le poste comme sur
   # l'exécuteur GitLab, qui garde ses images, un Containerfile corrigé restait
   # lettre morte (ticket #213 : l'image GNOME du poste avait trois mois).
   empreinte="$(sha256sum "$cf" | cut -d' ' -f1)"
-  if [ "$($MOTEUR image inspect -f '{{index .Config.Labels "avash.containerfile"}}' "$nom" 2>/dev/null)" = "$empreinte" ]; then
-    echo "  image $nom déjà construite"
+  if [ "$($MOTEUR image inspect -f '{{index .Config.Labels "avash.containerfile"}}' "$image" 2>/dev/null)" = "$empreinte" ]; then
+    echo "  image $image déjà construite"
   else
-    echo "  construction de $nom (long la première fois)…"
-    $MOTEUR build -q -t "$nom" --label "avash.containerfile=$empreinte" -f "$cf" tests-parc >/dev/null
+    echo "  construction de $image (long la première fois)…"
+    $MOTEUR build -q -t "$image" --label "avash.containerfile=$empreinte" -f "$cf" tests-parc >/dev/null
   fi
   $MOTEUR rm -f "$nom" >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086  # $reglages porte plusieurs options, à découper
   if [ -n "$PARC_RESEAU" ]; then
     $MOTEUR network inspect "$PARC_RESEAU" >/dev/null 2>&1 || $MOTEUR network create "$PARC_RESEAU" >/dev/null
     # shellcheck disable=SC2046 # découpage voulu : une liste d'options
-    $MOTEUR run -d --name "$nom" $(options_de "$1") --network "$PARC_RESEAU" "$nom" >/dev/null
+    $MOTEUR run -d --name "$nom" $(options_de "$1") --network "$PARC_RESEAU" $reglages "$image" >/dev/null
     echo "  $nom écoute sur $(adresse "$1"):$interne (réseau $PARC_RESEAU)"
   else
     # shellcheck disable=SC2046 # découpage voulu : une liste d'options
-    $MOTEUR run -d --name "$nom" $(options_de "$1") -p "$LIAISON:$(port_publie "$1"):$interne" "$nom" >/dev/null
+    $MOTEUR run -d --name "$nom" $(options_de "$1") -p "$LIAISON:$(port_publie "$1"):$interne" $reglages "$image" >/dev/null
     echo "  $nom écoute sur $PARC_HOTE:$(port_publie "$1")"
   fi
   # Sous systemd, xrdp ne démarre qu'une fois le conteneur amorcé, alors que
@@ -168,16 +198,19 @@ case "${1:-status}" in
     # quand même « parc prêt », code 0 ; conformite.sh trouvait alors le vide.
     # On valide l'argument avant d'agir (même liste que conformite.sh).
     case "$quoi" in
-      xfce|gnome|ssh|tous) ;;
-      *) echo "usage : $0 up [xfce|gnome|ssh|tous]" >&2; exit 2 ;;
+      xfce|gnome|ssh|standard|tous) ;;
+      *) echo "usage : $0 up [xfce|gnome|ssh|standard|tous]" >&2; exit 2 ;;
     esac
     [ "$quoi" = "xfce"  ] || [ "$quoi" = "tous" ] && lancer xfce
     [ "$quoi" = "gnome" ] || [ "$quoi" = "tous" ] && lancer gnome
     [ "$quoi" = "ssh"   ] || [ "$quoi" = "tous" ] && lancer ssh
+    if [ "$quoi" = "standard" ] || [ "$quoi" = "tous" ]; then
+      for s in $STANDARDS; do lancer "$s"; done
+    fi
     echo "✓ parc prêt (compte « essai », mot de passe « essai-mot-de-passe »)"
     ;;
   down)
-    for n in xfce gnome ssh; do $MOTEUR rm -f "$PARC_NOM-$n" >/dev/null 2>&1 || true; done
+    for n in xfce gnome ssh $STANDARDS; do $MOTEUR rm -f "$PARC_NOM-$n" >/dev/null 2>&1 || true; done
     if [ -n "$PARC_RESEAU" ]; then
       # Trouvé par l'audit du 8 septembre 2026 : `down` détachait par `$(hostname)`
       # alors que raccorder documente que ce n'est pas l'identifiant du conteneur
@@ -194,7 +227,10 @@ case "${1:-status}" in
     $MOTEUR ps --filter "name=$PARC_NOM" --format "  {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || true
     ;;
   cible)
-    case "${2:-}" in xfce|gnome|ssh) cible "$2" ;; *) echo "usage : $0 cible {xfce|gnome|ssh}" >&2; exit 2 ;; esac
+    case "${2:-}" in
+      xfce|gnome|ssh|standard|standard-rdp|standard-faible) cible "$2" ;;
+      *) echo "usage : $0 cible {xfce|gnome|ssh|standard|standard-rdp|standard-faible}" >&2; exit 2 ;;
+    esac
     ;;
   animer)
     # La commande, à lancer depuis le poste, qui anime le bureau d'une session
@@ -206,5 +242,15 @@ case "${1:-status}" in
       *) echo "usage : $0 animer {xfce|gnome}" >&2; exit 2 ;;
     esac
     ;;
-  *) echo "usage : $0 {up [xfce|gnome|ssh|tous]|down|status|cible <nom>|animer <nom>}" >&2; exit 2 ;;
+  journal)
+    # Les journaux de xrdp et de son gestionnaire de sessions : la conformité
+    # y lit la raison pour laquelle le serveur s'en tient à l'ancienne sécurité
+    # RDP, et qu'une session s'est réellement ouverte.
+    case "${2:-}" in
+      xfce|gnome|standard|standard-rdp|standard-faible)
+        $MOTEUR exec "$PARC_NOM-$2" sh -c 'cat /var/log/xrdp.log; cat /var/log/xrdp-sesman.log 2>/dev/null || true' ;;
+      *) echo "usage : $0 journal {xfce|gnome|standard|standard-rdp|standard-faible}" >&2; exit 2 ;;
+    esac
+    ;;
+  *) echo "usage : $0 {up [xfce|gnome|ssh|standard|tous]|down|status|cible <nom>|animer <nom>|journal <nom>}" >&2; exit 2 ;;
 esac

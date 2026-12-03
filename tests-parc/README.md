@@ -21,7 +21,7 @@ vivaient : le dialogue réel avec un serveur RDP.
 
 ## Usage
 
-    scripts/parc-rdp.sh up tous        # XFCE (3390), GNOME (3391), sshd (2222)
+    scripts/parc-rdp.sh up tous        # XFCE (3390), GNOME (3391), sshd (2222), standard (3392 à 3394)
     scripts/conformite.sh tous         # tous les contrôles
     scripts/parc-rdp.sh down           # nettoie
 
@@ -47,13 +47,59 @@ Ou intégré à la vérification complète :
 
     scripts/parc-rdp.sh up tous && CONFORMITE_RDP=1 PARC=tous ./check.sh
 
-## Les trois serveurs
+## Les serveurs
 
 | Conteneur | Port | Ce qu'il joue |
 |---|---|---|
 | `xfce` | 3390 | xrdp + XFCE, refuse NLA — le cas SLED-15 |
 | `gnome` | 3391 | xrdp + une vraie session GNOME (systemd, logind, gnome-shell sur Xorg), autre toolkit donc autre rendu |
 | `ssh` | 2222 | sshd qui **refuse** `password` et n'accepte que `keyboard-interactive`, et sert aussi SFTP |
+| `standard` | 3392 | xrdp en `negotiate` qui **ne peut pas lire sa clé privée** : il ne parle que l'ancienne sécurité RDP |
+| `standard-rdp` | 3393 | le même, `security_layer=rdp` posé exprès |
+| `standard-faible` | 3394 | le même, RC4 à 40 bits (`crypt_level=low`) : à refuser |
+
+`up standard` et `conformite.sh standard` prennent les trois derniers
+ensemble : une seule image (`Containerfile.standard`), deux réglages de
+`xrdp.ini` posés au lancement.
+
+## Le serveur qui ne parle que l'ancienne sécurité RDP
+
+Signalé par Adrien le 2 décembre 2026 depuis Windows 11 (ticket #212) : un
+xrdp de travail, impossible à reconfigurer, répondait « Ce serveur n'accepte
+que l'ancienne sécurité RDP », sans issue. Sa configuration disait pourtant
+`security_layer=negotiate`. L'hypothèse, vérifiée ici : c'est le montage du
+paquet Debian. Le service tourne sous l'utilisateur `xrdp`,
+`/etc/xrdp/key.pem` pointe vers la clé « snakeoil » du paquet `ssl-cert`,
+lisible du seul groupe `ssl-cert`, et `xrdp` n'en est pas membre. Le journal
+du conteneur le dit mot pour mot :
+
+    [ERROR] Cannot read private key file /etc/xrdp/key.pem: Permission denied
+    [WARN ] Cannot accept TLS connections because certificate or private key file is not readable.
+    [INFO ] Security protocol: configured [RDP], requested [SSL|HYBRID|HYBRID_EX|RDP], selected [RDP]
+
+« configured [RDP] » alors que le fichier dit `negotiate` : xrdp s'est
+rabattu sans rien dire au client. `Containerfile.standard` reproduit ce
+montage (Debian 12, xrdp 0.9.21.1) et le **vérifie à la construction** ; la
+conformité relit cette ligne du journal avant de conclure. Le conteneur
+`xfce`, lui, lance xrdp sous root, qui lit la clé : mêmes réglages, mais il
+sait faire TLS, et sert de témoin pour le non-abaissement.
+
+Relevé le 3 décembre 2026 contre ces conteneurs, option
+`--securite-rdp-standard` passée :
+
+| `crypt_level` de xrdp | Ce que xrdp impose | Ce que fait Avash |
+|---|---|---|
+| `high` | RC4 128 bits, deux sens | se connecte |
+| `medium` | RC4 40 bits, deux sens | refuse (« RC4 à 40 bits ») |
+| `low` | RC4 40 bits, client vers serveur seulement | refuse (« RC4 à 40 bits ») |
+| `none` | aucun chiffrement | refuse (« ne chiffre pas la session ») |
+| `fips` | 3DES | refuse (« variante FIPS ») |
+
+xrdp ignore la méthode que le client annonce quand elle ne lui convient pas
+(« Client and server do not both support the same encryption », puis il
+garde la sienne) : c'est donc bien à nous de refuser. Sans l'option, chacun
+de ces serveurs donne le même refus expliqué, marqueur
+`[AVASH_RDP_SECURITE_STANDARD]`.
 
 Le serveur SSH mérite un mot : c'est le comportement d'un hôte joint à un
 annuaire, où SSSD répond par une conversation PAM. avash n'avait pas ce repli,
@@ -98,6 +144,25 @@ n'apparaît que lorsque le serveur complète ses tuiles à un multiple de quatre
    effacement, puis vérification que le fichier effacé ne se télécharge plus.
    Les tests d'intégration parlent à un serveur monté en mémoire, c'est-à-dire à
    notre propre compréhension du protocole ; ici, c'est un vrai OpenSSH.
+
+7. **La sécurité RDP standard** (`conformite.sh standard`, et deux contrôles
+   de plus dans `xfce`) : refusée par défaut avec son explication, y compris
+   sous `--sans-nla` ; parlée sur consentement contre le serveur du cas
+   signalé, image saine ; **une vraie session ouverte** (`ouverture-session.py`
+   tape le mot de passe à l'écran d'accueil, le journal de xrdp confirme la
+   session et son serveur de canaux, le bureau XFCE se dessine à travers
+   RC4) ; la clé RSA du serveur épinglée, et une clé
+   différente refusée ; RC4 à 40 bits refusé même avec le consentement ; et,
+   contre le xrdp qui sait faire TLS, le consentement ne change rien (la
+   question « sans NLA » reste posée, la session reste en TLS).
+8. **Les clés RC4 se renouvellent sans rupture** (`renouvellement-cles.py`).
+   Chaque sens change de clé tous les 4096 paquets ; une erreur dans ce
+   calcul ne se voit ni à la connexion ni sur une capture, seulement après
+   quelques minutes d'usage. Le script tape dans l'écran d'accueil de xrdp
+   jusqu'à ce que les deux sens aient changé de clé, puis exige que le
+   serveur redessine encore. Une campagne plus longue, le 3 décembre 2026 :
+   172 000 paquets dans un sens et 86 000 dans l'autre, soit 42 et 21
+   renouvellements, sans rupture.
 
 ## Ce détecteur est-il sérieux ?
 
@@ -147,6 +212,16 @@ Campagne longue à la demande :
 ## Ce que ce parc ne couvre PAS
 
 Autant le dire que le découvrir plus tard.
+
+- **Un Windows en sécurité RDP standard.** Les trois conteneurs `standard`
+  sont des xrdp. Un serveur Windows réglé sur la « couche de sécurité RDP »
+  diffère sur trois points que rien ici n'éprouve : il refuse la négociation
+  par `SSL_NOT_ALLOWED_BY_SERVER` au lieu de répondre par une sélection vide,
+  sa clé RSA ne fait que 512 bits, et s'il a un serveur de licences il envoie
+  une chaîne X.509 au lieu du certificat propriétaire. Les trois chemins sont
+  écrits d'après la spécification et testés hors ligne (la chaîne X.509 sur
+  celle, authentique, des tests de licence d'ironrdp-pdu), pas contre une
+  vraie machine.
 
 - **GNOME Remote Desktop.** Le conteneur `gnome` est un *xrdp qui sert un bureau
   GNOME* — ce n'est pas la même chose. GNOME Remote Desktop est un serveur RDP à
