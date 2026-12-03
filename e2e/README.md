@@ -109,7 +109,7 @@ fermeture). Un fichier qui veut un autre mode simulé le déclare dans
 du journal des sessions) ; le harnais relance alors le pilote avec cet
 environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
-## Couverture (98 scénarios, 41 fichiers)
+## Couverture (101 scénarios, 42 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -135,6 +135,7 @@ environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 | `rdp-lecteur.spec.js` | **lecteur partagé (RDPDR)** : le dossier donné dans le formulaire est servi au serveur de test, qui annonce le lecteur « Avash », lit le volume, énumère, lit `bonjour.txt` (taille et SHA-256 exacts) et écrit `ecrit.txt` ; puis le sidecar seul avec `--sans-son`, où le canal audio muet garde le lecteur vivant |
 | `vnc-tls.spec.js`     | **VeNCrypt** : le serveur de test derrière son terminateur TLS ; type 19, sous-type X509Vnc, TLS, authentification sous TLS, pixels, empreinte épinglée sous `vnc:hôte:port` ; relancé avec un autre certificat, refus avec la raison |
 | `rdp-tls-herite.spec.js` | **serveur sans suite TLS moderne** (faux serveur : négociation acceptée, RST au premier octet TLS, comme Windows Server 2012 R2) : proposition des suites héritées avec la cause nommée, refus respecté, réessai par la pile du système, explication si le serveur coupe encore |
+| `rdp-securite-standard.spec.js` | **serveur qui ne parle que l'ancienne sécurité RDP** (faux serveur : sélection vide à toute négociation, puis chiffrement à 40 bits annoncé) : la boîte dit ce que le mode coûte (RC4, serveur non authentifié, mot de passe lisible) et nomme le remède côté serveur, « Annuler » a le focus et Entrée ne consent pas, audit axe de la boîte, « pour cette fois » réessaie et le refus de RC4 à 40 bits s'explique, « toujours pour cet hôte » n'existe que pour un bureau enregistré et s'inscrit dans sa fiche sans entraîner d'autre accord |
 | `clavier.spec.js`     | palette aux flèches, `Ctrl+K` bloqué par-dessus une boîte, Échap ne ferme qu'une boîte à la fois |
 | `liste-clavier.spec.js` | **barre latérale au clavier** : un seul arrêt de tabulation, flèches et Origine/Fin, focus qui vaut sélection, `Maj+F10` et navigation dans le menu |
 | `prefs.spec.js`       | réglage du **partage de presse-papiers** : présent à la palette, bascule, retenu, libellé qui annonce l'état courant |

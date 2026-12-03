@@ -572,6 +572,7 @@ codes qu'il note, puis dans le modèle (`tests_rejeux.rs`,
 | Sidecar RDP — session établie (boucle, cadencement, redimensionnement, statistiques) | `rdp-sidecar/src/session.rs` |
 | Sidecar RDP — confiance au serveur (TOFU), fichier des empreintes | `rdp-sidecar/src/empreintes.rs` |
 | Sidecar RDP — chemin TLS hérité (`--tls-herite`, pile du système, sous consentement) | `rdp-sidecar/src/tls_herite.rs` |
+| Sidecar RDP — sécurité RDP standard (`--securite-rdp-standard`, RC4, sous consentement) : clés, signature, certificat du serveur, transcodeur posé entre IronRDP et la socket | `rdp-sidecar/src/securite_standard.rs` |
 | Sidecar RDP — canal local (jeton, origine du WebSocket) | `rdp-sidecar/src/acces_local.rs` |
 | Sidecar RDP — entrées (souris, clavier, verrous) | `rdp-sidecar/src/entrees.rs` |
 | Sidecar RDP — trames vers l'interface (zone sale, format binaire) | `rdp-sidecar/src/trames.rs` |

@@ -41,7 +41,7 @@ application, which reads your `~/.ssh/config` as it is.
 | Feature | What it brings |
 |---|---|
 | **SSH** | full terminal (xterm.js), tabs, chained `ProxyJump`, agent, keys generated and deployed from the app, a status bar that states what the handshake established |
-| **RDP** | Windows, xrdp and GNOME Remote Desktop desktops built in (IronRDP), native resizing with no image scaling, clipboard shared on request, files copied and pasted both ways, a local folder served as a drive on the remote desktop, remote sound |
+| **RDP** | Windows, xrdp and GNOME Remote Desktop desktops built in (IronRDP), native resizing with no image scaling, clipboard shared on request, files copied and pasted both ways, a local folder served as a drive on the remote desktop, remote sound; servers without NLA, with pre-2016 TLS suites or limited to legacy RDP security (RC4) can be reached, with your consent only |
 | **VNC** | VNC desktops in the same window (ZRLE, keyboard as keysyms, clipboard), encrypted with VeNCrypt when the server offers it, certificate pinned on first contact |
 | **SFTP** | a file panel on the terminal's own session: browse, upload and download files or whole folders, resume an interrupted transfer, a transfer queue with speeds, host-to-host copy without touching the local disk |
 | **Serial** | the console of a switch, a router or a board in a terminal tab, ports detected on the machine, speed of your choice |
@@ -260,7 +260,10 @@ is wrong.
 - SSH host keys verified (TOFU), connection refused when the key changes,
   **including when only the algorithm differs**. Same rule for the RDP server,
   **before** CredSSP sends any credential; falling back from NLA to plain TLS
-  is refused. Same rule again for a VNC server under VeNCrypt: certificate
+  is refused. A server that only speaks legacy RDP security (RC4, no TLS:
+  typically an xrdp that cannot read its private key) is refused by default;
+  Avash can connect to it with your consent, stating what it costs, and marks
+  the tab "RC4". Same rule again for a VNC server under VeNCrypt: certificate
   pinned on first contact, refused if it changes.
 - **What was negotiated is on screen.** The status bar of an SSH session shows
   the algorithm and SHA-256 fingerprint of the server key, the key exchange,
@@ -306,7 +309,7 @@ including conformance against real xrdp servers):
 | End to end (WebdriverIO) | 98 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 
 Plus strict `clippy` in debug and release, ESLint, stylelint, knip, `cargo
-audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, the OpenSSF Scorecard, twenty-one
+audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, the OpenSSF Scorecard, twenty-two
 cargo-fuzz targets and an RDP test fleet in containers. One rule stands in for
 discipline: **a new test must have been seen failing.** Details, with what each
 device actually found: [docs/qualite.md](docs/qualite.md) (in French).

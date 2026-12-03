@@ -38,7 +38,7 @@ seule application, qui lit votre `~/.ssh/config` tel quel.
 | Fonction | Ce qu'elle apporte |
 |---|---|
 | **SSH** | terminal complet (xterm.js), onglets, `ProxyJump` en chaîne, agent, clés générées et déployées depuis l'application, barre d'état qui dit ce que la poignée de main a établi |
-| **RDP** | bureaux Windows, xrdp et GNOME Remote Desktop intégrés (IronRDP), redimensionnement natif sans zoom d'image, presse-papiers partagé sur demande, fichiers copiés-collés dans les deux sens, un dossier du poste servi comme lecteur sur le distant, son du distant |
+| **RDP** | bureaux Windows, xrdp et GNOME Remote Desktop intégrés (IronRDP), redimensionnement natif sans zoom d'image, presse-papiers partagé sur demande, fichiers copiés-collés dans les deux sens, un dossier du poste servi comme lecteur sur le distant, son du distant ; les serveurs sans NLA, aux suites TLS d'avant 2016 ou limités à l'ancienne sécurité RDP (RC4) sont joignables, sur votre accord seulement |
 | **VNC** | les bureaux VNC dans la même fenêtre (ZRLE, clavier en keysyms, presse-papiers), chiffrés par VeNCrypt quand le serveur l'offre, certificat épinglé au premier contact |
 | **SFTP** | panneau de fichiers sur la session du terminal : parcourir, envoyer et télécharger fichiers ou dossiers entiers, reprendre un transfert coupé, file de transferts avec vitesse, copie d'un hôte à l'autre sans passer par le disque du poste |
 | **Série** | la console d'un commutateur, d'un routeur ou d'une carte dans un onglet de terminal, ports du poste détectés, vitesse au choix |
@@ -267,7 +267,10 @@ par une issue si une case est fausse.
 - Clés d'hôte SSH vérifiées (TOFU), connexion refusée si la clé change, **y
   compris quand seul l'algorithme diffère**. Même règle pour le serveur RDP,
   **avant** que CredSSP ne transmette le moindre identifiant ; le repli de NLA
-  vers TLS seul est refusé. Même règle encore pour un serveur VNC sous
+  vers TLS seul est refusé. Un serveur qui ne parle que l'ancienne sécurité
+  RDP (RC4, sans TLS : typiquement un xrdp qui ne peut pas lire sa clé
+  privée) est refusé par défaut ; Avash peut s'y connecter sur votre accord,
+  en disant ce que cela coûte, et marque l'onglet « RC4 ». Même règle encore pour un serveur VNC sous
   VeNCrypt : certificat épinglé au premier contact, refusé s'il change.
 - **Ce qui a été négocié se lit à l'écran.** La barre d'état d'une session SSH
   affiche l'algorithme et l'empreinte SHA-256 de la clé du serveur, l'échange
@@ -317,7 +320,7 @@ conformité contre de vrais serveurs xrdp comprise) :
 
 Plus `clippy` strict en debug et en release, ESLint, stylelint, knip, `cargo
 audit`, `cargo deny`, `npm audit`, CodeQL, gitleaks, le Scorecard de l'OpenSSF,
-vingt et une cibles cargo-fuzz et un parc RDP en conteneurs. Une règle tient lieu de
+vingt-deux cibles cargo-fuzz et un parc RDP en conteneurs. Une règle tient lieu de
 discipline : **un nouveau test doit avoir été vu échouer.** Le détail, avec ce
 que chaque dispositif a réellement trouvé : [docs/qualite.md](docs/qualite.md).
 
