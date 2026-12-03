@@ -879,7 +879,9 @@ impl Transcodeur {
         } else if drapeaux & drapeau::LICENSE_PKT != 0 && !actif.licence_close {
             // Les PDU de licence voyagent en clair tant que le client n'a pas
             // annoncé savoir les lire chiffrés, ce que nous ne faisons pas
-            // (§2.2.1.12) ; ils ne portent rien de l'utilisateur. L'échange de
+            // (§2.2.1.12) ; ceux du serveur ne portent rien de l'utilisateur
+            // (la demande de licence du client, elle, porte son nom, voir
+            // `emettre`). L'échange de
             // licence précède toute donnée de session : une fois celle-ci
             // commencée, plus rien n'est admis en clair, pas même sous ce
             // drapeau, que n'importe qui sur le réseau peut poser.
@@ -892,6 +894,21 @@ impl Transcodeur {
         };
         if drapeaux & drapeau::LICENSE_PKT != 0 && drapeaux & drapeau::LICENSE_ENCRYPT_CS != 0 {
             actif.licence_chiffree = true;
+        }
+        // La redirection existe sous une seconde forme : un PDU de partage
+        // de type 0x0A sur le canal d'entrée-sortie (§2.2.13.3.1). Déchiffrée,
+        // elle traversait jusqu'à la session, qui la suivait (relecture
+        // adverse du 3 décembre 2026, M3). Ce mode ne suit aucune redirection.
+        const PDUTYPE_SERVER_REDIR_PKT: u8 = 0x0A;
+        if drapeaux & ENTETE_GARDE_SERVEUR == 0
+            && donnees.channel_id == actif.canal_es
+            && clair.len() >= 4
+            && clair[2] & 0x0F == PDUTYPE_SERVER_REDIR_PKT
+        {
+            return refus(
+                "Le serveur redirige la connexion, ce qu'Avash ne suit pas en sécurité RDP \
+                 standard.",
+            );
         }
         let mut utile = Vec::with_capacity(clair.len() + 4);
         if drapeaux & ENTETE_GARDE_SERVEUR != 0 {
@@ -1017,6 +1034,13 @@ impl Transcodeur {
             (0, brut)
         };
         if drapeaux & drapeau::LICENSE_PKT != 0 && !actif.licence_chiffree {
+            // La demande de licence part en clair tant que le serveur n'a pas
+            // dit savoir la lire chiffrée (§2.2.1.12.1 ; chiffrer d'office
+            // casserait les serveurs qui ne le savent pas). Elle porte le nom
+            // de l'utilisateur. Ce n'est pas une fuite de plus : ce nom part
+            // déjà en clair dans la requête X.224 (témoin `mstshash`), dans
+            // tous les modes. xrdp ne demande pas de licence ; un Windows
+            // avec serveur de licences, si.
             sortie.extend_from_slice(pdu);
             return Ok(());
         }
@@ -2095,6 +2119,36 @@ mod tests {
             .unwrap_err()
             .0
             .contains("redirige"));
+    }
+
+    /// Relecture adverse du 3 décembre 2026 (M3). La redirection a deux
+    /// formes : le drapeau `SEC_REDIRECTION_PKT` de la sécurité standard, et
+    /// un PDU de partage de type 0x0A (la forme « enhanced »). Seule la
+    /// première était refusée ; la seconde, une fois déchiffrée, traversait
+    /// jusqu'à la session, qui la suivait. Les deux sont refusées.
+    #[test]
+    fn une_redirection_en_pdu_de_partage_est_refusee_aussi() {
+        let (mut t, mut serveur) = etablir();
+        // En-tête de partage : longueur, type 0x0A (version 1 : 0x001A), source.
+        let redirection = [
+            0x12, 0x00, 0x1A, 0x00, 0xEA, 0x03, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+        ];
+        let pdu = serveur.indication(CANAL_ES, 0, &redirection);
+        let r = t.recevoir(&pdu, &mut Vec::new());
+        assert!(
+            r.is_err_and(|e| e.0.contains("redirige")),
+            "une redirection a traversé le transcodeur"
+        );
+        // Le même octet de type sur un canal virtuel n'est pas une redirection.
+        let (mut t, mut serveur) = etablir();
+        let pdu = serveur.indication(CANAL_VIRTUEL, 0, &redirection);
+        t.recevoir(&pdu, &mut Vec::new()).unwrap();
+        // Ni un PDU de partage ordinaire (type 7, données).
+        let donnees = [
+            0x12, 0x00, 0x17, 0x00, 0xEA, 0x03, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+        ];
+        let pdu = serveur.indication(CANAL_ES, 0, &donnees);
+        t.recevoir(&pdu, &mut Vec::new()).unwrap();
     }
 
     /// Entrée hostile : chaque PDU valide, tronqué à toutes les longueurs,
