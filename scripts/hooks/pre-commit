@@ -42,6 +42,15 @@ if [ -f "$temoin" ] && [ -x scripts/temoin-arbre.sh ] \
   exit 0
 fi
 
+# Les tests ne touchent pas le trousseau du poste : sans cela, ceux qui
+# écrivent exprès dans le vrai Secret Service (isolation du backend mémoire)
+# ouvraient une demande de déverrouillage à l'écran du mainteneur, et le commit
+# attendait sa réponse (1 h 08 de blocage le 3 décembre 2026). Un bus de session
+# introuvable les fait passer par leur branche « pas de trousseau », celle de la
+# CI. Pour les jouer contre le vrai trousseau : AVASH_TESTS_TROUSSEAU_REEL=1.
+if [ "${AVASH_TESTS_TROUSSEAU_REEL:-}" != 1 ] && [ "$(uname -s)" = Linux ]; then
+  export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-avash-tests
+fi
 echo "▸ pre-commit : garde front"
 ./scripts/guard.sh
 echo "▸ pre-commit : format"
