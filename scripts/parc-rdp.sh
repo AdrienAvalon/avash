@@ -238,8 +238,8 @@ case "${1:-status}" in
     # premier bureau ouvert par xrdp est toujours l'écran :10. Rendue en une
     # ligne que `shlex` sait découper (voir tests-parc/rafraichissement.py).
     case "${2:-}" in
-      xfce|gnome) echo "$MOTEUR exec -d -u essai $PARC_NOM-$2 env DISPLAY=:10 xterm -geometry 60x12+40+60 -e sh -c 'while :; do date +%T.%N; sleep 0.5; done'" ;;
-      *) echo "usage : $0 animer {xfce|gnome}" >&2; exit 2 ;;
+      xfce|gnome|standard|standard-rdp) echo "$MOTEUR exec -d -u essai $PARC_NOM-$2 env DISPLAY=:10 xterm -geometry 60x12+40+60 -e sh -c 'while :; do date +%T.%N; sleep 0.5; done'" ;;
+      *) echo "usage : $0 animer {xfce|gnome|standard|standard-rdp}" >&2; exit 2 ;;
     esac
     ;;
   journal)

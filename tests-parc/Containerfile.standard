@@ -18,7 +18,7 @@
 FROM debian:12-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      xrdp xorgxrdp xfce4 xfce4-terminal dbus-x11 x11-utils ssl-cert \
+      xrdp xorgxrdp xfce4 xfce4-terminal xterm dbus-x11 x11-utils ssl-cert \
       locales sudo procps util-linux \
  && sed -i 's/# fr_FR.UTF-8/fr_FR.UTF-8/' /etc/locale.gen && locale-gen \
  && apt-get clean && rm -rf /var/lib/apt/lists/*

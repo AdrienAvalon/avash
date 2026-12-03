@@ -386,8 +386,25 @@ eprouver_standard() { # nom
         rouge "la session n'a pas survécu au renouvellement des clés RC4"
         sed 's/^/      /' "$SORTIE/$nom-cles.log" | tail -5
       fi
+      # Le bureau se rafraîchit, y compris après un changement de taille
+      # (ticket #213). Le serveur signalé cumule les deux : xrdp 0.9.21 et
+      # sécurité standard. Le Deactivate All court et la renégociation des
+      # capacités traversent ici le déchiffrement RC4 ; le build annoncé est
+      # celui de la connexion ordinaire, sans quoi xrdp ne renégocierait pas.
+      # Maison jetable dans le contrôle : l'accord porte sur la clé lue plus
+      # haut, comme au premier contact.
+      local rafr av_ de_ ap_ co_
+      if rafr=$(CONFORMITE_MDP="$MDP" python3 tests-parc/rafraichissement.py "$port" \
+                  --acces "--securite-rdp-standard --cle-rdp-standard $cle_srv" \
+                  --animer "$(scripts/parc-rdp.sh animer "$nom")" 2>"$SORTIE/$nom.rafr"); then
+        read -r av_ de_ ap_ co_ <<<"$rafr"
+        vert "rafraîchissement à travers RC4 : $av_ s animées, nouvelle taille en $de_ s, puis $ap_ s animées (bureau repeint à $co_)"
+      else
+        rouge "le bureau ne se rafraîchit pas à travers RC4"
+        sed 's/^/      /' "$SORTIE/$nom.rafr"
+      fi
     else
-      printf '  \033[33m~\033[0m %s\n' "trames, session et renouvellement des clés (python-websockets absent)"
+      printf '  \033[33m~\033[0m %s\n' "trames, session, renouvellement des clés et rafraîchissement (python-websockets absent)"
     fi
   fi
   unset AVASH_HOME
