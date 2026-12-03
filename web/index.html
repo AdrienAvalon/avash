@@ -578,6 +578,13 @@
     .tab .state.live { background: var(--ok); box-shadow: 0 0 6px rgb(74,210,149,.6); }
     .tab .state.closed { background: var(--text-faint); }
     .tab.dead .label { opacity: .55; text-decoration: line-through; }
+
+    /* Session en sécurité RDP standard (RC4, serveur non authentifié) : la
+       marque reste sur l'onglet tant que la session vit (ticket #212). */
+    .tab .rdp-securite-faible {
+      flex: none; padding: 2px 4px; border: 1px solid var(--err); border-radius: 4px;
+      font: 700 9px/1 ui-monospace, "Cascadia Code", monospace; letter-spacing: .04em; color: var(--err);
+    }
     .tab.rec .label::before { content: "●"; color: var(--err); margin-right: 5px; font-size: 9px; vertical-align: 1px; animation: pulse 1.4s ease-in-out infinite; }
 
     @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
@@ -1983,6 +1990,7 @@
         <p class="confirm-msg" id="confirm-message"></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="confirm-cancel" data-i18n="annuler">Annuler</button>
+          <button type="button" class="btn-ghost" id="confirm-autre" hidden></button>
           <button type="button" class="btn-primary" id="confirm-ok" data-i18n="confirmer">Confirmer</button>
         </div>
       </div>

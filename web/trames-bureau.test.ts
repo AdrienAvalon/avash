@@ -115,6 +115,12 @@ describe("decoderTrame : messages courts", () => {
     expect(decoderTrame(trame(23))).toEqual({ type: "reprise" });
   });
 
+  it("la_securite_rdp_standard_est_annoncee_par_le_message_24", () => {
+    // Ticket #212 : la session est en RC4, serveur non authentifié. C'est le
+    // processus qui le dit, d'après le transport réellement monté.
+    expect(decoderTrame(trame(24))).toEqual({ type: "securite-standard" });
+  });
+
   it("un_code_inconnu_ou_une_trame_vide_ne_font_rien_lever", () => {
     expect(decoderTrame(trame(99, 1, 2))).toEqual({ type: "inconnue", code: 99 });
     expect(decoderTrame(new ArrayBuffer(0)).type).toBe("invalide");

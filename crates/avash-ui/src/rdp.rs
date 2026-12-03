@@ -312,6 +312,11 @@ fn partage_designe(
 /// `tls_herite` du processus RDP). Même règle : refusé par défaut, décision
 /// explicite, retenue par serveur.
 ///
+/// `securite_standard` : l'utilisateur a accepté la sécurité RDP standard
+/// (RC4, serveur non authentifié) pour ce serveur, qui ne propose rien
+/// d'autre. Refusé par défaut ; le processus RDP ne s'en sert que si le
+/// serveur retient lui-même cette sécurité alors que TLS lui est offert.
+///
 /// `vnc` : le serveur parle RFB. Même processus, même canal local ; le port
 /// par défaut devient 5900 et l'utilisateur peut être vide.
 ///
@@ -322,7 +327,7 @@ fn partage_designe(
 /// Signature vue du front, inchangée :
 /// `invoke("rdp_open", { id, host, port, user, password, width, height,
 /// desktopScaleFactor, options: { sansNla, tlsHerite, vnc, sansSon,
-/// sansPressePapiers }, partage })`.
+/// sansPressePapiers, securiteStandard }, partage })`.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn rdp_open<R: tauri::Runtime>(
@@ -1036,6 +1041,12 @@ pub const CONNEXION_ANNULEE: &str = "[AVASH_RDP_ANNULE]";
 /// identique au marqueur émis par le processus RDP.
 pub const NLA_INDISPONIBLE: &str = "[AVASH_RDP_SANS_NLA]";
 
+/// Le serveur ne propose que la sécurité RDP standard (RC4, serveur non
+/// authentifié). L'interface le reconnaît pour expliquer ce que cela coûte et
+/// demander s'il faut continuer. Doit rester identique au marqueur émis par le
+/// processus RDP (`securite_standard::MARQUEUR`).
+pub const SECURITE_STANDARD_SEULE: &str = "[AVASH_RDP_SECURITE_STANDARD]";
+
 /// Tue le sidecar enregistré sous `id` et rend le message d'erreur tel quel.
 ///
 /// Sans cela, chaque sortie en erreur après le `spawn` abandonnait un processus
@@ -1167,6 +1178,10 @@ pub struct Options {
     /// 2026, SE-6). Absent du JSON, il vaut « non coupé », comme avant.
     #[serde(default)]
     pub sans_presse_papiers: bool,
+    /// L'utilisateur a accepté la sécurité RDP standard (RC4, serveur non
+    /// authentifié). Absent du JSON, il vaut « refusé ».
+    #[serde(default)]
+    pub securite_standard: bool,
 }
 
 /// Les options du sidecar, dans l'ordre : chacune n'apparaît que demandée.
@@ -1177,6 +1192,7 @@ fn drapeaux(options: Options, partage: Option<&str>) -> Vec<String> {
         vnc,
         sans_son,
         sans_presse_papiers,
+        securite_standard,
     } = options;
     let mut v = Vec::new();
     if sans_nla {
@@ -1184,6 +1200,9 @@ fn drapeaux(options: Options, partage: Option<&str>) -> Vec<String> {
     }
     if tls_herite {
         v.push("--tls-herite".to_owned());
+    }
+    if securite_standard {
+        v.push("--securite-rdp-standard".to_owned());
     }
     if vnc {
         v.push("--vnc".to_owned());
@@ -1301,12 +1320,14 @@ mod tests_drapeaux {
             vnc: true,
             sans_son: true,
             sans_presse_papiers: true,
+            securite_standard: true,
         };
         assert_eq!(
             drapeaux(tout, Some("/srv/partage")),
             [
                 "--sans-nla",
                 "--tls-herite",
+                "--securite-rdp-standard",
                 "--vnc",
                 "--sans-son",
                 "--sans-presse-papiers",
@@ -1325,6 +1346,34 @@ mod tests_drapeaux {
             ..Options::default()
         };
         assert_eq!(drapeaux(herite, None), ["--tls-herite"]);
+    }
+
+    /// Ticket #212 : la sécurité RDP standard est un consentement à part. Un
+    /// `options` qui ne le porte pas (ancienne page) vaut refus, et ni « sans
+    /// NLA » ni « TLS hérité » ne le donnent à sa place.
+    #[test]
+    fn la_securite_standard_ne_passe_que_sur_consentement_explicite() {
+        let sans: Options = serde_json::from_str(
+            r#"{"sansNla":true,"tlsHerite":true,"vnc":false,"sansSon":false}"#,
+        )
+        .unwrap();
+        assert!(!sans.securite_standard);
+        assert!(!drapeaux(sans, None).contains(&"--securite-rdp-standard".to_owned()));
+        let avec: Options = serde_json::from_str(
+            r#"{"sansNla":false,"tlsHerite":false,"vnc":false,"sansSon":false,"securiteStandard":true}"#,
+        )
+        .unwrap();
+        assert_eq!(drapeaux(avec, None), ["--securite-rdp-standard"]);
+    }
+
+    /// Le marqueur est un contrat entre trois programmes (processus RDP,
+    /// natif, page) : sa valeur ne bouge pas.
+    #[test]
+    fn le_marqueur_de_securite_standard_est_celui_du_processus_rdp() {
+        assert_eq!(
+            super::SECURITE_STANDARD_SEULE,
+            "[AVASH_RDP_SECURITE_STANDARD]"
+        );
     }
 }
 
@@ -1566,6 +1615,21 @@ pub fn rdp_host_set_tls_herite(id: String, valeur: bool) -> Result<(), String> {
         return Err(format!("Bureau RDP inconnu : {id}"));
     };
     h.tls_herite = valeur;
+    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+}
+
+/// Retient, après accord de l'utilisateur (« toujours pour cet hôte »), qu'un
+/// serveur ne propose que la sécurité RDP standard. Même règle que
+/// `rdp_host_set_sans_nla` : par serveur, jamais global, et sans effacer les
+/// autres entrées du fichier. `valeur` à faux retire l'accord.
+#[tauri::command(async)]
+pub fn rdp_host_set_securite_standard(id: String, valeur: bool) -> Result<(), String> {
+    let chemin = avash::rdphost::hosts_path();
+    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
+    let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
+        return Err(format!("Bureau RDP inconnu : {id}"));
+    };
+    h.securite_standard = valeur;
     avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
 }
 
@@ -1974,9 +2038,9 @@ mod tests_placement_attributs {
 mod tests_sidecar_factice {
     use super::{
         accorder, lot_en_attente, ouvrir_avec, prendre_lot, rdp_close, rdp_diagnostic,
-        rdp_host_delete, rdp_host_save, rdp_ouvrir_dossier, rdp_password_forget,
-        rdp_password_known, rdp_password_move, rdp_password_save, Demande, Options, RdpStore,
-        CONNEXION_ANNULEE,
+        rdp_host_delete, rdp_host_save, rdp_host_set_securite_standard, rdp_ouvrir_dossier,
+        rdp_password_forget, rdp_password_known, rdp_password_move, rdp_password_save, Demande,
+        Options, RdpStore, CONNEXION_ANNULEE,
     };
     use crate::commands::tests::{app_de_test, with_ssh_config};
     use crate::commands::ChoixLocaux;
@@ -2198,6 +2262,7 @@ mod tests_sidecar_factice {
             vnc: true,
             sans_son: true,
             sans_presse_papiers: true,
+            securite_standard: true,
         };
         d.partage = Some(partage.display().to_string());
         ouvrir_avec(app.handle(), Some(Factice::bin()), d)
@@ -2205,7 +2270,7 @@ mod tests_sidecar_factice {
             .unwrap();
         let argv = f.lire("argv").unwrap();
         let fin = format!(
-            "--sans-nla\n--tls-herite\n--vnc\n--sans-son\n--sans-presse-papiers\n--lecteur\n{}\n",
+            "--sans-nla\n--tls-herite\n--securite-rdp-standard\n--vnc\n--sans-son\n--sans-presse-papiers\n--lecteur\n{}\n",
             partage.display()
         );
         assert!(argv.ends_with(&fin), "{argv}");
@@ -2565,6 +2630,60 @@ mod tests_sidecar_factice {
         assert!(f.lire("argv").is_none(), "le sidecar a été lancé");
         assert!(vide(&app));
         assert_eq!(signales.lock().unwrap().len(), 1);
+    }
+
+    /// Ticket #212 : l'accord « toujours pour cet hôte » de la sécurité RDP
+    /// standard vaut pour un bureau, pas pour ses voisins, n'en donne aucun
+    /// autre, et tombe dès que la fiche est modifiée : c'est ainsi qu'il se
+    /// retire, et un accord donné pour une adresse ne suit pas vers une autre.
+    #[test]
+    fn l_accord_de_securite_standard_vaut_par_bureau_et_tombe_quand_la_fiche_change() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let enregistrer = |id: &str, hote: &str| {
+            rdp_host_save(
+                app.state::<ChoixLocaux>(),
+                Some(id.into()),
+                id.into(),
+                hote.into(),
+                3389,
+                "admin".into(),
+                800,
+                600,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        };
+        let bureau = |id: &str| {
+            avash::rdphost::load_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.id == id)
+                .unwrap()
+        };
+        enregistrer("b1", "srv-1");
+        enregistrer("b2", "srv-2");
+        assert!(!bureau("b1").securite_standard, "refusé par défaut");
+
+        rdp_host_set_securite_standard("b1".into(), true).unwrap();
+        let b1 = bureau("b1");
+        assert!(b1.securite_standard);
+        assert!(
+            !b1.sans_nla && !b1.tls_herite,
+            "un accord n'en donne pas un autre"
+        );
+        assert!(!bureau("b2").securite_standard, "ni à un autre bureau");
+        assert!(rdp_host_set_securite_standard("inconnu".into(), true).is_err());
+
+        // La fiche change d'adresse : l'accord ne suit pas.
+        enregistrer("b1", "un-autre-serveur");
+        assert!(!bureau("b1").securite_standard);
+        // Et il se retire aussi explicitement.
+        rdp_host_set_securite_standard("b2".into(), true).unwrap();
+        rdp_host_set_securite_standard("b2".into(), false).unwrap();
+        assert!(!bureau("b2").securite_standard);
     }
 
     /// Même règle à l'enregistrement de la fiche : désigné, ou inchangé.
