@@ -153,6 +153,10 @@ fn build_config(
     }
 }
 
+/// Marqueur : un hôte épinglé en sécurité RDP standard propose maintenant
+/// TLS. L'interface le reconnaît pour le dire dans sa langue.
+pub const TLS_APRES_STANDARD: &str = "[AVASH_RDP_TLS_APRES_STANDARD]";
+
 /// Marqueur reconnu par l'interface : le serveur ne sait pas faire de NLA.
 ///
 /// Elle propose alors de se connecter quand même, en expliquant ce que cela
@@ -392,6 +396,26 @@ fn epingler_certificat(hote: &str, port: u16, pubkey: &[u8]) -> Result<()> {
     // explicite, pas un « premier contact » : voir `empreinte_memorisee`.
     let memorisee =
         empreinte_memorisee(&cle).context("fichier de confiance illisible, connexion refusée")?;
+    // Un hôte épinglé en sécurité RDP standard (« rsa: ») qui présente
+    // maintenant un certificat TLS : très probablement un serveur réparé.
+    // L'épingle ne se remplace pas seule (ce serait accepter n'importe quel
+    // certificat à la place d'une clé connue), mais ce n'est pas « le
+    // certificat a changé » : on dit ce qui se passe et comment en sortir
+    // (relecture du 3 décembre 2026, N6). L'interface traduit ce marqueur.
+    if memorisee
+        .as_deref()
+        .is_some_and(|m| m.starts_with(PREFIXE_RSA))
+    {
+        anyhow::bail!(
+            "{TLS_APRES_STANDARD} {cle} était joint jusqu'ici en sécurité RDP standard, et sa \
+             clé RSA est épinglée. Il propose maintenant TLS : il a probablement été réparé. \
+             Avash refuse tant que l'ancienne épingle est là. Si ce changement est attendu, \
+             retirez la ligne « {cle} rsa:… » du fichier rdp_known_hosts (dans le dossier de \
+             configuration d'Avash) puis reconnectez-vous : le certificat TLS sera épinglé à \
+             sa place, et l'accord donné pour la sécurité standard ne servira plus. Si vous \
+             ne l'attendiez pas, vérifiez d'abord auprès de l'administrateur du serveur."
+        );
+    }
     match juger_certificat(memorisee.as_deref(), &presentee) {
         VerdictCert::Connu => {}
         VerdictCert::PremierContact => memoriser_empreinte(&cle, &presentee)
@@ -1852,6 +1876,37 @@ mod tests_securite_standard {
         assert!(
             !bac.fichier_de_confiance().exists(),
             "une clé a été épinglée sans que l'accord porte sur elle"
+        );
+    }
+
+    /// Relecture du 3 décembre 2026 (N6). Un hôte épinglé en sécurité
+    /// standard (« rsa: ») qui présente maintenant TLS a très probablement
+    /// été réparé. Le refus reste (l'épingle ne se remplace pas seule), mais
+    /// le message disait « le certificat a changé… quelqu'un intercepte »,
+    /// ce qui est faux et inquiétant. Il dit désormais ce qui se passe et
+    /// comment retirer l'ancienne épingle, sous un marqueur que l'interface
+    /// traduit.
+    #[test]
+    fn un_hote_epingle_en_rsa_qui_propose_tls_recoit_un_message_qui_le_dit() {
+        let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-repare");
+        let ligne = format!("127.0.0.1:3389 rsa:{EMPREINTE_TLS}\n");
+        ecrire_confiance(&bac, &ligne);
+        let refus = super::epingler_certificat("127.0.0.1", 3389, b"certificat tls tout neuf")
+            .expect_err("l'ancienne épingle ne se remplace pas seule");
+        let m = format!("{refus:#}");
+        assert!(m.starts_with(super::TLS_APRES_STANDARD), "{m}");
+        for attendu in [
+            "propose maintenant TLS",
+            "réparé",
+            "rdp_known_hosts",
+            "127.0.0.1:3389 rsa:",
+        ] {
+            assert!(m.contains(attendu), "{attendu:?} absent de {m:?}");
+        }
+        assert!(!m.contains("a changé"), "{m}");
+        assert_eq!(
+            std::fs::read_to_string(bac.fichier_de_confiance()).unwrap(),
+            ligne
         );
     }
 

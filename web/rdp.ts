@@ -949,6 +949,18 @@ export async function openRdp(cible: RdpTarget) {
       await openRdp({ ...cible, tlsHerite: true });
       return;
     }
+    // Un serveur épinglé en sécurité RDP standard propose maintenant TLS : il
+    // a probablement été réparé. Le processus RDP refuse (l'épingle ne se
+    // remplace pas seule) ; on le dit dans la langue de l'interface, avec la
+    // marche à suivre, plutôt que par sa phrase française (relecture du
+    // 3 décembre 2026, N6).
+    if (String(e).includes("[AVASH_RDP_TLS_APRES_STANDARD]")) {
+      poserEtat(id, "closed");
+      notify(tTexte("rdp-tls-apres-standard", { cle: `${cible.host}:${cible.port ?? 3389}` }), "erreur");
+      void showRdpClosed(id);
+      focusRdp(id);
+      return;
+    }
     // Le serveur ne propose que l'ancienne sécurité RDP : RC4, serveur non
     // authentifié. Jamais en silence, et jamais de ce côté-ci : la question
     // se pose dans une boîte NATIVE, que la page peut demander mais à laquelle
