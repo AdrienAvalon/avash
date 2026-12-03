@@ -74,6 +74,22 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- **Le bureau d'un xrdp ne reste plus figé après un changement de taille de
+  la fenêtre** (#213). Sur un xrdp 0.9.21 (Debian 12, bureau GNOME), l'écran
+  ne se rafraîchissait plus, « sauf pour certains menus », dès que la fenêtre
+  d'Avash était agrandie, réduite ou déplacée sur un écran d'une autre
+  échelle. xrdp tient un client dont le numéro de build annoncé ne dépasse
+  pas 419 pour incapable de changer de définition : il redimensionnait quand
+  même la session et son serveur X, sans le dire. Avash annonçait 0 et
+  gardait donc l'ancienne image, à l'ancienne taille, où n'arrivaient plus
+  que les zones repeintes, dessinées aux coordonnées du nouveau bureau. mstsc
+  annonce le build de Windows, d'où son bon fonctionnement contre le même
+  serveur. Avash annonce désormais 2600, et accepte le Deactivate All de
+  six octets par lequel xrdp ouvre alors la renégociation (il lui manque le
+  `shareId`, ce qui fermait la session). Le parc de conformité ouvre enfin un
+  vrai bureau, XFCE et GNOME, y redimensionne et exige que l'image suive : il
+  ne regardait jusque-là que la mire de connexion de xrdp, et la session de
+  son conteneur GNOME mourait à l'ouverture sans que rien le signale.
 - **La forme `Clé=Valeur` de `~/.ssh/config` est lue** (#145). OpenSSH
   accepte `HostName=exemple.com`, `User = adrien` ou `Host=prod` (un seul
   `=`, blancs facultatifs autour) ; Avash ne découpait que sur le blanc et

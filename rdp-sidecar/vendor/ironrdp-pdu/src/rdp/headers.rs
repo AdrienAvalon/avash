@@ -22,7 +22,8 @@ use crate::rdp::suppress_output::SuppressOutputPdu;
 pub const BASIC_SECURITY_HEADER_SIZE: usize = 4;
 pub const SHARE_DATA_HEADER_COMPRESSION_MASK: u8 = 0xF;
 const SHARE_CONTROL_HEADER_MASK: u16 = 0xF;
-const SHARE_CONTROL_HEADER_SIZE: usize = 2 * 3 + 4;
+const SHARE_ID_SIZE: usize = 4;
+const SHARE_CONTROL_HEADER_SIZE: usize = 2 * 3 + SHARE_ID_SIZE;
 
 const PROTOCOL_VERSION: u16 = 0x10;
 
@@ -266,12 +267,17 @@ impl Encode for ShareControlHeader {
 
 impl<'de> Decode<'de> for ShareControlHeader {
     fn decode(src: &mut ReadCursor<'de>) -> DecodeResult<Self> {
-        ensure_fixed_part_size!(in: src);
+        // Les trois premiers champs (six octets) d'abord : le Deactivate All
+        // de xrdp s'arrête là, sans `shareId` ni descripteur de source
+        // (`xrdp_rdp_send_deactivate`, jusqu'à la 0.9.x au moins). mstsc et
+        // FreeRDP l'acceptent ; exiger les dix octets fermait la session au
+        // premier changement de définition (ticket #213 d'Avash, 3 décembre
+        // 2026). Voir `tests_deactivate_all_court`.
+        ensure_size!(in: src, size: SHARE_CONTROL_HEADER_SIZE - SHARE_ID_SIZE);
 
         let total_length = usize::from(src.read_u16());
         let pdu_type_with_version = src.read_u16();
         let pdu_source = src.read_u16();
-        let share_id = src.read_u32();
 
         let pdu_type = ShareControlPduType::from_u16(pdu_type_with_version & SHARE_CONTROL_HEADER_MASK)
             .ok_or_else(|| invalid_field_err!("pdu_type", "invalid pdu type"))?;
@@ -279,6 +285,17 @@ impl<'de> Decode<'de> for ShareControlHeader {
         if pdu_version != PROTOCOL_VERSION {
             return Err(invalid_field_err!("pdu_version", "invalid PDU version"));
         }
+
+        if pdu_type == ShareControlPduType::DeactivateAllPdu && src.len() < SHARE_ID_SIZE {
+            return Ok(Self {
+                share_control_pdu: ShareControlPdu::ServerDeactivateAll(ServerDeactivateAll),
+                pdu_source,
+                share_id: 0,
+            });
+        }
+
+        ensure_size!(in: src, size: SHARE_ID_SIZE);
+        let share_id = src.read_u32();
 
         let share_pdu = ShareControlPdu::from_type(src, pdu_type)?;
         let header = Self {

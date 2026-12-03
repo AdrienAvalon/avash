@@ -38,6 +38,11 @@ fn utf16le_vers_string(o: &[u8]) -> String {
     String::from_utf16_lossy(&mots)
 }
 
+/// Le `clientBuild` annoncé dans les données de base du client
+/// (MS-RDPBCGR 2.2.1.3.2). Au-dessus de 419, seuil sous lequel xrdp ne
+/// renégocie pas la définition (voir `build_config`).
+const CLIENT_BUILD: u32 = 2600;
+
 fn build_config(
     a: &Args,
     redirection: Option<&ironrdp::session::redirection::Redirection>,
@@ -103,7 +108,16 @@ fn build_config(
             height: a.height,
         },
         bitmap: None,
-        client_build: 0,
+        // Ticket #213 (3 décembre 2026) : ce champ valait 0. Or xrdp tient un
+        // client dont le build ne dépasse pas 419 pour incapable de changer
+        // de définition (`libxrdp_reset` : « older client can't resize »). À
+        // une demande Display Control, il redimensionnait quand même sa
+        // session et son serveur X, sans envoyer ni Deactivate All ni Demand
+        // Active : l'image restait à l'ancienne taille, figée sauf là où le
+        // bureau repeignait. 2600 est la valeur de rdesktop et celle que
+        // FreeRDP a longtemps annoncée ; aucun serveur connu n'en tire autre
+        // chose que ce seuil. Voir `CLIENT_BUILD`.
+        client_build: CLIENT_BUILD,
         client_name: "avash-rdp".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
         platform: MajorPlatformType::UNIX,

@@ -628,3 +628,38 @@ que l'appel direct). Quinze minutes de fuzzing local sur la cible, soit
 Le défaut est dans `yuv` ; si une version de `yuv` ou d'IronRDP borne les
 composantes elle-même, retirer `composante_bornee` et ses tests.
 
+
+## `ironrdp-pdu` : le Deactivate All de xrdp tient en six octets
+
+Dans `src/rdp/headers.rs` (`ShareControlHeader::decode`), ticket #213 du
+3 décembre 2026. Quand il accepte un changement de définition, xrdp (0.9.21
+au moins) ouvre la renégociation par un Deactivate All réduit aux trois
+premiers champs de l'en-tête Share Control : longueur, type, source. Ni
+`shareId`, ni descripteur de source ; son `xrdp_rdp_send_deactivate` porte le
+commentaire « why are all the fields missing from the TS_DEACTIVATE_ALL_PDU ».
+Octets relevés sur un xrdp 0.9.21.1 de Debian 12 :
+
+    06 00 16 00 ef 03
+
+L'amont tolérait déjà l'absence du descripteur de source, mais lisait le
+`shareId` avant de connaître le type : « not enough bytes provided to decode:
+received 6 bytes, expected 10 bytes », et la session se fermait au premier
+redimensionnement de la fenêtre. mstsc et FreeRDP acceptent ce PDU court.
+
+Le défaut ne se voyait pas tant qu'Avash annonçait un `clientBuild` nul : xrdp
+ne renégocie pas avec un client dont le build ne dépasse pas 419, il
+redimensionne sa session sans rien envoyer, et l'écran restait figé (voir
+`build_config` dans `src/connexion.rs`). Les deux corrections vont ensemble :
+annoncer un build sans accepter ce PDU changerait un écran figé en session
+fermée.
+
+Le décodeur lit désormais les six premiers octets, puis, pour le seul
+Deactivate All, admet que le `shareId` manque (rendu à zéro : personne ne le
+lit, la réactivation prend celui du Demand Active qui suit). Tout autre PDU
+tronqué avant son `shareId` reste refusé. Tests :
+`le_deactivate_all_de_xrdp_tient_en_six_octets` et
+`un_autre_pdu_tronque_avant_le_share_id_reste_refuse`.
+
+### À retirer quand l'amont corrigera
+
+Dès qu'une version publiée d'`ironrdp-pdu` accepte ce Deactivate All court.
