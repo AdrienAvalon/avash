@@ -1788,11 +1788,11 @@ pub(crate) fn retenir_decision(
     q: &rdp_standard::Question,
     decision: rdp_standard::Decision,
     maintenant: std::time::Instant,
-) -> Result<bool, String> {
+) -> bool {
     let toujours = match decision {
         rdp_standard::Decision::Refus => {
             state.accords_standard.verrou().remove(&q.cle());
-            return Ok(false);
+            return false;
         }
         rdp_standard::Decision::UneFois => false,
         rdp_standard::Decision::Toujours => true,
@@ -1811,7 +1811,7 @@ pub(crate) fn retenir_decision(
             empreinte: q.empreinte.clone(),
         },
     );
-    Ok(true)
+    true
 }
 
 /// Pose, dans une boîte NATIVE, la question de la sécurité RDP standard pour
@@ -1861,7 +1861,12 @@ pub async fn rdp_accord_securite_standard<R: tauri::Runtime>(
     if decision == rdp_standard::Decision::Refus {
         garde.refusee();
     }
-    retenir_decision(&state, &q, decision, std::time::Instant::now())
+    Ok(retenir_decision(
+        &state,
+        &q,
+        decision,
+        std::time::Instant::now(),
+    ))
 }
 
 #[tauri::command]
@@ -2959,18 +2964,12 @@ mod tests_sidecar_factice {
 
         // Refus dans la boîte : rien n'est retenu, rien ne passe.
         let t = std::time::Instant::now();
-        assert_eq!(
-            super::retenir_decision(&state, &q, Decision::Refus, t),
-            Ok(false)
-        );
+        assert!(!super::retenir_decision(&state, &q, Decision::Refus, t));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(2, "p")).await;
         assert!(!passe(&f.lire("argv").unwrap()));
 
         // Accord « pour cette fois » : il passe à l'ouverture suivante…
-        assert_eq!(
-            super::retenir_decision(&state, &q, Decision::UneFois, t),
-            Ok(true)
-        );
+        assert!(super::retenir_decision(&state, &q, Decision::UneFois, t));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(3, "p")).await;
         let argv = f.lire("argv").unwrap();
         assert!(
@@ -2992,10 +2991,12 @@ mod tests_sidecar_factice {
         let empreinte = format!("rsa:{}", "5a".repeat(32));
         let mut q_cle = q.clone();
         q_cle.empreinte = Some(empreinte.clone());
-        assert_eq!(
-            super::retenir_decision(&state, &q_cle, Decision::UneFois, t),
-            Ok(true)
-        );
+        assert!(super::retenir_decision(
+            &state,
+            &q_cle,
+            Decision::UneFois,
+            t
+        ));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(7, "p")).await;
         let argv = f.lire("argv").unwrap();
         assert!(
@@ -3006,10 +3007,7 @@ mod tests_sidecar_factice {
         );
 
         // Un accord pour cet hôte ne vaut pas pour un autre utilisateur.
-        assert_eq!(
-            super::retenir_decision(&state, &q, Decision::UneFois, t),
-            Ok(true)
-        );
+        assert!(super::retenir_decision(&state, &q, Decision::UneFois, t));
         let mut autre = f.demande(5, "p");
         autre.user = "une-autre".into();
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), autre).await;
@@ -3020,10 +3018,12 @@ mod tests_sidecar_factice {
             .unwrap_or(t);
         if vieux != t {
             state.accords_standard.verrou().clear();
-            assert_eq!(
-                super::retenir_decision(&state, &q, Decision::UneFois, vieux),
-                Ok(true)
-            );
+            assert!(super::retenir_decision(
+                &state,
+                &q,
+                Decision::UneFois,
+                vieux
+            ));
             let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(6, "p")).await;
             assert!(!passe(&f.lire("argv").unwrap()), "un accord périmé a servi");
         }
@@ -3069,10 +3069,7 @@ mod tests_sidecar_factice {
         let consentir = |id: u64| {
             let q = state.questions_standard.verrou().get(&id).cloned().unwrap();
             let t = std::time::Instant::now();
-            assert_eq!(
-                super::retenir_decision(&state, &q, Decision::Toujours, t),
-                Ok(true)
-            );
+            assert!(super::retenir_decision(&state, &q, Decision::Toujours, t));
         };
 
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p")).await;
