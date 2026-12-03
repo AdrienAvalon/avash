@@ -16,7 +16,10 @@ Moitié moins d'octets, et davantage de trames livrées.
 Sortie : « trames rectangles octets ». Code 1 si rien n'a été reçu.
 Dépend de python-websockets.
 
-Usage : mesure-trames.py <port RDP> <secondes>
+Usage : mesure-trames.py <port RDP> <secondes> [options du processus…]
+Sans options, le processus est lancé avec --sans-nla (les xrdp du parc ne
+font pas NLA) ; les options données le remplacent, par exemple
+--securite-rdp-standard pour un serveur qui ne parle que l'ancienne sécurité.
 Le serveur RDP est joint à PARC_HOTE (127.0.0.1 par défaut ; « docker » sur
 GitLab, où le parc tourne dans un démon à part). Le processus, lui, est
 toujours local.
@@ -70,7 +73,7 @@ async def main():
     p = subprocess.Popen(
         ["rdp-sidecar/target/release/avash-rdp", "--host", os.environ.get("PARC_HOTE", "127.0.0.1"),
          "--port", port_rdp,
-         "-u", "essai", "--sans-nla",
+         "-u", "essai", *(sys.argv[3:] or ["--sans-nla"]),
          "--width", "1280", "--height", "800"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     p.stdin.write("essai-mot-de-passe\n")

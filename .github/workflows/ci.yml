@@ -641,7 +641,9 @@ jobs:
 
       # docker est présent d'origine sur les exécuteurs ; parc-rdp.sh prend
       # podman s'il existe, docker sinon.
-      - name: Démarrer le parc (XFCE, GNOME, sshd)
+      # Les trois xrdp « standard » (ticket #212) viennent avec « tous » :
+      # une image Debian 12 de plus, réglée de trois façons au lancement.
+      - name: Démarrer le parc (XFCE, GNOME, sshd, xrdp en sécurité RDP standard)
         run: ./scripts/parc-rdp.sh up tous
 
       - name: Conformité

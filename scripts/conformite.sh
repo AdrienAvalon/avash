@@ -9,12 +9,16 @@
 #   2. l'image n'est pas cisaillée   — le décodage glissait d'une ligne à l'autre
 #   3. le clavier annoncé est le bon — xrdp retombait sur du QWERTY
 #   4. le bureau se rafraîchit       : il restait figé après un changement de taille (#213)
+#   + sécurité RDP standard (ticket #212) : refusée par défaut avec une
+#     explication, parlée sur consentement contre un xrdp qui ne sait rien
+#     d'autre, jamais contre un serveur qui sait faire TLS, RC4 à 40 bits
+#     refusé même avec le consentement, clés renouvelées sans rupture
 # SSH :
 #   5. le repli clavier-interactif   — un compte de domaine ne pouvait pas se
 #      connecter, faute de ce repli ; signalé depuis Windows, pas par les tests
 #   6. SFTP de bout en bout        — dépôt, relecture à l'octet près, effacement
 #
-# Usage : scripts/conformite.sh [xfce|gnome|ssh|tous]
+# Usage : scripts/conformite.sh [xfce|gnome|ssh|standard|tous]
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -57,6 +61,28 @@ eprouver() { # nom
     else
       rouge "sans option, pas de proposition de connexion sans NLA (voir $refus)"
       sed -n '$p' "$refus" | sed 's/^/      /'
+    fi
+    # 0 bis. Ce xrdp sait faire TLS : le consentement à la sécurité RDP
+    # standard (ticket #212) ne doit RIEN y changer. Seul, il laisse la
+    # question « sans NLA » ; joint à `--sans-nla`, la session se monte en
+    # TLS et ne s'annonce pas en RC4. C'est le garde-fou contre
+    # l'abaissement d'un serveur capable de mieux.
+    local abaisse="$SORTIE/$nom-jamais-abaisse.log"
+    printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+      --securite-rdp-standard --width 1024 --height 768 --shot "$SORTIE/$nom-abaisse.png" >"$abaisse" 2>&1 || true
+    if grep -q "\[AVASH_RDP_SANS_NLA\]" "$abaisse" && ! grep -q "sécurité RDP standard : session" "$abaisse"; then
+      vert "consentement RC4 seul : le serveur capable de TLS n'est pas abaissé"
+    else
+      rouge "consentement RC4 seul : le serveur capable de TLS a été abaissé, ou la question NLA a disparu (voir $abaisse)"
+      sed -n '$p' "$abaisse" | sed 's/^/      /'
+    fi
+    if printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+         --securite-rdp-standard --sans-nla --width 1024 --height 768 --shot "$SORTIE/$nom-abaisse.png" >"$abaisse" 2>&1 \
+       && ! grep -q "sécurité RDP standard : session" "$abaisse"; then
+      vert "consentement RC4 et sans NLA : la session reste en TLS"
+    else
+      rouge "consentement RC4 et sans NLA : la session n'est pas restée en TLS (voir $abaisse)"
+      sed -n '$p' "$abaisse" | sed 's/^/      /'
     fi
   fi
 
@@ -156,6 +182,158 @@ eprouver() { # nom
   fi
 }
 
+# Sécurité RDP standard (ticket #212), contre trois xrdp qui ne parlent
+# qu'elle. Signalé par Adrien le 2 décembre 2026 depuis Windows 11 : « Ce
+# serveur n'accepte que l'ancienne sécurité RDP », sans issue, contre un
+# serveur qu'il ne peut pas reconfigurer.
+#   standard         le sien : `negotiate`, mais TLS ne démarre pas
+#   standard-rdp     `security_layer=rdp` posé exprès
+#   standard-faible  RC4 à 40 bits : refusé même avec le consentement
+eprouver_standard() { # nom
+  controles=$((controles+1))
+  local nom="$1" hote port img="$SORTIE/$1.png" journal="$SORTIE/$1.log" refus="$SORTIE/$1-refus.log"
+  read -r hote port <<<"$(cible "$nom")"
+  export PARC_HOTE="$hote"
+  # Fichier de confiance à part : la clé RSA du conteneur change à chaque
+  # reconstruction de l'image, et l'épinglage se vérifie mieux à blanc.
+  export AVASH_HOME="$SORTIE/confiance-$nom"
+  mkdir -p "$AVASH_HOME"
+  local confiance="$AVASH_HOME/.config/avash/rdp_known_hosts"
+  echo "▸ $nom ($hote:$port)"
+
+  # a. Par défaut, refus : le marqueur que l'interface reconnaît, l'explication
+  # et le vrai remède. Avec `--sans-nla` seul aussi : aucun consentement n'en
+  # vaut un autre, et rien ne doit s'être connecté.
+  local options
+  for options in "" "--sans-nla"; do
+    # shellcheck disable=SC2086  # $options est vide ou porte une option
+    printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" $options \
+      --width 1024 --height 768 --shot "$SORTIE/$nom-refus.png" >"$refus" 2>&1 || true
+    if grep -q "\[AVASH_RDP_SECURITE_STANDARD\]" "$refus" && grep -q "adduser xrdp ssl-cert" "$refus" \
+       && ! grep -q "^connecté" "$refus" && [ ! -e "$confiance" ]; then
+      vert "sans consentement${options:+ ($options)}, refus expliqué et rien n'est épinglé"
+    else
+      rouge "sans consentement${options:+ ($options)}, pas le refus attendu (voir $refus)"
+      sed -n '$p' "$refus" | cut -c1-300 | sed 's/^/      /'
+    fi
+  done
+
+  # b. Le conteneur « standard » est bien dans le cas d'Adrien : xrdp le dit
+  # lui-même dans son journal. Sans cela on éprouverait autre chose.
+  if [ "$nom" = "standard" ]; then
+    # Dans un fichier, pas dans un tube : `grep -q` sort au premier résultat,
+    # et sous pipefail le tube rompu faisait passer un journal qui dit bien
+    # ce qu'on y cherche pour un échec (vu le 3 décembre 2026).
+    scripts/parc-rdp.sh journal "$nom" >"$SORTIE/$nom-serveur.log" 2>/dev/null || true
+    if grep -q "Cannot read private key file /etc/xrdp/key.pem: Permission denied" "$SORTIE/$nom-serveur.log"; then
+      vert "le serveur est en « negotiate » et ne peut pas lire sa clé privée (cas signalé)"
+    else
+      rouge "le journal de xrdp ne dit pas que la clé privée est illisible : le conteneur n'est plus le cas signalé"
+    fi
+  fi
+
+  # c. RC4 à 40 bits : refusé même avec le consentement, et le message le dit.
+  if [ "$nom" = "standard-faible" ]; then
+    printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+      --securite-rdp-standard --width 1024 --height 768 --shot "$img" >"$journal" 2>&1 || true
+    if grep -q "RC4 à 40 bits" "$journal" && grep -q "crypt_level=high" "$journal" \
+       && ! grep -q "^connecté" "$journal" && [ ! -e "$img" ] && [ ! -e "$confiance" ]; then
+      vert "avec consentement, RC4 à 40 bits refusé et le réglage à changer est nommé"
+    else
+      rouge "avec consentement, RC4 à 40 bits n'a pas été refusé comme attendu (voir $journal)"
+      sed -n '$p' "$journal" | cut -c1-300 | sed 's/^/      /'
+    fi
+    unset AVASH_HOME
+    return
+  fi
+
+  # d. Avec le consentement, la connexion aboutit et la session s'annonce
+  # pour ce qu'elle est.
+  local t0 t1
+  t0=$(date +%s%N)
+  if printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+       --securite-rdp-standard --width 1024 --height 768 --shot "$img" >"$journal" 2>&1 \
+     && grep -q "sécurité RDP standard : session chiffrée en RC4" "$journal"; then
+    t1=$(date +%s%N)
+    vert "avec consentement, connexion aboutie en $(( (t1 - t0) / 1000000 )) ms (RC4 128 bits)"
+  else
+    rouge "avec consentement, connexion échouée ou expirée (voir $journal)"
+    sed -n '$p' "$journal" | cut -c1-300 | sed 's/^/      /'
+    unset AVASH_HOME
+    return
+  fi
+
+  # e. L'image rendue est saine : tout l'écran a traversé le déchiffrement.
+  if python3 tests-parc/detecteur-cisaillement.py "$img" >"$SORTIE/$nom.detect" 2>&1; then
+    vert "image saine $(sed 's/.*décalage/(décalage/;s/ .*png//' "$SORTIE/$nom.detect" | tr -d '\n'))"
+  else
+    rouge "image cisaillée ou illisible"
+    sed 's/^/      /' "$SORTIE/$nom.detect"
+  fi
+
+  # f. La clé RSA du serveur est épinglée au premier contact, reconnue
+  # ensuite, et une clé différente est refusée sans rien réécrire. C'est le
+  # seul obstacle à un imposteur arrivé après la première connexion.
+  if [ "$(grep -c "^$hote:$port " "$confiance" 2>/dev/null)" = "1" ]; then
+    local epingle faux
+    epingle="$(cat "$confiance")"
+    faux="$hote:$port 0000000000000000000000000000000000000000000000000000000000000000"
+    printf '%s\n' "$faux" >"$confiance"
+    printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+      --securite-rdp-standard --width 1024 --height 768 --shot "$SORTIE/$nom-imposteur.png" >"$refus" 2>&1 || true
+    if grep -q "a changé" "$refus" && ! grep -q "^connecté" "$refus" && [ "$(cat "$confiance")" = "$faux" ]; then
+      vert "clé du serveur épinglée ; une clé différente est refusée"
+    else
+      rouge "une clé de serveur différente n'a pas été refusée (voir $refus)"
+    fi
+    printf '%s\n' "$epingle" >"$confiance"
+  else
+    rouge "la clé du serveur n'a pas été épinglée dans $confiance"
+  fi
+
+  # g. Trafic de trames et renouvellement des clés : le conteneur du cas
+  # signalé suffit, l'autre ne diffère que par la négociation.
+  if [ "$nom" = "standard" ]; then
+    if python3 -c "import websockets" 2>/dev/null; then
+      local mesure t_ r_ o_
+      if mesure=$(python3 tests-parc/mesure-trames.py "$port" 12 --securite-rdp-standard 2>/dev/null); then
+        read -r t_ r_ o_ <<<"$mesure"
+        vert "trames : $t_ pour $r_ rectangles, $(( o_ / 1000 )) Ko"
+      else
+        rouge "mesure de trames impossible"
+      fi
+      # Une vraie session : le mot de passe tapé à l'écran d'accueil arrive
+      # intact, xrdp ouvre la session et son serveur de canaux, le bureau se
+      # dessine. Le journal du serveur fait foi, pas notre seul décompte.
+      # Compté avant et après : une session ouverte (premier passage) ou
+      # rejointe (passages suivants sur le même conteneur) ajoute une ligne.
+      local sessions='Session started successfully for user essai|reconnected session: username essai' avant apres
+      scripts/parc-rdp.sh journal "$nom" >"$SORTIE/$nom-serveur.log" 2>/dev/null || true
+      avant=$(grep -cE "$sessions" "$SORTIE/$nom-serveur.log" || true)
+      mesure=$(python3 tests-parc/ouverture-session.py "$port" 2>"$SORTIE/$nom-session.log") || mesure=""
+      scripts/parc-rdp.sh journal "$nom" >"$SORTIE/$nom-serveur.log" 2>/dev/null || true
+      apres=$(grep -cE "$sessions" "$SORTIE/$nom-serveur.log" || true)
+      if [ -n "$mesure" ] && [ "$apres" -gt "$avant" ]; then
+        vert "session ouverte à travers RC4, bureau dessiné ($mesure)"
+      else
+        rouge "la session ne s'est pas ouverte à travers RC4"
+        sed 's/^/      /' "$SORTIE/$nom-session.log" | tail -5
+      fi
+      # Les deux sens changent de clé tous les 4096 paquets (MS-RDPBCGR
+      # §5.3.7.1) : la session doit y survivre, ce qu'aucune capture ne montre.
+      if mesure=$(python3 tests-parc/renouvellement-cles.py "$port" 120 2>"$SORTIE/$nom-cles.log"); then
+        vert "clés RC4 renouvelées dans les deux sens, la session continue ($mesure)"
+      else
+        rouge "la session n'a pas survécu au renouvellement des clés RC4"
+        sed 's/^/      /' "$SORTIE/$nom-cles.log" | tail -5
+      fi
+    else
+      printf '  \033[33m~\033[0m %s\n' "trames, session et renouvellement des clés (python-websockets absent)"
+    fi
+  fi
+  unset AVASH_HOME
+}
+
 eprouver_ssh() {
   controles=$((controles+1))
   local hote port
@@ -178,12 +356,17 @@ quoi="${1:-xfce}"
 # est vert », code 0, sans rien avoir éprouvé. On valide donc l'argument avant
 # d'agir plutôt que de le laisser filer à travers les trois aiguillages.
 case "$quoi" in
-  xfce|gnome|ssh|tous) ;;
-  *) echo "usage : $0 [xfce|gnome|ssh|tous]" >&2; exit 2 ;;
+  xfce|gnome|ssh|standard|tous) ;;
+  *) echo "usage : $0 [xfce|gnome|ssh|standard|tous]" >&2; exit 2 ;;
 esac
 [ "$quoi" = "xfce"  ] || [ "$quoi" = "tous" ] && eprouver xfce
 [ "$quoi" = "gnome" ] || [ "$quoi" = "tous" ] && eprouver gnome
 [ "$quoi" = "ssh"   ] || [ "$quoi" = "tous" ] && eprouver_ssh
+if [ "$quoi" = "standard" ] || [ "$quoi" = "tous" ]; then
+  eprouver_standard standard
+  eprouver_standard standard-rdp
+  eprouver_standard standard-faible
+fi
 
 echo
 # Garde de non-vacuité : si aucun contrôle n'a été joué (aiguillage cassé par une
