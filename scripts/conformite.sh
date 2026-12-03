@@ -204,12 +204,19 @@ eprouver_standard() { # nom
   # a. Par défaut, refus : le marqueur que l'interface reconnaît, l'explication
   # et le vrai remède. Avec `--sans-nla` seul aussi : aucun consentement n'en
   # vaut un autre, et rien ne doit s'être connecté.
-  local options
+  local options attendu
   for options in "" "--sans-nla"; do
     # shellcheck disable=SC2086  # $options est vide ou porte une option
     printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" $options \
       --width 1024 --height 768 --shot "$SORTIE/$nom-refus.png" >"$refus" 2>&1 || true
-    if grep -q "\[AVASH_RDP_SECURITE_STANDARD\]" "$refus" && grep -q "adduser xrdp ssl-cert" "$refus" \
+    # La clé du serveur est lue avant la question (taille, empreinte) ; un
+    # serveur à 40 bits, lui, est refusé là, sans question du tout.
+    if [ "$nom" = "standard-faible" ]; then
+      attendu="RC4 à 40 bits"
+    else
+      attendu="\[AVASH_RDP_SECURITE_STANDARD\] cle=2048 empreinte=rsa:[0-9a-f]\{64\} .*adduser xrdp ssl-cert"
+    fi
+    if grep -q "$attendu" "$refus" \
        && ! grep -q "^connecté" "$refus" && [ ! -e "$confiance" ]; then
       vert "sans consentement${options:+ ($options)}, refus expliqué et rien n'est épinglé"
     else

@@ -34,6 +34,10 @@ pub(crate) struct Question {
     pub(crate) utilisateur: String,
     /// Ce que le processus RDP explique (le remède côté serveur).
     pub(crate) raison: String,
+    /// Taille de la clé RSA du serveur, en bits, si le processus RDP l'a lue.
+    pub(crate) bits: Option<u32>,
+    /// Empreinte de cette clé (« rsa:<hex> ») : l'accord portera sur elle.
+    pub(crate) empreinte: Option<String>,
 }
 
 impl Question {
@@ -65,13 +69,60 @@ pub(crate) fn question_depuis_erreur(
     port: u16,
     utilisateur: &str,
 ) -> Option<Question> {
-    let (_, raison) = erreur.split_once(MARQUEUR)?;
+    let (_, suite) = erreur.split_once(MARQUEUR)?;
+    // Juste après le marqueur, le processus RDP donne ce qu'il a lu de la clé
+    // du serveur : `cle=<bits>` et `empreinte=rsa:<hex>`. Le reste est sa
+    // phrase. Des jetons absents ou mal formés ne valent rien, sans plus.
+    let mut bits = None;
+    let mut empreinte = None;
+    let mut raison = suite.trim_start();
+    while let Some((jeton, reste)) = raison.split_once(char::is_whitespace) {
+        if let Some(v) = jeton.strip_prefix("cle=") {
+            bits = v.parse::<u32>().ok();
+        } else if let Some(v) = jeton.strip_prefix("empreinte=") {
+            empreinte = empreinte_valide(v).then(|| v.to_owned());
+        } else {
+            break;
+        }
+        raison = reste.trim_start();
+    }
     Some(Question {
         hote: hote.to_owned(),
         port,
         utilisateur: utilisateur.to_owned(),
         raison: sur_une_ligne(raison, RAISON_MAX),
+        bits,
+        empreinte,
     })
+}
+
+/// Une empreinte de clé RSA telle que le processus RDP l'écrit : « rsa: »
+/// puis soixante-quatre chiffres hexadécimaux. Elle repart vers lui en
+/// argument : rien d'autre ne passe.
+pub(crate) fn empreinte_valide(e: &str) -> bool {
+    e.strip_prefix("rsa:")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|o| o.is_ascii_hexdigit()))
+}
+
+/// En dessous, une clé RSA se factorise à la portée de beaucoup : la boîte
+/// le dit (relecture adverse du 3 décembre 2026, M2).
+const BITS_SURS: u32 = 1024;
+
+/// Ce que la boîte ajoute pour une clé courte : l'épinglage n'y peut rien.
+fn avertissement_cle_courte(bits: Option<u32>, anglais: bool) -> String {
+    match bits {
+        Some(b) if b < BITS_SURS && anglais => format!(
+            "\n\nThis server's RSA key is only {b} bits long. Such a key can be broken: \
+             anyone who records the traffic can have every session decrypted later, \
+             password included. Pinning does not help against that."
+        ),
+        Some(b) if b < BITS_SURS => format!(
+            "\n\nLa clé RSA de ce serveur ne fait que {b} bits. Une clé si courte se \
+             casse : qui enregistre le trafic pourra déchiffrer chaque session après \
+             coup, mot de passe compris, et l'épinglage n'y change rien."
+        ),
+        _ => String::new(),
+    }
 }
 
 /// Les textes d'une boîte à trois boutons. Seul `oui` consent ; `defaut` est
@@ -102,7 +153,8 @@ pub(crate) fn boite_question(q: &Question, nom: &str, anglais: bool) -> Boite {
                  • that someone on the network can read the password and the whole session.\n\n\
                  Avash pins the server's key at this connection and will refuse a different \
                  key afterwards, but nothing protects this first contact. Keep it for a \
-                 trusted network.\n\nWhat the remote desktop process reports (in French):\n{}",
+                 trusted network.{}\n\nWhat the remote desktop process reports (in French):\n{}",
+                avertissement_cle_courte(q.bits, true),
                 q.raison
             ),
             defaut: "Do not connect".to_owned(),
@@ -121,7 +173,8 @@ pub(crate) fn boite_question(q: &Question, nom: &str, anglais: bool) -> Boite {
                  session.\n\n\
                  Avash épingle la clé du serveur à cette connexion et refusera ensuite une clé \
                  différente, mais rien ne protège ce premier contact. À réserver à un réseau \
-                 de confiance.\n\nCe que dit le processus de bureau distant :\n{}",
+                 de confiance.{}\n\nCe que dit le processus de bureau distant :\n{}",
+                avertissement_cle_courte(q.bits, false),
                 q.raison
             ),
             defaut: "Ne pas se connecter".to_owned(),
@@ -205,6 +258,9 @@ pub(crate) struct Accord {
     pub(crate) utilisateur: String,
     pub(crate) toujours: bool,
     pub(crate) donne: std::time::Instant,
+    /// L'empreinte de la clé que la boîte a montrée : l'accord porte sur
+    /// elle, et le processus RDP refusera toute autre clé.
+    pub(crate) empreinte: Option<String>,
 }
 
 impl Accord {
@@ -311,6 +367,66 @@ mod tests {
         assert!(piege.message.starts_with("a b (10.0.0.7:3389)"));
     }
 
+    /// Relecture adverse du 3 décembre 2026 (M2). L'épinglage ne protège pas
+    /// d'une clé courte : factorisée, elle permet de relire après coup tout
+    /// ce qui a été capturé. La boîte le dit quand la clé du serveur fait
+    /// moins de 1024 bits (512 pour un Windows), dans les deux langues, et se
+    /// tait pour une clé de 2048 bits.
+    #[test]
+    fn la_boite_dit_qu_une_cle_courte_laisse_dechiffrer_apres_coup() {
+        let courte = question_depuis_erreur(
+            "Error: [AVASH_RDP_SECURITE_STANDARD] cle=512 empreinte=rsa:00ffaabbccddeeff00112233445566778899aabbccddeeff0011223344556677 Ce serveur…",
+            "10.0.0.7",
+            3389,
+            "moi",
+        )
+        .unwrap();
+        assert_eq!(courte.bits, Some(512));
+        assert_eq!(
+            courte.empreinte.as_deref(),
+            Some("rsa:00ffaabbccddeeff00112233445566778899aabbccddeeff0011223344556677")
+        );
+        // Une empreinte mal formée ne repartira jamais en argument.
+        let piege = question_depuis_erreur(
+            "[AVASH_RDP_SECURITE_STANDARD] cle=abc empreinte=--sans-nla Ce serveur…",
+            "h",
+            1,
+            "u",
+        )
+        .unwrap();
+        assert_eq!((piege.bits, piege.empreinte), (None, None));
+        assert!(
+            courte.raison.starts_with("Ce serveur"),
+            "{:?}",
+            courte.raison
+        );
+        let fr = boite_question(&courte, "vieux-windows", false).message;
+        for attendu in [
+            "512 bits",
+            "déchiffr",
+            "après coup",
+            "l'épinglage n'y change rien",
+        ] {
+            assert!(fr.contains(attendu), "{attendu:?} absent de {fr}");
+        }
+        let en = boite_question(&courte, "vieux-windows", true).message;
+        for attendu in ["512 bits", "decrypted later", "Pinning does not help"] {
+            assert!(en.contains(attendu), "{attendu:?} absent de {en}");
+        }
+        let longue = question_depuis_erreur(
+            "[AVASH_RDP_SECURITE_STANDARD] cle=2048 empreinte=rsa:00ffaabbccddeeff00112233445566778899aabbccddeeff0011223344556677 Ce serveur…",
+            "h",
+            1,
+            "u",
+        )
+        .unwrap();
+        assert!(!boite_question(&longue, "x", false)
+            .message
+            .contains("après coup"));
+        // Sans jetons (processus RDP plus ancien), la question reste posable.
+        assert_eq!(question().bits, None);
+    }
+
     /// Seul le bouton du milieu consent. Entrée (bouton par défaut), Échap et
     /// la fermeture de la fenêtre (que le greffon rend par le libellé du
     /// bouton de fermeture), ou toute réponse inattendue, refusent.
@@ -370,6 +486,7 @@ mod tests {
             utilisateur: "moi".to_owned(),
             toujours: false,
             donne: t0,
+            empreinte: None,
         };
         assert!(a.valable("moi", t0 + VALIDITE));
         assert!(!a.valable("moi", t0 + VALIDITE + std::time::Duration::from_secs(1)));

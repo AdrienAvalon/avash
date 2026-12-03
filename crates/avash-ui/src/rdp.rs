@@ -391,17 +391,24 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
                 .to_owned(),
         );
     };
-    let standard = if matches!(protocole, rdphost::Protocole::Rdp) {
+    let (standard, cle_accordee) = if matches!(protocole, rdphost::Protocole::Rdp) {
         accord_standard_pour(&state, &d.host, port, &d.user, std::time::Instant::now()).await
     } else {
-        rdp_standard::Passe::Aucun
+        (rdp_standard::Passe::Aucun, None)
     };
     // Une question restée d'une tentative précédente de cet onglet ne vaut
     // plus : seule celle de CETTE ouverture pourra être posée.
     state.questions_standard.verrou().remove(&id);
     let a_inscrire = matches!(standard, rdp_standard::Passe::Frais { toujours: true })
         .then(|| (d.host.clone(), port, d.user.clone()));
-    let mut cmd = commande_sidecar(&bin, &d, port, partage.as_deref(), standard);
+    let mut cmd = commande_sidecar(
+        &bin,
+        &d,
+        port,
+        partage.as_deref(),
+        standard,
+        cle_accordee.as_deref(),
+    );
     let compte = rdphost::keyring_account_pour(protocole, &d.user, &d.host, port);
     let password = mot_de_passe_a_transmettre(app, d.password, compte).await?;
 
@@ -581,6 +588,7 @@ fn commande_sidecar(
     port: u16,
     partage: Option<&str>,
     standard: rdp_standard::Passe,
+    cle_accordee: Option<&str>,
 ) -> tokio::process::Command {
     use std::process::Stdio;
     let mut cmd = tokio::process::Command::new(bin);
@@ -604,6 +612,14 @@ fn commande_sidecar(
     // L'accord pour la sécurité RDP standard ne vient jamais des options de
     // la page : voir `accord_standard_pour`.
     .args(standard.drapeau())
+    // L'accord donné dans la boîte porte sur la clé qu'elle a montrée.
+    .args(
+        cle_accordee
+            .filter(|e| rdp_standard::empreinte_valide(e))
+            .map(|e| ["--cle-rdp-standard", e])
+            .into_iter()
+            .flatten(),
+    )
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -1707,7 +1723,7 @@ async fn accord_standard_pour(
     port: u16,
     utilisateur: &str,
     maintenant: std::time::Instant,
-) -> rdp_standard::Passe {
+) -> (rdp_standard::Passe, Option<String>) {
     let cle = format!("{hote}:{port}");
     let frais = {
         let mut accords = state.accords_standard.verrou();
@@ -1718,18 +1734,21 @@ async fn accord_standard_pour(
         }
     };
     if let Some(a) = frais {
-        return rdp_standard::Passe::Frais {
-            toujours: a.toujours,
-        };
+        return (
+            rdp_standard::Passe::Frais {
+                toujours: a.toujours,
+            },
+            a.empreinte,
+        );
     }
     let memorise = lire_bureaux_bruts()
         .await
         .iter()
         .any(|h| h.securite_standard && fiche_de(h, hote, port, utilisateur));
     if memorise {
-        rdp_standard::Passe::Memorise
+        (rdp_standard::Passe::Memorise, None)
     } else {
-        rdp_standard::Passe::Aucun
+        (rdp_standard::Passe::Aucun, None)
     }
 }
 
@@ -1789,6 +1808,7 @@ pub(crate) fn retenir_decision(
             utilisateur: q.utilisateur.clone(),
             toujours,
             donne: maintenant,
+            empreinte: q.empreinte.clone(),
         },
     );
     Ok(true)
@@ -2957,11 +2977,32 @@ mod tests_sidecar_factice {
             argv.lines().any(|l| l == "--securite-rdp-standard"),
             "{argv}"
         );
+        assert!(
+            !argv.contains("--cle-rdp-standard"),
+            "aucune clé lue : aucune clé passée"
+        );
         // … et une seule fois.
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(4, "p")).await;
         assert!(
             !passe(&f.lire("argv").unwrap()),
             "l'accord a servi deux fois"
+        );
+
+        // Quand la boîte a montré une clé, l'accord porte sur elle (M2).
+        let empreinte = format!("rsa:{}", "5a".repeat(32));
+        let mut q_cle = q.clone();
+        q_cle.empreinte = Some(empreinte.clone());
+        assert_eq!(
+            super::retenir_decision(&state, &q_cle, Decision::UneFois, t),
+            Ok(true)
+        );
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(7, "p")).await;
+        let argv = f.lire("argv").unwrap();
+        assert!(
+            argv.contains(&format!(
+                "--securite-rdp-standard\n--cle-rdp-standard\n{empreinte}\n"
+            )),
+            "{argv}"
         );
 
         // Un accord pour cet hôte ne vaut pas pour un autre utilisateur.
