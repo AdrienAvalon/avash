@@ -246,6 +246,11 @@ pub async fn executer(
     if framed.get_inner().0.est_standard() {
         sink.send(Message::Binary(vec![SECURITE_STANDARD].into()))
             .await?;
+        // Et au parent, sur la sortie standard : c'est sur cette ligne, donc
+        // une fois la session réellement ouverte sous la clé épinglée, qu'il
+        // inscrit un accord « toujours pour cet hôte » dans la fiche du
+        // bureau (relecture adverse du 3 décembre 2026, I1).
+        annoncer_session_standard(&mut std::io::stdout());
     }
 
     let mut db = Database::new();
@@ -985,6 +990,18 @@ pub async fn executer(
 /// l'utilisateur que sa copie est partie.
 const DELAI_CANAL_PRET: Duration = Duration::from_secs(3);
 
+/// Ligne de la sortie standard qui dit au parent : session ouverte en
+/// sécurité RDP standard. Doit rester identique à celle que l'application
+/// attend (`rdp_standard::SESSION_OUVERTE`).
+pub const LIGNE_SESSION_STANDARD: &str = "SECURITE_STANDARD";
+
+fn annoncer_session_standard(sortie: &mut impl std::io::Write) {
+    // Un parent qui ne lit plus (application fermée) ne doit pas faire
+    // tomber la session : l'écriture échouée est sans conséquence ici.
+    let _ = writeln!(sortie, "{LIGNE_SESSION_STANDARD}");
+    let _ = sortie.flush();
+}
+
 /// « clipboard channel is not in Ready state » : la bibliothèque ne dit son
 /// état que par ce message (l'énumération est privée). C'est le seul refus
 /// qui vaille une attente ; les autres sont définitifs.
@@ -1264,5 +1281,22 @@ mod tests_etat_interface {
         drop(tour_1);
         let tour_2 = etat.partage.clone();
         assert!(!tour_2.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod tests_session_standard {
+    use super::{annoncer_session_standard, LIGNE_SESSION_STANDARD};
+
+    /// Relecture adverse du 3 décembre 2026 (I1, c). C'est sur cette ligne de
+    /// la sortie standard, exacte et seule sur sa ligne, que l'application
+    /// inscrit un accord « toujours pour cet hôte » : elle est un contrat
+    /// entre les deux programmes, comme `FICHIERS_CADUC`.
+    #[test]
+    fn la_session_standard_s_annonce_au_parent_par_une_ligne_exacte() {
+        let mut sortie = Vec::new();
+        annoncer_session_standard(&mut sortie);
+        assert_eq!(sortie, b"SECURITE_STANDARD\n");
+        assert_eq!(LIGNE_SESSION_STANDARD, "SECURITE_STANDARD");
     }
 }

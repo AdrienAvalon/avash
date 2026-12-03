@@ -46,6 +46,11 @@ pub(crate) struct Lot {
 pub(crate) struct Sortie {
     pub(crate) hote: String,
     pub(crate) lot: Option<Lot>,
+    /// Un accord « toujours pour cet hôte » de sécurité RDP standard, donné
+    /// dans la boîte native pour cette ouverture, pas encore inscrit dans la
+    /// fiche : hôte, port, utilisateur. Il ne le sera que si ce processus
+    /// annonce une session ouverte en sécurité standard (`rdp_standard`).
+    pub(crate) accord_a_inscrire: Option<(String, u16, String)>,
 }
 
 /// Une ligne de la sortie standard du sidecar est-elle l'annonce d'un lot ?

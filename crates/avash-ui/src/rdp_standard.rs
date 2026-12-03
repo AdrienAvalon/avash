@@ -252,6 +252,15 @@ mod tests {
         .unwrap()
     }
 
+    /// Contrats avec le processus RDP : le marqueur de son refus, et la
+    /// ligne par laquelle il annonce une session ouverte en sécurité
+    /// standard (`session::LIGNE_SESSION_STANDARD`).
+    #[test]
+    fn les_contrats_avec_le_processus_rdp_ne_bougent_pas() {
+        assert_eq!(MARQUEUR, "[AVASH_RDP_SECURITE_STANDARD]");
+        assert_eq!(SESSION_OUVERTE, "SECURITE_STANDARD");
+    }
+
     #[test]
     fn la_question_ne_nait_que_du_marqueur_et_sa_raison_est_nettoyee() {
         assert!(question_depuis_erreur("Error: mot de passe refusé", "h", 1, "u").is_none());
