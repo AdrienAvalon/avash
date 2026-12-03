@@ -103,10 +103,43 @@ fn reserver_boite(
     })
 }
 
-/// Les deux boutons de la boîte, dans l'ordre : « Annuler » d'abord, qui est
-/// le bouton par défaut sous Windows et macOS (Entrée), puis « Recevoir ».
-fn boutons_consentement(oui: &str, non: &str) -> (String, String) {
-    (non.to_owned(), oui.to_owned())
+/// Les trois boutons de la boîte, dans l'ordre : « Ne pas recevoir » d'abord,
+/// qui est le bouton par défaut sous Windows et macOS (Entrée), « Recevoir »
+/// au milieu, « Annuler » en dernier. « Annuler » tient la place « cancel »,
+/// celle que le greffon rend pour la croix, Échap et Alt+F4 : avec deux
+/// boutons, « Recevoir » y était, et fermer la boîte pour refuser acceptait
+/// (relecture du 3 décembre 2026, #215).
+fn boutons_consentement(
+    oui: &str,
+    non: &str,
+    anglais: bool,
+) -> tauri_plugin_dialog::MessageDialogButtons {
+    let refus = if anglais {
+        "Do not receive"
+    } else {
+        "Ne pas recevoir"
+    };
+    tauri_plugin_dialog::MessageDialogButtons::YesNoCancelCustom(
+        refus.to_owned(),
+        oui.to_owned(),
+        non.to_owned(),
+    )
+}
+
+/// Le texte d'une boîte native, tel qu'on peut le confier au greffon. Sous
+/// GTK, `rfd` passe la description comme chaîne de FORMAT à
+/// `gtk_message_dialog_format_secondary_text` : un `%` venu d'un nom de
+/// fichier distant ou d'un hôte (`fe80::1%eth0`) y ferait lire des arguments
+/// qui n'existent pas. On les double là, et là seulement (Windows et macOS
+/// affichent le texte tel quel). Un octet nul, lui, ferait paniquer la
+/// conversion en chaîne C : il est retiré partout (#215).
+pub(crate) fn texte_de_boite(texte: &str) -> String {
+    let sans_nul = texte.replace('\0', "");
+    if cfg!(any(windows, target_os = "macos")) {
+        sans_nul
+    } else {
+        sans_nul.replace('%', "%%")
+    }
 }
 
 /// La réponse de la boîte accepte-t-elle ? Seul le bouton « Recevoir », par
@@ -891,20 +924,19 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
     anglais: Option<bool>,
 ) -> Result<bool, String> {
     use tauri::Manager as _;
-    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
     let state = app.state::<RdpStore>();
     let (lot, hote) = lot_en_attente(&state, id).ok_or("Aucun fichier distant à recevoir.")?;
     let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
     let base = crate::commands::bloquant(rdp_reception::base_reception).await?;
     let (titre, texte, oui, non) =
         rdp_reception::texte_consentement(&lot, &hote, &base.join("Avash"), anglais == Some(true));
-    let (premier, second) = boutons_consentement(&oui, &non);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
-        .message(texte)
+        .message(texte_de_boite(&texte))
         .title(titre)
         .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(premier, second))
+        .buttons(boutons_consentement(&oui, &non, anglais == Some(true)))
         .show_with_result(move |r| {
             let _ = tx.send(r);
         });
@@ -2824,6 +2856,20 @@ mod tests_sidecar_factice {
     /// pas accepter. « Annuler » est le premier bouton (celui par défaut sous
     /// Windows et macOS), et seule la réponse exacte « Recevoir » accepte :
     /// Échap, la fermeture ou toute autre réponse refusent.
+    /// #215 : sous GTK la description est une chaîne de format ; un `%` venu
+    /// du distant y est doublé, et un octet nul est retiré partout.
+    #[test]
+    fn le_texte_d_une_boite_ne_porte_ni_format_ni_octet_nul() {
+        let rendu = super::texte_de_boite("a%s%n\0b 100% fe80::1%eth0");
+        assert!(!rendu.contains('\0'));
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(rendu, "a%s%nb 100% fe80::1%eth0");
+        } else {
+            assert_eq!(rendu, "a%%s%%nb 100%% fe80::1%%eth0");
+            assert!(!rendu.replace("%%", "").contains('%'));
+        }
+    }
+
     #[test]
     fn seule_la_reponse_recevoir_accepte_la_reception() {
         use tauri_plugin_dialog::MessageDialogResult as R;
@@ -2832,12 +2878,24 @@ mod tests_sidecar_factice {
         for r in [R::Ok, R::Cancel, R::Yes, R::No, R::Custom(non.to_owned())] {
             assert!(!super::accepte(&r, oui), "{r:?} accepte");
         }
-        let (premier, second) = super::boutons_consentement(oui, non);
-        assert_eq!(
-            (premier.as_str(), second.as_str()),
-            (non, oui),
-            "Annuler d'abord"
-        );
+        // « Recevoir » ne doit jamais tenir la place « cancel » (celle de la
+        // croix et d'Échap), ni la première (Entrée sous Windows et macOS).
+        for anglais in [false, true] {
+            let tauri_plugin_dialog::MessageDialogButtons::YesNoCancelCustom(
+                premier,
+                milieu,
+                ferme,
+            ) = super::boutons_consentement(oui, non, anglais)
+            else {
+                panic!("trois boutons attendus");
+            };
+            assert_eq!(milieu, oui, "« Recevoir » au milieu");
+            assert_eq!(ferme, non, "la fermeture vaut « Annuler »");
+            assert_ne!(premier, oui, "Entrée ne reçoit pas");
+            for refus in [&premier, &ferme] {
+                assert!(!super::accepte(&R::Custom(refus.clone()), oui));
+            }
+        }
     }
 
     /// Relecture adverse du 2 décembre 2026, tour 2 (m3) : quand le distant
