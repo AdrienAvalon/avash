@@ -2064,6 +2064,10 @@
           </span>
           <span class="field-hint" data-i18n="dossier-partage-aide">Le bureau distant voit ce dossier comme un lecteur ; vide, rien n'est partagé.</span>
         </label>
+        <div id="re-securite-standard-row" hidden>
+          <label class="check"><input type="checkbox" id="re-securite-standard" aria-describedby="re-securite-standard-aide" /><span data-i18n="rdp-securite-standard-accord">Sécurité RDP standard acceptée pour ce bureau (RC4, serveur non authentifié)</span></label>
+          <p class="field-hint" id="re-securite-standard-aide" data-i18n="rdp-securite-standard-accord-aide">Décochez puis enregistrez pour retirer l'accord : Avash refusera de nouveau ce mode et reposera la question.</p>
+        </div>
         <p class="modal-error" id="re-error" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="re-cancel" data-i18n="annuler">Annuler</button>

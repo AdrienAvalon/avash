@@ -368,6 +368,7 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         rdp::rdp_host_set_sans_nla,
         rdp::rdp_host_set_tls_herite,
         rdp::rdp_accord_securite_standard,
+        rdp::rdp_host_retirer_securite_standard,
         rdp::rdp_password_known,
         rdp::rdp_password_move,
         rdp::rdp_password_forget,

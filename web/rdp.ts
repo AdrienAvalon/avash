@@ -1431,6 +1431,11 @@ function openEditRdp(h: RdpHostT) {
   ($("re-user") as HTMLInputElement).value = h.user;
   ($("re-password") as HTMLInputElement).value = "";
   ($("re-partage") as HTMLInputElement).value = h.partage ?? "";
+  // L'accord pour la sécurité RDP standard se voit et se retire ici ; il ne
+  // s'y donne pas (seule la boîte native l'inscrit). La case n'apparaît donc
+  // que pour un bureau qui le porte.
+  $("re-securite-standard-row").hidden = h.securite_standard !== true;
+  ($("re-securite-standard") as HTMLInputElement).checked = h.securite_standard === true;
   ($("rdp-edit-form") as HTMLFormElement).dataset.folder = h.folder ?? "";
   $("rdp-edit-modal").classList.add("open");
   setTimeout(() => ($("re-name") as HTMLInputElement).focus(), 30);
@@ -1505,6 +1510,12 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
   submit.disabled = true;
   try {
     await invoke("rdp_host_save", { id: val("re-id"), name, host, port, user, width: 0, height: 0, folder: ($("rdp-edit-form") as HTMLFormElement).dataset.folder ?? null, protocole, partage: protocole === "vnc" ? null : (val("re-partage") || null) });
+    // Accord de sécurité RDP standard décoché : il se retire, après la fiche
+    // (qui le garde tant que le serveur et le compte ne changent pas).
+    if (!$("re-securite-standard-row").hidden && !($("re-securite-standard") as HTMLInputElement).checked) {
+      await invoke("rdp_host_retirer_securite_standard", { id: val("re-id") })
+        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
+    }
     // Le compte du trousseau dépend de host/port/user et du protocole : si
     // l'un change, on migre (ou remplace) le mot de passe mémorisé vers le
     // nouveau compte.
