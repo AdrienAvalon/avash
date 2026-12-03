@@ -472,44 +472,172 @@ mod tests {
         assert!(!a_rendre_locale(&std::collections::HashMap::new()));
     }
 
+    /// Sérialise les tests qui écrivent dans le VRAI trousseau du poste.
+    ///
+    /// Ticket #181 : ils sont deux, et ils se voyaient. Le test d'isolement
+    /// plante son entrée (itinérante sous Windows, nom en `.avash`) AVANT de
+    /// prendre le verrou de l'environnement, puis l'attend ; le test de la
+    /// migration, qui tient ce verrou, réécrit toute entrée `.avash`
+    /// itinérante du magasin, donc aussi celle du voisin : son « au moins une
+    /// entrée rendue locale » était vrai sans la sienne, et il pouvait lire
+    /// une entrée que le voisin supprimait. Les journaux de la CI le
+    /// montrent : dans 87 passages Windows sur 89, le test d'isolement finit
+    /// après celui de la migration. Pris AVANT le verrou de l'environnement,
+    /// dans les deux tests (même ordre, pas d'étreinte).
+    static TROUSSEAU_REEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn verrou_trousseau_reel() -> std::sync::MutexGuard<'static, ()> {
+        TROUSSEAU_REEL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Ce que le Gestionnaire d'identifiants dit de `compte`, pour qu'un échec
+    /// du test de la migration parle (ticket #181).
+    ///
+    /// Sur les exécuteurs Windows de GitHub, une entrée qu'on vient d'écrire
+    /// en « Local » se relit parfois « Enterprise » (15 échecs relevés du
+    /// 27 novembre au 3 décembre 2026, après la migration comme après un
+    /// simple `save`), jamais dans la VM Windows 11 du mainteneur. Aucun
+    /// autre fil du binaire de test n'écrit cette entrée : la cause est hors
+    /// de ce que la lecture du code établit. Le constat relève de quoi
+    /// trancher au prochain échec :
+    ///
+    /// - huit relectures espacées de 250 ms (persistance et valeur, parmi
+    ///   les valeurs factices `connues`) : un retard se résorbe, un état
+    ///   durable non ; une valeur d'avant dit qu'une ancienne copie
+    ///   itinérante est relue ;
+    /// - l'énumération des identifiants `.avash`, telle que `CredEnumerateW`
+    ///   la rend (persistance comprise) : deux identifiants de même nom, ou
+    ///   un voisin inattendu, s'y voient ;
+    /// - les fichiers des deux magasins du profil (`%APPDATA%` itinérant,
+    ///   `%LOCALAPPDATA%` local), noms opaques, tailles et âges.
+    #[cfg(windows)]
+    fn constat_du_trousseau(compte: &str, connues: &[&str]) -> String {
+        use std::fmt::Write as _;
+        let mut constat = String::from("relectures (toutes les 250 ms) :");
+        for essai in 0..8 {
+            if essai > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            let lue = entry(compte).and_then(|e| {
+                let persistance = e
+                    .inner
+                    .get_attributes()
+                    .map(|a| a.get("persistence").cloned().unwrap_or_default())
+                    .map_err(|e| anyhow!("attributs : {e}"))?;
+                let valeur = match e.get_password() {
+                    Ok(v) if connues.contains(&v.as_str()) => v,
+                    Ok(v) => format!("valeur inconnue de {} octets", v.len()),
+                    Err(e) => format!("valeur illisible : {e}"),
+                };
+                Ok(format!("{persistance} « {valeur} »"))
+            });
+            let ecrit = match lue {
+                Ok(l) => write!(constat, " [{l}]"),
+                Err(e) => write!(constat, " [erreur : {e:#}]"),
+            };
+            ecrit.unwrap();
+        }
+        constat.push_str(" ; identifiants .avash énumérés :");
+        let motif = std::collections::HashMap::from([("pattern", r"\.avash$")]);
+        match keyring_core::Entry::search(&motif) {
+            Ok(trouvees) => {
+                for e in trouvees {
+                    write!(constat, " {e:?}").unwrap();
+                }
+            }
+            Err(e) => write!(constat, " énumération impossible : {e}").unwrap(),
+        }
+        for variable in ["APPDATA", "LOCALAPPDATA"] {
+            let Some(racine) = std::env::var_os(variable) else {
+                write!(constat, " ; {variable} absent").unwrap();
+                continue;
+            };
+            let dossier = std::path::Path::new(&racine).join(r"Microsoft\Credentials");
+            write!(constat, " ; {} :", dossier.display()).unwrap();
+            match std::fs::read_dir(&dossier) {
+                Ok(fichiers) => {
+                    for f in fichiers.flatten() {
+                        let (taille, age) = f.metadata().map_or((0, None), |m| {
+                            (m.len(), m.modified().ok().and_then(|t| t.elapsed().ok()))
+                        });
+                        write!(
+                            constat,
+                            " {} ({taille} octets, modifié il y a {age:?})",
+                            f.file_name().to_string_lossy()
+                        )
+                        .unwrap();
+                    }
+                }
+                Err(e) => write!(constat, " illisible : {e}").unwrap(),
+            }
+        }
+        constat
+    }
+
+    /// Exige la persistance `voulue` pour `compte` ; sinon l'échec porte le
+    /// [`constat_du_trousseau`]. Aucune relance ne rattrape le verdict : les
+    /// relectures du constat ne servent qu'à le décrire.
+    #[cfg(windows)]
+    #[track_caller]
+    fn exiger_la_persistance(compte: &str, voulue: &str, etape: &str, connues: &[&str]) {
+        let lue = entry(compte)
+            .and_then(|e| {
+                e.inner
+                    .get_attributes()
+                    .map_err(|e| anyhow!("attributs : {e}"))
+            })
+            .map(|a| a.get("persistence").cloned());
+        let conforme = matches!(&lue, Ok(Some(p)) if p == voulue);
+        assert!(
+            conforme,
+            "{etape} : persistance lue {lue:?}, voulue « {voulue} » ; {}",
+            constat_du_trousseau(compte, connues)
+        );
+    }
+
     /// Sur le vrai Gestionnaire d'identifiants (exécuteur Windows de la CI) :
     /// une entrée écrite en « Enterprise » par une version précédente passe en
     /// « Local », avec le même secret, et une nouvelle écriture naît locale.
     #[cfg(windows)]
     #[test]
     fn une_entree_itinerante_devient_locale_sans_perdre_son_secret() {
+        // Valeurs factices en constantes : écrites à côté de « password »,
+        // elles passaient pour un secret aux yeux de GitGuardian (27 novembre
+        // 2026).
+        const VALEUR: &str = "valeur-d-essai-itinerante";
+        const NEUVE: &str = "neuf";
+        const CONNUES: &[&str] = &[VALEUR, NEUVE];
+        let _reel = verrou_trousseau_reel();
         let verrou = crate::testutil::verrou_environnement();
         crate::testutil::poser_variable(&verrou, "AVASH_TROUSSEAU", None);
         let compte = format!("migration-{}@test.invalid:22", std::process::id());
         let ancienne = keyring::Entry::new(SERVICE, &compte).unwrap();
-        // Valeur factice en constante : écrite à côté de « password », elle
-        // passait pour un secret aux yeux de GitGuardian (27 novembre 2026).
-        const VALEUR: &str = "valeur-d-essai-itinerante";
         ancienne.set_password(VALEUR).unwrap();
-        assert_eq!(
-            ancienne.inner.get_attributes().unwrap()["persistence"],
-            "Enterprise"
-        );
+        exiger_la_persistance(&compte, "Enterprise", "écriture d'avant", CONNUES);
 
-        assert!(migrer_vers_la_persistance_locale().unwrap() >= 1);
+        let rendues = migrer_vers_la_persistance_locale().unwrap();
+        assert!(rendues >= 1, "aucune entrée rendue locale");
 
-        let relue = entry(&compte).unwrap();
-        assert_eq!(relue.get_password().unwrap(), VALEUR);
-        assert_eq!(
-            relue.inner.get_attributes().unwrap()["persistence"],
-            "Local"
+        assert_eq!(entry(&compte).unwrap().get_password().unwrap(), VALEUR);
+        exiger_la_persistance(
+            &compte,
+            "Local",
+            &format!("après la migration ({rendues} entrée(s) rendue(s) locale(s))"),
+            CONNUES,
         );
         // Rejouée, elle n'a plus rien à faire pour cette entrée.
-        migrer_vers_la_persistance_locale().unwrap();
-        assert_eq!(
-            entry(&compte).unwrap().inner.get_attributes().unwrap()["persistence"],
-            "Local"
+        let rejouees = migrer_vers_la_persistance_locale().unwrap();
+        exiger_la_persistance(
+            &compte,
+            "Local",
+            &format!("après la migration rejouée ({rejouees} entrée(s) rendue(s) locale(s))"),
+            CONNUES,
         );
-        save(&compte, "neuf").unwrap();
-        assert_eq!(
-            entry(&compte).unwrap().inner.get_attributes().unwrap()["persistence"],
-            "Local"
-        );
+        save(&compte, NEUVE).unwrap();
+        exiger_la_persistance(&compte, "Local", "après une nouvelle écriture", CONNUES);
+        assert_eq!(entry(&compte).unwrap().get_password().unwrap(), NEUVE);
         forget(&compte).unwrap();
     }
 
@@ -685,6 +813,9 @@ mod tests {
     /// entrée `deploy@10.0.0.1:2222`.
     #[test]
     fn le_backend_memoire_isole_du_trousseau_reel_du_poste() {
+        // Tenu de la plantation au ménage : l'entrée plantée ne doit pas être
+        // vue du test de la migration Windows (ticket #181).
+        let _reel = verrou_trousseau_reel();
         let compte = "avash-audit-isolation-2026-09-07@exemple:22";
         // Plante dans le VRAI trousseau, sans passer par le backend mémoire.
         let Ok(e) = keyring::Entry::new(SERVICE, compte) else {
