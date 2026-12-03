@@ -204,8 +204,11 @@ eprouver_standard() { # nom
   # a. Par défaut, refus : le marqueur que l'interface reconnaît, l'explication
   # et le vrai remède. Avec `--sans-nla` seul aussi : aucun consentement n'en
   # vaut un autre, et rien ne doit s'être connecté.
-  local options attendu
-  for options in "" "--sans-nla"; do
+  # Et avec `--securite-rdp-standard` seul : un accord qui ne porte sur aucune
+  # clé montrée n'autorise aucun premier contact (relecture du 3 décembre
+  # 2026, N5).
+  local options attendu cle_srv
+  for options in "" "--sans-nla" "--securite-rdp-standard"; do
     # shellcheck disable=SC2086  # $options est vide ou porte une option
     printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" $options \
       --width 1024 --height 768 --shot "$SORTIE/$nom-refus.png" >"$refus" 2>&1 || true
@@ -218,9 +221,9 @@ eprouver_standard() { # nom
     fi
     if grep -q "$attendu" "$refus" \
        && ! grep -q "^connecté" "$refus" && [ ! -e "$confiance" ]; then
-      vert "sans consentement${options:+ ($options)}, refus expliqué et rien n'est épinglé"
+      vert "sans accord sur une clé${options:+ ($options seul)}, refus expliqué et rien n'est épinglé"
     else
-      rouge "sans consentement${options:+ ($options)}, pas le refus attendu (voir $refus)"
+      rouge "sans accord sur une clé${options:+ ($options seul)}, pas le refus attendu (voir $refus)"
       sed -n '$p' "$refus" | cut -c1-300 | sed 's/^/      /'
     fi
   done
@@ -254,12 +257,14 @@ eprouver_standard() { # nom
     return
   fi
 
-  # d. Avec le consentement, la connexion aboutit et la session s'annonce
-  # pour ce qu'elle est.
+  # d. Avec le consentement, donné sur la clé que le refus a montrée, la
+  # connexion aboutit et la session s'annonce pour ce qu'elle est.
+  cle_srv="$(grep -o 'empreinte=rsa:[0-9a-f]\{64\}' "$refus" | head -1 | cut -d= -f2)"
   local t0 t1
   t0=$(date +%s%N)
   if printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
-       --securite-rdp-standard --width 1024 --height 768 --shot "$img" >"$journal" 2>&1 \
+       --securite-rdp-standard --cle-rdp-standard "$cle_srv" \
+       --width 1024 --height 768 --shot "$img" >"$journal" 2>&1 \
      && grep -q "sécurité RDP standard : session chiffrée en RC4" "$journal"; then
     t1=$(date +%s%N)
     vert "avec consentement, connexion aboutie en $(( (t1 - t0) / 1000000 )) ms (RC4 128 bits)"
