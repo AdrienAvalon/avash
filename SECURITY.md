@@ -1244,6 +1244,89 @@ Pour rétablir l'exigence de NLA sur un bureau, retirer la ligne `sans_nla: true
 qui le concerne dans `rdp.yaml` : aucun élément d'interface ne le fait
 aujourd'hui.
 
+### Sécurité RDP standard : un mode dégradé, sur décision explicite
+
+Certains serveurs ne proposent ni TLS ni NLA, seulement la sécurité d'origine
+de RDP (MS-RDPBCGR §5.3) : un échange de clé RSA, puis RC4. Le cas le plus
+courant n'est pas un choix de l'administrateur : un xrdp Debian ou Ubuntu
+réglé sur `security_layer=negotiate` tourne sous l'utilisateur `xrdp`, sa clé
+privée (`/etc/xrdp/key.pem`, la clé « snakeoil » du paquet `ssl-cert`) n'est
+lisible que du groupe `ssl-cert`, auquel `xrdp` n'appartient pas. TLS n'y
+démarre jamais, son journal le dit (`Cannot read private key file …
+Permission denied`), et il retient l'ancienne sécurité pour toute connexion.
+Le remède est côté serveur (`adduser xrdp ssl-cert`, redémarrer xrdp), mais
+on n'a pas toujours la main sur le serveur : Avash sait donc parler cette
+sécurité (ticket #212), en la traitant pour ce qu'elle est.
+
+**Ce que ce mode ne protège pas.** Rien ici ne peut le réparer, et la boîte
+de consentement le dit dans ces termes :
+
+- **le serveur n'est pas authentifié.** Sa clé RSA voyage en clair, dans un
+  « certificat » que n'importe qui peut fabriquer (le certificat propriétaire
+  est signé par une clé privée publiée dans la spécification). Quelqu'un placé
+  sur le réseau au **premier contact** peut se faire passer pour le serveur,
+  recevoir le mot de passe et relayer toute la session ;
+- **le chiffrement est faible.** RC4 a des biais connus, la clé RSA des
+  serveurs Windows et des anciens xrdp ne fait que 512 bits (factorisable à
+  peu de frais : une capture passive suffit alors à relire la session), et il
+  n'y a pas de confidentialité persistante ;
+- **l'intégrité est faible.** La signature des paquets (MD5 et SHA-1 sur une
+  clé partagée) ne couvre ni leur ordre ni leurs en-têtes.
+
+**Ce qu'Avash fait pour que ce mode ne serve que là où il est inévitable :**
+
+- *refus par défaut.* Le processus RDP remonte un marqueur
+  (`[AVASH_RDP_SECURITE_STANDARD]`), l'interface explique et propose
+  « Continuer pour cette fois » ou, pour un bureau enregistré, « Toujours pour
+  cet hôte » (`securite_standard: true` dans `rdp.yaml`). Le renoncement est
+  le bouton focalisé. Cet accord est distinct de « sans NLA » et de « TLS
+  hérité » : aucun n'en donne un autre ;
+- *jamais d'abaissement.* L'offre initiale reste NLA (plus TLS si « sans
+  NLA » a été accepté). La sécurité standard n'est demandée qu'après que le
+  serveur l'a retenue de lui-même, et après une **sonde** : une négociation
+  X.224 qui offre TLS, NLA et NLA étendu, sans aucun identifiant, pour
+  vérifier qu'il la retient encore. Un serveur qui répond TLS ou NLA à la
+  sonde reçoit la question « sans NLA », jamais RC4, y compris sous un accord
+  mémorisé ;
+- *clé du serveur épinglée.* L'empreinte de sa clé RSA est mémorisée au
+  premier contact dans `rdp_known_hosts`, sous la même entrée « hôte:port »
+  qu'un certificat TLS, avant tout envoi d'identifiant. Ensuite, une clé
+  différente fait refuser la connexion. Conséquence voulue : un serveur déjà
+  rejoint en TLS porte l'empreinte de son certificat, que la clé RSA ne peut
+  pas égaler ; il est donc refusé en RC4, ce qui empêche quelqu'un qui
+  falsifierait la négociation d'abaisser un serveur connu. (Et un serveur
+  réparé, qui passe de RC4 à TLS, demande de retirer sa ligne, comme un
+  serveur réinstallé.) ;
+- *RC4 à 128 bits seulement.* Le client n'annonce que cette méthode. Un
+  serveur qui impose 40 ou 56 bits (`crypt_level=low` ou `medium` sur xrdp),
+  aucun chiffrement (`none`), un niveau où il ne chiffre pas ce qu'il envoie,
+  ou la variante FIPS (3DES, que nous n'avons pas pu éprouver et ne livrons
+  donc pas), est refusé avec le réglage à changer ;
+- *en session,* toute donnée reçue en clair ou dont la signature est fausse
+  ferme la connexion. Seule exception, l'échange de licence du début (il ne
+  porte rien de l'utilisateur, et xrdp l'envoie en clair) : dès la première
+  donnée chiffrée du serveur, plus rien n'est admis en clair, même sous le
+  drapeau de licence. Une redirection de serveur est refusée ;
+- *à l'écran,* l'onglet porte la marque « RC4 » tant que la session vit. Elle
+  vient du processus RDP, d'après le transport réellement monté : un serveur
+  revenu à TLS n'est pas marqué, même sous un accord mémorisé.
+
+**Risques résiduels, assumés.** Le premier contact n'est protégé par rien.
+Un accord « toujours pour cet hôte » laisse quelqu'un qui tient le réseau
+intercepter les connexions suivantes **s'il présente la clé épinglée**, ce
+qu'il ne peut faire qu'en ayant cassé ou volé la clé du serveur (réaliste
+pour 512 bits) ; et si le serveur est un jour réparé sans que l'accord soit
+retiré, la sonde le rejoint en TLS tant que personne ne falsifie sa réponse.
+Pour retirer l'accord : modifier et enregistrer la fiche du bureau (toute
+modification le remet à zéro), ou retirer la ligne `securite_standard: true`
+de `rdp.yaml`. Ce mode est à réserver à un réseau de confiance ; hors de
+là, passer par un tunnel SSH vers le serveur.
+
+Vérifié contre de vrais xrdp à chaque passage de la conformité
+(`scripts/conformite.sh standard` et `xfce`) : refus par défaut, connexion
+sur accord, épinglage, refus de RC4 à 40 bits, renouvellement des clés tous
+les 4096 paquets, et non-abaissement d'un serveur capable de TLS.
+
 ### Vérification du serveur RDP (TOFU)
 
 La bibliothèque RDP accepte par construction n'importe quel certificat TLS : il

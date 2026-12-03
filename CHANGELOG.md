@@ -7,6 +7,63 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- **La sécurité RDP standard est un mode dégradé, et gardé comme tel** (#212).
+  Elle n'authentifie pas le serveur et chiffre en RC4 : quelqu'un placé sur
+  le réseau peut lire le mot de passe et toute la session. Ce qu'Avash fait
+  pour qu'elle ne serve que là où elle est inévitable :
+  - **refus par défaut**, et un accord distinct de « sans NLA » et de « TLS
+    hérité » : aucun des trois n'en donne un autre ;
+  - **jamais d'abaissement** : l'offre initiale reste NLA (ou TLS). Avant de
+    poser la question, puis avant chaque connexion sous un accord mémorisé,
+    le processus RDP vérifie que le serveur retient cette sécurité même
+    quand TLS lui est offert. Un serveur qui sait faire TLS ou NLA est
+    rejoint ainsi, accord ou non ;
+  - **clé du serveur épinglée** au premier contact, comme un certificat TLS,
+    et sous la même entrée de `rdp_known_hosts` : une clé différente est
+    refusée, et un serveur déjà rejoint en TLS ne peut pas être rejoint en
+    RC4 par quelqu'un qui falsifierait sa négociation ;
+  - **RC4 à 128 bits seulement** : les variantes à 40 et 56 bits, l'absence
+    de chiffrement, le niveau où le serveur ne chiffre pas ce qu'il envoie
+    et la variante FIPS (3DES, non éprouvée) sont refusés avec le réglage à
+    changer ;
+  - en session, **toute donnée en clair ou mal signée ferme la connexion**
+    (seul l'échange de licence du début est admis en clair) ;
+  - la marque **RC4** sur l'onglet vient du processus RDP, d'après le
+    transport réellement monté, pas de l'option demandée.
+
+  Modifier la fiche d'un bureau retire son accord. Voir `SECURITY.md`,
+  « Sécurité RDP standard ».
+
+### Ajouté
+
+- **Connexion aux serveurs qui ne parlent que l'ancienne sécurité RDP**
+  (#212). Signalé depuis Windows 11 contre un xrdp de travail, impossible à
+  reconfigurer : « Ce serveur n'accepte que l'ancienne sécurité RDP », sans
+  issue. C'est le cas classique d'un xrdp Debian ou Ubuntu en
+  `security_layer=negotiate` dont le service ne peut pas lire sa clé privée
+  (`Cannot read private key file /etc/xrdp/key.pem: Permission denied` dans
+  son journal) : TLS n'y démarre jamais, quoi qu'on lui offre. Avash parle
+  désormais cette sécurité (MS-RDPBCGR §5.3 : échange de clé RSA, RC4 à
+  128 bits), comme un mode dégradé et sur votre accord seulement. La boîte
+  dit ce que cela coûte et propose **« Continuer pour cette fois »** ou
+  **« Toujours pour cet hôte »** (bureau enregistré) ; « Annuler » reste la
+  réponse d'un Entrée réflexe. L'onglet d'une telle session porte la marque
+  **RC4** tant qu'elle vit. Le message rappelle le vrai remède, côté
+  serveur : `adduser xrdp ssl-cert` puis redémarrer xrdp, ou sortir de
+  `security_layer=rdp`.
+- **Conformité : trois xrdp réels en sécurité RDP standard** dans le parc
+  (`scripts/parc-rdp.sh up standard`), dont le cas signalé reproduit tel quel
+  (Debian 12, xrdp 0.9.21.1, clé privée illisible). `conformite.sh standard`
+  vérifie le refus par défaut, la connexion sur consentement, l'épinglage de
+  la clé du serveur, le refus de RC4 à 40 bits, et que la session survit au
+  renouvellement des clés dans les deux sens ; `conformite.sh xfce` vérifie
+  qu'un serveur capable de TLS n'est jamais abaissé.
+- **Cible de fuzzing `securite_standard`** : le certificat du serveur (deux
+  formes), sa réponse MCS et les PDU chiffrés d'une session, que rien
+  n'authentifie dans ce mode.
+
 ## [0.18.3] - 2026-12-03
 
 ### Sécurité
