@@ -26,10 +26,17 @@ Ce que fait le contrôle, branché comme l'interface :
    bureau soit repeint en entier et que l'image continue de changer pendant
    vingt secondes.
 
+Avec `--a-la-mire`, une demande de taille part d'abord pendant que xrdp montre
+sa mire de connexion, avant le mot de passe : la nouvelle taille doit être
+annoncée et la mire repeinte. Suite du ticket #213 : l'interface envoyait cette
+demande d'elle-même, 130 ms après la connexion, quand un onglet SSH était actif
+à l'ouverture du bureau. À cet écran, xrdp repeint sans attendre la fin de la
+renégociation, et la 0.18.3 fermait la session.
+
 Sortie : une ligne de mesures. Code 1, avec la raison sur l'erreur standard,
 dès qu'une exigence manque. Dépend de python-websockets.
 
-Usage : rafraichissement.py <port RDP> --animer "<commande>" [--acces "<options>"]
+Usage : rafraichissement.py <port RDP> --animer "<commande>" [--acces "<options>"] [--a-la-mire]
 `--acces` remplace `--sans-nla` par d'autres options du processus RDP : pour un
 serveur en sécurité RDP standard (ticket #212), l'accord et la clé sur laquelle
 il porte (`--securite-rdp-standard --cle-rdp-standard rsa:<empreinte>`).
@@ -55,6 +62,8 @@ TOUCHES.update(zip("zxcvbnm", range(0x2C, 0x33)))
 ENTREE, ECHAP = 0x1C, 0x01
 
 DEPART = (1024, 768)
+# Taille demandée pendant que xrdp montre encore sa mire de connexion.
+A_LA_MIRE = (1100, 700)
 ARRIVEE = (1280, 800)
 # Bornes, en secondes. Larges : un exécuteur d'intégration chargé met
 # plusieurs secondes à ouvrir un bureau GNOME rendu sans carte graphique.
@@ -164,7 +173,7 @@ class Bureau:
         return self.calme_depuis(4) or time.monotonic() - self.plein_depuis >= 12
 
 
-async def controler(ws, mdp, animer):
+async def controler(ws, mdp, animer, a_la_mire=False):
     b = Bureau(ws)
     # La mire de connexion de xrdp : attendre qu'elle soit peinte et au repos.
     if await b.ecouter(DELAI_MIRE, lambda: b.taille is not None) is None:
@@ -172,6 +181,17 @@ async def controler(ws, mdp, animer):
     if b.taille != DEPART:
         raise Echec(f"taille négociée {b.taille}, demandée {DEPART}")
     await b.ecouter(DELAI_MIRE, lambda: b.part_couverte() > 0.9 and b.calme_depuis(1.5))
+    if a_la_mire:
+        await ws.send(bytes([5]) + A_LA_MIRE[0].to_bytes(2, "little") + A_LA_MIRE[1].to_bytes(2, "little"))
+        await b.ecouter(DELAI_TAILLE, lambda: b.taille == A_LA_MIRE)
+        if b.taille != A_LA_MIRE:
+            raise Echec(
+                f"à la mire de connexion, taille {A_LA_MIRE[0]}x{A_LA_MIRE[1]} demandée, "
+                f"jamais annoncée en {DELAI_TAILLE} s"
+            )
+        await b.ecouter(DELAI_MIRE, lambda: b.part_couverte() > 0.9 and b.calme_depuis(1.5))
+        if b.part_couverte() <= 0.9:
+            raise Echec(f"la mire de connexion n'a été repeinte qu'à {b.part_couverte():.0%} après le changement de taille")
     for c in mdp:
         await b.touche(TOUCHES[c])
     await b.touche(ENTREE)
@@ -218,6 +238,7 @@ async def main():
     ap.add_argument("port")
     ap.add_argument("--animer", required=True)
     ap.add_argument("--acces", default="--sans-nla")
+    ap.add_argument("--a-la-mire", action="store_true")
     a = ap.parse_args()
     mdp = os.environ.get("CONFORMITE_MDP", "")
     if not mdp or any(c not in TOUCHES for c in mdp):
@@ -241,10 +262,15 @@ async def main():
             port, jeton = annonce
             async with websockets.connect(f"ws://127.0.0.1:{port}", max_size=None) as ws:
                 await ws.send(jeton.encode())  # binaire, comme l'interface
-                avant, delai, apres, couvert = await controler(ws, mdp, a.animer)
+                avant, delai, apres, couvert = await controler(ws, mdp, a.animer, a.a_la_mire)
         except Echec as e:
-            p.kill()
-            journal = (p.stderr.read() or "").strip().splitlines()[-3:]
+            # Un processus qui a fermé la session de lui-même écrit sa raison
+            # en sortant : lui laisser le temps de la dire avant de le tuer.
+            try:
+                p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            journal = (p.stderr.read() or "").strip().splitlines()[-6:]
             print(f"  {e}", file=sys.stderr)
             for ligne in journal:
                 print(f"    {ligne}", file=sys.stderr)
