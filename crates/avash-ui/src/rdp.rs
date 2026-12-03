@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Child;
 
 use crate::rdp_reception;
+use crate::rdp_standard;
 
 /// Sessions RDP vivantes, par id d'onglet.
 #[derive(Default)]
@@ -37,6 +38,13 @@ pub struct RdpStore {
     /// La boîte de consentement de chaque onglet : ouverte, ou refusée il y
     /// a peu (voir `reserver_boite`).
     pub(crate) boites: Mutex<HashMap<u64, EtatBoite>>,
+    /// La question de sécurité RDP standard en attente pour un onglet : posée
+    /// par l'échec de son `rdp_open` sur le marqueur du processus RDP, jamais
+    /// par la page (voir `rdp_standard`).
+    pub(crate) questions_standard: Mutex<HashMap<u64, rdp_standard::Question>>,
+    /// Les accords donnés dans la boîte native, par « hôte:port », à usage
+    /// unique : la prochaine ouverture vers cet hôte le consomme.
+    pub(crate) accords_standard: Mutex<HashMap<String, rdp_standard::Accord>>,
 }
 
 /// L'état de la boîte de consentement d'un onglet.
@@ -312,10 +320,11 @@ fn partage_designe(
 /// `tls_herite` du processus RDP). Même règle : refusé par défaut, décision
 /// explicite, retenue par serveur.
 ///
-/// `securite_standard` : l'utilisateur a accepté la sécurité RDP standard
-/// (RC4, serveur non authentifié) pour ce serveur, qui ne propose rien
-/// d'autre. Refusé par défaut ; le processus RDP ne s'en sert que si le
-/// serveur retient lui-même cette sécurité alors que TLS lui est offert.
+/// La sécurité RDP standard (RC4, serveur non authentifié) n'est PAS une
+/// option de la page : son accord se donne dans une boîte native
+/// (`rdp_accord_securite_standard`) ou vient de la fiche du bureau, et c'est
+/// ici qu'il est lu (`accord_standard_pour`). Relecture adverse du 3 décembre
+/// 2026, M1.
 ///
 /// `vnc` : le serveur parle RFB. Même processus, même canal local ; le port
 /// par défaut devient 5900 et l'utilisateur peut être vide.
@@ -327,7 +336,7 @@ fn partage_designe(
 /// Signature vue du front, inchangée :
 /// `invoke("rdp_open", { id, host, port, user, password, width, height,
 /// desktopScaleFactor, options: { sansNla, tlsHerite, vnc, sansSon,
-/// sansPressePapiers, securiteStandard }, partage })`.
+/// sansPressePapiers }, partage })`.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn rdp_open<R: tauri::Runtime>(
@@ -382,7 +391,15 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
                 .to_owned(),
         );
     };
-    let mut cmd = commande_sidecar(&bin, &d, port, partage.as_deref());
+    let standard = if matches!(protocole, rdphost::Protocole::Rdp) {
+        accord_standard_pour(&state, &d.host, port, &d.user, std::time::Instant::now()).await
+    } else {
+        rdp_standard::Passe::Aucun
+    };
+    // Une question restée d'une tentative précédente de cet onglet ne vaut
+    // plus : seule celle de CETTE ouverture pourra être posée.
+    state.questions_standard.verrou().remove(&id);
+    let mut cmd = commande_sidecar(&bin, &d, port, partage.as_deref(), standard);
     let compte = rdphost::keyring_account_pour(protocole, &d.user, &d.host, port);
     let password = mot_de_passe_a_transmettre(app, d.password, compte).await?;
 
@@ -459,7 +476,15 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
             }
             return Err(echec(&state, id, pid, e).await);
         }
-        Err(e) => return Err(echec(&state, id, pid, e).await),
+        Err(e) => {
+            // Le serveur ne propose que la sécurité RDP standard : la question
+            // se retient ici, pour la boîte native, avec l'hôte de CETTE
+            // ouverture. La page ne pourra que demander qu'elle soit posée.
+            if let Some(q) = rdp_standard::question_depuis_erreur(&e, &d.host, port, &d.user) {
+                state.questions_standard.verrou().insert(id, q);
+            }
+            return Err(echec(&state, id, pid, e).await);
+        }
     };
 
     // L'utilisateur a-t-il fermé l'onglet pendant la connexion ? `rdp_close` a
@@ -553,6 +578,7 @@ fn commande_sidecar(
     d: &Demande,
     port: u16,
     partage: Option<&str>,
+    standard: rdp_standard::Passe,
 ) -> tokio::process::Command {
     use std::process::Stdio;
     let mut cmd = tokio::process::Command::new(bin);
@@ -573,6 +599,9 @@ fn commande_sidecar(
     // Le son du bureau distant se coupe dans la palette : le processus
     // n'annonce alors pas le canal, plutôt que de recevoir pour rien.
     .args(drapeaux(d.options, partage))
+    // L'accord pour la sécurité RDP standard ne vient jamais des options de
+    // la page : voir `accord_standard_pour`.
+    .args(standard.drapeau())
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -1126,6 +1155,7 @@ pub fn rdp_close(state: tauri::State<'_, RdpStore>, id: u64) -> Result<(), Strin
     state.journaux.verrou().remove(&id);
     state.journaux_finis.verrou().remove(&id);
     state.sorties.verrou().remove(&id);
+    state.questions_standard.verrou().remove(&id);
     Ok(())
 }
 
@@ -1178,10 +1208,6 @@ pub struct Options {
     /// 2026, SE-6). Absent du JSON, il vaut « non coupé », comme avant.
     #[serde(default)]
     pub sans_presse_papiers: bool,
-    /// L'utilisateur a accepté la sécurité RDP standard (RC4, serveur non
-    /// authentifié). Absent du JSON, il vaut « refusé ».
-    #[serde(default)]
-    pub securite_standard: bool,
 }
 
 /// Les options du sidecar, dans l'ordre : chacune n'apparaît que demandée.
@@ -1192,7 +1218,6 @@ fn drapeaux(options: Options, partage: Option<&str>) -> Vec<String> {
         vnc,
         sans_son,
         sans_presse_papiers,
-        securite_standard,
     } = options;
     let mut v = Vec::new();
     if sans_nla {
@@ -1200,9 +1225,6 @@ fn drapeaux(options: Options, partage: Option<&str>) -> Vec<String> {
     }
     if tls_herite {
         v.push("--tls-herite".to_owned());
-    }
-    if securite_standard {
-        v.push("--securite-rdp-standard".to_owned());
     }
     if vnc {
         v.push("--vnc".to_owned());
@@ -1320,14 +1342,12 @@ mod tests_drapeaux {
             vnc: true,
             sans_son: true,
             sans_presse_papiers: true,
-            securite_standard: true,
         };
         assert_eq!(
             drapeaux(tout, Some("/srv/partage")),
             [
                 "--sans-nla",
                 "--tls-herite",
-                "--securite-rdp-standard",
                 "--vnc",
                 "--sans-son",
                 "--sans-presse-papiers",
@@ -1348,22 +1368,23 @@ mod tests_drapeaux {
         assert_eq!(drapeaux(herite, None), ["--tls-herite"]);
     }
 
-    /// Ticket #212 : la sécurité RDP standard est un consentement à part. Un
-    /// `options` qui ne le porte pas (ancienne page) vaut refus, et ni « sans
-    /// NLA » ni « TLS hérité » ne le donnent à sa place.
+    /// Relecture adverse du 3 décembre 2026 (M1). L'accord pour la sécurité
+    /// RDP standard se donne dans une boîte native, côté Rust : la page ne
+    /// peut pas le passer elle-même à `rdp_open`. Un script de la webview
+    /// qui pose `securiteStandard` dans ses options n'obtient rien.
     #[test]
-    fn la_securite_standard_ne_passe_que_sur_consentement_explicite() {
-        let sans: Options = serde_json::from_str(
-            r#"{"sansNla":true,"tlsHerite":true,"vnc":false,"sansSon":false}"#,
+    fn la_page_ne_peut_pas_passer_l_accord_de_securite_standard() {
+        let forge: Options = serde_json::from_str(
+            r#"{"sansNla":false,"tlsHerite":false,"vnc":false,"sansSon":false,"securiteStandard":true,"securiteStandardMemorisee":true}"#,
         )
         .unwrap();
-        assert!(!sans.securite_standard);
-        assert!(!drapeaux(sans, None).contains(&"--securite-rdp-standard".to_owned()));
-        let avec: Options = serde_json::from_str(
-            r#"{"sansNla":false,"tlsHerite":false,"vnc":false,"sansSon":false,"securiteStandard":true}"#,
-        )
-        .unwrap();
-        assert_eq!(drapeaux(avec, None), ["--securite-rdp-standard"]);
+        let passes = drapeaux(forge, None);
+        assert!(
+            !passes
+                .iter()
+                .any(|d| d.starts_with("--securite-rdp-standard")),
+            "la page a fait passer l'accord au processus RDP : {passes:?}"
+        );
     }
 
     /// Le marqueur est un contrat entre trois programmes (processus RDP,
@@ -1618,19 +1639,183 @@ pub fn rdp_host_set_tls_herite(id: String, valeur: bool) -> Result<(), String> {
     avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
 }
 
-/// Retient, après accord de l'utilisateur (« toujours pour cet hôte »), qu'un
-/// serveur ne propose que la sécurité RDP standard. Même règle que
-/// `rdp_host_set_sans_nla` : par serveur, jamais global, et sans effacer les
-/// autres entrées du fichier. `valeur` à faux retire l'accord.
-#[tauri::command(async)]
-pub fn rdp_host_set_securite_standard(id: String, valeur: bool) -> Result<(), String> {
+/// Un bureau enregistré est-il celui de cette connexion ? Même hôte, même
+/// port, même utilisateur, en RDP : l'accord d'une fiche ne vaut pas pour une
+/// autre, ni pour une connexion directe sous un autre compte.
+fn fiche_de(h: &RdpHost, hote: &str, port: u16, utilisateur: &str) -> bool {
+    matches!(h.protocole, rdphost::Protocole::Rdp)
+        && h.host == hote
+        && h.port == port
+        && h.user == utilisateur
+}
+
+/// Inscrit (ou retire) l'accord « toujours pour cet hôte » dans les fiches
+/// de cette connexion. Rend le nombre de fiches touchées. Pas une commande :
+/// la page ne peut pas l'appeler (relecture adverse du 3 décembre 2026, M1).
+pub(crate) fn inscrire_securite_standard(
+    hote: &str,
+    port: u16,
+    utilisateur: &str,
+    valeur: bool,
+) -> Result<usize, String> {
     let chemin = avash::rdphost::hosts_path();
     let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
-        return Err(format!("Bureau RDP inconnu : {id}"));
+    let mut touchees = 0;
+    for h in tous
+        .iter_mut()
+        .filter(|h| fiche_de(h, hote, port, utilisateur))
+    {
+        h.securite_standard = valeur;
+        touchees += 1;
+    }
+    if touchees > 0 {
+        avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(touchees)
+}
+
+/// Ce que cette ouverture passe au processus RDP pour la sécurité standard.
+///
+/// Un accord donné à l'instant dans la boîte native, pour cet hôte et cet
+/// utilisateur, est consommé ici : il ne sert qu'une fois. À défaut, l'accord
+/// inscrit dans la fiche du bureau, que le processus RDP n'honore que sous
+/// la clé épinglée. Sinon rien, et le serveur sera refusé avec la question.
+async fn accord_standard_pour(
+    state: &RdpStore,
+    hote: &str,
+    port: u16,
+    utilisateur: &str,
+    maintenant: std::time::Instant,
+) -> rdp_standard::Passe {
+    let cle = format!("{hote}:{port}");
+    let frais = {
+        let mut accords = state.accords_standard.verrou();
+        accords.retain(|_, a| maintenant.duration_since(a.donne) <= rdp_standard::VALIDITE);
+        match accords.get(&cle) {
+            Some(a) if a.valable(utilisateur, maintenant) => accords.remove(&cle),
+            _ => None,
+        }
     };
-    h.securite_standard = valeur;
-    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+    if let Some(a) = frais {
+        return rdp_standard::Passe::Frais {
+            toujours: a.toujours,
+        };
+    }
+    let memorise = lire_bureaux_bruts()
+        .await
+        .iter()
+        .any(|h| h.securite_standard && fiche_de(h, hote, port, utilisateur));
+    if memorise {
+        rdp_standard::Passe::Memorise
+    } else {
+        rdp_standard::Passe::Aucun
+    }
+}
+
+/// Montre une boîte native à trois boutons et rend la réponse.
+///
+/// L'ordre des boutons est une affaire de sécurité. Le premier est celui
+/// d'Entrée ; le dernier est celui que le greffon rend pour Échap et pour la
+/// fermeture de la fenêtre (sous GTK, la fermeture arrive comme « Cancel » et
+/// le greffon la traduit par le libellé du troisième bouton). Ni l'un ni
+/// l'autre ne doit consentir : seul le bouton du milieu le fait, par un clic.
+async fn montrer_boite<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    boite: &rdp_standard::Boite,
+) -> tauri_plugin_dialog::MessageDialogResult {
+    use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(boite.message.clone())
+        .title(boite.titre.clone())
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            boite.defaut.clone(),
+            boite.oui.clone(),
+            boite.fermeture.clone(),
+        ))
+        .show_with_result(move |r| {
+            let _ = tx.send(r);
+        });
+    rx.await
+        .unwrap_or(tauri_plugin_dialog::MessageDialogResult::Cancel)
+}
+
+/// Retient la décision prise dans la boîte native pour la question `q`.
+/// Rend vrai si une ouverture peut être retentée.
+pub(crate) fn retenir_decision(
+    state: &RdpStore,
+    q: &rdp_standard::Question,
+    decision: rdp_standard::Decision,
+    maintenant: std::time::Instant,
+) -> Result<bool, String> {
+    let toujours = match decision {
+        rdp_standard::Decision::Refus => return Ok(false),
+        rdp_standard::Decision::UneFois => false,
+        rdp_standard::Decision::Toujours => true,
+    };
+    if toujours {
+        inscrire_securite_standard(&q.hote, q.port, &q.utilisateur, true)?;
+    }
+    state.accords_standard.verrou().insert(
+        q.cle(),
+        rdp_standard::Accord {
+            utilisateur: q.utilisateur.clone(),
+            toujours,
+            donne: maintenant,
+        },
+    );
+    Ok(true)
+}
+
+/// Pose, dans une boîte NATIVE, la question de la sécurité RDP standard pour
+/// l'onglet `id`, dont l'ouverture vient d'échouer sur le marqueur du
+/// processus RDP. Rend `true` si l'utilisateur a accepté : la page peut alors
+/// rappeler `rdp_open`, qui trouvera l'accord ici, côté natif.
+///
+/// La page peut demander la boîte, pas y répondre : ni l'hôte, ni le texte,
+/// ni la réponse ne viennent d'elle (relecture adverse du 3 décembre 2026,
+/// M1). Une boîte à la fois par onglet, et un répit après un refus, comme
+/// pour la réception de fichiers.
+#[tauri::command]
+pub async fn rdp_accord_securite_standard<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    id: u64,
+    anglais: Option<bool>,
+) -> Result<bool, String> {
+    use tauri::Manager as _;
+    let state = app.state::<RdpStore>();
+    let anglais = anglais == Some(true);
+    let q = state
+        .questions_standard
+        .verrou()
+        .get(&id)
+        .cloned()
+        .ok_or("Aucune question de sécurité RDP standard n'est en attente pour ce bureau.")?;
+    let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
+    let fiche = lire_bureaux_bruts()
+        .await
+        .into_iter()
+        .find(|h| fiche_de(h, &q.hote, q.port, &q.utilisateur));
+    let nom = fiche.as_ref().map_or(q.hote.as_str(), |h| h.name.as_str());
+    let question = rdp_standard::boite_question(&q, nom, anglais);
+    let reponse = montrer_boite(&app, &question).await;
+    let decision = match rdp_standard::lire_question(&question, &reponse) {
+        Some(d) => d,
+        // Consenti. Une fiche existe : retenir l'accord, ou non ?
+        None if fiche.is_some() => {
+            let retenir = rdp_standard::boite_retenir(nom, anglais);
+            let reponse = montrer_boite(&app, &retenir).await;
+            rdp_standard::lire_retenir(&retenir, &reponse)
+        }
+        None => rdp_standard::Decision::UneFois,
+    };
+    // La question a reçu sa réponse : elle ne se rejoue pas.
+    state.questions_standard.verrou().remove(&id);
+    if decision == rdp_standard::Decision::Refus {
+        garde.refusee();
+    }
+    retenir_decision(&state, &q, decision, std::time::Instant::now())
 }
 
 #[tauri::command]
@@ -2038,9 +2223,9 @@ mod tests_placement_attributs {
 mod tests_sidecar_factice {
     use super::{
         accorder, lot_en_attente, ouvrir_avec, prendre_lot, rdp_close, rdp_diagnostic,
-        rdp_host_delete, rdp_host_save, rdp_host_set_securite_standard, rdp_ouvrir_dossier,
-        rdp_password_forget, rdp_password_known, rdp_password_move, rdp_password_save, Demande,
-        Options, RdpStore, CONNEXION_ANNULEE,
+        rdp_host_delete, rdp_host_save, rdp_ouvrir_dossier, rdp_password_forget,
+        rdp_password_known, rdp_password_move, rdp_password_save, Demande, Options, RdpStore,
+        CONNEXION_ANNULEE,
     };
     use crate::commands::tests::{app_de_test, with_ssh_config};
     use crate::commands::ChoixLocaux;
@@ -2262,7 +2447,6 @@ mod tests_sidecar_factice {
             vnc: true,
             sans_son: true,
             sans_presse_papiers: true,
-            securite_standard: true,
         };
         d.partage = Some(partage.display().to_string());
         ouvrir_avec(app.handle(), Some(Factice::bin()), d)
@@ -2270,7 +2454,7 @@ mod tests_sidecar_factice {
             .unwrap();
         let argv = f.lire("argv").unwrap();
         let fin = format!(
-            "--sans-nla\n--tls-herite\n--securite-rdp-standard\n--vnc\n--sans-son\n--sans-presse-papiers\n--lecteur\n{}\n",
+            "--sans-nla\n--tls-herite\n--vnc\n--sans-son\n--sans-presse-papiers\n--lecteur\n{}\n",
             partage.display()
         );
         assert!(argv.ends_with(&fin), "{argv}");
@@ -2633,21 +2817,21 @@ mod tests_sidecar_factice {
     }
 
     /// Ticket #212 : l'accord « toujours pour cet hôte » de la sécurité RDP
-    /// standard vaut pour un bureau, pas pour ses voisins, n'en donne aucun
-    /// autre, et tombe dès que la fiche est modifiée : c'est ainsi qu'il se
-    /// retire, et un accord donné pour une adresse ne suit pas vers une autre.
+    /// standard vaut pour les fiches de cette connexion (même hôte, même port,
+    /// même utilisateur, en RDP), pas pour leurs voisines, et n'en donne aucun
+    /// autre.
     #[test]
-    fn l_accord_de_securite_standard_vaut_par_bureau_et_tombe_quand_la_fiche_change() {
+    fn l_accord_de_securite_standard_vaut_par_bureau() {
         let _g = with_ssh_config("");
         let app = app_de_test();
-        let enregistrer = |id: &str, hote: &str| {
+        let enregistrer = |id: &str, hote: &str, utilisateur: &str| {
             rdp_host_save(
                 app.state::<ChoixLocaux>(),
                 Some(id.into()),
                 id.into(),
                 hote.into(),
                 3389,
-                "admin".into(),
+                utilisateur.into(),
                 800,
                 600,
                 None,
@@ -2663,11 +2847,15 @@ mod tests_sidecar_factice {
                 .find(|h| h.id == id)
                 .unwrap()
         };
-        enregistrer("b1", "srv-1");
-        enregistrer("b2", "srv-2");
+        enregistrer("b1", "srv-1", "admin");
+        enregistrer("b2", "srv-2", "admin");
+        enregistrer("b3", "srv-1", "une-autre");
         assert!(!bureau("b1").securite_standard, "refusé par défaut");
 
-        rdp_host_set_securite_standard("b1".into(), true).unwrap();
+        assert_eq!(
+            super::inscrire_securite_standard("srv-1", 3389, "admin", true),
+            Ok(1)
+        );
         let b1 = bureau("b1");
         assert!(b1.securite_standard);
         assert!(
@@ -2675,15 +2863,148 @@ mod tests_sidecar_factice {
             "un accord n'en donne pas un autre"
         );
         assert!(!bureau("b2").securite_standard, "ni à un autre bureau");
-        assert!(rdp_host_set_securite_standard("inconnu".into(), true).is_err());
-
-        // La fiche change d'adresse : l'accord ne suit pas.
-        enregistrer("b1", "un-autre-serveur");
+        assert!(
+            !bureau("b3").securite_standard,
+            "ni au même hôte sous un autre compte"
+        );
+        assert_eq!(
+            super::inscrire_securite_standard("inconnu", 3389, "admin", true),
+            Ok(0)
+        );
+        assert_eq!(
+            super::inscrire_securite_standard("srv-1", 3389, "admin", false),
+            Ok(1)
+        );
         assert!(!bureau("b1").securite_standard);
-        // Et il se retire aussi explicitement.
-        rdp_host_set_securite_standard("b2".into(), true).unwrap();
-        rdp_host_set_securite_standard("b2".into(), false).unwrap();
-        assert!(!bureau("b2").securite_standard);
+    }
+
+    /// Relecture adverse du 3 décembre 2026 (M1). Le processus RDP ne reçoit
+    /// l'accord que de ce côté-ci : après une décision prise dans la boîte
+    /// native, pour l'hôte de la question, et une seule fois. La question
+    /// elle-même naît de l'échec de l'ouverture, pas d'un argument de la page.
+    #[tokio::test]
+    async fn l_accord_ne_passe_au_processus_rdp_qu_apres_la_boite_native_et_une_fois() {
+        use crate::rdp_standard::{Decision, MARQUEUR};
+        use avash::Verrou as _;
+        let _g = with_ssh_config("");
+        let f = Factice::nouveau(&format!(
+            "echo 'Error: {MARQUEUR} Ce serveur ne parle que la sécurité standard.' >&2\nexit 1\n"
+        ));
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        let passe = |argv: &str| {
+            argv.lines()
+                .any(|l| l.starts_with("--securite-rdp-standard"))
+        };
+
+        // Première ouverture : refusée, sans drapeau, et la question est née.
+        let e = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
+            .await
+            .err()
+            .unwrap();
+        assert!(e.contains(MARQUEUR), "{e}");
+        assert!(!passe(&f.lire("argv").unwrap()));
+        let q = state.questions_standard.verrou().get(&1).cloned().unwrap();
+        assert_eq!(
+            (q.hote.as_str(), q.port, q.utilisateur.as_str()),
+            (f.hote.as_str(), 3389, "admin")
+        );
+
+        // Refus dans la boîte : rien n'est retenu, rien ne passe.
+        let t = std::time::Instant::now();
+        assert_eq!(
+            super::retenir_decision(&state, &q, Decision::Refus, t),
+            Ok(false)
+        );
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(2, "p")).await;
+        assert!(!passe(&f.lire("argv").unwrap()));
+
+        // Accord « pour cette fois » : il passe à l'ouverture suivante…
+        assert_eq!(
+            super::retenir_decision(&state, &q, Decision::UneFois, t),
+            Ok(true)
+        );
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(3, "p")).await;
+        let argv = f.lire("argv").unwrap();
+        assert!(
+            argv.lines().any(|l| l == "--securite-rdp-standard"),
+            "{argv}"
+        );
+        // … et une seule fois.
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(4, "p")).await;
+        assert!(
+            !passe(&f.lire("argv").unwrap()),
+            "l'accord a servi deux fois"
+        );
+
+        // Un accord pour cet hôte ne vaut pas pour un autre utilisateur.
+        assert_eq!(
+            super::retenir_decision(&state, &q, Decision::UneFois, t),
+            Ok(true)
+        );
+        let mut autre = f.demande(5, "p");
+        autre.user = "une-autre".into();
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), autre).await;
+        assert!(!passe(&f.lire("argv").unwrap()));
+        // Ni passé son délai.
+        let vieux = t
+            .checked_sub(crate::rdp_standard::VALIDITE * 2)
+            .unwrap_or(t);
+        if vieux != t {
+            state.accords_standard.verrou().clear();
+            assert_eq!(
+                super::retenir_decision(&state, &q, Decision::UneFois, vieux),
+                Ok(true)
+            );
+            let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(6, "p")).await;
+            assert!(!passe(&f.lire("argv").unwrap()), "un accord périmé a servi");
+        }
+    }
+
+    /// L'accord inscrit dans la fiche passe comme accord MÉMORISÉ : le
+    /// processus RDP ne l'honore que sous la clé épinglée.
+    #[tokio::test]
+    async fn l_accord_de_la_fiche_passe_comme_accord_memorise() {
+        let _g = with_ssh_config("");
+        let f = Factice::nouveau(ANNONCE_PUIS_ATTENTE);
+        let app = app_de_test();
+        rdp_host_save(
+            app.state::<ChoixLocaux>(),
+            Some("b1".into()),
+            "b".into(),
+            f.hote.clone(),
+            3389,
+            "admin".into(),
+            800,
+            600,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
+            .await
+            .unwrap();
+        assert!(!f.lire("argv").unwrap().contains("--securite-rdp-standard"));
+        rdp_close(app.state::<RdpStore>(), 1).unwrap();
+        assert_eq!(
+            super::inscrire_securite_standard(&f.hote, 3389, "admin", true),
+            Ok(1)
+        );
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(2, "p"))
+            .await
+            .unwrap();
+        let argv = f.lire("argv").unwrap();
+        assert!(
+            argv.lines()
+                .any(|l| l == "--securite-rdp-standard-memorisee"),
+            "{argv}"
+        );
+        assert!(
+            !argv.lines().any(|l| l == "--securite-rdp-standard"),
+            "{argv}"
+        );
+        rdp_close(app.state::<RdpStore>(), 2).unwrap();
     }
 
     /// Même règle à l'enregistrement de la fiche : désigné, ou inchangé.
