@@ -25,6 +25,7 @@ import { setTitlebar } from "./titre";
 import { notify, notifyErreur } from "./notifications";
 import { openMoveModal } from "./dossiers";
 import { sftp, sftpAppliquerVue } from "./sftp";
+import { rendreBarreSecurite } from "./securite-session";
 import { t } from "./i18n";
 
 // ---------- RDP (bureau distant, via le sidecar avash-rdp) ----------
@@ -302,6 +303,35 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
   if (ouvrir && b.dossier) await invoke("rdp_ouvrir_dossier", { chemin: b.dossier }).catch((e) => notifyErreur(String(e)));
 }
 
+/** Retire de la page ce qu'un onglet SSH pose autour de la zone des sessions
+ *  et qu'un bureau n'a pas : la barre de sécurité (28 px sous le terminal) et
+ *  le panneau SFTP (320 px à droite). À appeler avant de mesurer la zone d'un
+ *  bureau qu'on ouvre.
+ *
+ *  Ticket #213, suite du 3 décembre 2026, relevé dans l'application réelle
+ *  contre xrdp 0.9.21.1 : un bureau ouvert pendant qu'un onglet SSH était actif
+ *  mesurait la zone rognée (911x658 au lieu de 911x686), négociait cette
+ *  taille, puis voyait son conteneur grandir quand `focusRdp` retirait la
+ *  barre. 130 ms après la connexion partait donc une demande de nouvelle
+ *  taille ([5]) que personne n'avait faite. Sur un xrdp, elle tombait sur la
+ *  mire de connexion : écran figé en 0.18.2, session fermée en 0.18.3.
+ *
+ *  Le panneau se referme sans sa transition de largeur, sinon la mesure qui
+ *  suit lirait une largeur intermédiaire. Seule la classe change, pas
+ *  `sftp.open` : le panneau reparaît tel quel au retour sur l'onglet SSH,
+ *  comme dans `sftpAppliquerVue`. */
+function degagerZone(): void {
+  const barre = document.getElementById("barre-securite");
+  if (barre) rendreBarreSecurite(barre, null);
+  const panneau = document.getElementById("sftp-panel");
+  if (panneau?.classList.contains("open")) {
+    panneau.style.transition = "none";
+    panneau.classList.remove("open");
+    void panneau.offsetWidth; // la largeur nulle est posée avant de rendre la transition
+    panneau.style.transition = "";
+  }
+}
+
 /** Décide de la taille à demander au serveur pour un redimensionnement natif du
  *  bureau distant (message [5], Display Control DVC). Rend `[largeur, hauteur]`
  *  bornée (largeur paire, 200..8192) ou `null` s'il n'y a rien à faire.
@@ -404,6 +434,8 @@ export async function openRdp(cible: RdpTarget) {
 
   // Résolution = taille de la zone disponible d'Avash (adaptatif), sauf si
   // une taille précise est imposée. RDP : largeur paire, bornes 200..8192.
+  // La zone se mesure telle que ce bureau l'occupera : voir `degagerZone`.
+  degagerZone();
   const area = $("terminal").getBoundingClientRect();
   const even = (n: number) => n - (n % 2);
   // Mutables : au redimensionnement natif, le serveur renvoie la vraie taille
@@ -689,7 +721,18 @@ export async function openRdp(cible: RdpTarget) {
   detacherDpr = () => mqDpr?.removeEventListener("change", surChangementDpr);
   rdpSessions.get(id)!.ro = ro;
   rdpSessions.get(id)!.detachRect = detachRect;
-  rdpSessions.get(id)!.syncSize = sendResize;
+  // Par le même délai que le ResizeObserver, jamais sur-le-champ :
+  // `appliquerVue` appelle `syncSize` au changement d'onglet AVANT que la
+  // barre de sécurité de l'onglet SSH quitté soit retirée (`setTitlebar`) et
+  // pendant que le panneau SFTP se referme. Mesuré tout de suite, le conteneur
+  // faisait 28 px de moins : le bureau demandait 910x658, puis 910x686 une
+  // seconde plus tard, deux renégociations à chaque retour d'un onglet SSH
+  // (ticket #213, suite du 3 décembre 2026 ; contre un xrdp, la 0.18.2 y
+  // restait figée). Après le délai, la page est posée et la mesure est juste.
+  rdpSessions.get(id)!.syncSize = () => {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(sendResize, 400);
+  };
 
   // Bureau reçu via WebSocket local BINAIRE (ArrayBuffer natif : ni base64 ni
   // JSON — débit maximal, même en 3440×1440).
