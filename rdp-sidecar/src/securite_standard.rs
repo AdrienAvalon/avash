@@ -74,7 +74,9 @@ fn refus<T>(message: impl Into<String>) -> Result<T, Refus> {
 /// §17.1). Écrit ici plutôt que repris du paquet ironrdp-pdu porté, où il est
 /// privé, alloue à chaque appel et panique sur une clé vide. Vérifié contre
 /// les vecteurs de la RFC 6229.
-#[derive(Clone)]
+///
+/// La table vaut la clé : elle est effacée à la libération.
+#[derive(Clone, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct Rc4 {
     i: u8,
     j: u8,
@@ -133,8 +135,9 @@ pub const PAQUETS_PAR_CLE: u32 = 4096;
 const PAD1: [u8; 40] = [0x36; 40];
 const PAD2: [u8; 48] = [0x5C; 48];
 
-/// Les trois clés de 128 bits tirées des deux aléas.
-#[derive(Clone, PartialEq, Eq)]
+/// Les trois clés de 128 bits tirées des deux aléas. Effacées de la mémoire
+/// à la libération (relecture adverse du 3 décembre 2026, M5).
+#[derive(Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct Cles {
     /// Clé de signature, commune aux deux sens.
     pub mac: [u8; 16],
@@ -184,11 +187,22 @@ fn trois_hachages(
 #[must_use]
 pub fn deriver_cles(alea_client: &[u8; TAILLE_ALEA], alea_serveur: &[u8; TAILLE_ALEA]) -> Cles {
     // PreMasterSecret = First192Bits(ClientRandom) + First192Bits(ServerRandom)
-    let mut premaitre = [0u8; 48];
+    // Les secrets intermédiaires sont effacés en sortant d'ici.
+    let mut premaitre = zeroize::Zeroizing::new([0u8; 48]);
     premaitre[..24].copy_from_slice(&alea_client[..24]);
     premaitre[24..].copy_from_slice(&alea_serveur[..24]);
-    let maitre = trois_hachages(&premaitre, [b"A", b"BB", b"CCC"], alea_client, alea_serveur);
-    let bloc = trois_hachages(&maitre, [b"X", b"YY", b"ZZZ"], alea_client, alea_serveur);
+    let maitre = zeroize::Zeroizing::new(trois_hachages(
+        &premaitre[..],
+        [b"A", b"BB", b"CCC"],
+        alea_client,
+        alea_serveur,
+    ));
+    let bloc = zeroize::Zeroizing::new(trois_hachages(
+        &maitre[..],
+        [b"X", b"YY", b"ZZZ"],
+        alea_client,
+        alea_serveur,
+    ));
     // FinalHash(K) = MD5(K + ClientRandom + ServerRandom)
     let finale = |k: &[u8]| -> [u8; 16] {
         Md5::new()
@@ -261,8 +275,9 @@ pub fn renouveler_cle(initiale: &[u8; 16], courante: &[u8; 16]) -> [u8; 16] {
     cle
 }
 
-/// Un sens de circulation : sa clé, sa table RC4 et ses compteurs.
-#[derive(Clone)]
+/// Un sens de circulation : sa clé, sa table RC4 et ses compteurs. Effacé
+/// à la libération.
+#[derive(Clone, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct Sens {
     initiale: [u8; 16],
     courante: [u8; 16],
@@ -668,7 +683,9 @@ struct Annonce {
     canal_messages: Option<u16>,
 }
 
-/// Session chiffrée établie.
+/// Session chiffrée établie. La clé de signature et les deux sens sont
+/// effacés à la libération.
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 struct Actif {
     cle_mac: [u8; 16],
     emission: Sens,
@@ -702,9 +719,15 @@ pub type Epinglage = Box<dyn FnMut(&CleRsa) -> Result<(), String> + Send + Sync>
 /// La machine d'états qui chiffre ce qu'IronRDP émet et déchiffre ce que le
 /// serveur envoie. Elle reçoit des PDU entiers (voir `longueur_pdu`) et
 /// n'effectue aucune entrée-sortie.
+///
+/// L'aléa client, dont dérivent toutes les clés, est effacé à la libération ;
+/// l'état d'une session établie (`Actif`) l'est de son côté.
+#[derive(zeroize::ZeroizeOnDrop)]
 pub struct Transcodeur {
+    #[zeroize(skip)]
     etat: Etat,
     alea_client: [u8; TAILLE_ALEA],
+    #[zeroize(skip)]
     epinglage: Epinglage,
 }
 
@@ -1702,6 +1725,55 @@ mod tests {
             }
         }
         assert_eq!(sens.total(), 4098);
+    }
+
+    /// Relecture adverse du 3 décembre 2026 (M5). Les clés de session, la
+    /// table RC4 (qui les vaut), l'état de chaque sens et le transcodeur, qui
+    /// tient l'aléa client, sont effacés de la mémoire à leur libération.
+    /// La sonde dit si le type porte `ZeroizeOnDrop` ; l'effacement lui-même
+    /// se vérifie sur les valeurs.
+    #[test]
+    fn les_cles_de_session_et_l_etat_rc4_sont_effaces_a_la_liberation() {
+        use std::marker::PhantomData;
+        struct Sonde<T>(PhantomData<T>);
+        // Repli de la sonde : il ne sert que pour un type SANS effacement,
+        // c'est-à-dire quand ce test doit rougir.
+        #[allow(dead_code)]
+        trait SansEffacement {
+            fn efface(&self) -> bool {
+                false
+            }
+        }
+        impl<T> SansEffacement for Sonde<T> {}
+        impl<T: zeroize::ZeroizeOnDrop> Sonde<T> {
+            fn efface(&self) -> bool {
+                true
+            }
+        }
+        assert!(Sonde::<Cles>(PhantomData).efface(), "Cles");
+        assert!(Sonde::<Rc4>(PhantomData).efface(), "Rc4");
+        assert!(Sonde::<Sens>(PhantomData).efface(), "Sens");
+        assert!(Sonde::<Transcodeur>(PhantomData).efface(), "Transcodeur");
+        assert!(Sonde::<Actif>(PhantomData).efface(), "session établie");
+
+        // Et l'effacement efface : clés, table RC4, état d'un sens.
+        use zeroize::Zeroize as _;
+        let (c, s) = aleas();
+        let mut cles = deriver_cles(&c, &s);
+        let mut sens = Sens::nouveau(cles.chiffrement);
+        let mut rc4 = Rc4::nouveau(&cles.mac);
+        cles.zeroize();
+        assert_eq!(
+            (cles.mac, cles.chiffrement, cles.dechiffrement),
+            ([0; 16], [0; 16], [0; 16])
+        );
+        sens.zeroize();
+        assert_eq!(
+            (sens.initiale, sens.courante, sens.rc4.s),
+            ([0; 16], [0; 16], [0; 256])
+        );
+        rc4.zeroize();
+        assert_eq!(rc4.s, [0; 256]);
     }
 
     // ---- certificats ----
