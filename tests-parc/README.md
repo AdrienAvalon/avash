@@ -22,7 +22,7 @@ vivaient : le dialogue réel avec un serveur RDP.
 ## Usage
 
     scripts/parc-rdp.sh up tous        # XFCE (3390), GNOME (3391), sshd (2222)
-    scripts/conformite.sh tous         # les cinq contrôles
+    scripts/conformite.sh tous         # tous les contrôles
     scripts/parc-rdp.sh down           # nettoie
 
 Sur un poste, le parc publie ses ports sur `PARC_HOTE` (`127.0.0.1` par
@@ -52,7 +52,7 @@ Ou intégré à la vérification complète :
 | Conteneur | Port | Ce qu'il joue |
 |---|---|---|
 | `xfce` | 3390 | xrdp + XFCE, refuse NLA — le cas SLED-15 |
-| `gnome` | 3391 | xrdp + GNOME, autre toolkit donc autre rendu |
+| `gnome` | 3391 | xrdp + une vraie session GNOME (systemd, logind, gnome-shell sur Xorg), autre toolkit donc autre rendu |
 | `ssh` | 2222 | sshd qui **refuse** `password` et n'accepte que `keyboard-interactive`, et sert aussi SFTP |
 
 Le serveur SSH mérite un mot : c'est le comportement d'un hôte joint à un
@@ -84,9 +84,17 @@ n'apparaît que lorsque le serveur complète ses tuiles à un multiple de quatre
    contrôle ne fixe pas de seuil en octets, qui serait fragile : il vérifie
    qu'une trame porte *plusieurs* rectangles. Un retour à l'union englobante
    donnerait exactement autant de rectangles que de trames.
-5. **Le repli SSH clavier-interactif aboutit**, contre un serveur qui refuse la
+5. **Le bureau se rafraîchit, y compris après un changement de taille**, via
+   `rafraichissement.py`. Le contrôle ouvre la session (les autres s'arrêtent
+   à la mire de connexion de xrdp), fait écrire l'heure dans un terminal,
+   demande une autre taille comme le fait l'interface, puis exige que la
+   nouvelle taille soit annoncée, que le bureau soit repeint en entier et que
+   l'image change encore pendant vingt secondes. Ticket #213 : sur xrdp
+   0.9.21, l'écran restait figé « sauf pour certains menus » dès que la
+   fenêtre changeait de taille.
+6. **Le repli SSH clavier-interactif aboutit**, contre un serveur qui refuse la
    méthode `password`.
-6. **SFTP fait l'aller-retour à l'octet près** — dépôt, relecture, comparaison,
+7. **SFTP fait l'aller-retour à l'octet près** — dépôt, relecture, comparaison,
    effacement, puis vérification que le fichier effacé ne se télécharge plus.
    Les tests d'intégration parlent à un serveur monté en mémoire, c'est-à-dire à
    notre propre compréhension du protocole ; ici, c'est un vrai OpenSSH.
