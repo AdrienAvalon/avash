@@ -214,6 +214,7 @@ dependencies = [
  "vnc-rs",
  "windows-sys 0.61.2",
  "x509-cert 0.3.1",
+ "zeroize",
 ]
 
 [[package]]

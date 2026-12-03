@@ -70,6 +70,10 @@ sha2 = "0.11"
 md-5 = "0.11"
 sha1 = "0.11"
 num-bigint = "0.4"
+# Les clés de session, l'aléa client et la table RC4 de ce même mode sont
+# effacés de la mémoire à la libération (relecture adverse du 3 décembre 2026,
+# M5). Déjà dans l'arbre, par rustls et sspi.
+zeroize = { version = "1", features = ["derive"] }
 dirs = "7"
 # Client VNC (RFB 3.8, ZRLE, CopyRect, Raw) : copie portée, voir vendor/README.md.
 vnc-rs = "0.5.3"
