@@ -13,27 +13,41 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   Elle n'authentifie pas le serveur et chiffre en RC4 : quelqu'un placé sur
   le réseau peut lire le mot de passe et toute la session. Ce qu'Avash fait
   pour qu'elle ne serve que là où elle est inévitable :
-  - **refus par défaut**, et un accord distinct de « sans NLA » et de « TLS
-    hérité » : aucun des trois n'en donne un autre ;
+  - **refus par défaut, et une boîte native** : la page peut demander la
+    question, pas y répondre, et aucun script de la webview ne peut passer
+    l'accord ni l'inscrire dans une fiche. Seul un clic explicite consent ;
+    Entrée, Échap et la fermeture de la fenêtre renoncent. Cet accord est
+    distinct de « sans NLA » et de « TLS hérité » ;
   - **jamais d'abaissement** : l'offre initiale reste NLA (ou TLS). Avant de
     poser la question, puis avant chaque connexion sous un accord mémorisé,
     le processus RDP vérifie que le serveur retient cette sécurité même
     quand TLS lui est offert. Un serveur qui sait faire TLS ou NLA est
     rejoint ainsi, accord ou non ;
-  - **clé du serveur épinglée** au premier contact, comme un certificat TLS,
-    et sous la même entrée de `rdp_known_hosts` : une clé différente est
-    refusée, et un serveur déjà rejoint en TLS ne peut pas être rejoint en
-    RC4 par quelqu'un qui falsifierait sa négociation ;
+  - **un hôte connu en TLS n'est jamais rejoint en RC4** : s'il se dit
+    soudain « standard seule », la connexion est refusée sans que la
+    question soit posée, et le message demande de vérifier le serveur avant
+    de toucher au fichier de confiance ;
+  - **clé du serveur épinglée**, sous un préfixe `rsa:` qui la distingue
+    d'un certificat TLS dans `rdp_known_hosts` ; une clé différente est
+    refusée. L'accord porte sur la clé que la boîte a lue ; un accord
+    mémorisé ne vaut que sous une épingle qui concorde, sinon la question
+    est reposée ; « toujours pour cet hôte » ne s'inscrit qu'une fois la
+    session ouverte ;
+  - **une clé RSA de moins de 1024 bits se dit** : la boîte prévient que le
+    trafic enregistré pourra être déchiffré plus tard, et que l'épinglage
+    n'y change rien ;
   - **RC4 à 128 bits seulement** : les variantes à 40 et 56 bits, l'absence
     de chiffrement, le niveau où le serveur ne chiffre pas ce qu'il envoie
-    et la variante FIPS (3DES, non éprouvée) sont refusés avec le réglage à
-    changer ;
+    et la variante FIPS (3DES, non éprouvée) sont refusés, avant toute
+    question, avec le réglage à changer ;
   - en session, **toute donnée en clair ou mal signée ferme la connexion**
-    (seul l'échange de licence du début est admis en clair) ;
+    (seul l'échange de licence du début est admis en clair), et une
+    redirection de serveur est refusée ; les clés de session sont effacées
+    de la mémoire à la fermeture ;
   - la marque **RC4** sur l'onglet vient du processus RDP, d'après le
     transport réellement monté, pas de l'option demandée.
 
-  Modifier la fiche d'un bureau retire son accord. Voir `SECURITY.md`,
+  L'accord se voit et se retire dans la fiche du bureau. Voir `SECURITY.md`,
   « Sécurité RDP standard ».
 
 ### Ajouté
@@ -46,10 +60,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   (`Cannot read private key file /etc/xrdp/key.pem: Permission denied` dans
   son journal) : TLS n'y démarre jamais, quoi qu'on lui offre. Avash parle
   désormais cette sécurité (MS-RDPBCGR §5.3 : échange de clé RSA, RC4 à
-  128 bits), comme un mode dégradé et sur votre accord seulement. La boîte
-  dit ce que cela coûte et propose **« Continuer pour cette fois »** ou
-  **« Toujours pour cet hôte »** (bureau enregistré) ; « Annuler » reste la
-  réponse d'un Entrée réflexe. L'onglet d'une telle session porte la marque
+  128 bits), comme un mode dégradé et sur votre accord seulement. Une boîte
+  native dit ce que cela coûte ; **« Se connecter quand même »** y demande un
+  clic, et pour un bureau enregistré une seconde boîte propose **« Toujours
+  pour cet hôte »**, qui se retire ensuite dans sa fiche. L'onglet d'une telle session porte la marque
   **RC4** tant qu'elle vit. Le message rappelle le vrai remède, côté
   serveur : `adduser xrdp ssl-cert` puis redémarrer xrdp, ou sortir de
   `security_layer=rdp`.
@@ -57,7 +71,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   (`scripts/parc-rdp.sh up standard`), dont le cas signalé reproduit tel quel
   (Debian 12, xrdp 0.9.21.1, clé privée illisible). `conformite.sh standard`
   vérifie le refus par défaut, la connexion sur consentement, l'épinglage de
-  la clé du serveur, le refus de RC4 à 40 bits, et que la session survit au
+  la clé du serveur, le refus sans question d'un hôte connu en TLS, l'accord
+  mémorisé lié à l'épingle, le refus de RC4 à 40 bits, et que la session survit au
   renouvellement des clés dans les deux sens ; `conformite.sh xfce` vérifie
   qu'un serveur capable de TLS n'est jamais abaissé.
 - **Cible de fuzzing `securite_standard`** : le certificat du serveur (deux
