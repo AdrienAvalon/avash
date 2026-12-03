@@ -1016,6 +1016,31 @@ mod tests_configuration {
         }
     }
 
+    /// Ticket #213, 3 décembre 2026 : sur un xrdp 0.9.21 (Debian 12, bureau
+    /// GNOME), l'écran restait figé dès que la fenêtre d'Avash changeait de
+    /// taille, sauf là où le bureau repeignait (un menu, une boîte de
+    /// dialogue). xrdp tient un client dont le `clientBuild` ne dépasse pas
+    /// 419 pour incapable de changer de définition (`libxrdp_reset`,
+    /// « older client can't resize ») : à une demande Display Control, il
+    /// redimensionne quand même sa session et son serveur X, mais n'envoie ni
+    /// Deactivate All ni Demand Active. Le client garde alors l'ancienne
+    /// image, à l'ancienne taille, et n'y reçoit plus que les zones qui
+    /// changent, dessinées aux coordonnées du nouveau bureau. Avash annonçait
+    /// 0. mstsc annonce le numéro de build de Windows, d'où son bon
+    /// fonctionnement contre le même serveur.
+    #[test]
+    fn le_build_annonce_laisse_xrdp_changer_de_definition() {
+        /// Le seuil de `libxrdp_reset` et de `server_reset` (xrdp 0.9.21).
+        const SEUIL_XRDP: u32 = 419;
+        let a = parse_args_de(&["--host", "x", "-u", "u"], "p").unwrap();
+        let c = build_config(&a, None);
+        assert!(
+            c.client_build > SEUIL_XRDP,
+            "clientBuild annoncé : {} ; xrdp redimensionnerait sans le dire",
+            c.client_build
+        );
+    }
+
     /// Après une redirection, ce sont les identifiants du serveur — engendrés
     /// pour l'occasion — qui partent, et le jeton de routage est replacé dans
     /// la requête X.224. Sans quoi GNOME Remote Desktop renvoie à l'accueil,

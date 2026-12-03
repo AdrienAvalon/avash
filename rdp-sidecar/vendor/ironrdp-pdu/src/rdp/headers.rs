@@ -803,3 +803,35 @@ impl Encode for ServerDeactivateAll {
         Self::FIXED_PART_SIZE
     }
 }
+
+#[cfg(test)]
+mod tests_deactivate_all_court {
+    use ironrdp_core::decode;
+
+    use super::{ShareControlHeader, ShareControlPdu};
+
+    /// Ticket #213 d'Avash, 3 décembre 2026. Octets relevés sur un xrdp
+    /// 0.9.21.1 (Debian 12) au moment où il accepte un changement de
+    /// définition : son Deactivate All s'arrête après `pduSource`, sans
+    /// `shareId` ni descripteur de source (`xrdp_rdp_send_deactivate` porte
+    /// le commentaire « why are all the fields missing »). mstsc et FreeRDP
+    /// l'acceptent. L'exiger complet fermait la session au premier
+    /// redimensionnement de la fenêtre.
+    #[test]
+    fn le_deactivate_all_de_xrdp_tient_en_six_octets() {
+        let releve = [0x06, 0x00, 0x16, 0x00, 0xef, 0x03];
+        let pdu: ShareControlHeader = decode(&releve).expect("Deactivate All court refusé");
+        assert!(matches!(pdu.share_control_pdu, ShareControlPdu::ServerDeactivateAll(_)));
+        assert_eq!(pdu.pdu_source, 0x03ef);
+        assert_eq!(pdu.share_id, 0, "aucun shareId sur le fil : zéro par convention");
+    }
+
+    /// La tolérance ne vaut que pour le Deactivate All : un autre PDU de
+    /// partage tronqué avant son `shareId` reste une erreur.
+    #[test]
+    fn un_autre_pdu_tronque_avant_le_share_id_reste_refuse() {
+        // Même en-tête, type Data (7) au lieu de Deactivate All (6).
+        let tronque = [0x06, 0x00, 0x17, 0x00, 0xef, 0x03];
+        assert!(decode::<ShareControlHeader>(&tronque).is_err());
+    }
+}
