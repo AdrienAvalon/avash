@@ -810,6 +810,49 @@ const SHELLS_WINDOWS = {
   },
 };
 
+/** L'invite de PowerShell ou de cmd.exe, seule sur sa ligne (`PS C:\Windows>`,
+ *  `C:\Windows>`). */
+const INVITE_WINDOWS = /^(PS )?[A-Za-z]:\\[^>]*>$/;
+
+/** Attend que le shell Windows ait rendu la main après une ligne tapée à
+ *  partir du caractère `depuis` de la sortie : la dernière ligne affichée
+ *  est une invite seule, venue après l'écho de la ligne, et plus rien
+ *  n'arrive. Rend le temps attendu, en millisecondes.
+ *
+ *  Ticket #181 : ce scénario attendait « la sortie a grandi de plus que la
+ *  ligne tapée, puis ne bouge plus pendant 800 ms » (attendreNouvelleInvite).
+ *  Or l'écho coloré de PSReadLine dépasse à lui seul la longueur de la
+ *  ligne : l'attente n'exigeait rien de la commande elle-même, et tout
+ *  silence de 800 ms avant sa réponse passait pour le calme. Après la faute
+ *  `ehco …`, la ligne suivante (`echo juste-…`, puis Entrée) pouvait donc
+ *  partir avant l'erreur et l'invite. La première ligne affichée après cette
+ *  Entrée est alors l'erreur de la commande précédente, pas l'écho : le
+ *  repérage des secrets, fermé par défaut, range la commande dans « Secrets
+ *  saisis » (règle 3 de secrets_terminal.rs, faux positif voulu d'une saisie
+ *  en avance sur son écho), et elle sort de la doc client. Sept échecs du 2
+ *  au 3 décembre 2026, tous sur cette commande, sous PowerShell seulement
+ *  (cmd.exe répond aussitôt à une commande inconnue ; PowerShell 5.1 la
+ *  cherche d'abord dans les modules du poste, nombreux sur un exécuteur de
+ *  GitHub). Les temps rendus ici, écrits dans le journal de la chaîne,
+ *  disent combien de temps chaque invite a mis. */
+async function attendreInviteWindows(depuis, quoi) {
+  const debut = Date.now();
+  let avant = -1;
+  try {
+    await browser.waitUntil(async () => {
+      const n = await browser.execute(() => (window.__sortiePty ?? "").length);
+      const calme = n === avant;
+      avant = n;
+      if (!calme) return false;
+      const lignes = (await lignesAffichees(depuis)).filter((l) => l !== "");
+      return lignes.length > 1 && INVITE_WINDOWS.test(lignes.at(-1));
+    }, { timeout: 30000, interval: 400 });
+  } catch {
+    throw new Error(`« ${quoi} » : l'invite n'est pas revenue ; le terminal montre : ${JSON.stringify((await lignesAffichees(depuis)).slice(-8))}`);
+  }
+  return Date.now() - debut;
+}
+
 describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
   afterEach(async () => {
     for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
@@ -838,14 +881,30 @@ describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
         poserShellWindows(avant);
       }
       await attendreShellCalme();
-      await commande("echo pret", "pret");
+      const debutSortie = await browser.execute(() => (window.__sortiePty ?? "").length);
+      // Chaque ligne attend que le shell ait rendu la main avant la
+      // suivante (attendreInviteWindows) ; `attendu`, quand la commande
+      // affiche un résultat connu, est vérifié d'abord. Les temps relevés
+      // sont écrits dans le journal de la chaîne, échec ou non.
+      const attentes = [];
+      const ligne = async (l, attendu) => {
+        const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
+        if (attendu === undefined) {
+          await taperSansDoublon(l);
+          await browser.keys("Enter");
+        } else {
+          await commande(l, attendu);
+        }
+        attentes.push(`${l} : ${await attendreInviteWindows(depuis, l)} ms`);
+      };
+      await ligne("echo pret", "pret");
       const maison = marqueur("maison");
-      await commande(`echo ${maison}`, maison);
-      await lignesEtAttendre(s.liste.lignes);
-      await lignesEtAttendre([s.trente]);
+      await ligne(`echo ${maison}`, maison);
+      for (const l of s.liste.lignes) await ligne(l);
+      await ligne(s.trente);
       const juste = marqueur("juste");
-      await lignesEtAttendre([`ehco ${juste}`]);
-      await commande(`echo ${juste}`, juste);
+      await ligne(`ehco ${juste}`);
+      await ligne(`echo ${juste}`, juste);
       const temoin = marqueur("Temoin-Mdp");
       const avantInvite = await browser.execute(() => (window.__sortiePty ?? "").length);
       await taperSansDoublon(s.lire);
@@ -855,22 +914,27 @@ describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
       await browser.pause(300);
       await taperSansDoublon(temoin);
       await browser.keys("Enter");
-      await commande("echo fin", "fin");
+      attentes.push(`mot de passe : ${await attendreInviteWindows(avantInvite, "le mot de passe")} ms`);
+      await ligne("echo fin", "fin");
+      console.log(`${shell} : invite revenue après ${attentes.join(" ; ")}`);
+      // Ce que le terminal a reçu pendant ce scénario, pour qu'un échec
+      // dise l'ordre réel des écritures (ticket #181).
+      const sortieBrute = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).slice(-20000), debutSortie);
+      const constatTerminal = `attentes : ${attentes.join(" ; ")} ; sortie brute : ${JSON.stringify(sortieBrute)}`;
       await fermerOngletActif({ vivant: true });
 
       const { procedure, client } = await genererDocuments(["procedure", "client"]);
-      const dire = (quoi) => `${shell} : ${quoi}\n${procedure}`;
+      const dire = (quoi) => `${shell} : ${quoi}\n${procedure}\n${constatTerminal}`;
       let depuis = 0;
       for (const c of [`echo ${maison}`, "cd C:\\Windows", s.liste.commande, s.trente, `ehco ${juste}`, `echo ${juste}`, s.lire.trimEnd(), "echo fin"]) {
         const i = procedure.indexOf("```sh\n" + c + "\n```", depuis);
         if (i < 0) throw new Error(dire(`« ${c} » absente ou déplacée`));
         depuis = i;
       }
-      const sortieBrute = await browser.execute(() => (window.__sortiePty ?? "").slice(-20000));
       const egal = (c, voulu) => {
         const lu = sortieDe(procedure, c) ?? [];
         if (JSON.stringify(lu) !== JSON.stringify(voulu)) {
-          throw new Error(dire(`sortie de « ${c} » : ${JSON.stringify(lu)} au lieu de ${JSON.stringify(voulu)} ; sortie brute : ${JSON.stringify(sortieBrute)}`));
+          throw new Error(dire(`sortie de « ${c} » : ${JSON.stringify(lu)} au lieu de ${JSON.stringify(voulu)}`));
         }
       };
       egal(`echo ${maison}`, [maison]);
@@ -884,7 +948,7 @@ describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
       // commandes sous Windows (ConPTY repeint la ligne par positionnement,
       // le repérage les prenait pour des mots de passe). Elle les garde.
       for (const c of [`echo ${maison}`, s.trente, `echo ${juste}`, "echo fin"]) {
-        if (!client.includes("```sh\n" + c + "\n```")) throw new Error(`${shell} : « ${c} » absente de la doc client\n${client}`);
+        if (!client.includes("```sh\n" + c + "\n```")) throw new Error(`${shell} : « ${c} » absente de la doc client\n${client}\n${constatTerminal}`);
       }
     });
   }
