@@ -658,7 +658,12 @@ pub(crate) async fn devant_un_serveur_standard(a: &Args) -> Result<Suite> {
         Epingle::Rsa(_) if a.securite_rdp_standard || a.securite_rdp_standard_memorisee => {
             return Ok(Suite::Standard);
         }
-        Epingle::Aucune if a.securite_rdp_standard => return Ok(Suite::Standard),
+        // Un premier contact demande un accord donné à l'instant ET la clé
+        // sur laquelle il porte : sans elle, l'accord épinglerait n'importe
+        // quelle clé (relecture du 3 décembre 2026, N5). On redemande.
+        Epingle::Aucune if a.securite_rdp_standard && a.cle_rdp_standard.is_some() => {
+            return Ok(Suite::Standard);
+        }
         Epingle::Rsa(e) => Some(e),
         Epingle::Aucune => None,
     };
@@ -810,6 +815,9 @@ fn epingler_cle_rsa(
         // L'accord vient d'être donné, mais sur une clé que la boîte a
         // montrée : si le serveur en présente une autre maintenant, ce n'est
         // pas à elle que l'utilisateur a consenti.
+        // Accord donné sans qu'aucune clé ait été montrée : il ne porte sur
+        // rien, on repose la question (N5).
+        Epingle::Aucune if premier_contact && accordee.is_none() => Err(message_standard_seule()),
         Epingle::Aucune if premier_contact && accordee.is_some_and(|a| a != presentee) => {
             Err(format!(
                 "La clé RSA que {cle} présente n'est pas celle sur laquelle portait votre \
@@ -1469,6 +1477,15 @@ mod tests_securite_standard {
         (port, tache)
     }
 
+    /// Un accord donné à l'instant, sur la clé que la boîte a montrée.
+    fn accord_frais(port: &str, graine: &[u8]) -> crate::args::Args {
+        let montree = super::empreinte_rsa(&rsa(graine));
+        arguments(
+            port,
+            &["--securite-rdp-standard", "--cle-rdp-standard", &montree],
+        )
+    }
+
     /// Une clé RSA de fantaisie, distincte par sa graine : l'épinglage ne
     /// regarde que son empreinte.
     fn rsa(graine: &[u8]) -> crate::securite_standard::CleRsa {
@@ -1528,7 +1545,7 @@ mod tests_securite_standard {
         );
         // Avec l'accord donné à l'instant, plus rien à sonder : on se connecte.
         let (port, tache) = serveur_scripte(vec![Jeu::Selection(0)]).await;
-        let frais = arguments(&port, &["--securite-rdp-standard"]);
+        let frais = accord_frais(&port, b"cle du serveur");
         assert_eq!(
             devant_un_serveur_standard(&frais).await.unwrap(),
             Suite::Standard
@@ -1619,7 +1636,7 @@ mod tests_securite_standard {
     #[test]
     fn une_cle_rsa_s_epingle_sous_un_prefixe_qui_la_distingue_de_tls() {
         let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-prefixe");
-        let a = arguments("3391", &["--securite-rdp-standard"]);
+        let a = accord_frais("3391", b"cle du serveur");
         epinglage_standard(&a)(&rsa(b"cle du serveur")).unwrap();
         let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();
         let (hote, empreinte) = contenu.trim_end().split_once(' ').unwrap();
@@ -1658,7 +1675,7 @@ mod tests_securite_standard {
             "une clé a été épinglée sous un accord mémorisé"
         );
         // Un accord donné à l'instant épingle au premier contact…
-        let frais = arguments(&port, &["--securite-rdp-standard"]);
+        let frais = accord_frais(&port, b"cle du serveur");
         epinglage_standard(&frais)(&rsa(b"cle du serveur")).unwrap();
         let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();
         // … et l'accord mémorisé vaut alors, pour cette clé seulement.
@@ -1813,13 +1830,38 @@ mod tests_securite_standard {
         assert_eq!(contenu, format!("127.0.0.1:3391 {attendue}\n"));
     }
 
+    /// Relecture du 3 décembre 2026 (N5). Un accord donné sans qu'aucune clé
+    /// ait été montrée (`--securite-rdp-standard` seul) épinglait la première
+    /// clé venue : il suffisait d'un marqueur sans jetons de clé pour que
+    /// l'accord porte sur n'importe quoi. Sans `--cle-rdp-standard`, aucun
+    /// premier contact : la question est reposée, clé lue.
+    #[tokio::test]
+    async fn un_accord_sans_cle_montree_n_autorise_aucun_premier_contact() {
+        let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-sans-cle");
+        let (port, tache) =
+            serveur_scripte(vec![Jeu::Selection(0), Jeu::Mcs(reponse_mcs_512())]).await;
+        let a = arguments(&port, &["--securite-rdp-standard"]);
+        let suite = devant_un_serveur_standard(&a).await.unwrap();
+        assert!(
+            matches!(&suite, Suite::Refuser(m) if m.starts_with(MARQUEUR) && m.contains(" cle=512 ")),
+            "accord sans clé : la question doit être reposée, clé lue : {suite:?}"
+        );
+        assert_eq!(tache.await.unwrap(), 2);
+        let refus = epinglage_standard(&a)(&rsa(b"cle venue d'on ne sait ou")).unwrap_err();
+        assert!(refus.contains(MARQUEUR), "{refus}");
+        assert!(
+            !bac.fichier_de_confiance().exists(),
+            "une clé a été épinglée sans que l'accord porte sur elle"
+        );
+    }
+
     /// Le câblage de l'épinglage : la clé du serveur est mémorisée sous
     /// « hôte:port », reconnue ensuite, et une autre clé est refusée sans
     /// rien réécrire.
     #[test]
     fn l_epinglage_standard_memorise_sous_hote_port_et_refuse_une_autre_cle() {
         let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-epinglage");
-        let a = arguments("3391", &["--securite-rdp-standard"]);
+        let a = accord_frais("3391", b"cle du serveur");
         let mut epingler = epinglage_standard(&a);
         epingler(&rsa(b"cle du serveur")).unwrap();
         let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();

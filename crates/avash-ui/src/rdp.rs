@@ -1825,6 +1825,11 @@ pub(crate) fn retenir_decision(
     decision: rdp_standard::Decision,
     maintenant: std::time::Instant,
 ) -> bool {
+    // Un accord ne se retient que lié à une clé (N5) : sans empreinte, rien.
+    if rdp_standard::posable(q).is_err() {
+        state.accords_standard.verrou().remove(&q.cle());
+        return false;
+    }
     let toujours = match decision {
         rdp_standard::Decision::Refus => {
             state.accords_standard.verrou().remove(&q.cle());
@@ -1874,6 +1879,8 @@ pub async fn rdp_accord_securite_standard<R: tauri::Runtime>(
         .get(&id)
         .cloned()
         .ok_or("Aucune question de sécurité RDP standard n'est en attente pour ce bureau.")?;
+    // Pas de boîte sans la clé sur laquelle l'accord portera (N5).
+    rdp_standard::posable(&q)?;
     let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
     let fiche = lire_bureaux_bruts()
         .await
@@ -2321,6 +2328,11 @@ mod tests_sidecar_factice {
     use tauri::Manager as _;
 
     static SUITE: AtomicU64 = AtomicU64::new(0);
+
+    /// L'empreinte de clé que le processus RDP factice dit avoir lue : la
+    /// question et l'accord de sécurité RDP standard portent sur elle.
+    const CLE_MONTREE: &str =
+        "rsa:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 
     /// Annonce un port et un jeton après avoir lu le mot de passe, écrit une
     /// erreur, puis attend (remplacé par `sleep` : tuer le shell tue l'attente).
@@ -3100,7 +3112,7 @@ mod tests_sidecar_factice {
         use avash::Verrou as _;
         let _g = with_ssh_config("");
         let f = Factice::nouveau(&format!(
-            "IFS= read -r mdp\necho 'Error: {MARQUEUR} Ce serveur ne parle que la sécurité standard.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} cle=2048 empreinte={CLE_MONTREE} Ce serveur ne parle que la sécurité standard.' >&2\nexit 1\n"
         ));
         let app = app_de_test();
         let state = app.state::<RdpStore>();
@@ -3137,8 +3149,10 @@ mod tests_sidecar_factice {
             "{argv}"
         );
         assert!(
-            !argv.contains("--cle-rdp-standard"),
-            "aucune clé lue : aucune clé passée"
+            argv.contains(&format!(
+                "--securite-rdp-standard\n--cle-rdp-standard\n{CLE_MONTREE}\n"
+            )),
+            "l'accord porte sur la clé montrée : {argv}"
         );
         // … et une seule fois.
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(4, "p")).await;
@@ -3147,24 +3161,18 @@ mod tests_sidecar_factice {
             "l'accord a servi deux fois"
         );
 
-        // Quand la boîte a montré une clé, l'accord porte sur elle (M2).
-        let empreinte = format!("rsa:{}", "5a".repeat(32));
-        let mut q_cle = q.clone();
-        q_cle.empreinte = Some(empreinte.clone());
-        assert!(super::retenir_decision(
+        // Sans clé montrée (marqueur sans jetons), aucun accord ne se
+        // retient, même sur un « oui » : rien ne passe (N5).
+        let mut sans_cle = q.clone();
+        sans_cle.empreinte = None;
+        assert!(!super::retenir_decision(
             &state,
-            &q_cle,
+            &sans_cle,
             Decision::UneFois,
             t
         ));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(7, "p")).await;
-        let argv = f.lire("argv").unwrap();
-        assert!(
-            argv.contains(&format!(
-                "--securite-rdp-standard\n--cle-rdp-standard\n{empreinte}\n"
-            )),
-            "{argv}"
-        );
+        assert!(!passe(&f.lire("argv").unwrap()), "accord sans clé passé");
 
         // Un accord pour cet hôte ne vaut pas pour un autre utilisateur.
         assert!(super::retenir_decision(&state, &q, Decision::UneFois, t));
@@ -3201,7 +3209,7 @@ mod tests_sidecar_factice {
         use avash::Verrou as _;
         let _g = with_ssh_config("");
         let f = Factice::nouveau(&format!(
-            "IFS= read -r mdp\necho 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} cle=2048 empreinte={CLE_MONTREE} standard seule.' >&2\nexit 1\n"
         ));
         let scenario = |texte: &str| std::fs::write(f.dir.join("scenario.sh"), texte).unwrap();
         let app = app_de_test();
@@ -3243,7 +3251,7 @@ mod tests_sidecar_factice {
 
         // La session s'ouvre, mais en TLS (le serveur a été réparé) : rien.
         scenario(&format!(
-            "IFS= read -r mdp\necho 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} cle=2048 empreinte={CLE_MONTREE} standard seule.' >&2\nexit 1\n"
         ));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(3, "p")).await;
         consentir(3);
@@ -3261,7 +3269,7 @@ mod tests_sidecar_factice {
         // La session s'ouvre en sécurité standard : le processus RDP le dit,
         // et alors seulement l'accord entre dans la fiche.
         scenario(&format!(
-            "IFS= read -r mdp\necho 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} cle=2048 empreinte={CLE_MONTREE} standard seule.' >&2\nexit 1\n"
         ));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(5, "p")).await;
         consentir(5);

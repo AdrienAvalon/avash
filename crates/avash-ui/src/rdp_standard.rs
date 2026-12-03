@@ -125,6 +125,23 @@ fn avertissement_cle_courte(bits: Option<u32>, anglais: bool) -> String {
     }
 }
 
+/// La question peut-elle être posée ? Seulement si le processus RDP a lu la
+/// clé du serveur : l'accord porte sur elle, et il n'autorise un premier
+/// contact que pour elle. Sans empreinte (marqueur sans jetons, jetons
+/// abîmés), l'accord porterait sur n'importe quelle clé : pas de boîte
+/// (relecture du 3 décembre 2026, N5).
+pub(crate) fn posable(q: &Question) -> Result<(), String> {
+    if q.empreinte.is_some() {
+        Ok(())
+    } else {
+        Err(
+            "Le processus de bureau distant n'a pas pu lire la clé de ce serveur : \
+             la question de la sécurité RDP standard ne peut pas être posée. Réessayez."
+                .to_owned(),
+        )
+    }
+}
+
 /// Les textes d'une boîte à trois boutons. Seul `oui` consent ; `defaut` est
 /// le bouton d'Entrée, `fermeture` celui d'Échap et de la fermeture de la
 /// fenêtre, et ni l'un ni l'autre ne consentent.
@@ -425,6 +442,25 @@ mod tests {
             .contains("après coup"));
         // Sans jetons (processus RDP plus ancien), la question reste posable.
         assert_eq!(question().bits, None);
+    }
+
+    /// Relecture du 3 décembre 2026 (N5). Un marqueur sans empreinte de clé
+    /// (processus RDP plus ancien, jetons abîmés ou retirés en route) ne
+    /// permet pas de lier l'accord à une clé : la boîte ne s'ouvre pas.
+    #[test]
+    fn sans_empreinte_de_cle_la_question_ne_se_pose_pas() {
+        let sans = question();
+        assert_eq!(sans.empreinte, None);
+        let refus = posable(&sans).unwrap_err();
+        assert!(refus.contains("clé"), "{refus}");
+        let avec = question_depuis_erreur(
+            "[AVASH_RDP_SECURITE_STANDARD] cle=2048 empreinte=rsa:00ffaabbccddeeff00112233445566778899aabbccddeeff0011223344556677 Ce serveur…",
+            "h",
+            1,
+            "u",
+        )
+        .unwrap();
+        assert_eq!(posable(&avec), Ok(()));
     }
 
     /// Seul le bouton du milieu consent. Entrée (bouton par défaut), Échap et
