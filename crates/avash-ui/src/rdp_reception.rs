@@ -698,9 +698,11 @@ mod tests {
         let b = super::creer_dossier_de_lot(&base, "../../etc", 0).unwrap();
         assert_ne!(a, b);
         for d in [&a, &b] {
+            // Le dossier rendu est canonique : sous macOS, le dossier
+            // temporaire passe par le lien /var -> /private/var.
             assert_eq!(
                 d.parent(),
-                Some(base.join("Avash").as_path()),
+                Some(base.join("Avash").canonicalize().unwrap().as_path()),
                 "{}",
                 d.display()
             );
@@ -737,7 +739,7 @@ mod tests {
                 .join("tests/fixtures/lot-fichiers-hostile.txt"),
         )
         .expect("fixture commune absente");
-        let l = lot_depuis_ligne(texte.trim_end_matches('\n')).expect("ligne illisible");
+        let l = lot_depuis_ligne(texte.trim_end_matches(['\r', '\n'])).expect("ligne illisible");
         assert_eq!((l.numero, l.nombre, l.caches, l.octets), (42, 5, 1, 15));
         assert_eq!(l.empreinte.len(), 64);
         let noms: Vec<&str> = l.fichiers.iter().map(|e| e.chemin.as_str()).collect();
