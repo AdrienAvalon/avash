@@ -586,8 +586,18 @@ const REMEDE_SERVEUR: &str = "Le vrai remède est côté serveur. Sur un xrdp, c
 
 /// Message du refus par défaut : porte le marqueur que l'interface reconnaît.
 pub(crate) fn message_standard_seule() -> String {
+    message_standard_seule_pour(None)
+}
+
+/// Le même, avec ce que la sonde a lu de la clé du serveur : deux jetons
+/// juste après le marqueur, `cle=<bits>` et `empreinte=rsa:<hex>`, que
+/// l'application lit pour dire une clé courte et lier l'accord à cette clé.
+fn message_standard_seule_pour(cle: Option<&CleSondee>) -> String {
+    let jetons = cle.map_or_else(String::new, |c| {
+        format!(" cle={} empreinte={}", c.bits, c.empreinte)
+    });
     format!(
-        "{} Ce serveur n'accepte que l'ancienne sécurité RDP, sans TLS ni authentification \
+        "{}{jetons} Ce serveur n'accepte que l'ancienne sécurité RDP, sans TLS ni authentification \
          réseau (NLA) : chiffrement faible (RC4) et serveur non authentifié. Avash ne s'y \
          connecte que si vous l'acceptez. {REMEDE_SERVEUR}",
         crate::securite_standard::MARQUEUR
@@ -643,14 +653,124 @@ pub(crate) async fn devant_un_serveur_standard(a: &Args) -> Result<Suite> {
     // - seul un accord donné à l'instant autorise un premier contact.
     let cle = format!("{}:{}", a.host, a.port);
     let epingle = epingle(&cle).context("fichier de confiance illisible, connexion refusée")?;
-    Ok(match epingle {
-        Epingle::Tls(_) => Suite::Refuser(message_connu_en_tls(&cle)),
+    let epinglee = match epingle {
+        Epingle::Tls(_) => return Ok(Suite::Refuser(message_connu_en_tls(&cle))),
         Epingle::Rsa(_) if a.securite_rdp_standard || a.securite_rdp_standard_memorisee => {
-            Suite::Standard
+            return Ok(Suite::Standard);
         }
-        Epingle::Aucune if a.securite_rdp_standard => Suite::Standard,
-        Epingle::Rsa(_) | Epingle::Aucune => Suite::Refuser(message_standard_seule()),
-    })
+        Epingle::Aucune if a.securite_rdp_standard => return Ok(Suite::Standard),
+        Epingle::Rsa(e) => Some(e),
+        Epingle::Aucune => None,
+    };
+    // Il va falloir poser la question. Avant, on lit la clé du serveur
+    // (relecture adverse du 3 décembre 2026, M2) : la boîte dira sa taille si
+    // elle est courte, l'accord portera sur elle, et un serveur qu'on
+    // refuserait de toute façon (RC4 à 40 bits, clé changée) ne fait pas
+    // poser de question.
+    Ok(Suite::Refuser(match sonder_cle(a).await {
+        Ok(sondee) => match epinglee {
+            Some(attendue) if attendue != sondee.empreinte => {
+                message_cle_rsa_changee(&cle, &sondee.empreinte, &attendue)
+            }
+            _ => message_standard_seule_pour(Some(&sondee)),
+        },
+        Err(refus) => refus,
+    }))
+}
+
+/// Ce que la sonde a lu de la clé RSA du serveur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CleSondee {
+    pub(crate) bits: usize,
+    /// « rsa:<hex> », telle qu'elle serait épinglée.
+    pub(crate) empreinte: String,
+}
+
+fn empreinte_rsa(cle: &crate::securite_standard::CleRsa) -> String {
+    format!("{PREFIXE_RSA}{}", empreinte(&cle.octets_epingles()))
+}
+
+/// Sonde : lit la clé RSA du serveur sans rien lui confier.
+///
+/// Une connexion de plus, menée jusqu'à la réponse MCS du serveur (qui porte
+/// son aléa et son certificat) puis abandonnée : rien de ce que le client
+/// envoie jusque-là ne vient de l'utilisateur (ni nom, ni mot de passe, et
+/// aucun canal n'est annoncé). L'échec est rendu sous la forme du message à
+/// montrer : un chiffrement refusé (40 bits, aucun, FIPS) le dit lui-même.
+async fn sonder_cle(a: &Args) -> std::result::Result<CleSondee, String> {
+    use crate::securite_standard::{FluxStandard, Transcodeur};
+    const ECHEC: &str = "Ce serveur a retenu l'ancienne sécurité RDP puis n'a pas présenté \
+                         sa clé : réessayez, et si cela dure, voyez son journal.";
+    let tcp = ouvrir_tcp(a).await.map_err(|e| format!("{e:#}"))?;
+    let adresse = tcp.local_addr().map_err(|e| e.to_string())?;
+    let mut config = build_config(a, None);
+    config.standard_rdp_security = true;
+    // Ni le nom de l'utilisateur dans le témoin de la requête, ni rien d'autre.
+    config.request_data = Some(ironrdp::pdu::nego::NegoRequestData::cookie(
+        "avash".to_owned(),
+    ));
+    let mut connector = connector::ClientConnector::new(config, adresse);
+    let mut framed = ironrdp_tokio::TokioFramed::new(tcp);
+    let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
+        .await
+        .map_err(|_| ECHEC.to_owned())?;
+    let lue = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let depot = std::sync::Arc::clone(&lue);
+    let transcodeur = Transcodeur::nouveau(
+        // Aléa sans usage : la sonde s'arrête avant l'échange de clé.
+        [0; crate::securite_standard::TAILLE_ALEA],
+        Box::new(move |cle| {
+            if let Ok(mut d) = depot.lock() {
+                *d = Some(CleSondee {
+                    bits: cle.bits(),
+                    empreinte: empreinte_rsa(cle),
+                });
+            }
+            // Toujours un refus : la sonde ne va pas plus loin.
+            Err(String::new())
+        }),
+    );
+    let flux = crate::tls_herite::Flux::Standard(Box::new(FluxStandard::nouveau(
+        framed.into_inner_no_leftover(),
+        transcodeur,
+    )));
+    let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
+    let mut framed = ironrdp_tokio::TokioFramed::new(flux);
+    let mut net = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
+    let issue = ironrdp_tokio::connect_finalize(
+        upgraded,
+        connector,
+        &mut framed,
+        &mut net,
+        a.host.clone().into(),
+        Vec::new(),
+        None,
+    )
+    .await;
+    if let Some(cle) = lue.lock().ok().and_then(|mut l| l.take()) {
+        return Ok(cle);
+    }
+    match issue {
+        Err(e) => Err(refus_standard(&e)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| ECHEC.to_owned())),
+        // Une session ouverte sans que la clé soit passée par l'épinglage :
+        // impossible, et dans le doute on ne s'en sert pas.
+        Ok(_) => Err(ECHEC.to_owned()),
+    }
+}
+
+/// Refus d'une clé RSA qui n'est plus celle épinglée.
+fn message_cle_rsa_changee(cle: &str, presentee: &str, attendue: &str) -> String {
+    format!(
+        "La clé RSA de {cle} a changé.\n\nEn sécurité RDP standard, cette clé est \
+         tout ce qui distingue le serveur d'un imposteur : soit le serveur a été \
+         réinstallé (sur un xrdp, /etc/xrdp/rsakeys.ini régénéré), soit quelqu'un \
+         intercepte la connexion.\n\nEmpreinte présentée : {presentee}\nEmpreinte \
+         attendue  : {attendue}\n\nVérifiez d'abord auprès de l'administrateur du \
+         serveur ; ne touchez à la ligne « {cle} » de rdp_known_hosts qu'une fois le \
+         changement confirmé."
+    )
 }
 
 /// Refus d'un hôte connu en TLS qui prétend ne parler que la sécurité
@@ -675,23 +795,30 @@ fn message_connu_en_tls(cle: &str) -> String {
 /// `premier_contact` : l'accord vient d'être donné, une clé jamais vue peut
 /// être mémorisée. Sous un accord seulement mémorisé, non : la clé doit déjà
 /// être épinglée et concorder.
-fn epingler_cle_rsa(cle: &str, octets: &[u8], premier_contact: bool) -> Result<(), String> {
-    let presentee = format!("{PREFIXE_RSA}{}", empreinte(octets));
+fn epingler_cle_rsa(
+    cle: &str,
+    presentee: &str,
+    premier_contact: bool,
+    accordee: Option<&str>,
+) -> Result<(), String> {
     let memorisee = epingle(cle)
         .map_err(|e| format!("fichier de confiance illisible, connexion refusée : {e:#}"))?;
     match memorisee {
         Epingle::Tls(_) => Err(message_connu_en_tls(cle)),
         Epingle::Rsa(m) if m == presentee => Ok(()),
-        Epingle::Rsa(attendue) => Err(format!(
-            "La clé RSA de {cle} a changé.\n\nEn sécurité RDP standard, cette clé est \
-             tout ce qui distingue le serveur d'un imposteur : soit le serveur a été \
-             réinstallé (sur un xrdp, /etc/xrdp/rsakeys.ini régénéré), soit quelqu'un \
-             intercepte la connexion.\n\nEmpreinte présentée : {presentee}\nEmpreinte \
-             attendue  : {attendue}\n\nVérifiez d'abord auprès de l'administrateur du \
-             serveur ; ne touchez à la ligne « {cle} » de rdp_known_hosts qu'une fois le \
-             changement confirmé."
-        )),
-        Epingle::Aucune if premier_contact => memoriser_empreinte(cle, &presentee)
+        Epingle::Rsa(attendue) => Err(message_cle_rsa_changee(cle, presentee, &attendue)),
+        // L'accord vient d'être donné, mais sur une clé que la boîte a
+        // montrée : si le serveur en présente une autre maintenant, ce n'est
+        // pas à elle que l'utilisateur a consenti.
+        Epingle::Aucune if premier_contact && accordee.is_some_and(|a| a != presentee) => {
+            Err(format!(
+                "La clé RSA que {cle} présente n'est pas celle sur laquelle portait votre \
+                 accord : elle a changé entre la question et la connexion. Rien n'a été \
+                 épinglé. Réessayez ; si cela se reproduit, quelqu'un intercepte \
+                 peut-être la connexion."
+            ))
+        }
+        Epingle::Aucune if premier_contact => memoriser_empreinte(cle, presentee)
             .map_err(|e| format!("mémorisation de la clé du serveur RDP : {e:#}")),
         // L'épingle a disparu : l'accord mémorisé ne vaut plus, on redemande.
         Epingle::Aucune => Err(message_standard_seule()),
@@ -702,7 +829,15 @@ fn epingler_cle_rsa(cle: &str, octets: &[u8], premier_contact: bool) -> Result<(
 /// transcodeur l'appelle à la réception de la réponse MCS.
 fn epinglage_standard(a: &Args) -> crate::securite_standard::Epinglage {
     let (cle, premier_contact) = (format!("{}:{}", a.host, a.port), a.securite_rdp_standard);
-    Box::new(move |octets| epingler_cle_rsa(&cle, octets, premier_contact))
+    let accordee = a.cle_rdp_standard.clone();
+    Box::new(move |rsa| {
+        epingler_cle_rsa(
+            &cle,
+            &empreinte_rsa(rsa),
+            premier_contact,
+            accordee.as_deref(),
+        )
+    })
 }
 
 /// Cherche, dans une chaîne de causes, un refus motivé du transcodeur. Il
@@ -1334,6 +1469,15 @@ mod tests_securite_standard {
         (port, tache)
     }
 
+    /// Une clé RSA de fantaisie, distincte par sa graine : l'épinglage ne
+    /// regarde que son empreinte.
+    fn rsa(graine: &[u8]) -> crate::securite_standard::CleRsa {
+        crate::securite_standard::CleRsa {
+            module: graine.to_vec(),
+            exposant: vec![1, 0, 1],
+        }
+    }
+
     fn arguments(port: &str, options: &[&str]) -> crate::args::Args {
         let mut v = vec!["--host", "127.0.0.1", "--port", port, "-u", "essai"];
         v.extend_from_slice(options);
@@ -1364,22 +1508,32 @@ mod tests_securite_standard {
             );
             assert_eq!(tache.await.unwrap(), 1);
         }
-        let (port, _tache) = serveur_scripte(vec![Jeu::Selection(0)]).await;
+        let (port, _tache) =
+            serveur_scripte(vec![Jeu::Selection(0), Jeu::Mcs(reponse_mcs_512())]).await;
         let suite = devant_un_serveur_standard(&arguments(&port, &[]))
             .await
             .unwrap();
         assert!(matches!(suite, Suite::Refuser(m) if m.starts_with(MARQUEUR)));
-        // Sous « sans NLA », TLS était déjà dans l'offre : pas de sonde.
-        let (port, tache) = serveur_scripte(vec![Jeu::Selection(1)]).await;
+        // Sous « sans NLA », TLS était déjà dans l'offre : pas de sonde TLS,
+        // seulement la lecture de la clé avant la question.
+        let (port, tache) = serveur_scripte(vec![Jeu::Mcs(reponse_mcs_512())]).await;
         let suite = devant_un_serveur_standard(&arguments(&port, &["--sans-nla"]))
             .await
             .unwrap();
         assert!(matches!(suite, Suite::Refuser(m) if m.starts_with(MARQUEUR)));
         assert_eq!(
             tache.await.unwrap(),
-            0,
-            "aucune connexion de sonde attendue"
+            1,
+            "une seule connexion : la lecture de la clé"
         );
+        // Avec l'accord donné à l'instant, plus rien à sonder : on se connecte.
+        let (port, tache) = serveur_scripte(vec![Jeu::Selection(0)]).await;
+        let frais = arguments(&port, &["--securite-rdp-standard"]);
+        assert_eq!(
+            devant_un_serveur_standard(&frais).await.unwrap(),
+            Suite::Standard
+        );
+        assert_eq!(tache.await.unwrap(), 1);
     }
 
     /// Relecture adverse du 3 décembre 2026 (M4). Un xrdp « negotiate »
@@ -1447,7 +1601,7 @@ mod tests_securite_standard {
             // Seule la sonde est venue : rien d'autre n'a été tenté.
             assert_eq!(tache.await.unwrap(), 1);
             // Et l'épinglage lui-même refuse, sans toucher au fichier.
-            let refus = epinglage_standard(&a)(b"cle rsa de l'intercepteur").unwrap_err();
+            let refus = epinglage_standard(&a)(&rsa(b"cle rsa de l'intercepteur")).unwrap_err();
             assert!(
                 refus.contains("TLS") && !refus.contains(MARQUEUR),
                 "{refus}"
@@ -1466,7 +1620,7 @@ mod tests_securite_standard {
     fn une_cle_rsa_s_epingle_sous_un_prefixe_qui_la_distingue_de_tls() {
         let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-prefixe");
         let a = arguments("3391", &["--securite-rdp-standard"]);
-        epinglage_standard(&a)(b"cle du serveur").unwrap();
+        epinglage_standard(&a)(&rsa(b"cle du serveur")).unwrap();
         let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();
         let (hote, empreinte) = contenu.trim_end().split_once(' ').unwrap();
         assert_eq!(hote, "127.0.0.1:3391");
@@ -1489,14 +1643,15 @@ mod tests_securite_standard {
     async fn un_accord_memorise_ne_vaut_que_sous_une_epingle_rsa_qui_concorde() {
         let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-memorise");
         // Pas d'épingle : la question est reposée, rien n'est épinglé.
-        let (port, _t) = serveur_scripte(vec![Jeu::Selection(0)]).await;
+        let (port, _t) =
+            serveur_scripte(vec![Jeu::Selection(0), Jeu::Mcs(reponse_mcs_512())]).await;
         let memorise = arguments(&port, &["--securite-rdp-standard-memorisee"]);
         let suite = devant_un_serveur_standard(&memorise).await.unwrap();
         assert!(
             matches!(&suite, Suite::Refuser(m) if m.starts_with(MARQUEUR)),
             "sans épingle RSA, l'accord mémorisé doit être redemandé : {suite:?}"
         );
-        let refus = epinglage_standard(&memorise)(b"cle venue d'on ne sait ou").unwrap_err();
+        let refus = epinglage_standard(&memorise)(&rsa(b"cle venue d'on ne sait ou")).unwrap_err();
         assert!(refus.contains(MARQUEUR), "{refus}");
         assert!(
             !bac.fichier_de_confiance().exists(),
@@ -1504,12 +1659,12 @@ mod tests_securite_standard {
         );
         // Un accord donné à l'instant épingle au premier contact…
         let frais = arguments(&port, &["--securite-rdp-standard"]);
-        epinglage_standard(&frais)(b"cle du serveur").unwrap();
+        epinglage_standard(&frais)(&rsa(b"cle du serveur")).unwrap();
         let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();
         // … et l'accord mémorisé vaut alors, pour cette clé seulement.
         let memorise = arguments(&port, &["--securite-rdp-standard-memorisee"]);
-        epinglage_standard(&memorise)(b"cle du serveur").unwrap();
-        let refus = epinglage_standard(&memorise)(b"une autre cle").unwrap_err();
+        epinglage_standard(&memorise)(&rsa(b"cle du serveur")).unwrap();
+        let refus = epinglage_standard(&memorise)(&rsa(b"une autre cle")).unwrap_err();
         assert!(
             refus.contains("a changé") && !refus.contains(MARQUEUR),
             "{refus}"
@@ -1519,7 +1674,7 @@ mod tests_securite_standard {
             contenu
         );
         // Même un accord frais ne remplace pas une clé épinglée.
-        assert!(epinglage_standard(&frais)(b"une autre cle").is_err());
+        assert!(epinglage_standard(&frais)(&rsa(b"une autre cle")).is_err());
         assert_eq!(
             std::fs::read_to_string(bac.fichier_de_confiance()).unwrap(),
             contenu
@@ -1531,8 +1686,22 @@ mod tests_securite_standard {
     #[tokio::test]
     async fn sous_une_epingle_rsa_l_accord_memorise_connecte_sans_question() {
         let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-memorise-epingle");
-        let (port, _t) = serveur_scripte(vec![Jeu::Selection(0), Jeu::Selection(0)]).await;
-        ecrire_confiance(&bac, &format!("127.0.0.1:{port} rsa:{EMPREINTE_TLS}\n"));
+        let (port, _t) = serveur_scripte(vec![
+            Jeu::Selection(0),
+            Jeu::Selection(0),
+            Jeu::Mcs(reponse_mcs_512()),
+        ])
+        .await;
+        // L'épingle est celle de la clé que ce serveur présente.
+        let cle = crate::securite_standard::lire_certificat(
+            &include_bytes!("../../fuzz/seeds/securite_standard/certificat-proprietaire-512.bin")
+                [1..],
+        )
+        .unwrap();
+        ecrire_confiance(
+            &bac,
+            &format!("127.0.0.1:{port} {}\n", super::empreinte_rsa(&cle)),
+        );
         let memorise = arguments(&port, &["--securite-rdp-standard-memorisee"]);
         assert_eq!(
             devant_un_serveur_standard(&memorise).await.unwrap(),
@@ -1543,6 +1712,107 @@ mod tests_securite_standard {
         assert!(matches!(suite, Suite::Refuser(m) if m.starts_with(MARQUEUR)));
     }
 
+    /// Réponse MCS d'un serveur en sécurité standard, RC4 à 128 bits, clé RSA
+    /// de 512 bits (la graine de fuzzing, moins son octet de mode).
+    fn reponse_mcs_512() -> Vec<u8> {
+        include_bytes!("../../fuzz/seeds/securite_standard/reponse-mcs.bin")[1..].to_vec()
+    }
+
+    /// La même, méthode de chiffrement ramenée à 40 bits, niveau « bas ».
+    fn reponse_mcs_40_bits() -> Vec<u8> {
+        let mut r = reponse_mcs_512();
+        // Bloc SC_SECURITY (type 0x0C02) : méthode puis niveau, sur 32 bits.
+        let i = r.windows(2).position(|f| f == [0x02, 0x0c]).unwrap();
+        r[i + 4..i + 8].copy_from_slice(&1u32.to_le_bytes());
+        r[i + 8..i + 12].copy_from_slice(&1u32.to_le_bytes());
+        r
+    }
+
+    /// Relecture adverse du 3 décembre 2026 (M2). Avant de poser la question,
+    /// le processus lit la clé du serveur (négociation et requête MCS, rien
+    /// de l'utilisateur) : le marqueur porte sa taille, que la boîte dira si
+    /// elle est courte, et son empreinte, à laquelle l'accord sera lié.
+    #[tokio::test]
+    async fn la_question_porte_la_taille_et_l_empreinte_de_la_cle_du_serveur() {
+        let _bac = crate::empreintes::BacAvashHome::poser("rdp-standard-cle-sondee");
+        let (port, tache) =
+            serveur_scripte(vec![Jeu::Selection(0), Jeu::Mcs(reponse_mcs_512())]).await;
+        let Suite::Refuser(m) = devant_un_serveur_standard(&arguments(&port, &[]))
+            .await
+            .unwrap()
+        else {
+            panic!("sans accord, pas de connexion");
+        };
+        assert!(m.starts_with(MARQUEUR), "{m}");
+        let jetons: Vec<&str> = m.split_whitespace().skip(1).take(2).collect();
+        assert_eq!(jetons[0], "cle=512", "{m}");
+        let empreinte = jetons[1]
+            .strip_prefix("empreinte=rsa:")
+            .unwrap_or_else(|| panic!("{m}"));
+        assert!(empreinte.len() == 64 && empreinte.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(tache.await.unwrap(), 2, "sonde TLS, puis lecture de la clé");
+    }
+
+    /// Un serveur qu'Avash refusera de toute façon (RC4 à 40 bits) ne fait
+    /// pas poser la question : le refus et son explication sortent d'emblée.
+    #[tokio::test]
+    async fn un_serveur_a_40_bits_est_refuse_avant_toute_question() {
+        let _bac = crate::empreintes::BacAvashHome::poser("rdp-standard-40-bits");
+        let (port, _t) =
+            serveur_scripte(vec![Jeu::Selection(0), Jeu::Mcs(reponse_mcs_40_bits())]).await;
+        let Suite::Refuser(m) = devant_un_serveur_standard(&arguments(&port, &[]))
+            .await
+            .unwrap()
+        else {
+            panic!("un serveur à 40 bits a été promis à la connexion");
+        };
+        assert!(m.contains("RC4 à 40 bits") && !m.contains(MARQUEUR), "{m}");
+    }
+
+    /// Une clé RSA qui n'est plus celle épinglée se voit avant la question :
+    /// refus, sans marqueur, sans rien réécrire.
+    #[tokio::test]
+    async fn une_cle_rsa_changee_est_refusee_avant_toute_question() {
+        let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-cle-changee");
+        let (port, _t) =
+            serveur_scripte(vec![Jeu::Selection(0), Jeu::Mcs(reponse_mcs_512())]).await;
+        let ligne = format!("127.0.0.1:{port} rsa:{EMPREINTE_TLS}\n");
+        ecrire_confiance(&bac, &ligne);
+        let Suite::Refuser(m) = devant_un_serveur_standard(&arguments(&port, &[]))
+            .await
+            .unwrap()
+        else {
+            panic!("clé changée : pas de connexion");
+        };
+        assert!(m.contains("a changé") && !m.contains(MARQUEUR), "{m}");
+        assert_eq!(
+            std::fs::read_to_string(bac.fichier_de_confiance()).unwrap(),
+            ligne
+        );
+    }
+
+    /// L'accord donné dans la boîte porte sur la clé qu'elle a montrée
+    /// (`--cle-rdp-standard`) : une autre clé à la connexion est refusée, et
+    /// rien n'est épinglé.
+    #[test]
+    fn l_accord_ne_vaut_que_pour_la_cle_sur_laquelle_il_a_ete_donne() {
+        let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-cle-accordee");
+        let attendue = super::empreinte_rsa(&rsa(b"cle du serveur"));
+        let a = arguments(
+            "3391",
+            &["--securite-rdp-standard", "--cle-rdp-standard", &attendue],
+        );
+        let refus = epinglage_standard(&a)(&rsa(b"cle d'un autre")).unwrap_err();
+        assert!(
+            refus.contains("n'est pas celle") && !refus.contains(MARQUEUR),
+            "{refus}"
+        );
+        assert!(!bac.fichier_de_confiance().exists());
+        epinglage_standard(&a)(&rsa(b"cle du serveur")).unwrap();
+        let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();
+        assert_eq!(contenu, format!("127.0.0.1:3391 {attendue}\n"));
+    }
+
     /// Le câblage de l'épinglage : la clé du serveur est mémorisée sous
     /// « hôte:port », reconnue ensuite, et une autre clé est refusée sans
     /// rien réécrire.
@@ -1551,11 +1821,11 @@ mod tests_securite_standard {
         let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-epinglage");
         let a = arguments("3391", &["--securite-rdp-standard"]);
         let mut epingler = epinglage_standard(&a);
-        epingler(b"cle du serveur").unwrap();
+        epingler(&rsa(b"cle du serveur")).unwrap();
         let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();
         assert!(contenu.starts_with("127.0.0.1:3391 "), "{contenu:?}");
-        epingler(b"cle du serveur").unwrap();
-        let refus = epingler(b"une autre cle").unwrap_err();
+        epingler(&rsa(b"cle du serveur")).unwrap();
+        let refus = epingler(&rsa(b"une autre cle")).unwrap_err();
         assert!(refus.contains("a changé"), "{refus}");
         assert_eq!(
             std::fs::read_to_string(bac.fichier_de_confiance()).unwrap(),

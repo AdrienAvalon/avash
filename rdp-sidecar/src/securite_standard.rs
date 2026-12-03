@@ -363,6 +363,17 @@ impl CleRsa {
         Ok(Self { module, exposant })
     }
 
+    /// Taille de la clé, en bits.
+    #[must_use]
+    pub fn bits(&self) -> usize {
+        // `valider` a retiré les zéros de tête : le dernier octet est non nul.
+        let tete = self
+            .module
+            .last()
+            .map_or(0, |o| 8 - o.leading_zeros() as usize);
+        self.module.len().saturating_sub(1) * 8 + tete
+    }
+
     /// Octets épinglés au premier contact : la clé entière, sous une
     /// étiquette qui la sépare des clés de certificats TLS.
     #[must_use]
@@ -684,9 +695,9 @@ enum Etat {
     Actif(Box<Actif>),
 }
 
-/// Jugement de la clé du serveur au premier contact : épinglage. Reçoit les
-/// octets à épingler (`CleRsa::octets_epingles`) et rend le message du refus.
-pub type Epinglage = Box<dyn FnMut(&[u8]) -> Result<(), String> + Send + Sync>;
+/// Jugement de la clé du serveur à la réception de sa réponse MCS :
+/// épinglage. Reçoit la clé et rend le message du refus.
+pub type Epinglage = Box<dyn FnMut(&CleRsa) -> Result<(), String> + Send + Sync>;
 
 /// La machine d'états qui chiffre ce qu'IronRDP émet et déchiffre ce que le
 /// serveur envoie. Elle reçoit des PDU entiers (voir `longueur_pdu`) et
@@ -817,7 +828,7 @@ impl Transcodeur {
             let cle = lire_certificat(&blocs.security.server_cert)?;
             // Avant tout envoi : c'est la clé qui chiffrera l'aléa, donc tout
             // le reste, mot de passe compris.
-            (self.epinglage)(&cle.octets_epingles()).map_err(Refus)?;
+            (self.epinglage)(&cle).map_err(Refus)?;
             self.etat = Etat::AttenteEchange(Box::new(Annonce {
                 alea_serveur,
                 cle,
@@ -1675,6 +1686,7 @@ mod tests {
     fn le_certificat_proprietaire_rend_sa_cle() {
         let cle = lire_certificat(&certificat_proprietaire(&MODULE_SPEC, 0x0001_0001)).unwrap();
         assert_eq!(cle, cle_spec());
+        assert_eq!(cle.bits(), 512);
     }
 
     /// Certificat authentique d'un xrdp 0.9.21.1 (Debian 12), relevé le
@@ -1685,6 +1697,7 @@ mod tests {
             lire_certificat(include_bytes!("securite_standard_certificat_xrdp_test.bin")).unwrap();
         assert_eq!(cle.module.len(), 256);
         assert_eq!(cle.exposant, [1, 0, 1]);
+        assert_eq!(cle.bits(), 2048);
     }
 
     /// Chaîne X.509 authentique d'un serveur de terminaux Windows (celle des
@@ -1864,8 +1877,11 @@ mod tests {
         let copie = vue.clone();
         let mut t = Transcodeur::nouveau(
             aleas().0,
-            Box::new(move |o| {
-                copie.lock().unwrap().extend_from_slice(o);
+            Box::new(move |cle| {
+                copie
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&cle.octets_epingles());
                 Err("clé changée".to_owned())
             }),
         );

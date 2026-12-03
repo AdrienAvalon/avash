@@ -25,6 +25,10 @@ pub struct Args {
     /// serveur est déjà épinglée et concorde : sans épingle, la question est
     /// reposée, et jamais une clé nouvelle n'est épinglée sous lui.
     pub(crate) securite_rdp_standard_memorisee: bool,
+    /// `--cle-rdp-standard rsa:<hex>` : l'empreinte de la clé du serveur que
+    /// la boîte de consentement a montrée. L'accord donné à l'instant ne vaut
+    /// que pour elle : une autre clé à la connexion est refusée.
+    pub(crate) cle_rdp_standard: Option<String>,
     pub(crate) layout: u32,
     /// Fichier du magnétoscope (`--enregistrer`, ou `AVASH_RDP_ENREGISTRER`
     /// dans l'environnement : l'interface ne passe pas cette option, la
@@ -85,6 +89,7 @@ const OPTIONS_A_VALEUR: &[&str] = &[
     "--shot",
     "--enregistrer",
     "--lecteur",
+    "--cle-rdp-standard",
 ];
 
 /// Drapeaux, reconnus seulement en position de clé.
@@ -233,6 +238,7 @@ fn parse_args_de_pa(a: &Pa, pass: String, detecter: impl FnOnce() -> u32) -> Res
         tls_herite: a.drapeau("--tls-herite"),
         securite_rdp_standard: a.drapeau("--securite-rdp-standard"),
         securite_rdp_standard_memorisee: a.drapeau("--securite-rdp-standard-memorisee"),
+        cle_rdp_standard: a.opt("--cle-rdp-standard"),
         sans_son: a.drapeau("--sans-son"),
         sans_presse_papiers: a.drapeau("--sans-presse-papiers"),
         lecteur: a.opt("--lecteur").filter(|l| !l.trim().is_empty()),
