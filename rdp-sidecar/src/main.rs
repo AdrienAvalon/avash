@@ -16,6 +16,8 @@
 //!                       de reprise avec le canal graphique commence après un
 //!                       premier [1] ; l'onglet repasse en « connexion » jusqu'au
 //!                       [1] suivant (audit du 12 septembre 2026, C-SIL-10)
+//!                     · [24]=SÉCURITÉ STANDARD (sans charge) : la session est
+//!                       chiffrée en RC4, serveur non authentifié (ticket #212)
 //!                     ([3]=ERROR est réservé et géré côté front, mais nous ne
 //!                      l'émettons pas : un échec avant connexion sort sur
 //!                      stderr, un échec en session ferme le WebSocket et le
@@ -31,7 +33,7 @@
 //!                      [15]FICHIERS_DISTANTS, [17]FICHIERS_PROGRESSION,
 //!                      [18]FICHIERS_TERMINE, en JSON)
 //!
-//! Usage : avash-rdp --host H [--port 3389] -u USER [--width W --height H] [--domain D] [--shot out.png] [--layout fr] [--sans-nla] [--tls-herite]
+//! Usage : avash-rdp --host H [--port 3389] -u USER [--width W --height H] [--domain D] [--shot out.png] [--layout fr] [--sans-nla] [--tls-herite] [--securite-rdp-standard]
 //!         avash-rdp --vnc --host H [--port 5900] [-u USER]
 //!         Le mot de passe se lit toujours sur la première ligne de l'entrée
 //!         standard, jamais en argument (audit du 12 septembre 2026). Hors

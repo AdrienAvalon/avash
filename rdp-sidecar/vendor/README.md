@@ -663,3 +663,52 @@ tronqué avant son `shareId` reste refusé. Tests :
 ### À retirer quand l'amont corrigera
 
 Dès qu'une version publiée d'`ironrdp-pdu` accepte ce Deactivate All court.
+
+## `ironrdp-connector` et `ironrdp-pdu` : la sécurité RDP standard, sur consentement
+
+Deux changements, dans `ironrdp-connector/src/{lib.rs, connection.rs}` et
+`ironrdp-pdu/src/gcc/security_data.rs` (ticket #212, 3 décembre 2026).
+
+IronRDP ne parle pas la sécurité RDP standard (MS-RDPBCGR §5.3 : RC4, échange
+de clé RSA, serveur non authentifié) et refusait de la demander : « standard
+RDP security is not supported ». Avash la parle désormais comme un mode
+dégradé, sur consentement explicite, pour les serveurs qui ne proposent rien
+d'autre (un xrdp Debian dont le service ne peut pas lire sa clé privée, cas
+signalé par Adrien). Tout le chiffrement vit hors des paquets portés, dans
+`rdp-sidecar/src/securite_standard.rs` : un transcodeur posé entre IronRDP et
+la socket. Les paquets portés ne reçoivent que ce qu'il faut pour que la
+négociation passe :
+
+- `Config::standard_rdp_security` (connecteur) : quand il est vrai, la
+  requête X.224 ne porte aucun protocole (PROTOCOL_RDP), et une sélection vide
+  du serveur est acceptée. Faux, rien ne change : l'ancienne erreur demeure ;
+- le bloc de sécurité du client (`ClientSecurityData`) annonce
+  `ENCRYPTION_METHOD_128BIT`, et elle seule, quand le protocole retenu est la
+  sécurité standard. Les variantes à 40 et 56 bits et FIPS ne sont jamais
+  annoncées ;
+- `MAX_SERVER_CERT_LEN` (bloc de sécurité du serveur) passe de 1024 octets à
+  16 Kio : 1024 suffisaient au certificat propriétaire, pas à la chaîne X.509
+  qu'envoie un serveur de terminaux Windows doté d'un serveur de licences. La
+  borne reste une borne.
+
+Le connecteur ne chiffre rien lui-même : poser `standard_rdp_security` sans le
+transcodeur enverrait les identifiants en clair. Le seul appelant est
+`connexion::connecter_standard`, qui pose les deux ensemble.
+
+### Constaté, pas supposé
+
+Contre un xrdp 0.9.21.1 réel (Debian 12, conteneurs `standard` du parc) : la
+connexion aboutit, l'écran s'affiche, les clés se renouvellent dans les deux
+sens sans rupture (`scripts/conformite.sh standard`). Un xrdp réglé en
+`crypt_level=low`, `medium`, `none` ou `fips` est refusé avec son explication.
+La chaîne X.509 n'a pas été éprouvée contre un Windows réel : son analyse est
+testée sur la chaîne authentique des tests de licence d'ironrdp-pdu.
+
+### À retirer quand l'amont corrigera
+
+Ce n'est pas un défaut d'IronRDP mais un choix d'Avash, que l'amont n'a pas
+de raison de reprendre : ces trois changements restent tant que le mode
+existe. À chaque montée de version du connecteur, vérifier que
+`create_gcc_blocks` et l'état `ConnectionInitiationWaitConfirm` portent encore
+les deux gardes (les tests `tests_securite_standard` de `connexion.rs` et la
+conformité rougissent sinon).

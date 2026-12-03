@@ -14,7 +14,10 @@ const SERVER_ENCRYPTION_LEVEL_SIZE: usize = 4;
 const SERVER_RANDOM_LEN_SIZE: usize = 4;
 const SERVER_CERT_LEN_SIZE: usize = 4;
 const SERVER_RANDOM_LEN: usize = 0x20;
-const MAX_SERVER_CERT_LEN: usize = 1024;
+// Avash : 1024 octets suffisent au certificat propriétaire, pas à une chaîne
+// X.509 (serveurs Windows dotés d'un serveur de licences). Borne relevée, et
+// toujours une borne. Voir vendor/README.md.
+const MAX_SERVER_CERT_LEN: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -217,5 +220,39 @@ impl EncryptionLevel {
     )]
     fn as_u32(self) -> u32 {
         self as u32
+    }
+}
+
+#[cfg(test)]
+mod tests_certificat_du_serveur {
+    use ironrdp_core::{decode, encode_vec};
+
+    use super::{EncryptionLevel, EncryptionMethod, ServerSecurityData};
+
+    fn bloc(taille_certificat: usize) -> Vec<u8> {
+        encode_vec(&ServerSecurityData {
+            encryption_method: EncryptionMethod::BIT_128,
+            encryption_level: EncryptionLevel::High,
+            server_random: Some([7; 32]),
+            server_cert: vec![0xA5; taille_certificat],
+        })
+        .unwrap()
+    }
+
+    /// Avash, ticket #212 : la chaîne X.509 d'un serveur de terminaux Windows
+    /// pèse environ 2 Kio. La borne d'origine (1024 octets) la refusait, et
+    /// avec elle toute connexion en sécurité RDP standard à ces serveurs.
+    #[test]
+    fn un_certificat_de_la_taille_d_une_chaine_x509_est_lu() {
+        let lu = decode::<ServerSecurityData>(&bloc(2066)).unwrap();
+        assert_eq!(lu.server_cert.len(), 2066);
+        assert_eq!(lu.server_random, Some([7; 32]));
+    }
+
+    /// La borne relevée reste une borne : le serveur ne fait pas allouer plus.
+    #[test]
+    fn un_certificat_demesure_reste_refuse() {
+        assert!(decode::<ServerSecurityData>(&bloc(16 * 1024)).is_ok());
+        assert!(decode::<ServerSecurityData>(&bloc(16 * 1024 + 1)).is_err());
     }
 }

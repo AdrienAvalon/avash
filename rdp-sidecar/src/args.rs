@@ -16,6 +16,10 @@ pub struct Args {
     /// L'utilisateur a accepté les suites TLS héritées du système pour ce
     /// serveur (voir `tls_herite`).
     pub(crate) tls_herite: bool,
+    /// L'utilisateur a accepté la sécurité RDP standard (RC4, serveur non
+    /// authentifié) pour ce serveur. Sans effet tant que le serveur sait
+    /// faire TLS ou NLA : voir `connexion::connect`.
+    pub(crate) securite_rdp_standard: bool,
     pub(crate) layout: u32,
     /// Fichier du magnétoscope (`--enregistrer`, ou `AVASH_RDP_ENREGISTRER`
     /// dans l'environnement : l'interface ne passe pas cette option, la
@@ -83,6 +87,7 @@ const DRAPEAUX: &[&str] = &[
     "--vnc",
     "--sans-nla",
     "--tls-herite",
+    "--securite-rdp-standard",
     "--sans-son",
     "--sans-presse-papiers",
 ];
@@ -220,6 +225,7 @@ fn parse_args_de_pa(a: &Pa, pass: String, detecter: impl FnOnce() -> u32) -> Res
         domain: a.opt("--domain"),
         sans_nla: a.drapeau("--sans-nla"),
         tls_herite: a.drapeau("--tls-herite"),
+        securite_rdp_standard: a.drapeau("--securite-rdp-standard"),
         sans_son: a.drapeau("--sans-son"),
         sans_presse_papiers: a.drapeau("--sans-presse-papiers"),
         lecteur: a.opt("--lecteur").filter(|l| !l.trim().is_empty()),
@@ -802,6 +808,25 @@ mod tests_ligne_de_commande {
         )
         .unwrap();
         assert!(a.sans_nla && a.tls_herite);
+        assert!(
+            !a.securite_rdp_standard,
+            "aucun consentement n'en donne un autre"
+        );
+        // Ticket #212 : même règle pour la sécurité RDP standard. Un hôte ou
+        // un utilisateur ainsi nommé ne vaut pas consentement.
+        let a = parse_args_de(
+            &[
+                "--host",
+                "--securite-rdp-standard",
+                "-u",
+                "--securite-rdp-standard",
+            ],
+            "p",
+        )
+        .unwrap();
+        assert!(!a.securite_rdp_standard);
+        let a = parse_args_de(&["--host", "h", "-u", "x", "--securite-rdp-standard"], "p").unwrap();
+        assert!(a.securite_rdp_standard && !a.sans_nla && !a.tls_herite);
     }
 
     /// Trouvé par l'audit du 12 septembre 2026 (C-secrets-3) : `-p` et
