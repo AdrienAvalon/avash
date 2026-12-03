@@ -30,6 +30,7 @@ fuzzing va plus loin, plus longtemps.
 | `vnc_serveur` | le flux entier d'un serveur VNC (version, sécurité, initialisation, mises à jour Raw, ZRLE, CopyRect, taille de bureau, presse-papiers), lu par le client `vnc-rs` porté | aucune panique, aucune allocation dictée par le serveur au-delà de la borne ; une image acceptée a exactement ses pixels |
 | `vnc_texte_coupe` | les octets d'un presse-papiers VNC (`ServerCutText`) décodés par `vnc::presse_papiers` (UTF-8 s'ils en forment avec au moins une séquence multi-octets, ou si leur seule faute est une séquence coupée à la fin après de l'UTF-8 ; windows-1252 sinon, #191), puis réécrits | aucune panique ; UTF-8 retenu exactement dans ces cas ; l'aller-retour dans le codage retenu redonne les mêmes octets (hors séquence coupée) ; jamais plus d'octets codés que l'UTF-8 du texte, la borne vérifiée avant codage tient |
 | `egfx_progressif` | les commandes du canal graphique (MS-RDPEGFX) telles que le processus RDP les reçoit après décompression, sur une surface créée d'office : surfaces, cache, remplissages, copies, et l'assemblage RemoteFX Progressive d'Avash (`rdp-sidecar/src/progressif.rs` : lecteur SRL, paliers, tuiles en différence), par la bibliothèque `avash_rdp` | aucune panique ; une trame publiée a exactement `largeur × hauteur × 4` octets, et un seul PDU ne publie jamais plus que le budget de 64 Mio |
+| `securite_standard` | ce qu'un serveur **non authentifié** envoie en sécurité RDP standard (MS-RDPBCGR §5.3, `rdp-sidecar/src/securite_standard.rs`) : son certificat et sa clé RSA (forme propriétaire et chaîne X.509), sa réponse MCS, puis les PDU d'une session chiffrée, reçus et émis par le transcodeur sous des clés fixes | aucune panique ; une clé acceptée tient entre 512 et 4096 bits ; la réponse MCS passe intacte ou pas du tout ; ce qui est rendu à IronRDP ne dépasse pas ce qui est entré |
 
 ## Lancer
 
@@ -51,6 +52,11 @@ refuse. `fuzz.sh` joue les deux crates ; graines et corpus restent ici. Les
 graines d'`egfx_progressif` sont des segments réels du canal graphique, tirés
 des enregistrements de `tests-parc/enregistrements/` (gnome-remote-desktop et
 trois sessions Windows), chacun précédé des surfaces vivantes à cet instant.
+Celles de `securite_standard` sont fabriquées par les tests du module (le
+certificat authentique d'un xrdp 0.9.21, une chaîne X.509 de serveur Windows,
+une réponse MCS, une session chiffrée sous les clés du banc) et un test les
+compare à ce qui est versionné : `AVASH_ECRIRE_GRAINES=1 cargo test graines`
+dans `rdp-sidecar/` les réécrit.
 
 `seeds/<cible>/` contient les graines commises (des entrées authentiques, tirées
 des tests) ; `corpus/<cible>/` reçoit ce que libFuzzer découvre et reste local.

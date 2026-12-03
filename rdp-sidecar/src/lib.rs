@@ -32,6 +32,7 @@ pub mod fichiers;
 pub mod magnetoscope;
 pub mod presse_papiers;
 pub mod progressif;
+pub mod securite_standard;
 pub mod session;
 pub mod son;
 pub mod surface;
