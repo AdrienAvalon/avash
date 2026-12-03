@@ -399,6 +399,8 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
     // Une question restée d'une tentative précédente de cet onglet ne vaut
     // plus : seule celle de CETTE ouverture pourra être posée.
     state.questions_standard.verrou().remove(&id);
+    let a_inscrire = matches!(standard, rdp_standard::Passe::Frais { toujours: true })
+        .then(|| (d.host.clone(), port, d.user.clone()));
     let mut cmd = commande_sidecar(&bin, &d, port, partage.as_deref(), standard);
     let compte = rdphost::keyring_account_pour(protocole, &d.user, &d.host, port);
     let password = mot_de_passe_a_transmettre(app, d.password, compte).await?;
@@ -493,7 +495,7 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
     // Vérifié sous le verrou des enfants, au moment même d'inscrire le
     // journal et l'état de sortie (voir `suivre_diagnostic`).
     if !suivre_diagnostic(&state, id, pid, stderr)
-        || !suivre_sortie(&state, id, pid, &d.host, suite)
+        || !suivre_sortie(&state, id, pid, &d.host, suite, a_inscrire)
     {
         return Err(CONNEXION_ANNULEE.into());
     }
@@ -852,10 +854,12 @@ fn suivre_sortie(
     pid: Option<u32>,
     hote: &str,
     mut lignes: SuiteSortie,
+    accord_a_inscrire: Option<(String, u16, String)>,
 ) -> bool {
     let sortie = std::sync::Arc::new(Mutex::new(rdp_reception::Sortie {
         hote: hote.to_owned(),
         lot: None,
+        accord_a_inscrire,
     }));
     {
         let enfants = state.inner.verrou();
@@ -868,6 +872,23 @@ fn suivre_sortie(
         while let Ok(Some(l)) = lignes.next_line().await {
             if let Some(lot) = rdp_reception::lot_depuis_ligne(&l) {
                 sortie.verrou().lot = Some(lot);
+            } else if l == rdp_standard::SESSION_OUVERTE {
+                // La session est ouverte en sécurité standard, sous la clé
+                // épinglée : c'est maintenant, et seulement maintenant, qu'un
+                // accord « toujours pour cet hôte » entre dans la fiche. Pris
+                // une fois : une reprise de la session ne le rejoue pas.
+                let a_inscrire = sortie.verrou().accord_a_inscrire.take();
+                if let Some((hote, port, utilisateur)) = a_inscrire {
+                    let issue = tokio::task::spawn_blocking(move || {
+                        inscrire_securite_standard(&hote, port, &utilisateur, true)
+                    })
+                    .await;
+                    if !matches!(issue, Ok(Ok(_))) {
+                        eprintln!(
+                            "avash : accord de sécurité RDP standard non inscrit dans la fiche"
+                        );
+                    }
+                }
             } else if l == "FICHIERS_CADUC" {
                 // Le distant a changé son presse-papiers : plus rien à
                 // proposer (tour 2, m3).
@@ -1750,13 +1771,18 @@ pub(crate) fn retenir_decision(
     maintenant: std::time::Instant,
 ) -> Result<bool, String> {
     let toujours = match decision {
-        rdp_standard::Decision::Refus => return Ok(false),
+        rdp_standard::Decision::Refus => {
+            state.accords_standard.verrou().remove(&q.cle());
+            return Ok(false);
+        }
         rdp_standard::Decision::UneFois => false,
         rdp_standard::Decision::Toujours => true,
     };
-    if toujours {
-        inscrire_securite_standard(&q.hote, q.port, &q.utilisateur, true)?;
-    }
+    // « Toujours » n'est PAS inscrit ici : il ne le sera que si la session
+    // s'ouvre réellement en sécurité standard, sous la clé épinglée (voir
+    // `suivre_sortie`). Inscrit dès le clic, il survivait à une reconnexion
+    // refusée par l'épinglage, et valait pour la connexion d'après (relecture
+    // adverse du 3 décembre 2026, I1).
     state.accords_standard.verrou().insert(
         q.cle(),
         rdp_standard::Accord {
@@ -2710,7 +2736,8 @@ mod tests_sidecar_factice {
             1,
             pid,
             "h",
-            tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout))
+            tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout)),
+            None,
         ));
         assert!(
             state.journaux.lock().unwrap().is_empty() && state.sorties.lock().unwrap().is_empty(),
@@ -2959,6 +2986,102 @@ mod tests_sidecar_factice {
             let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(6, "p")).await;
             assert!(!passe(&f.lire("argv").unwrap()), "un accord périmé a servi");
         }
+    }
+
+    /// Relecture adverse du 3 décembre 2026 (I1, c). « Toujours pour cet
+    /// hôte » ne s'inscrit dans la fiche qu'une fois la session réellement
+    /// ouverte en sécurité standard, sous la clé épinglée : c'est le
+    /// processus RDP qui le dit, sur sa sortie standard. Avant, l'accord
+    /// était inscrit dès le clic, donc aussi quand la reconnexion échouait
+    /// sur l'épinglage, et il restait dans la fiche pour la fois suivante.
+    #[tokio::test]
+    async fn toujours_ne_s_inscrit_qu_apres_une_session_ouverte_en_securite_standard() {
+        use crate::rdp_standard::{Decision, MARQUEUR};
+        use avash::Verrou as _;
+        let _g = with_ssh_config("");
+        let f = Factice::nouveau(&format!(
+            "echo 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+        ));
+        let scenario = |texte: &str| std::fs::write(f.dir.join("scenario.sh"), texte).unwrap();
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        rdp_host_save(
+            app.state::<ChoixLocaux>(),
+            Some("b1".into()),
+            "b".into(),
+            f.hote.clone(),
+            3389,
+            "admin".into(),
+            800,
+            600,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let inscrit = || {
+            avash::rdphost::load_hosts()
+                .unwrap()
+                .iter()
+                .any(|h| h.id == "b1" && h.securite_standard)
+        };
+        let consentir = |id: u64| {
+            let q = state.questions_standard.verrou().get(&id).cloned().unwrap();
+            let t = std::time::Instant::now();
+            assert_eq!(
+                super::retenir_decision(&state, &q, Decision::Toujours, t),
+                Ok(true)
+            );
+        };
+
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p")).await;
+        consentir(1);
+        assert!(!inscrit(), "inscrit dès le clic, avant toute session");
+
+        // La reconnexion échoue (clé changée, hôte connu en TLS…) : rien.
+        scenario("echo 'Error: La clé RSA de h:3389 a changé.' >&2\nexit 1\n");
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(2, "p")).await;
+        assert!(!inscrit(), "inscrit alors que la connexion a échoué");
+
+        // La session s'ouvre, mais en TLS (le serveur a été réparé) : rien.
+        scenario(&format!(
+            "echo 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+        ));
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(3, "p")).await;
+        consentir(3);
+        scenario("IFS= read -r mdp\necho '5000 jeton-factice'\nexec sleep 30\n");
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(4, "p"))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            !inscrit(),
+            "inscrit pour une session qui n'est pas en sécurité standard"
+        );
+        rdp_close(app.state::<RdpStore>(), 4).unwrap();
+
+        // La session s'ouvre en sécurité standard : le processus RDP le dit,
+        // et alors seulement l'accord entre dans la fiche.
+        scenario(&format!(
+            "echo 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+        ));
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(5, "p")).await;
+        consentir(5);
+        scenario(
+            "IFS= read -r mdp\necho '5000 jeton-factice'\necho 'SECURITE_STANDARD'\nexec sleep 30\n",
+        );
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(6, "p"))
+            .await
+            .unwrap();
+        let debut = std::time::Instant::now();
+        while !inscrit() && debut.elapsed() < std::time::Duration::from_secs(5) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            inscrit(),
+            "session ouverte en sécurité standard, accord non inscrit"
+        );
+        rdp_close(app.state::<RdpStore>(), 6).unwrap();
     }
 
     /// L'accord inscrit dans la fiche passe comme accord MÉMORISÉ : le
