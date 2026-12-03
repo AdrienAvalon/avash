@@ -1290,7 +1290,7 @@ de consentement le dit dans ces termes :
   mémorisé ;
 - *clé du serveur épinglée.* L'empreinte de sa clé RSA est mémorisée au
   premier contact dans `rdp_known_hosts`, sous la même entrée « hôte:port »
-  qu'un certificat TLS, avant tout envoi d'identifiant. Ensuite, une clé
+  qu'un certificat TLS, avant tout envoi du mot de passe. Ensuite, une clé
   différente fait refuser la connexion. Conséquence voulue : un serveur déjà
   rejoint en TLS porte l'empreinte de son certificat, que la clé RSA ne peut
   pas égaler ; il est donc refusé en RC4, ce qui empêche quelqu'un qui
@@ -1303,10 +1303,19 @@ de consentement le dit dans ces termes :
   ou la variante FIPS (3DES, que nous n'avons pas pu éprouver et ne livrons
   donc pas), est refusé avec le réglage à changer ;
 - *en session,* toute donnée reçue en clair ou dont la signature est fausse
-  ferme la connexion. Seule exception, l'échange de licence du début (il ne
-  porte rien de l'utilisateur, et xrdp l'envoie en clair) : dès la première
-  donnée chiffrée du serveur, plus rien n'est admis en clair, même sous le
-  drapeau de licence. Une redirection de serveur est refusée ;
+  ferme la connexion. Seule exception, l'échange de licence du début, que
+  les serveurs envoient en clair : dès la première donnée chiffrée du
+  serveur, plus rien n'est admis en clair, même sous le drapeau de licence.
+  Une redirection de serveur est refusée sous ses deux formes (le paquet
+  `SEC_REDIRECTION_PKT` et le PDU de partage de type 0x0A) ;
+- *le nom d'utilisateur n'est pas protégé,* ni dans ce mode ni dans les
+  autres : il part en clair dans la requête X.224 (témoin `mstshash`), avant
+  toute négociation. En sécurité standard, il part aussi dans la demande de
+  licence du client quand le serveur en réclame une (un Windows avec serveur
+  de licences ; xrdp n'en réclame pas), en clair si le serveur n'annonce pas
+  savoir la lire chiffrée, annonce que quelqu'un sur le réseau peut
+  effacer. Le nom du poste n'y figure pas (un identifiant matériel nul en
+  tient lieu). Le mot de passe, lui, ne part que chiffré ;
 - *à l'écran,* l'onglet porte la marque « RC4 » tant que la session vit. Elle
   vient du processus RDP, d'après le transport réellement monté : un serveur
   revenu à TLS n'est pas marqué, même sous un accord mémorisé.
