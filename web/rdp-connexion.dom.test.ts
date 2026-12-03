@@ -386,6 +386,45 @@ describe("sécurité RDP standard (ticket #212)", () => {
   });
 });
 
+describe("serveur épinglé en sécurité standard qui propose maintenant TLS (N6)", () => {
+  // Relecture du 3 décembre 2026 : le refus reste, mais il se dit dans la
+  // langue de l'interface, sans parler d'interception : le serveur a
+  // probablement été réparé, et l'ancienne épingle se retire à la main.
+  const REFUS = "[AVASH_RDP_TLS_APRES_STANDARD] 10.0.0.7:3389 propose maintenant TLS (message du processus, en français).";
+  const refuser = () => invoke.mockImplementation((cmd: string) =>
+    cmd === "rdp_open" ? Promise.reject(new Error(REFUS)) : Promise.resolve(undefined));
+
+  it("le_refus_dit_que_le_serveur_propose_tls_et_comment_retirer_l_epingle", async () => {
+    refuser();
+    await rdp.openRdp({ host: "10.0.0.7", port: 3389, user: "moi", password: "" });
+    const dit = avis.notify.mock.calls.map((c) => String((c as unknown[])[0])).join(" | ");
+    expect(dit).toContain("10.0.0.7:3389");
+    expect(dit).toContain("propose maintenant TLS");
+    expect(dit).toContain("rdp_known_hosts");
+    expect(dit).not.toContain("[AVASH_RDP_TLS_APRES_STANDARD]");
+    expect(dit).not.toContain("message du processus");
+    // Aucune question : ni boîte native, ni confirmation de la page.
+    expect(appels("rdp_accord_securite_standard")).toHaveLength(0);
+    expect(dialogues.askConfirm).not.toHaveBeenCalled();
+    expect(appels("rdp_open")).toHaveLength(1);
+  });
+
+  it("et_il_le_dit_en_anglais_dans_l_interface_anglaise", async () => {
+    const i18n = await import("./i18n");
+    refuser();
+    i18n.setLangue("en");
+    try {
+      await rdp.openRdp({ host: "10.0.0.7", port: 3389, user: "moi", password: "" });
+    } finally {
+      i18n.setLangue("fr");
+    }
+    const dit = avis.notify.mock.calls.map((c) => String((c as unknown[])[0])).join(" | ");
+    expect(dit).toContain("now offers TLS");
+    expect(dit).toContain("rdp_known_hosts");
+    expect(dit).not.toContain("en français");
+  });
+});
+
 describe("retrait de l'accord de sécurité RDP standard dans la fiche du bureau", () => {
   // Relecture adverse du 3 décembre 2026 : l'accord « toujours pour cet
   // hôte » ne se retirait qu'en modifiant la fiche à l'aveugle (toute
