@@ -853,7 +853,7 @@ async fn confirmer_mots_de_passe<R: Runtime>(
     let (titre, texte, oui, non) = avertissement_mots_de_passe(langue, reutilisable);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
-        .message(texte)
+        .message(crate::rdp::texte_de_boite(&texte))
         .title(titre)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
