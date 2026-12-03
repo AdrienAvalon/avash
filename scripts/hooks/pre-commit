@@ -33,8 +33,11 @@ fi
 # plus. Le moindre changement depuis donne une autre empreinte, et tout est
 # rejoue. La garde index/arbre ci-dessus reste premiere : le temoin decrit
 # l'arbre, et le commit doit etre l'arbre.
-if [ -f .git/avash-temoin-check ] && [ -x scripts/temoin-arbre.sh ] \
-   && [ "$(cat .git/avash-temoin-check)" = "$(scripts/temoin-arbre.sh)" ]; then
+# Chemin par `git rev-parse --git-path` : dans un worktree, `.git` est un
+# fichier, et chaque worktree a son temoin (#197).
+temoin="$(git rev-parse --git-path avash-temoin-check)"
+if [ -f "$temoin" ] && [ -x scripts/temoin-arbre.sh ] \
+   && [ "$(cat "$temoin")" = "$(scripts/temoin-arbre.sh)" ]; then
   echo "✓ pre-commit : arbre identique a celui que check.sh vient de valider, rien a rejouer"
   exit 0
 fi

@@ -48,6 +48,17 @@ scenario() { # <dossier> <mode : a-jour | perime | absent>
     printf 'SUITE\n' > sentinelle.txt
     git add sentinelle.txt
     case "$mode" in
+      worktree)
+        # #197 : dans un worktree `.git` est un fichier ; le témoin s'écrit
+        # là où git range les fichiers de ce worktree, comme le fait check.sh.
+        git commit -qm suite
+        git worktree add -q ../wt -b wt
+        cd ../wt
+        chmod +x scripts/temoin-arbre.sh
+        printf 'WT\n' > sentinelle.txt
+        git add sentinelle.txt
+        bash scripts/temoin-arbre.sh > "$(git rev-parse --git-path avash-temoin-check)"
+        ;;
       a-jour) bash scripts/temoin-arbre.sh > .git/avash-temoin-check ;;
       perime)
         bash scripts/temoin-arbre.sh > .git/avash-temoin-check
@@ -72,13 +83,17 @@ d="$bac/a-jour"; mkdir -p "$d"; scenario "$d" a-jour
 [ "$(champ "$d" code)" = 0 ]      || echecs+=("témoin à jour : le hook refuse le commit (code $(champ "$d" code)) au lieu de l'accepter sur la foi de check.sh.")
 [ "$(champ "$d" atteint)" = non ] || echecs+=("témoin à jour : le hook rejoue les vérifications que check.sh vient de passer.")
 
+d="$bac/worktree"; mkdir -p "$d"; scenario "$d" worktree
+[ "$(champ "$d" code)" = 0 ]      || echecs+=("worktree : le hook refuse le commit (code $(champ "$d" code)) alors que le témoin du worktree est à jour.")
+[ "$(champ "$d" atteint)" = non ] || echecs+=("worktree : le hook ne trouve pas le témoin (.git y est un fichier) et rejoue toute la porte.")
+
 d="$bac/perime"; mkdir -p "$d"; scenario "$d" perime
 [ "$(champ "$d" atteint)" = oui ] || echecs+=("témoin périmé : l'arbre a changé depuis check.sh et le hook ne rejoue pas les vérifications (faux vert).")
 
 d="$bac/absent"; mkdir -p "$d"; scenario "$d" absent
 [ "$(champ "$d" atteint)" = oui ] || echecs+=("témoin absent : le hook ne rejoue pas les vérifications.")
 
-grep -q 'avash-temoin-check' "$RACINE/check.sh" || echecs+=("check.sh n'écrit pas le témoin .git/avash-temoin-check quand il est vert.")
+grep -q 'git-path avash-temoin-check' "$RACINE/check.sh" || echecs+=("check.sh n'écrit pas le témoin .git/avash-temoin-check quand il est vert.")
 
 if [ "${#echecs[@]}" -ne 0 ]; then
   printf '  ✗ %s\n' "${echecs[@]}" >&2
