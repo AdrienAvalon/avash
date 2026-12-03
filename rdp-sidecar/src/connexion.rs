@@ -621,8 +621,17 @@ pub(crate) enum Suite {
 /// (relecture adverse du 3 décembre 2026 : le câblage de la sonde n'était
 /// couvert que par la conformité, contre un vrai xrdp).
 pub(crate) async fn devant_un_serveur_standard(a: &Args) -> Result<Suite> {
-    if !a.sans_nla && sonder_tls(a).await? == ReponseATls::SaitFaireMieux {
-        return Ok(Suite::Refuser(message_sans_nla_hors_offre()));
+    if !a.sans_nla {
+        // Une sonde qui échoue (coupure, limite de connexions, délai) ne dit
+        // rien du serveur : on retombe sur la question « sans NLA », celle
+        // que ce serveur recevait avant que la sonde existe, et jamais sur la
+        // sécurité standard (relecture adverse du 3 décembre 2026, M4).
+        match sonder_tls(a).await {
+            Ok(ReponseATls::StandardSeule) => {}
+            Ok(ReponseATls::SaitFaireMieux) | Err(_) => {
+                return Ok(Suite::Refuser(message_sans_nla_hors_offre()));
+            }
+        }
     }
     if !a.securite_rdp_standard {
         return Ok(Suite::Refuser(message_standard_seule()));
@@ -1317,6 +1326,29 @@ mod tests_securite_standard {
             0,
             "aucune connexion de sonde attendue"
         );
+    }
+
+    /// Relecture adverse du 3 décembre 2026 (M4). Un xrdp « negotiate »
+    /// ordinaire répond « standard » à l'offre NLA seule ; avant la sonde, la
+    /// question « sans NLA » sortait aussitôt. Si la sonde échoue (serveur
+    /// qui coupe, limite de connexions, délai), cette question doit sortir
+    /// quand même, et jamais la sécurité standard : ni erreur brute, ni RC4.
+    #[tokio::test]
+    async fn une_sonde_qui_echoue_laisse_la_question_sans_nla() {
+        for options in [&[][..], &["--securite-rdp-standard"][..]] {
+            let (port, tache) = serveur_scripte(vec![Jeu::Coupure]).await;
+            let suite = devant_un_serveur_standard(&arguments(&port, options))
+                .await
+                .expect("un échec de sonde n'est pas une erreur brute");
+            let Suite::Refuser(m) = suite else {
+                panic!("sonde en échec : la sécurité standard ne doit pas être retenue");
+            };
+            assert!(
+                m.starts_with(NLA_INDISPONIBLE) && !m.contains(MARQUEUR),
+                "{m}"
+            );
+            assert_eq!(tache.await.unwrap(), 1);
+        }
     }
 
     /// Le câblage de l'épinglage : la clé du serveur est mémorisée sous
