@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.3] - 2026-12-03
+
 ### Sécurité
 
 - **Recevoir les fichiers d'un bureau distant se confirme dans une boîte
@@ -29,8 +31,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   le bit collant s'ils sont ouverts à d'autres ; sinon la réception est
   refusée. La boîte nomme le bureau d'où viennent les fichiers, ne s'ouvre
   qu'une fois à la fois par onglet, laisse trois secondes de répit après
-  « Annuler », et Entrée n'y accepte pas (« Annuler » est le premier
-  bouton). Un lot que le distant remplace ou qu'un rechargement de la page
+  « Annuler », et ni Entrée ni la fermeture de la boîte n'y acceptent : elle
+  a trois boutons, « Ne pas recevoir » en premier, « Recevoir » au milieu,
+  et « Annuler », qui est aussi la réponse de la croix et d'Échap (#215 ;
+  avec deux boutons, fermer la boîte valait « Recevoir » sous Linux et
+  Windows, relevé le 3 décembre 2026 avant toute publication). Un `%` dans
+  un nom de fichier distant ne peut plus servir de format à la boîte GTK.
+  Un lot que le distant remplace ou qu'un rechargement de la page
   abandonne n'est plus proposé, et un hôte au nom de périphérique Windows
   (`con.…`) donne un dossier préfixé `rdp-`.
 - **« Ouvrir le dossier » après une réception n'ouvre que les dossiers de
