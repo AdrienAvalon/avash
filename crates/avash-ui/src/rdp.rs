@@ -2319,6 +2319,15 @@ mod tests_sidecar_factice {
         echo 'Error: coupure simulée' >&2\n\
         exec sleep 30\n";
 
+    // Tout scénario LIT le mot de passe avant de finir (`IFS= read -r mdp`),
+    // même pour échouer aussitôt. Un sidecar factice qui sort sans lire fait
+    // parfois échouer l'envoi du mot de passe par un tube rompu, avant que le
+    // parent ait lu son erreur : `ouvrir_avec` rend alors « Envoi du mot de
+    // passe au sidecar : Broken pipe » au lieu du message attendu. Vu à la
+    // relecture du 3 décembre 2026 (N3) : deux tests de la sécurité RDP
+    // standard échouaient ainsi, 11 fois sur 40 lancements. Le vrai processus
+    // RDP lit toujours son entrée standard en premier.
+
     /// Le dossier d'un scénario : son nom sert d'adresse au sidecar factice.
     struct Factice {
         hote: String,
@@ -3028,7 +3037,7 @@ mod tests_sidecar_factice {
         use avash::Verrou as _;
         let _g = with_ssh_config("");
         let f = Factice::nouveau(&format!(
-            "echo 'Error: {MARQUEUR} Ce serveur ne parle que la sécurité standard.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} Ce serveur ne parle que la sécurité standard.' >&2\nexit 1\n"
         ));
         let app = app_de_test();
         let state = app.state::<RdpStore>();
@@ -3129,7 +3138,7 @@ mod tests_sidecar_factice {
         use avash::Verrou as _;
         let _g = with_ssh_config("");
         let f = Factice::nouveau(&format!(
-            "echo 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
         ));
         let scenario = |texte: &str| std::fs::write(f.dir.join("scenario.sh"), texte).unwrap();
         let app = app_de_test();
@@ -3165,13 +3174,13 @@ mod tests_sidecar_factice {
         assert!(!inscrit(), "inscrit dès le clic, avant toute session");
 
         // La reconnexion échoue (clé changée, hôte connu en TLS…) : rien.
-        scenario("echo 'Error: La clé RSA de h:3389 a changé.' >&2\nexit 1\n");
+        scenario("IFS= read -r mdp\necho 'Error: La clé RSA de h:3389 a changé.' >&2\nexit 1\n");
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(2, "p")).await;
         assert!(!inscrit(), "inscrit alors que la connexion a échoué");
 
         // La session s'ouvre, mais en TLS (le serveur a été réparé) : rien.
         scenario(&format!(
-            "echo 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
         ));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(3, "p")).await;
         consentir(3);
@@ -3189,7 +3198,7 @@ mod tests_sidecar_factice {
         // La session s'ouvre en sécurité standard : le processus RDP le dit,
         // et alors seulement l'accord entre dans la fiche.
         scenario(&format!(
-            "echo 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
+            "IFS= read -r mdp\necho 'Error: {MARQUEUR} standard seule.' >&2\nexit 1\n"
         ));
         let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(5, "p")).await;
         consentir(5);
