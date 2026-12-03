@@ -594,6 +594,56 @@ pub(crate) fn message_standard_seule() -> String {
     )
 }
 
+/// Message de la question « sans NLA » quand le serveur a répondu par un
+/// protocole hors de notre offre.
+fn message_sans_nla_hors_offre() -> String {
+    format!(
+        "{NLA_INDISPONIBLE} Ce serveur n'accepte pas l'authentification \
+         réseau (NLA) : il a répondu par un autre protocole que ceux \
+         qu'Avash proposait."
+    )
+}
+
+/// Ce qu'il faut faire d'un serveur qui vient de retenir la sécurité RDP
+/// standard face à notre offre.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Suite {
+    /// Ne pas le rejoindre : le message est celui que l'interface recevra,
+    /// marqueur compris s'il y a une question à poser.
+    Refuser(String),
+    /// Le rejoindre en sécurité standard (`connecter_standard`).
+    Standard,
+}
+
+/// Décide de la suite quand le serveur a retenu la sécurité RDP standard.
+///
+/// Séparée de `connect` pour être éprouvée sans monter une session entière
+/// (relecture adverse du 3 décembre 2026 : le câblage de la sonde n'était
+/// couvert que par la conformité, contre un vrai xrdp).
+pub(crate) async fn devant_un_serveur_standard(a: &Args) -> Result<Suite> {
+    if !a.sans_nla && sonder_tls(a).await? == ReponseATls::SaitFaireMieux {
+        return Ok(Suite::Refuser(message_sans_nla_hors_offre()));
+    }
+    if !a.securite_rdp_standard {
+        return Ok(Suite::Refuser(message_standard_seule()));
+    }
+    Ok(Suite::Standard)
+}
+
+/// L'épinglage de la clé RSA d'un serveur en sécurité standard, tel que le
+/// transcodeur l'appelle à la réception de la réponse MCS.
+fn epinglage_standard(a: &Args) -> crate::securite_standard::Epinglage {
+    let (hote, port) = (a.host.clone(), a.port);
+    Box::new(move |cle| {
+        epingler_certificat(&hote, port, cle).map_err(|e| {
+            format!(
+                "{e:#}\n\n(En sécurité RDP standard, c'est la clé RSA du serveur \
+                 qui est épinglée ; un serveur déjà rejoint en TLS y est refusé.)"
+            )
+        })
+    })
+}
+
 /// Cherche, dans une chaîne de causes, un refus motivé du transcodeur. Il
 /// voyage dans une erreur d'entrée-sortie, elle-même enveloppée par IronRDP.
 fn refus_standard(e: &(dyn std::error::Error + 'static)) -> Option<String> {
@@ -680,19 +730,12 @@ pub(crate) async fn connect(
         // 2. l'utilisateur doit l'avoir acceptée (`--securite-rdp-standard`) ;
         //    sinon on remonte un marqueur, et l'interface pose la question ;
         // 3. la clé RSA du serveur est épinglée (voir `connecter_standard`).
-        Err(e) if standard_retenue(&e) => {
-            if !a.sans_nla && sonder_tls(a).await? == ReponseATls::SaitFaireMieux {
-                anyhow::bail!(
-                    "{NLA_INDISPONIBLE} Ce serveur n'accepte pas l'authentification \
-                     réseau (NLA) : il a répondu par un autre protocole que ceux \
-                     qu'Avash proposait."
-                );
+        Err(e) if standard_retenue(&e) => match devant_un_serveur_standard(a).await? {
+            Suite::Refuser(message) => anyhow::bail!("{message}"),
+            Suite::Standard => {
+                return connecter_standard(a, connector, canal_egfx, file_egfx).await;
             }
-            if !a.securite_rdp_standard {
-                anyhow::bail!("{}", message_standard_seule());
-            }
-            return connecter_standard(a, connector, canal_egfx, file_egfx).await;
-        }
+        },
         // Le serveur a refusé la négociation alors que nous n'annoncions que
         // NLA : il ne sait pas le faire. Ce n'est pas forcément une attaque —
         // un xrdp sans module PAM est dans ce cas — mais ce n'est pas à nous
@@ -894,17 +937,9 @@ async fn connecter_standard(
             )
         })?;
     let tcp = framed.into_inner_no_leftover();
-    let (hote, port) = (a.host.clone(), a.port);
     let transcodeur = Transcodeur::nouveau(
         rand::random::<[u8; crate::securite_standard::TAILLE_ALEA]>(),
-        Box::new(move |cle| {
-            epingler_certificat(&hote, port, cle).map_err(|e| {
-                format!(
-                    "{e:#}\n\n(En sécurité RDP standard, c'est la clé RSA du serveur \
-                     qui est épinglée ; un serveur déjà rejoint en TLS y est refusé.)"
-                )
-            })
-        }),
+        epinglage_standard(a),
     );
     let flux = crate::tls_herite::Flux::Standard(Box::new(FluxStandard::nouveau(tcp, transcodeur)));
     let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
@@ -1021,8 +1056,9 @@ mod tests_selection_du_serveur {
 #[cfg(test)]
 mod tests_securite_standard {
     use super::{
-        build_config, juger_reponse_a_tls, message_standard_seule, refus_standard, sonder_tls,
-        standard_retenue, ReponseATls, NLA_INDISPONIBLE,
+        build_config, devant_un_serveur_standard, epinglage_standard, juger_reponse_a_tls,
+        message_standard_seule, refus_standard, sonder_tls, standard_retenue, ReponseATls, Suite,
+        NLA_INDISPONIBLE,
     };
     use crate::args::parse_args_de;
     use crate::securite_standard::{Refus, MARQUEUR};
@@ -1165,6 +1201,142 @@ mod tests_securite_standard {
         );
         let autre = std::io::Error::other("coupure");
         assert_eq!(refus_standard(&autre), None);
+    }
+
+    /// Ce qu'un faux serveur fait d'une connexion.
+    #[derive(Clone)]
+    pub(super) enum Jeu {
+        /// Répond à la négociation par cette sélection, puis raccroche.
+        Selection(u32),
+        /// Raccroche sans répondre.
+        Coupure,
+        /// Répond à la négociation (sélection vide), puis à la requête MCS
+        /// par ces octets.
+        Mcs(Vec<u8>),
+    }
+
+    /// Faux serveur à scénario : la n-ième connexion reçoit le n-ième jeu.
+    /// Rend le port et une tâche qui dit combien de connexions sont venues.
+    pub(super) async fn serveur_scripte(
+        jeux: Vec<Jeu>,
+    ) -> (String, tokio::task::JoinHandle<usize>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        async fn tpkt(s: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+            let mut entete = [0u8; 4];
+            s.read_exact(&mut entete).await.ok()?;
+            let mut corps =
+                vec![0u8; usize::from(u16::from_be_bytes([entete[2], entete[3]])).checked_sub(4)?];
+            s.read_exact(&mut corps).await.ok()?;
+            Some(corps)
+        }
+        fn confirmation(selection: u32) -> Vec<u8> {
+            let mut r = vec![0x03, 0, 0, 19, 0x0e, 0xd0, 0, 0, 0x12, 0x34, 0, 2, 0, 8, 0];
+            r.extend_from_slice(&selection.to_le_bytes());
+            r
+        }
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = ecoute.local_addr().unwrap().port().to_string();
+        let tache = tokio::spawn(async move {
+            let mut venues = 0;
+            for jeu in jeux {
+                // Deux secondes sans visite : le scénario s'arrête là, et le
+                // test lit combien de connexions sont réellement venues.
+                let Ok(Ok((mut s, _))) =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), ecoute.accept()).await
+                else {
+                    break;
+                };
+                venues += 1;
+                match jeu {
+                    Jeu::Coupure => {}
+                    Jeu::Selection(selection) => {
+                        if tpkt(&mut s).await.is_some() {
+                            let _ = s.write_all(&confirmation(selection)).await;
+                        }
+                    }
+                    Jeu::Mcs(reponse) => {
+                        if tpkt(&mut s).await.is_some() {
+                            let _ = s.write_all(&confirmation(0)).await;
+                            if tpkt(&mut s).await.is_some() {
+                                let _ = s.write_all(&reponse).await;
+                                // Laisse au client le temps de lire avant la fermeture.
+                                let _ = tpkt(&mut s).await;
+                            }
+                        }
+                    }
+                }
+            }
+            venues
+        });
+        (port, tache)
+    }
+
+    fn arguments(port: &str, options: &[&str]) -> crate::args::Args {
+        let mut v = vec!["--host", "127.0.0.1", "--port", port, "-u", "essai"];
+        v.extend_from_slice(options);
+        parse_args_de(&v, "p").unwrap()
+    }
+
+    /// Le câblage de la sonde (relecture adverse du 3 décembre 2026 : il
+    /// n'était couvert que par la conformité). Face à un serveur qui ne
+    /// retient la sécurité standard que devant une offre NLA seule, c'est la
+    /// question « sans NLA » qui sort, consentement ou non ; face à un serveur
+    /// qui la retient même devant TLS, le refus marqué sans consentement, et
+    /// la connexion avec.
+    #[tokio::test]
+    async fn la_sonde_decide_entre_sans_nla_refus_marque_et_connexion() {
+        for options in [&[][..], &["--securite-rdp-standard"][..]] {
+            let (port, tache) = serveur_scripte(vec![Jeu::Selection(1)]).await;
+            let suite = devant_un_serveur_standard(&arguments(&port, options))
+                .await
+                .unwrap();
+            let Suite::Refuser(m) = suite else {
+                panic!("un serveur capable de TLS a été promis à RC4");
+            };
+            assert!(
+                m.starts_with(NLA_INDISPONIBLE) && !m.contains(MARQUEUR),
+                "{m}"
+            );
+            assert_eq!(tache.await.unwrap(), 1);
+        }
+        let (port, _tache) = serveur_scripte(vec![Jeu::Selection(0)]).await;
+        let suite = devant_un_serveur_standard(&arguments(&port, &[]))
+            .await
+            .unwrap();
+        assert!(matches!(suite, Suite::Refuser(m) if m.starts_with(MARQUEUR)));
+        // Sous « sans NLA », TLS était déjà dans l'offre : pas de sonde.
+        let (port, tache) = serveur_scripte(vec![Jeu::Selection(1)]).await;
+        let suite = devant_un_serveur_standard(&arguments(&port, &["--sans-nla"]))
+            .await
+            .unwrap();
+        assert!(matches!(suite, Suite::Refuser(m) if m.starts_with(MARQUEUR)));
+        assert_eq!(
+            tache.await.unwrap(),
+            0,
+            "aucune connexion de sonde attendue"
+        );
+    }
+
+    /// Le câblage de l'épinglage : la clé du serveur est mémorisée sous
+    /// « hôte:port », reconnue ensuite, et une autre clé est refusée sans
+    /// rien réécrire.
+    #[test]
+    fn l_epinglage_standard_memorise_sous_hote_port_et_refuse_une_autre_cle() {
+        let bac = crate::empreintes::BacAvashHome::poser("rdp-standard-epinglage");
+        let a = arguments("3391", &["--securite-rdp-standard"]);
+        let mut epingler = epinglage_standard(&a);
+        epingler(b"cle du serveur").unwrap();
+        let contenu = std::fs::read_to_string(bac.fichier_de_confiance()).unwrap();
+        assert!(contenu.starts_with("127.0.0.1:3391 "), "{contenu:?}");
+        epingler(b"cle du serveur").unwrap();
+        let refus = epingler(b"une autre cle").unwrap_err();
+        assert!(refus.contains("a changé"), "{refus}");
+        assert_eq!(
+            std::fs::read_to_string(bac.fichier_de_confiance()).unwrap(),
+            contenu
+        );
     }
 
     /// Faux serveur : lit la requête X.224 et répond par la sélection voulue.
