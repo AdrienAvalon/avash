@@ -53,6 +53,33 @@ pub(crate) fn empreinte(der: &[u8]) -> String {
     })
 }
 
+/// Préfixe de l'empreinte d'une clé RSA de sécurité RDP standard dans
+/// `rdp_known_hosts`. Une empreinte de certificat TLS s'écrit nue : les deux
+/// sortes de confiance ne se confondent pas (relecture adverse du 3 décembre
+/// 2026, I1), et le fichier dit laquelle un hôte a reçue.
+pub(crate) const PREFIXE_RSA: &str = "rsa:";
+
+/// Ce que `rdp_known_hosts` retient d'un hôte.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Epingle {
+    /// Rien : premier contact.
+    Aucune,
+    /// Le certificat d'un canal TLS (avec ou sans NLA).
+    Tls(String),
+    /// La clé RSA d'un serveur rejoint en sécurité RDP standard, préfixe
+    /// compris.
+    Rsa(String),
+}
+
+/// L'épingle mémorisée pour `cle` (« hôte:port »), et sa sorte.
+pub(crate) fn epingle(cle: &str) -> Result<Epingle> {
+    Ok(match empreinte_memorisee(cle)? {
+        None => Epingle::Aucune,
+        Some(e) if e.starts_with(PREFIXE_RSA) => Epingle::Rsa(e),
+        Some(e) => Epingle::Tls(e),
+    })
+}
+
 /// Fichier des empreintes mémorisées, à côté du reste de la configuration.
 ///
 /// Répertoire de configuration, `AVASH_HOME` faisant foi s'il est posé.
