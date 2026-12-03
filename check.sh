@@ -541,6 +541,12 @@ run "waitForPort : justification honnête (e2e)" "$ROOT" node --test scripts/tes
 # onPrepare doit désormais attendre le port et exiger le fichier PID de notre
 # sshd, et refuser un tauri-driver orphelin sur 4444.
 run "sshd vérifié au démarrage (e2e)" "$ROOT" node --test scripts/tests/e2e-sshd-verifie-au-demarrage.mjs
+# Les scénarios de journal-doc.spec.js attendent que le shell ait rendu la
+# main avant de taper la ligne suivante (ticket #181). La reconnaissance est
+# une fonction pure, fixée ici sur les formes relevées : la première version,
+# écrite sans exécuteur Windows, ignorait l'invite `utilisateur@machine C:\…>`
+# de cmd.exe derrière OpenSSH Server et faisait échouer le scénario à coup sûr.
+run "retour du shell reconnu (e2e)" "$ROOT" node --test scripts/tests/e2e-retour-du-shell.mjs
 # onComplete ne supprimait pas le bac à sable et plusieurs specs laissaient leur
 # mkdtempSync dans /tmp : sur un tmpfs, chaque run consommait de la mémoire vive
 # (clé privée cliente résiduelle, ~6 Mo de données par run) jusqu'au redémarrage.

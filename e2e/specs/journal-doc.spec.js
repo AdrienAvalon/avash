@@ -18,6 +18,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { EMBARQUE } from "../wdio.conf.js";
 import { attendreSessionLive, attendreShellCalme, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, sortiePty, taperDansLeTerminal } from "./helpers.js";
+import { aRenduLaMain, lignesDe } from "./retour-shell.js";
 
 const DOCUMENTS = join(process.env.AVASH_E2E_SANDBOX, "documents-e2e");
 // Un marqueur unique, sans deux caractères identiques consécutifs : la frappe
@@ -30,16 +31,57 @@ const TITRE_REPERE = "Étape de contrôle";
 /** Les lignes telles qu'un terminal les montre (voir journal-commandes.spec.js),
  *  écrites depuis le caractère `depuis` de ce que les terminaux ont écrit. */
 async function lignesAffichees(depuis = 0) {
-  const brut = String(await browser.execute((d) => (window.__sortiePty ?? "").slice(d), depuis));
-  /* eslint-disable no-control-regex */
-  // ConPTY (Windows) passe à la ligne en plaçant le curseur en colonne 1.
-  const nu = brut
-    .replace(/\x1b\[\d+;1H/g, "\n")
-    .replace(/\x1b\][\s\S]*?(\x07|\x1b\\)/g, "")
-    .replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, "")
-    .replace(/\x1b[()][\s\S]|\x1b[=>78]/g, "");
-  /* eslint-enable no-control-regex */
-  return nu.split("\n").map((l) => l.split("\r").filter((m) => m.trim() !== "").at(-1)?.trim() ?? "");
+  return lignesDe(await browser.execute((d) => (window.__sortiePty ?? "").slice(d), depuis));
+}
+
+/** Attend que le shell ait rendu la main après une ligne tapée à partir du
+ *  caractère `depuis` de la sortie (relevé AVANT la frappe) : il a annoncé
+ *  la fin de la commande (OSC 133) ou affiché son invite (retour-shell.js),
+ *  et plus rien n'arrive. Rend le temps attendu, en millisecondes.
+ *
+ *  Ticket #181 : les scénarios attendaient « la sortie a grandi de plus que
+ *  la ligne tapée, puis ne bouge plus pendant 800 ms ». Or l'écho de la
+ *  ligne (coloré par fish ou PSReadLine) dépasse à lui seul cette longueur :
+ *  l'attente n'exigeait rien de la commande, et tout silence de 800 ms avant
+ *  sa réponse passait pour le calme. Après la faute `ehco …`, la ligne
+ *  suivante (`echo juste-…`, puis Entrée) partait donc parfois pendant que
+ *  le shell cherchait encore la commande (`command-not-found` d'Ubuntu sous
+ *  fish, les modules du poste sous PowerShell 5.1). Tapée en avance, elle
+ *  sortait des documents : rangée dans « Secrets saisis » comme saisie sans
+ *  écho, ou fondue dans la sortie de la commande précédente (rejoué en
+ *  local en ralentissant la commande introuvable). Dix échecs relevés du
+ *  2 au 3 décembre 2026, tous sur cette ligne : sept sous PowerShell, trois
+ *  sous fish. */
+async function attendreRetourDuShell(depuis, quoi) {
+  const debut = Date.now();
+  let avant = -1;
+  try {
+    await browser.waitUntil(async () => {
+      const brut = String(await browser.execute((d) => (window.__sortiePty ?? "").slice(d), depuis));
+      const calme = brut.length === avant;
+      avant = brut.length;
+      return calme && aRenduLaMain(brut);
+      // Le même calme qu'avant (800 ms) : la condition s'y ajoute, elle ne
+      // le raccourcit pas.
+    }, { timeout: 30000, interval: 800 });
+  } catch {
+    throw new Error(`« ${quoi} » : le shell n'a pas rendu la main ; le terminal montre : ${JSON.stringify((await lignesAffichees(depuis)).slice(-8))}`);
+  }
+  return Date.now() - debut;
+}
+
+/** Tape une ligne entière et l'envoie ; quand `attendu` est donné, vérifie
+ *  que le terminal l'affiche seul sur une ligne ; puis attend que le shell
+ *  ait rendu la main. Rend le temps de cette dernière attente. */
+async function executer(ligne, attendu) {
+  const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
+  if (attendu === undefined) {
+    await taperSansDoublon(ligne);
+    await browser.keys("Enter");
+  } else {
+    await commande(ligne, attendu);
+  }
+  return attendreRetourDuShell(depuis, ligne);
 }
 
 /** Tape une ligne, l'envoie, et attend que le terminal affiche `attendu`
@@ -217,9 +259,7 @@ describe("Générer une doc (SSH)", () => {
 
     // Une faute de frappe (127), puis la commande juste : distance 2.
     const juste = marqueur("juste");
-    await taperDansLeTerminal(`ehco ${juste}`);
-    await browser.keys("Enter");
-    await attendreShellCalme();
+    await executer(`ehco ${juste}`);
     await commande(`echo ${juste}`, juste);
 
     // Un mot de passe tapé sans écho, à une invite « Password: ». Les deux
@@ -500,8 +540,9 @@ async function attendreNouvelleInvite(depuis) {
   }, { timeout: 20000, interval: 800, timeoutMsg: "le shell n'a rien écrit de nouveau" });
 }
 
-/** Tape une ligne qui n'affiche rien (ou trop pour l'attendre), l'envoie,
- *  et attend que le shell ait répondu puis se soit calmé. */
+/** Tape la ligne qui lance le shell du scénario, l'envoie, et attend que la
+ *  sortie ait grandi puis se soit calmée : le shell lancé n'a encore ni
+ *  marqueurs ni invite connue. Les lignes suivantes passent par `executer`. */
 async function taperEtAttendre(ligne) {
   const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
   await taperDansLeTerminal(ligne);
@@ -573,6 +614,10 @@ async function ouvrirLeShell(shell, s) {
       if (essai >= 3) throw e;
     }
   }
+  // L'invite qui suit « pret » est écrite avant la première ligne du
+  // scénario : sa fin de commande ne doit pas compter pour celle-ci
+  // (attendreRetourDuShell lit la sortie depuis la frappe).
+  await attendreShellCalme();
 }
 
 /** Tape `texte` en coupant entre deux caractères identiques : la frappe
@@ -592,9 +637,15 @@ async function taperSansDoublon(texte) {
 }
 
 /** Tape les lignes d'une commande (une seule, ou une suite), chacune suivie
- *  d'Entrée, et attend que le shell se soit calmé. */
+ *  d'Entrée. Après une ligne de continuation, le shell n'affiche que son
+ *  invite secondaire : on attend le calme ; après la dernière, qu'il ait
+ *  rendu la main. */
 async function lignesEtAttendre(lignes) {
-  for (const l of lignes) {
+  for (const [k, l] of lignes.entries()) {
+    if (k === lignes.length - 1) {
+      await executer(l);
+      break;
+    }
     const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
     await taperSansDoublon(l);
     await browser.keys("Enter");
@@ -617,15 +668,17 @@ describe("Générer une doc : matrice des shells", () => {
       if (!installe(shell)) this.skip();
       await ouvrirLeShell(shell, s);
 
+      // Chaque ligne attend que le shell ait rendu la main avant la
+      // suivante (attendreRetourDuShell).
       const maison = marqueur("maison");
-      await commande(`echo ${maison}`, maison);
-      await taperEtAttendre("cd /var/log");
-      await taperEtAttendre("ls -la");
-      await commande("seq 30", "30");
+      await executer(`echo ${maison}`, maison);
+      await executer("cd /var/log");
+      await executer("ls -la");
+      await executer("seq 30", "30");
       const juste = marqueur("juste");
-      await taperEtAttendre(`ehco ${juste}`);
-      await commande(`echo ${juste}`, juste);
-      await taperEtAttendre("false");
+      await executer(`ehco ${juste}`);
+      await executer(`echo ${juste}`, juste);
+      await executer("false");
 
       const temoin = marqueur("Temoin-Mdp");
       const avantInvite = await browser.execute(() => (window.__sortiePty ?? "").length);
@@ -636,7 +689,8 @@ describe("Générer une doc : matrice des shells", () => {
       await browser.pause(300);
       await taperDansLeTerminal(temoin);
       await browser.keys("Enter");
-      await commande(s.longueur, `lu-${temoin.length}`);
+      await attendreRetourDuShell(avantInvite, "le mot de passe");
+      await executer(s.longueur, `lu-${temoin.length}`);
 
       await browser.keys(["Control", "Shift", "m"]);
       const titre = await $("#ask-input");
@@ -739,8 +793,11 @@ describe("Générer une doc : matrice des shells", () => {
       // Vu en CI le 30/11/2026 (fish 3.7.0) : on ne les exige que si le
       // shell les a émis.
       const avecCodes = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;D;"), debutSortie);
+      // Ce que le terminal a reçu pendant ce scénario, pour qu'un échec
+      // dise l'ordre réel des écritures (ticket #181).
+      const sortieBrute = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).slice(-20000), debutSortie);
       const { procedure } = await genererDocuments(["procedure"]);
-      const dire = (quoi) => `${shell} : ${quoi}\n${procedure}`;
+      const dire = (quoi) => `${shell} : ${quoi}\n${procedure}\nsortie brute : ${JSON.stringify(sortieBrute)}`;
       let depuis = 0;
       for (const c of [...cas, { lignes: ["sleep 30"], code: 130 }, { lignes: ["echo fin"], sortie: ["fin"] }]) {
         // Sans OSC 133 (fish 3 en CI), une commande sur plusieurs lignes est
@@ -810,49 +867,6 @@ const SHELLS_WINDOWS = {
   },
 };
 
-/** L'invite de PowerShell ou de cmd.exe, seule sur sa ligne (`PS C:\Windows>`,
- *  `C:\Windows>`). */
-const INVITE_WINDOWS = /^(PS )?[A-Za-z]:\\[^>]*>$/;
-
-/** Attend que le shell Windows ait rendu la main après une ligne tapée à
- *  partir du caractère `depuis` de la sortie : la dernière ligne affichée
- *  est une invite seule, venue après l'écho de la ligne, et plus rien
- *  n'arrive. Rend le temps attendu, en millisecondes.
- *
- *  Ticket #181 : ce scénario attendait « la sortie a grandi de plus que la
- *  ligne tapée, puis ne bouge plus pendant 800 ms » (attendreNouvelleInvite).
- *  Or l'écho coloré de PSReadLine dépasse à lui seul la longueur de la
- *  ligne : l'attente n'exigeait rien de la commande elle-même, et tout
- *  silence de 800 ms avant sa réponse passait pour le calme. Après la faute
- *  `ehco …`, la ligne suivante (`echo juste-…`, puis Entrée) pouvait donc
- *  partir avant l'erreur et l'invite. La première ligne affichée après cette
- *  Entrée est alors l'erreur de la commande précédente, pas l'écho : le
- *  repérage des secrets, fermé par défaut, range la commande dans « Secrets
- *  saisis » (règle 3 de secrets_terminal.rs, faux positif voulu d'une saisie
- *  en avance sur son écho), et elle sort de la doc client. Sept échecs du 2
- *  au 3 décembre 2026, tous sur cette commande, sous PowerShell seulement
- *  (cmd.exe répond aussitôt à une commande inconnue ; PowerShell 5.1 la
- *  cherche d'abord dans les modules du poste, nombreux sur un exécuteur de
- *  GitHub). Les temps rendus ici, écrits dans le journal de la chaîne,
- *  disent combien de temps chaque invite a mis. */
-async function attendreInviteWindows(depuis, quoi) {
-  const debut = Date.now();
-  let avant = -1;
-  try {
-    await browser.waitUntil(async () => {
-      const n = await browser.execute(() => (window.__sortiePty ?? "").length);
-      const calme = n === avant;
-      avant = n;
-      if (!calme) return false;
-      const lignes = (await lignesAffichees(depuis)).filter((l) => l !== "");
-      return lignes.length > 1 && INVITE_WINDOWS.test(lignes.at(-1));
-    }, { timeout: 30000, interval: 400 });
-  } catch {
-    throw new Error(`« ${quoi} » : l'invite n'est pas revenue ; le terminal montre : ${JSON.stringify((await lignesAffichees(depuis)).slice(-8))}`);
-  }
-  return Date.now() - debut;
-}
-
 describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
   afterEach(async () => {
     for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
@@ -883,19 +897,11 @@ describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
       await attendreShellCalme();
       const debutSortie = await browser.execute(() => (window.__sortiePty ?? "").length);
       // Chaque ligne attend que le shell ait rendu la main avant la
-      // suivante (attendreInviteWindows) ; `attendu`, quand la commande
-      // affiche un résultat connu, est vérifié d'abord. Les temps relevés
-      // sont écrits dans le journal de la chaîne, échec ou non.
+      // suivante (attendreRetourDuShell). Les temps relevés sont écrits
+      // dans le journal de la chaîne, échec ou non.
       const attentes = [];
       const ligne = async (l, attendu) => {
-        const depuis = await browser.execute(() => (window.__sortiePty ?? "").length);
-        if (attendu === undefined) {
-          await taperSansDoublon(l);
-          await browser.keys("Enter");
-        } else {
-          await commande(l, attendu);
-        }
-        attentes.push(`${l} : ${await attendreInviteWindows(depuis, l)} ms`);
+        attentes.push(`${l} : ${await executer(l, attendu)} ms`);
       };
       await ligne("echo pret", "pret");
       const maison = marqueur("maison");
@@ -914,7 +920,7 @@ describe("Générer une doc : PowerShell et cmd.exe (Windows)", () => {
       await browser.pause(300);
       await taperSansDoublon(temoin);
       await browser.keys("Enter");
-      attentes.push(`mot de passe : ${await attendreInviteWindows(avantInvite, "le mot de passe")} ms`);
+      attentes.push(`mot de passe : ${await attendreRetourDuShell(avantInvite, "le mot de passe")} ms`);
       await ligne("echo fin", "fin");
       console.log(`${shell} : invite revenue après ${attentes.join(" ; ")}`);
       // Ce que le terminal a reçu pendant ce scénario, pour qu'un échec

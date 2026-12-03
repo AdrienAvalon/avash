@@ -1,0 +1,67 @@
+// Le shell a-t-il rendu la main ? Fonctions pures, sans pilote : les
+// scénarios de journal-doc.spec.js s'en servent pour attendre une condition
+// avant de taper la ligne suivante, et scripts/tests/e2e-retour-du-shell.mjs
+// les fixe sur les formes relevées (ticket #181).
+
+/** Les lignes telles qu'un terminal les montre : séquences d'échappement
+ *  retirées, dernier état de chaque ligne redessinée par retour chariot.
+ *  ConPTY (Windows) passe à la ligne en plaçant le curseur en colonne 1. */
+export function lignesDe(brut) {
+  /* eslint-disable no-control-regex */
+  const nu = String(brut)
+    .replace(/\x1b\[\d+;1H/g, "\n")
+    .replace(/\x1b\][\s\S]*?(\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b[()][\s\S]|\x1b[=>78]/g, "");
+  /* eslint-enable no-control-regex */
+  return nu.split("\n").map((l) => l.split("\r").filter((m) => m.trim() !== "").at(-1)?.trim() ?? "");
+}
+
+/* eslint-disable no-control-regex */
+/** La fin de commande que le shell annonce (OSC 133 ; D) : bash et zsh tels
+ *  que les scénarios les préparent l'écrivent en tête de leur invite. */
+const FIN_DE_COMMANDE = /\x1b\]133;D/g;
+/** fish 4 annonce la ligne qu'il lance : c'est à cela qu'on le reconnaît. */
+const LANCEE_PAR_FISH = /\x1b\]133;C;cmdline_url=/;
+/** La fin de l'invite (OSC 133 ; B), que fish 4 écrit. */
+const FIN_D_INVITE = /\x1b\]133;B/;
+/* eslint-enable no-control-regex */
+
+/** Les invites des shells qui n'annoncent rien, seules sur leur ligne.
+ *
+ *  - Windows : un chemin suivi de `>`, avec ou sans `PS ` (PowerShell), avec
+ *    ou sans `utilisateur@machine ` devant (cmd.exe derrière OpenSSH Server :
+ *    `runneradmin@runnervmop6rv C:\Users\runneradmin>`, relevé sur
+ *    l'exécuteur de GitHub le 3 décembre 2026) ;
+ *  - fish sans OSC 133 (fish 3, celui d'Ubuntu 24.04) : `utilisateur@machine
+ *    chemin>`, avec le code de la commande précédente entre crochets quand
+ *    elle a échoué (`avalon@localhost /v/log [127]>`), `#` pour root. */
+const INVITES = [
+  /^(\S+@\S+ )?(PS )?[A-Za-z]:\\[^>]*>$/,
+  /^\S+@\S+ \S+( \[\d+\])?[>#]$/,
+];
+
+/** Vrai quand la dernière ligne affichée est une invite seule. */
+export function estUneInvite(ligne) {
+  return INVITES.some((i) => i.test(ligne));
+}
+
+/** Le shell a rendu la main après une ligne tapée : `brut` est ce que le
+ *  terminal a reçu depuis juste AVANT la frappe.
+ *
+ *  - Il a annoncé la fin de la commande (bash, zsh préparés). fish 4
+ *    l'annonce aussi, puis interroge le terminal (couleur de fond, position
+ *    du curseur, attributs) avant de dessiner son invite : il n'a rendu la
+ *    main qu'une fois l'invite finie (OSC 133 ; B après la fin de commande).
+ *    Taper entre les deux, c'est taper en avance.
+ *  - Sans annonce, la dernière ligne affichée est une invite seule, venue
+ *    après au moins une autre ligne (l'écho de ce qui a été tapé). */
+export function aRenduLaMain(brut) {
+  const texte = String(brut);
+  const fins = [...texte.matchAll(FIN_DE_COMMANDE)];
+  if (fins.length > 0) {
+    return !LANCEE_PAR_FISH.test(texte) || FIN_D_INVITE.test(texte.slice(fins.at(-1).index));
+  }
+  const lignes = lignesDe(texte).filter((l) => l !== "");
+  return lignes.length > 1 && estUneInvite(lignes.at(-1));
+}
