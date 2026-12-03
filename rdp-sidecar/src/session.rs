@@ -8,6 +8,7 @@ use crate::connexion::{connect, session_close_par_le_serveur, NLA_INDISPONIBLE};
 use crate::entrees::{input_ops, lock_sync_event};
 use crate::fichiers::{self, Offre, Reception};
 use crate::presse_papiers::{ClipBackend, ClipReq, LocalClip};
+use crate::reactivation::{dessin_precoce, Differees};
 use crate::son::{Son, SonBackend};
 use crate::trames::{nouvelle_taille, TamponTrames, REPRISE, SECURITE_STANDARD};
 use crate::verrou::Verrou as _;
@@ -17,6 +18,7 @@ use futures_util::{SinkExt, StreamExt};
 use ironrdp::cliprdr::pdu::{ClipboardFormat, ClipboardFormatId};
 use ironrdp::cliprdr::CliprdrClient;
 use ironrdp::connector::connection_activation::ConnectionActivationState;
+use ironrdp::connector::Sequence as _;
 use ironrdp::core::WriteBuf;
 use ironrdp::displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp::dvc::DrdynvcClient;
@@ -27,7 +29,6 @@ use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{
     ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason,
 };
-use ironrdp_tokio::single_sequence_step;
 use ironrdp_tokio::FramedWrite as _;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -945,10 +946,25 @@ pub async fn executer(
                             // la séquence désactivation/réactivation pour renégocier.
                             let mut buf = WriteBuf::new();
                             let mut seq = activation_factory.create();
+                            // Ce que le serveur dessine avant d'avoir fini (xrdp
+                            // à sa mire de connexion) attend la nouvelle image :
+                            // voir `reactivation`.
+                            let mut differees = Differees::default();
                             let (size, affichage_neuf) = loop {
-                                single_sequence_step(&mut framed, &mut seq, &mut buf)
-                                    .await
-                                    .context("réactivation")?;
+                                buf.clear();
+                                let ecrit = if seq.next_pdu_hint().is_some() {
+                                    let (action, trame) = framed.read_pdu().await.context("réactivation")?;
+                                    if dessin_precoce(action, &trame) {
+                                        differees.garder(action, &trame).context("réactivation")?;
+                                        continue;
+                                    }
+                                    seq.step(&trame, &mut buf).context("réactivation")?
+                                } else {
+                                    seq.step_no_input(&mut buf).context("réactivation")?
+                                };
+                                if ecrit.size().is_some() {
+                                    framed.write_all(buf.filled()).await.context("réactivation")?;
+                                }
                                 if let ConnectionActivationState::Finalized { desktop_size, share_id, display_updates, .. } =
                                     seq.connection_activation_state()
                                 {
@@ -972,6 +988,23 @@ pub async fn executer(
                                 msg.extend_from_slice(&nh.to_le_bytes());
                                 sink.send(Message::Binary(msg.into())).await.context("annonce resize")?;
                             }
+                            // L'image est à sa taille : le dessin mis de côté s'y applique.
+                            for (action, trame) in differees.rendre() {
+                                for sortie in active.process(&mut image, action, &trame)? {
+                                    match sortie {
+                                        ActiveStageOutput::ResponseFrame(f) => {
+                                            framed.write_all(&f).await.context("écriture réponse")?;
+                                        }
+                                        ActiveStageOutput::GraphicsUpdate(rect) => {
+                                            dessin_classique = true;
+                                            dessine.store(true, std::sync::atomic::Ordering::Relaxed);
+                                            cadence.ajouter(&rect);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            flush_dirty!();
                             // Après la taille : le PDU porte celle du bureau.
                             ordonner!(cadence.reactivation(affichage));
                         }
