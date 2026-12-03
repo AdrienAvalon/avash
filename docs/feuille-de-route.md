@@ -41,7 +41,7 @@ défaut n'est pas livrée, même terminée.
 
 | Indicateur | Valeur au 11/09/2026 |
 |---|---|
-| Tests | 1545 Rust (809 cœur, 110 intégration, 324 interface, 269 processus RDP, 33 serveurs de test) · 647 dans les paquets IronRDP et vnc-rs portés · 677 front · 98 scénarios bout en bout dans 41 fichiers, tous en intégration continue, sous Linux et sous Windows (serveurs locaux compris depuis le 05/09/2026), et hors serveurs locaux sous macOS |
+| Tests | 1549 Rust (809 cœur, 110 intégration, 327 interface, 270 processus RDP, 33 serveurs de test) · 659 dans les paquets IronRDP et vnc-rs portés · 720 front · 98 scénarios bout en bout dans 41 fichiers, tous en intégration continue, sous Linux et sous Windows (serveurs locaux compris depuis le 05/09/2026), et hors serveurs locaux sous macOS |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage publiée 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes livrées | Linux (AppImage) et Windows (NSIS + portable), éprouvées sur machine réelle ; macOS (image disque) construite et testée en CI, pas encore éprouvée |
