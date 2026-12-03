@@ -168,6 +168,11 @@ n'apparaît que lorsque le serveur complète ses tuiles à un multiple de quatre
    serveur redessine encore. Une campagne plus longue, le 3 décembre 2026 :
    172 000 paquets dans un sens et 86 000 dans l'autre, soit 42 et 21
    renouvellements, sans rupture.
+9. **Le rafraîchissement après un changement de taille, à travers RC4.**
+   Le serveur signalé cumule les tickets #212 et #213 : le contrôle 5 joue
+   donc aussi contre le conteneur `standard` (`rafraichissement.py --acces`,
+   avec l'accord et la clé sur laquelle il porte). Le Deactivate All court de
+   xrdp et la renégociation des capacités y traversent le déchiffrement.
 
 ## Ce détecteur est-il sérieux ?
 
