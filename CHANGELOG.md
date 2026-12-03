@@ -37,6 +37,21 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   réception créés par Avash**, plus n'importe quel dossier nommé par la
   page.
 
+- **Le site ne pose en lien de téléchargement qu'une URL de version du
+  dépôt, en https.** La liste des fichiers de la dernière version reprenait
+  telle quelle l'URL rendue par l'API GitHub ; une URL en clair, hors de
+  GitHub ou en `javascript:` y serait devenue un lien. L'URL est analysée et
+  normalisée (`..`, `%2e%2e` compris) avant d'être jugée ; refusée, elle est
+  écartée et la page garde son lien statique vers la page des versions ;
+  un test joue `site/site.js` dans `./check.sh` (#190).
+- **Les traductions échappent leurs valeurs pour le HTML.** `t()` insérait
+  ses variables telles quelles ; aucun appel n'était exploitable, mais un nom
+  de fichier distant n'avait qu'un `innerHTML` à rejoindre. Les valeurs sont
+  désormais échappées par défaut (et un `$&` ou `$'` dans une valeur reste du
+  texte), la variante brute `tTexte()` sert au texte simple et au terminal,
+  et une garde de `./check.sh` n'admet `t()` à variables que dans
+  l'expression même d'un puits HTML (#192).
+
 ### Ajouté
 
 - **« Vérifier les mises à jour » dans les Paramètres**, section « À propos »,
@@ -222,23 +237,6 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   réglage du journal des commandes posé pour elle sous « utilisateur@hôte »
   est à refaire (il n'est pas reporté, faute de savoir à quel port il
   s'appliquait) (#185).
-
-### Sécurité
-
-- **Le site ne pose en lien de téléchargement qu'une URL de version du
-  dépôt, en https.** La liste des fichiers de la dernière version reprenait
-  telle quelle l'URL rendue par l'API GitHub ; une URL en clair, hors de
-  GitHub ou en `javascript:` y serait devenue un lien. L'URL est analysée et
-  normalisée (`..`, `%2e%2e` compris) avant d'être jugée ; refusée, elle est
-  écartée et la page garde son lien statique vers la page des versions ;
-  un test joue `site/site.js` dans `./check.sh` (#190).
-- **Les traductions échappent leurs valeurs pour le HTML.** `t()` insérait
-  ses variables telles quelles ; aucun appel n'était exploitable, mais un nom
-  de fichier distant n'avait qu'un `innerHTML` à rejoindre. Les valeurs sont
-  désormais échappées par défaut (et un `$&` ou `$'` dans une valeur reste du
-  texte), la variante brute `tTexte()` sert au texte simple et au terminal,
-  et une garde de `./check.sh` n'admet `t()` à variables que dans
-  l'expression même d'un puits HTML (#192).
 
 ## [0.18.2] - 2026-12-02
 
