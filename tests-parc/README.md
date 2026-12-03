@@ -138,6 +138,11 @@ n'apparaît que lorsque le serveur complète ses tuiles à un multiple de quatre
    l'image change encore pendant vingt secondes. Ticket #213 : sur xrdp
    0.9.21, l'écran restait figé « sauf pour certains menus » dès que la
    fenêtre changeait de taille.
+   Une première demande de taille part dès la mire de connexion
+   (`--a-la-mire`), avant le mot de passe : xrdp y repeint sa mire sans
+   attendre la fin de la renégociation, et la 0.18.3 fermait la session.
+   L'interface envoyait cette demande d'elle-même quand un onglet SSH était
+   actif à l'ouverture du bureau.
 6. **Le repli SSH clavier-interactif aboutit**, contre un serveur qui refuse la
    méthode `password`.
 7. **SFTP fait l'aller-retour à l'octet près** — dépôt, relecture, comparaison,

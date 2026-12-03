@@ -143,9 +143,15 @@ eprouver() { # nom
   # n'ouvrait de session, aucun ne regardait une seconde image. Celui-ci ouvre
   # le bureau, y fait écrire l'heure dans un terminal, redimensionne, et exige
   # que l'image reçue suive (voir tests-parc/rafraichissement.py).
+  #
+  # `--a-la-mire` : une première demande de taille part avant le mot de passe.
+  # Suite du même ticket : l'interface en envoyait une d'elle-même 130 ms après
+  # la connexion quand un onglet SSH était actif, donc à la mire, où xrdp
+  # repeint sans attendre la fin de la renégociation. La 0.18.3 y fermait la
+  # session (« réactivation : unexpected server message »).
   if python3 -c "import websockets" 2>/dev/null; then
     local rafr av_ de_ ap_ co_
-    if rafr=$(CONFORMITE_MDP="$MDP" python3 tests-parc/rafraichissement.py "$port" \
+    if rafr=$(CONFORMITE_MDP="$MDP" python3 tests-parc/rafraichissement.py "$port" --a-la-mire \
                 --animer "$(scripts/parc-rdp.sh animer "$nom")" 2>"$SORTIE/$nom.rafr"); then
       read -r av_ de_ ap_ co_ <<<"$rafr"
       vert "rafraîchissement : $av_ s animées, nouvelle taille en $de_ s, puis $ap_ s animées (bureau repeint à $co_)"
