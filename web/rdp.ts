@@ -14,7 +14,7 @@ import { langue, tTexte } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 import { ToucheTenues } from "./touches-tenues";
 import { $, type RdpHostT, state } from "./etat";
-import { askConfirm, askPassword } from "./dialogues";
+import { askChoix, askConfirm, askPassword } from "./dialogues";
 import { majMemoireOnglets } from "./onglets-restauration";
 import { appliquerVue, estAffiche, surFermeture, surFocus } from "./vue-partagee";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
@@ -30,7 +30,7 @@ import { t } from "./i18n";
 // ---------- RDP (bureau distant, via le sidecar avash-rdp) ----------
 
 
-type RdpTarget = { host: string; port: number | null; user: string; password: string; width?: number; height?: number; hostId?: string; name?: string; sansNla?: boolean; tlsHerite?: boolean; vnc?: boolean; partage?: string };
+type RdpTarget = { host: string; port: number | null; user: string; password: string; width?: number; height?: number; hostId?: string; name?: string; sansNla?: boolean; tlsHerite?: boolean; securiteStandard?: boolean; vnc?: boolean; partage?: string };
 
 /** Le protocole d'un bureau enregistré, tel que le cœur le nomme. */
 const protocoleDe = (h: RdpHostT): "rdp" | "vnc" => (h.protocole === "vnc" ? "vnc" : "rdp");
@@ -203,6 +203,9 @@ function poserEtat(id: number, etat: "connecting" | "live" | "closed"): void {
   s.etat = etat;
   const st = s.tab.querySelector(".state");
   if (st) st.className = `state ${etat}`;
+  // La marque de sécurité RDP standard ne vaut que pour une session ouverte :
+  // une reprise ou une reconnexion peut aboutir en TLS.
+  if (etat !== "live") s.tab.querySelector(".rdp-securite-faible")?.remove();
   if (etat !== "connecting") retirerConnexion(id);
   if (s.hostId) rafraichirLignes([`rdp:${s.hostId}`]);
   setTitlebar();
@@ -706,6 +709,10 @@ export async function openRdp(cible: RdpTarget) {
       options: {
         sansNla: cible.sansNla === true || sansNlaAccepte.has(`${cible.host}:${cible.port ?? 3389}`),
         tlsHerite: cible.tlsHerite === true || tlsHeriteAccepte.has(`${cible.host}:${cible.port ?? 3389}`),
+        // Pas de mémoire de session ici, à dessein : « pour cette fois » ne
+        // vaut que pour cet onglet (et sa reconnexion), « toujours » vit dans
+        // la fiche du bureau. Une autre connexion redemande.
+        securiteStandard: cible.securiteStandard === true,
         vnc: cible.vnc === true,
         sansSon: !sonBureau(),
         // Coupé dès le lancement, avant même l'ouverture de la WebSocket et
@@ -806,6 +813,9 @@ export async function openRdp(cible: RdpTarget) {
           resizeTimer = window.setTimeout(sendResize, 120);
           break;
         }
+        case "securite-standard":
+          marquerSecuriteStandard(tab);
+          break;
         case "reprise":
           // Le processus refait toute la connexion (redirection d'un broker RDS
           // ou de GNOME Remote Desktop, reprise du canal graphique), jusqu'à
@@ -943,6 +953,14 @@ export async function openRdp(cible: RdpTarget) {
       await openRdp({ ...cible, tlsHerite: true });
       return;
     }
+    // Le serveur ne propose que l'ancienne sécurité RDP : RC4, serveur non
+    // authentifié. Jamais en silence ; et le processus RDP ne remonte ce
+    // marqueur qu'après avoir vérifié que le serveur ne sait pas faire TLS.
+    if (String(e).includes("[AVASH_RDP_SECURITE_STANDARD]") && (await proposerSecuriteStandard(cible, String(e)))) {
+      closeRdp(id);
+      await openRdp({ ...cible, securiteStandard: true });
+      return;
+    }
     // Le serveur ne sait pas faire d'authentification réseau. Ce n'est pas
     // forcément une attaque — un xrdp dont le module PAM n'est pas configuré
     // est dans ce cas —, mais ce n'est pas à nous d'en décider en silence.
@@ -988,6 +1006,53 @@ async function proposerSansNla(cible: RdpTarget, erreur: string): Promise<boolea
     await invoke("rdp_host_set_sans_nla", { id: cible.hostId, valeur: true }).catch(() => {});
   }
   return true;
+}
+
+/** Demande s'il faut rejoindre un serveur qui ne propose que la sécurité RDP
+ *  standard (ticket #212).
+ *
+ *  Ici on ne garde presque rien, et la boîte doit le dire sans détour : RC4,
+ *  serveur non authentifié, mot de passe et session lisibles par qui se tient
+ *  sur le réseau. Deux acceptations distinctes : « pour cette fois » ne laisse
+ *  aucune trace, « toujours pour cet hôte » s'inscrit dans la fiche du bureau
+ *  (et n'existe donc que pour un bureau enregistré). Le renoncement est le
+ *  bouton focalisé. La raison du processus RDP porte le remède côté serveur :
+ *  elle suit l'explication au lieu de servir de titre, elle est trop longue.
+ */
+async function proposerSecuriteStandard(cible: RdpTarget, erreur: string): Promise<boolean> {
+  const raison = nettoyerPourTerminal(erreur.replace(/^.*\[AVASH_RDP_SECURITE_STANDARD\]\s*/s, "")); // cf. proposerSansNla
+  const choix = await askChoix(
+    `${tTexte("rdp-securite-standard-titre", { nom: cible.name ?? cible.host })}\n\n${tTexte("rdp-securite-standard-explication")}\n\n${raison}`,
+    { ok: tTexte("rdp-securite-standard-une-fois"), autre: cible.hostId ? tTexte("rdp-securite-standard-toujours") : undefined },
+  );
+  if (!choix) return false;
+  if (choix === "autre" && cible.hostId) {
+    // L'échec se dit : la connexion aboutit quand même, mais la question
+    // reviendrait « sans raison » à la suivante.
+    await invoke("rdp_host_set_securite_standard", { id: cible.hostId, valeur: true })
+      .then(() => {
+        const h = state.rdpHosts.find((x) => x.id === cible.hostId);
+        if (h) h.securite_standard = true;
+      }, (ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
+  }
+  return true;
+}
+
+/** Marque l'onglet d'une session en sécurité RDP standard, tant qu'elle vit.
+ *
+ *  C'est le processus RDP qui l'annonce (message [24]), pas l'option passée :
+ *  un serveur qui sait de nouveau faire TLS est rejoint en TLS malgré l'accord
+ *  mémorisé, et ne doit alors porter aucune marque. */
+function marquerSecuriteStandard(tab: HTMLElement) {
+  if (tab.querySelector(".rdp-securite-faible")) return;
+  const marque = document.createElement("span");
+  marque.className = "rdp-securite-faible";
+  marque.textContent = tTexte("rdp-securite-standard-sigle");
+  marque.title = tTexte("rdp-securite-standard-marque");
+  marque.setAttribute("role", "img");
+  marque.setAttribute("aria-label", tTexte("rdp-securite-standard-marque"));
+  tab.insertBefore(marque, tab.querySelector(".close"));
+  notify(tTexte("rdp-securite-standard-marque"), "erreur");
 }
 
 /** Demande s'il faut parler à un serveur avec les suites TLS héritées du système.
@@ -1342,6 +1407,7 @@ export async function connectRdpSaved(h: RdpHostT) {
     // Choix déjà donné pour ce bureau : on ne le redemande pas à chaque fois.
     sansNla: h.sans_nla === true,
     tlsHerite: h.tls_herite === true,
+    securiteStandard: h.securite_standard === true,
     vnc: protocole === "vnc",
     partage: h.partage,
   });

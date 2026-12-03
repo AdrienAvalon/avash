@@ -65,6 +65,14 @@ pub struct RdpHost {
     /// `sans_nla`, aucune garde ne se relâche en silence.
     #[serde(default)]
     pub tls_herite: bool,
+    /// L'utilisateur a accepté, pour ce serveur et pour toujours, la sécurité
+    /// RDP standard : chiffrement RC4, serveur non authentifié (ticket #212).
+    /// Faux par défaut, fichier antérieur compris, et absent du fichier tant
+    /// qu'il est faux. Ce choix ne vaut que si le serveur retient lui-même
+    /// cette sécurité : un serveur qui sait faire TLS ou NLA n'y est jamais
+    /// abaissé (voir `connexion::connect` du processus RDP).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub securite_standard: bool,
     /// RDP sauf mention contraire : un fichier antérieur n'a pas ce champ.
     #[serde(default)]
     pub protocole: Protocole,
@@ -100,6 +108,7 @@ impl RdpHost {
             folder: String::new(),
             sans_nla: false,
             tls_herite: false,
+            securite_standard: false,
             protocole: Protocole::Rdp,
             partage: None,
         }
@@ -359,6 +368,34 @@ mod tests {
         assert_eq!(brut.matches("partage").count(), 1, "{brut}");
         let all = remove_host_in(&p, &a.id).unwrap();
         assert_eq!(all, vec![b]);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// Ticket #212 : l'accord pour la sécurité RDP standard est faux pour un
+    /// fichier écrit avant lui, ne s'écrit pas tant qu'il est faux (un fichier
+    /// relu par une version antérieure reste lisible), et survit à
+    /// l'aller-retour une fois donné.
+    #[test]
+    fn l_accord_de_securite_standard_est_faux_par_defaut_et_se_relit() {
+        let p = temp();
+        let _ = std::fs::remove_file(&p);
+        let mut h = RdpHost::new("vieux", "10.0.0.7", 3389, "u", 1280, 800);
+        assert!(!h.securite_standard);
+        save_hosts_to(&p, std::slice::from_ref(&h)).unwrap();
+        let texte = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            !texte.contains("securite_standard"),
+            "un accord jamais donné ne s'écrit pas : {texte}"
+        );
+        assert!(!load_hosts_from(&p).unwrap()[0].securite_standard);
+        h.securite_standard = true;
+        save_hosts_to(&p, std::slice::from_ref(&h)).unwrap();
+        let relu = load_hosts_from(&p).unwrap();
+        assert!(relu[0].securite_standard);
+        assert!(
+            !relu[0].sans_nla && !relu[0].tls_herite,
+            "un accord n'en donne pas un autre"
+        );
         let _ = std::fs::remove_file(&p);
     }
 

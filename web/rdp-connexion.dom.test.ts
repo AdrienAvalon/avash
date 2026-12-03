@@ -8,7 +8,7 @@ import indexHtml from "./index.html?raw";
 const invoke = vi.hoisted(() => vi.fn());
 const presse = vi.hoisted(() => ({ readText: vi.fn(() => Promise.resolve("")), writeText: vi.fn(() => Promise.resolve()) }));
 const dialogue = vi.hoisted(() => ({ open: vi.fn() }));
-const dialogues = vi.hoisted(() => ({ askPassword: vi.fn(), askConfirm: vi.fn(() => Promise.resolve(false)) }));
+const dialogues = vi.hoisted(() => ({ askPassword: vi.fn(), askConfirm: vi.fn(() => Promise.resolve(false)), askChoix: vi.fn((): Promise<"ok" | "autre" | null> => Promise.resolve(null)) }));
 const avis = vi.hoisted(() => ({ notify: vi.fn(), notifyErreur: vi.fn() }));
 const principal = vi.hoisted(() => ({
   loadHosts: vi.fn(), renderHosts: vi.fn(), rafraichirLignes: vi.fn(), moveHostTo: vi.fn(), setupFolderDrop: vi.fn(),
@@ -275,6 +275,144 @@ describe("connexion d'un bureau enregistré", () => {
     const texte = String((dialogues.askConfirm.mock.calls[0] as unknown[])[0]);
     const titre = texte.split("\n\n")[0];
     expect(titre).toBe("vieux — pas de NLA [2Jici");
+  });
+});
+
+describe("sécurité RDP standard (ticket #212)", () => {
+  // Signalé le 2 décembre 2026 : un xrdp qui ne retient que l'ancienne
+  // sécurité RDP (RC4, serveur non authentifié) et qu'on ne peut pas
+  // reconfigurer. Refus par défaut, deux acceptations distinctes, jamais de
+  // repli silencieux.
+  const REFUS = "[AVASH_RDP_SECURITE_STANDARD] Ce serveur n'accepte que l'ancienne sécurité RDP.\n\n\n\x1b[2JLe vrai remède est côté serveur : adduser xrdp ssl-cert";
+  const bureau = (extra: object = {}) => ({ id: "s1", name: "vieux-xrdp", host: "10.0.0.7", port: 3389, user: "moi", width: 0, height: 0, folder: "", ...extra });
+  /** Le serveur refuse tant que l'option n'est pas passée, puis accepte. */
+  const serveurStandardSeul = () =>
+    invoke.mockImplementation((cmd: string, args?: { options?: { securiteStandard?: boolean } }) => {
+      if (cmd === "rdp_password_known") return Promise.resolve(true);
+      if (cmd !== "rdp_open") return Promise.resolve(undefined);
+      return args?.options?.securiteStandard ? Promise.resolve({ port: 4000, token: "jeton" }) : Promise.reject(new Error(REFUS));
+    });
+  const optionsDe = (appel: unknown[]) => (appel[1] as { options: { securiteStandard: boolean; sansNla: boolean } }).options;
+
+  it("le_refus_est_la_reponse_par_defaut_et_la_boite_dit_ce_que_l_on_perd", async () => {
+    serveurStandardSeul();
+    state.rdpHosts = [bureau()];
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    expect(dialogues.askChoix).toHaveBeenCalledTimes(1);
+    const [texte, opts] = dialogues.askChoix.mock.calls[0] as unknown as [string, { ok: string; autre?: string; danger?: boolean }];
+    const [titre, ...suite] = texte.split("\n\n");
+    expect(titre).toBe("vieux-xrdp n'accepte que l'ancienne sécurité RDP");
+    const corps = suite.join("\n\n");
+    // Les trois faits que la boîte doit dire sans détour.
+    expect(corps).toContain("chiffrement faible (RC4)");
+    expect(corps).toContain("serveur non authentifié");
+    expect(corps).toContain("lire le mot de passe et toute la session");
+    // La raison du processus (le remède côté serveur) suit, nettoyée.
+    expect(corps).toContain("adduser xrdp ssl-cert");
+    expect(corps).not.toContain("\x1b");
+    expect(corps).not.toContain("\n\n\n");
+    expect(opts.ok).toBe("Continuer pour cette fois");
+    expect(opts.autre).toBe("Toujours pour cet hôte");
+    // Rouge par défaut : le focus va à « Annuler » (voir askChoix).
+    expect(opts.danger).not.toBe(false);
+    // Refusé (réponse par défaut du simulacre) : une seule tentative, rien de
+    // retenu, et aucune autre question (surtout pas « sans NLA »).
+    expect(appels("rdp_open")).toHaveLength(1);
+    expect(optionsDe(appels("rdp_open")[0])).toMatchObject({ securiteStandard: false, sansNla: false });
+    expect(appels("rdp_host_set_securite_standard")).toHaveLength(0);
+    expect(dialogues.askConfirm).not.toHaveBeenCalled();
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Connexion RDP impossible"), "erreur");
+  });
+
+  it("pour_cette_fois_reessaie_sans_rien_retenir", async () => {
+    serveurStandardSeul();
+    dialogues.askChoix.mockResolvedValueOnce("ok");
+    state.rdpHosts = [bureau()];
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    expect(appels("rdp_open")).toHaveLength(2);
+    expect(optionsDe(appels("rdp_open")[1]).securiteStandard).toBe(true);
+    expect(appels("rdp_host_set_securite_standard")).toHaveLength(0);
+    expect(state.rdpHosts[0].securite_standard).toBeUndefined();
+    // Une NOUVELLE connexion au même bureau repose la question : rien n'a été
+    // gardé, pas même pour la durée de l'application.
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    expect(optionsDe(appels("rdp_open")[2]).securiteStandard).toBe(false);
+    expect(dialogues.askChoix).toHaveBeenCalledTimes(2);
+  });
+
+  it("toujours_pour_cet_hote_inscrit_l_accord_dans_la_fiche", async () => {
+    serveurStandardSeul();
+    dialogues.askChoix.mockResolvedValueOnce("autre");
+    state.rdpHosts = [bureau()];
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    expect((appels("rdp_host_set_securite_standard")[0] as unknown[])[1]).toEqual({ id: "s1", valeur: true });
+    expect(optionsDe(appels("rdp_open")[1]).securiteStandard).toBe(true);
+    // La fiche en mémoire suit : la connexion suivante ne redemande pas.
+    expect(state.rdpHosts[0].securite_standard).toBe(true);
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    expect(dialogues.askChoix).toHaveBeenCalledTimes(1);
+    expect(optionsDe(appels("rdp_open")[2]).securiteStandard).toBe(true);
+  });
+
+  it("une_connexion_directe_ne_propose_pas_toujours", async () => {
+    // Sans fiche, rien où inscrire l'accord : seul « pour cette fois » existe.
+    serveurStandardSeul();
+    await rdp.openRdp({ host: "10.0.0.7", port: 3389, user: "moi", password: "" });
+    const opts = (dialogues.askChoix.mock.calls[0] as unknown as [string, { autre?: string }])[1];
+    expect(opts.autre).toBeUndefined();
+  });
+
+  it("un_accord_qui_ne_s_inscrit_pas_se_dit", async () => {
+    invoke.mockImplementation((cmd: string, args?: { options?: { securiteStandard?: boolean } }) => {
+      if (cmd === "rdp_password_known") return Promise.resolve(true);
+      if (cmd === "rdp_host_set_securite_standard") return Promise.reject(new Error("fichier en lecture seule"));
+      if (cmd !== "rdp_open") return Promise.resolve(undefined);
+      return args?.options?.securiteStandard ? Promise.resolve({ port: 4000, token: "jeton" }) : Promise.reject(new Error(REFUS));
+    });
+    dialogues.askChoix.mockResolvedValueOnce("autre");
+    state.rdpHosts = [bureau()];
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("fichier en lecture seule"));
+    expect(state.rdpHosts[0].securite_standard).toBeUndefined();
+    // La connexion, elle, se fait : l'accord a été donné pour cette fois.
+    expect(appels("rdp_open")).toHaveLength(2);
+  });
+
+  it("l_onglet_porte_la_marque_tant_que_la_session_vit_et_seulement_si_le_processus_le_dit", async () => {
+    // L'option passée ne suffit pas : un serveur revenu à TLS est rejoint en
+    // TLS malgré l'accord mémorisé, et ne porte alors aucune marque.
+    state.rdpHosts = [bureau({ securite_standard: true })];
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "rdp_password_known" ? true : cmd === "rdp_open" ? { port: 4000, token: "jeton" } : undefined));
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    const id = [...rdp.rdpSessions.keys()].at(-1)!;
+    const ws = FauxWebSocket.toutes.at(-1)!;
+    const tab = rdp.rdpSessions.get(id)!.tab;
+    ws.recoit(1, ...u16(1024), ...u16(768));
+    expect(tab.querySelector(".rdp-securite-faible")).toBeNull();
+    // Message [24] : la session est en RC4.
+    ws.recoit(24);
+    const marque = tab.querySelector<HTMLElement>(".rdp-securite-faible")!;
+    expect(marque.textContent).toBe("RC4");
+    expect(marque.getAttribute("role")).toBe("img");
+    expect(marque.getAttribute("aria-label")).toBe("Sécurité RDP standard : chiffrement faible (RC4), serveur non authentifié");
+    expect(marque.title).toBe(marque.getAttribute("aria-label"));
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("serveur non authentifié"), "erreur");
+    // Répété, le message ne double pas la marque.
+    ws.recoit(24);
+    expect(tab.querySelectorAll(".rdp-securite-faible")).toHaveLength(1);
+    // Une reprise [23] peut aboutir autrement : la marque tombe, et ne
+    // revient que si le processus la redit.
+    ws.recoit(23);
+    expect(tab.querySelector(".rdp-securite-faible")).toBeNull();
+    ws.recoit(1, ...u16(1024), ...u16(768));
+    expect(tab.querySelector(".rdp-securite-faible")).toBeNull();
+    ws.recoit(24);
+    expect(tab.querySelector(".rdp-securite-faible")).not.toBeNull();
+    // Session fermée : plus de marque sur l'onglet resté ouvert.
+    ws.onclose!();
+    await pause();
+    expect(tab.querySelector(".rdp-securite-faible")).toBeNull();
   });
 });
 

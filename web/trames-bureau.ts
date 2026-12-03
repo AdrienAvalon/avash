@@ -17,6 +17,8 @@
 //   [15] [17] [18] fichiers copiés, progression d'une réception, bilan : JSON
 //   [20] bloc de son PCM (le tampon entier va au lecteur), [21] volume : u16, u16
 //   [23] reprise de la connexion (contrat K7 du même audit, sans charge)
+//   [24] la session est en sécurité RDP standard, RC4 et serveur non
+//        authentifié (ticket #212, sans charge)
 
 type Rect = { x: number; y: number; largeur: number; hauteur: number; decalage: number };
 
@@ -41,6 +43,7 @@ type Trame =
   | { type: "son" }
   | { type: "volume"; gauche: number; droite: number }
   | { type: "reprise" }
+  | { type: "securite-standard" }
   | { type: "invalide"; code: number; raison: string }
   | { type: "inconnue"; code: number };
 
@@ -140,6 +143,8 @@ export function decoderTrame(buf: ArrayBuffer): Trame {
       return buf.byteLength >= 5 ? { type: "volume", gauche: dv.getUint16(1, true), droite: dv.getUint16(3, true) } : invalide(code, "volume tronqué");
     case 23:
       return { type: "reprise" };
+    case 24:
+      return { type: "securite-standard" };
     default:
       return { type: "inconnue", code };
   }
