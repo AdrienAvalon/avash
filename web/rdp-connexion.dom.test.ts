@@ -386,6 +386,57 @@ describe("sécurité RDP standard (ticket #212)", () => {
   });
 });
 
+describe("retrait de l'accord de sécurité RDP standard dans la fiche du bureau", () => {
+  // Relecture adverse du 3 décembre 2026 : l'accord « toujours pour cet
+  // hôte » ne se retirait qu'en modifiant la fiche à l'aveugle (toute
+  // modification l'effaçait, sans rien en dire). La fiche le montre, et une
+  // case le retire.
+  const fiche = (accord: boolean) => ({ id: "s1", name: "vieux-xrdp", host: "10.0.0.7", port: 3389, user: "moi", width: 0, height: 0, folder: "", ...(accord ? { securite_standard: true } : {}) });
+  const ouvrirFiche = (h: ReturnType<typeof fiche>) => {
+    state.rdpHosts = [h];
+    rdp.openRdpMenu(h, new MouseEvent("contextmenu"));
+    document.querySelector<HTMLElement>('#rdp-context [data-act="edit"]')!.click();
+  };
+  const ligne = () => document.getElementById("re-securite-standard-row");
+  const coche = () => document.getElementById("re-securite-standard") as HTMLInputElement;
+  const enregistrer = async () => {
+    document.getElementById("rdp-edit-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(appels("rdp_host_save")).toHaveLength(1));
+    await pause();
+  };
+
+  it("la_fiche_montre_l_accord_et_la_case_decochee_le_retire", async () => {
+    ouvrirFiche(fiche(true));
+    expect(ligne()).not.toBeNull();
+    expect(ligne()!.hidden).toBe(false);
+    expect(coche().checked).toBe(true);
+    // La case porte son nom accessible et dit ce que l'accord coûte.
+    expect(ligne()!.textContent).toContain("RC4");
+    coche().checked = false;
+    await enregistrer();
+    expect((appels("rdp_host_retirer_securite_standard")[0] as unknown[])[1]).toEqual({ id: "s1" });
+    // Le retrait suit l'enregistrement de la fiche, il ne le précède pas.
+    const ordre = invoke.mock.calls.map((c) => String(c[0]));
+    expect(ordre.indexOf("rdp_host_retirer_securite_standard")).toBeGreaterThan(ordre.indexOf("rdp_host_save"));
+  });
+
+  it("une_case_laissee_cochee_ne_retire_rien", async () => {
+    ouvrirFiche(fiche(true));
+    await enregistrer();
+    expect(appels("rdp_host_retirer_securite_standard")).toHaveLength(0);
+  });
+
+  it("un_bureau_sans_accord_ne_montre_pas_la_case_et_rien_ne_permet_de_le_donner", async () => {
+    ouvrirFiche(fiche(false));
+    expect(ligne()!.hidden).toBe(true);
+    // Même cochée de force par un script, la case ne donne rien : la fiche
+    // n'a aucune commande pour inscrire l'accord.
+    coche().checked = true;
+    await enregistrer();
+    expect(invoke.mock.calls.map((c) => String(c[0])).filter((c) => c.includes("standard"))).toEqual([]);
+  });
+});
+
 describe("dossier partagé d'un bureau enregistré (contrat K12)", () => {
   it("le_dossier_partage_se_choisit_par_la_boite_native_et_se_retire", async () => {
     // C-ipc-1 : le champ libre et la boîte du greffon JavaScript laissaient la

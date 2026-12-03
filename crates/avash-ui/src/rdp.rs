@@ -1480,6 +1480,17 @@ pub fn rdp_host_save(
     // Le dossier partagé est vérifié à l'enregistrement, pas seulement à la
     // connexion : une faute de frappe se voit tout de suite, dans la fiche.
     h.partage = dossier_partage(partage)?;
+    // L'accord pour la sécurité RDP standard porte sur un serveur et un
+    // compte : il survit à une modification qui n'y touche pas (renommer,
+    // ranger, partager un dossier) et tombe dès que l'hôte, le port ou
+    // l'utilisateur change. Il ne se DONNE jamais ici : la fiche ne reçoit
+    // aucun argument pour cela, seule la boîte native l'inscrit. Avant, toute
+    // modification l'effaçait sans le dire (relecture adverse du 3 décembre
+    // 2026).
+    h.securite_standard = rdphost::load_hosts_brut_from(&rdphost::hosts_path())
+        .ok()
+        .and_then(|tous| tous.into_iter().find(|x| x.id == h.id))
+        .is_some_and(|x| x.securite_standard && fiche_de(&x, &h.host, h.port, &h.user));
     // Contrat K12 (audit de sécurité du 12 septembre 2026, C-ipc-1) : le
     // dossier servi au bureau distant vient de la boîte de sélection native,
     // ou reste celui que la fiche portait déjà. Une chaîne libre venue de la
@@ -1673,6 +1684,20 @@ pub fn rdp_host_set_tls_herite(id: String, valeur: bool) -> Result<(), String> {
         return Err(format!("Bureau RDP inconnu : {id}"));
     };
     h.tls_herite = valeur;
+    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+}
+
+/// Retire l'accord « toujours pour cet hôte » de la sécurité RDP standard
+/// d'un bureau. Retirer ne demande aucune confirmation : c'est revenir au
+/// refus par défaut. Il n'existe pas de commande pour le donner.
+#[tauri::command(async)]
+pub fn rdp_host_retirer_securite_standard(id: String) -> Result<(), String> {
+    let chemin = avash::rdphost::hosts_path();
+    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
+    let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
+        return Err(format!("Bureau RDP inconnu : {id}"));
+    };
+    h.securite_standard = false;
     avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
 }
 
@@ -2928,6 +2953,69 @@ mod tests_sidecar_factice {
             Ok(1)
         );
         assert!(!bureau("b1").securite_standard);
+    }
+
+    /// Relecture adverse du 3 décembre 2026 (retrait de l'accord). Toute
+    /// modification de la fiche effaçait l'accord, renommer le bureau compris,
+    /// et rien ne le disait : le seul moyen de le retirer était de modifier
+    /// la fiche à l'aveugle. L'accord survit désormais à une modification
+    /// qui ne touche ni l'hôte, ni le port, ni l'utilisateur, tombe dès que
+    /// l'un d'eux change (il portait sur ce serveur-là), et se retire par
+    /// une commande à part, que la fiche propose.
+    #[test]
+    fn l_accord_survit_a_un_renommage_tombe_si_le_serveur_change_et_se_retire() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let enregistrer = |nom: &str, hote: &str, port: u16, utilisateur: &str| {
+            rdp_host_save(
+                app.state::<ChoixLocaux>(),
+                Some("b1".into()),
+                nom.into(),
+                hote.into(),
+                port,
+                utilisateur.into(),
+                800,
+                600,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        };
+        let accord = || {
+            avash::rdphost::load_hosts()
+                .unwrap()
+                .iter()
+                .any(|h| h.id == "b1" && h.securite_standard)
+        };
+        let donner = |hote: &str, port: u16, utilisateur: &str| {
+            assert_eq!(
+                super::inscrire_securite_standard(hote, port, utilisateur, true),
+                Ok(1)
+            );
+        };
+        enregistrer("vieux", "srv-1", 3389, "admin");
+        donner("srv-1", 3389, "admin");
+        enregistrer("vieux xrdp du bureau", "srv-1", 3389, "admin");
+        assert!(accord(), "un simple renommage a effacé l'accord");
+        enregistrer("vieux", "srv-2", 3389, "admin");
+        assert!(!accord(), "l'accord a suivi vers un autre hôte");
+        donner("srv-2", 3389, "admin");
+        enregistrer("vieux", "srv-2", 3390, "admin");
+        assert!(!accord(), "l'accord a suivi vers un autre port");
+        donner("srv-2", 3390, "admin");
+        enregistrer("vieux", "srv-2", 3390, "une-autre");
+        assert!(!accord(), "l'accord a suivi vers un autre utilisateur");
+        // Et il se retire par sa commande, sans toucher au reste de la fiche.
+        donner("srv-2", 3390, "une-autre");
+        super::rdp_host_retirer_securite_standard("b1".into()).unwrap();
+        assert!(!accord());
+        assert!(super::rdp_host_retirer_securite_standard("inconnu".into()).is_err());
+        let b1 = avash::rdphost::load_hosts().unwrap().remove(0);
+        assert_eq!(
+            (b1.name.as_str(), b1.host.as_str(), b1.port),
+            ("vieux", "srv-2", 3390)
+        );
     }
 
     /// Relecture adverse du 3 décembre 2026 (M1). Le processus RDP ne reçoit
