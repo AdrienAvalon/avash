@@ -271,24 +271,71 @@ eprouver_standard() { # nom
     sed 's/^/      /' "$SORTIE/$nom.detect"
   fi
 
-  # f. La clé RSA du serveur est épinglée au premier contact, reconnue
-  # ensuite, et une clé différente est refusée sans rien réécrire. C'est le
-  # seul obstacle à un imposteur arrivé après la première connexion.
-  if [ "$(grep -c "^$hote:$port " "$confiance" 2>/dev/null)" = "1" ]; then
-    local epingle faux
+  # f. La clé RSA du serveur est épinglée au premier contact, sous « rsa: »,
+  # reconnue ensuite, et une clé différente est refusée sans rien réécrire,
+  # que l'accord soit donné à l'instant ou mémorisé. C'est le seul obstacle
+  # à un imposteur arrivé après la première connexion.
+  local zeros=0000000000000000000000000000000000000000000000000000000000000000
+  if [ "$(grep -c "^$hote:$port rsa:" "$confiance" 2>/dev/null)" = "1" ]; then
+    local epingle faux accord ok=1
     epingle="$(cat "$confiance")"
-    faux="$hote:$port 0000000000000000000000000000000000000000000000000000000000000000"
-    printf '%s\n' "$faux" >"$confiance"
-    printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
-      --securite-rdp-standard --width 1024 --height 768 --shot "$SORTIE/$nom-imposteur.png" >"$refus" 2>&1 || true
-    if grep -q "a changé" "$refus" && ! grep -q "^connecté" "$refus" && [ "$(cat "$confiance")" = "$faux" ]; then
-      vert "clé du serveur épinglée ; une clé différente est refusée"
+    faux="$hote:$port rsa:$zeros"
+    for accord in --securite-rdp-standard --securite-rdp-standard-memorisee; do
+      printf '%s\n' "$faux" >"$confiance"
+      printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+        "$accord" --width 1024 --height 768 --shot "$SORTIE/$nom-imposteur.png" >"$refus" 2>&1 || true
+      grep -q "La clé RSA de $hote:$port a changé" "$refus" && ! grep -q "^connecté" "$refus" \
+        && [ "$(cat "$confiance")" = "$faux" ] || ok=0
+    done
+    if [ "$ok" = 1 ]; then
+      vert "clé du serveur épinglée sous « rsa: » ; une clé différente est refusée"
     else
       rouge "une clé de serveur différente n'a pas été refusée (voir $refus)"
     fi
+
+    # f bis. Relecture adverse du 3 décembre 2026 (I1). Le même serveur, mais
+    # qu'Avash connaîtrait en TLS (empreinte de certificat, sans préfixe) :
+    # c'est la signature d'un abaissement par interception. Refus d'emblée,
+    # sans marqueur (aucune question à l'interface), accord ou non.
+    faux="$hote:$port $zeros"
+    ok=1
+    for accord in "" --securite-rdp-standard --securite-rdp-standard-memorisee; do
+      printf '%s\n' "$faux" >"$confiance"
+      # shellcheck disable=SC2086  # $accord est vide ou porte une option
+      printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+        $accord --width 1024 --height 768 --shot "$SORTIE/$nom-abaisse.png" >"$refus" 2>&1 || true
+      grep -q "avec un certificat TLS" "$refus" && grep -q "ne proposera pas de continuer" "$refus" \
+        && ! grep -q "\[AVASH_RDP_" "$refus" && ! grep -q "^connecté" "$refus" \
+        && [ "$(cat "$confiance")" = "$faux" ] || ok=0
+    done
+    if [ "$ok" = 1 ]; then
+      vert "hôte connu en TLS qui se dit « standard » : refusé sans question, accord ou non"
+    else
+      rouge "un hôte connu en TLS a reçu la question ou la connexion en RC4 (voir $refus)"
+      sed -n '$p' "$refus" | cut -c1-300 | sed 's/^/      /'
+    fi
+
+    # f ter. Un accord mémorisé ne vaut que sous l'épingle RSA : sans elle, la
+    # question est reposée et rien n'est épinglé ; avec elle, la connexion se
+    # fait sans question.
+    rm -f "$confiance"
+    printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+      --securite-rdp-standard-memorisee --width 1024 --height 768 --shot "$SORTIE/$nom-memorise.png" >"$refus" 2>&1 || true
+    printf '%s\n' "$epingle" >"$confiance.attendu"
+    if grep -q "\[AVASH_RDP_SECURITE_STANDARD\]" "$refus" && ! grep -q "^connecté" "$refus" && [ ! -e "$confiance" ] \
+       && printf '%s\n' "$epingle" >"$confiance" \
+       && printf '%s\n' "$MDP" | timeout "$DELAI" "$RDP" --host "$hote" --port "$port" -u "$COMPTE" \
+            --securite-rdp-standard-memorisee --width 1024 --height 768 --shot "$SORTIE/$nom-memorise.png" >"$refus" 2>&1 \
+       && grep -q "sécurité RDP standard : session chiffrée en RC4" "$refus" \
+       && cmp -s "$confiance" "$confiance.attendu"; then
+      vert "accord mémorisé : redemandé sans épingle RSA, honoré avec elle"
+    else
+      rouge "l'accord mémorisé n'est pas lié à l'épingle RSA (voir $refus)"
+      sed -n '$p' "$refus" | cut -c1-300 | sed 's/^/      /'
+    fi
     printf '%s\n' "$epingle" >"$confiance"
   else
-    rouge "la clé du serveur n'a pas été épinglée dans $confiance"
+    rouge "la clé du serveur n'a pas été épinglée sous « rsa: » dans $confiance"
   fi
 
   # g. Trafic de trames et renouvellement des clés : le conteneur du cas

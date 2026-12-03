@@ -20,6 +20,11 @@ pub struct Args {
     /// authentifié) pour ce serveur. Sans effet tant que le serveur sait
     /// faire TLS ou NLA : voir `connexion::connect`.
     pub(crate) securite_rdp_standard: bool,
+    /// L'accord est mémorisé pour ce bureau (« toujours pour cet hôte »), il
+    /// n'a pas été redonné à l'instant. Il ne vaut que si la clé RSA du
+    /// serveur est déjà épinglée et concorde : sans épingle, la question est
+    /// reposée, et jamais une clé nouvelle n'est épinglée sous lui.
+    pub(crate) securite_rdp_standard_memorisee: bool,
     pub(crate) layout: u32,
     /// Fichier du magnétoscope (`--enregistrer`, ou `AVASH_RDP_ENREGISTRER`
     /// dans l'environnement : l'interface ne passe pas cette option, la
@@ -88,6 +93,7 @@ const DRAPEAUX: &[&str] = &[
     "--sans-nla",
     "--tls-herite",
     "--securite-rdp-standard",
+    "--securite-rdp-standard-memorisee",
     "--sans-son",
     "--sans-presse-papiers",
 ];
@@ -226,6 +232,7 @@ fn parse_args_de_pa(a: &Pa, pass: String, detecter: impl FnOnce() -> u32) -> Res
         sans_nla: a.drapeau("--sans-nla"),
         tls_herite: a.drapeau("--tls-herite"),
         securite_rdp_standard: a.drapeau("--securite-rdp-standard"),
+        securite_rdp_standard_memorisee: a.drapeau("--securite-rdp-standard-memorisee"),
         sans_son: a.drapeau("--sans-son"),
         sans_presse_papiers: a.drapeau("--sans-presse-papiers"),
         lecteur: a.opt("--lecteur").filter(|l| !l.trim().is_empty()),
