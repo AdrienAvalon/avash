@@ -62,6 +62,14 @@ bytes = "1"
 futures-util = "0.3.34"
 rand = "0.10.2"
 sha2 = "0.11"
+# Sécurité RDP standard (securite_standard.rs, ticket #212) : la dérivation
+# des clés et la signature des paquets sont définies sur MD5 et SHA-1
+# (MS-RDPBCGR §5.3.5 et §5.3.6), l'aléa client se chiffre en RSA brut
+# (§5.3.4.1). Les trois sont déjà dans l'arbre, par ironrdp-pdu et sspi ; ils
+# ne servent qu'à ce mode dégradé, jamais ailleurs.
+md-5 = "0.11"
+sha1 = "0.11"
+num-bigint = "0.4"
 dirs = "7"
 # Client VNC (RFB 3.8, ZRLE, CopyRect, Raw) : copie portée, voir vendor/README.md.
 vnc-rs = "0.5.3"

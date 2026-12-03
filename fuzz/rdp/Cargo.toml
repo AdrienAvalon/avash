@@ -44,3 +44,10 @@ path = "fuzz_targets/egfx_progressif.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "securite_standard"
+path = "fuzz_targets/securite_standard.rs"
+test = false
+doc = false
+bench = false
