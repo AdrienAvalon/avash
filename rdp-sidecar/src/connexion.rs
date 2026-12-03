@@ -97,6 +97,10 @@ fn build_config(
         // choisit : NLA reste préféré s'il sait le faire.
         enable_tls: a.sans_nla,
         enable_credssp: true,
+        // Jamais dans l'offre initiale : `connect` ne le pose qu'après que le
+        // serveur a retenu la sécurité standard de lui-même, et seulement
+        // avec le consentement de l'utilisateur.
+        standard_rdp_security: false,
         keyboard_type: KeyboardType::IbmEnhanced,
         keyboard_subtype: 0,
         keyboard_layout: a.layout,
@@ -251,6 +255,24 @@ fn selection_hors_offre(texte: &str) -> bool {
 /// Le serveur a-t-il retenu l'ancienne sécurité RDP (ni TLS ni NLA) ?
 fn securite_standard_seule(texte: &str) -> bool {
     selection_hors_offre(texte) && texte.contains("server selected STANDARD_RDP_SECURITY")
+}
+
+/// Le serveur s'en tient-il à la sécurité RDP standard ?
+///
+/// Deux façons de le dire. xrdp répond par une sélection vide, qu'IronRDP
+/// remonte en erreur générique (`securite_standard_seule`). Un serveur Windows
+/// réglé sur la « couche de sécurité RDP » refuse la négociation par
+/// `SSL_NOT_ALLOWED_BY_SERVER`, ou `SSL_CERT_NOT_ON_SERVER` s'il n'a pas de
+/// certificat (MS-RDPBCGR §2.2.1.2.2) : même constat. Ce second cas vient de
+/// la spécification, il n'a pas été éprouvé contre un Windows réel.
+fn standard_retenue(e: &connector::ConnectorError) -> bool {
+    use ironrdp::pdu::nego::FailureCode;
+    if let connector::ConnectorErrorKind::Negotiation(refus) = e.kind() {
+        let code = refus.code();
+        return code == FailureCode::SSL_NOT_ALLOWED_BY_SERVER
+            || code == FailureCode::SSL_CERT_NOT_ON_SERVER;
+    }
+    securite_standard_seule(&chaine_des_causes(e))
 }
 
 /// Version et types de PDU RDSTLS (MS-RDPBCGR 2.2.17).
@@ -460,19 +482,8 @@ pub(crate) fn sondes_de_vie(tcp: &TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) async fn connect(
-    a: &Args,
-    clip_backend: ClipBackend,
-    son: Option<crate::son::SonBackend>,
-    disque: Option<crate::disque::DisqueBackend>,
-    redirection: Option<&ironrdp::session::redirection::Redirection>,
-    graphique: egfx::Politique,
-) -> Result<(
-    connector::ConnectionResult,
-    ironrdp_tokio::TokioFramed<crate::tls_herite::Flux>,
-    egfx::CanalPartage,
-    egfx::FilePartagee,
-)> {
+/// Ouvre la socket du bureau, réglée comme il faut.
+async fn ouvrir_tcp(a: &Args) -> Result<TcpStream> {
     let tcp = connecter_tcp(
         &a.host,
         a.port,
@@ -488,6 +499,136 @@ pub(crate) async fn connect(
     if let Err(e) = sondes_de_vie(&tcp) {
         eprintln!("sondes TCP non posées : {e}");
     }
+    Ok(tcp)
+}
+
+/// Ce que le serveur répond quand on lui offre TOUT ce qu'Avash sait faire de
+/// sûr : TLS seul, NLA, NLA étendu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReponseATls {
+    /// Il retient TLS ou NLA : il sait faire mieux que la sécurité standard.
+    SaitFaireMieux,
+    /// Il s'en tient à la sécurité RDP standard.
+    StandardSeule,
+}
+
+/// Lit la réponse du serveur à une offre complète.
+///
+/// Un refus explicite de TLS (`SSL_NOT_ALLOWED_BY_SERVER`,
+/// `SSL_CERT_NOT_ON_SERVER`, MS-RDPBCGR §2.2.1.2.2) vaut « standard seule » :
+/// c'est ce qu'un serveur Windows réglé sur la sécurité RDP répond. Tout autre
+/// refus désigne un serveur qui exige davantage, jamais moins.
+pub(crate) fn juger_reponse_a_tls(
+    confirmation: &ironrdp::pdu::nego::ConnectionConfirm,
+) -> ReponseATls {
+    use ironrdp::pdu::nego::{ConnectionConfirm, FailureCode};
+    match confirmation {
+        ConnectionConfirm::Response { protocol, .. } if protocol.is_standard_rdp_security() => {
+            ReponseATls::StandardSeule
+        }
+        ConnectionConfirm::Response { .. } => ReponseATls::SaitFaireMieux,
+        ConnectionConfirm::Failure { code }
+            if *code == FailureCode::SSL_NOT_ALLOWED_BY_SERVER
+                || *code == FailureCode::SSL_CERT_NOT_ON_SERVER =>
+        {
+            ReponseATls::StandardSeule
+        }
+        ConnectionConfirm::Failure { .. } => ReponseATls::SaitFaireMieux,
+    }
+}
+
+/// Sonde : le serveur retient-il la sécurité standard même quand TLS lui est
+/// offert ?
+///
+/// C'est ce qui interdit l'abaissement silencieux. Un xrdp en
+/// `security_layer=negotiate` retient la sécurité standard face à une offre
+/// NLA seule, alors qu'il sait faire TLS : celui-là ne doit JAMAIS être
+/// rejoint en RC4, consentement mémorisé ou non. La sonde n'échange que la
+/// négociation X.224 (aucun identifiant, pas même le nom d'utilisateur) puis
+/// raccroche.
+async fn sonder_tls(a: &Args) -> Result<ReponseATls> {
+    use ironrdp::pdu::nego::{
+        ConnectionConfirm, ConnectionRequest, RequestFlags, SecurityProtocol,
+    };
+    use ironrdp::pdu::x224::X224;
+    let tcp = ouvrir_tcp(a).await?;
+    let mut framed = ironrdp_tokio::TokioFramed::new(tcp);
+    let requete = ironrdp::core::encode_vec(&X224(ConnectionRequest {
+        nego_data: None,
+        flags: RequestFlags::empty(),
+        protocol: SecurityProtocol::SSL | SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX,
+    }))
+    .map_err(|e| anyhow::anyhow!("requête de négociation : {e}"))?;
+    {
+        use ironrdp_tokio::FramedWrite as _;
+        framed
+            .write_all(&requete)
+            .await
+            .context("sonde de négociation")?;
+    }
+    let reponse = framed
+        .read_by_hint(&ironrdp::pdu::X224_HINT)
+        .await
+        .context("réponse à la sonde de négociation")?;
+    let confirmation = ironrdp::core::decode::<X224<ConnectionConfirm>>(&reponse)
+        .map_err(|e| anyhow::anyhow!("réponse à la sonde de négociation illisible : {e}"))?;
+    Ok(juger_reponse_a_tls(&confirmation.0))
+}
+
+/// Ce qu'il faut régler côté serveur, dit à chaque fois que la sécurité
+/// standard est en cause : c'est le vrai remède, ce mode n'est qu'un pis-aller.
+const REMEDE_SERVEUR: &str = "Le vrai remède est côté serveur. Sur un xrdp, c'est le plus \
+     souvent que TLS ne peut pas démarrer : le service ne peut pas lire sa clé privée (son \
+     journal, /var/log/xrdp.log, dit « Cannot read private key file /etc/xrdp/key.pem: \
+     Permission denied » ; sous Debian et Ubuntu, `adduser xrdp ssl-cert` puis redémarrer \
+     xrdp). Sinon, `security_layer=rdp` est posé dans /etc/xrdp/xrdp.ini : le remettre à \
+     `negotiate` ou `tls`.";
+
+/// Message du refus par défaut : porte le marqueur que l'interface reconnaît.
+pub(crate) fn message_standard_seule() -> String {
+    format!(
+        "{} Ce serveur n'accepte que l'ancienne sécurité RDP, sans TLS ni authentification \
+         réseau (NLA) : chiffrement faible (RC4) et serveur non authentifié. Avash ne s'y \
+         connecte que si vous l'acceptez. {REMEDE_SERVEUR}",
+        crate::securite_standard::MARQUEUR
+    )
+}
+
+/// Cherche, dans une chaîne de causes, un refus motivé du transcodeur. Il
+/// voyage dans une erreur d'entrée-sortie, elle-même enveloppée par IronRDP.
+fn refus_standard(e: &(dyn std::error::Error + 'static)) -> Option<String> {
+    use crate::securite_standard::Refus;
+    let mut courant = Some(e);
+    while let Some(c) = courant {
+        if let Some(r) = c.downcast_ref::<Refus>() {
+            return Some(r.0.clone());
+        }
+        if let Some(r) = c
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .and_then(|i| i.downcast_ref::<Refus>())
+        {
+            return Some(r.0.clone());
+        }
+        courant = c.source();
+    }
+    None
+}
+
+pub(crate) async fn connect(
+    a: &Args,
+    clip_backend: ClipBackend,
+    son: Option<crate::son::SonBackend>,
+    disque: Option<crate::disque::DisqueBackend>,
+    redirection: Option<&ironrdp::session::redirection::Redirection>,
+    graphique: egfx::Politique,
+) -> Result<(
+    connector::ConnectionResult,
+    ironrdp_tokio::TokioFramed<crate::tls_herite::Flux>,
+    egfx::CanalPartage,
+    egfx::FilePartagee,
+)> {
+    let tcp = ouvrir_tcp(a).await?;
     let client_addr = tcp.local_addr()?;
     let mut framed = ironrdp_tokio::TokioFramed::new(tcp);
     let (egfx, canal_egfx, file_egfx) = egfx::Egfx::nouveau();
@@ -527,6 +668,31 @@ pub(crate) async fn connect(
     }
     let should_upgrade = match ironrdp_tokio::connect_begin(&mut framed, &mut connector).await {
         Ok(v) => v,
+        // Le serveur retient l'ancienne sécurité RDP (chiffrement RC4, aucune
+        // authentification du serveur). Signalé par Adrien le 2 décembre 2026
+        // (ticket #212) : un xrdp qu'il ne peut pas reconfigurer. Trois
+        // garde-fous avant de la parler :
+        //
+        // 1. le serveur doit la retenir même quand TLS lui est offert. Notre
+        //    offre ordinaire ne porte que NLA, et un xrdp en `negotiate` y
+        //    répond par la sécurité standard alors qu'il sait faire TLS :
+        //    celui-là reçoit la question « sans NLA », jamais RC4 ;
+        // 2. l'utilisateur doit l'avoir acceptée (`--securite-rdp-standard`) ;
+        //    sinon on remonte un marqueur, et l'interface pose la question ;
+        // 3. la clé RSA du serveur est épinglée (voir `connecter_standard`).
+        Err(e) if standard_retenue(&e) => {
+            if !a.sans_nla && sonder_tls(a).await? == ReponseATls::SaitFaireMieux {
+                anyhow::bail!(
+                    "{NLA_INDISPONIBLE} Ce serveur n'accepte pas l'authentification \
+                     réseau (NLA) : il a répondu par un autre protocole que ceux \
+                     qu'Avash proposait."
+                );
+            }
+            if !a.securite_rdp_standard {
+                anyhow::bail!("{}", message_standard_seule());
+            }
+            return connecter_standard(a, connector, canal_egfx, file_egfx).await;
+        }
         // Le serveur a refusé la négociation alors que nous n'annoncions que
         // NLA : il ne sait pas le faire. Ce n'est pas forcément une attaque —
         // un xrdp sans module PAM est dans ce cas — mais ce n'est pas à nous
@@ -554,19 +720,6 @@ pub(crate) async fn connect(
                 "{NLA_INDISPONIBLE} Ce serveur n'accepte pas l'authentification \
                  réseau (NLA) : il a répondu par un autre protocole que ceux \
                  qu'Avash proposait."
-            );
-        }
-        // Même avec SSL annoncé, le serveur garde l'ancienne sécurité RDP
-        // (chiffrement RC4, aucune authentification du serveur). IronRDP ne la
-        // parle pas, et Avash ne la proposera pas : c'est au serveur de
-        // l'abandonner. Le message dit quoi régler, plutôt qu'un code brut.
-        Err(e) if securite_standard_seule(&chaine_des_causes(&e)) => {
-            anyhow::bail!(
-                "Ce serveur n'accepte que l'ancienne sécurité RDP, sans TLS, \
-                 qu'Avash refuse (chiffrement faible et serveur non \
-                 authentifié). Sur un xrdp, réglez `security_layer=negotiate` \
-                 ou `security_layer=tls` dans /etc/xrdp/xrdp.ini, avec un \
-                 certificat, puis redémarrez xrdp."
             );
         }
         // Coupure brutale pendant la négociation. Windows la remonte comme
@@ -699,6 +852,102 @@ pub(crate) async fn connect(
     Ok((result, framed, canal_egfx, file_egfx))
 }
 
+/// Rejoint un serveur en sécurité RDP standard, sur consentement.
+///
+/// Nouvelle connexion TCP (la précédente est morte avec la négociation
+/// refusée), offre vide (PROTOCOL_RDP), pas de montée TLS : le transcodeur
+/// (`securite_standard`) se pose sur la socket et chiffre à la place.
+///
+/// La clé RSA du serveur est épinglée comme l'est un certificat TLS, sous la
+/// même entrée « hôte:port » : au premier contact elle est mémorisée, ensuite
+/// une clé différente est refusée. Ce mode n'authentifie pas le serveur ;
+/// l'épinglage est tout ce qui sépare la deuxième connexion d'un imposteur.
+/// Et un serveur déjà rejoint en TLS porte une empreinte de certificat, que
+/// la clé RSA ne peut pas égaler : il est refusé ici, ce qui ferme
+/// l'abaissement d'un serveur connu par quelqu'un qui falsifierait sa
+/// négociation.
+async fn connecter_standard(
+    a: &Args,
+    mut connector: connector::ClientConnector,
+    canal_egfx: egfx::CanalPartage,
+    file_egfx: egfx::FilePartagee,
+) -> Result<(
+    connector::ConnectionResult,
+    ironrdp_tokio::TokioFramed<crate::tls_herite::Flux>,
+    egfx::CanalPartage,
+    egfx::FilePartagee,
+)> {
+    use crate::securite_standard::{FluxStandard, Transcodeur};
+    let tcp = ouvrir_tcp(a).await?;
+    connector.config.standard_rdp_security = true;
+    connector.state = connector::ClientConnectorState::ConnectionInitiationSendRequest;
+    let mut framed = ironrdp_tokio::TokioFramed::new(tcp);
+    let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
+        .await
+        .map_err(|e| {
+            // Le serveur a changé d'avis entre deux connexions : on ne
+            // devine pas, on le dit.
+            anyhow::anyhow!(
+                "Ce serveur n'a pas confirmé la sécurité RDP standard qu'il venait de \
+                 retenir : {}",
+                chaine_des_causes(&e)
+            )
+        })?;
+    let tcp = framed.into_inner_no_leftover();
+    let (hote, port) = (a.host.clone(), a.port);
+    let transcodeur = Transcodeur::nouveau(
+        rand::random::<[u8; crate::securite_standard::TAILLE_ALEA]>(),
+        Box::new(move |cle| {
+            epingler_certificat(&hote, port, cle).map_err(|e| {
+                format!(
+                    "{e:#}\n\n(En sécurité RDP standard, c'est la clé RSA du serveur \
+                     qui est épinglée ; un serveur déjà rejoint en TLS y est refusé.)"
+                )
+            })
+        }),
+    );
+    let flux = crate::tls_herite::Flux::Standard(Box::new(FluxStandard::nouveau(tcp, transcodeur)));
+    let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
+    let mut framed = ironrdp_tokio::TokioFramed::new(flux);
+    let mut net = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
+    let result = ironrdp_tokio::connect_finalize(
+        upgraded,
+        connector,
+        &mut framed,
+        &mut net,
+        a.host.clone().into(),
+        // Clé publique du serveur : ne sert qu'à CredSSP, absent de ce mode.
+        Vec::new(),
+        None,
+    )
+    .await
+    .map_err(|e| {
+        if let Some(refus) = refus_standard(&e) {
+            return anyhow::anyhow!("{refus}");
+        }
+        let texte = chaine_des_causes(&e);
+        if session_close_par_le_serveur(&texte) {
+            // Ici, pas d'authentification préalable : le serveur a coupé
+            // pendant l'échange de clé ou à l'ouverture de session.
+            anyhow::anyhow!(
+                "Le serveur a mis fin à la connexion pendant l'ouverture de la session \
+                 en sécurité RDP standard. Son journal dira pourquoi (sur un hôte Linux, \
+                 /var/log/xrdp.log et /var/log/xrdp-sesman.log)."
+            )
+        } else {
+            anyhow::Error::new(e).context("fin de la séquence de connexion (sécurité RDP standard)")
+        }
+    })?;
+    // Dit à chaque session, pour le journal de diagnostic de l'interface.
+    eprintln!("{SESSION_STANDARD}");
+    Ok((result, framed, canal_egfx, file_egfx))
+}
+
+/// Ligne que le processus écrit quand la session ouverte est en sécurité RDP
+/// standard. L'interface la cherche pour afficher son avertissement permanent.
+pub const SESSION_STANDARD: &str =
+    "sécurité RDP standard : session chiffrée en RC4, serveur non authentifié";
+
 /// Nombre de connexions successives tolérées pour une seule ouverture de
 /// session. Quatre suffisent au pire cas connu : connexion, redirection, reprise
 /// avec le canal graphique, redirection de nouveau. La marge est là pour ne pas
@@ -766,6 +1015,218 @@ mod tests_selection_du_serveur {
     fn une_erreur_sans_rapport_n_est_pas_une_selection() {
         assert!(!selection_hors_offre("CredSSP … STATUS_LOGON_FAILURE"));
         assert!(!securite_standard_seule("os error 10054"));
+    }
+}
+
+#[cfg(test)]
+mod tests_securite_standard {
+    use super::{
+        build_config, juger_reponse_a_tls, message_standard_seule, refus_standard, sonder_tls,
+        standard_retenue, ReponseATls, NLA_INDISPONIBLE,
+    };
+    use crate::args::parse_args_de;
+    use crate::securite_standard::{Refus, MARQUEUR};
+    use ironrdp::connector::{ConnectorError, ConnectorErrorKind, NegotiationFailure};
+    use ironrdp::pdu::nego::{ConnectionConfirm, FailureCode, ResponseFlags, SecurityProtocol};
+
+    /// Ticket #212. Le message du refus par défaut porte le marqueur, dit ce
+    /// que le mode coûte, et nomme le vrai remède : la clé privée illisible
+    /// d'un xrdp Debian (cas d'Adrien, reproduit le 3 décembre 2026 : Debian
+    /// 12, xrdp 0.9.21.1, `security_layer=negotiate`, service `xrdp` hors du
+    /// groupe `ssl-cert`), sans laisser croire que `negotiate` suffit.
+    #[test]
+    fn le_refus_par_defaut_explique_et_nomme_le_remede() {
+        let m = message_standard_seule();
+        assert!(m.starts_with(MARQUEUR), "{m}");
+        assert!(!m.contains(NLA_INDISPONIBLE));
+        for attendu in [
+            "RC4",
+            "non authentifié",
+            "Cannot read private key file",
+            "adduser xrdp ssl-cert",
+            "security_layer=rdp",
+            "`negotiate` ou `tls`",
+        ] {
+            assert!(m.contains(attendu), "{attendu:?} absent de {m:?}");
+        }
+        assert!(!m.contains("qu'Avash refuse"), "l'ancien refus sans issue");
+        assert!(
+            !m.contains("  "),
+            "espaces doubles : continuation de ligne ratée"
+        );
+    }
+
+    /// L'offre initiale ne porte jamais la sécurité standard, quelles que
+    /// soient les options : elle n'est demandée qu'après que le serveur l'a
+    /// retenue (`connecter_standard`).
+    #[test]
+    fn l_offre_initiale_ne_demande_jamais_la_securite_standard() {
+        for options in [
+            &["--host", "x", "-u", "u", "--securite-rdp-standard"][..],
+            &[
+                "--host",
+                "x",
+                "-u",
+                "u",
+                "--securite-rdp-standard",
+                "--sans-nla",
+            ][..],
+        ] {
+            let a = parse_args_de(options, "p").unwrap();
+            assert!(a.securite_rdp_standard);
+            let c = build_config(&a, None);
+            assert!(!c.standard_rdp_security);
+            assert!(c.enable_credssp, "NLA reste offert");
+        }
+        // Et sans le drapeau, rien n'est consenti.
+        let a = parse_args_de(
+            &["--host", "x", "-u", "u", "--sans-nla", "--tls-herite"],
+            "p",
+        )
+        .unwrap();
+        assert!(!a.securite_rdp_standard);
+    }
+
+    #[test]
+    fn un_serveur_qui_retient_tls_ou_nla_n_est_jamais_abaisse() {
+        let reponse = |protocol| ConnectionConfirm::Response {
+            flags: ResponseFlags::empty(),
+            protocol,
+        };
+        assert_eq!(
+            juger_reponse_a_tls(&reponse(SecurityProtocol::SSL)),
+            ReponseATls::SaitFaireMieux
+        );
+        assert_eq!(
+            juger_reponse_a_tls(&reponse(SecurityProtocol::HYBRID)),
+            ReponseATls::SaitFaireMieux
+        );
+        assert_eq!(
+            juger_reponse_a_tls(&reponse(SecurityProtocol::empty())),
+            ReponseATls::StandardSeule
+        );
+        // Un refus qui exige davantage n'autorise pas à offrir moins.
+        for code in [
+            FailureCode::SSL_REQUIRED_BY_SERVER,
+            FailureCode::HYBRID_REQUIRED_BY_SERVER,
+            FailureCode::INCONSISTENT_FLAGS,
+        ] {
+            assert_eq!(
+                juger_reponse_a_tls(&ConnectionConfirm::Failure { code }),
+                ReponseATls::SaitFaireMieux
+            );
+        }
+        for code in [
+            FailureCode::SSL_NOT_ALLOWED_BY_SERVER,
+            FailureCode::SSL_CERT_NOT_ON_SERVER,
+        ] {
+            assert_eq!(
+                juger_reponse_a_tls(&ConnectionConfirm::Failure { code }),
+                ReponseATls::StandardSeule
+            );
+        }
+    }
+
+    #[test]
+    fn le_refus_de_tls_d_un_windows_vaut_securite_standard() {
+        let refus = |code: FailureCode| {
+            ConnectorError::new(
+                "negotiation failure",
+                ConnectorErrorKind::Negotiation(NegotiationFailure::from(code)),
+            )
+        };
+        assert!(standard_retenue(&refus(
+            FailureCode::SSL_NOT_ALLOWED_BY_SERVER
+        )));
+        assert!(standard_retenue(&refus(
+            FailureCode::SSL_CERT_NOT_ON_SERVER
+        )));
+        assert!(!standard_retenue(&refus(
+            FailureCode::HYBRID_REQUIRED_BY_SERVER
+        )));
+        assert!(!standard_retenue(&refus(
+            FailureCode::SSL_REQUIRED_BY_SERVER
+        )));
+    }
+
+    /// Le refus motivé du transcodeur voyage dans une erreur d'entrée-sortie,
+    /// qu'IronRDP enveloppe : on le retrouve pour l'afficher tel quel.
+    #[test]
+    fn le_refus_du_transcodeur_se_retrouve_dans_la_chaine_de_causes() {
+        let io = std::io::Error::other(Refus("chiffrement à 40 bits".to_owned()));
+        assert_eq!(
+            refus_standard(&io).as_deref(),
+            Some("chiffrement à 40 bits")
+        );
+        let enveloppe = ConnectorError::new("lecture", ConnectorErrorKind::Custom).with_source(io);
+        assert_eq!(
+            refus_standard(&enveloppe).as_deref(),
+            Some("chiffrement à 40 bits")
+        );
+        let autre = std::io::Error::other("coupure");
+        assert_eq!(refus_standard(&autre), None);
+    }
+
+    /// Faux serveur : lit la requête X.224 et répond par la sélection voulue.
+    async fn faux_serveur(selection: u32) -> (u16, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = ecoute.local_addr().unwrap().port();
+        let tache = tokio::spawn(async move {
+            let (mut s, _) = ecoute.accept().await.unwrap();
+            let mut entete = [0u8; 4];
+            s.read_exact(&mut entete).await.unwrap();
+            let mut requete =
+                vec![0u8; usize::from(u16::from_be_bytes([entete[2], entete[3]])) - 4];
+            s.read_exact(&mut requete).await.unwrap();
+            // Connection Confirm avec RDP_NEG_RSP (type 2, longueur 8).
+            let mut reponse = vec![0x03, 0, 0, 19, 0x0e, 0xd0, 0, 0, 0x12, 0x34, 0, 2, 0, 8, 0];
+            reponse.extend_from_slice(&selection.to_le_bytes());
+            s.write_all(&reponse).await.unwrap();
+            requete
+        });
+        (port, tache)
+    }
+
+    /// La sonde offre TLS, NLA et NLA étendu, sans identifiant (pas de
+    /// témoin `mstshash` portant le nom d'utilisateur), et lit la sélection.
+    #[tokio::test]
+    async fn la_sonde_offre_tls_sans_livrer_le_nom_d_utilisateur() {
+        for (selection, attendu) in [
+            (0u32, ReponseATls::StandardSeule),
+            (1, ReponseATls::SaitFaireMieux),
+            (2, ReponseATls::SaitFaireMieux),
+        ] {
+            let (port, tache) = faux_serveur(selection).await;
+            let port = port.to_string();
+            let a = parse_args_de(
+                &[
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port,
+                    "-u",
+                    "adrien-le-secret",
+                ],
+                "p",
+            )
+            .unwrap();
+            assert_eq!(
+                sonder_tls(&a).await.unwrap(),
+                attendu,
+                "sélection {selection}"
+            );
+            let requete = tache.await.unwrap();
+            // RDP_NEG_REQ en fin de requête : type 1, drapeaux 0, longueur 8,
+            // protocoles SSL | HYBRID | HYBRID_EX = 0x0B.
+            assert_eq!(&requete[requete.len() - 8..], &[1, 0, 8, 0, 0x0B, 0, 0, 0]);
+            assert!(
+                !requete.windows(6).any(|f| f == b"adrien"),
+                "la sonde ne porte pas le nom d'utilisateur"
+            );
+        }
     }
 }
 

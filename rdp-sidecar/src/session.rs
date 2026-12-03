@@ -9,7 +9,7 @@ use crate::entrees::{input_ops, lock_sync_event};
 use crate::fichiers::{self, Offre, Reception};
 use crate::presse_papiers::{ClipBackend, ClipReq, LocalClip};
 use crate::son::{Son, SonBackend};
-use crate::trames::{nouvelle_taille, TamponTrames, REPRISE};
+use crate::trames::{nouvelle_taille, TamponTrames, REPRISE, SECURITE_STANDARD};
 use crate::verrou::Verrou as _;
 use crate::{egfx, magnetoscope};
 use anyhow::{Context, Result};
@@ -239,6 +239,14 @@ pub async fn executer(
     hello.extend_from_slice(&w.to_le_bytes());
     hello.extend_from_slice(&h.to_le_bytes());
     sink.send(Message::Binary(hello.into())).await?;
+    // SÉCURITÉ STANDARD [24] : la session est chiffrée en RC4 et le serveur
+    // n'est pas authentifié. L'interface en marque l'onglet tant qu'elle vit.
+    // Dit par le processus, d'après le transport réellement monté, et non
+    // d'après l'option reçue : un serveur revenu à TLS ne porte pas la marque.
+    if framed.get_inner().0.est_standard() {
+        sink.send(Message::Binary(vec![SECURITE_STANDARD].into()))
+            .await?;
+    }
 
     let mut db = Database::new();
 

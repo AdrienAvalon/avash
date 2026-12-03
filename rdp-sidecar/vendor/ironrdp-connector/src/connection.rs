@@ -332,7 +332,15 @@ impl Sequence for ClientConnector {
                     security_protocol.insert(nego::SecurityProtocol::HYBRID | nego::SecurityProtocol::HYBRID_EX);
                 }
 
-                if security_protocol.is_standard_rdp_security() {
+                // Avash (ticket #212) : la sécurité RDP standard n'est demandée
+                // que sur consentement explicite, après que le serveur l'a
+                // retenue de lui-même face à une offre TLS. L'offre est alors
+                // vide (PROTOCOL_RDP) et rien d'autre ne l'accompagne : le
+                // chiffrement est fait hors du connecteur, par le transcodeur
+                // du processus RDP. Voir vendor/README.md.
+                if self.config.standard_rdp_security {
+                    security_protocol = nego::SecurityProtocol::empty();
+                } else if security_protocol.is_standard_rdp_security() {
                     return Err(reason_err!("Initiation", "standard RDP security is not supported",));
                 }
 
@@ -379,7 +387,11 @@ impl Sequence for ClientConnector {
 
                 info!(?selected_protocol, ?flags, "Server confirmed connection");
 
-                if !selected_protocol.intersects(requested_protocol) {
+                // Une offre vide (sécurité standard consentie) n'a d'intersection
+                // avec rien : elle n'est satisfaite que par une sélection vide.
+                let standard_agreed =
+                    requested_protocol.is_standard_rdp_security() && selected_protocol.is_standard_rdp_security();
+                if !standard_agreed && !selected_protocol.intersects(requested_protocol) {
                     return Err(reason_err!(
                         "Initiation",
                         "client advertised {requested_protocol}, but server selected {selected_protocol}",
@@ -945,7 +957,13 @@ fn create_gcc_blocks<'a>(
             },
         },
         security: ClientSecurityData {
-            encryption_methods: EncryptionMethod::empty(),
+            // Sécurité standard : seul RC4 à 128 bits est proposé. Les
+            // variantes à 40 et 56 bits et FIPS ne sont jamais annoncées.
+            encryption_methods: if selected_protocol.is_standard_rdp_security() {
+                EncryptionMethod::BIT_128
+            } else {
+                EncryptionMethod::empty()
+            },
             ext_encryption_methods: 0,
         },
         network: if channels.is_empty() {
@@ -1140,5 +1158,138 @@ mod tests_capacites_precoces {
     fn le_32_bits_n_est_demande_qu_en_32_bits() {
         assert!(drapeaux_precoces(32).contains(F::WANT_32_BPP_SESSION));
         assert!(!drapeaux_precoces(24).contains(F::WANT_32_BPP_SESSION));
+    }
+}
+
+#[cfg(test)]
+mod tests_securite_standard {
+    use ironrdp_core::{decode, encode_vec, WriteBuf};
+    use ironrdp_pdu::gcc::EncryptionMethod;
+    use ironrdp_pdu::nego;
+    use ironrdp_pdu::x224::X224;
+
+    use super::{create_gcc_blocks, ClientConnector, ClientConnectorState};
+    use crate::{Config, Credentials, DesktopSize, Sequence as _};
+
+    fn config(standard: bool) -> Config {
+        Config {
+            desktop_size: DesktopSize {
+                width: 1024,
+                height: 768,
+            },
+            desktop_scale_factor: 0,
+            enable_tls: true,
+            enable_credssp: true,
+            standard_rdp_security: standard,
+            credentials: Credentials::UsernamePassword {
+                username: "essai".to_owned(),
+                password: String::new(),
+            },
+            domain: None,
+            client_build: 0,
+            client_name: "essai".to_owned(),
+            keyboard_type: ironrdp_pdu::gcc::KeyboardType::IbmEnhanced,
+            keyboard_subtype: 0,
+            keyboard_functional_keys_count: 12,
+            keyboard_layout: 0x040C,
+            ime_file_name: String::new(),
+            bitmap: None,
+            dig_product_id: String::new(),
+            client_dir: String::new(),
+            alternate_shell: String::new(),
+            work_dir: String::new(),
+            platform: ironrdp_pdu::rdp::capability_sets::MajorPlatformType::UNIX,
+            hardware_id: None,
+            request_data: None,
+            autologon: false,
+            enable_audio_playback: false,
+            performance_flags: ironrdp_pdu::rdp::client_info::PerformanceFlags::default(),
+            license_cache: None,
+            timezone_info: ironrdp_pdu::rdp::client_info::TimezoneInfo::default(),
+            compression_type: None,
+            enable_server_pointer: false,
+            pointer_software_rendering: true,
+            multitransport_flags: None,
+        }
+    }
+
+    fn connecteur(standard: bool) -> ClientConnector {
+        ClientConnector::new(config(standard), "127.0.0.1:0".parse().unwrap())
+    }
+
+    /// Envoie la requête de négociation et rend les protocoles demandés.
+    fn protocoles_demandes(c: &mut ClientConnector) -> nego::SecurityProtocol {
+        let mut sortie = WriteBuf::new();
+        c.step(&[], &mut sortie).unwrap();
+        let requete = decode::<X224<nego::ConnectionRequest>>(sortie.filled()).unwrap();
+        requete.0.protocol
+    }
+
+    fn confirmation(protocol: nego::SecurityProtocol) -> Vec<u8> {
+        encode_vec(&X224(nego::ConnectionConfirm::Response {
+            flags: nego::ResponseFlags::empty(),
+            protocol,
+        }))
+        .unwrap()
+    }
+
+    /// Avash, ticket #212. Sans le réglage, rien ne change : la sécurité
+    /// standard n'est jamais demandée, et un serveur qui la retient est une
+    /// erreur (c'est le message que le processus RDP reconnaît pour poser la
+    /// question à l'utilisateur).
+    #[test]
+    fn sans_le_reglage_la_securite_standard_reste_une_erreur() {
+        let mut c = connecteur(false);
+        let demandes = protocoles_demandes(&mut c);
+        assert!(demandes.contains(nego::SecurityProtocol::SSL | nego::SecurityProtocol::HYBRID));
+        let e = c
+            .step(&confirmation(nego::SecurityProtocol::empty()), &mut WriteBuf::new())
+            .unwrap_err();
+        assert!(
+            format!("{e:?} {e}").contains("but server selected STANDARD_RDP_SECURITY"),
+            "{e:?}"
+        );
+    }
+
+    /// Avec le réglage, la requête ne porte AUCUN protocole, même si TLS et
+    /// NLA sont activés par ailleurs, et la sélection vide du serveur est
+    /// acceptée : le connecteur attend alors la « montée en sécurité », que
+    /// l'appelant remplace par son transcodeur.
+    #[test]
+    fn avec_le_reglage_l_offre_est_vide_et_la_selection_vide_acceptee() {
+        let mut c = connecteur(true);
+        assert!(protocoles_demandes(&mut c).is_standard_rdp_security());
+        c.step(&confirmation(nego::SecurityProtocol::empty()), &mut WriteBuf::new())
+            .unwrap();
+        assert!(matches!(
+            c.state,
+            ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol }
+                if selected_protocol.is_standard_rdp_security()
+        ));
+    }
+
+    /// Un serveur qui répond TLS à une offre vide sort de la négociation
+    /// convenue : refusé, on ne monte pas une sécurité que l'on n'a pas offerte.
+    #[test]
+    fn une_selection_hors_de_l_offre_vide_est_refusee() {
+        let mut c = connecteur(true);
+        protocoles_demandes(&mut c);
+        assert!(c
+            .step(&confirmation(nego::SecurityProtocol::SSL), &mut WriteBuf::new())
+            .is_err());
+    }
+
+    /// Seul RC4 à 128 bits est annoncé en sécurité standard, et aucune
+    /// méthode de chiffrement RDP ne l'est sous TLS ou NLA.
+    #[test]
+    fn seul_rc4_128_bits_est_annonce_et_seulement_en_securite_standard() {
+        let blocs = |protocole| create_gcc_blocks(&config(true), protocole, core::iter::empty()).unwrap();
+        assert_eq!(
+            blocs(nego::SecurityProtocol::empty()).security.encryption_methods,
+            EncryptionMethod::BIT_128
+        );
+        for protocole in [nego::SecurityProtocol::SSL, nego::SecurityProtocol::HYBRID] {
+            assert_eq!(blocs(protocole).security.encryption_methods, EncryptionMethod::empty());
+        }
     }
 }

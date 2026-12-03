@@ -33,6 +33,19 @@ pub enum Flux {
     Moderne(Box<ironrdp_tls::TlsStream<TcpStream>>),
     /// La pile du système, sur décision explicite de l'utilisateur.
     Herite(tokio_native_tls::TlsStream<TcpStream>),
+    /// Pas de TLS du tout : la sécurité RDP standard (RC4), sur décision
+    /// explicite de l'utilisateur et seulement face à un serveur qui ne sait
+    /// rien d'autre. Voir `securite_standard`.
+    Standard(Box<crate::securite_standard::FluxStandard<TcpStream>>),
+}
+
+impl Flux {
+    /// Le transport est-il la sécurité RDP standard (RC4, serveur non
+    /// authentifié) plutôt qu'un canal TLS ?
+    #[must_use]
+    pub fn est_standard(&self) -> bool {
+        matches!(self, Flux::Standard(_))
+    }
 }
 
 impl AsyncRead for Flux {
@@ -44,6 +57,7 @@ impl AsyncRead for Flux {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_read(cx, buf),
             Flux::Herite(s) => Pin::new(s).poll_read(cx, buf),
+            Flux::Standard(s) => Pin::new(&mut **s).poll_read(cx, buf),
         }
     }
 }
@@ -57,6 +71,7 @@ impl AsyncWrite for Flux {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_write(cx, buf),
             Flux::Herite(s) => Pin::new(s).poll_write(cx, buf),
+            Flux::Standard(s) => Pin::new(&mut **s).poll_write(cx, buf),
         }
     }
 
@@ -64,6 +79,7 @@ impl AsyncWrite for Flux {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_flush(cx),
             Flux::Herite(s) => Pin::new(s).poll_flush(cx),
+            Flux::Standard(s) => Pin::new(&mut **s).poll_flush(cx),
         }
     }
 
@@ -71,6 +87,7 @@ impl AsyncWrite for Flux {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_shutdown(cx),
             Flux::Herite(s) => Pin::new(s).poll_shutdown(cx),
+            Flux::Standard(s) => Pin::new(&mut **s).poll_shutdown(cx),
         }
     }
 }

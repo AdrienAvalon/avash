@@ -19,6 +19,11 @@ pub(crate) const RECTS_MAX: usize = 8;
 /// dans les deux sens (voir l'en-tête de `main.rs`).
 pub(crate) const REPRISE: u8 = 23;
 
+/// `[24]` SÉCURITÉ STANDARD, du processus vers l'interface, sans charge : la
+/// session ouverte est chiffrée en RC4 et le serveur n'est pas authentifié
+/// (ticket #212). Suit le `[1] CONNECTED` de chaque tour concerné.
+pub(crate) const SECURITE_STANDARD: u8 = 24;
+
 /// Nouvelle taille d'écran annoncée par le serveur : ne remplace l'image que si
 /// la taille change vraiment, et dit s'il faut l'annoncer à l'interface.
 ///

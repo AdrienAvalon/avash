@@ -173,6 +173,11 @@ pub struct Config {
     /// computers.
     #[doc(alias("enable_nla", "nla"))]
     pub enable_credssp: bool,
+    /// Avash : demander PROTOCOL_RDP (sécurité RDP standard, RC4) et rien
+    /// d'autre. `enable_tls` et `enable_credssp` sont alors ignorés. Le
+    /// connecteur ne chiffre rien lui-même : l'appelant doit poser son propre
+    /// transcodeur sur le transport. Voir vendor/README.md.
+    pub standard_rdp_security: bool,
     pub credentials: Credentials,
     pub domain: Option<String>,
     /// The build number of the client.
