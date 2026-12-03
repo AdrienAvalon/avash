@@ -166,18 +166,8 @@ export function intercepterCollageNatif(el: HTMLElement, term: Pick<Terminal, "p
   );
 }
 
-/** Réponse d'une confirmation : le bouton principal, le second choix positif
- *  (« autre », quand la question en propose un) ou le renoncement. */
-export type Choix = "ok" | "autre" | null;
-let confirmResolve: ((v: Choix) => void) | null = null;
+let confirmResolve: ((v: boolean) => void) | null = null;
 export function askConfirm(text: string, opts: { ok?: string; danger?: boolean; annuler?: string } = {}): Promise<boolean> {
-  return askChoix(text, opts).then((v) => v === "ok");
-}
-/** Confirmation à deux réponses positives : `autre` ajoute un bouton entre
- *  « Annuler » et le bouton principal. Née avec la sécurité RDP standard
- *  (ticket #212), où accepter « pour cette fois » et « toujours pour cet
- *  hôte » ne sont pas la même décision. Sans `autre`, c'est `askConfirm`. */
-export function askChoix(text: string, opts: { ok?: string; autre?: string; danger?: boolean; annuler?: string } = {}): Promise<Choix> {
   const [title, ...rest] = text.split("\n\n");
   $("confirm-title").textContent = title;
   const msg = $("confirm-message");
@@ -193,11 +183,6 @@ export function askChoix(text: string, opts: { ok?: string; autre?: string; dang
   // prochain lancement », audit du 27 novembre 2026, WI-3) : son libellé se
   // pose à chaque appel, comme celui du bouton principal.
   $("confirm-cancel").textContent = opts.annuler ?? t("annuler");
-  // Le second choix n'existe que demandé : masqué, il sort aussi du piège de
-  // focus et de l'arbre d'accessibilité.
-  const autreBtn = $("confirm-autre") as HTMLButtonElement;
-  autreBtn.hidden = !opts.autre;
-  autreBtn.textContent = opts.autre ?? "";
   // Rouge par défaut : la plupart des confirmations gardent une action destructive.
   const dangereux = opts.danger !== false;
   okBtn.classList.toggle("btn-danger", dangereux);
@@ -206,19 +191,18 @@ export function askChoix(text: string, opts: { ok?: string; autre?: string; dang
   // par réflexe, ou restée enfoncée depuis l'action précédente, supprimait un
   // hôte de ~/.ssh/config avant qu'on ait lu la phrase d'avertissement.
   focaliserApres("confirm", () => (dangereux ? ($("confirm-cancel") as HTMLButtonElement) : okBtn).focus());
-  confirmResolve?.(null); // cf. askText : ne jamais abandonner une promesse
+  confirmResolve?.(false); // cf. askText : ne jamais abandonner une promesse
   return new Promise((resolve) => { confirmResolve = resolve; });
 }
-function confirmClose(v: Choix) {
+function confirmClose(v: boolean) {
   annulerFocus("confirm");
   $("confirm-modal").classList.remove("open");
   const r = confirmResolve;
   confirmResolve = null;
   r?.(v);
 }
-$("confirm-ok").addEventListener("click", () => confirmClose("ok"));
-$("confirm-autre").addEventListener("click", () => confirmClose("autre"));
-$("confirm-cancel").addEventListener("click", () => confirmClose(null));
+$("confirm-ok").addEventListener("click", () => confirmClose(true));
+$("confirm-cancel").addEventListener("click", () => confirmClose(false));
 window.addEventListener("keydown", (e) => {
   if (!$("confirm-modal").classList.contains("open")) return;
   if (e.key !== "Escape" && e.key !== "Enter") return;
@@ -230,8 +214,7 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   // Entrée suit le bouton focalisé au lieu de valider d'office : sur une
   // confirmation destructive, le focus est sur « Annuler ».
-  const actif = document.activeElement;
-  confirmClose(e.key !== "Enter" ? null : actif === $("confirm-ok") ? "ok" : actif === $("confirm-autre") ? "autre" : null);
+  confirmClose(e.key === "Enter" && document.activeElement === $("confirm-ok"));
 });
 
 
