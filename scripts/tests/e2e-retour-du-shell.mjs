@@ -35,6 +35,7 @@ test("les invites de fish sans OSC 133", () => {
     "runner@runnervm1234 ~>",
     "runner@runnervm1234 /v/log>",
     "avalon@localhost /v/log [127]>", // relevée (fish 4, même invite par défaut)
+    "runner@runnervmdxvd2 ~ [0|1]>", // relevée sur l'exécuteur (fish 3, tube dont un maillon échoue)
     "root@hote /e/ssh#",
   ]) assert.ok(estUneInvite(invite), invite);
 });

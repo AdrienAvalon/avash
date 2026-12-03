@@ -35,10 +35,11 @@ const FIN_D_INVITE = /\x1b\]133;B/;
  *    l'exécuteur de GitHub le 3 décembre 2026) ;
  *  - fish sans OSC 133 (fish 3, celui d'Ubuntu 24.04) : `utilisateur@machine
  *    chemin>`, avec le code de la commande précédente entre crochets quand
- *    elle a échoué (`avalon@localhost /v/log [127]>`), `#` pour root. */
+ *    elle a échoué (`avalon@localhost /v/log [127]>`, ou `[0|1]` pour un
+ *    tube), `#` pour root. */
 const INVITES = [
   /^(\S+@\S+ )?(PS )?[A-Za-z]:\\[^>]*>$/,
-  /^\S+@\S+ \S+( \[\d+\])?[>#]$/,
+  /^\S+@\S+ \S+( \[\d+(\|\d+)*\])?[>#]$/,
 ];
 
 /** Vrai quand la dernière ligne affichée est une invite seule. */
