@@ -681,8 +681,18 @@ mod tests {
     fn chaque_lot_arrive_dans_un_dossier_neuf() {
         // La maison, un de ses ancêtres ou un chemin relatif ne sont pas un
         // dossier des téléchargements.
-        let maison = PathBuf::from("/home/a");
-        for mauvais in ["/home/a", "/home/a/", "/", "Downloads"] {
+        // Chemins absolus de la plate-forme : « /home/a » n'en est pas un
+        // sous Windows, où la maison serait refusée avant le cas à juger.
+        let (maison, mauvais) = if cfg!(windows) {
+            (
+                "C:\\Users\\a",
+                ["C:\\Users\\a", "C:\\Users\\a\\", "C:\\", "Downloads"],
+            )
+        } else {
+            ("/home/a", ["/home/a", "/home/a/", "/", "Downloads"])
+        };
+        let maison = PathBuf::from(maison);
+        for mauvais in mauvais {
             assert_eq!(
                 super::base_depuis(Some(PathBuf::from(mauvais)), Some(maison.clone())).unwrap(),
                 maison.join("Downloads"),
