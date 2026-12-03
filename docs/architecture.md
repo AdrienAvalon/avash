@@ -566,6 +566,7 @@ codes qu'il note, puis dans le modèle (`tests_rejeux.rs`,
 | Dossiers | `crates/avash/src/folders.rs` |
 | Commandes Tauri (un fichier par domaine) | `crates/avash-ui/src/commands/` |
 | Lancement du sidecar RDP | `crates/avash-ui/src/rdp.rs` |
+| Consentement natif à la sécurité RDP standard (question née du refus du sidecar, boîte native, accord à usage unique, inscription « toujours » sur session ouverte) | `crates/avash-ui/src/rdp_standard.rs` |
 | Sidecar RDP — point d'entrée | `rdp-sidecar/src/main.rs` |
 | Sidecar RDP — ligne de commande, disposition clavier, résolution | `rdp-sidecar/src/args.rs` |
 | Sidecar RDP — connexion, négociation NLA/RDSTLS, redirections, coupures | `rdp-sidecar/src/connexion.rs` |

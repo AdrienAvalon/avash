@@ -1275,28 +1275,58 @@ de consentement le dit dans ces termes :
 
 **Ce qu'Avash fait pour que ce mode ne serve que là où il est inévitable :**
 
-- *refus par défaut.* Le processus RDP remonte un marqueur
-  (`[AVASH_RDP_SECURITE_STANDARD]`), l'interface explique et propose
-  « Continuer pour cette fois » ou, pour un bureau enregistré, « Toujours pour
-  cet hôte » (`securite_standard: true` dans `rdp.yaml`). Le renoncement est
-  le bouton focalisé. Cet accord est distinct de « sans NLA » et de « TLS
-  hérité » : aucun n'en donne un autre ;
+- *refus par défaut, et une question que la page ne peut pas répondre.* Le
+  processus RDP remonte un marqueur (`[AVASH_RDP_SECURITE_STANDARD]`) ; la
+  question se pose dans une **boîte native**, côté Rust, comme le
+  consentement à recevoir des fichiers. La page peut demander la boîte, pas
+  y répondre : ni l'hôte, ni le texte, ni la réponse ne viennent d'elle, et
+  l'accord reste dans le processus natif (par « hôte:port » et utilisateur,
+  deux minutes, une seule ouverture). `rdp_open` n'accepte aucune option de
+  la page pour ce mode, et aucune commande n'inscrit l'accord dans une
+  fiche. Un script de la webview ne peut donc pas lancer un bureau en RC4.
+  Seul un clic sur « Se connecter quand même » consent : le bouton d'Entrée
+  est « Ne pas se connecter », et Échap comme la fermeture de la fenêtre
+  renoncent. Pour un bureau enregistré, une seconde boîte demande s'il faut
+  retenir l'accord (« Toujours pour cet hôte »). Cet accord est distinct de
+  « sans NLA » et de « TLS hérité » : aucun n'en donne un autre. (Ces deux
+  derniers gardent une boîte de la page : même limite qu'avant, à traiter à
+  part) ;
 - *jamais d'abaissement.* L'offre initiale reste NLA (plus TLS si « sans
   NLA » a été accepté). La sécurité standard n'est demandée qu'après que le
   serveur l'a retenue de lui-même, et après une **sonde** : une négociation
   X.224 qui offre TLS, NLA et NLA étendu, sans aucun identifiant, pour
   vérifier qu'il la retient encore. Un serveur qui répond TLS ou NLA à la
   sonde reçoit la question « sans NLA », jamais RC4, y compris sous un accord
-  mémorisé ;
-- *clé du serveur épinglée.* L'empreinte de sa clé RSA est mémorisée au
-  premier contact dans `rdp_known_hosts`, sous la même entrée « hôte:port »
-  qu'un certificat TLS, avant tout envoi du mot de passe. Ensuite, une clé
-  différente fait refuser la connexion. Conséquence voulue : un serveur déjà
-  rejoint en TLS porte l'empreinte de son certificat, que la clé RSA ne peut
-  pas égaler ; il est donc refusé en RC4, ce qui empêche quelqu'un qui
-  falsifierait la négociation d'abaisser un serveur connu. (Et un serveur
-  réparé, qui passe de RC4 à TLS, demande de retirer sa ligne, comme un
-  serveur réinstallé.) ;
+  mémorisé ; une sonde qui échoue donne la même question, jamais RC4 ;
+- *un hôte connu en TLS n'est jamais rejoint en RC4.* Si `rdp_known_hosts`
+  porte pour cet hôte l'empreinte d'un certificat TLS et qu'il prétend ne
+  parler que la sécurité standard, c'est soit un serveur qui a changé, soit
+  quelqu'un qui intercepte pour faire accepter un chiffrement faible. La
+  connexion est refusée **sans que la question soit posée**, accord ou non,
+  et le message demande de vérifier le serveur par un autre moyen avant de
+  toucher au fichier de confiance ;
+- *clé du serveur épinglée, à part.* L'empreinte de sa clé RSA est mémorisée
+  dans `rdp_known_hosts` sous la même entrée « hôte:port » qu'un certificat
+  TLS, mais préfixée `rsa:` : le fichier dit quelle sorte de confiance un
+  hôte a reçue, et les deux ne se confondent pas. Elle l'est avant tout
+  envoi du mot de passe. Ensuite, une clé différente fait refuser la
+  connexion, sans rien réécrire. (Un serveur réparé, qui passe de RC4 à TLS,
+  demande de retirer sa ligne, comme un serveur réinstallé.) ;
+- *l'accord est lié à cette clé.* Avant de poser la question, le processus
+  RDP lit la clé du serveur (une connexion menée jusqu'à sa réponse MCS puis
+  abandonnée, qui n'envoie rien de l'utilisateur) : l'accord donné dans la
+  boîte ne vaut que pour elle, et seul cet accord-là, donné à l'instant,
+  autorise un premier contact. Un accord **mémorisé** ne vaut que si une
+  épingle `rsa:` existe pour l'hôte et concorde : sans elle (ligne retirée,
+  fichier perdu, fiche recopiée ailleurs), la question est reposée, et
+  jamais une clé nouvelle n'est épinglée sous un accord mémorisé. « Toujours
+  pour cet hôte » ne s'inscrit dans la fiche (`securite_standard: true`
+  dans `rdp.yaml`) qu'une fois la session réellement ouverte sous cette clé,
+  sur l'annonce du processus RDP ;
+- *une clé courte se dit.* En dessous de 1024 bits (512 pour le certificat
+  propriétaire d'un Windows), la boîte dit que le trafic enregistré pourra
+  être déchiffré plus tard, mot de passe compris, et que l'épinglage n'y
+  change rien ;
 - *RC4 à 128 bits seulement.* Le client n'annonce que cette méthode. Un
   serveur qui impose 40 ou 56 bits (`crypt_level=low` ou `medium` sur xrdp),
   aucun chiffrement (`none`), un niveau où il ne chiffre pas ce qu'il envoie,
@@ -1320,21 +1350,30 @@ de consentement le dit dans ces termes :
   vient du processus RDP, d'après le transport réellement monté : un serveur
   revenu à TLS n'est pas marqué, même sous un accord mémorisé.
 
-**Risques résiduels, assumés.** Le premier contact n'est protégé par rien.
-Un accord « toujours pour cet hôte » laisse quelqu'un qui tient le réseau
-intercepter les connexions suivantes **s'il présente la clé épinglée**, ce
-qu'il ne peut faire qu'en ayant cassé ou volé la clé du serveur (réaliste
-pour 512 bits) ; et si le serveur est un jour réparé sans que l'accord soit
-retiré, la sonde le rejoint en TLS tant que personne ne falsifie sa réponse.
-Pour retirer l'accord : modifier et enregistrer la fiche du bureau (toute
-modification le remet à zéro), ou retirer la ligne `securite_standard: true`
-de `rdp.yaml`. Ce mode est à réserver à un réseau de confiance ; hors de
-là, passer par un tunnel SSH vers le serveur.
+**Risques résiduels, assumés.** Le premier contact n'est protégé par rien :
+quelqu'un placé sur le réseau à ce moment peut présenter sa propre clé, que
+l'utilisateur acceptera et qu'Avash épinglera. Un accord « toujours pour cet
+hôte » laisse quelqu'un qui tient le réseau intercepter les connexions
+suivantes **s'il présente la clé épinglée**, ce qu'il ne peut faire qu'en
+ayant cassé ou volé la clé du serveur (réaliste pour 512 bits, et la boîte
+le dit). Si le serveur est un jour réparé sans que l'accord soit retiré, la
+sonde le rejoint en TLS tant que personne ne falsifie sa réponse ; s'il la
+falsifie, il lui faut encore la clé épinglée. Quelqu'un qui peut écrire dans
+`rdp_known_hosts` ou `rdp.yaml` peut tout défaire, comme pour le TOFU SSH :
+ces fichiers sont au compte, en 0600.
+
+L'accord se retire dans la fiche du bureau, qui le montre par une case
+cochée (la décocher puis enregistrer). Il tombe aussi de lui-même si l'hôte,
+le port ou l'utilisateur de la fiche changent. Ce mode est à réserver à un
+réseau de confiance ; hors de là, passer par un tunnel SSH vers le serveur.
 
 Vérifié contre de vrais xrdp à chaque passage de la conformité
 (`scripts/conformite.sh standard` et `xfce`) : refus par défaut, connexion
-sur accord, épinglage, refus de RC4 à 40 bits, renouvellement des clés tous
-les 4096 paquets, et non-abaissement d'un serveur capable de TLS.
+sur accord, épinglage sous `rsa:`, refus sans question d'un hôte connu en
+TLS, accord mémorisé lié à l'épingle, refus de RC4 à 40 bits,
+renouvellement des clés tous les 4096 paquets, et non-abaissement d'un
+serveur capable de TLS. La boîte native ne se pilote pas par WebDriver : ses
+textes, ses issues et l'accord qu'elle donne sont éprouvés côté Rust.
 
 ### Vérification du serveur RDP (TOFU)
 

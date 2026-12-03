@@ -151,10 +151,15 @@ n'apparaît que lorsque le serveur complète ses tuiles à un multiple de quatre
    signalé, image saine ; **une vraie session ouverte** (`ouverture-session.py`
    tape le mot de passe à l'écran d'accueil, le journal de xrdp confirme la
    session et son serveur de canaux, le bureau XFCE se dessine à travers
-   RC4) ; la clé RSA du serveur épinglée, et une clé
+   RC4) ; la clé RSA du serveur lue avant la question (taille et empreinte
+   dans le marqueur), épinglée sous `rsa:`, et une clé
    différente refusée ; RC4 à 40 bits refusé même avec le consentement ; et,
    contre le xrdp qui sait faire TLS, le consentement ne change rien (la
-   question « sans NLA » reste posée, la session reste en TLS).
+   question « sans NLA » reste posée, la session reste en TLS). Depuis la
+   relecture adverse du 3 décembre 2026 : le même serveur, donné pour connu
+   en TLS dans le fichier de confiance, est refusé sans question, accord ou
+   non ; et un accord mémorisé (`--securite-rdp-standard-memorisee`) est
+   redemandé sans épingle `rsa:`, honoré avec elle.
 8. **Les clés RC4 se renouvellent sans rupture** (`renouvellement-cles.py`).
    Chaque sens change de clé tous les 4096 paquets ; une erreur dans ce
    calcul ne se voit ni à la connexion ni sur une capture, seulement après
