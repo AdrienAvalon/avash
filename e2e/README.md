@@ -109,7 +109,7 @@ fermeture). Un fichier qui veut un autre mode simulé le déclare dans
 du journal des sessions) ; le harnais relance alors le pilote avec cet
 environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
-## Couverture (101 scénarios, 42 fichiers)
+## Couverture (102 scénarios, 42 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -140,7 +140,7 @@ environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 | `liste-clavier.spec.js` | **barre latérale au clavier** : un seul arrêt de tabulation, flèches et Origine/Fin, focus qui vaut sélection, `Maj+F10` et navigation dans le menu |
 | `prefs.spec.js`       | réglage du **partage de presse-papiers** : présent à la palette, bascule, retenu, libellé qui annonce l'état courant |
 | `resize.spec.js`      | l'application reste répondante après une rafale de redimensionnements |
-| `onglets-mixtes.spec.js` | SSH et RDP côte à côte : bascule d'onglets, fermeture, l'autre survit |
+| `onglets-mixtes.spec.js` | SSH et RDP côte à côte : bascule d'onglets, fermeture, l'autre survit ; un onglet SSH actif (barre de sécurité, panneau SFTP) ne fausse ni la taille qu'un bureau demande au retour, ni celle d'un bureau qu'on ouvre (#213) |
 | `enregistrer-et-connecter.spec.js` | « Enregistrer et connecter » depuis la modale de connexion directe, pour un hôte SSH, un bureau RDP et un bureau VNC : l'onglet porte le nom saisi et la ligne de la barre a sa pastille verte dès l'ouverture (serveurs RDP et VNC de test sur 33902 et 35905) |
 | `enregistrement.spec.js` | **enregistrement asciicast** sur la session SSH réelle : l'écran initial, la sortie, le fichier ; la liste dans la palette |
 | `collage.spec.js` | **copier-coller** sur la session SSH réelle : texte copié par un vrai geste, `Ctrl+Maj+V` puis « Coller » du menu collent une seule fois (lu dans le résultat d'un `echo`, fish redessinant sa ligne) et le terminal garde le focus |
