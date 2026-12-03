@@ -83,6 +83,28 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   formes), sa réponse MCS et les PDU chiffrés d'une session, que rien
   n'authentifie dans ce mode.
 
+### Corrigé
+
+- **Un bureau xrdp ne se ferme plus quand sa taille change à la mire de
+  connexion** (#213, suite). Depuis la 0.18.3, une demande de nouvelle taille
+  reçue par xrdp pendant qu'il montre encore sa mire fermait la session sur
+  « réactivation : unexpected server message ». À cet écran, xrdp repeint la
+  mire sans attendre la fin de la renégociation ; la bibliothèque tenait ces
+  images pour une faute de protocole. Elles sont maintenant mises de côté
+  puis appliquées à l'image redimensionnée. Vérifié contre xrdp 0.9.21.1
+  (Debian 12) ; le contrôle de conformité redimensionne désormais aussi à la
+  mire.
+- **Un onglet SSH actif ne fait plus demander une autre taille au bureau
+  distant** (#213, suite). La barre de sécurité d'un onglet SSH (28 px) et son
+  panneau SFTP rognaient la zone mesurée : un bureau ouvert depuis un onglet
+  SSH négociait une taille trop petite puis en demandait une autre 130 ms
+  après la connexion, et chaque retour d'un onglet SSH vers un bureau lançait
+  deux renégociations. Personne n'avait touché à la fenêtre. Contre un xrdp,
+  c'est ce qui figeait l'écran en 0.18.2 sans redimensionnement, et ce qui
+  fermait la session en 0.18.3 (point précédent). La zone est maintenant
+  mesurée telle que le bureau l'occupera, et le rattrapage de taille au
+  changement d'onglet attend que la page soit posée.
+
 ## [0.18.3] - 2026-12-03
 
 ### Sécurité
