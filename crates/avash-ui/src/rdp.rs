@@ -1688,16 +1688,27 @@ pub fn rdp_host_set_tls_herite(id: String, valeur: bool) -> Result<(), String> {
 }
 
 /// Retire l'accord « toujours pour cet hôte » de la sécurité RDP standard
-/// d'un bureau. Retirer ne demande aucune confirmation : c'est revenir au
-/// refus par défaut. Il n'existe pas de commande pour le donner.
+/// d'un bureau, et de ses jumelles. Retirer ne demande aucune confirmation :
+/// c'est revenir au refus par défaut. Il n'existe pas de commande pour le
+/// donner.
+///
+/// L'accord porte sur un trio (hôte, port, utilisateur) : il s'inscrit dans
+/// toutes les fiches qui le partagent et se lit dans n'importe laquelle
+/// (`accord_standard_pour`). Le retirer de la seule fiche décochée le laissait
+/// valoir par une autre (relecture du 3 décembre 2026, N4).
 #[tauri::command(async)]
 pub fn rdp_host_retirer_securite_standard(id: String) -> Result<(), String> {
     let chemin = avash::rdphost::hosts_path();
     let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
+    let Some(fiche) = tous.iter().find(|h| h.id == id) else {
         return Err(format!("Bureau RDP inconnu : {id}"));
     };
-    h.securite_standard = false;
+    let (hote, port, utilisateur) = (fiche.host.clone(), fiche.port, fiche.user.clone());
+    for h in &mut tous {
+        if h.id == id || fiche_de(h, &hote, port, &utilisateur) {
+            h.securite_standard = false;
+        }
+    }
     avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
 }
 
@@ -3025,6 +3036,58 @@ mod tests_sidecar_factice {
             (b1.name.as_str(), b1.host.as_str(), b1.port),
             ("vieux", "srv-2", 3390)
         );
+    }
+
+    /// Relecture du 3 décembre 2026 (N4). L'accord s'inscrit dans TOUTES les
+    /// fiches d'un même hôte, port et utilisateur, et se lit dans n'importe
+    /// laquelle : le retirer d'une seule le laissait donc valoir par sa
+    /// jumelle, case décochée ou non. Le retrait porte sur le même trio.
+    #[tokio::test]
+    async fn retirer_l_accord_d_une_fiche_le_retire_de_ses_jumelles() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        let enregistrer = |id: &str, utilisateur: &str| {
+            rdp_host_save(
+                app.state::<ChoixLocaux>(),
+                Some(id.into()),
+                id.into(),
+                "srv-1".into(),
+                3389,
+                utilisateur.into(),
+                800,
+                600,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        };
+        let accord = |id: &str| {
+            avash::rdphost::load_hosts()
+                .unwrap()
+                .iter()
+                .any(|h| h.id == id && h.securite_standard)
+        };
+        enregistrer("b1", "admin");
+        enregistrer("b2", "admin");
+        enregistrer("b3", "une-autre");
+        assert_eq!(
+            super::inscrire_securite_standard("srv-1", 3389, "admin", true),
+            Ok(2)
+        );
+        assert_eq!(
+            super::inscrire_securite_standard("srv-1", 3389, "une-autre", true),
+            Ok(1)
+        );
+        super::rdp_host_retirer_securite_standard("b1".into()).unwrap();
+        assert!(!accord("b1"));
+        assert!(!accord("b2"), "l'accord vaut encore par la fiche jumelle");
+        let t = std::time::Instant::now();
+        let (passe, _) = super::accord_standard_pour(&state, "srv-1", 3389, "admin", t).await;
+        assert_eq!(passe, crate::rdp_standard::Passe::Aucun);
+        // L'accord d'un autre compte sur le même serveur n'est pas touché.
+        assert!(accord("b3"));
     }
 
     /// Relecture adverse du 3 décembre 2026 (M1). Le processus RDP ne reçoit
