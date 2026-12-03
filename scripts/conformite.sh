@@ -8,10 +8,11 @@
 #   1. la connexion aboutit          — elle restait suspendue sans fin (autodetect)
 #   2. l'image n'est pas cisaillée   — le décodage glissait d'une ligne à l'autre
 #   3. le clavier annoncé est le bon — xrdp retombait sur du QWERTY
+#   4. le bureau se rafraîchit       : il restait figé après un changement de taille (#213)
 # SSH :
-#   4. le repli clavier-interactif   — un compte de domaine ne pouvait pas se
+#   5. le repli clavier-interactif   — un compte de domaine ne pouvait pas se
 #      connecter, faute de ce repli ; signalé depuis Windows, pas par les tests
-#   5. SFTP de bout en bout        — dépôt, relecture à l'octet près, effacement
+#   6. SFTP de bout en bout        — dépôt, relecture à l'octet près, effacement
 #
 # Usage : scripts/conformite.sh [xfce|gnome|ssh|tous]
 set -euo pipefail
@@ -106,6 +107,28 @@ eprouver() { # nom
     fi
   else
     printf '  \033[33m~\033[0m %s\n' "trafic de trames (python-websockets absent)"
+  fi
+
+  # 5. Le bureau se rafraîchit, y compris après un changement de taille.
+  #
+  # Ticket #213 (3 décembre 2026) : sur un xrdp 0.9.21, l'écran restait figé
+  # « sauf pour certains menus » dès que la fenêtre changeait de taille. Les
+  # contrôles ci-dessus ne voient que la mire de connexion de xrdp : aucun
+  # n'ouvrait de session, aucun ne regardait une seconde image. Celui-ci ouvre
+  # le bureau, y fait écrire l'heure dans un terminal, redimensionne, et exige
+  # que l'image reçue suive (voir tests-parc/rafraichissement.py).
+  if python3 -c "import websockets" 2>/dev/null; then
+    local rafr av_ de_ ap_ co_
+    if rafr=$(CONFORMITE_MDP="$MDP" python3 tests-parc/rafraichissement.py "$port" \
+                --animer "$(scripts/parc-rdp.sh animer "$nom")" 2>"$SORTIE/$nom.rafr"); then
+      read -r av_ de_ ap_ co_ <<<"$rafr"
+      vert "rafraîchissement : $av_ s animées, nouvelle taille en $de_ s, puis $ap_ s animées (bureau repeint à $co_)"
+    else
+      rouge "le bureau ne se rafraîchit pas"
+      sed 's/^/      /' "$SORTIE/$nom.rafr"
+    fi
+  else
+    printf '  \033[33m~\033[0m %s\n' "rafraîchissement (python-websockets absent)"
   fi
 
   # Viser la ligne « Send ConnectInitial » : c'est CELLE qu'on envoie. Les

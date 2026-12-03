@@ -10,12 +10,18 @@
 #   scripts/parc-rdp.sh up [xfce|gnome|ssh|tous]   démarre
 #   scripts/parc-rdp.sh down                   arrête et nettoie
 #   scripts/parc-rdp.sh status                 état et ports
+#   scripts/parc-rdp.sh cible <nom>            « hôte port » à joindre
+#   scripts/parc-rdp.sh animer <nom>           commande qui anime le bureau
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-PORT_XFCE=3390
-PORT_GNOME=3391
-PORT_SSH=2222
+# Nom et ports surchargeables : deux parcs peuvent ainsi tourner côte à côte
+# sur un même poste (deux arbres de travail, deux essais en parallèle) sans
+# s'arrêter ni se reconstruire l'un l'autre. Besoin né du ticket #213.
+PARC_NOM="${PARC_NOM:-avash-parc}"
+PORT_XFCE="${PARC_PORT_XFCE:-3390}"
+PORT_GNOME="${PARC_PORT_GNOME:-3391}"
+PORT_SSH="${PARC_PORT_SSH:-2222}"
 # podman en local, docker sur les serveurs d'intégration : on prend ce qui est là
 # plutôt que d'imposer l'un des deux.
 MOTEUR="${MOTEUR:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"
@@ -45,29 +51,63 @@ esac
 PARC_RESEAU="${PARC_RESEAU:-}"
 
 adresse() { # nom → adresse du conteneur sur PARC_RESEAU
-  $MOTEUR inspect -f "{{(index .NetworkSettings.Networks \"$PARC_RESEAU\").IPAddress}}" "avash-parc-$1"
+  $MOTEUR inspect -f "{{(index .NetworkSettings.Networks \"$PARC_RESEAU\").IPAddress}}" "$PARC_NOM-$1"
+}
+
+# Options de lancement propres à un conteneur. Celui de GNOME fait tourner
+# systemd en PID 1 (GNOME exige logind, voir tests-parc/Containerfile.gnome) :
+# podman sait le faire seul (`--systemd=always` monte /run, /tmp et la
+# hiérarchie de cgroups qu'il faut) ; docker demande qu'on les lui donne.
+# PARC_OPTIONS_GNOME remplace le tout, pour un moteur ou un hôte qui en veut
+# d'autres. La variante docker n'a pas pu être éprouvée sur le poste
+# (3 décembre 2026, démon absent) : c'est la chaîne d'intégration qui la juge.
+options_de() { # nom
+  [ "$1" = "gnome" ] || return 0
+  if [ -n "${PARC_OPTIONS_GNOME:-}" ]; then
+    echo "$PARC_OPTIONS_GNOME"
+  elif [ "$(basename "$MOTEUR")" = "podman" ]; then
+    echo "--systemd=always"
+  else
+    echo "--cgroupns=host --cap-add SYS_ADMIN --tmpfs /run --tmpfs /run/lock --tmpfs /tmp -v /sys/fs/cgroup:/sys/fs/cgroup:rw"
+  fi
 }
 
 port_interne() { case "$1" in ssh) echo 22 ;; *) echo 3389 ;; esac; }
 port_publie()  { case "$1" in xfce) echo "$PORT_XFCE" ;; gnome) echo "$PORT_GNOME" ;; ssh) echo "$PORT_SSH" ;; esac; }
 
 demarrer() { # nom
-  local nom="avash-parc-$1" interne cf="tests-parc/Containerfile.$1"
+  local nom="$PARC_NOM-$1" interne cf="tests-parc/Containerfile.$1" empreinte
   interne="$(port_interne "$1")"
-  if $MOTEUR image inspect "$nom" >/dev/null 2>&1; then
+  # L'image porte l'empreinte du Containerfile qui l'a construite. Sans elle,
+  # une image déjà là n'était jamais reconstruite : sur le poste comme sur
+  # l'exécuteur GitLab, qui garde ses images, un Containerfile corrigé restait
+  # lettre morte (ticket #213 : l'image GNOME du poste avait trois mois).
+  empreinte="$(sha256sum "$cf" | cut -d' ' -f1)"
+  if [ "$($MOTEUR image inspect -f '{{index .Config.Labels "avash.containerfile"}}' "$nom" 2>/dev/null)" = "$empreinte" ]; then
     echo "  image $nom déjà construite"
   else
     echo "  construction de $nom (long la première fois)…"
-    $MOTEUR build -q -t "$nom" -f "$cf" tests-parc >/dev/null
+    $MOTEUR build -q -t "$nom" --label "avash.containerfile=$empreinte" -f "$cf" tests-parc >/dev/null
   fi
   $MOTEUR rm -f "$nom" >/dev/null 2>&1 || true
   if [ -n "$PARC_RESEAU" ]; then
     $MOTEUR network inspect "$PARC_RESEAU" >/dev/null 2>&1 || $MOTEUR network create "$PARC_RESEAU" >/dev/null
-    $MOTEUR run -d --name "$nom" --network "$PARC_RESEAU" "$nom" >/dev/null
+    # shellcheck disable=SC2046 # découpage voulu : une liste d'options
+    $MOTEUR run -d --name "$nom" $(options_de "$1") --network "$PARC_RESEAU" "$nom" >/dev/null
     echo "  $nom écoute sur $(adresse "$1"):$interne (réseau $PARC_RESEAU)"
   else
-    $MOTEUR run -d --name "$nom" -p "$LIAISON:$(port_publie "$1"):$interne" "$nom" >/dev/null
+    # shellcheck disable=SC2046 # découpage voulu : une liste d'options
+    $MOTEUR run -d --name "$nom" $(options_de "$1") -p "$LIAISON:$(port_publie "$1"):$interne" "$nom" >/dev/null
     echo "  $nom écoute sur $PARC_HOTE:$(port_publie "$1")"
+  fi
+  # Sous systemd, xrdp ne démarre qu'une fois le conteneur amorcé, alors que
+  # le port publié, lui, accepte déjà : `attendre` verrait un serveur qui
+  # n'en est pas encore un.
+  if [ "$1" = "gnome" ]; then
+    for _ in $(seq 1 30); do
+      $MOTEUR exec "$nom" systemctl is-active --quiet xrdp 2>/dev/null && break
+      sleep 1
+    done
   fi
 }
 
@@ -137,7 +177,7 @@ case "${1:-status}" in
     echo "✓ parc prêt (compte « essai », mot de passe « essai-mot-de-passe »)"
     ;;
   down)
-    for n in avash-parc-xfce avash-parc-gnome avash-parc-ssh; do $MOTEUR rm -f "$n" >/dev/null 2>&1 || true; done
+    for n in xfce gnome ssh; do $MOTEUR rm -f "$PARC_NOM-$n" >/dev/null 2>&1 || true; done
     if [ -n "$PARC_RESEAU" ]; then
       # Trouvé par l'audit du 8 septembre 2026 : `down` détachait par `$(hostname)`
       # alors que raccorder documente que ce n'est pas l'identifiant du conteneur
@@ -151,10 +191,20 @@ case "${1:-status}" in
     echo "✓ parc arrêté"
     ;;
   status)
-    $MOTEUR ps --filter name=avash-parc --format "  {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || true
+    $MOTEUR ps --filter "name=$PARC_NOM" --format "  {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || true
     ;;
   cible)
     case "${2:-}" in xfce|gnome|ssh) cible "$2" ;; *) echo "usage : $0 cible {xfce|gnome|ssh}" >&2; exit 2 ;; esac
     ;;
-  *) echo "usage : $0 {up [xfce|gnome|ssh|tous]|down|status|cible <nom>}" >&2; exit 2 ;;
+  animer)
+    # La commande, à lancer depuis le poste, qui anime le bureau d'une session
+    # ouverte : un terminal qui écrit l'heure deux fois par seconde. Le
+    # premier bureau ouvert par xrdp est toujours l'écran :10. Rendue en une
+    # ligne que `shlex` sait découper (voir tests-parc/rafraichissement.py).
+    case "${2:-}" in
+      xfce|gnome) echo "$MOTEUR exec -d -u essai $PARC_NOM-$2 env DISPLAY=:10 xterm -geometry 60x12+40+60 -e sh -c 'while :; do date +%T.%N; sleep 0.5; done'" ;;
+      *) echo "usage : $0 animer {xfce|gnome}" >&2; exit 2 ;;
+    esac
+    ;;
+  *) echo "usage : $0 {up [xfce|gnome|ssh|tous]|down|status|cible <nom>|animer <nom>}" >&2; exit 2 ;;
 esac
