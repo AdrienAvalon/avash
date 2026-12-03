@@ -2356,7 +2356,8 @@ mod tests_bornes_reception {
         }
         let fixture = std::fs::read_to_string(&chemin).expect("fixture commune absente");
         assert_eq!(
-            fixture.trim_end_matches('\n'),
+            // Un checkout Windows (autocrlf) rend la fixture en CRLF.
+            fixture.trim_end_matches(['\r', '\n']),
             ligne,
             "la fixture ne suit plus `ligne_lot`"
         );
@@ -2449,7 +2450,13 @@ mod tests_bornes_reception {
         let d = temp("filetime");
         let f = d.join("futur");
         let fichier = std::fs::File::create(&f).unwrap();
-        let loin = std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000_000);
+        // Sous Windows, `SystemTime` ne sait pas représenter une date si
+        // lointaine : l'addition paniquerait avant même le code à juger.
+        let Some(loin) =
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(4_000_000_000_000))
+        else {
+            return;
+        };
         if fichier.set_modified(loin).is_err() {
             // Système de fichiers qui ne sait pas dater si loin : rien à juger.
             return;
