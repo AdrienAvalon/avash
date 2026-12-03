@@ -1910,6 +1910,83 @@ mod tests_securite_standard {
         );
     }
 
+    /// Relecture du 3 décembre 2026 (N7). La lecture de la clé envoie, AVANT
+    /// tout accord, une requête X.224 puis une requête MCS (Connect Initial).
+    /// Ce test fixe ce qu'elles portent et ne portent pas, pour que
+    /// SECURITY.md puisse le dire : le nom du client (« avash-rdp ») et les
+    /// réglages d'affichage et de clavier, oui ; le nom d'utilisateur et le
+    /// mot de passe, non, sous aucune forme.
+    #[tokio::test]
+    async fn la_lecture_de_la_cle_n_envoie_ni_utilisateur_ni_mot_de_passe() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = ecoute.local_addr().unwrap().port().to_string();
+        let serveur = tokio::spawn(async move {
+            let (mut s, _) = ecoute.accept().await.unwrap();
+            let mut vu = Vec::new();
+            for reponse in [
+                vec![
+                    0x03, 0, 0, 19, 0x0e, 0xd0, 0, 0, 0x12, 0x34, 0, 2, 0, 8, 0, 0, 0, 0, 0,
+                ],
+                reponse_mcs_512(),
+            ] {
+                let mut entete = [0u8; 4];
+                s.read_exact(&mut entete).await.unwrap();
+                let mut corps =
+                    vec![0u8; usize::from(u16::from_be_bytes([entete[2], entete[3]])) - 4];
+                s.read_exact(&mut corps).await.unwrap();
+                vu.extend_from_slice(&entete);
+                vu.extend_from_slice(&corps);
+                s.write_all(&reponse).await.unwrap();
+            }
+            // Tout ce que le client enverrait encore serait de trop.
+            let mut suite = Vec::new();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                s.read_to_end(&mut suite),
+            )
+            .await;
+            (vu, suite)
+        });
+        let a = parse_args_de(
+            &[
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port,
+                "-u",
+                "adrien-le-nom",
+            ],
+            "le-mot-de-passe",
+        )
+        .unwrap();
+        let cle = super::sonder_cle(&a).await.unwrap();
+        assert_eq!(cle.bits, 512);
+        let (vu, suite) = serveur.await.unwrap();
+        assert!(suite.is_empty(), "la sonde a continué après la réponse MCS");
+        let utf16 = |t: &str| {
+            t.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+        };
+        let contient = |motif: &[u8]| vu.windows(motif.len()).any(|f| f == motif);
+        for interdit in ["adrien-le-nom", "le-mot-de-passe"] {
+            assert!(
+                !contient(interdit.as_bytes()),
+                "{interdit} en clair dans la sonde"
+            );
+            assert!(
+                !contient(&utf16(interdit)),
+                "{interdit} en UTF-16 dans la sonde"
+            );
+        }
+        // Ce qui part : le nom du client, constant, et rien de nominatif.
+        assert!(contient(&utf16("avash-rdp")));
+        assert!(contient(b"mstshash=avash"), "témoin neutre attendu");
+    }
+
     /// Le câblage de l'épinglage : la clé du serveur est mémorisée sous
     /// « hôte:port », reconnue ensuite, et une autre clé est refusée sans
     /// rien réécrire.

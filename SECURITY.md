@@ -1310,13 +1310,24 @@ de consentement le dit dans ces termes :
   TLS, mais préfixée `rsa:` : le fichier dit quelle sorte de confiance un
   hôte a reçue, et les deux ne se confondent pas. Elle l'est avant tout
   envoi du mot de passe. Ensuite, une clé différente fait refuser la
-  connexion, sans rien réécrire. (Un serveur réparé, qui passe de RC4 à TLS,
-  demande de retirer sa ligne, comme un serveur réinstallé.) ;
+  connexion, sans rien réécrire. Un serveur réparé, qui passe de RC4 à TLS,
+  est refusé lui aussi tant que l'ancienne épingle est là, mais le message
+  le dit pour ce que c'est (« propose maintenant TLS », pas « le certificat
+  a changé ») et explique comment retirer la ligne `rsa:` ;
 - *l'accord est lié à cette clé.* Avant de poser la question, le processus
-  RDP lit la clé du serveur (une connexion menée jusqu'à sa réponse MCS puis
-  abandonnée, qui n'envoie rien de l'utilisateur) : l'accord donné dans la
-  boîte ne vaut que pour elle, et seul cet accord-là, donné à l'instant,
-  autorise un premier contact. Un accord **mémorisé** ne vaut que si une
+  RDP lit la clé du serveur : l'accord donné dans la boîte ne vaut que pour
+  elle, et seul cet accord-là, donné à l'instant et accompagné de cette clé,
+  autorise un premier contact. Sans clé lue, la boîte ne s'ouvre pas, et le
+  processus RDP n'épingle rien sous un accord qui n'en porte pas.
+  **Ce que cette lecture envoie avant tout accord**, à un serveur qui n'est
+  pas authentifié : une requête X.224 puis une requête MCS (Connect
+  Initial), après quoi la connexion est abandonnée. Elles portent le nom de
+  client `avash-rdp` (constant), un témoin `mstshash=avash` (constant), la
+  version du protocole, la taille d'écran demandée, la disposition et le
+  type du clavier, et les capacités annoncées. Elles ne portent ni le nom
+  d'utilisateur, ni le mot de passe, ni le nom du poste, et aucun canal
+  n'y est annoncé. (La première tentative ordinaire, elle, a déjà envoyé le
+  nom d'utilisateur dans son témoin, comme pour toute connexion RDP.) Un accord **mémorisé** ne vaut que si une
   épingle `rsa:` existe pour l'hôte et concorde : sans elle (ligne retirée,
   fichier perdu, fiche recopiée ailleurs), la question est reposée, et
   jamais une clé nouvelle n'est épinglée sous un accord mémorisé. « Toujours
@@ -1363,7 +1374,9 @@ falsifie, il lui faut encore la clé épinglée. Quelqu'un qui peut écrire dans
 ces fichiers sont au compte, en 0600.
 
 L'accord se retire dans la fiche du bureau, qui le montre par une case
-cochée (la décocher puis enregistrer). Il tombe aussi de lui-même si l'hôte,
+cochée (la décocher puis enregistrer). Il porte sur un trio (hôte, port,
+utilisateur) : le retirer d'une fiche le retire des autres fiches de ce
+même trio, par lesquelles il vaudrait encore. Il tombe aussi de lui-même si l'hôte,
 le port ou l'utilisateur de la fiche changent. Ce mode est à réserver à un
 réseau de confiance ; hors de là, passer par un tunnel SSH vers le serveur.
 

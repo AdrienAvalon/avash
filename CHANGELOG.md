@@ -29,7 +29,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
     de toucher au fichier de confiance ;
   - **clé du serveur épinglée**, sous un préfixe `rsa:` qui la distingue
     d'un certificat TLS dans `rdp_known_hosts` ; une clé différente est
-    refusée. L'accord porte sur la clé que la boîte a lue ; un accord
+    refusée. L'accord porte sur la clé que la boîte a lue, et sans elle
+    aucun premier contact n'a lieu ; un accord
     mémorisé ne vaut que sous une épingle qui concorde, sinon la question
     est reposée ; « toujours pour cet hôte » ne s'inscrit qu'une fois la
     session ouverte ;
@@ -47,7 +48,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   - la marque **RC4** sur l'onglet vient du processus RDP, d'après le
     transport réellement monté, pas de l'option demandée.
 
-  L'accord se voit et se retire dans la fiche du bureau. Voir `SECURITY.md`,
+  Un serveur épinglé ainsi qui propose un jour TLS est refusé avec un message
+  qui le dit et explique comment retirer l'ancienne épingle. L'accord se voit
+  et se retire dans la fiche du bureau, pour toutes les fiches du même
+  serveur et du même compte. Voir `SECURITY.md`,
   « Sécurité RDP standard ».
 
 ### Ajouté
