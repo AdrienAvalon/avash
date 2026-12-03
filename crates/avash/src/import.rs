@@ -1001,14 +1001,24 @@ mod tests {
             b"HostName=cle.local\nPublicKeyFile=/home/ren\xe9/cle.ppk\nProtocol=ssh\n",
         )
         .unwrap();
-        std::fs::write(
+        // APFS (macOS) refuse à la création un nom de fichier hors UTF-8
+        // (EILSEQ) : ce cas-là ne peut exister que sur les autres Unix.
+        let nom_hors_utf8 = std::fs::write(
             dir.join(std::ffi::OsStr::from_bytes(b"s\xe9ance")),
             b"HostName=seance.local\nProtocol=ssh\n",
         )
-        .unwrap();
+        .is_ok();
+        assert!(
+            nom_hors_utf8 || cfg!(target_os = "macos"),
+            "nom hors UTF-8 refusé ailleurs que sur macOS"
+        );
         let l = putty_sessions_dans(&dir);
         assert!(l.sessions.is_empty(), "{:?}", l.sessions);
-        assert_eq!(l.ignorees, 2, "les deux sessions illisibles sont comptées");
+        assert_eq!(
+            l.ignorees,
+            1 + usize::from(nom_hors_utf8),
+            "chaque session illisible est comptée"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
