@@ -1,33 +1,43 @@
 // Serveur qui ne parle que l'ancienne sécurité RDP (chiffrement RC4, serveur
 // non authentifié) : le cas signalé par Adrien le 2 décembre 2026 (ticket
 // #212), un xrdp Debian en `security_layer=negotiate` dont le service ne peut
-// pas lire sa clé privée, et qu'il ne peut pas reconfigurer. L'application
-// refusait sans issue. Elle doit désormais expliquer ce que ce mode coûte,
-// proposer de continuer, respecter le refus, et ne retenir l'accord que si
-// on le lui demande (« toujours pour cet hôte »).
+// pas lire sa clé privée, et qu'il ne peut pas reconfigurer.
 //
-// Un faux serveur suffit pour le dialogue : il répond à toute négociation
-// X.224 par une sélection vide (PROTOCOL_RDP), comme le vrai, y compris quand
-// TLS lui est offert (la sonde du processus RDP). À la requête MCS, il annonce
-// un chiffrement RC4 à 40 bits : même avec l'accord de l'utilisateur, celui-là
-// reste refusé, et le dire est la fin de chaîne vérifiable ici. La session
-// complète (RC4 à 128 bits, écran, renouvellement des clés) se joue contre un
-// vrai xrdp, dans la conformité (`scripts/conformite.sh standard`).
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+// Depuis la relecture adverse du 3 décembre 2026, la question se pose dans une
+// boîte NATIVE, qu'aucun pilote WebDriver ne conduit : c'est voulu, la page ne
+// peut pas y répondre. Ses textes, ses trois issues et l'accord qu'elle donne
+// sont donc éprouvés côté Rust (`rdp_standard`, `tests_sidecar_factice`), et
+// la session complète contre un vrai xrdp (`scripts/conformite.sh standard`).
+// Ce qui se vérifie ici, sur l'application réelle, ce sont les trois refus qui
+// ne doivent ouvrir AUCUNE boîte :
+//
+// 1. un serveur qu'Avash refuserait de toute façon (RC4 à 40 bits) : le refus
+//    et son explication sortent avant toute question ;
+// 2. un hôte qu'Avash connaît en TLS et qui se dit soudain « standard
+//    seule » : la signature d'un abaissement par interception ;
+// 3. la page elle-même : elle ne peut ni passer l'accord à `rdp_open`, ni
+//    l'inscrire dans une fiche, ni faire ouvrir la boîte pour un bureau qui
+//    n'a pas été refusé.
+//
+// Deux faux serveurs suffisent : ils répondent à toute négociation X.224 par
+// une sélection vide (PROTOCOL_RDP), y compris quand TLS leur est offert (la
+// sonde du processus RDP), puis à la requête MCS par une réponse fabriquée
+// par les tests du processus RDP (aléa, certificat propriétaire, clé RSA
+// d'exemple de MS-RDPBCGR §4.8), l'un en RC4 à 40 bits, l'autre à 128 bits.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { dirname, join } from "node:path";
 import { waitForPort } from "./helpers.js";
 
 const PORT = 33904;
+const PORT_128 = 33905;
 let srv;
+let srv128;
 
 /** Connection Confirm X.224 avec RDP_NEG_RSP, protocole retenu : 0 (standard). */
 const SECURITE_STANDARD_RETENUE = Buffer.from("030000130ed000001234000200080000000000", "hex");
 
-/** Réponse MCS (Connect-Response) d'un serveur en sécurité standard : aléa,
- *  certificat propriétaire (clé RSA d'exemple de MS-RDPBCGR §4.8), méthode de
- *  chiffrement 40 bits, niveau « bas ». Fabriquée par les tests du processus
- *  RDP (`reponse_mcs`), méthode et niveau ramenés à 1. */
+/** Réponse MCS d'un serveur en sécurité standard, RC4 à 40 bits, niveau « bas ». */
 const REPONSE_MCS_40_BITS = Buffer.from(
   "0300014a02f0807f6682013e0a0100020100301a020122020102020100020101020100020101020300ffff02010204820118" +
   "000500147c0001810e14000101010001c0004d63446e8100010c080004000800030c0c00eb030100ec030000020cec000100" +
@@ -39,7 +49,22 @@ const REPONSE_MCS_40_BITS = Buffer.from(
   "hex",
 );
 
-function demarrerFauxServeur(port) {
+/** La même, RC4 à 128 bits : celle qu'Avash accepterait, sur accord. */
+const REPONSE_MCS_128_BITS = Buffer.from(
+  "0300014a02f0807f6682013e0a0100020100301a020122020102020100020101020100020101020300ffff02010204820118" +
+  "000500147c0001810e14000101010001c0004d63446e8100010c080004000800030c0c00eb030100ec030000020cec000200" +
+  "00000300000020000000b8000000808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f01000000" +
+  "010000000100000006005c005253413148000000000200003f0000000100010037a870fe9ab9a854cb9879447ab9eb3806ea" +
+  "26a147ea19705df352887021b59e50b4e1f51ad82d514d1aad797c8946b0cc667402d8285d9dd7cafc600f38f9b300000000" +
+  "0000000008004800000000000000000000000000000000000000000000000000000000000000000000000000000000000000" +
+  "000000000000000000000000000000000000000000000000000000000000",
+  "hex",
+);
+
+/** Empreinte d'un certificat TLS, telle qu'Avash l'épingle : sans préfixe. */
+const EMPREINTE_TLS = "3f5a9c0d17e2b4a68895c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f70";
+
+function demarrerFauxServeur(port, reponseMcs) {
   const s = createServer((sock) => {
     // On accumule les octets et l'on répond par TPKT complet (longueur aux
     // octets 2-3) : TCP peut livrer une requête en plusieurs morceaux (vu sur
@@ -53,7 +78,7 @@ function demarrerFauxServeur(port) {
         recus += 1;
         // 1 : la négociation. 2 : la requête MCS. Le reste ne compte plus.
         if (recus === 1) sock.write(SECURITE_STANDARD_RETENUE);
-        else if (recus === 2) sock.write(REPONSE_MCS_40_BITS);
+        else if (recus === 2) sock.write(reponseMcs);
       }
     });
     sock.on("error", () => {});
@@ -62,7 +87,12 @@ function demarrerFauxServeur(port) {
   return s;
 }
 
-async function ouvrirConnexionDirecte(port, nomEnregistre = null) {
+/** Le fichier de confiance du bac à sable (voir wdio.conf.js, AVASH_HOME). */
+function fichierDeConfiance() {
+  return join(process.env.AVASH_E2E_SANDBOX, ".config", "avash", "rdp_known_hosts");
+}
+
+async function ouvrirConnexionDirecte(port) {
   await $("#manual-btn").click();
   await $("#manual-modal").waitForDisplayed({ timeout: 5000 });
   await browser.execute(() => {
@@ -74,14 +104,6 @@ async function ouvrirConnexionDirecte(port, nomEnregistre = null) {
   await $("#m-port").setValue(String(port));
   await $("#m-user").setValue("test");
   await $("#m-password").setValue("test");
-  if (nomEnregistre) {
-    await browser.execute((nom) => {
-      const c = document.getElementById("m-rdp-save");
-      c.checked = true;
-      c.dispatchEvent(new Event("change", { bubbles: true }));
-      document.getElementById("m-rdp-name").value = nom;
-    }, nomEnregistre);
-  }
   await $("#m-submit").click();
 }
 
@@ -90,16 +112,16 @@ async function texteAffiche() {
     [...document.querySelectorAll(".toast, .rdp-closed")].map((e) => e.textContent).join(" | "));
 }
 
-/** Attend que la fin de chaîne s'affiche, et dit ce qu'il y avait à l'écran sinon. */
-async function attendreRefus40Bits() {
+/** Attend qu'un refus s'affiche, et dit ce qu'il y avait à l'écran sinon. */
+async function attendreRefus(fragment) {
   let texte = "";
   try {
     await browser.waitUntil(async () => {
       texte = await texteAffiche();
-      return texte.includes("40 bits");
-    }, { timeout: 25000, timeoutMsg: "le refus du chiffrement à 40 bits ne s'est pas affiché" });
+      return texte.includes(fragment);
+    }, { timeout: 30000, timeoutMsg: `le refus « ${fragment} » ne s'est pas affiché` });
   } catch (cause) {
-    throw new Error(`le refus du chiffrement à 40 bits ne s'est pas affiché ; à l'écran : ${texte}`, { cause });
+    throw new Error(`le refus « ${fragment} » ne s'est pas affiché ; à l'écran : ${texte}`, { cause });
   }
   return texte;
 }
@@ -109,83 +131,76 @@ async function fermerOnglets() {
   await browser.waitUntil(async () => (await $$(".rdp-container")).length === 0, { timeout: 5000 });
 }
 
-/** Audit axe-core d'une zone, comme axe.spec.js : les violations, lisibles. */
-async function violationsAxe(selecteur) {
-  const require = createRequire(import.meta.url);
-  await browser.execute(readFileSync(require.resolve("axe-core/axe.min.js"), "utf8"));
-  return browser.executeAsyncScript(
-    `const done = arguments[arguments.length - 1];
-     window.axe.run(arguments[0], { resultTypes: ["violations"] })
-       .then((r) => done(r.violations.map((v) => v.id + " : " + v.help + " (" + v.nodes.map((n) => n.target.join(" ")).join(", ") + ")")))
-       .catch((e) => done(["axe-erreur : " + String(e)]));`,
-    [selecteur],
-  );
-}
-
 describe("RDP — serveur qui ne parle que l'ancienne sécurité RDP (ticket #212)", () => {
-  before(async () => { srv = demarrerFauxServeur(PORT); await waitForPort(PORT); });
-  after(() => { srv?.close(); });
+  before(async () => {
+    srv = demarrerFauxServeur(PORT, REPONSE_MCS_40_BITS);
+    srv128 = demarrerFauxServeur(PORT_128, REPONSE_MCS_128_BITS);
+    await waitForPort(PORT);
+    await waitForPort(PORT_128);
+  });
+  after(() => { srv?.close(); srv128?.close(); });
   afterEach(async () => {
-    // Une boîte restée ouverte par un échec ne doit pas emporter la suite.
-    if (await $("#confirm-modal").isDisplayed()) await $("#confirm-cancel").click();
+    rmSync(fichierDeConfiance(), { force: true });
     await fermerOnglets();
   });
 
-  it("explique ce que la sécurité standard coûte, propose de continuer, et respecte le refus", async () => {
+  it("refuse d'emblée un chiffrement RC4 à 40 bits, avec son explication et sans poser de question", async () => {
     await ouvrirConnexionDirecte(PORT);
-    await $("#confirm-modal").waitForDisplayed({ timeout: 25000, timeoutMsg: "aucune proposition de sécurité RDP standard" });
-    const texte = await $("#confirm-modal").getText();
-    // Les trois faits, dits sans détour.
-    expect(texte).toMatch(/chiffrement faible \(RC4\)|weak encryption \(RC4\)/);
-    expect(texte).toMatch(/serveur non authentifié|unauthenticated server/);
-    expect(texte).toMatch(/lire le mot de passe et toute la session|read the password and the whole session/);
-    // Le vrai remède, côté serveur, vient du processus RDP.
-    expect(texte).toMatch(/adduser xrdp ssl-cert/);
-    // Connexion directe : pas de fiche où inscrire un accord durable.
-    expect(await $("#confirm-autre").isDisplayed()).toBe(false);
-    // Le renoncement est le bouton focalisé : Entrée par réflexe ne consent pas.
-    await browser.waitUntil(async () => browser.execute(() => document.activeElement?.id === "confirm-cancel"),
-      { timeout: 3000, timeoutMsg: "le focus n'est pas sur « Annuler »" });
-    expect(await violationsAxe("#confirm-box")).toEqual([]);
-    await browser.keys("Enter");
-    await browser.waitUntil(async () => (await $$(".rdp-closed")).length > 0,
-      { timeout: 10000, timeoutMsg: "le refus n'a pas laissé l'onglet fermé" });
-    // Refusé : aucune marque de session dégradée, aucune seconde question.
-    expect(await $$(".rdp-securite-faible")).toHaveLength(0);
-    expect(await $("#confirm-modal").isDisplayed()).toBe(false);
-  });
-
-  it("« pour cette fois » réessaie, et un chiffrement à 40 bits reste refusé avec son explication", async () => {
-    await ouvrirConnexionDirecte(PORT);
-    await $("#confirm-modal").waitForDisplayed({ timeout: 25000, timeoutMsg: "aucune proposition de sécurité RDP standard" });
-    await $("#confirm-ok").click();
-    const texte = await attendreRefus40Bits();
-    // Le message nomme le réglage à changer, et la question ne revient pas.
+    const texte = await attendreRefus("40 bits");
+    // Le message nomme le réglage à changer côté serveur.
     expect(texte).toMatch(/crypt_level=high/);
+    // Aucune boîte de la page, aucune marque de session dégradée, et rien
+    // n'a été épinglé pour un serveur que l'on refuse.
     expect(await $("#confirm-modal").isDisplayed()).toBe(false);
     expect(await $$(".rdp-securite-faible")).toHaveLength(0);
+    expect(existsSync(fichierDeConfiance())).toBe(false);
   });
 
-  it("« toujours pour cet hôte » inscrit l'accord dans la fiche du bureau, et seulement là", async () => {
-    const NOM = "xrdp-ancienne-securite";
-    const fiche = () => browser.execute(async (nom) => {
-      const hotes = await window.__TAURI_INTERNALS__.invoke("rdp_hosts");
-      const h = hotes.find((x) => x.name === nom);
-      return h ? { connu: true, accord: h.securite_standard === true, sansNla: h.sans_nla === true } : { connu: false };
-    }, NOM);
+  it("refuse sans question un hôte connu en TLS qui se dit soudain « standard seule »", async () => {
+    // Avash a déjà rejoint cet hôte en TLS : son certificat est épinglé.
+    const confiance = `127.0.0.1:${PORT_128} ${EMPREINTE_TLS}\n`;
+    mkdirSync(dirname(fichierDeConfiance()), { recursive: true });
+    writeFileSync(fichierDeConfiance(), confiance);
+    await ouvrirConnexionDirecte(PORT_128);
+    const texte = await attendreRefus("certificat TLS");
+    // Ce que cela peut signifier, et pas d'invitation à retirer la ligne.
+    expect(texte).toMatch(/intercepte/);
+    expect(texte).toMatch(/ne proposera pas de continuer/);
+    expect(texte).not.toMatch(/retirez la ligne/);
+    expect(await $("#confirm-modal").isDisplayed()).toBe(false);
+    expect(await $$(".rdp-securite-faible")).toHaveLength(0);
+    // Le fichier de confiance n'a pas bougé.
+    expect(readFileSync(fichierDeConfiance(), "utf8")).toBe(confiance);
+  });
 
-    await ouvrirConnexionDirecte(PORT, NOM);
-    await $("#confirm-modal").waitForDisplayed({ timeout: 25000, timeoutMsg: "aucune proposition de sécurité RDP standard" });
-    // Bureau enregistré : les deux acceptations sont proposées, distinctes.
-    expect(await $("#confirm-autre").isDisplayed()).toBe(true);
-    expect(await $("#confirm-autre").getText()).toMatch(/Toujours pour cet hôte|Always for this host/);
-    expect(await $("#confirm-ok").getText()).toMatch(/Continuer pour cette fois|Continue this time/);
-    expect(await violationsAxe("#confirm-box")).toEqual([]);
-    // Tant que rien n'est accepté, rien n'est inscrit.
-    expect(await fiche()).toEqual({ connu: true, accord: false, sansNla: false });
-    await $("#confirm-autre").click();
-    await attendreRefus40Bits();
-    // L'accord est dans la fiche, et n'en a entraîné aucun autre.
-    expect(await fiche()).toEqual({ connu: true, accord: true, sansNla: false });
+  it("la page ne peut ni passer l'accord, ni l'inscrire, ni faire ouvrir la boîte à sa guise", async () => {
+    // Un script de la webview tente tout ce qu'il peut, contre le serveur à
+    // 128 bits (celui qu'un accord permettrait de rejoindre).
+    const issue = await browser.execute(async (port) => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const essai = (cmd, args) => invoke(cmd, args).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) }));
+      const id = 987654;
+      const ouverture = await essai("rdp_open", {
+        id, host: "127.0.0.1", port, user: "test", password: "test", width: 800, height: 600,
+        desktopScaleFactor: 100,
+        options: { sansNla: false, tlsHerite: false, vnc: false, sansSon: true, securiteStandard: true, securiteStandardMemorisee: true },
+        partage: null,
+      });
+      // L'ancienne commande d'inscription n'existe plus ; la boîte ne s'ouvre
+      // pas pour un onglet qui n'a essuyé aucun refus.
+      const inscription = await essai("rdp_host_set_securite_standard", { id: "peu-importe", valeur: true });
+      const boite = await essai("rdp_accord_securite_standard", { id: 123456, anglais: false });
+      await essai("rdp_close", { id });
+      return { ouverture, inscription, boite };
+    }, PORT_128);
+    // L'ouverture est refusée comme pour tout le monde : le marqueur, et la
+    // clé du serveur lue pour la question (512 bits ici), pas une session.
+    expect(issue.ouverture.ok).toBe(false);
+    expect(issue.ouverture.e).toMatch(/\[AVASH_RDP_SECURITE_STANDARD\] cle=512 empreinte=rsa:[0-9a-f]{64} /);
+    expect(issue.inscription.ok).toBe(false);
+    expect(issue.boite.ok).toBe(false);
+    expect(issue.boite.e).toMatch(/Aucune question/);
+    // Et rien n'a été épinglé sans accord.
+    expect(existsSync(fichierDeConfiance())).toBe(false);
   });
 });
