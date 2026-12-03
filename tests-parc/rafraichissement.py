@@ -29,7 +29,10 @@ Ce que fait le contrôle, branché comme l'interface :
 Sortie : une ligne de mesures. Code 1, avec la raison sur l'erreur standard,
 dès qu'une exigence manque. Dépend de python-websockets.
 
-Usage : rafraichissement.py <port RDP> --animer "<commande>"
+Usage : rafraichissement.py <port RDP> --animer "<commande>" [--acces "<options>"]
+`--acces` remplace `--sans-nla` par d'autres options du processus RDP : pour un
+serveur en sécurité RDP standard (ticket #212), l'accord et la clé sur laquelle
+il porte (`--securite-rdp-standard --cle-rdp-standard rsa:<empreinte>`).
 Le mot de passe du compte « essai » est lu dans CONFORMITE_MDP, le serveur est
 joint à PARC_HOTE (comme mesure-trames.py).
 """
@@ -214,6 +217,7 @@ async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("port")
     ap.add_argument("--animer", required=True)
+    ap.add_argument("--acces", default="--sans-nla")
     a = ap.parse_args()
     mdp = os.environ.get("CONFORMITE_MDP", "")
     if not mdp or any(c not in TOUCHES for c in mdp):
@@ -224,7 +228,7 @@ async def main():
     with tempfile.TemporaryDirectory() as maison:
         p = subprocess.Popen(
             ["rdp-sidecar/target/release/avash-rdp", "--host", os.environ.get("PARC_HOTE", "127.0.0.1"),
-             "--port", a.port, "-u", "essai", "--sans-nla", "--sans-son", "--layout", "us",
+             "--port", a.port, "-u", "essai", *shlex.split(a.acces), "--sans-son", "--layout", "us",
              "--width", str(DEPART[0]), "--height", str(DEPART[1])],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "AVASH_HOME": maison})
