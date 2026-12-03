@@ -148,10 +148,23 @@ pub(crate) fn posable(q: &Question) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Boite {
     pub(crate) titre: String,
-    pub(crate) message: String,
+    /// Privé à dessein : le texte ne sort d'ici que par [`Boite::texte`].
+    message: String,
     pub(crate) defaut: String,
     pub(crate) oui: String,
     pub(crate) fermeture: String,
+}
+
+impl Boite {
+    /// Le message tel qu'on peut le confier au greffon de dialogue. Il porte
+    /// le nom de la fiche, l'hôte et la raison donnée par le processus RDP :
+    /// du texte venu d'ailleurs. Sous GTK la description est une chaîne de
+    /// format (#215) ; `texte_de_boite` y double les `%` et retire les octets
+    /// nuls. Le champ `message` est privé pour qu'aucune boîte ne le montre
+    /// sans passer par ici.
+    pub(crate) fn texte(&self) -> String {
+        crate::rdp::texte_de_boite(&self.message)
+    }
 }
 
 /// La question : ce que ce mode coûte, dit sans détour, puis le remède côté
@@ -323,6 +336,42 @@ mod tests {
             "moi",
         )
         .unwrap()
+    }
+
+    /// #215 : sous GTK, la description d'une boîte est une chaîne de format.
+    /// Le nom de la fiche, l'hôte (`fe80::1%eth0`) et la raison viennent
+    /// d'ailleurs : aucun `%` nu ne doit atteindre le greffon, dans la
+    /// question comme dans la boîte « retenir ».
+    #[test]
+    fn le_texte_des_boites_passe_par_texte_de_boite() {
+        let q = question_depuis_erreur(
+            "Error: [AVASH_RDP_SECURITE_STANDARD] cle=2048 empreinte=rsa:ab Remède à 100%s : %n",
+            "fe80::1%eth0",
+            3389,
+            "moi",
+        )
+        .unwrap();
+        for anglais in [false, true] {
+            for b in [
+                boite_question(&q, "bureau %s à 50%", anglais),
+                boite_retenir("bureau %s à 50%", anglais),
+            ] {
+                assert!(
+                    b.message.contains('%'),
+                    "le piège doit être dans le message"
+                );
+                assert_eq!(b.texte(), crate::rdp::texte_de_boite(&b.message));
+                if cfg!(any(windows, target_os = "macos")) {
+                    assert_eq!(b.texte(), b.message);
+                } else {
+                    assert!(
+                        !b.texte().replace("%%", "").contains('%'),
+                        "un % nu atteindrait GTK : {:?}",
+                        b.texte()
+                    );
+                }
+            }
+        }
     }
 
     /// Contrats avec le processus RDP : le marqueur de son refus, et la

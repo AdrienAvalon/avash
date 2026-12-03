@@ -1802,7 +1802,7 @@ async fn montrer_boite<R: tauri::Runtime>(
     use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
-        .message(boite.message.clone())
+        .message(boite.texte())
         .title(boite.titre.clone())
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::YesNoCancelCustom(
