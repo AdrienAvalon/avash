@@ -820,3 +820,111 @@ fn l_ecriture_refuse_un_mot_qui_commence_par_diese() {
         validate_host(&h).unwrap_or_else(|e| panic!("refusé à tort : {h:?} : {e}"));
     }
 }
+
+/// Ticket #177 : OpenSSH compare les motifs `Host` à l'alias TEL QU'IL EST
+/// TAPÉ, casse comprise (`match_pattern_list` sans mise en minuscules ; seul
+/// le `HostName` final est abaissé). Avash abaissait les deux : sous
+/// `Host prod` puis `Host PROD`, l'alias `PROD` héritait de l'utilisateur et
+/// du port de `prod`, donc se connectait ailleurs que `ssh PROD`.
+#[test]
+fn un_bloc_host_distingue_la_casse_comme_openssh() {
+    let cfg = "Host prod\n  User uu\n  Port 2222\nHost PROD\n  HostName srv2\n";
+    let majuscule = resoudre_hote_dans(cfg, "PROD").expect("PROD est un hôte littéral");
+    assert_eq!(majuscule.hostname.as_deref(), Some("srv2"));
+    assert_eq!(majuscule.user, None, "User de `Host prod` appliqué à PROD");
+    assert_eq!(majuscule.port, None, "Port de `Host prod` appliqué à PROD");
+    let minuscule = resoudre_hote_dans(cfg, "prod").expect("prod est un hôte littéral");
+    assert_eq!(minuscule.user.as_deref(), Some("uu"));
+    assert_eq!(minuscule.port, Some(2222));
+    assert_eq!(minuscule.hostname, None, "HostName de `Host PROD` appliqué");
+    // Les motifs à joker et les négations suivent la même règle.
+    let motifs = "Host *.Corp !Bad.Corp\n  User corp\n  ProxyJump saut\n";
+    assert_eq!(
+        resoudre_maillon_dans(motifs, "db.Corp").user.as_deref(),
+        Some("corp")
+    );
+    assert_eq!(resoudre_maillon_dans(motifs, "db.corp").user, None);
+    assert_eq!(
+        resoudre_maillon_dans(motifs, "bad.Corp").user.as_deref(),
+        Some("corp"),
+        "`!Bad.Corp` ne vise pas `bad.Corp`"
+    );
+    assert_eq!(resoudre_maillon_dans(motifs, "Bad.Corp").user, None);
+    assert_eq!(mandataire_dans(motifs, "db.Corp"), Some("ProxyJump"));
+    assert_eq!(mandataire_dans(motifs, "db.corp"), None);
+}
+
+/// Ce que `ssh -G` rend pour `alias` sous la configuration `cfg` : les lignes
+/// `clé valeur`. `None` si `ssh` n'est pas installé (le test de référence se
+/// passe alors, en le disant) ; tout autre échec est un échec du test.
+fn ssh_g(cfg: &std::path::Path, alias: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let sortie = match std::process::Command::new("ssh")
+        .arg("-F")
+        .arg(cfg)
+        .args(["-G", "--", alias])
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("ssh -G impossible à lancer : {e}"),
+    };
+    assert!(
+        sortie.status.success(),
+        "ssh -G {alias} a échoué : {}",
+        String::from_utf8_lossy(&sortie.stderr)
+    );
+    Some(
+        String::from_utf8_lossy(&sortie.stdout)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(c, v)| (c.to_owned(), v.to_owned()))
+            .collect(),
+    )
+}
+
+/// Ticket #177, référence : pour chaque alias, Avash résout le même
+/// utilisateur, le même port et le même `HostName` que `ssh -G` (OpenSSH
+/// 10.6p2 sur le poste du mainteneur). Un champ qu'Avash laisse vide doit
+/// être, chez OpenSSH, sa valeur par défaut : aucun des utilisateurs du
+/// fichier, le port 22, l'alias abaissé pour `HostName`.
+#[test]
+fn la_casse_des_blocs_host_suit_ssh_g() {
+    let cfg = "Host prod\n  User uu\n  Port 2222\nHost PROD\n  HostName srv2\n\
+               Host *.Corp !Bad.Corp\n  User corp\n  Port 2200\n";
+    let dossier = std::env::temp_dir().join(format!("avash-ssh-g-{}", std::process::id()));
+    std::fs::create_dir_all(&dossier).unwrap();
+    let fichier = dossier.join("config");
+    std::fs::write(&fichier, cfg).unwrap();
+    let mut compares = 0;
+    for alias in [
+        "prod", "PROD", "Prod", "db.Corp", "db.corp", "DB.CORP", "Bad.Corp", "bad.Corp",
+    ] {
+        let Some(reference) = ssh_g(&fichier, alias) else {
+            eprintln!("ssh introuvable : référence `ssh -G` non jouée");
+            break;
+        };
+        let avash = resoudre_maillon_dans(cfg, alias);
+        match &avash.user {
+            Some(u) => assert_eq!(reference["user"], *u, "user de {alias}"),
+            None => assert!(
+                !["uu", "corp"].contains(&reference["user"].as_str()),
+                "user de {alias} : ssh rend {}, Avash rien",
+                reference["user"]
+            ),
+        }
+        assert_eq!(
+            reference["port"],
+            avash.port.unwrap_or(22).to_string(),
+            "port de {alias}"
+        );
+        assert_eq!(
+            reference["hostname"],
+            avash.hostname.unwrap_or_else(|| alias.to_ascii_lowercase()),
+            "hostname de {alias}"
+        );
+        compares += 1;
+    }
+    let _ = std::fs::remove_dir_all(&dossier);
+    assert!(compares == 0 || compares == 8, "référence jouée à moitié");
+}

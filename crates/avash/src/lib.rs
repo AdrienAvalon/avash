@@ -552,18 +552,23 @@ pub fn parse_config_str(content: &str) -> Vec<SshHost> {
 ///
 /// Le bloc s'applique si au moins un motif positif correspond ET qu'aucun motif
 /// de négation `!` ne correspond : un `!motif` qui matche annule tout le bloc,
-/// un bloc de négations seules ne matche jamais. La comparaison est insensible à
-/// la casse (`match_pattern_list` avec `dolower=1`) et porte sur l'alias tapé,
-/// pas sur le `HostName`.
+/// un bloc de négations seules ne matche jamais. La comparaison porte sur
+/// l'alias tapé, pas sur le `HostName`, et **distingue la casse**.
+///
+/// Ticket #177 : les deux côtés étaient abaissés, sur la foi d'un
+/// `match_pattern_list(…, dolower=1)` qu'OpenSSH n'applique pas ici
+/// (`match_cfg_line` compare l'alias tel quel ; seul le `HostName` final est
+/// abaissé). Sous `Host prod` (User, Port) puis `Host PROD` (`HostName`),
+/// `ssh -G PROD` n'applique que le second bloc (vérifié sur OpenSSH 10.6p2) ;
+/// Avash appliquait les deux, donc l'utilisateur et le port d'un autre hôte.
 fn bloc_s_applique(motifs: &str, alias: &str) -> bool {
-    let alias = alias.to_ascii_lowercase();
     let mut positif = false;
     for jeton in motifs.split_whitespace() {
         if let Some(negatif) = jeton.strip_prefix('!') {
-            if glob_match(&negatif.to_ascii_lowercase(), &alias) {
+            if glob_match(negatif, alias) {
                 return false;
             }
-        } else if glob_match(&jeton.to_ascii_lowercase(), &alias) {
+        } else if glob_match(jeton, alias) {
             positif = true;
         }
     }
