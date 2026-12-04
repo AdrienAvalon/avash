@@ -24,6 +24,19 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- **Un `cargo test` nu ne touche plus le trousseau du poste** (#180). Des
+  tests du cœur écrivent exprès dans le vrai trousseau du système, et d'autres
+  l'interrogent ; `check.sh` et le crochet pre-commit détournaient déjà le bus
+  de session, mais lancés à la main ils ouvraient une demande de
+  déverrouillage et l'attendaient sans limite. Dans un binaire de test,
+  l'accès au vrai trousseau est maintenant refusé avant tout appel, sauf sous
+  `AVASH_TESTS_TROUSSEAU_REEL=1`, que la chaîne d'intégration pose (Linux,
+  Windows, macOS) ; sous cette dérogation, un trousseau qui ne répond pas en
+  deux minutes arrête les tests en le disant. Les tests de l'interface sont
+  couverts aussi : le diagnostic sondait le vrai trousseau, et le journal de
+  session l'atteignait entre deux tests. Les exemples `keyring_check` et
+  `keyring_persist`, qui parlent au vrai trousseau, demandent la même
+  variable.
 - **Configuration SSH : la casse d'un bloc `Host` compte, comme chez
   OpenSSH** (#177). Avash comparait les motifs `Host` et l'alias en
   minuscules ; OpenSSH les compare tels quels. Avec `Host prod` (User, Port)

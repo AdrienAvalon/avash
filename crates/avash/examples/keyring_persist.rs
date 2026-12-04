@@ -4,6 +4,9 @@
 // Programme d'essai lancé à la main : un décor qui échoue doit s'arrêter net,
 // d'où les `unwrap` et `expect`, que le lint `unwrap_used` signalerait.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+// Parle au VRAI trousseau du poste : un exemple reçoit la fonctionnalité
+// `outils-de-test`, sous laquelle le cœur refuse cet accès hors dérogation
+// (ticket #180). À lancer avec `AVASH_TESTS_TROUSSEAU_REEL=1`.
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let acc = args

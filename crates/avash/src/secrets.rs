@@ -215,8 +215,47 @@ fn cle_memoire(account: &str) -> String {
     format!("{home}\u{0}{account}")
 }
 
+/// Vrai quand les tests ont le droit d'atteindre le VRAI trousseau du poste :
+/// `AVASH_TESTS_TROUSSEAU_REEL=1`, que seule la chaîne d'intégration pose.
+///
+/// Ticket #180 : des tests de ce module écrivent exprès dans le vrai
+/// trousseau (isolement du backend mémoire, migration Windows), et d'autres
+/// l'interrogent. `check.sh` et le crochet pre-commit détournent le bus de
+/// session, mais un `cargo test` nu l'atteignait : trousseau verrouillé, une
+/// demande de déverrouillage s'ouvrait à l'écran et le test l'attendait sans
+/// limite (1 h 08 le 3 décembre 2026). La même variable que les deux portes.
+#[cfg(any(test, feature = "outils-de-test"))]
+fn trousseau_reel_permis() -> bool {
+    std::env::var_os("AVASH_TESTS_TROUSSEAU_REEL").is_some_and(|v| v == "1")
+}
+
+/// Refuse, dans un binaire de test, tout accès au vrai trousseau hors
+/// dérogation (ticket #180). Appelé avant chaque appel à `keyring` : le test
+/// passe alors par sa branche « trousseau inaccessible », celle d'un poste
+/// sans Secret Service, sans avoir ouvert de connexion D-Bus.
+///
+/// Compilé sous `cfg(test)` et sous la fonctionnalité `outils-de-test`, que
+/// seules les `[dev-dependencies]` posent : les tests d'`avash-ui` et les
+/// exemples du cœur sont couverts aussi. Relevé sur un faux bus de session :
+/// le diagnostic sondait le vrai trousseau, et les tâches de fond du journal
+/// de session l'atteignaient entre deux tests, une fois leur bac à sable
+/// rendu. Jamais dans un binaire publié, qui n'a pas cette fonctionnalité
+/// (garde `scripts/tests/tests-hors-trousseau-du-poste.sh`).
+#[cfg(any(test, feature = "outils-de-test"))]
+fn refuser_hors_derogation() -> Result<()> {
+    if trousseau_reel_permis() {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "Trousseau inaccessible : un binaire de test n'atteint le vrai trousseau que sous \
+         AVASH_TESTS_TROUSSEAU_REEL=1."
+    ))
+}
+
 #[cfg(not(windows))]
 fn entry(account: &str) -> Result<keyring::Entry> {
+    #[cfg(any(test, feature = "outils-de-test"))]
+    refuser_hors_derogation()?;
     keyring::Entry::new(SERVICE, account).map_err(|e| anyhow!("Trousseau inaccessible : {e}"))
 }
 
@@ -239,6 +278,8 @@ fn entry(account: &str) -> Result<keyring::Entry> {
 /// d'un identifiant existant, pour le réécrire à la même place.
 #[cfg(windows)]
 fn entree_locale(account: &str, cible: Option<&str>) -> Result<keyring::Entry> {
+    #[cfg(any(test, feature = "outils-de-test"))]
+    refuser_hors_derogation()?;
     // Le premier appel initialise le magasin par défaut de `keyring` (une
     // seule fois pour le processus) ; le cœur s'en sert ensuite.
     keyring::Entry::store_status()
@@ -284,6 +325,8 @@ pub fn migrer_vers_la_persistance_locale() -> Result<usize> {
     if en_memoire() || en_panne() || oublieux() {
         return Ok(0);
     }
+    #[cfg(any(test, feature = "outils-de-test"))]
+    refuser_hors_derogation()?;
     keyring::Entry::store_status()
         .as_ref()
         .map_err(|e| anyhow!("Trousseau inaccessible : {e}"))?;
@@ -516,6 +559,108 @@ mod tests {
         assert!(!a_rendre_locale(&std::collections::HashMap::new()));
     }
 
+    /// Ticket #180 : un `cargo test` nu, sans le détour du bus que posent
+    /// `check.sh` et le crochet pre-commit, atteignait le vrai trousseau du
+    /// poste (demande de déverrouillage à l'écran, 1 h 08 d'attente le
+    /// 3 décembre 2026). Sans la dérogation `AVASH_TESTS_TROUSSEAU_REEL=1`,
+    /// aucun accès de ce binaire de test ne va plus jusqu'à `keyring` : il est
+    /// refusé avant, comme sur un poste sans trousseau.
+    #[test]
+    fn sans_derogation_un_test_n_atteint_pas_le_vrai_trousseau() {
+        let garde = crate::testutil::temp_home();
+        garde.poser("AVASH_TROUSSEAU", None);
+        garde.poser("AVASH_TESTS_TROUSSEAU_REEL", None);
+        let refus = |e: anyhow::Error| {
+            let e = format!("{e:#}");
+            assert!(e.contains("AVASH_TESTS_TROUSSEAU_REEL"), "{e}");
+            assert!(e.contains("Trousseau inaccessible"), "{e}");
+        };
+        refus(entry("derogation@exemple:22").map(|_| ()).unwrap_err());
+        refus(save("derogation@exemple:22", "factice").unwrap_err());
+        refus(charger("derogation@exemple:22").map(|_| ()).unwrap_err());
+        refus(forget("derogation@exemple:22").unwrap_err());
+        refus(sonder().unwrap_err());
+        // Toute autre valeur que « 1 » ne vaut pas dérogation.
+        garde.poser("AVASH_TESTS_TROUSSEAU_REEL", Some("0"));
+        refus(sonder().unwrap_err());
+    }
+
+    /// Délai accordé à un test qui parle au vrai trousseau. Un trousseau qui
+    /// répond le fait en millisecondes ; le constat Windows du ticket #181
+    /// ajoute deux secondes, et l'attente des verrous quelques autres.
+    const DELAI_TROUSSEAU_REEL: std::time::Duration = std::time::Duration::from_secs(120);
+
+    /// Joue `f` dans un fil à part et rend son résultat, ou `None` s'il n'a
+    /// pas fini au bout de `delai` (le fil est alors abandonné). Une panique
+    /// de `f` remonte telle quelle.
+    fn dans_le_delai<T: Send + 'static>(
+        delai: std::time::Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (envoi, reception) = std::sync::mpsc::channel();
+        let fil = std::thread::spawn(move || {
+            let _ = envoi.send(f());
+        });
+        match reception.recv_timeout(delai) {
+            Ok(rendu) => Some(rendu),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            // Émetteur lâché sans envoi : `f` a paniqué.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match fil.join() {
+                Err(panique) => std::panic::resume_unwind(panique),
+                Ok(()) => unreachable!("fil fini sans résultat ni panique"),
+            },
+        }
+    }
+
+    /// Joue contre le VRAI trousseau le corps d'un test, sous délai borné.
+    ///
+    /// Ticket #180 : un trousseau verrouillé ouvre une demande à l'écran et
+    /// l'appel ne revient pas. Passé [`DELAI_TROUSSEAU_REEL`], le binaire de
+    /// test s'arrête en le disant. Il s'arrête plutôt que de faire échouer ce
+    /// seul test : le fil figé tient le verrou de l'environnement, que les
+    /// autres tests attendraient sans fin. Le message part droit sur la
+    /// sortie d'erreur, que le harnais ne capture pas hors des macros.
+    fn sous_delai(nom: &str, f: impl FnOnce() + Send + 'static) {
+        if dans_le_delai(DELAI_TROUSSEAU_REEL, f).is_none() {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "\n✗ {nom} : le trousseau du poste n'a pas répondu en {} s (verrouillé ?). \
+                 Arrêt des tests : sans AVASH_TESTS_TROUSSEAU_REEL=1, ils ne le touchent pas.",
+                DELAI_TROUSSEAU_REEL.as_secs()
+            );
+            std::process::exit(1);
+        }
+    }
+
+    /// La dérogation, lue sous le verrou de l'environnement : le test
+    /// `sans_derogation_un_test_n_atteint_pas_le_vrai_trousseau` la retire le
+    /// temps de son passage, et un voisin qui la lirait à ce moment-là se
+    /// croirait sauté, en silence, dans la chaîne d'intégration.
+    fn derogation_accordee() -> bool {
+        let _verrou = crate::testutil::verrou_environnement();
+        trousseau_reel_permis()
+    }
+
+    /// Ticket #180 : le délai borné rend la main quand le corps se fige, rend
+    /// le résultat quand il finit, et laisse remonter une panique.
+    #[test]
+    fn un_acces_fige_est_abandonne_au_delai() {
+        let court = std::time::Duration::from_millis(50);
+        let (liberer, attente) = std::sync::mpsc::channel::<()>();
+        assert_eq!(
+            dans_le_delai(court, move || {
+                // Figé tant que le test ne le libère pas.
+                let _ = attente.recv();
+            }),
+            None
+        );
+        drop(liberer);
+        assert_eq!(dans_le_delai(court, || 7), Some(7));
+        let panique = std::panic::catch_unwind(|| dans_le_delai(court, || panic!("vue")));
+        assert!(panique.is_err(), "une panique du corps doit remonter");
+    }
+
     /// Sérialise les tests qui écrivent dans le VRAI trousseau du poste.
     ///
     /// Ticket #181 : ils sont deux, et ils se voyaient. Le test d'isolement
@@ -653,36 +798,49 @@ mod tests {
         const VALEUR: &str = "valeur-d-essai-itinerante";
         const NEUVE: &str = "neuf";
         const CONNUES: &[&str] = &[VALEUR, NEUVE];
-        let _reel = verrou_trousseau_reel();
-        let verrou = crate::testutil::verrou_environnement();
-        crate::testutil::poser_variable(&verrou, "AVASH_TROUSSEAU", None);
-        let compte = format!("migration-{}@test.invalid:22", std::process::id());
-        let ancienne = keyring::Entry::new(SERVICE, &compte).unwrap();
-        ancienne.set_password(VALEUR).unwrap();
-        exiger_la_persistance(&compte, "Enterprise", "écriture d'avant", CONNUES);
+        if !derogation_accordee() {
+            eprintln!("sauté : écrit dans le vrai trousseau (AVASH_TESTS_TROUSSEAU_REEL=1)");
+            return;
+        }
+        sous_delai(
+            "une_entree_itinerante_devient_locale_sans_perdre_son_secret",
+            || {
+                let _reel = verrou_trousseau_reel();
+                let verrou = crate::testutil::verrou_environnement();
+                let avant = std::env::var_os("AVASH_TROUSSEAU");
+                crate::testutil::poser_variable(&verrou, "AVASH_TROUSSEAU", None);
+                let compte = format!("migration-{}@test.invalid:22", std::process::id());
+                let ancienne = keyring::Entry::new(SERVICE, &compte).unwrap();
+                ancienne.set_password(VALEUR).unwrap();
+                exiger_la_persistance(&compte, "Enterprise", "écriture d'avant", CONNUES);
 
-        let rendues = migrer_vers_la_persistance_locale().unwrap();
-        assert!(rendues >= 1, "aucune entrée rendue locale");
+                let rendues = migrer_vers_la_persistance_locale().unwrap();
+                assert!(rendues >= 1, "aucune entrée rendue locale");
 
-        assert_eq!(entry(&compte).unwrap().get_password().unwrap(), VALEUR);
-        exiger_la_persistance(
-            &compte,
-            "Local",
-            &format!("après la migration ({rendues} entrée(s) rendue(s) locale(s))"),
-            CONNUES,
+                assert_eq!(entry(&compte).unwrap().get_password().unwrap(), VALEUR);
+                exiger_la_persistance(
+                    &compte,
+                    "Local",
+                    &format!("après la migration ({rendues} entrée(s) rendue(s) locale(s))"),
+                    CONNUES,
+                );
+                // Rejouée, elle n'a plus rien à faire pour cette entrée.
+                let rejouees = migrer_vers_la_persistance_locale().unwrap();
+                exiger_la_persistance(
+                    &compte,
+                    "Local",
+                    &format!(
+                        "après la migration rejouée ({rejouees} entrée(s) rendue(s) locale(s))"
+                    ),
+                    CONNUES,
+                );
+                save(&compte, NEUVE).unwrap();
+                exiger_la_persistance(&compte, "Local", "après une nouvelle écriture", CONNUES);
+                assert_eq!(entry(&compte).unwrap().get_password().unwrap(), NEUVE);
+                forget(&compte).unwrap();
+                crate::testutil::poser_variable(&verrou, "AVASH_TROUSSEAU", avant.as_deref());
+            },
         );
-        // Rejouée, elle n'a plus rien à faire pour cette entrée.
-        let rejouees = migrer_vers_la_persistance_locale().unwrap();
-        exiger_la_persistance(
-            &compte,
-            "Local",
-            &format!("après la migration rejouée ({rejouees} entrée(s) rendue(s) locale(s))"),
-            CONNUES,
-        );
-        save(&compte, NEUVE).unwrap();
-        exiger_la_persistance(&compte, "Local", "après une nouvelle écriture", CONNUES);
-        assert_eq!(entry(&compte).unwrap().get_password().unwrap(), NEUVE);
-        forget(&compte).unwrap();
     }
 
     #[test]
@@ -855,28 +1013,40 @@ mod tests {
     /// l'assertion échouait ; c'est exactement ce qui faisait tomber
     /// `assert!(t.password.is_none())` d'`avash-ui` sur un poste portant une
     /// entrée `deploy@10.0.0.1:2222`.
+    ///
+    /// Ticket #180 : il écrit dans le vrai trousseau, donc ne se joue que sous
+    /// `AVASH_TESTS_TROUSSEAU_REEL=1` (la chaîne d'intégration), et sous délai.
     #[test]
     fn le_backend_memoire_isole_du_trousseau_reel_du_poste() {
-        // Tenu de la plantation au ménage : l'entrée plantée ne doit pas être
-        // vue du test de la migration Windows (ticket #181).
-        let _reel = verrou_trousseau_reel();
-        let compte = "avash-audit-isolation-2026-09-07@exemple:22";
-        // Plante dans le VRAI trousseau, sans passer par le backend mémoire.
-        let Ok(e) = keyring::Entry::new(SERVICE, compte) else {
-            return; // pas de trousseau accessible (CI) : rien à isoler
-        };
-        if e.set_password("mdp-du-poste").is_err() {
-            return; // trousseau présent mais non inscriptible : idem
+        if !derogation_accordee() {
+            eprintln!("sauté : écrit dans le vrai trousseau (AVASH_TESTS_TROUSSEAU_REEL=1)");
+            return;
         }
-        {
-            let _g = crate::testutil::temp_home(); // pose AVASH_TROUSSEAU=memoire
-            assert!(
-                load(compte).is_none(),
-                "le backend mémoire ne doit jamais voir une entrée du trousseau réel"
-            );
-        }
-        // Ménage systématique de l'entrée plantée.
-        let _ = e.delete_credential();
+        sous_delai(
+            "le_backend_memoire_isole_du_trousseau_reel_du_poste",
+            || {
+                // Tenu de la plantation au ménage : l'entrée plantée ne doit pas être
+                // vue du test de la migration Windows (ticket #181).
+                let _reel = verrou_trousseau_reel();
+                let compte = "avash-audit-isolation-2026-09-07@exemple:22";
+                // Plante dans le VRAI trousseau, sans passer par le backend mémoire.
+                let Ok(e) = keyring::Entry::new(SERVICE, compte) else {
+                    return; // pas de trousseau accessible (CI) : rien à isoler
+                };
+                if e.set_password("mdp-du-poste").is_err() {
+                    return; // trousseau présent mais non inscriptible : idem
+                }
+                {
+                    let _g = crate::testutil::temp_home(); // pose AVASH_TROUSSEAU=memoire
+                    assert!(
+                        load(compte).is_none(),
+                        "le backend mémoire ne doit jamais voir une entrée du trousseau réel"
+                    );
+                }
+                // Ménage systématique de l'entrée plantée.
+                let _ = e.delete_credential();
+            },
+        );
     }
 
     /// Sous le backend mémoire, le cycle save/load/forget est déterministe et
@@ -952,7 +1122,14 @@ mod tests {
     #[test]
     fn le_secret_relu_est_un_type_qui_s_efface() {
         let signature: fn(&str) -> Result<Option<zeroize::Zeroizing<String>>> = charger;
-        let _ = signature("absent@exemple:22");
+        // Ticket #180 : hors dérogation l'appel est refusé avant `keyring` ;
+        // sous dérogation il interroge le vrai trousseau, donc sous délai.
+        sous_delai("le_secret_relu_est_un_type_qui_s_efface", move || {
+            // Sous le verrou : un voisin retire la dérogation le temps de
+            // son passage, et l'appel doit la lire stable.
+            let _verrou = crate::testutil::verrou_environnement();
+            let _ = signature("absent@exemple:22");
+        });
     }
 
     /// Audit du 12 septembre 2026 (C-secrets-1) : le protocole stdin du
@@ -978,9 +1155,13 @@ mod tests {
         // Sous le verrou de l'environnement : un test voisin peut poser
         // AVASH_TROUSSEAU (mode `panne`, audit du 12 septembre 2026), et ce
         // test lit la variable pour choisir son trousseau.
-        let _verrou = crate::testutil::verrou_environnement();
-        // Et surtout : ne panique pas si aucun trousseau ne tourne (CI).
-        assert!(load("avash-entree-qui-n-existe-pas-xyz").is_none());
+        // Ticket #180 : hors dérogation l'appel est refusé avant `keyring` ;
+        // sous dérogation il interroge le vrai trousseau, donc sous délai.
+        sous_delai("load_rend_none_sur_une_entree_inexistante", || {
+            let _verrou = crate::testutil::verrou_environnement();
+            // Et surtout : ne panique pas si aucun trousseau ne tourne (CI).
+            assert!(load("avash-entree-qui-n-existe-pas-xyz").is_none());
+        });
     }
 
     /// Idempotence : une entrée absente n'est pas une erreur.
@@ -998,18 +1179,23 @@ mod tests {
         // Voir `load_rend_none_sur_une_entree_inexistante` : sans le verrou,
         // ce test voyait le mode `panne` posé par un voisin (vu le 12 septembre
         // 2026 à l'ajout de ce mode).
-        let _verrou = crate::testutil::verrou_environnement();
-        let compte = "avash-entree-qui-n-existe-pas-xyz";
-        match forget(compte) {
-            // Trousseau présent : le second appel doit passer aussi.
-            Ok(()) => assert!(forget(compte).is_ok(), "l'absence n'est pas une erreur"),
-            Err(e) => {
-                let msg = e.to_string();
-                assert!(
-                    msg.contains("Trousseau inaccessible"),
-                    "seule l'absence de trousseau est un échec acceptable ici : {msg}"
-                );
+        // Ticket #180 : hors dérogation l'appel est refusé avant `keyring`
+        // (c'est la branche « trousseau inaccessible ») ; sous dérogation il
+        // interroge le vrai trousseau, donc sous délai.
+        sous_delai("forget_ne_se_plaint_pas_sur_une_entree_absente", || {
+            let _verrou = crate::testutil::verrou_environnement();
+            let compte = "avash-entree-qui-n-existe-pas-xyz";
+            match forget(compte) {
+                // Trousseau présent : le second appel doit passer aussi.
+                Ok(()) => assert!(forget(compte).is_ok(), "l'absence n'est pas une erreur"),
+                Err(e) => {
+                    let msg = e.to_string();
+                    assert!(
+                        msg.contains("Trousseau inaccessible"),
+                        "seule l'absence de trousseau est un échec acceptable ici : {msg}"
+                    );
+                }
             }
-        }
+        });
     }
 }

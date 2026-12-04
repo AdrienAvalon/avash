@@ -151,7 +151,10 @@ rust:
     # laisser une variable inutilisée en release sans que rien ne le signale.
     - cargo clippy --locked --workspace --release -- -D warnings
     # `puttygen` vient de l'image (ci/Dockerfile) : les tests .ppk l'exigent.
-    - AVASH_EXIGER_PUTTYGEN=1 cargo test --locked --workspace --all-targets
+    # AVASH_TESTS_TROUSSEAU_REEL : sans elle les tests ne vont plus jusqu'au
+    # trousseau (ticket #180) ; ce conteneur n'en a pas, ils jouent comme avant
+    # leur branche « trousseau inaccessible ».
+    - AVASH_EXIGER_PUTTYGEN=1 AVASH_TESTS_TROUSSEAU_REEL=1 cargo test --locked --workspace --all-targets
     - cargo build --locked --release -p avash-ui
     # Seul job à archiver `target` : il ne garde que ce qu'il vient d'utiliser.
     - scripts/balayer-cibles.sh workspace
