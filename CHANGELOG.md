@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.5] - 2026-12-04
+
 ### Corrigé
 
 - **Journal : une commande complétée par Tab n'est plus prise pour une saisie
