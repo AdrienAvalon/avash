@@ -7,6 +7,18 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Configuration SSH : la casse d'un bloc `Host` compte, comme chez
+  OpenSSH** (#177). Avash comparait les motifs `Host` et l'alias en
+  minuscules ; OpenSSH les compare tels quels. Avec `Host prod` (User, Port)
+  puis `Host PROD` (HostName), `ssh PROD` n'applique que le second bloc, alors
+  qu'Avash appliquait les deux et se connectait avec l'utilisateur et le port
+  de l'autre hôte. Même règle pour les motifs à joker et les négations
+  (`Host *.Corp !Bad.Corp`), pour les rebonds et pour le repérage d'un
+  mandataire. Un test compare désormais la résolution à `ssh -G` quand `ssh`
+  est installé.
+
 ## [0.18.5] - 2026-12-04
 
 ### Corrigé
