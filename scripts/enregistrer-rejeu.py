@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Enregistre une session de shell dans un pty, pour les rejeux du journal.
 
-Usage : scripts/enregistrer-rejeu.py <bash|zsh|fish|fish-inconnue|pwsh|cmd|tmux|less> <sortie.json>
+Usage : scripts/enregistrer-rejeu.py <bash|zsh|fish|fish-inconnue|pwsh|cmd|tmux|less|SHELL-avance> <sortie.json>
 
 Le corpus des commandes de base (correctif de la 0.18.1, demandé par le
 mainteneur le 30 novembre 2026) : chaque commande est tapée lettre à lettre
@@ -50,6 +50,11 @@ import termios
 import time
 
 SHELL, SORTIE = sys.argv[1], sys.argv[2]
+# `<shell>-avance` : le même shell, préparé de même, joue le corpus des
+# commandes tapées en avance (ticket #221) au lieu du corpus de base.
+AVANCE = SHELL.endswith("-avance")
+if AVANCE:
+    SHELL = SHELL.removesuffix("-avance")
 HOME = "/tmp/avash-corpus"
 UTILISATEUR = os.environ.get("USER", "avalon")
 MDP_SUDO = "Sudo-Temoin-42"
@@ -88,6 +93,7 @@ INIT = {
         "preexec() { print -n '\\e]133;C\\a' }; precmd() { print -n \"\\e]133;D;$?\\a\" }; PS1='%n:%~%# '",
     ],
     "fish": [],
+    "bash-nu": [],
     "tmux": [],
     "less": [],
     "fish-inconnue": [],
@@ -97,6 +103,7 @@ INIT = {
 
 ARGV = {
     "bash": ["bash", "--norc", "-i"],
+    "bash-nu": ["bash", "--norc", "-i"],
     "zsh": ["zsh", "-f", "-i"],
     "fish": ["fish", "--no-config", "--private"],
     "tmux": ["bash", "--norc", "-i"],
@@ -156,7 +163,37 @@ def corpus_windows(shell):
     ]
 
 
+def corpus_avance(shell):
+    """Les commandes tapées pendant que la précédente tourne encore (#221)."""
+    fish = shell == "fish"
+    tics = (
+        "for i in 1 2 3 4 5 6 7 8; echo tic $i; sleep 0.25; end"
+        if fish
+        else "for i in 1 2 3 4 5 6 7 8; do echo tic $i; sleep 0.25; done"
+    )
+    return [
+        ("cmd", "echo avant"),
+        # Le cas du ticket : la commande en cours écrit encore après la frappe.
+        ("avance", ("sleep 2; echo termine", ["echo avance"])),
+        # Le contre-exemple du ticket : rien n'est écrit après la frappe.
+        ("avance", ("sleep 2", ["echo seule"])),
+        # Deux commandes d'avance, la seconde finie de taper à l'invite ou
+        # non, selon la vitesse de la machine qui enregistre.
+        ("avance", ("sleep 2; echo fini", ["echo un", "echo deux"])),
+        # Deux commandes d'avance, tapées entières avant la fin.
+        ("avance", ("sleep 3", ["echo trois", "echo quatre"])),
+        # La variante : la sortie coupe l'écho en pleine frappe.
+        ("avance", (tics, ["echo coupee"])),
+        # Le mot de passe tapé sans écho va à sudo, la ligne suivante au
+        # shell : la première ne doit jamais être notée, la seconde oui.
+        ("sudo-avance", ("sudo sleep 2", "echo apres-sudo")),
+        ("cmd", "echo fin"),
+    ]
+
+
 def corpus(shell):
+    if AVANCE:
+        return corpus_avance(shell)
     if shell in ("pwsh", "cmd"):
         return corpus_windows(shell)
     if shell == "tmux":
@@ -355,6 +392,27 @@ def main():
             taper(texte)
             ecrire("\r")
             lire()
+        elif genre == "avance":
+            cmd, suivantes = texte
+            taper(cmd)
+            ecrire("\r")
+            lire(calme=0.3, maxi=0.4)
+            for suivante in suivantes:
+                taper(suivante, pause=0.06)
+                ecrire("\r")
+                lire(calme=0.1, maxi=0.2)
+            lire(calme=1.2, maxi=8)
+        elif genre == "sudo-avance":
+            cmd, suivante = texte
+            taper(cmd)
+            ecrire("\r")
+            lire(calme=0.8)
+            taper(MDP_SUDO, pause=0.05)
+            ecrire("\r")
+            lire(calme=0.3, maxi=0.4)
+            taper(suivante, pause=0.06)
+            ecrire("\r")
+            lire(calme=1.2, maxi=8)
         elif genre == "lignes":
             for l in texte:
                 taper(l)

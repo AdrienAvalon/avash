@@ -56,6 +56,7 @@ fn session(machine: &str, rang: u64, etat: Etat) -> SessionEtapes {
         etapes: Vec::new(),
         plages_secretes: Vec::new(),
         saisies_secretes: Vec::new(),
+        sans_releve: 0,
     }
 }
 

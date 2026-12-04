@@ -827,6 +827,51 @@ describe("Générer une doc : matrice des shells", () => {
       await fermerOngletActif({ vivant: true });
     });
   }
+
+  // Ticket #221 (3 décembre 2026) : une commande tapée pendant que la
+  // précédente tourne encore n'était dans aucun document, et rien ne le
+  // disait. Les autres scénarios attendent le retour du shell avant chaque
+  // ligne (ticket #181) ; celui-ci tape en avance exprès.
+  for (const [shell, s] of Object.entries(SHELLS)) {
+    it(`${shell} : une commande tapée en avance est une étape de la procédure, avec sa sortie`, async function () {
+      // ConPTY (bash de Git sous Windows) ne renvoie pas l'écho des frappes
+      // en avance comme un pty : non vérifié, le scénario ne s'y joue pas.
+      if (!installe(shell) || process.platform === "win32") this.skip();
+      await ouvrirLeShell(shell, s);
+      const debutSortie = await browser.execute(() => (window.__sortiePty ?? "").length);
+      await taperSansDoublon("sleep 3; echo termine");
+      await browser.keys("Enter");
+      await browser.pause(700);
+      await taperSansDoublon("echo avance");
+      await browser.keys("Enter");
+      try {
+        await browser.waitUntil(async () => (await lignesAffichees(debutSortie)).includes("avance"), { timeout: 15000 });
+      } catch {
+        throw new Error(`${shell} : « echo avance » n'a rien affiché ; le terminal montre : ${JSON.stringify((await lignesAffichees(debutSortie)).slice(-8))}`);
+      }
+      await attendreShellCalme();
+      await commande("echo fin", "fin");
+      const avecCodes = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;D;"), debutSortie);
+      const sortieBrute = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).slice(-20000), debutSortie);
+      const { procedure } = await genererDocuments(["procedure"]);
+      const dire = (quoi) => `${shell} : ${quoi}\n${procedure}\nsortie brute : ${JSON.stringify(sortieBrute)}`;
+      const places = ["sleep 3; echo termine", "echo avance", "echo fin"].map((c) => procedure.indexOf("```sh\n" + c + "\n```"));
+      if (places.some((i) => i < 0) || places[0] > places[1] || places[1] > places[2]) throw new Error(dire("étapes absentes ou déplacées"));
+      if (procedure.includes("sans relevé")) throw new Error(dire("une commande est dite sans relevé"));
+      if (procedure.includes("Étapes omises")) throw new Error(dire("une étape est omise"));
+      if (avecCodes) {
+        // Avec les marqueurs du shell, chaque étape a sa sortie, et elle
+        // seule : ni la fin de la précédente, ni l'écho de la suivante.
+        if (JSON.stringify(sortieDe(procedure, "sleep 3; echo termine")) !== JSON.stringify(["termine"])) throw new Error(dire("« sleep 3; echo termine » sans sa sortie exacte"));
+        if (JSON.stringify(sortieDe(procedure, "echo avance")) !== JSON.stringify(["avance"])) throw new Error(dire("« echo avance » sans sa sortie exacte"));
+      } else if (!(sortieDe(procedure, "echo avance") ?? []).includes("avance")) {
+        // Sans marqueur (fish 3), rien ne sépare les sorties : celle de la
+        // commande en cours passe à l'étape suivante, rien n'est perdu.
+        throw new Error(dire("« echo avance » sans sa sortie"));
+      }
+      await fermerOngletActif({ vivant: true });
+    });
+  }
 });
 
 // ---------- Windows : PowerShell et cmd.exe comme shell du sshd ----------

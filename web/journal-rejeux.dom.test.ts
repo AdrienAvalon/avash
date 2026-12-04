@@ -26,8 +26,9 @@ const fs = (await import(/* @vite-ignore */ `node:${"fs"}`)) as Fs;
 const node = (globalThis as unknown as { process: { cwd(): string; env: Record<string, string | undefined> } }).process;
 /** Vitest tourne depuis `web/`. */
 const DOSSIER = `${node.cwd()}/../crates/avash/src/journal/doc/rejeux/`;
-/** Les sessions rejouées par le capteur : le corpus, tous shells. */
-const FICHIERS = fs.readdirSync(DOSSIER).filter((n) => n.startsWith("corpus-") && n.endsWith(".json")).sort();
+/** Les sessions rejouées par le capteur : le corpus, tous shells, et les
+ *  commandes tapées en avance (ticket #221). */
+const FICHIERS = fs.readdirSync(DOSSIER).filter((n) => /^(corpus|avance)-.*\.json$/.test(n)).sort();
 /** Le mode réécriture : la variable d'environnement de Node. */
 const environnement = node.env;
 
@@ -81,6 +82,7 @@ describe("rejeu des sessions enregistrées : le capteur note ce que le fichier d
 
   it("le corpus existe pour chaque shell", () => {
     expect(FICHIERS).toEqual(expect.arrayContaining(["corpus-bash.json", "corpus-zsh.json", "corpus-fish.json", "corpus-pwsh.json", "corpus-cmd.json"]));
+    expect(FICHIERS).toEqual(expect.arrayContaining(["avance-bash.json", "avance-bash-nu.json", "avance-zsh.json", "avance-fish.json"]));
   });
 
   for (const nom of FICHIERS) {

@@ -428,6 +428,172 @@ describe("journal des commandes : commandes de plusieurs lignes", () => {
   });
 });
 
+describe("journal des commandes : commandes tapées en avance (OSC 133)", () => {
+  // Ticket #221 (3 décembre 2026) : `sleep 3; echo termine` Entrée puis,
+  // pendant l'attente, `echo avance` Entrée. Le capteur jetait toute frappe
+  // partie entre `C` et `D` (elle va au programme qui tourne) : la seconde
+  // commande n'était jamais notée, et le document n'en disait rien. Le
+  // terminal distant écrit l'écho brut pendant que la commande tourne ; le
+  // shell réaffiche la ligne à son invite quand il la reprend, puis envoie
+  // `C`. Les octets sont ceux de bash (`rejeux/avance-bash.json`).
+  const INVITE = `${OSC("D;0")}ada:~$ `;
+  /** Lance une commande à l'invite, et la laisse tourner. */
+  async function lancer(commande: string) {
+    await afficher(INVITE);
+    await taperAvecEcho(commande);
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}`);
+  }
+
+  it("note la commande tapée pendant que la précédente tourne, à son C, avec son code", async () => {
+    await lancer("sleep 3; echo termine");
+    await taperAvecEcho("echo avance");
+    taper("\r");
+    await afficher(`\r\ntermine\r\n${INVITE}echo avance\r\n${OSC("C")}avance\r\n${INVITE}`);
+    expect(notees).toEqual(["sleep 3; echo termine", "echo avance"]);
+    expect(codes).toEqual([0, 0]);
+  });
+
+  it("note deux commandes d'avance, chacune à son C, même écrites d'un bloc", async () => {
+    await lancer("sleep 3");
+    await taperAvecEcho("echo un");
+    taper("\r");
+    await afficher("\r\n");
+    await taperAvecEcho("echo deux");
+    taper("\r");
+    await afficher(`\r\n${INVITE}echo un\r\n${OSC("C")}un\r\n${INVITE}echo deux\r\n${OSC("C")}deux\r\n${INVITE}`);
+    expect(notees).toEqual(["sleep 3", "echo un", "echo deux"]);
+    expect(codes).toEqual([0, 0, 0]);
+  });
+
+  it("la ligne commencée en avance et finie à l'invite est notée entière", async () => {
+    await lancer("sleep 3");
+    await taperAvecEcho("echo de");
+    await afficher(`\r\n${INVITE}echo de`);
+    await taperAvecEcho("ux");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}deux\r\n${INVITE}`);
+    expect(notees).toEqual(["sleep 3", "echo deux"]);
+  });
+
+  it("le mot de passe tapé à sudo n'est pas noté, la ligne tapée en avance derrière lui l'est", async () => {
+    await lancer("sudo sleep 2");
+    await afficher("[sudo] password for ada: ");
+    for (const c of "hunter2") taper(c); // pas d'écho
+    taper("\r");
+    await afficher("\r\n");
+    await taperAvecEcho("echo apres");
+    taper("\r");
+    await afficher(`\r\n${INVITE}echo apres\r\n${OSC("C")}apres\r\n${INVITE}`);
+    expect(notees).toEqual(["sudo sleep 2", "echo apres"]);
+    expect(notees.join("\n")).not.toContain("hunter2");
+  });
+
+  it("une réponse tapée avec écho à un programme n'est pas une commande", async () => {
+    // L'écho brut de la réponse est à l'écran, mais avant la fin de la
+    // commande : le shell ne l'a pas reprise, elle n'est cherchée qu'après.
+    await lancer("./installer.sh");
+    await afficher("Nom de la base : ");
+    await taperAvecEcho("clients");
+    taper("\r");
+    await afficher(`\r\nfait\r\n${INVITE}`);
+    await taperAvecEcho("ls");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}a b\r\n${INVITE}`);
+    expect(notees).toEqual(["./installer.sh", "ls"]);
+  });
+
+  it("entre la réponse d'une lettre et la commande d'avance qui finit par elle, note la commande", async () => {
+    // `y` répondu à `rm -i`, puis `python3 app.py` tapé en avance : les deux
+    // lignes « finissent » ce que l'écran montre, seule la seconde est lancée.
+    await lancer("rm -i a; sleep 2");
+    await afficher("rm: remove 'a'? ");
+    await taperAvecEcho("y");
+    taper("\r");
+    await afficher("\r\n");
+    await taperAvecEcho("python3 app.py");
+    taper("\r");
+    await afficher(`\r\n${INVITE}python3 app.py\r\n${OSC("C")}ok\r\n${INVITE}`);
+    expect(notees).toEqual(["rm -i a; sleep 2", "python3 app.py"]);
+  });
+
+  it("un secret tapé sans écho n'est pas noté quand le serveur l'affiche plus tard avec un C", async () => {
+    // Passé le délai d'écho après la fin de la commande, ce qui a été tapé
+    // pour elle est oublié : un serveur ne le fait plus noter en l'affichant.
+    await lancer("./coffre.sh");
+    for (const c of "hunter2") taper(c);
+    taper("\r");
+    await afficher(`\r\n${INVITE}`);
+    await new Promise((r) => setTimeout(r, 1600));
+    await afficher(`hunter2\r\n${OSC("C")}x\r\n${INVITE}`);
+    expect(notees).toEqual(["./coffre.sh"]);
+  });
+
+  it("Ctrl+C pendant la commande jette ce qui a été tapé en avance", async () => {
+    await lancer("sleep 30");
+    await taperAvecEcho("echo jetee");
+    taper("\r");
+    taper("\x03");
+    // Un shell qui afficherait quand même la ligne : elle n'est plus attendue.
+    await afficher(`^C\r\n${OSC("D;130")}ada:~$ echo jetee\r\n${OSC("C")}`);
+    expect(notees).toEqual(["sleep 30"]);
+  });
+
+  it("une ligne d'avance qui commence par une espace ne laisse pas de trace", async () => {
+    await lancer("sleep 3");
+    await taperAvecEcho(" echo discret");
+    taper("\r");
+    await afficher(`\r\n${INVITE} echo discret\r\n${OSC("C")}discret\r\n${INVITE}`);
+    expect(notees).toEqual(["sleep 3"]);
+  });
+
+  it("ce qui est tapé dans une application plein écran n'est pas repris", async () => {
+    await lancer("vim notes");
+    await afficher("\x1b[?1049h");
+    for (const c of ":q") taper(c);
+    taper("\r");
+    await afficher(`\x1b[?1049l${INVITE}:q\r\n${OSC("C")}`);
+    expect(notees).toEqual(["vim notes"]);
+  });
+
+  it("la touche lue par le programme n'est pas le début de la commande suivante", async () => {
+    // Corpus de la 0.18.1 : le `q` qui quitte `top` (sans écran alterné),
+    // puis `echo fin` à l'invite. Le shell n'a pas réaffiché `q`.
+    await lancer("top");
+    taper("q");
+    await afficher(`\r\n${INVITE}`);
+    await taperAvecEcho("echo fin");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}fin\r\n${INVITE}`);
+    expect(notees).toEqual(["top", "echo fin"]);
+  });
+
+  it("après la touche lue par le programme, la commande rappelée de l'historique est lue à l'écran", async () => {
+    await lancer("top");
+    taper("q");
+    await afficher(`\r\n${INVITE}`);
+    taper("\x1b[A");
+    await afficher("git status");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}propre\r\n${INVITE}`);
+    expect(notees).toEqual(["top", "git status"]);
+  });
+
+  it("une ligne d'avance éditée aux flèches n'est pas notée à moitié", async () => {
+    // Sans `B`, on ne sait pas où finit l'invite : la ligne n'est pas lue à
+    // l'écran. Le document signale la commande lancée sans relevé.
+    await lancer("sleep 3");
+    await taperAvecEcho("echo de");
+    await afficher(`\r\n${INVITE}echo de`);
+    taper("\x1b[D");
+    await taperAvecEcho("ux");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}duxe\r\n${INVITE}`);
+    expect(notees).toEqual(["sleep 3"]);
+    expect(capteur.diagnostic.compteurs["avance-illisible"]).toBe(1);
+  });
+});
+
 describe("journal des commandes : frappes ordinaires", () => {
   it("déduit la ligne des caractères tapés, effacements et collage compris", () => {
     expect(tapeSimple("ls -la")).toBe("ls -la");
@@ -469,6 +635,30 @@ describe("journal des commandes : les repères OSC 133 sont rendus", () => {
     taper("\r");
     await afficher(`\r\n${OSC("C")}a b\r\n${OSC("D;0")}${OSC("A")}$ `);
     expect(notees).toEqual(["ls"]);
+    expect(reperesVivants()).toBe(0);
+  });
+
+  it("des lignes tapées en avance ne laissent aucun repère, reprises ou non", async () => {
+    // Ticket #221 : un repère est posé à la fin de la commande quand des
+    // lignes d'avance attendent ; il est rendu au `C`, au délai, ou avec le
+    // capteur.
+    await afficher(`${OSC("D;0")}$ `);
+    await taperAvecEcho("sleep 3");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}`);
+    await taperAvecEcho("echo un");
+    taper("\r");
+    await afficher(`\r\n${OSC("D;0")}$ echo un\r\n${OSC("C")}un\r\n${OSC("D;0")}$ `);
+    expect(notees).toEqual(["sleep 3", "echo un"]);
+    expect(reperesVivants()).toBe(0);
+    await taperAvecEcho("cat");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}`);
+    await taperAvecEcho("lue par cat");
+    taper("\r");
+    await afficher(`\r\nlue par cat\r\n${OSC("D;0")}$ `);
+    expect(reperesVivants()).toBe(1);
+    capteur.dispose();
     expect(reperesVivants()).toBe(0);
   });
 

@@ -29,6 +29,10 @@ pub(super) const FR: &[(&str, &str)] = &[
     ("entete.omises", "Étapes omises"),
     ("entete.omises_secret", "{n}, dont {s} parce qu'elles touchent un secret"),
     (
+        "entete.sans_releve",
+        "Commandes lancées sans relevé (absentes de ce document)",
+    ),
+    (
         "audit.avertissement",
         "Attention : ce document contient des secrets en clair, ne pas diffuser.",
     ),
@@ -109,6 +113,10 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("entete.chronologie", "Timeline"),
     ("entete.omises", "Steps left out"),
     ("entete.omises_secret", "{n}, including {s} because they touch a secret"),
+    (
+        "entete.sans_releve",
+        "Commands run without a record (missing from this document)",
+    ),
     (
         "audit.avertissement",
         "Warning: this document contains secrets in clear text, do not distribute.",
