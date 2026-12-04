@@ -43,7 +43,11 @@
 //!    vide). Ce n'est pas la présence d'un caractère isolé qui compte. Chaque
 //!    frappe imprimable remet l'écho à zéro : il doit être revu après la
 //!    DERNIÈRE frappe (il reste acquis à travers les touches de contrôle,
-//!    Tab par exemple). Un effacement alors que l'écho n'a pas été revu clôt
+//!    Tab par exemple). Après Tab, Ctrl+E, Ctrl+F ou une touche de
+//!    déplacement, si le texte tapé est en écho, le shell peut écrire un
+//!    texte que le clavier n'a pas envoyé (complétion, suggestion acceptée) :
+//!    à la frappe suivante, le texte tapé devient ce que la ligne affichée
+//!    montre après le même début (`Completion`, 0.18.5). Un effacement alors que l'écho n'a pas été revu clôt
 //!    tout de suite la plage en cours comme secret (`Prompt` si une invite a
 //!    été vue sur la ligne, sinon `NoEcho`) : un texte effacé ne peut plus
 //!    être blanchi par l'écho de ce qui le remplace. La ligne continue dans
@@ -105,6 +109,8 @@
 //!   et 4, la position, DA1, DA2, DECRPM et l'état sont avalés depuis la
 //!   0.18.1 (fish 4 les demande à chaque invite, et toutes ses commandes
 //!   partaient en secret) ;
+//! - une complétion dont l'écho des dernières frappes arrive dans le même
+//!   bloc de sortie que le texte complété (Tab tapé en avance sur l'écho) ;
 //! - la deuxième commande d'un collage séparée de la première par une ligne
 //!   de sortie ;
 //! - un caractère effacé reste dans la plage d'octets.
@@ -543,6 +549,9 @@ pub struct DetecteurSecrets {
     echo_vu: bool,
     /// Une invite de mot de passe a été vue pendant la saisie.
     invite_vue: bool,
+    /// Une touche a pu faire écrire au shell un texte que le clavier n'a pas
+    /// envoyé (voir `Completion`).
+    completion: Completion,
     /// `edite` n'est plus que la queue du texte tapé (ligne de plus de
     /// `2 * LIGNE_MAX` octets) : la plage, elle, couvre toujours la ligne.
     edite_tronque: bool,
@@ -557,6 +566,35 @@ pub struct DetecteurSecrets {
     dernier_evenement: Option<(u64, u64)>,
     // --- lignes fermées dont le verdict est différé ---
     en_attente: Vec<EnAttente>,
+}
+
+/// Ce qu'une touche de complétion laisse en suspens sur la ligne en cours.
+///
+/// Tab, la flèche droite ou Fin font écrire au shell un texte que le clavier
+/// n'a jamais envoyé : la complétion (`cd /va` devient `cd /var/`), la
+/// suggestion grisée de fish ou de zsh acceptée. Le texte tapé ne peut plus
+/// être la fin de la ligne affichée, et tout ce qui était tapé ensuite
+/// partait en saisie sans écho (signalé par le mainteneur le 4 décembre
+/// 2026 : « beaucoup de saisies sans écho » dès qu'il complète par Tab).
+///
+/// Le remède ne vaut que pour un texte DÉJÀ vu en écho : ce qui précède la
+/// saisie sur la ligne affichée est retenu, et à la frappe suivante le texte
+/// tapé devient ce que la ligne montre après ce même début. Une saisie sans
+/// écho (mot de passe) n'y a pas droit, et les frappes qui suivent doivent
+/// toujours revenir en écho à la fin de la ligne.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Completion {
+    #[default]
+    Aucune,
+    /// La touche est partie avant l'écho des dernières frappes (saisie
+    /// rapide) : la base se prend au premier bloc de sortie qui finit par
+    /// cet écho. Jamais au milieu d'un bloc : juger l'écho caractère par
+    /// caractère blanchissait un code tapé sans écho dès qu'une sortie
+    /// passait par lui (« 4242 refuse »). Si l'écho et la complétion
+    /// arrivent dans le même bloc, la commande reste marquée à tort.
+    Demandee,
+    /// Ce que la ligne affichée portait avant le texte tapé.
+    Base(String),
 }
 
 impl DetecteurSecrets {
@@ -671,6 +709,9 @@ impl DetecteurSecrets {
     /// chaque bloc (l'invite peut arriver après les frappes : saisie en
     /// avance), et les lignes en attente tranchées au-delà de 4 Kio.
     fn apres_un_bloc(&mut self) -> Vec<PlageSecrete> {
+        if self.completion == Completion::Demandee {
+            self.prendre_la_base();
+        }
         self.evaluer_echo();
         if self.nb_tapes > 0
             && !self.invite_vue
@@ -811,7 +852,12 @@ impl DetecteurSecrets {
             if data.as_bytes()[i] == 0x1b {
                 // Séquence complète et valide : avalée. Sinon seul ESC est
                 // ignoré et la suite est traitée comme tapée (Alt+touche).
-                i += longueur_sequence_entree(&data.as_bytes()[i..]).unwrap_or(1);
+                let touche = longueur_sequence_entree(&data.as_bytes()[i..]);
+                if touche.is_some() {
+                    // Flèche droite, Fin : la suggestion acceptée.
+                    self.demander_la_completion();
+                }
+                i += touche.unwrap_or(1);
                 continue;
             }
             let Some(c) = data[i..].chars().next() else {
@@ -831,10 +877,12 @@ impl DetecteurSecrets {
                 // Retour arrière : le texte édité recule. Un texte effacé sans
                 // avoir été vu en écho est d'abord clos comme secret.
                 '\x7f' | '\x08' => {
+                    self.appliquer_la_completion();
                     plages.extend(self.clore_avant_effacement());
                     self.edite.pop();
                 }
                 '\x15' => {
+                    self.appliquer_la_completion();
                     plages.extend(self.clore_avant_effacement());
                     self.edite.clear();
                     // Toute la ligne est effacée : la queue gardée redevient
@@ -842,6 +890,7 @@ impl DetecteurSecrets {
                     self.edite_tronque = false;
                 }
                 '\x17' => {
+                    self.appliquer_la_completion();
                     plages.extend(self.clore_avant_effacement());
                     let sans_blancs = self.edite.trim_end().len();
                     self.edite.truncate(sans_blancs);
@@ -854,8 +903,13 @@ impl DetecteurSecrets {
                         self.edite.pop();
                     }
                 }
+                // Tab, Ctrl+E et Ctrl+F : complétion, suggestion acceptée.
+                '\t' | '\x05' | '\x06' => self.demander_la_completion(),
                 c if c.is_control() => {}
-                c => self.frappe(seq_evenement, c, debut_car, octet),
+                c => {
+                    self.appliquer_la_completion();
+                    self.frappe(seq_evenement, c, debut_car, octet);
+                }
             }
         }
         plages
@@ -1123,6 +1177,52 @@ impl DetecteurSecrets {
         })
     }
 
+    /// Ce que la ligne affichée porte avant le texte tapé, si elle finit par
+    /// lui et qu'il a été dessiné depuis le début de la saisie. Le repli
+    /// d'une longue ligne et une queue tronquée n'ont pas de début sûr.
+    fn debut_de_la_saisie(&self) -> Option<&str> {
+        let tape = texte_comparable(&self.edite, self.edite_tronque)?;
+        let affiche = self.affichage.trim_end();
+        (!self.edite_tronque
+            && affiche.ends_with(tape)
+            && affiche.chars().count() - tape.chars().count() >= self.ancien)
+            .then(|| &affiche[..affiche.len() - tape.len()])
+    }
+
+    /// Une touche de complétion vient d'être tapée (voir `Completion`). Sans
+    /// rien de tapé ou à une invite de mot de passe, il n'y a rien à suivre ;
+    /// une base déjà prise vaut pour toutes les touches jusqu'à la frappe.
+    fn demander_la_completion(&mut self) {
+        if self.completion != Completion::Aucune || self.nb_tapes == 0 || self.invite_vue {
+            return;
+        }
+        self.completion = Completion::Demandee;
+        self.prendre_la_base();
+    }
+
+    /// Prend la base si le texte tapé est en écho à cet instant.
+    fn prendre_la_base(&mut self) {
+        if let Some(debut) = self.debut_de_la_saisie() {
+            let debut = debut.to_owned();
+            self.echo_vu = true;
+            self.completion = Completion::Base(debut);
+        }
+    }
+
+    /// Avant une frappe, un effacement ou la fermeture : le texte tapé
+    /// devient ce que la ligne affichée montre après la base. Si la ligne ne
+    /// commence plus par elle (invite changée, ligne réécrite ailleurs), le
+    /// texte tapé reste ce qu'il était : au pire une saisie sans écho de trop.
+    fn appliquer_la_completion(&mut self) {
+        if let Completion::Base(base) = std::mem::take(&mut self.completion) {
+            if let Some(suite) = self.affichage.strip_prefix(base.as_str()) {
+                if !suite.trim_end().is_empty() {
+                    self.edite = suite.to_owned();
+                }
+            }
+        }
+    }
+
     /// Règle 2 : la ligne affichée finit-elle par le texte tapé ?
     fn evaluer_echo(&mut self) {
         if !self.echo_vu && self.est_echo_de_la_saisie() {
@@ -1211,6 +1311,7 @@ impl DetecteurSecrets {
     /// commande ordinaire, sinon le verdict est différé (`definitif` : à la
     /// fermeture de la session, plus rien ne viendra, on tranche).
     fn fermer_ligne(&mut self, definitif: bool) -> Option<PlageSecrete> {
+        self.appliquer_la_completion();
         self.evaluer_echo();
         let edite = std::mem::take(&mut self.edite);
         // Texte attendu en écho tardif : vide (aucun écho possible) si la
@@ -2467,6 +2568,242 @@ mod tests {
 
     /// Rejoue des frappes et des sorties (`true` : frappe) ; rend les
     /// plages, `fin` comprise.
+    /// Signalé par le mainteneur le 4 décembre 2026 : « beaucoup de saisies
+    /// sans écho » dans les documents dès qu'il complète par Tab. Sous bash,
+    /// `cd /va` Tab complète en `cd /var/` ; la suite tapée (`lo`, Tab, `g/`)
+    /// s'affiche après un texte que le clavier n'a jamais envoyé. Le texte
+    /// tapé (`cd /valo`) n'était plus la fin de la ligne affichée
+    /// (`cd /var/lo`) : la commande partait en secret sans écho.
+    #[test]
+    fn une_commande_completee_par_tab_n_est_pas_un_secret() {
+        let plages = rejouer(&[
+            (false, "avalon@poste:~$ "),
+            (true, "c"),
+            (false, "c"),
+            (true, "d"),
+            (false, "d"),
+            (true, " "),
+            (false, " "),
+            (true, "/"),
+            (false, "/"),
+            (true, "v"),
+            (false, "v"),
+            (true, "a"),
+            (false, "a"),
+            (true, "\t"),
+            (false, "r/"),
+            (true, "l"),
+            (false, "l"),
+            (true, "o"),
+            (false, "o"),
+            (true, "\t"),
+            (false, "g/"),
+            (true, "\r"),
+            (false, "\r\navalon@poste:/var/log$ "),
+        ]);
+        assert_eq!(
+            plages,
+            vec![],
+            "une complétion n'est pas une saisie sans écho"
+        );
+    }
+
+    /// Octets exacts de bash 5 (`--norc`, pty de 80 colonnes) relevés le
+    /// 4 décembre 2026 : `cd /va` Tab, `lo` Tab (ambigu : sonnette),
+    /// Entrée, puis `ls /us` Tab et `sha` Tab tapés par blocs, Entrée.
+    const BASH_TAB: &[(bool, &str)] = &[
+        (false, "\x1b[?2004hu@h:/tmp/t$ "),
+        (true, "c"),
+        (false, "c"),
+        (true, "d"),
+        (false, "d"),
+        (true, " "),
+        (false, " "),
+        (true, "/"),
+        (false, "/"),
+        (true, "v"),
+        (false, "v"),
+        (true, "a"),
+        (false, "a"),
+        (true, "\t"),
+        (false, "r/"),
+        (true, "l"),
+        (false, "l"),
+        (true, "o"),
+        (false, "o"),
+        (true, "\t"),
+        (false, "\x07"),
+        (true, "\r"),
+        (false, "\r\n\x1b[?2004l\r"),
+        (
+            false,
+            "bash: cd: /var/lo: Aucun fichier ou dossier de ce nom\r\n",
+        ),
+        (false, "\x1b[?2004hu@h:/tmp/t$ "),
+        (true, "l"),
+        (false, "l"),
+        (true, "s"),
+        (false, "s"),
+        (true, " "),
+        (false, " "),
+        (true, "/u"),
+        (false, "/u"),
+        (true, "s\t"),
+        (false, "s"),
+        (false, "r/"),
+        (true, "sha\t"),
+        (false, "sha"),
+        (false, "re/"),
+        (true, "\r"),
+        (false, "\r\n\x1b[?2004l\r"),
+    ];
+
+    /// Les mêmes frappes sous zsh 5.9 (`-f`) : il liste les candidats sous
+    /// la ligne puis la redessine par CR et `CSI 8 C`, et repasse sur la
+    /// barre oblique finale à la frappe suivante.
+    const ZSH_TAB: &[(bool, &str)] = &[
+        (false, "\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m                                                                               \r \r"),
+        (false, "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Ju@h:\\w$ \x1b[K\x1b[?2004h"),
+        (true, "c"),
+        (false, "c"),
+        (true, "d"),
+        (false, "\x08cd"),
+        (true, " "),
+        (false, " "),
+        (true, "/"),
+        (false, "/"),
+        (true, "v"),
+        (false, "v"),
+        (true, "a"),
+        (false, "a"),
+        (true, "\t"),
+        (false, "r\x1b[1m/\x1b[0m"),
+        (true, "l"),
+        (false, "\x08\x1b[0m/l"),
+        (true, "o"),
+        (false, "o"),
+        (true, "\t"),
+        (false, "\x07"),
+        (false, "\r\r\n"),
+        (false, "\x1b[Jlocal/  lock@   log/\x1b[A\x1b[0m\x1b[27m\x1b[24m\r\x1b[8Ccd /var/lo\x1b[K"),
+        (true, "\r"),
+        (false, "\x1b[?2004l\r\r\n\x1b[J"),
+        (false, "cd: aucun fichier ou dossier de ce nom: /var/lo\r\n"),
+        (false, "\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m                                                                               \r \r"),
+        (false, "\r\x1b[0m\x1b[27m\x1b[24m\x1b[Ju@h:\\w$ \x1b[K"),
+        (false, "\x1b[?2004h"),
+        (true, "l"),
+        (false, "l"),
+        (true, "s"),
+        (false, "\x08ls"),
+        (true, " "),
+        (false, " "),
+        (true, "/u"),
+        (false, "/u"),
+        (true, "s\t"),
+        (false, "s"),
+        (false, "r\x1b[1m/\x1b[0m"),
+        (true, "sha\t"),
+        (false, "\x08\x1b[0m/sh"),
+        (false, "a"),
+        (false, "re\x1b[1m/\x1b[0m"),
+        (true, "\r"),
+        (false, "\x08\x1b[0m \x08\x1b[?2004l\r\r\n"),
+    ];
+
+    #[test]
+    fn les_completions_reelles_de_bash_et_de_zsh_ne_sont_pas_des_secrets() {
+        assert_eq!(rejouer(BASH_TAB), vec![], "bash");
+        assert_eq!(rejouer(ZSH_TAB), vec![], "zsh");
+    }
+
+    /// La complétion ne blanchit rien : elle ne suit qu'un texte déjà vu en
+    /// écho, et ce qui est tapé ensuite doit toujours revenir en écho.
+    #[test]
+    fn un_secret_tape_apres_une_completion_reste_marque() {
+        // `mysql -p` complété, puis le mot de passe tapé sur la même ligne
+        // sans écho (invite inconnue du détecteur).
+        let plages = rejouer(&[
+            (false, "u@h:~$ "),
+            (true, "my"),
+            (false, "my"),
+            (true, "\t"),
+            (false, "sql "),
+            (true, "hunter2"),
+            (true, "\r"),
+            (false, "\r\nu@h:~$ "),
+        ]);
+        assert_eq!(plages.len(), 1);
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+    }
+
+    /// Tab tapé à une invite sans écho : aucun écho n'a été vu, il n'y a pas
+    /// de base, et une sortie qui suit ne devient pas le texte tapé.
+    #[test]
+    fn tab_dans_une_saisie_sans_echo_ne_la_blanchit_pas() {
+        let plages = rejouer(&[
+            (false, "Code : "),
+            (true, "4242"),
+            (true, "\t"),
+            (false, "4242 refuse"),
+            (true, "\r"),
+            (false, "\r\nu@h:~$ "),
+        ]);
+        assert_eq!(plages.len(), 1);
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+    }
+
+    /// Saisie rapide : la touche Tab part avant l'écho des dernières lettres,
+    /// et l'écho arrive dans le même bloc que la complétion.
+    #[test]
+    fn une_completion_demandee_avant_l_echo_est_suivie() {
+        let plages = rejouer(&[
+            (false, "u@h:~$ "),
+            (true, "cd /va\t"),
+            (false, "cd /va"),
+            (false, "r/"),
+            (true, "log"),
+            (false, "log"),
+            (true, "\r"),
+            (false, "\r\nu@h:/var/log$ "),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Limite voulue : si l'écho et la complétion arrivent dans un seul bloc,
+    /// le texte tapé n'est jamais la fin de la ligne à la fin d'un bloc. La
+    /// commande reste marquée, plutôt que de juger l'écho au milieu d'un
+    /// bloc (voir `Completion::Demandee`).
+    #[test]
+    fn une_completion_fondue_avec_son_echo_reste_marquee() {
+        let plages = rejouer(&[
+            (false, "u@h:~$ "),
+            (true, "cd /va\t"),
+            (false, "cd /var/"),
+            (true, "\r"),
+            (false, "\r\nu@h:/var$ "),
+        ]);
+        assert_eq!(plages.len(), 1);
+    }
+
+    /// Retour arrière après une complétion : c'est le texte complété qui
+    /// recule, comme à l'écran.
+    #[test]
+    fn un_retour_arriere_apres_une_completion_suit_la_ligne_affichee() {
+        let plages = rejouer(&[
+            (false, "u@h:~$ "),
+            (true, "cd /va"),
+            (false, "cd /va"),
+            (true, "\t"),
+            (false, "r/"),
+            (true, "\x7f"),
+            (false, "\x08\x1b[K"),
+            (true, "\r"),
+            (false, "\r\nu@h:/var$ "),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
     fn rejouer(pas: &[(bool, &str)]) -> Vec<PlageSecrete> {
         let mut d = DetecteurSecrets::new();
         let mut plages = Vec::new();
