@@ -37,5 +37,10 @@
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0"
+  },
+  "knip": {
+    "ignore": [
+      "doom/moteur.d.ts"
+    ]
   }
 }
