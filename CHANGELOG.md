@@ -19,6 +19,34 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   ensuite sans écho reste marqué. Vérifié sur les octets réels de bash et de
   zsh. Limite gardée par prudence : si Tab part avant l'écho des dernières
   lettres et que tout revient dans un seul bloc, la commande reste marquée.
+- **Journal : une commande tapée en avance n'est plus absente des
+  documents** (#221). Taper `sleep 3; echo termine`, Entrée, puis `echo
+  avance`, Entrée, pendant l'attente : sous bash, zsh et fish avec
+  l'intégration du shell (OSC 133), la procédure et la doc client n'avaient
+  aucune étape `echo avance`, et rien ne le disait.
+  - Le relevé des commandes jetait toute frappe partie pendant qu'une
+    commande tourne, parce qu'elle va d'ordinaire au programme (le mot de
+    passe tapé à `sudo`). Il la garde désormais le temps de savoir : la ligne
+    est notée si le shell la réaffiche à son invite et la lance, jamais
+    autrement. Un mot de passe tapé sans écho n'est pas réaffiché, donc
+    jamais noté, et il est oublié dès que le shell a repris la main. La ligne
+    commencée en avance et finie à l'invite est notée entière ; Ctrl+C jette
+    ce qui attendait.
+  - La sortie de chaque étape suit le lancement que le shell annonce, à
+    l'octet près : la fin de sortie de la commande en cours (`termine`) ne
+    disparaît plus, deux commandes d'avance lancées d'un bloc gardent chacune
+    la leur, et l'écho brut de la ligne tapée en avance n'est plus compté
+    dans la sortie de la commande précédente.
+  - **Une commande lancée que le relevé n'a pas** (ligne éditée aux flèches
+    en avance, par exemple) est désormais dite en tête de chaque document :
+    « Commandes lancées sans relevé (absentes de ce document) : N ».
+  - Reste, par choix : quand la sortie de la commande en cours coupe l'écho
+    de la ligne en pleine frappe, le repérage des mots de passe la tient
+    toujours pour une saisie sans écho. L'étape existe, comptée parmi les
+    « Étapes omises […] parce qu'elles touchent un secret » et visible dans
+    l'audit ; le repérage n'a pas été assoupli. Sans intégration du shell,
+    la commande était déjà notée ; la sortie de la commande en cours y passe
+    à l'étape suivante, faute de marqueur pour les séparer.
 
 ## [0.18.4] - 2026-12-04
 

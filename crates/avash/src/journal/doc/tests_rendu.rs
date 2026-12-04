@@ -603,6 +603,7 @@ fn session_de(etapes: Vec<Etape>) -> SessionEtapes {
         etapes,
         plages_secretes: Vec::new(),
         saisies_secretes: Vec::new(),
+        sans_releve: 0,
     }
 }
 
@@ -982,6 +983,7 @@ fn la_procedure_reutilisable_reconnait_noms_et_adresses_en_mot_entier() {
         etapes: Vec::new(),
         plages_secretes: Vec::new(),
         saisies_secretes: Vec::new(),
+        sans_releve: 0,
     };
     let mut o = options(Profil::Procedure, Langue::Fr);
     o.reutilisable = true;

@@ -8,6 +8,7 @@
 mod anonymisation;
 pub mod commandes;
 pub mod couleurs;
+mod lancements;
 pub mod lecture;
 pub mod masquage;
 pub mod mentions;
@@ -17,6 +18,8 @@ pub mod rendu;
 pub mod sortie;
 mod textes;
 
+#[cfg(test)]
+mod tests_avance;
 #[cfg(test)]
 mod tests_banc_lecture;
 #[cfg(test)]

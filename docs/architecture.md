@@ -411,7 +411,21 @@ shells (`crates/avash/src/journal/doc/rejeux/`, par
 `scripts/enregistrer-rejeu.py`) passent d'abord dans le vrai capteur du
 front (`web/journal-rejeux.dom.test.ts`), qui y place les `cmd` et les
 codes qu'il note, puis dans le modèle (`tests_rejeux.rs`,
-`tests_corpus.rs`).
+`tests_corpus.rs`, et `tests_avance.rs` pour les commandes tapées pendant
+que la précédente tourne, enregistrées par `enregistrer-rejeu.py
+<shell>-avance`).
+
+Une commande tapée en avance (#221) passe par deux mécanismes. Côté front,
+le capteur garde les lignes validées entre les marqueurs `C` et `D` et n'en
+note une que si le shell la réaffiche après la fin de la commande, puis
+envoie `C` : ce qu'un programme a lu (mot de passe, réponse) n'est jamais
+réaffiché, et la file est vidée 1,5 s après la fin de la commande. Côté
+cœur, `journal/doc/lancements.rs` relève les lancements que le shell annonce
+(de `C` à la première fin) et donne à chaque `cmd` le sien : la sortie
+d'une étape suit son lancement quand la fenêtre par événements (d'une
+Entrée à la suivante) ne tombe pas dessus, les deux fenêtres étant alors
+jugées pour les secrets. Un lancement sans `cmd`, précédé d'une ligne
+tapée, est compté et dit en tête des documents.
 
 ## Choix techniques notables
 

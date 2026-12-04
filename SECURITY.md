@@ -521,6 +521,26 @@ et, avec les marqueurs OSC 133, les lignes suivantes de la même commande
 Ctrl+C (revue de sécurité automatique de la 0.18.1 : elles étaient notées),
 et ce qu'on répond à un programme qui tourne.
 
+**Une commande tapée en avance** (pendant que la précédente tourne, #221)
+est notée, et elle seule. Avec les marqueurs OSC 133, une ligne validée
+pendant qu'une commande tourne va soit au programme (un mot de passe, une
+réponse), soit au shell, qui la lira à son retour : on ne le sait qu'après.
+Le relevé garde donc ces lignes en mémoire dans la page (les seize dernières,
+4096 caractères chacune au plus), et n'en note une que si le shell la
+réaffiche à son invite, après la fin de la commande, puis annonce qu'il la
+lance. L'écho brut que le terminal distant écrit pendant la frappe ne
+compte pas : la réponse tapée avec écho à la question d'un programme n'est
+pas une commande. Ce qui n'a pas été repris est oublié au lancement suivant,
+à Ctrl+C, à l'entrée en plein écran, et au plus tard 1,5 s après la fin de la
+commande. Limite assumée : pendant qu'une commande tourne, un mot de passe
+tapé pour elle reste dans la mémoire de la page jusque-là (il y passait déjà
+frappe par frappe, et le journal de session, quand il est allumé, l'enregistre
+chiffré) ; il n'est jamais écrit au journal des commandes. Un serveur qui
+réafficherait lui-même, après la fin de la commande et dans ce délai, le
+texte exact qu'on vient de lui taper sans écho, puis annoncerait un
+lancement, le ferait noter : c'est le cas déjà dit plus haut du programme qui
+met à l'écran ce qu'on a tapé.
+
 **Les secrets écrits dans la commande elle-même** sont masqués avant
 l'écriture, par le cœur : `NOM=valeur` quand le nom désigne un secret
 (`PGPASSWORD`, `GITHUB_TOKEN`…), les options `--password=…`, `--token …` et

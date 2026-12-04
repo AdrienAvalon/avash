@@ -791,7 +791,13 @@ impl<'a> Rendu<'a> {
             };
             (self.tx("entete.omises"), valeur)
         });
-        for (cle, valeur) in lignes.into_iter().chain(omises) {
+        // Les commandes que le shell dit avoir lancées et que le relevé n'a
+        // pas : dites dans tous les profils, audit compris (ticket #221 :
+        // une commande tapée en avance manquait sans que rien ne le dise).
+        let sans_releve: usize = sessions.iter().map(|x| x.s.sans_releve).sum();
+        let sans_releve =
+            (sans_releve > 0).then(|| (self.tx("entete.sans_releve"), sans_releve.to_string()));
+        for (cle, valeur) in lignes.into_iter().chain(omises).chain(sans_releve) {
             s.push_str("- ");
             s.push_str(cle);
             s.push_str(dp);

@@ -108,7 +108,17 @@
 //!   précédente. Avec l'intégration du shell (OSC 133), la sortie va de `C`
 //!   à `D` (ou au premier `A`/`B`) ; sans elle, la dernière ligne
 //!   inachevée, l'invite suivante et l'écho de la commande suivante, est
-//!   écartée.
+//!   écartée. Quand le lancement de la commande (son `C` et sa fin, voir
+//!   [`super::lancements`]) ne tombe pas dans cette fenêtre, la sortie
+//!   montrée est celle du lancement, à l'octet près : c'est le cas d'une
+//!   commande tapée en avance, et de celle pendant laquelle on l'a tapée
+//!   (ticket #221). L'écho brut des lignes tapées en avance, devenues
+//!   depuis des commandes, en est retiré. Les deux fenêtres sont alors
+//!   jugées pour les secrets : la seconde ne peut que marquer davantage.
+//! - **Sans relevé** : un lancement resté sans `cmd`, hors écran alterné,
+//!   après une ligne tapée qui ne commence pas par une espace, est une
+//!   commande que le front n'a pas su relever. Elle est comptée
+//!   (`sans_releve`) et le document le dit, sans rien en montrer.
 //! - **Collage** : un `collage` (`in` avec `paste`) de plusieurs lignes,
 //!   jugé sur tous les morceaux d'un même appel (découpage à 64 Kio : `in`
 //!   collés consécutifs de même `t`), marque les `cmd` qui l'ont dans leurs
@@ -136,6 +146,7 @@ use super::super::secrets_terminal::{
 };
 use super::super::{Evenement, OrigineSecret};
 use super::couleurs::{a_du_style, Style};
+use super::lancements::{attribuer, lancements, marques, Lancement, Reperes};
 use super::lecture::{ResumeSession, SessionLue};
 use std::ops::Range;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -211,6 +222,10 @@ pub struct SessionEtapes {
     /// n'est dans aucune étape). La procédure et la doc client ne le lisent
     /// jamais.
     pub saisies_secretes: Vec<SaisieSecrete>,
+    /// Les commandes que le shell dit avoir lancées (OSC 133) et que le
+    /// front n'a pas relevées : aucune étape ne les porte, le document dit
+    /// combien (ticket #221 : une étape manquante ne se voyait pas).
+    pub sans_releve: usize,
 }
 
 /// Un secret tapé, en clair, effacé de la mémoire à la libération.
@@ -888,12 +903,7 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         touche[s.rangs.clone()].fill(true);
     }
     let colle = rangs_de_collage(&entrees);
-    let pertes: Vec<usize> = evenements
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| matches!(e, Evenement::Note { text, .. } if est_une_perte(text)))
-        .map(|(i, _)| i)
-        .collect();
+    let pertes = pertes(evenements);
 
     let brouillons = brouillons(evenements, &entrees);
     let machine = if session.resume.alias.is_empty() {
@@ -911,6 +921,7 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
                 .map(|c| (b.indice, c.ancre, c.debut_frappes, c.apres_sa_ligne))
         })
         .collect();
+    let lances = Lances::relever(evenements, &entrees, &brouillons, &cmds);
     let mut rang_cmd = 0;
     let mut etapes = Vec::with_capacity(brouillons.len());
     for b in brouillons {
@@ -938,8 +949,11 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
             .checked_sub(1)
             .map_or(0, |r| cmds[r].3.min(cmds[r].1 + 1))
             .min(b.indice)..b.indice;
+        let rang = rang_cmd;
         rang_cmd += 1;
         let mut rendu = rendre_sortie(evenements.get(fenetre.clone()).unwrap_or_default());
+        // Son lancement, quand la fenêtre ne tombe pas dessus.
+        let du_lancement = lances.rendu_de(evenements, rang, &fenetre);
         // Ses frappes, et toute ligne candidate qui la termine aussi (deux
         // lignes identiques : seule la plus récente fait ses frappes, mais
         // si l'autre touche un secret, la commande part).
@@ -964,15 +978,21 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         // restent (texte réaffiché plus tard, commande qui finit par lui).
         // Sans cette exception, juger l'écran alterné (décision de sécurité
         // de la 0.18.1) retirait `less` et la commande tapée après lui.
+        // Jugée sur sa fenêtre et, s'il est rendu à part, sur son lancement
+        // (les événements entiers de son `C` à sa fin) : ce qui est montré a
+        // toujours été jugé, et la seconde fenêtre ne peut que retirer.
+        let juge = Juge {
+            secrets: &secrets,
+            entrees: &entrees,
+            tape_avant,
+            juste_avant,
+            ligne: &c.ligne,
+        };
         retiree = retiree
-            || secrets.iter().any(|s| {
-                let zone_croisee = s.zone.start < fenetre.end && fenetre.start < s.zone.end;
-                let inconnu = s.inconnu && !s.alterne;
-                (inconnu && peut_montrer(s, &fenetre, &rendu))
-                    || (s.tape_dans(&entrees, &tape_avant) && s.termine(&c.ligne))
-                    || (inconnu && s.tape_dans(&entrees, &juste_avant))
-                    || (zone_croisee && rendu.lignes.iter().any(|l| s.termine(l)))
-            });
+            || juge.montre_un_secret(&fenetre, &rendu)
+            || du_lancement
+                .as_ref()
+                .is_some_and(|(f, r)| juge.montre_un_secret(f, r));
         // Règle 4 : une perte entre le début de la ligne et la commande
         // suivante.
         let jusqu_a = suivante.map_or(evenements.len(), |&(indice, _, _, _)| indice);
@@ -980,6 +1000,10 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
             .iter()
             .any(|&p| (c.debut_frappes..jusqu_a).contains(&p));
         retirer_l_echo_de_la_commande(&mut rendu, &c.ligne);
+        if let Some((f, mut r)) = du_lancement {
+            lances.retirer_les_echos(&cmds, rang, &f, &mut r);
+            rendu = r;
+        }
         etapes.push(Etape {
             t: b.t,
             machine: machine.clone(),
@@ -1001,7 +1025,235 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
         etapes,
         plages_secretes: plages,
         saisies_secretes: saisies(&secrets),
+        sans_releve: lances.sans_releve,
     }
+}
+
+/// La place des notes de perte d'événements (« N events lost »).
+fn pertes(evenements: &[Evenement]) -> Vec<usize> {
+    evenements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, Evenement::Note { text, .. } if est_une_perte(text)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// De quoi juger si la sortie d'une commande, rendue sur une fenêtre
+/// d'événements, montre un secret (règles 3 et 4 du module).
+struct Juge<'a> {
+    secrets: &'a [Secret],
+    entrees: &'a [Entree<'a>],
+    /// Depuis le début de la ligne de la commande précédente.
+    tape_avant: Range<usize>,
+    /// Depuis l'Entrée de la ligne de la commande précédente.
+    juste_avant: Range<usize>,
+    /// La ligne de la commande.
+    ligne: &'a str,
+}
+
+impl Juge<'_> {
+    fn montre_un_secret(&self, fenetre: &Range<usize>, rendu: &Rendu) -> bool {
+        self.secrets.iter().any(|s| {
+            let zone_croisee = s.zone.start < fenetre.end && fenetre.start < s.zone.end;
+            let inconnu = s.inconnu && !s.alterne;
+            (inconnu && peut_montrer(s, fenetre, rendu))
+                || (s.tape_dans(self.entrees, &self.tape_avant) && s.termine(self.ligne))
+                || (inconnu && s.tape_dans(self.entrees, &self.juste_avant))
+                || (zone_croisee && rendu.lignes.iter().any(|l| s.termine(l)))
+        })
+    }
+}
+
+/// Les lancements d'une session (voir [`super::lancements`]), celui de
+/// chaque commande, et ce qu'il faut pour rendre leur sortie.
+struct Lances {
+    tous: Vec<Lancement>,
+    /// Pour chaque `cmd`, dans l'ordre, le rang de son lancement.
+    de: Vec<Option<usize>>,
+    /// La ligne de chaque `cmd`, espaces de bord retirés.
+    lignes: Vec<Zeroizing<String>>,
+    sans_releve: usize,
+}
+
+impl Lances {
+    /// `cmds` : pour chaque commande, sa place, son ancre, le début de ses
+    /// frappes et celui de ce qui a été tapé après sa ligne.
+    fn relever(
+        evenements: &[Evenement],
+        entrees: &[Entree<'_>],
+        brouillons: &[Brouillon],
+        cmds: &[(usize, usize, usize, usize)],
+    ) -> Self {
+        let tous = lancements(&marques(evenements));
+        let reperes: Vec<Reperes> = cmds
+            .iter()
+            .map(|&(indice, _, _, apres_sa_ligne)| Reperes {
+                indice,
+                entree: apres_sa_ligne.saturating_sub(1).min(indice),
+            })
+            .collect();
+        let (de, pris) = attribuer(&tous, &reperes);
+        let lignes = brouillons
+            .iter()
+            .filter_map(|b| b.cmd.as_ref())
+            .map(|c| Zeroizing::new(c.ligne.trim().to_owned()))
+            .collect();
+        let sans_releve = sans_releve(&tous, &pris, entrees);
+        Self {
+            tous,
+            de,
+            lignes,
+            sans_releve,
+        }
+    }
+
+    /// Le rendu du lancement de la commande de rang `rang`, quand sa fenêtre
+    /// par événements ne tombe pas dessus (commande tapée en avance, ou
+    /// pendant laquelle on a tapé la suivante).
+    fn rendu_de(
+        &self,
+        evenements: &[Evenement],
+        rang: usize,
+        fenetre: &Range<usize>,
+    ) -> Option<(Range<usize>, Rendu)> {
+        self.de
+            .get(rang)
+            .copied()
+            .flatten()
+            .and_then(|n| self.tous.get(n))
+            .filter(|l| !fenetre_sur_le_lancement(&self.tous, fenetre, l))
+            .map(|l| rendre_lancement(evenements, l))
+    }
+
+    /// Retire du rendu `r` du lancement de la commande `rang` (fenêtre `f`)
+    /// l'écho brut des commandes tapées pendant qu'elle tournait : le
+    /// terminal distant l'écrit au fil de la frappe, ce n'est pas sa sortie.
+    /// À faire après le repérage des secrets, qui doit avoir vu ces lignes.
+    fn retirer_les_echos(
+        &self,
+        cmds: &[(usize, usize, usize, usize)],
+        rang: usize,
+        f: &Range<usize>,
+        r: &mut Rendu,
+    ) {
+        for (suivante, ligne) in cmds.iter().zip(&self.lignes).skip(rang + 1) {
+            if suivante.2 >= f.end {
+                break;
+            }
+            let entree = suivante.3.saturating_sub(1);
+            if f.contains(&entree) && suivante.3 > suivante.2 {
+                retirer_une_ligne(r, ligne);
+            }
+        }
+    }
+}
+
+/// La fenêtre par événements rend-elle déjà ce lancement ? Son `C` est le
+/// premier de la fenêtre, et sa fin y est aussi.
+fn fenetre_sur_le_lancement(lances: &[Lancement], fenetre: &Range<usize>, l: &Lancement) -> bool {
+    let premier = lances.iter().find(|x| x.c.ev >= fenetre.start);
+    premier.is_some_and(|p| p.c == l.c && fenetre.contains(&p.c.ev))
+        && l.fin.is_none_or(|fin| fin.ev < fenetre.end)
+}
+
+/// La sortie d'un lancement, de l'octet qui suit son `C` à sa fin (marqueur
+/// de fin compris, qui arrête le rendu), et les événements qu'elle couvre.
+/// Sans fin, la commande tournait encore à la fin du journal.
+fn rendre_lancement(evenements: &[Evenement], l: &Lancement) -> (Range<usize>, Rendu) {
+    let dernier = l.fin.map_or(evenements.len().saturating_sub(1), |f| f.ev);
+    let fenetre = l.c.ev..(dernier + 1).max(l.c.ev + 1);
+    let mut texte = Zeroizing::new(String::new());
+    let mut debuts = Vec::with_capacity(fenetre.len());
+    for k in fenetre.clone() {
+        debuts.push(texte.len());
+        let Some(Evenement::Out { data, .. }) = evenements.get(k) else {
+            continue;
+        };
+        let de = if k == l.c.ev { l.c.fin } else { 0 };
+        let a = match l.fin {
+            Some(f) if f.ev == k => f.fin,
+            _ => data.len(),
+        };
+        texte.push_str(data.get(de..a.max(de)).unwrap_or_default());
+    }
+    let mut ecran = Ecran::default();
+    ecran.osc133 = true;
+    ecran.resumer_applis = true;
+    ecran.c_vu = true;
+    ecran.avaler(&texte, false);
+    let derniere_cloture = ecran.clotures;
+    let plein_ecran = ecran.appli_vue;
+    let (lignes, styles) = ecran.finir();
+    let rendu = Rendu {
+        marquee: true,
+        couleurs: if styles.iter().any(|l| a_du_style(l)) {
+            styles
+        } else {
+            Vec::new()
+        },
+        lignes,
+        debuts,
+        derniere_cloture,
+        plein_ecran,
+    };
+    (fenetre, rendu)
+}
+
+/// Retire la première ligne du rendu qui est exactement `ligne`.
+fn retirer_une_ligne(rendu: &mut Rendu, ligne: &str) {
+    if ligne.is_empty() || ligne.contains('\n') {
+        return;
+    }
+    if let Some(k) = rendu.lignes.iter().position(|l| l.trim() == ligne) {
+        let mut l = rendu.lignes.remove(k);
+        l.zeroize();
+        if k < rendu.couleurs.len() {
+            rendu.couleurs.remove(k);
+        }
+    }
+}
+
+/// Les lancements que le front n'a pas relevés : sans `cmd`, hors écran
+/// alterné (le front n'y note rien, et le shell d'un tmux a ses propres
+/// marqueurs), et précédés d'une ligne tapée qui ne commence pas par une
+/// espace. Sans ligne tapée pour lui, le marqueur n'est que la parole du
+/// serveur ; avec une espace en tête, la ligne est écartée exprès
+/// (`HISTCONTROL=ignorespace`) et n'a pas à être signalée.
+fn sans_releve(lances: &[Lancement], pris: &[bool], entrees: &[Entree<'_>]) -> usize {
+    // Pour chaque ligne tapée : l'événement de sa fin, et si elle se voit.
+    let mut tapees: Vec<(usize, bool)> = Vec::new();
+    let mut debut = 0;
+    for (rang, e) in entrees.iter().enumerate() {
+        if !e.porte_une_entree() {
+            continue;
+        }
+        let mut octets = Zeroizing::new(Vec::new());
+        for x in &entrees[debut..=rang] {
+            octets.extend_from_slice(x.data.as_bytes());
+        }
+        let texte = editer(&octets, false);
+        let visible = texte
+            .first()
+            .is_some_and(|t| !t.starts_with(char::is_whitespace));
+        tapees.push((e.indice, visible));
+        debut = rang + 1;
+    }
+    let mut n = 0;
+    for (k, l) in lances.iter().enumerate() {
+        if pris[k] || l.c.alterne {
+            continue;
+        }
+        // Plus de lignes tapées que de lancements avant lui : l'une d'elles
+        // peut être la sienne, même tapée bien avant (en avance, pendant un
+        // lancement précédent).
+        let avant = tapees.partition_point(|&(ev, _)| ev < l.c.ev);
+        let derniere = avant.checked_sub(1).map(|i| tapees[i]);
+        if avant > k && derniere.is_some_and(|(_, visible)| visible) {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Sans marqueur `C`, la sortie commence à l'Entrée ; `ConPTY` (PowerShell,

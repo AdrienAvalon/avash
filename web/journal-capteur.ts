@@ -11,7 +11,9 @@
 // - les marqueurs OSC 133 (intégration du shell des terminaux modernes) :
 //   `B` à la fin de l'invite, `C` quand la commande part, `D;code` quand elle
 //   finit. Exacts, et donnent le code de retour ; entre `C` et `D`, ce qu'on
-//   tape va au programme qui tourne, pas au shell, et n'est pas noté ;
+//   tape va au programme qui tourne, pas au shell, et n'est pas noté, sauf si
+//   le shell le reprend ensuite : une ligne tapée en avance, qu'il réaffiche
+//   à son invite avant de la lancer (voir `fileAvance`) ;
 // - sans eux, la position du curseur à la première frappe : c'est la fin de
 //   l'invite, la commande va de là à la fin de la ligne (et des lignes qui la
 //   prolongent quand elle dépasse la largeur).
@@ -29,6 +31,15 @@ import type { IMarker, Terminal } from "@xterm/xterm";
 
 /** Au-delà, la ligne est lue telle qu'elle est, écho complet ou non. */
 const ATTENTE_ECHO_MS = 1500;
+
+/** Au plus, les lignes tapées pendant qu'une commande tourne et gardées pour
+ *  le cas où le shell les reprendrait (voir `fileAvance`) : les dernières,
+ *  celles qu'un programme a lues (`cat > fichier`) sont les plus anciennes. */
+const AVANCE_MAX = 16;
+
+/** Au-delà, une ligne tapée en avance n'est plus gardée : elle ne sera pas
+ *  notée. */
+const AVANCE_LONGUEUR_MAX = 4096;
 
 /** Au plus, les lignes (prolongements compris) parcourues pour retrouver une
  *  commande à l'écran : une sortie abondante ne coûte pas un parcours entier
@@ -65,6 +76,9 @@ type EnAttente = {
   yFinale: number;
   /** Ce qui a été tapé, quand on peut en déduire la ligne (voir `tapeSimple`). */
   attendu: string | null;
+  /** La ligne sans ce qui avait été tapé pendant la commande précédente
+   *  (voir `reste`), cherchée quand `attendu` n'est pas à l'écran. */
+  secours: string | null;
   limite: number;
   minuteur: ReturnType<typeof setTimeout>;
 };
@@ -175,6 +189,39 @@ export class CapteurCommandes {
    *  jusqu'au `C`, `A` ou `D` qui suit, ou Ctrl+C (revue de sécurité
    *  automatique de la 0.18.1 : elles étaient notées à son `C`). */
   private ligneEcartee = false;
+  /** Avec les marqueurs OSC 133, les frappes parties pendant qu'une commande
+   *  tourne, depuis la dernière Entrée. Elles vont au programme, ou restent
+   *  dans le tampon du terminal distant et le shell les lira à son retour :
+   *  on ne le sait pas encore. `null` : trop longues pour être gardées. */
+  private avance: string | null = "";
+  /** Les lignes validées (Entrée) pendant qu'une commande tournait : ce que
+   *  leurs frappes donnent (`tapeSimple`), `null` quand elles ne le disent
+   *  pas. Le shell qui les reprend les réaffiche à son invite puis envoie
+   *  `C` : c'est là, et seulement si l'écran la montre après la fin de la
+   *  commande précédente, qu'une ligne est notée (ticket #221 : `echo avance`
+   *  tapé pendant `sleep 3; echo termine` n'était jamais noté, la procédure
+   *  n'avait pas l'étape et rien ne le disait). Un mot de passe tapé à
+   *  l'invite de `sudo` passe par ici aussi : jamais réaffiché, il n'est
+   *  jamais noté, et la file est vidée dès que le shell a repris la main
+   *  (`ATTENTE_ECHO_MS` après la fin de la commande, ou au `C` suivant). */
+  private fileAvance: (string | null)[] = [];
+  /** Où était le curseur à la fin de la commande, quand des lignes tapées en
+   *  avance attendent : elles ne sont cherchées qu'à partir de là. Plus haut,
+   *  il y a leur écho brut (le terminal distant l'écrit pendant que la
+   *  commande tourne), qui ne dit pas que le shell les a lancées : la réponse
+   *  tapée à la question d'un programme s'y affiche aussi. */
+  private finCommande: Depart | null = null;
+  private minuteurAvance: ReturnType<typeof setTimeout> | null = null;
+  /** Ce qui a été tapé pendant la commande précédente après sa dernière
+   *  Entrée, quand elle a fini. Deux cas, qu'on ne sait pas départager ici :
+   *  le shell le lit à son retour et la ligne en cours commence par là (`echo
+   *  de` tapé en avance, `ux` à l'invite) ; ou le programme l'avait lu (le
+   *  `q` qui quitte `top`, corpus de la 0.18.1) et la ligne ne le porte pas.
+   *  L'écran tranche : la ligne est cherchée avec, puis sans. */
+  private reste: string | null = null;
+  /** À la première frappe à l'invite, le shell avait réaffiché `reste` : la
+   *  ligne commence avant la position de cette frappe. */
+  private resteVisible = false;
   private readonly abonnements: { dispose(): void }[] = [];
 
   constructor(
@@ -216,6 +263,7 @@ export class CapteurCommandes {
     liberer(this.invite);
     this.debut = null;
     this.invite = null;
+    this.oublierAvance();
   }
 
   /** À appeler pour chaque donnée que le terminal envoie au serveur. */
@@ -224,6 +272,7 @@ export class CapteurCommandes {
     if (!this.actif()) {
       this.compter("inactif");
       this.oublierLigne();
+      this.oublierAvance();
       return;
     }
     // La forme des frappes seulement journal allumé (audit du 27 novembre
@@ -239,9 +288,14 @@ export class CapteurCommandes {
     if (this.term.buffer.active.type === "alternate") {
       this.compter("plein-ecran");
       this.oublierLigne();
+      this.oublierAvance();
       return;
     }
-    if (this.oscComplet && this.enCommande) return this.compter("commande-en-cours");
+    if (this.oscComplet && this.enCommande) {
+      this.compter("commande-en-cours");
+      this.frappeEnAvance(data);
+      return;
+    }
     // On tape la commande suivante : celle qui a fini sans `C` est conclue.
     this.conclureSansC();
     // Ctrl+C abandonne la ligne, Ctrl+D quitte : rien à noter.
@@ -254,7 +308,10 @@ export class CapteurCommandes {
       this.ligneEcartee = false;
       return;
     }
-    if (!this.debut && !this.invite) this.debut = this.ici();
+    if (!this.debut && !this.invite) {
+      this.debut = this.ici();
+      this.resteVisible = this.resteAffiche();
+    }
     const entree = entreeHorsCollage(this.tape, data);
     if (entree < 0) {
       this.tape += data;
@@ -267,10 +324,27 @@ export class CapteurCommandes {
     // Le repère qui ne sert pas de départ est rendu (audit du 27 novembre
     // 2026, ME-1) : voir `liberer`.
     if (depart !== this.debut) liberer(this.debut);
-    const attendu = tapeSimple(this.tape + data.slice(0, entree));
+    const ligne = this.tape + data.slice(0, entree);
+    const simple = tapeSimple(ligne);
+    const avecReste = this.reste === null ? null : tapeSimple(this.reste + ligne);
+    const attendu = simple === null ? null : (avecReste ?? simple);
+    const secours = simple !== null && avecReste !== null ? simple : null;
+    // Une ligne commencée pendant la commande précédente, finie avec une
+    // touche d'édition, sous un shell qui ne dit pas où finit son invite
+    // (pas de `B`) : la position de la première frappe à l'invite est au
+    // milieu de la ligne, la lire de là en noterait un morceau. Rien n'est
+    // noté ; le document signale la commande lancée sans relevé.
+    const illisible = simple === null && this.resteVisible && !this.invite;
     this.debut = null;
     this.invite = null;
     this.tape = "";
+    this.reste = null;
+    this.resteVisible = false;
+    if (illisible) {
+      this.compter("avance-illisible");
+      liberer(depart);
+      return;
+    }
     const finale = this.term.registerMarker(0);
     const yFinale = this.ligneDuCurseur();
     this.attente = {
@@ -278,6 +352,7 @@ export class CapteurCommandes {
       finale,
       yFinale,
       attendu,
+      secours,
       limite: Date.now() + ATTENTE_ECHO_MS,
       minuteur: setTimeout(() => this.verifierAttente(true), ATTENTE_ECHO_MS),
     };
@@ -290,6 +365,111 @@ export class CapteurCommandes {
     liberer(this.debut);
     this.debut = null;
     this.tape = "";
+    this.reste = null;
+    this.resteVisible = false;
+  }
+
+  /** Le shell a-t-il réaffiché, juste avant le curseur, ce qui avait été
+   *  tapé pendant la commande précédente ? */
+  private resteAffiche(): boolean {
+    const reste = this.reste === null ? null : tapeSimple(this.reste)?.trimEnd();
+    if (!reste) return this.reste !== null && tapeSimple(this.reste) === null;
+    const buf = this.term.buffer.normal;
+    const y = this.ligneDuCurseur();
+    const debut = this.debutDuGroupe(y);
+    let texte = "";
+    for (let i = debut; i < y; i++) texte += buf.getLine(i)?.translateToString(false) ?? "";
+    texte += buf.getLine(y)?.translateToString(false, 0, buf.cursorX) ?? "";
+    return texte.trimEnd().endsWith(reste);
+  }
+
+  /** Oublie ce qui a été tapé pendant qu'une commande tournait. */
+  private oublierAvance(): void {
+    this.avance = "";
+    this.oublierFileAvance();
+  }
+
+  private oublierFileAvance(): void {
+    this.fileAvance = [];
+    liberer(this.finCommande);
+    this.finCommande = null;
+    if (this.minuteurAvance !== null) clearTimeout(this.minuteurAvance);
+    this.minuteurAvance = null;
+  }
+
+  /** Une frappe partie pendant qu'une commande tourne (entre `C` et `D`). */
+  private frappeEnAvance(data: string): void {
+    // Ctrl+C interrompt la commande, et le terminal distant jette ce qui
+    // attendait dans son tampon : rien de ce qui a été tapé ne sera repris.
+    if (data === "\x03") {
+      this.oublierAvance();
+      return;
+    }
+    let reste = data;
+    for (;;) {
+      const entree = this.avance === null ? reste.indexOf("\r") : entreeHorsCollage(this.avance, reste);
+      if (entree < 0) break;
+      const ligne = this.avance === null ? null : tapeSimple(this.avance + reste.slice(0, entree));
+      this.fileAvance.push(ligne !== null && ligne.length <= AVANCE_LONGUEUR_MAX ? ligne : null);
+      if (this.fileAvance.length > AVANCE_MAX) this.fileAvance.shift();
+      this.avance = "";
+      reste = reste.slice(entree + 1);
+    }
+    if (this.avance !== null) this.avance += reste;
+    if (this.avance !== null && this.avance.length > AVANCE_LONGUEUR_MAX) this.avance = null;
+  }
+
+  /** La commande finit (`D`, ou une invite sans `D`) : le shell reprend la
+   *  main, et lit ce qui a été tapé en avance s'il n'a pas été lu avant lui. */
+  private finDeCommande(): void {
+    // La ligne commencée en avance continue peut-être à l'invite (voir
+    // `reste`). Trop longue pour avoir été gardée : une touche qui ne dit
+    // rien, la ligne ne se déduira pas des frappes.
+    if (this.avance === null) this.reste = "\x1b";
+    else if (this.avance !== "") this.reste = this.avance;
+    this.avance = "";
+    liberer(this.finCommande);
+    this.finCommande = null;
+    if (this.minuteurAvance !== null) clearTimeout(this.minuteurAvance);
+    this.minuteurAvance = null;
+    if (this.fileAvance.length === 0) return;
+    this.finCommande = this.ici();
+    // Le shell lance une ligne tapée en avance dès qu'il reprend la main :
+    // passé ce délai sans `C`, un programme l'avait lue (un mot de passe, la
+    // réponse à une question), et elle n'a pas à rester en mémoire.
+    this.minuteurAvance = setTimeout(() => this.oublierFileAvance(), ATTENTE_ECHO_MS);
+  }
+
+  /** Au `C`, sans ligne lue à l'invite : la commande qui part est peut-être
+   *  une ligne tapée en avance. Elle l'est si l'écran la montre, en fin de
+   *  ligne, depuis la fin de la commande précédente. Les lignes d'avant elle
+   *  dans la file ont été lues par le programme qui tournait ; entre deux qui
+   *  conviennent, la plus longue (`y` répondu à `rm -i` termine aussi
+   *  `python3 app.py`). */
+  private noterEnAvance(): void {
+    const depart = this.finCommande;
+    if (!depart || this.fileAvance.length === 0 || !this.actif()) return this.oublierFileAvance();
+    let trouvee = -1;
+    let commande = "";
+    this.fileAvance.forEach((attendu, i) => {
+      const lue = attendu === null ? null : this.retrouver(attendu, depart, null);
+      if (lue !== null && lue.length > commande.length) {
+        trouvee = i;
+        commande = lue;
+      }
+    });
+    if (trouvee < 0) {
+      this.compter("avance-non-retrouvee");
+      return this.oublierFileAvance();
+    }
+    // Les lignes tapées après elle attendent leur tour.
+    const suivantes = this.fileAvance.slice(trouvee + 1);
+    this.oublierFileAvance();
+    this.fileAvance = suivantes;
+    this.compter("lu-en-avance");
+    // Une ligne qui commence par une espace ne laisse pas de trace.
+    if (/^\s/.test(commande)) return;
+    this.noterLigne(commande);
   }
 
   private ligneDuCurseur(): number {
@@ -320,6 +500,7 @@ export class CapteurCommandes {
       return;
     }
     if (genre === "A" || genre === "B") this.conclureSansC();
+    if (genre !== "C" && this.enCommande) this.finDeCommande();
     if (genre === "A") {
       this.enCommande = false;
     } else if (genre === "B") {
@@ -348,11 +529,22 @@ export class CapteurCommandes {
       // automatique de la PR #113).
       if (this.attente) this.verifierAttente(true);
       this.finSansC = undefined;
+      // Rien de lu à l'invite : c'est peut-être une ligne tapée en avance
+      // qui part. Sinon la file n'a plus d'objet, le shell a lu autre chose.
+      if (this.suite.length === 0 && !this.ligneEcartee) this.noterEnAvance();
+      else this.oublierFileAvance();
       this.ligneEcartee = false;
       this.noterSuite();
       liberer(this.invite);
       this.invite = null;
+      // Ce qui a été tapé sans Entrée, pendant la commande précédente (une
+      // autre ligne d'avance vient d'être lancée avant celle-ci) ou depuis
+      // l'invite, la commande déjà partie (liaison lente : le `C` arrive
+      // après les frappes suivantes), est tapé en avance pour la commande
+      // qui démarre.
+      const dejaTape = (this.reste ?? "") + this.tape;
       this.oublierLigne();
+      if (!this.enCommande) this.avance = dejaTape;
       this.enCommande = true;
     } else if (genre === "D") {
       this.enCommande = false;
@@ -392,7 +584,7 @@ export class CapteurCommandes {
     clearTimeout(a.minuteur);
     this.attente = null;
     this.compter(forcer ? "lectures-forcees" : "lectures");
-    if (this.actif()) this.lireEtNoter(a.depart, a.finale, a.attendu, a.yFinale);
+    if (this.actif()) this.lireEtNoter(a.depart, a.finale, a.attendu, a.yFinale, a.secours);
     else this.compter("lecture-inactif");
     a.finale.dispose();
     liberer(a.depart);
@@ -405,7 +597,7 @@ export class CapteurCommandes {
    *  pas que l'écho était là (PR #113). Sinon, quand le curseur a quitté la
    *  ligne de la commande. Au plus `ATTENTE_ECHO_MS` dans les deux cas. */
   private pret(a: EnAttente): boolean {
-    if (a.attendu !== null) return this.retrouver(a.attendu, a.depart, a.finale, a.yFinale) !== null;
+    if (a.attendu !== null) return this.retrouverUne(a) !== null;
     return this.echoRevenu(a);
   }
 
@@ -435,10 +627,19 @@ export class CapteurCommandes {
     return debut;
   }
 
-  private lireEtNoter(depart: Depart | null, finale: IMarker | null, attendu: string | null, yFinale?: number): void {
+  /** La ligne attendue telle que l'écran la montre : avec ce qui avait été
+   *  tapé pendant la commande précédente, sinon sans. */
+  private retrouverUne(a: Pick<EnAttente, "attendu" | "secours" | "depart" | "finale" | "yFinale">): string | null {
+    if (a.attendu === null) return null;
+    const avec = this.retrouver(a.attendu, a.depart, a.finale, a.yFinale);
+    if (avec !== null || a.secours === null) return avec;
+    return this.retrouver(a.secours, a.depart, a.finale, a.yFinale);
+  }
+
+  private lireEtNoter(depart: Depart | null, finale: IMarker, attendu: string | null, yFinale: number, secours: string | null): void {
     // La ligne vide d'un here-doc fait partie de la commande en cours.
-    const suiteVide = attendu === "" && this.suite.length > 0;
-    const commande = suiteVide ? "" : attendu !== null ? this.retrouver(attendu, depart, finale, yFinale) : this.lire(depart, finale);
+    const suiteVide = (secours ?? attendu) === "" && this.suite.length > 0;
+    const commande = suiteVide ? "" : attendu !== null ? this.retrouverUne({ attendu, secours, depart, finale, yFinale }) : this.lire(depart, finale);
     this.compter(attendu !== null ? "lu-par-frappes" : "lu-a-l-ecran");
     if (commande === null) this.compter("non-retrouvee");
     if (commande === null) return;
