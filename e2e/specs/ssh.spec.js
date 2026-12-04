@@ -42,6 +42,42 @@ describe("SSH — connexion réelle (sshd local)", () => {
     expect(Math.abs(etat.etroit - etat.large)).toBeLessThan(1);
   });
 
+  // Ticket #229 : sous le rendu DOM, les couleurs 24 bits passent par un
+  // attribut `style` que la CSP refusait : le texte sortait dans la couleur
+  // par défaut (vim, bat, delta en « truecolor »). On écrit un mot dans une
+  // couleur qu'aucun thème ne contient et on relit sa couleur calculée.
+  // Le mot arrive par l'événement de sortie du terminal, comme s'il venait du
+  // serveur : le taper passerait par les guillemets et les barres obliques du
+  // clavier simulé, qui ne sont pas fiables d'un pilote à l'autre.
+  it("le terminal affiche les couleurs 24 bits", async () => {
+    await browser.waitUntil(() => browser.execute(() => typeof window.__idPty === "number"),
+      { timeout: 10000, timeoutMsg: "aucune sortie du terminal n'a été vue" });
+    const ecrire = () => browser.execute(() => window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+      event: "pty-output",
+      payload: { id: window.__idPty, data: "\r\n\x1b[38;2;18;52;86mCOULVRAIE\x1b[0m\r\n" },
+    }));
+    await ecrire();
+    const lire = () => browser.execute(() => {
+      const lignes = document.querySelector("#terminal .xterm-rows");
+      if (!lignes || getComputedStyle(lignes).display === "none") return null;
+      return [...lignes.querySelectorAll("span")]
+        .filter((s) => s.textContent.includes("COULVRAIE"))
+        .map((s) => getComputedStyle(s).color);
+    });
+    if ((await lire()) === null) return; // rendu WebGL : pas de lignes DOM visibles
+    // Réécrit à chaque essai : un shell qui efface l'écran en s'installant
+    // (fish, une invite riche) emporterait un mot écrit une seule fois.
+    await browser.waitUntil(async () => {
+      if ((await lire()).includes("rgb(18, 52, 86)")) return true;
+      await ecrire();
+      return false;
+    }, {
+      interval: 400,
+      timeout: 8000,
+      timeoutMsg: `le mot n'a pas sa couleur 24 bits : ${JSON.stringify(await lire())}`,
+    });
+  });
+
   // Audit du 12 septembre 2026 (C-front-2) : xterm voyait Ctrl+Tab avant
   // l'application et l'envoyait au shell en tabulation, qui complétait « ec » en
   // « echo ». Un seul onglet ici : le raccourci n'a rien à faire, le shell ne

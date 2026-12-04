@@ -21,6 +21,26 @@
 // texte quand la taille ou le thème changent, et retire ses éléments à la
 // fermeture du terminal.
 
+// Même refus pour l'attribut `style` : le rendu DOM pose les couleurs 24 bits
+// (et celles qu'il corrige pour le contraste) par `setAttribute("style", …)`
+// sur chaque <span> de cellule, là où la palette passe par des classes. Refusé
+// sans bruit, le texte sortait dans la couleur par défaut : vim, bat ou delta
+// en « truecolor » perdaient leurs couleurs sous Linux (ticket #229). On fait
+// passer cet attribut par le CSSOM (`style.cssText`), que style-src ne régit
+// pas : même effet, même texte relu par `getAttribute`. Limité aux <span>, et
+// seulement atteignable par un script de l'application : du HTML injecté avec
+// un attribut `style` reste refusé par la CSP.
+export function relayerStylesEnLigne(doc: Document = document): void {
+  const vue = doc.defaultView;
+  const proto = vue?.HTMLSpanElement?.prototype;
+  if (!vue || !proto || Object.prototype.hasOwnProperty.call(proto, "setAttribute")) return;
+  const base = vue.Element.prototype;
+  proto.setAttribute = function (this: HTMLSpanElement, nom: string, valeur: string): void {
+    if (typeof nom === "string" && nom.toLowerCase() === "style") this.style.cssText = String(valeur);
+    else base.setAttribute.call(this, nom, valeur);
+  };
+}
+
 type Entree = { feuille: CSSStyleSheet; texte: string | null; obs: MutationObserver };
 
 const suivis = new Map<HTMLStyleElement, Entree>();
@@ -80,6 +100,7 @@ function oublier(style: HTMLStyleElement): void {
  *  image, et observer tout le sous-arbre ferait payer chaque octet affiché. */
 export function refleterStylesXterm(element: HTMLElement): () => void {
   const doc = element.ownerDocument;
+  relayerStylesEnLigne(doc);
   if (!prisEnCharge(doc)) return () => {};
   const scanner = (): void => {
     for (const s of element.querySelectorAll("style")) suivre(s);

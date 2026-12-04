@@ -250,7 +250,10 @@ export async function ecouterSortiePty() {
     return i.invoke("plugin:event|listen", {
       event: "pty-output",
       target: { kind: "Any" },
-      handler: i.transformCallback((ev) => { window.__sortiePty += ev.payload?.data ?? ""; }),
+      handler: i.transformCallback((ev) => {
+        window.__sortiePty += ev.payload?.data ?? "";
+        if (typeof ev.payload?.id === "number") window.__idPty = ev.payload.id;
+      }),
     });
   });
 }

@@ -109,7 +109,7 @@ fermeture). Un fichier qui veut un autre mode simulé le déclare dans
 du journal des sessions) ; le harnais relance alors le pilote avec cet
 environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
-## Couverture (105 scénarios, 43 fichiers)
+## Couverture (106 scénarios, 43 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -124,7 +124,7 @@ environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 | `axe.spec.js`         | **audit axe-core** de l'application réelle : vue principale, thème clair, boîte de connexion manuelle (voir plus bas) |
 | `isolation.spec.js`   | **garde-fou d'isolation** : chaque fichier part de l'état semé, sans reste des autres scénarios |
 | `modals.spec.js`      | « Connexion directe » ne se ferme pas au clic dehors, se ferme à Échap ; palette Ctrl+K |
-| `ssh.spec.js`         | **connexion SSH réelle** (sshd local, auth par clé) → session live ; police à chasse fixe du terminal (rendu DOM sous la CSP) |
+| `ssh.spec.js`         | **connexion SSH réelle** (sshd local, auth par clé) → session live ; police à chasse fixe et couleurs 24 bits du terminal (rendu DOM sous la CSP) |
 | `sftp.spec.js`        | **panneau SFTP** sur la session SSH : listing du répertoire distant, **téléchargement d'un dossier entier** par la file des transferts (octets comparés), **copie d'un fichier vers un autre onglet SSH** sans passer par le disque du poste |
 | `rdp.spec.js`         | **connexion RDP réelle** (serveur dédié) → handshake CredSSP + canvas (`.state.live`) |
 | `rdp-clipboard.spec.js` | **presse-papiers RDP** (distant → poste) : pilote le sidecar sur son WebSocket, sans toucher au presse-papiers du système |

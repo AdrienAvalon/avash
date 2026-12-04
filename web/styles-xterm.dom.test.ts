@@ -3,8 +3,8 @@
 // Régression du 27 novembre 2026 : sous la CSP d'Avash (nonce ajouté par
 // Tauri), ces éléments sont refusés, et le rendu DOM de Linux perdait sa police
 // monospace depuis la 0.14.2.
-import { describe, it, expect, beforeEach } from "vitest";
-import { refleterStylesXterm, cesserStylesXterm } from "./styles-xterm";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { refleterStylesXterm, cesserStylesXterm, relayerStylesEnLigne } from "./styles-xterm";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const regles = () => document.adoptedStyleSheets.flatMap((f) => [...f.cssRules].map((r) => r.cssText));
@@ -81,5 +81,44 @@ describe("styles de xterm.js sous la CSP", () => {
     await tick();
     // Même tableau : rien n'a été réadopté pour des lignes de texte.
     expect(document.adoptedStyleSheets).toBe(avant);
+  });
+});
+
+// Ticket #229 : les couleurs 24 bits du rendu DOM passent par l'attribut
+// `style`, que la CSP refuse. jsdom n'applique pas de CSP : on vérifie donc
+// que l'attribut ne passe plus par `setAttribute` (le chemin refusé) mais par
+// le CSSOM ; le scénario de bout en bout relit la couleur dans l'application.
+describe("attribut style des cellules sous la CSP", () => {
+  it("un <span> reçoit sa couleur par le CSSOM, pas par l'attribut", () => {
+    relayerStylesEnLigne();
+    const refuse = vi.spyOn(Element.prototype, "setAttribute");
+    const s = document.createElement("span");
+    s.setAttribute("style", "color:#123456");
+    // xterm concatène : fond puis texte.
+    s.setAttribute("style", `${s.getAttribute("style") || ""}background-color:#0a0b0c;`);
+    expect(refuse.mock.calls.filter(([nom]) => nom === "style")).toEqual([]);
+    expect(s.style.color).toBe("rgb(18, 52, 86)");
+    expect(s.style.backgroundColor).toBe("rgb(10, 11, 12)");
+    refuse.mockRestore();
+  });
+
+  it("les autres attributs et les autres éléments ne changent pas", () => {
+    relayerStylesEnLigne();
+    relayerStylesEnLigne(); // sans effet la seconde fois
+    const s = document.createElement("span");
+    s.setAttribute("class", "xterm-fg-2");
+    s.setAttribute("data-x", "1");
+    expect(s.className).toBe("xterm-fg-2");
+    expect(s.dataset.x).toBe("1");
+    const refuse = vi.spyOn(Element.prototype, "setAttribute");
+    document.createElement("div").setAttribute("style", "color:red");
+    expect(refuse).toHaveBeenCalledWith("style", "color:red");
+    refuse.mockRestore();
+  });
+
+  it("ouvrir un terminal l'installe", () => {
+    const { racine } = terminalFactice();
+    refleterStylesXterm(racine);
+    expect(Object.prototype.hasOwnProperty.call(HTMLSpanElement.prototype, "setAttribute")).toBe(true);
   });
 });
