@@ -24,6 +24,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- **Terminal : les couleurs 24 bits s'affichent aussi sans accélération
+  graphique** (#229). Sous Linux, où le terminal est dessiné par la page et
+  non par la carte graphique, tout texte en couleur « vraie » (vim ou neovim
+  avec `termguicolors`, bat, delta, les invites récentes) sortait dans la
+  couleur par défaut : xterm.js pose ces couleurs par un attribut `style`,
+  que la politique de sécurité de contenu refusait sans bruit. Les 16
+  couleurs et la palette de 256 n'étaient pas touchées. L'attribut passe
+  désormais par le CSSOM, sans assouplir la politique.
+
 - **Un `cargo test` nu ne touche plus le trousseau du poste** (#180). Des
   tests du cœur écrivent exprès dans le vrai trousseau du système, et d'autres
   l'interrogent ; `check.sh` et le crochet pre-commit détournaient déjà le bus
