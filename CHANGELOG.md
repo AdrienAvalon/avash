@@ -7,6 +7,19 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **Journal : une commande complétée par Tab n'est plus prise pour une saisie
+  sans écho.** Après une complétion (`cd /va` Tab devient `cd /var/`), ce qui
+  était tapé ensuite s'affichait derrière un texte que le clavier n'avait pas
+  envoyé : le détecteur de secrets ne retrouvait plus la frappe à la fin de
+  la ligne et retirait la commande des documents comme « saisie sans écho ».
+  Il suit maintenant ce que le shell écrit après Tab, Ctrl+E, Ctrl+F ou une
+  flèche, pour un texte déjà vu en écho seulement : un mot de passe tapé
+  ensuite sans écho reste marqué. Vérifié sur les octets réels de bash et de
+  zsh. Limite gardée par prudence : si Tab part avant l'écho des dernières
+  lettres et que tout revient dans un seul bloc, la commande reste marquée.
+
 ## [0.18.4] - 2026-12-04
 
 ### Sécurité
