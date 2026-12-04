@@ -147,9 +147,15 @@ jobs:
       - name: Rust — clippy en profil release
         run: cargo clippy --locked --workspace --release -- -D warnings
 
+      # AVASH_TESTS_TROUSSEAU_REEL : hors de cette dérogation, les tests ne
+      # vont plus jusqu'au trousseau du système (ticket #180, pour qu'un
+      # `cargo test` nu n'ouvre pas de demande de déverrouillage sur un poste).
+      # Ici ils y vont, comme avant : sans Secret Service sur cet exécuteur,
+      # c'est leur branche « trousseau inaccessible » qui est jouée.
       - name: Rust — tests
         env:
           AVASH_EXIGER_PUTTYGEN: "1"
+          AVASH_TESTS_TROUSSEAU_REEL: "1"
         run: cargo test --locked --workspace --all-targets
 
       # Le sidecar RDP est HORS du workspace : `--workspace` ne le voit pas, et
@@ -287,7 +293,12 @@ jobs:
         run: npm ci && npx vite build
       - name: cargo check (crate avash)
         run: cargo check --locked -p avash --all-targets
+      # Sous dérogation (ticket #180) : les tests du trousseau écrivent dans
+      # le vrai Gestionnaire d'identifiants de l'exécuteur, dont celui de la
+      # migration vers la persistance locale, qui n'existe que sous Windows.
       - name: cargo test (crate avash)
+        env:
+          AVASH_TESTS_TROUSSEAU_REEL: "1"
         run: cargo test --locked -p avash --all-targets
       # Le processus RDP est lui aussi livré sous Windows.
       - name: Processus RDP — compilation et tests
@@ -452,7 +463,11 @@ jobs:
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
         run: npm ci && npx vite build
+      # Sous dérogation (ticket #180) : les tests du trousseau écrivent dans
+      # le vrai Trousseau de l'exécuteur, comme avant.
       - name: cargo test (crate avash)
+        env:
+          AVASH_TESTS_TROUSSEAU_REEL: "1"
         run: cargo test --locked -p avash --all-targets
       - name: Processus RDP — compilation et tests
         working-directory: rdp-sidecar

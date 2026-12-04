@@ -2,6 +2,9 @@
 // d'où les `unwrap` et `expect`, que le lint `unwrap_used` signalerait.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+// Parle au VRAI trousseau du poste : un exemple reçoit la fonctionnalité
+// `outils-de-test`, sous laquelle le cœur refuse cet accès hors dérogation
+// (ticket #180). À lancer avec `AVASH_TESTS_TROUSSEAU_REEL=1`.
 fn main() {
     let acc = "avash-verification-reelle@test:22";
     match avash::secrets::save(acc, "mot-de-passe-de-test") {

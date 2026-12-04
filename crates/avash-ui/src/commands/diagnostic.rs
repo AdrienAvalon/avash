@@ -631,6 +631,10 @@ mod tests_diagnostic {
     /// pas un texte libre dans un fichier joint à un ticket.
     #[test]
     fn le_rendu_du_terminal_n_accepte_que_webgl_ou_dom() {
+        // Ticket #180 : `collecter` sonde le trousseau et lit `~/.ssh`. Sans
+        // bac à sable, ce test interrogeait le vrai trousseau du poste (une
+        // connexion au bus de session, relevée sur un faux bus).
+        let _g = with_ssh_config("");
         let app = app_de_test();
         let etat = || app.state::<super::RenduTerminal>();
         assert!(diagnostic_noter_rendu(etat(), "webgl".into()).is_ok());
