@@ -17,12 +17,13 @@ pub use zeroize::Zeroizing;
 /// Nom sous lequel Avash apparaît dans le trousseau.
 const SERVICE: &str = "avash";
 
-/// Marque de version des identifiants SSH, en fin de chaîne.
+/// Marque de version des identifiants, en fin de chaîne.
 ///
-/// Ticket #149 : les identifiants des versions précédentes (`user@hôte:port`)
-/// et ceux des bureaux distants (`rdp:…:port`, `vnc:…:port`) finissent tous
+/// Ticket #149 : les identifiants des versions précédentes (`user@hôte:port`,
+/// et `rdp:…:port` ou `vnc:…:port` pour les bureaux distants) finissent tous
 /// par `:<port>`. Un identifiant qui finit par cette marque ne peut donc être
-/// confondu avec aucun d'eux, quel que soit l'utilisateur ou l'hôte.
+/// confondu avec aucun d'eux, quel que soit l'utilisateur ou l'hôte. Les
+/// comptes de bureau distant la portent depuis le ticket #178.
 const MARQUE_V2: &str = "/v2";
 
 /// Identifiant d'une entrée : `user@hôte:port/v2`, lisible tel quel dans
@@ -78,8 +79,31 @@ fn decoder(texte: &str) -> Option<String> {
     Some(sortie)
 }
 
-/// L'identifiant qu'une version précédente aurait donné au même compte SSH,
-/// s'il n'est pas ambigu.
+/// Préfixes des comptes de bureau distant, suivis de `:` dans l'identifiant.
+const PREFIXES_BUREAU: [&str; 2] = ["rdp", "vnc"];
+
+/// Identifiant d'un compte de bureau distant : `rdp:user@hôte:port/v2` (ou
+/// `vnc:…`), encodé comme [`account_id`].
+///
+/// Ticket #178 : l'ancien `rdp:user@hôte:port` avait le défaut de l'ancien
+/// identifiant SSH (ticket #149). L'utilisateur « a@b » sur « c » et
+/// l'utilisateur « a » sur « b@c » partageaient `rdp:a@b@c:3389`, donc un mot
+/// de passe mémorisé, et une IPv6 littérale se confondait avec ses découpages.
+/// Même remède : séparateurs encodés en `%XX`, marque `/v2` en fin. Le préfixe
+/// garde son `:` nu, ce qu'aucun identifiant SSH ne peut produire (le `:` d'un
+/// utilisateur y est encodé) : un compte SSH et un compte de bureau ne se
+/// rencontrent pas plus qu'avant.
+#[must_use]
+pub(crate) fn account_id_bureau(prefixe: &str, user: &str, addr: &str, port: u16) -> String {
+    format!(
+        "{prefixe}:{}@{}:{port}{MARQUE_V2}",
+        encoder(user),
+        encoder(addr)
+    )
+}
+
+/// L'identifiant qu'une version précédente aurait donné au même compte (SSH
+/// ou bureau distant), s'il n'est pas ambigu.
 ///
 /// Ticket #149 : seul un identifiant produit par [`account_id`] (relu à
 /// l'identique) en a un. L'ancien `user@hôte:port` n'est rendu que si
@@ -87,18 +111,38 @@ fn decoder(texte: &str) -> Option<String> {
 /// lecture (un seul `@`, le port après le DERNIER `:`), et ne ressemble pas à
 /// un compte de bureau distant (`rdp:…`, `vnc:…`). Un ancien identifiant
 /// ambigu n'est jamais relu : il pourrait être le secret d'un autre compte.
+///
+/// Ticket #178 : même règle pour un identifiant d'[`account_id_bureau`], dont
+/// l'ancienne forme est `rdp:user@hôte:port` ou `vnc:…`. Un compte RDP en
+/// `utilisateur@domaine` (UPN) est donc ambigu : son mot de passe est
+/// redemandé une fois plutôt que relu d'une entrée qui pourrait être celle
+/// d'un autre serveur.
 fn ancien_identifiant(account: &str) -> Option<String> {
     let corps = account.strip_suffix(MARQUE_V2)?;
-    let (user, reste) = corps.split_once('@')?;
+    // Un identifiant SSH v2 ne commence jamais par `rdp:` ni `vnc:` : le `:`
+    // de son utilisateur est encodé. La relecture à l'identique, plus bas,
+    // le garantit de toute façon.
+    let (prefixe, compte) = PREFIXES_BUREAU
+        .iter()
+        .find_map(|p| Some((Some(*p), corps.strip_prefix(p)?.strip_prefix(':')?)))
+        .unwrap_or((None, corps));
+    let (user, reste) = compte.split_once('@')?;
     let (addr, port) = reste.split_once(':')?;
     let (user, addr, port) = (decoder(user)?, decoder(addr)?, port.parse::<u16>().ok()?);
-    if account_id(&user, &addr, port) != account {
+    let relu = match prefixe {
+        Some(p) => account_id_bureau(p, &user, &addr, port),
+        None => account_id(&user, &addr, port),
+    };
+    if relu != account {
         return None;
     }
     if user.contains(['@', ':']) || addr.contains('@') {
         return None;
     }
-    Some(format!("{user}@{addr}:{port}"))
+    Some(match prefixe {
+        Some(p) => format!("{p}:{user}@{addr}:{port}"),
+        None => format!("{user}@{addr}:{port}"),
+    })
 }
 
 /// Trousseau simulé en mémoire, activé par `AVASH_TROUSSEAU=memoire`.
@@ -230,7 +274,7 @@ pub fn a_rendre_locale<S: std::hash::BuildHasher>(
 /// échec laisse l'ancien intact. Sans danger à rejouer : une entrée déjà
 /// locale est laissée. Ne touche que les identifiants dont le nom finit par
 /// `.avash` (forme `utilisateur@hôte:port/v2.avash` du magasin, ou sans `/v2`
-/// pour une entrée d'avant le ticket #149).
+/// pour une entrée d'avant les tickets #149 et #178).
 ///
 /// # Errors
 /// Si le trousseau est inaccessible ou si une réécriture échoue ; les entrées

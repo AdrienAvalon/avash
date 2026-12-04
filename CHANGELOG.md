@@ -7,6 +7,21 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- **Trousseau : deux bureaux distants distincts n'ont plus jamais le même
+  identifiant** (#178). Les comptes RDP et VNC gardaient la forme
+  `rdp:user@hôte:port`, qui se décodait de plusieurs façons dès qu'un `@` ou
+  un `:` (adresse IPv6) entrait dans l'utilisateur ou l'hôte : l'utilisateur
+  « a@b » sur « c » et l'utilisateur « a » sur « b@c » partageaient une
+  entrée, donc un mot de passe mémorisé, qui pouvait partir vers le mauvais
+  serveur. Même remède que pour SSH (#149) : `rdp:user@hôte:port/v2`, avec
+  `%`, `@`, `:`, `[` et `]` encodés. Un mot de passe déjà mémorisé est
+  retrouvé et déplacé sous le nouvel identifiant quand l'ancien n'a qu'une
+  lecture possible ; sinon il n'est jamais relu et vous est redemandé une
+  fois. C'est le cas d'un compte RDP en `utilisateur@domaine` : son ancienne
+  entrée reste dans le trousseau, à retirer à la main.
+
 ### Corrigé
 
 - **Configuration SSH : la casse d'un bloc `Host` compte, comme chez

@@ -159,13 +159,18 @@ pub fn keyring_account(user: &str, host: &str, port: u16) -> String {
 /// Identifiant trousseau d'un compte de bureau distant, préfixé par son
 /// protocole : un serveur VNC et un serveur RDP sur la même machine n'ont
 /// pas le même mot de passe.
+///
+/// Ticket #178 : la forme `rdp:user@hôte:port` était ambiguë dès qu'un `@`
+/// ou un `:` (IPv6) entrait dans l'utilisateur ou l'hôte. Elle est désormais
+/// encodée et marquée `/v2` par [`crate::secrets`], qui relit et déplace les
+/// anciennes entrées quand elles n'ont qu'une lecture.
 #[must_use]
 pub fn keyring_account_pour(protocole: Protocole, user: &str, host: &str, port: u16) -> String {
     let prefixe = match protocole {
         Protocole::Rdp => "rdp",
         Protocole::Vnc => "vnc",
     };
-    format!("{prefixe}:{}@{}:{}", user.trim(), host.trim(), port)
+    crate::secrets::account_id_bureau(prefixe, user.trim(), host.trim(), port)
 }
 
 /// `~/.config/avash/rdp.yaml`
@@ -269,9 +274,120 @@ mod tests {
 
     #[test]
     fn keyring_account_prefixe_rdp() {
+        // Lisible tel quel dans KWallet ou seahorse, pour révoquer à la main.
         assert_eq!(
             keyring_account("adm", "10.0.0.1", 3389),
-            "rdp:adm@10.0.0.1:3389"
+            "rdp:adm@10.0.0.1:3389/v2"
+        );
+    }
+
+    /// Ticket #178 : `rdp:{user}@{hôte}:{port}` se décodait de plusieurs
+    /// façons, comme l'ancien identifiant SSH du ticket #149. L'utilisateur
+    /// « a@b » sur l'hôte « c » et l'utilisateur « a » sur l'hôte « b@c »
+    /// partageaient `rdp:a@b@c:3389`, donc un mot de passe mémorisé ; une
+    /// adresse IPv6 littérale se confondait avec ses découpages.
+    #[test]
+    fn deux_bureaux_distincts_n_ont_jamais_le_meme_compte() {
+        for p in [Protocole::Rdp, Protocole::Vnc] {
+            let id = |user: &str, host: &str, port: u16| keyring_account_pour(p, user, host, port);
+            assert_ne!(id("a@b", "c", 3389), id("a", "b@c", 3389));
+            assert_ne!(id("a:1", "c", 3389), id("a", "1:c", 3389));
+            assert_ne!(id("u", "h:1", 3389), id("u", "h", 1));
+            assert_ne!(id("a%40b", "c", 3389), id("a@b", "c", 3389));
+            assert_ne!(id("u", "2001:db8::1", 3389), id("u", "2001:db8:", 1));
+            assert_ne!(id("u", "[2001:db8::1]", 3389), id("u", "2001:db8::1", 3389));
+            // Aucun nouvel identifiant n'a la forme `…:<port>` des anciens :
+            // un ancien ne peut jamais être relu comme un nouveau.
+            for compte in [id("adm", "10.0.0.1", 3389), id("", "2001:db8::1", 5900)] {
+                let (_, fin) = compte.rsplit_once(':').unwrap();
+                assert!(fin.parse::<u16>().is_err(), "{compte}");
+            }
+        }
+        // Ni un compte SSH : l'utilisateur SSH « rdp:adm » ne tombe pas sur
+        // le compte RDP « adm », rangé sous le même service du trousseau.
+        assert_ne!(
+            keyring_account("adm", "h", 3389),
+            crate::secrets::account_id("rdp:adm", "h", 3389)
+        );
+        assert_ne!(
+            keyring_account("adm", "h", 3389),
+            keyring_account_pour(Protocole::Vnc, "adm", "h", 3389)
+        );
+    }
+
+    /// Ticket #178 : un mot de passe mémorisé par une version précédente sous
+    /// l'ancien identifiant est retrouvé s'il n'a qu'une lecture, puis déplacé
+    /// sous le nouveau (écrit d'abord, l'ancien oublié ensuite).
+    #[test]
+    fn un_ancien_compte_de_bureau_non_ambigu_migre() {
+        let _g = crate::testutil::temp_home(); // AVASH_TROUSSEAU=memoire
+        for (protocole, user, host, port, ancien) in [
+            (
+                Protocole::Rdp,
+                "adm",
+                "10.0.0.1",
+                3389,
+                "rdp:adm@10.0.0.1:3389",
+            ),
+            (
+                Protocole::Rdp,
+                r"CORP\adm",
+                "2001:db8::1",
+                3389,
+                r"rdp:CORP\adm@2001:db8::1:3389",
+            ),
+            (Protocole::Vnc, "", "10.0.0.9", 5900, "vnc:@10.0.0.9:5900"),
+        ] {
+            crate::secrets::save(ancien, "ancien-secret").unwrap();
+            let compte = keyring_account_pour(protocole, user, host, port);
+            assert_eq!(
+                crate::secrets::load(&compte).as_deref(),
+                Some("ancien-secret"),
+                "{ancien}"
+            );
+            assert!(
+                crate::secrets::load(ancien).is_none(),
+                "ancienne entrée oubliée après migration : {ancien}"
+            );
+            assert_eq!(
+                crate::secrets::load(&compte).as_deref(),
+                Some("ancien-secret"),
+                "nouvelle entrée écrite : {compte}"
+            );
+            // Oublier emporte aussi une ancienne entrée revenue entre-temps,
+            // sans quoi la migration la ferait renaître.
+            crate::secrets::save(ancien, "revenu").unwrap();
+            crate::secrets::forget(&compte).unwrap();
+            assert!(crate::secrets::load(&compte).is_none(), "{compte}");
+            assert!(crate::secrets::load(ancien).is_none(), "{ancien}");
+        }
+    }
+
+    /// Ticket #178 : un ancien identifiant AMBIGU n'est jamais relu, sous
+    /// aucun des bureaux qu'il pourrait désigner : le mot de passe de l'un ne
+    /// doit pas partir vers le serveur de l'autre. Il est redemandé.
+    #[test]
+    fn un_ancien_compte_de_bureau_ambigu_n_est_jamais_relu() {
+        let _g = crate::testutil::temp_home();
+        for p in [Protocole::Rdp, Protocole::Vnc] {
+            let prefixe = if p == Protocole::Rdp { "rdp" } else { "vnc" };
+            let id = |user: &str, host: &str, port: u16| keyring_account_pour(p, user, host, port);
+            crate::secrets::save(&format!("{prefixe}:a@b@c:3389"), "secret-de-qui").unwrap();
+            assert!(crate::secrets::load(&id("a@b", "c", 3389)).is_none());
+            assert!(crate::secrets::load(&id("a", "b@c", 3389)).is_none());
+            crate::secrets::save(&format!("{prefixe}:a:1@c:3389"), "secret-de-qui").unwrap();
+            assert!(crate::secrets::load(&id("a:1", "c", 3389)).is_none());
+        }
+        // Un ancien compte RDP n'est pas relu comme un compte VNC, ni
+        // l'inverse, ni comme un compte SSH.
+        crate::secrets::save("rdp:adm@h:3389", "secret-rdp").unwrap();
+        assert!(
+            crate::secrets::load(&keyring_account_pour(Protocole::Vnc, "adm", "h", 3389)).is_none()
+        );
+        assert!(crate::secrets::load(&crate::secrets::account_id("adm", "h", 3389)).is_none());
+        assert_eq!(
+            crate::secrets::load(&keyring_account("adm", "h", 3389)).as_deref(),
+            Some("secret-rdp")
         );
     }
 
@@ -315,7 +431,7 @@ mod tests {
         let v = RdpHost::new("", "10.0.0.9", 5900, "", 0, 0).en(Protocole::Vnc);
         assert!(v.validate().is_ok());
         assert_eq!(v.name, "10.0.0.9");
-        assert_eq!(v.compte_trousseau(), "vnc:@10.0.0.9:5900");
+        assert_eq!(v.compte_trousseau(), "vnc:@10.0.0.9:5900/v2");
         // Même adresse, même port : un compte RDP et un compte VNC ne se
         // marchent pas dessus dans le trousseau.
         let r = RdpHost::new("", "10.0.0.9", 5900, "", 0, 0);

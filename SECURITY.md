@@ -219,13 +219,18 @@ ancienne entrée n'est relue, puis déplacée sous le nouvel identifiant (écrit
 d'abord, oubliée ensuite), que si elle n'a qu'une lecture possible
 (utilisateur sans `@` ni `:`, hôte sans `@`) ; une entrée ambiguë n'est jamais
 relue, et « oublier le mot de passe » emporte aussi l'ancienne.
-**Limites connues, chacune à traiter dans son propre ticket** : les comptes de
-bureau distant gardent la forme `rdp:user@hôte:port` (et `vnc:…`), ambiguë de
-la même façon (`rdp:a@b@c:3389` désigne aussi bien l'utilisateur « a@b » sur
-« c » que « a » sur « b@c ») ; et sous Windows, le Gestionnaire
-d'identifiants compare peut-être les noms de cible sans tenir compte de la
-casse, auquel cas `Root@srv` et `root@srv` y partageraient une entrée (non
-vérifié).
+**Les comptes de bureau distant suivent la même règle** (ticket #178) :
+`rdp:user@hôte:port/v2` et `vnc:…/v2`, encodés de la même façon. L'ancienne
+forme `rdp:user@hôte:port` était ambiguë elle aussi (`rdp:a@b@c:3389` désignait
+aussi bien l'utilisateur « a@b » sur « c » que « a » sur « b@c »). Une ancienne
+entrée n'est relue et déplacée que si elle n'a qu'une lecture ; un compte RDP
+en `utilisateur@domaine` est donc redemandé une fois, et son ancienne entrée
+reste dans le trousseau jusqu'à ce que vous la retiriez à la main. Le `:` nu
+du préfixe ne peut pas venir d'un compte SSH, dont le `:` est encodé.
+**Limite connue, à traiter dans son propre ticket** : sous Windows, le
+Gestionnaire d'identifiants compare peut-être les noms de cible sans tenir
+compte de la casse, auquel cas `Root@srv` et `root@srv` y partageraient une
+entrée (non vérifié).
 Les mots de passe que vous **tapez** dans un terminal entrent dans le journal
 des sessions, chiffrés (voir « Le journal des sessions » plus bas).
 
