@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { $, RdpHostT } from "./etat";
-import { loadHosts, openManualSession, openSerie } from "./main";
+import { loadHosts, openDoom, openManualSession, openSerie } from "./main";
 import { choisirDossierPartage, openRdp } from "./rdp";
 import { askConfirm } from "./dialogues";
 import { isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
@@ -223,6 +223,13 @@ export async function manualSubmit(ev: Event) {
     return;
   }
   const target = manualReadForm();
+  // L'hôte « doom », sans port : un onglet local, aucune connexion (voir
+  // `openDoom`). Une vraie machine de ce nom se joint en donnant son port.
+  if (target.addr.toLowerCase() === "doom" && target.port === null) {
+    manualClose();
+    await openDoom().catch(() => {});
+    return;
+  }
   // Un identifiant glissé dans l'adresse ou l'utilisateur ne part nulle part
   // (#189, relecture adverse).
   const defaut = defautCibleDirecte(target.addr, target.user);

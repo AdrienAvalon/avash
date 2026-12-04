@@ -109,7 +109,7 @@ fermeture). Un fichier qui veut un autre mode simulé le déclare dans
 du journal des sessions) ; le harnais relance alors le pilote avec cet
 environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
-## Couverture (103 scénarios, 42 fichiers)
+## Couverture (105 scénarios, 43 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -155,6 +155,7 @@ environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 | `vue-partagee.spec.js` | **vue partagée** : `Ctrl+Maj+E` met deux sessions SSH côte à côte (deux volets, largeurs voisines), fermer l'une referme le partage |
 | `serie.spec.js`       | **port série** sur un pseudo-terminal `socat` qui renvoie ce qu'il reçoit : connexion directe en mode Série, session live, écho reçu par `pty-output` (Linux) |
 | `visuel.spec.js`      | **régression visuelle** : accueil sur les deux thèmes, palette, modale, contre `visuel/reference` (`VISUEL=1`, Linux) |
+| `hote-local.spec.js` | **hôte local de la connexion directe** : un onglet de terminal sans aucune connexion, qui rend des images, suit le clavier et se ferme comme un autre |
 
 Chaque fichier de tests repart de l'état semé (`beforeSession` remet le bac à sable à zéro).
 Serveurs locaux : chaque spec RDP démarre son propre serveur de test (aucun couplage) ;

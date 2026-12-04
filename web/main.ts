@@ -898,6 +898,58 @@ export async function openSerie(cible: { chemin: string; vitesse: number }) {
   await connecter();
 }
 
+/**
+ * L'hôte « doom » de la connexion directe : un onglet de terminal sans aucune
+ * connexion. Le moteur tourne dans un worker de la page (voir doom-hote.ts),
+ * rien ne passe par le cœur : ni PTY, ni journal de session, ni SFTP.
+ */
+export async function openDoom() {
+  await ensureFontLoaded();
+  const { id, term, session } = await newSessionShell("doom");
+  // Mêmes exclusions qu'un port série : pas de SFTP, pas de sonde, pas de
+  // relevé de commandes. Et le clavier ne part pas au cœur, qui ne connaît
+  // pas cet onglet.
+  session.serie = true;
+  session.ecrire = () => {};
+  sftpSyncButton();
+  // Des cellules sans interligne : les deux pixels d'une cellule (demi-bloc)
+  // ont alors la même hauteur, l'image n'est pas rayée.
+  term.options.lineHeight = 1;
+  session.fit.fit();
+  let arreter: (() => void) | null = null;
+  session.aLaFermeture = () => arreter?.();
+  const lancer = async () => {
+    session.closed = false;
+    setSessionState(id, "connecting");
+    term.write(`\x1b[90m${nettoyerPourTerminal(tTexte("connexion-a", { cible: "doom" }))}\x1b[0m\r\n`);
+    const { lancerDoom } = await import("./doom-hote");
+    try {
+      arreter = await lancerDoom({
+        term,
+        vraies: state.rendu === "webgl",
+        visible: () => !document.hidden && !!term.element && term.element.offsetParent !== null,
+        couvert: calqueOuvert,
+        surFin: () => {
+          arreter = null;
+          markClosed(session, `── ${t("session-terminee-minuscule")} ──`);
+        },
+      });
+    } catch (e) {
+      // Une fin de partie pendant le chargement est déjà écrite par `surFin`.
+      if (!session.closed) markClosed(session, "⚠️ " + tTexte("echec-connexion", { e: String(e) }));
+      return;
+    }
+    // L'onglet a pu être fermé pendant le chargement.
+    if (!state.sessions.has(id)) {
+      arreter();
+      return;
+    }
+    setSessionState(id, "live");
+  };
+  session.reconnect = lancer;
+  await lancer();
+}
+
 /** Marqueur pose par le backend quand seul le mot de passe manque. */
 /** Ouvre une session sur un hote declare dans ~/.ssh/config. */
 export async function openSession(h: Host) {
@@ -1165,6 +1217,7 @@ export function closeSession(id: number) {
   const s = state.sessions.get(id);
   if (!s) return;
   surFermeture({ kind: "ssh", id });
+  s.aLaFermeture?.();
   invoke("pty_close", { id }).catch(() => {});
   // Le conteneur se retient AVANT de disposer du terminal : après, xterm a
   // détaché son élément et `parentElement` ne mène plus nulle part ; chaque

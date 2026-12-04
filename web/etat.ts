@@ -65,6 +65,9 @@ export type Session = {
    *  que l'application injecte elle-même (mot de passe), pour le journal de
    *  session ; aucun chemin du front n'en injecte aujourd'hui. */
   ecrire: (data: string, secret?: boolean) => void;
+  /** Ce que l'onglet doit arrêter de son côté quand il se ferme : un onglet
+   *  sans connexion au cœur n'a pas de `pty_close` pour le faire. */
+  aLaFermeture?: () => void;
 };
 
 /**

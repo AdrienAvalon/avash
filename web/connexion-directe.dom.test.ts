@@ -12,6 +12,7 @@ import { t } from "./i18n";
 const invoke = vi.hoisted(() => vi.fn());
 const openManualSession = vi.hoisted(() => vi.fn());
 const askConfirm = vi.hoisted(() => vi.fn());
+const openDoom = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 // Les modules testés câblent des écouteurs sur ./main et ./rdp à l'import ;
@@ -19,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("./main", () => ({
   loadHosts: vi.fn(),
   openManualSession,
+  openDoom,
   openSerie: vi.fn(),
 }));
 vi.mock("./rdp", () => ({
@@ -283,5 +285,48 @@ describe("connexion directe : pas d'identifiant dans l'adresse (#189, relecture)
     await manualSubmit(new Event("submit"));
     expect(document.getElementById("m-error")!.textContent).toBe(t("cd-adresse-sans-identifiant"));
     expect(openManualSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("connexion directe : hôte local « doom »", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    openDoom.mockReset();
+    openDoom.mockResolvedValue(undefined);
+    monterDom();
+  });
+
+  const remplir = (addr: string, port = "") => {
+    (document.getElementById("m-addr") as HTMLInputElement).value = addr;
+    (document.getElementById("m-port") as HTMLInputElement).value = port;
+    (document.getElementById("m-user") as HTMLInputElement).value = "marine";
+  };
+
+  it("sans port, ouvre l'onglet local et ne se connecte nulle part", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    remplir("Doom");
+    await manualSubmit(new Event("submit"));
+    expect(openDoom).toHaveBeenCalledTimes(1);
+    expect(openManualSession).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("avec un port, vise une vraie machine de ce nom", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockResolvedValue(undefined);
+    remplir("doom", "22");
+    await manualSubmit(new Event("submit"));
+    expect(openDoom).not.toHaveBeenCalled();
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("ne prend pas un nom voisin pour lui", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockResolvedValue(undefined);
+    remplir("doom.example.org");
+    await manualSubmit(new Event("submit"));
+    expect(openDoom).not.toHaveBeenCalled();
+    expect(openManualSession).toHaveBeenCalledTimes(1);
   });
 });
