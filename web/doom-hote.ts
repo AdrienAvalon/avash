@@ -8,6 +8,10 @@ import type { VersPage, VersWorker } from "./doom-worker";
 
 export type OngletDoom = {
   term: Terminal;
+  /** Le terminal est-il dessiné par la page (rendu DOM) ? L'image est alors
+   *  peinte sur un canevas posé dessus : y réécrire des milliers de cellules
+   *  colorées prend environ 100 ms par image. */
+  peindre: boolean;
   /** L'onglet est-il sous les yeux ? Sinon la partie se fige. */
   visible: () => boolean;
   /** Une fenêtre de l'application couvre-t-elle le terminal ? */
@@ -58,6 +62,32 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
     const l = ecran?.clientWidth ?? 0, h = ecran?.clientHeight ?? 0;
     return l > 0 && h > 0 ? h / term.rows / (l / term.cols) : 2;
   };
+  // Le canevas du mode peint : même grille que le texte, un pixel par
+  // demi-cellule, agrandi sans lissage.
+  const ecran = el?.querySelector<HTMLElement>(".xterm-screen") ?? null;
+  let toile: HTMLCanvasElement | null = null;
+  const peindre = (m: Extract<VersPage, { t: "pixels" }>) => {
+    if (!ecran) return;
+    if (!toile) {
+      toile = document.createElement("canvas");
+      toile.className = "doom-toile";
+      toile.style.position = "absolute";
+      toile.style.pointerEvents = "none";
+      toile.style.imageRendering = "pixelated";
+      toile.style.zIndex = "5";
+      ecran.appendChild(toile);
+    }
+    if (toile.width !== m.l || toile.height !== m.h * 2) {
+      toile.width = m.l;
+      toile.height = m.h * 2;
+    }
+    const lc = ecran.clientWidth / term.cols, hc = ecran.clientHeight / term.rows;
+    toile.style.left = `${(m.x0 - 1) * lc}px`;
+    toile.style.top = `${(m.y0 - 1) * hc}px`;
+    toile.style.width = `${m.l * lc}px`;
+    toile.style.height = `${m.h * hc}px`;
+    toile.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(m.data), m.l, m.h * 2), 0, 0);
+  };
   el?.addEventListener("keydown", surTouche, true);
   el?.addEventListener("keyup", surTouche, true);
   el?.addEventListener("focusout", relacher);
@@ -68,6 +98,7 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
     arrete = true;
     clearTimeout(veille);
     worker.terminate();
+    toile?.remove();
     taille.dispose();
     el?.removeEventListener("keydown", surTouche, true);
     el?.removeEventListener("keyup", surTouche, true);
@@ -90,6 +121,11 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
         // aucun texte à lire dans la page.
         if (el) el.dataset.images = String(++images);
         term.write(m.s, accuser);
+      } else if (m.t === "pixels") {
+        if (el) el.dataset.images = String(++images);
+        peindre(m);
+        // L'accusé part une fois l'image à l'écran, pas avant.
+        requestAnimationFrame(accuser);
       } else {
         arreter();
         term.write("\x1b[0m\x1b[?1049l\x1b[?25h");
@@ -97,7 +133,7 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
         echec(new Error("doom"));
       }
     };
-    envoyer({ t: "init", wad, cols: term.cols, rows: term.rows, rapport: rapport() }, [wad]);
+    envoyer({ t: "init", wad, cols: term.cols, rows: term.rows, rapport: rapport(), pixels: o.peindre }, [wad]);
   });
   return arreter;
 }

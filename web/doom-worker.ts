@@ -1,20 +1,26 @@
 // Hôte « doom » : le moteur tourne ici, dans un worker. Il n'a ni page, ni
 // pont vers le cœur d'Avash (`invoke` n'existe pas dans un worker), ni
 // fichiers : son disque est en mémoire et disparaît avec lui. Il reçoit les
-// touches et rend du texte de terminal (voir doom-rendu.ts).
+// touches et rend du texte de terminal, ou les mêmes cellules en pixels quand
+// l'hôte les peint lui-même (voir doom-rendu.ts).
 import creerDoom, { type MoteurDoom } from "./doom/moteur.js";
 import { DEPLACEMENT } from "./doom-touches";
-import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage, type EtatRendu } from "./doom-rendu";
+import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage, rendrePixels, type EtatRendu } from "./doom-rendu";
 
 export type VersWorker =
-  | { t: "init"; wad: ArrayBuffer; cols: number; rows: number; rapport: number }
+  | { t: "init"; wad: ArrayBuffer; cols: number; rows: number; rapport: number; pixels: boolean }
   | { t: "touche"; enfoncee: boolean; code: number }
   | { t: "taille"; cols: number; rows: number; rapport: number }
   | { t: "recu" };
-export type VersPage = { t: "pret" } | { t: "image"; s: string } | { t: "fin"; propre: boolean };
+export type VersPage =
+  | { t: "pret" }
+  | { t: "image"; s: string }
+  /** L'image en pixels (`l` x `2 h`), et sa place dans le terminal, en cellules. */
+  | { t: "pixels"; data: ArrayBuffer; l: number; h: number; x0: number; y0: number }
+  | { t: "fin"; propre: boolean };
 
 const porte = self as unknown as {
-  postMessage(m: VersPage): void;
+  postMessage(m: VersPage, transfert?: Transferable[]): void;
   onmessage: ((e: MessageEvent<VersWorker>) => void) | null;
 };
 
@@ -26,6 +32,7 @@ const GEL_MS = 400;
 
 let moteur: MoteurDoom | null = null;
 let etat: EtatRendu = creerEtatRendu(80, 24);
+let pixels = false;
 let attente = false;
 let dernierEnvoi = 0;
 let horloge = 0;
@@ -58,11 +65,24 @@ function tour() {
       }
       if (!attente) {
         const p = moteur._avash_ecran() >> 2;
-        const s = rendreImage(moteur.HEAPU32.subarray(p, p + LARGEUR * HAUTEUR), etat);
-        if (s !== "") {
+        const ecran = moteur.HEAPU32.subarray(p, p + LARGEUR * HAUTEUR);
+        let envoye = false;
+        if (pixels) {
+          const data = rendrePixels(ecran, etat)?.buffer;
+          if (data) {
+            porte.postMessage({ t: "pixels", data, l: etat.l, h: etat.h, x0: etat.x0, y0: etat.y0 }, [data]);
+            envoye = true;
+          }
+        } else {
+          const s = rendreImage(ecran, etat);
+          if (s !== "") {
+            porte.postMessage({ t: "image", s });
+            envoye = true;
+          }
+        }
+        if (envoye) {
           attente = true;
           dernierEnvoi = maintenant;
-          porte.postMessage({ t: "image", s });
         }
       }
     }
@@ -74,6 +94,7 @@ function tour() {
 porte.onmessage = (ev) => {
   const m = ev.data;
   if (m.t === "init") {
+    pixels = m.pixels;
     etat = creerEtatRendu(m.cols, m.rows, m.rapport);
     void creerDoom({ print: () => {}, printErr: () => {} }).then((mot) => {
       try {
