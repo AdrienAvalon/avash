@@ -676,9 +676,13 @@ describe("Générer une doc : matrice des shells", () => {
       await executer("ls -la");
       await executer("seq 30", "30");
       const juste = marqueur("juste");
-      await executer(`ehco ${juste}`);
-      await executer(`echo ${juste}`, juste);
-      await executer("false");
+      // De quoi comprendre, si la commande juste sort de la doc client :
+      // la sortie brute depuis la faute, et ce que chaque ligne a attendu.
+      const avantLaFaute = await browser.execute(() => (window.__sortiePty ?? "").length);
+      const attentes = { faute: await executer(`ehco ${juste}`) };
+      attentes.juste = await executer(`echo ${juste}`, juste);
+      attentes.echec = await executer("false");
+      const brutDeLaFaute = String(await browser.execute((d) => (window.__sortiePty ?? "").slice(d), avantLaFaute));
 
       const temoin = marqueur("Temoin-Mdp");
       const avantInvite = await browser.execute(() => (window.__sortiePty ?? "").length);
@@ -741,7 +745,13 @@ describe("Générer une doc : matrice des shells", () => {
       const codeDeLaFaute = /```sh\nehco [^\n]*\n```\n/.test(ferme.procedure)
         && ferme.procedure.includes("code de retour 127");
       if (codeDeLaFaute) expect(client).not.toContain(`ehco ${juste}`);
-      expect(client).toContain(`echo ${juste}`);
+      if (!client.includes(`echo ${juste}`)) {
+        // Vu une fois sous fish 3 (exécuteur de GitHub, 5 décembre 2026) :
+        // la procédure a la commande, la doc client la compte parmi les
+        // étapes « qui touchent un secret ». Non rejoué en local : l'échec
+        // porte ses pièces.
+        throw new Error(`${shell} : « echo ${juste} » absente de la doc client\nattentes (ms) : ${JSON.stringify(attentes)}\nsortie brute depuis la faute : ${JSON.stringify(brutDeLaFaute)}\n${client}`);
+      }
       expect(client).not.toContain("](images/timbre");
       for (const f of fichiersSous(DOCUMENTS).filter((x) => x.chemin.includes("-client"))) expect(f.contenu).not.toContain(temoin);
     });
