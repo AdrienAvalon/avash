@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.6] - 2026-12-05
+
 ### Sécurité
 
 - **Trousseau : deux bureaux distants distincts n'ont plus jamais le même
