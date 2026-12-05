@@ -7,6 +7,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- Bureau distant : les fichiers reçus par le presse-papiers s'écrivent
+  désormais par rapport au dossier du lot ouvert une fois pour toutes, et
+  plus par leur chemin. Un lien glissé à la place du dossier ou d'un
+  sous-dossier pendant la réception ne peut plus faire écrire ailleurs
+  (#206).
+
 ## [0.18.7] - 2026-12-05
 
 ### Modifié

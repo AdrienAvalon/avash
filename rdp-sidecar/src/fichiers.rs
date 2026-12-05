@@ -19,12 +19,14 @@
 
 use crate::verrou::Verrou as _;
 use anyhow::{Context, Result};
+use cap_std::fs::Dir;
 use ironrdp::cliprdr::pdu::{
     ClipboardFileAttributes, FileContentsFlags, FileContentsRequest, FileContentsResponse,
     FileDescriptor,
 };
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 /// Taille d'un morceau demandé au distant. Un mégaoctet : assez pour que la
@@ -363,8 +365,13 @@ pub(crate) async fn demande_de_reception(
             dossier.display()
         ));
     }
-    Ok(Reception::nouvelle(
+    // Le dossier est ouvert une fois, ici ; tout s'écrit ensuite par rapport
+    // à ce descripteur (#206).
+    let racine = ouvrir_racine(&dossier)
+        .map_err(|e| format!("{} : ouverture refusée ({e})", dossier.display()))?;
+    Ok(Reception::sur(
         dossier,
+        racine,
         distants.liste.clone(),
         distants.data_id,
         premier_flux,
@@ -429,15 +436,18 @@ fn composant_sur(c: &str) -> bool {
     )
 }
 
-/// Chemin local d'un fichier reçu : sous `dossier`, avec son chemin relatif.
-/// Un nom qui existe déjà prend un suffixe « (2) », « (3) »… plutôt que
-/// d'écraser : le poste garde ce qu'il avait.
+/// Chemin d'un fichier reçu, **relatif au dossier du lot** : son chemin
+/// relatif annoncé puis son nom. Un nom qui existe déjà prend un suffixe
+/// « (2) », « (3) »… plutôt que d'écraser : le poste garde ce qu'il avait.
 ///
 /// Chaque composant (parties du chemin relatif et nom) doit être sûr
 /// ([`composant_sur`]) ; sinon `None`, et l'appelant écarte le fichier avec une
 /// entrée dans `erreurs` plutôt que d'écrire hors du dossier.
-fn chemin_local(dossier: &Path, d: &FileDescriptor) -> Option<PathBuf> {
-    let mut p = dossier.to_path_buf();
+///
+/// Le chemin rendu ne porte ni racine ni `..` : il ne se résout que par
+/// rapport au descripteur du dossier du lot ([`ouvrir_racine`], #206).
+fn chemin_local(d: &FileDescriptor) -> Option<PathBuf> {
+    let mut p = PathBuf::new();
     if let Some(rel) = d.relative_path.as_deref().filter(|r| !r.is_empty()) {
         // Découpe sur `/` et `\` : IronRDP joint avec `\`, mais un composant
         // piégé pourrait porter l'autre séparateur (défense en profondeur).
@@ -455,25 +465,91 @@ fn chemin_local(dossier: &Path, d: &FileDescriptor) -> Option<PathBuf> {
         return None;
     }
     p.push(&d.name);
-    // Défense en profondeur : après le join, la cible reste sous le dossier de
-    // réception (les composants validés le garantissent déjà). Cette vérité
-    // n'est que lexicale : c'est [`creer_sous`] qui empêche un lien symbolique
-    // préexistant de faire sortir la destination du dossier.
-    p.starts_with(dossier).then_some(p)
+    // Défense en profondeur : après le join, le chemin n'est fait que de
+    // composants ordinaires (les composants validés le garantissent déjà).
+    p.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then_some(p)
 }
 
-/// Un nom déjà pris sur le disque, lien symbolique compris (même pendouillant).
+/// Ouvre le dossier du lot une fois pour toutes : toute écriture de la
+/// réception se fait ensuite par rapport à ce descripteur (`openat`,
+/// `mkdirat`, `linkat` sous Unix, poignée sous Windows, par `cap-std`), jamais
+/// par chemin absolu.
+///
+/// Ticket #206, suite de #168 : les contrôles de propriété se faisaient sur le
+/// chemin, et les écritures repassaient par ce même chemin. Un composant
+/// échangé contre un lien entre le contrôle et l'écriture aurait fait écrire
+/// ailleurs. Avec le descripteur, l'échange est sans effet par construction :
+/// ce qui a été ouvert reste ce qui est écrit, et `cap-std` refuse toute
+/// résolution qui sortirait du dossier.
+///
+/// Sous Unix, l'ouverture porte `O_DIRECTORY | O_NOFOLLOW` : un lien posé à la
+/// place du dossier fait échouer l'ouverture au lieu d'être suivi. Le contrôle
+/// de propriété ([`a_nous_seul`]) se refait ensuite sur le descripteur ouvert,
+/// pas sur le nom.
+fn ouvrir_racine(dossier: &Path) -> std::io::Result<Dir> {
+    #[cfg(unix)]
+    let racine = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(dossier)?;
+        Dir::from_std_file(f)
+    };
+    #[cfg(not(unix))]
+    let racine = Dir::open_ambient_dir(dossier, cap_std::ambient_authority())?;
+    let m = racine.dir_metadata()?;
+    if !m.is_dir() || !racine_a_nous_seul(&m) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "le dossier ouvert n'est pas à toi seul",
+        ));
+    }
+    Ok(racine)
+}
+
+/// [`a_nous_seul`], lu sur le descripteur ouvert du dossier du lot.
+#[cfg(unix)]
+fn racine_a_nous_seul(m: &cap_std::fs::Metadata) -> bool {
+    use cap_std::fs::MetadataExt as _;
+    // SAFETY: geteuid n'a ni argument ni précondition et ne peut pas échouer.
+    let moi = unsafe { libc::geteuid() };
+    m.uid() == moi && m.mode() & 0o022 == 0
+}
+
+#[cfg(not(unix))]
+fn racine_a_nous_seul(_m: &cap_std::fs::Metadata) -> bool {
+    true
+}
+
+/// Joue `f` sur le dossier du lot hors du fil asynchrone : les appels de
+/// `cap-std` sont bloquants, et un dossier de réception peut vivre sur un
+/// disque lent ou un partage réseau.
+async fn sur_racine<T, F>(racine: &Arc<Dir>, f: F) -> std::io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Dir) -> T + Send + 'static,
+{
+    let racine = Arc::clone(racine);
+    tokio::task::spawn_blocking(move || f(&racine))
+        .await
+        .map_err(std::io::Error::other)
+}
+
+/// Un nom déjà pris sous `racine`, lien symbolique compris (même pendouillant).
 ///
 /// Trouvé par l'audit du 9 septembre 2026 : `exists()` suit les liens, donc un
 /// lien dont la cible manque passait pour un nom libre et la création d'un
 /// fichier vide écrivait au bout du lien, hors du dossier de réception.
-fn occupe(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok()
+fn occupe(racine: &Dir, p: &Path) -> bool {
+    racine.symlink_metadata(p).is_ok()
 }
 
-/// Crée sous `dossier` chaque composant manquant de `chemin` sans jamais suivre
-/// un lien : un composant qui existe déjà mais n'est pas un vrai dossier (lien
-/// symbolique en tête) fait échouer la préparation.
+/// Crée sous `racine` chaque composant manquant de `chemin` (relatif) sans
+/// jamais suivre un lien : un composant qui existe déjà mais n'est pas un vrai
+/// dossier (lien symbolique en tête) fait échouer la préparation.
 ///
 /// Trouvé par l'audit du 9 septembre 2026 : `create_dir_all` traverse sans
 /// broncher un sous-dossier qui est en réalité un lien, si bien qu'un
@@ -481,24 +557,15 @@ fn occupe(p: &Path) -> bool {
 /// l'utilisateur lui-même laissait un serveur annonçant `relative_path =
 /// "partage"` écrire où pointe le lien. Le module RDPDR voisin
 /// (`disque.rs::resoudre`) se défendait déjà ainsi ; la réception CLIPRDR non.
-async fn creer_sous(dossier: &Path, chemin: &Path) -> Result<()> {
-    // Le dossier de réception vient du poste (défaut ou choix de l'utilisateur),
-    // pas du distant : on le crée d'un bloc s'il manque, comme le faisait le
-    // `create_dir_all` d'avant. Seuls les composants annoncés par le serveur
-    // descendent ensuite un à un.
-    tokio::fs::create_dir_all(dossier)
-        .await
-        .with_context(|| format!("création de {}", dossier.display()))?;
-    let reste = chemin.strip_prefix(dossier).map_err(|_| {
-        anyhow::anyhow!(
-            "{} n'est pas sous le dossier de réception",
-            chemin.display()
-        )
-    })?;
-    let mut courant = dossier.to_path_buf();
-    for c in reste.components() {
+///
+/// Depuis #206, ce refus du lien n'est plus la seule barrière : un composant
+/// échangé contre un lien après ce contrôle ne ferait pas sortir l'écriture du
+/// dossier, la résolution se faisant par rapport au descripteur.
+fn creer_sous(racine: &Dir, chemin: &Path) -> Result<()> {
+    let mut courant = PathBuf::new();
+    for c in chemin.components() {
         courant.push(c);
-        match tokio::fs::symlink_metadata(&courant).await {
+        match racine.symlink_metadata(&courant) {
             Ok(m) if m.is_dir() => continue,
             Ok(m) if m.is_symlink() => {
                 anyhow::bail!("{} est un lien symbolique", courant.display())
@@ -507,14 +574,12 @@ async fn creer_sous(dossier: &Path, chemin: &Path) -> Result<()> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("lecture de {}", courant.display())),
         }
-        match creer_dossier_prive(&courant).await {
+        match creer_dossier_prive(racine, &courant) {
             Ok(()) => {}
             // Course avec un autre écrivain : on repasse par la même règle,
             // c'est le lien qu'on refuse, pas la simultanéité.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let vrai_dossier = tokio::fs::symlink_metadata(&courant)
-                    .await
-                    .is_ok_and(|m| m.is_dir());
+                let vrai_dossier = racine.symlink_metadata(&courant).is_ok_and(|m| m.is_dir());
                 if !vrai_dossier {
                     anyhow::bail!("{} n'est pas un dossier", courant.display());
                 }
@@ -525,8 +590,8 @@ async fn creer_sous(dossier: &Path, chemin: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sans_collision(p: &Path) -> PathBuf {
-    if !occupe(p) {
+fn sans_collision(racine: &Dir, p: &Path) -> PathBuf {
+    if !occupe(racine, p) {
         return p.to_path_buf();
     }
     let tige = p
@@ -539,7 +604,7 @@ fn sans_collision(p: &Path) -> PathBuf {
         .unwrap_or_default();
     for n in 2..10_000u32 {
         let candidat = p.with_file_name(format!("{tige} ({n}){ext}"));
-        if !occupe(&candidat) {
+        if !occupe(racine, &candidat) {
             return candidat;
         }
     }
@@ -548,11 +613,12 @@ fn sans_collision(p: &Path) -> PathBuf {
 
 /// Ouvre un fichier de travail neuf sans jamais tronquer un fichier existant :
 /// `create_new` sur `base`, puis sur des noms dérivés « (2) », « (3) »… tant
-/// qu'un fichier occupe le nom. Rend le chemin retenu et le fichier ouvert.
+/// qu'un fichier occupe le nom. Rend le chemin retenu (relatif à `racine`) et
+/// le fichier ouvert.
 ///
 /// Trouvé par l'audit du 7 septembre 2026 : voir l'appelant. `create_new` ferme
 /// aussi la course entre le test d'existence et l'ouverture.
-async fn ouvrir_travail(base: &Path) -> std::io::Result<(PathBuf, tokio::fs::File)> {
+fn ouvrir_travail(racine: &Dir, base: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     let tige = base
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -560,8 +626,8 @@ async fn ouvrir_travail(base: &Path) -> std::io::Result<(PathBuf, tokio::fs::Fil
     let mut chemin = base.to_path_buf();
     let mut n = 2u32;
     loop {
-        match ouvrir_neuf_prive().open(&chemin).await {
-            Ok(f) => return Ok((chemin, f)),
+        match racine.open_with(&chemin, &ouvrir_neuf_prive()) {
+            Ok(f) => return Ok((chemin, f.into_std())),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => {
                 chemin = base.with_file_name(format!("{tige} ({n}).part"));
                 n += 1;
@@ -595,7 +661,10 @@ struct EnCours {
 /// L'état d'une réception : les fichiers annoncés, celui qu'on reçoit, ce qui
 /// a été écrit. Produit les requêtes à envoyer, consomme les réponses.
 pub(crate) struct Reception {
+    /// Le chemin du dossier du lot, pour l'affichage seulement.
     dossier: PathBuf,
+    /// Le dossier du lot, ouvert : toutes les écritures s'y rapportent.
+    racine: Arc<Dir>,
     fichiers: Vec<FileDescriptor>,
     data_id: Option<u32>,
     prochain: usize,
@@ -618,8 +687,23 @@ pub(crate) struct Progression {
 }
 
 impl Reception {
+    /// Réception dans `dossier`, ouvert pour l'occasion : raccourci des tests,
+    /// la session passe par [`demande_de_reception`].
+    #[cfg(test)]
     pub(crate) fn nouvelle(
         dossier: PathBuf,
+        fichiers: Vec<FileDescriptor>,
+        data_id: Option<u32>,
+        premier_flux: u32,
+    ) -> Self {
+        std::fs::create_dir_all(&dossier).unwrap();
+        let racine = ouvrir_racine(&dossier).unwrap();
+        Self::sur(dossier, racine, fichiers, data_id, premier_flux)
+    }
+
+    pub(crate) fn sur(
+        dossier: PathBuf,
+        racine: Dir,
         fichiers: Vec<FileDescriptor>,
         data_id: Option<u32>,
         premier_flux: u32,
@@ -632,6 +716,7 @@ impl Reception {
             .fold(0u64, u64::saturating_add);
         Self {
             dossier,
+            racine: Arc::new(racine),
             fichiers,
             data_id,
             prochain: 0,
@@ -685,7 +770,7 @@ impl Reception {
             let index = self.prochain;
             self.prochain += 1;
             let d = self.fichiers[index].clone();
-            let Some(cible) = chemin_local(&self.dossier, &d) else {
+            let Some(cible) = chemin_local(&d) else {
                 // Nom refusé (préfixe de disque, séparateur, périphérique
                 // réservé, caractère trompeur) : on n'écrit rien et on signale
                 // le fichier.
@@ -695,7 +780,8 @@ impl Reception {
                 continue;
             };
             if est_dossier(&d) {
-                if let Err(e) = creer_sous(&self.dossier, &cible).await {
+                let fait = sur_racine(&self.racine, move |r| creer_sous(r, &cible)).await;
+                if let Err(e) = fait.map_err(anyhow::Error::from).and_then(|r| r) {
                     self.erreurs.push(format!("{} : {e}", chemin_relatif(&d)));
                 }
                 self.termines += 1;
@@ -719,24 +805,37 @@ impl Reception {
         d: &FileDescriptor,
         cible: PathBuf,
     ) -> Result<Option<Vec<FileContentsRequest>>> {
-        if let Some(parent) = cible.parent() {
-            creer_sous(&self.dossier, parent).await?;
-        }
-        let cible = sans_collision(&cible);
+        let vide = d.file_size == Some(0);
+        // Dossiers parents, nom libre et fichier de travail d'un seul tenant,
+        // par rapport au descripteur du dossier du lot (#206).
+        let prepare = sur_racine(&self.racine, move |r| -> Result<_> {
+            if let Some(parent) = cible.parent() {
+                creer_sous(r, parent)?;
+            }
+            let cible = sans_collision(r, &cible);
+            if vide {
+                creer_vide(r, &cible)?;
+                return Ok(None);
+            }
+            let mut base = cible.as_os_str().to_owned();
+            base.push(".part");
+            let base = PathBuf::from(base);
+            let (partiel, fichier) = ouvrir_travail(r, &base)
+                .with_context(|| format!("création de {}", base.display()))?;
+            Ok(Some((cible, partiel, fichier)))
+        })
+        .await??;
         // On distingue `Some(0)` (le distant affirme un fichier vide, on le
         // crée tel quel) de `None` (FD_FILESIZE absent : la taille est inconnue,
         // MS-RDPECLIP 2.2.5.2.3.1). Trouvé par l'audit du 7 septembre 2026 :
         // `file_size.unwrap_or(0)` confondait les deux, si bien qu'un serveur
         // qui n'annonce pas la taille faisait recevoir des fichiers de 0 octet
         // comptés « réussis » (bilan « 0 erreur »). Pour `None`, on demande
-        // d'abord la taille par FILECONTENTS_SIZE (plus bas).
-        if d.file_size == Some(0) {
-            creer_vide(&cible).await?;
+        // d'abord la taille par FILECONTENTS_SIZE (plus bas). Le fichier vide
+        // est créé dans `prepare`, qui rend alors `None`.
+        let Some((cible, partiel, fichier)) = prepare else {
             return Ok(None);
-        }
-        let mut base = cible.as_os_str().to_owned();
-        base.push(".part");
-        let base = PathBuf::from(base);
+        };
         // Fichier de travail : on n'utilise pas `File::create`, qui tronque un
         // fichier existant. Trouvé par l'audit du 7 septembre 2026 : le nom de
         // la cible vient du serveur et le dossier par défaut est celui des
@@ -746,13 +845,10 @@ impl Reception {
         // de données, promesse « sans écraser » de SECURITY.md). On ouvre en
         // `create_new` (jamais de troncature) et, si le « .part » est déjà pris,
         // on se replie sur un nom de travail dérivé.
-        let (partiel, fichier) = ouvrir_travail(&base)
-            .await
-            .with_context(|| format!("création de {}", base.display()))?;
         self.en_cours = Some(EnCours {
             index,
-            fichier,
-            partiel: Partiel::nouveau(partiel),
+            fichier: tokio::fs::File::from_std(fichier),
+            partiel: Partiel::nouveau(Arc::clone(&self.racine), partiel),
             cible,
             taille: d.file_size.unwrap_or(0),
             demande: 0,
@@ -957,8 +1053,10 @@ impl Reception {
         let fin = async {
             e.fichier.flush().await.context("vidage")?;
             drop(e.fichier);
-            promouvoir(&e.partiel.chemin, &e.cible)
+            let (partiel, cible) = (e.partiel.chemin.clone(), e.cible.clone());
+            sur_racine(&self.racine, move |r| promouvoir(r, &partiel, &cible))
                 .await
+                .and_then(|r| r)
                 .with_context(|| format!("promotion vers {}", e.cible.display()))
         }
         .await;
@@ -1026,35 +1124,46 @@ pub(crate) fn octets_annonces(liste: &[FileDescriptor]) -> u64 {
 /// là) et, sous Unix, en 0600. Relecture adverse du 2 décembre 2026, tour 1 :
 /// les fichiers naissaient avec les droits du masque, lisibles par tous les
 /// comptes du poste.
-fn ouvrir_neuf_prive() -> tokio::fs::OpenOptions {
-    let mut o = tokio::fs::OpenOptions::new();
+fn ouvrir_neuf_prive() -> cap_std::fs::OpenOptions {
+    let mut o = cap_std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
-    o.mode(0o600);
+    {
+        use cap_std::fs::OpenOptionsExt as _;
+        o.mode(0o600);
+    }
     o
 }
 
-/// Crée le dossier `chemin` (sans ses parents) en 0700 sous Unix, pour la
-/// même raison que [`ouvrir_neuf_prive`].
-async fn creer_dossier_prive(chemin: &Path) -> std::io::Result<()> {
-    let mut b = tokio::fs::DirBuilder::new();
+/// Crée le dossier `chemin` (sans ses parents) sous `racine`, en 0700 sous
+/// Unix, pour la même raison que [`ouvrir_neuf_prive`].
+fn creer_dossier_prive(racine: &Dir, chemin: &Path) -> std::io::Result<()> {
+    #[cfg_attr(
+        not(unix),
+        expect(unused_mut, reason = "le mode ne se pose que sous Unix")
+    )]
+    let mut b = cap_std::fs::DirBuilder::new();
     #[cfg(unix)]
-    b.mode(0o700);
-    b.create(chemin).await
+    {
+        use cap_std::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    racine.create_dir_with(chemin, &b)
 }
 
-/// Crée un fichier vide à `cible`, ou sous un nom dérivé si la place est prise
-/// entre-temps : jamais de troncature. Rend le chemin retenu.
+/// Crée un fichier vide à `cible` (relatif à `racine`), ou sous un nom dérivé
+/// si la place est prise entre-temps : jamais de troncature. Rend le chemin
+/// retenu.
 ///
 /// Trouvé par l'audit du 12 septembre 2026 (C-sidecar-8) : `File::create`
 /// tronquait une cible apparue entre le choix du nom et la création.
-async fn creer_vide(cible: &Path) -> Result<PathBuf> {
+fn creer_vide(racine: &Dir, cible: &Path) -> Result<PathBuf> {
     let mut chemin = cible.to_path_buf();
     for _ in 0..16 {
-        match ouvrir_neuf_prive().open(&chemin).await {
+        match racine.open_with(&chemin, &ouvrir_neuf_prive()) {
             Ok(_) => return Ok(chemin),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                chemin = sans_collision(cible);
+                chemin = sans_collision(racine, cible);
             }
             Err(e) => return Err(e).with_context(|| format!("création de {}", chemin.display())),
         }
@@ -1062,9 +1171,9 @@ async fn creer_vide(cible: &Path) -> Result<PathBuf> {
     anyhow::bail!("création de {} : le nom reste pris", cible.display())
 }
 
-/// Promeut le fichier de travail `partiel` en `cible` sans jamais remplacer un
-/// fichier existant. Rend le nom retenu, dérivé (« (2) »…) si `cible` est
-/// apparue pendant le transfert.
+/// Promeut le fichier de travail `partiel` en `cible` (tous deux relatifs à
+/// `racine`) sans jamais remplacer un fichier existant. Rend le nom retenu,
+/// dérivé (« (2) »…) si `cible` est apparue pendant le transfert.
 ///
 /// Trouvé par l'audit du 12 septembre 2026 (C-sidecar-3) : le renommage final
 /// (`rename(2)`, `MoveFileExW` avec remplacement sous Windows) écrasait une
@@ -1074,20 +1183,20 @@ async fn creer_vide(cible: &Path) -> Result<PathBuf> {
 /// pris ; on retire ensuite le nom de travail. Sur un système de fichiers sans
 /// liens physiques (FAT, exFAT, certains partages SMB), repli sur le renommage
 /// après un dernier test du nom : la fenêtre de course se réduit à ce test.
-async fn promouvoir(partiel: &Path, cible: &Path) -> std::io::Result<PathBuf> {
+fn promouvoir(racine: &Dir, partiel: &Path, cible: &Path) -> std::io::Result<PathBuf> {
     let mut chemin = cible.to_path_buf();
     for _ in 0..16 {
-        match tokio::fs::hard_link(partiel, &chemin).await {
+        match racine.hard_link(partiel, racine, &chemin) {
             Ok(()) => {
-                tokio::fs::remove_file(partiel).await?;
+                racine.remove_file(partiel)?;
                 return Ok(chemin);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                chemin = sans_collision(cible);
+                chemin = sans_collision(racine, cible);
             }
-            Err(_) if occupe(&chemin) => chemin = sans_collision(cible),
+            Err(_) if occupe(racine, &chemin) => chemin = sans_collision(racine, cible),
             Err(_) => {
-                tokio::fs::rename(partiel, &chemin).await?;
+                racine.rename(partiel, racine, &chemin)?;
                 return Ok(chemin);
             }
         }
@@ -1100,6 +1209,7 @@ async fn promouvoir(partiel: &Path, cible: &Path) -> std::io::Result<PathBuf> {
 
 /// Le fichier de travail (`.part`) d'une réception : retiré du disque s'il
 /// n'a pas été promu, quelle que soit la façon dont la réception s'arrête.
+/// `chemin` est relatif à `racine`, comme toute écriture de la réception.
 ///
 /// Trouvé par l'audit du 12 septembre 2026 (C-sidecar-15) : le `.part` était
 /// retiré sur refus et sur échec de promotion, mais pas quand la session se
@@ -1107,13 +1217,15 @@ async fn promouvoir(partiel: &Path, cible: &Path) -> std::io::Result<PathBuf> {
 /// raccroche) : les `<nom>.part` s'accumulaient dans les téléchargements, et
 /// un serveur qui raccroche laissait un fichier tronqué au nom prévisible.
 struct Partiel {
+    racine: Arc<Dir>,
     chemin: PathBuf,
     a_retirer: bool,
 }
 
 impl Partiel {
-    fn nouveau(chemin: PathBuf) -> Self {
+    fn nouveau(racine: Arc<Dir>, chemin: PathBuf) -> Self {
         Self {
+            racine,
             chemin,
             a_retirer: true,
         }
@@ -1128,7 +1240,7 @@ impl Partiel {
 impl Drop for Partiel {
     fn drop(&mut self) {
         if self.a_retirer {
-            let _ = std::fs::remove_file(&self.chemin);
+            let _ = self.racine.remove_file(&self.chemin);
         }
     }
 }
@@ -1393,9 +1505,14 @@ mod tests {
         annonce, chemin_local, designation_depuis_ligne, preparer_offre, Designations, Reception,
         MORCEAU,
     };
+    // Les épreuves de liens symboliques (#206) ne se jouent que sous Unix.
+    #[cfg(unix)]
+    use super::{creer_dossier_prive, creer_vide, ouvrir_racine, ouvrir_travail, promouvoir};
     use ironrdp::cliprdr::pdu::{
         ClipboardFileAttributes, FileContentsFlags, FileContentsRequest, FileDescriptor,
     };
+    #[cfg(unix)]
+    use std::path::Path;
     use std::path::PathBuf;
 
     /// Des désignations qui couvrent les chemins donnés : le cas courant des
@@ -1633,15 +1750,9 @@ mod tests {
     #[test]
     fn le_chemin_local_reste_sous_le_dossier() {
         let d = FileDescriptor::new("f.txt").with_relative_path("a\\..\\b");
-        assert_eq!(
-            chemin_local(std::path::Path::new("/r"), &d),
-            Some(PathBuf::from("/r/a/b/f.txt"))
-        );
+        assert_eq!(chemin_local(&d), Some(PathBuf::from("a/b/f.txt")));
         let plat = FileDescriptor::new("seul");
-        assert_eq!(
-            chemin_local(std::path::Path::new("/r"), &plat),
-            Some(PathBuf::from("/r/seul"))
-        );
+        assert_eq!(chemin_local(&plat), Some(PathBuf::from("seul")));
         // Cas d'évasion : chacun doit être refusé (aucun chemin rendu).
         for d in [
             FileDescriptor::new("C:evil.exe"),
@@ -1652,7 +1763,7 @@ mod tests {
             FileDescriptor::new("lpt1.txt"),
         ] {
             assert_eq!(
-                chemin_local(std::path::Path::new("/r"), &d),
+                chemin_local(&d),
                 None,
                 "nom piégé accepté : {:?} / {:?}",
                 d.relative_path,
@@ -1726,7 +1837,7 @@ mod tests {
             FileDescriptor::new("f.txt").with_relative_path("dossier\u{202E}"),
         ] {
             assert_eq!(
-                chemin_local(std::path::Path::new("/r"), &d),
+                chemin_local(&d),
                 None,
                 "nom trompeur accepté : {:?} / {:?}",
                 d.relative_path,
@@ -1742,7 +1853,7 @@ mod tests {
             FileDescriptor::new("می\u{200C}رود.txt"),
         ] {
             assert!(
-                chemin_local(std::path::Path::new("/r"), &d).is_some(),
+                chemin_local(&d).is_some(),
                 "nom légitime refusé : {:?}",
                 d.name
             );
@@ -1802,6 +1913,82 @@ mod tests {
         assert!(!d.join(coupure).exists() && !d.join(format!("{coupure}.part")).exists());
         assert_eq!(std::fs::read(d.join("bon.txt")).unwrap(), b"ok");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Ticket #206 : les écritures repassaient par le chemin après le contrôle
+    /// des liens. Un composant échangé contre un lien entre le contrôle
+    /// ([`creer_sous`]) et l'écriture aurait fait écrire au bout du lien. On
+    /// joue ici l'état d'après l'échange, en appelant les écritures sans le
+    /// contrôle : par rapport au descripteur du dossier, elles échouent toutes
+    /// et rien n'apparaît dehors.
+    #[cfg(unix)]
+    #[test]
+    fn un_composant_echange_contre_un_lien_apres_le_controle_ne_fait_rien_ecrire_dehors() {
+        let d = temp("echange");
+        let dehors = temp("echange-dehors");
+        std::os::unix::fs::symlink(&dehors, d.join("partage")).unwrap();
+        std::fs::write(d.join("recu.part"), b"contenu").unwrap();
+        let racine = ouvrir_racine(&d).unwrap();
+
+        assert!(ouvrir_travail(&racine, Path::new("partage/f.part")).is_err());
+        assert!(creer_vide(&racine, Path::new("partage/vide")).is_err());
+        assert!(creer_dossier_prive(&racine, Path::new("partage/sous")).is_err());
+        assert!(promouvoir(&racine, Path::new("recu.part"), Path::new("partage/recu")).is_err());
+        // Ni chemin absolu ni remontée : le descripteur ne mène qu'au dossier.
+        assert!(ouvrir_travail(&racine, &dehors.join("abs.part")).is_err());
+        assert!(ouvrir_travail(&racine, Path::new("../echappe.part")).is_err());
+
+        assert_eq!(
+            std::fs::read_dir(&dehors).unwrap().count(),
+            0,
+            "une écriture a traversé le lien"
+        );
+        assert_eq!(std::fs::read(d.join("recu.part")).unwrap(), b"contenu");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&dehors);
+    }
+
+    /// Ticket #206 : le dossier du lot lui-même, remplacé par un lien après
+    /// son ouverture, ne détourne rien. La réception écrit dans le dossier
+    /// qu'elle a ouvert et contrôlé, où qu'on l'ait déplacé, pas dans ce que
+    /// son ancien nom désigne maintenant.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn le_dossier_du_lot_remplace_par_un_lien_apres_l_ouverture_ne_detourne_rien() {
+        let parent = temp("remplace");
+        let dehors = temp("remplace-dehors");
+        let d = parent.join("lot");
+        std::fs::create_dir(&d).unwrap();
+        let mut r = Reception::nouvelle(d.clone(), vec![fichier("f.txt", 3)], None, 1);
+        // L'échange, après l'ouverture et avant la première écriture.
+        let ecarte = parent.join("lot-ecarte");
+        std::fs::rename(&d, &ecarte).unwrap();
+        std::os::unix::fs::symlink(&dehors, &d).unwrap();
+
+        jouer(&mut r, &[b"abc".to_vec()]).await;
+        assert!(r.terminee());
+        assert!(r.erreurs().is_empty(), "{:?}", r.erreurs());
+        assert_eq!(std::fs::read(ecarte.join("f.txt")).unwrap(), b"abc");
+        assert_eq!(
+            std::fs::read_dir(&dehors).unwrap().count(),
+            0,
+            "la réception a suivi le lien posé à la place du dossier"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+        let _ = std::fs::remove_dir_all(&dehors);
+    }
+
+    /// Ticket #206 : un lien à la place du dossier du lot fait échouer
+    /// l'ouverture (`O_NOFOLLOW`), au lieu de faire recevoir dans sa cible.
+    #[cfg(unix)]
+    #[test]
+    fn un_lien_a_la_place_du_dossier_du_lot_n_est_pas_ouvert() {
+        let parent = temp("lot-lien");
+        let dehors = temp("lot-lien-dehors");
+        std::os::unix::fs::symlink(&dehors, parent.join("lot")).unwrap();
+        assert!(ouvrir_racine(&parent.join("lot")).is_err());
+        let _ = std::fs::remove_dir_all(&parent);
+        let _ = std::fs::remove_dir_all(&dehors);
     }
 
     /// Un sous-dossier du dossier de réception qui est en réalité un lien
@@ -2203,8 +2390,10 @@ mod tests_bornes_reception {
             fichier("b", u64::MAX / 2 + 1),
         ];
         assert_eq!(octets_annonces(&enormes), u64::MAX);
-        let r = Reception::nouvelle(PathBuf::from("/nulle-part"), enormes, None, 1);
+        let d = temp("enormes");
+        let r = Reception::nouvelle(d.clone(), enormes, None, 1);
         assert_eq!(r.progression().total, u64::MAX);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Relecture adverse du 2 décembre 2026, tour 1 : le consentement à une
@@ -2639,7 +2828,8 @@ mod tests_bornes_reception {
     async fn un_fichier_vide_annonce_ne_tronque_pas_un_fichier_apparu_entre_temps() {
         let d = temp("vide");
         std::fs::write(d.join("f"), b"local").unwrap();
-        let cree = creer_vide(&d.join("f")).await.unwrap();
+        let racine = crate::fichiers::ouvrir_racine(&d).unwrap();
+        let cree = d.join(creer_vide(&racine, std::path::Path::new("f")).unwrap());
         assert_eq!(std::fs::read(d.join("f")).unwrap(), b"local", "tronqué");
         assert_eq!(cree, d.join("f (2)"));
         assert!(std::fs::read(&cree).unwrap().is_empty());

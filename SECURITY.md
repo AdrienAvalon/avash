@@ -110,7 +110,12 @@ répondent.
   vous ou à root, protégés par le bit collant s'ils sont ouverts à d'autres
   comptes : un autre compte du poste ne peut pas substituer un lien au
   dossier du lot ; le processus RDP revérifie le dossier du lot et son
-  parent avant d'écrire. La boîte nomme le bureau d'origine, ne s'ouvre
+  parent, puis ouvre le dossier une seule fois (sans suivre de lien sous
+  Unix), recontrôle son propriétaire sur le descripteur ouvert et crée
+  chaque fichier et sous-dossier par rapport à ce descripteur (`cap-std` :
+  `openat`, `mkdirat`, `linkat`, poignée sous Windows) : un dossier ou un
+  sous-dossier échangé contre un lien après le contrôle ne détourne aucune
+  écriture (#206). La boîte nomme le bureau d'origine, ne s'ouvre
   qu'une fois à la fois par onglet avec un répit après « Annuler », et
   Entrée n'y accepte pas. Rien n'arrive donc dans un dossier qui existait déjà :
   un serveur qui nomme `.config\autostart\x.desktop` le dépose dans le
