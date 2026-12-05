@@ -656,8 +656,14 @@ mod tests {
             None
         );
         drop(liberer);
-        assert_eq!(dans_le_delai(court, || 7), Some(7));
-        let panique = std::panic::catch_unwind(|| dans_le_delai(court, || panic!("vue")));
+        // Les deux corps qui finissent ont un délai large : sous 50 ms, un
+        // exécuteur Windows chargé ne lançait pas toujours le fil à temps, et
+        // la panique arrivait après un `None` (vu en CI le 5 décembre 2026,
+        // PR #241 : « vue » imprimé, puis « doit remonter »). Le délai n'est
+        // attendu en entier que si le défaut revient.
+        let large = std::time::Duration::from_secs(60);
+        assert_eq!(dans_le_delai(large, || 7), Some(7));
+        let panique = std::panic::catch_unwind(|| dans_le_delai(large, || panic!("vue")));
         assert!(panique.is_err(), "une panique du corps doit remonter");
     }
 
