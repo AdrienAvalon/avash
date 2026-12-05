@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.19.0] - 2026-12-05
+
 ### Sécurité
 
 - Bureau distant : les fichiers reçus par le presse-papiers s'écrivent
