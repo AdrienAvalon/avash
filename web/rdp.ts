@@ -1361,6 +1361,35 @@ export async function lireDiagnosticRdp(
   return "";
 }
 
+/** Redemande les identifiants d'un bureau fermé et rend la cible à rouvrir,
+ *  `null` sur annulation. RDP : utilisateur et mot de passe, jamais
+ *  préremplis (on se reconnecte souvent sous un autre compte ou un autre
+ *  domaine). VNC classique : le mot de passe seul, il n'a pas d'utilisateur.
+ *  « Mémoriser » remplace au trousseau le secret qui vient d'échouer. */
+export async function autresIdentifiants(cible: RdpTarget): Promise<RdpTarget | null> {
+  const protocole = cible.vnc ? "vnc" : "rdp";
+  const rep = await askPassword(
+    cibleIdentifiants({ user: "", host: cible.host, port: cible.port }, protocole),
+    undefined,
+    undefined,
+    cible.vnc ? {} : { utilisateur: "avec" },
+  );
+  if (!rep) return null;
+  const user = cible.vnc ? cible.user : (rep.user ?? cible.user);
+  let password = rep.password;
+  if (rep.remember && password) {
+    const memorise = await invoke("rdp_password_save", { host: cible.host, port: cible.port, user, password, protocole })
+      .then(() => true, (e) => {
+        notifyErreur(tTexte("memorisation-impossible", { e: String(e) }));
+        return false;
+      });
+    // Comme dans `connectRdpSaved` : une fois au trousseau, `rdp_open` le
+    // relit côté natif et il ne séjourne plus dans la cible de l'onglet.
+    if (memorise) password = "";
+  }
+  return { ...cible, user, password };
+}
+
 /** Rend la lecture du diagnostic, que `ws.onclose` attend avant `rdp_close`. */
 function showRdpClosed(id: number): Promise<void> {
   const s = rdpSessions.get(id);
@@ -1374,6 +1403,7 @@ function showRdpClosed(id: number): Promise<void> {
     `<pre class="rdp-closed-diag" hidden></pre>` +
     `<div class="rdp-closed-actions">` +
     `<button type="button" class="btn-primary" data-act="reconnect">${t("rdp-reconnecter")}</button>` +
+    `<button type="button" class="btn-ghost" data-act="identifiants">${t("rdp-autres-identifiants")}</button>` +
     `<button type="button" class="btn-ghost" data-act="close">${t("fermer-l-onglet-maj")}</button>` +
     `</div></div>`;
   // « Connexion RDP fermée » sans un mot de plus ne dit pas si le serveur a
@@ -1391,6 +1421,19 @@ function showRdpClosed(id: number): Promise<void> {
     const t = s.target;
     closeRdp(id);
     if (t) void openRdp(t);
+  });
+  // Un mot de passe refusé (saisi de travers, ou périmé au trousseau) ne se
+  // rattrapait pas d'ici : « Reconnecter » renvoie le même, et il fallait
+  // trouver « Oublier le mot de passe » dans le menu du bureau. L'onglet reste
+  // en place tant que la demande n'est pas validée : annuler ne perd rien.
+  ov.querySelector('[data-act="identifiants"]')!.addEventListener("click", () => {
+    const t = s.target;
+    if (!t) return;
+    void autresIdentifiants(t).then((cible) => {
+      if (!cible || !rdpSessions.has(id)) return;
+      closeRdp(id);
+      void openRdp(cible);
+    });
   });
   ov.querySelector('[data-act="close"]')!.addEventListener("click", () => closeRdp(id));
   wrap.appendChild(ov);

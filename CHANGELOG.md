@@ -31,6 +31,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- Bureau distant : après un mot de passe refusé, l'écran « connexion
+  fermée » propose « Autres identifiants… » pour en saisir de nouveaux et,
+  si l'on coche « mémoriser », remplacer celui du trousseau. « Reconnecter »
+  renvoyait le même, et il fallait passer par « Oublier le mot de passe »
+  dans le menu du bureau (#201).
 - Menu d'un hôte SSH : l'entrée « Journaliser les commandes de cette
   connexion » y est de nouveau. Elle s'était retrouvée dans le menu des
   bureaux distants, où elle ne faisait rien.
