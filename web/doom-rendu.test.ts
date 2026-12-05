@@ -1,104 +1,65 @@
 import { describe, expect, it } from "vitest";
-import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage, rendrePixels } from "./doom-rendu";
+import { cadrer, creerPrecedente, HAUTEUR, LARGEUR, versPixels } from "./doom-rendu";
 import { DEPLACEMENT, deplacementDoom, toucheDoom } from "./doom-touches";
 
 const unie = (couleur: number) => new Uint32Array(LARGEUR * HAUTEUR).fill(couleur);
 
-describe("hôte doom : image du moteur en texte de terminal", () => {
-  it("cadre l'image en 4:3 au centre du terminal", () => {
-    // 160 colonnes x 50 lignes : la hauteur limite, 133 colonnes pour 49 lignes.
-    const e = creerEtatRendu(160, 50);
-    expect(e.l).toBe(133);
-    expect(e.h).toBe(49);
-    expect(e.x0).toBe(14);
-    expect(e.y0).toBe(1);
-    // Terminal étroit : la largeur limite.
-    const f = creerEtatRendu(80, 60);
-    expect(f.l).toBe(80);
-    expect(f.h).toBe(30);
-    expect(f.y0).toBe(16);
+describe("hôte doom : cadre de l'image", () => {
+  it("prend le plus grand rectangle 4:3, centré", () => {
+    // Surface large : la hauteur limite.
+    expect(cadrer(1600, 900)).toEqual({ gauche: 200, haut: 0, largeur: 1200, hauteur: 900 });
+    // Surface étroite : la largeur limite.
+    expect(cadrer(800, 1000)).toEqual({ gauche: 0, haut: 200, largeur: 800, hauteur: 600 });
   });
 
-  it("suit la forme réelle des cellules", () => {
-    // Cellules de 8 x 14 : 4:3 demande 21 lignes pour 49 colonnes.
-    const e = creerEtatRendu(200, 21, 14 / 8);
-    expect(e.l).toBe(49);
-    expect(e.h).toBe(21);
-    // Un rapport absurde (terminal pas encore mesuré) retombe sur 2.
-    expect(creerEtatRendu(160, 50, 0).l).toBe(133);
-    expect(creerEtatRendu(160, 50, Number.NaN).h).toBe(49);
-  });
-
-  it("ne déborde jamais du terminal, même minuscule", () => {
-    for (const [c, r] of [[1, 1], [2, 1], [5, 40], [300, 2], [0, 0]] as const) {
-      const e = creerEtatRendu(c, r);
-      expect(e.l).toBeGreaterThanOrEqual(1);
-      expect(e.h).toBeGreaterThanOrEqual(1);
-      expect(e.x0 + e.l - 1).toBeLessThanOrEqual(Math.max(1, c));
-      expect(e.y0 + e.h - 1).toBeLessThanOrEqual(Math.max(1, r));
-      expect(() => rendreImage(unie(0x112233), e)).not.toThrow();
+  it("ne déborde jamais de la surface, même minuscule ou pas encore mesurée", () => {
+    for (const [l, h] of [[1, 1], [2, 1], [5, 400], [3000, 2], [0, 0], [Number.NaN, 300], [-4, -4]] as const) {
+      const c = cadrer(l, h);
+      expect(c.largeur).toBeGreaterThanOrEqual(1);
+      expect(c.hauteur).toBeGreaterThanOrEqual(1);
+      expect(c.gauche).toBeGreaterThanOrEqual(0);
+      expect(c.haut).toBeGreaterThanOrEqual(0);
+      if (l >= 2 && h >= 2) {
+        expect(c.gauche + c.largeur).toBeLessThanOrEqual(l);
+        expect(c.haut + c.hauteur).toBeLessThanOrEqual(h);
+      }
     }
-  });
-
-  it("écrit la première image en entier, avec ses couleurs", () => {
-    const e = creerEtatRendu(40, 12);
-    const s = rendreImage(unie(0x102030), e);
-    expect(s.startsWith("\x1b[0m\x1b[2J")).toBe(true);
-    expect(s).toContain("\x1b[38;2;16;32;48;48;2;16;32;48m");
-    expect(s.split("▀").length - 1).toBe(e.l * e.h);
-    expect(s.endsWith("\x1b[0m")).toBe(true);
-  });
-
-  it("ne réécrit rien quand l'image n'a pas changé", () => {
-    const e = creerEtatRendu(40, 12);
-    rendreImage(unie(0x102030), e);
-    expect(rendreImage(unie(0x102030), e)).toBe("");
-  });
-
-  it("ne réécrit que la portion de ligne qui a changé", () => {
-    const e = creerEtatRendu(40, 12);
-    const px = unie(0);
-    rendreImage(px, e);
-    // Un pavé rouge en haut à gauche de l'image source.
-    for (let y = 0; y < 20; y++) for (let x = 0; x < 40; x++) px[y * LARGEUR + x] = 0xff0000;
-    const s = rendreImage(px, e);
-    expect(s).not.toContain("\x1b[2J");
-    const blocs = s.split("▀").length - 1;
-    expect(blocs).toBeGreaterThan(0);
-    expect(blocs).toBeLessThan(e.l * e.h / 4);
-    expect(s).toContain(`\x1b[${e.y0};${e.x0}H`);
-  });
-
-  it("ignore l'octet de poids fort des pixels", () => {
-    const e = creerEtatRendu(40, 12);
-    expect(rendreImage(unie(0xff102030), e)).toContain("38;2;16;32;48");
   });
 });
 
-describe("hôte doom : image en pixels (terminal dessiné par la page)", () => {
-  it("donne un pixel par demi-cellule, opaque, aux couleurs de l'image", () => {
-    const e = creerEtatRendu(40, 12);
-    const p = rendrePixels(unie(0x102030), e);
-    expect(p?.length).toBe(e.l * e.h * 2 * 4);
+describe("hôte doom : image en pixels", () => {
+  it("rend l'image entière, opaque, à sa taille d'origine", () => {
+    const p = versPixels(unie(0x102030), creerPrecedente());
+    expect(p?.length).toBe(LARGEUR * HAUTEUR * 4);
     expect([...p!.slice(0, 4)]).toEqual([16, 32, 48, 255]);
     expect([...p!.slice(-4)]).toEqual([16, 32, 48, 255]);
   });
 
-  it("ne rend rien quand l'image n'a pas changé", () => {
-    const e = creerEtatRendu(40, 12);
-    rendrePixels(unie(0x102030), e);
-    expect(rendrePixels(unie(0x102030), e)).toBeNull();
-    expect(rendrePixels(unie(0x102031), e)).not.toBeNull();
+  it("rend la première image même noire, puis rien tant qu'elle ne change pas", () => {
+    const prec = creerPrecedente();
+    expect(versPixels(unie(0), prec)).not.toBeNull();
+    expect(versPixels(unie(0), prec)).toBeNull();
+    const px = unie(0);
+    px[LARGEUR * HAUTEUR - 1] = 1;
+    expect(versPixels(px, prec)).not.toBeNull();
+    expect(versPixels(px, prec)).toBeNull();
   });
 
-  it("place le haut de l'image sur les premières lignes", () => {
-    const e = creerEtatRendu(40, 12);
+  it("garde chaque pixel à sa place, sans mélange avec ses voisins", () => {
     const px = unie(0);
-    for (let x = 0; x < LARGEUR; x++) px[x] = 0xff0000; // première ligne source
-    const p = rendrePixels(px, e)!;
-    expect(p[0]).toBeGreaterThan(0); // haut de la première cellule : du rouge
-    const bas = (e.h * 2 - 1) * e.l * 4;
-    expect([...p.slice(bas, bas + 3)]).toEqual([0, 0, 0]);
+    px[0] = 0xff0000;
+    px[1] = 0x00ff00;
+    px[LARGEUR] = 0x0000ff; // premier pixel de la deuxième ligne
+    const p = versPixels(px, creerPrecedente())!;
+    expect([...p.slice(0, 8)]).toEqual([255, 0, 0, 255, 0, 255, 0, 255]);
+    expect([...p.slice(LARGEUR * 4, LARGEUR * 4 + 4)]).toEqual([0, 0, 255, 255]);
+    expect([...p.slice(8, 12)]).toEqual([0, 0, 0, 255]);
+  });
+
+  it("ignore l'octet de poids fort des pixels", () => {
+    const prec = creerPrecedente();
+    expect([...versPixels(unie(0xff102030), prec)!.slice(0, 4)]).toEqual([16, 32, 48, 255]);
+    expect(versPixels(unie(0x00102030), prec)).toBeNull();
   });
 });
 
@@ -118,13 +79,16 @@ describe("hôte doom : touches", () => {
     expect(toucheDoom({ code: "Digit1", key: "1" })).toBe(49);
   });
 
-  it("déplace par la position : ZQSD en AZERTY, WASD en QWERTY", () => {
+  it("déplace par la position, d'une seule main", () => {
     // La touche physique KeyW porte « z » en AZERTY et « w » en QWERTY.
-    expect(deplacementDoom({ code: "KeyW" })).toBe(DEPLACEMENT);
-    expect(deplacementDoom({ code: "KeyA" })).toBe(DEPLACEMENT + 1);
-    expect(deplacementDoom({ code: "KeyS" })).toBe(DEPLACEMENT + 2);
-    expect(deplacementDoom({ code: "KeyD" })).toBe(DEPLACEMENT + 3);
-    expect(deplacementDoom({ code: "KeyE" })).toBeNull();
+    expect(deplacementDoom({ code: "KeyW" })).toBe(DEPLACEMENT); // avancer
+    expect(deplacementDoom({ code: "KeyA" })).toBe(DEPLACEMENT + 1); // tourner à gauche
+    expect(deplacementDoom({ code: "KeyS" })).toBe(DEPLACEMENT + 2); // reculer
+    expect(deplacementDoom({ code: "KeyD" })).toBe(DEPLACEMENT + 3); // tourner à droite
+    // Les deux touches au-dessus (A et E en AZERTY) : le pas de côté.
+    expect(deplacementDoom({ code: "KeyQ" })).toBe(DEPLACEMENT + 4);
+    expect(deplacementDoom({ code: "KeyE" })).toBe(DEPLACEMENT + 5);
+    expect(deplacementDoom({ code: "KeyR" })).toBeNull();
     expect(deplacementDoom({ code: "ArrowUp" })).toBeNull();
     // La lettre part toujours à côté : les codes de triche restent tapables.
     expect(toucheDoom({ code: "KeyW", key: "z" })).toBe(122);
