@@ -1,5 +1,11 @@
-name: Sécurité
+name: Security
 
+# Le nom est sans accent à dessein : le badge d'état que GitHub dessine pour
+# un workflow compte mal la largeur des lettres accentuées, et « Sécurité »
+# chevauchait « passing » dans les README (vu le 5 décembre 2026). Un badge
+# shields.io du même état est exclu : il interroge une API à l'affichage
+# (scripts/tests/readme-badges-statiques.sh).
+#
 # Trois regards extérieurs, indépendants de nos propres vérifications :
 # - CodeQL lit le code (Rust, TypeScript) à la recherche des motifs connus de
 #   vulnérabilité, et publie ses constats dans l'onglet Security du dépôt ;
