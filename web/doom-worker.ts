@@ -3,6 +3,7 @@
 // fichiers : son disque est en mémoire et disparaît avec lui. Il reçoit les
 // touches et rend du texte de terminal (voir doom-rendu.ts).
 import creerDoom, { type MoteurDoom } from "./doom/moteur.js";
+import { DEPLACEMENT } from "./doom-touches";
 import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage, type EtatRendu } from "./doom-rendu";
 
 export type VersWorker =
@@ -88,7 +89,8 @@ porte.onmessage = (ev) => {
       tour();
     }, terminer);
   } else if (m.t === "touche") {
-    moteur?._avash_touche(m.enfoncee ? 1 : 0, m.code);
+    if (m.code >= DEPLACEMENT) moteur?._avash_deplacement(m.enfoncee ? 1 : 0, m.code - DEPLACEMENT);
+    else moteur?._avash_touche(m.enfoncee ? 1 : 0, m.code);
   } else if (m.t === "taille") {
     etat = creerEtatRendu(m.cols, m.rows, m.rapport);
   } else {

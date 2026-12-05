@@ -3,7 +3,7 @@
 // terminal ce qu'il rend. Chargée à la demande seulement : rien de tout cela
 // n'est sur le chemin de démarrage.
 import type { Terminal } from "@xterm/xterm";
-import { toucheDoom } from "./doom-touches";
+import { deplacementDoom, toucheDoom } from "./doom-touches";
 import type { VersPage, VersWorker } from "./doom-worker";
 
 export type OngletDoom = {
@@ -40,14 +40,15 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
   };
   const surTouche = (e: KeyboardEvent) => {
     if (o.couvert()) return;
-    const code = toucheDoom(e);
-    if (code === null) return;
-    if (e.type === "keydown") {
-      if (e.repeat || tenues.has(code)) return;
-      tenues.add(code);
-      envoyer({ t: "touche", enfoncee: true, code });
-    } else if (tenues.delete(code)) {
-      envoyer({ t: "touche", enfoncee: false, code });
+    for (const code of [toucheDoom(e), deplacementDoom(e)]) {
+      if (code === null) continue;
+      if (e.type === "keydown") {
+        if (e.repeat || tenues.has(code)) continue;
+        tenues.add(code);
+        envoyer({ t: "touche", enfoncee: true, code });
+      } else if (tenues.delete(code)) {
+        envoyer({ t: "touche", enfoncee: false, code });
+      }
     }
   };
   const el = term.element;

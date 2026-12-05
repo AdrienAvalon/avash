@@ -3,6 +3,8 @@
 // avash_tick(ms) avec son horloge, lit l'image à avash_ecran() et pousse les
 // touches par avash_touche().
 #include "doomgeneric.h"
+#include "doomkeys.h"
+#include "doomstat.h"
 #include <emscripten.h>
 
 #define FILE_TOUCHES 64
@@ -34,6 +36,17 @@ EMSCRIPTEN_KEEPALIVE void avash_touche(int enfoncee, int touche) {
   if (suivant == s_lu) return; // file pleine : la touche est perdue
   s_file[s_ecrit] = (unsigned short)(((enfoncee ? 1 : 0) << 8) | (touche & 0xFF));
   s_ecrit = suivant;
+}
+
+// Déplacement par la position des touches (ZQSD en AZERTY, WASD en QWERTY) :
+// avancer, pas à gauche, reculer, pas à droite. Menu ouvert, ces touches ne
+// sont que des lettres (nom d'une sauvegarde) : rien ne part. Le relâchement
+// passe toujours, pour ne jamais laisser une direction enfoncée.
+EMSCRIPTEN_KEEPALIVE void avash_deplacement(int enfoncee, int direction) {
+  static const unsigned char touches[4] = {KEY_UPARROW, KEY_STRAFE_L, KEY_DOWNARROW, KEY_STRAFE_R};
+  if (direction < 0 || direction > 3) return;
+  if (enfoncee && menuactive) return;
+  avash_touche(enfoncee, touches[direction]);
 }
 
 EMSCRIPTEN_KEEPALIVE void avash_demarrer(void) {

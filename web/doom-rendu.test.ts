@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage } from "./doom-rendu";
-import { toucheDoom } from "./doom-touches";
+import { DEPLACEMENT, deplacementDoom, toucheDoom } from "./doom-touches";
 
 const unie = (couleur: number) => new Uint32Array(LARGEUR * HAUTEUR).fill(couleur);
 
@@ -89,6 +89,20 @@ describe("hôte doom : touches", () => {
     expect(toucheDoom({ code: "KeyQ", key: "a" })).toBe(97);
     expect(toucheDoom({ code: "KeyY", key: "Y" })).toBe(121);
     expect(toucheDoom({ code: "Digit1", key: "1" })).toBe(49);
+  });
+
+  it("déplace par la position : ZQSD en AZERTY, WASD en QWERTY", () => {
+    // La touche physique KeyW porte « z » en AZERTY et « w » en QWERTY.
+    expect(deplacementDoom({ code: "KeyW" })).toBe(DEPLACEMENT);
+    expect(deplacementDoom({ code: "KeyA" })).toBe(DEPLACEMENT + 1);
+    expect(deplacementDoom({ code: "KeyS" })).toBe(DEPLACEMENT + 2);
+    expect(deplacementDoom({ code: "KeyD" })).toBe(DEPLACEMENT + 3);
+    expect(deplacementDoom({ code: "KeyE" })).toBeNull();
+    expect(deplacementDoom({ code: "ArrowUp" })).toBeNull();
+    // La lettre part toujours à côté : les codes de triche restent tapables.
+    expect(toucheDoom({ code: "KeyW", key: "z" })).toBe(122);
+    // Aucun code de touche du moteur n'atteint la plage des déplacements.
+    expect(toucheDoom({ code: "Backspace", key: "Backspace" })).toBeLessThan(DEPLACEMENT);
   });
 
   it("laisse passer ce que le moteur ne connaît pas", () => {

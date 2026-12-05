@@ -5,6 +5,7 @@ export type MoteurDoom = {
   _avash_demarrer(): void;
   _avash_tick(ms: number): void;
   _avash_touche(enfoncee: number, touche: number): void;
+  _avash_deplacement(enfoncee: number, direction: number): void;
   _avash_ecran(): number;
 };
 export default function creerDoom(options: {

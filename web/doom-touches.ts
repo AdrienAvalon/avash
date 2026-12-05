@@ -2,6 +2,11 @@
 // (doomkeys.h). Les lettres passent telles quelles, par le caractère produit
 // et non par la position : les codes de triche se tapent comme ils s'écrivent,
 // sur un clavier AZERTY comme sur un QWERTY.
+//
+// Le déplacement, lui, suit la position : les quatre touches sous la main
+// gauche (ZQSD en AZERTY, WASD en QWERTY) avancent, reculent et font le pas de
+// côté, en plus des flèches. La lettre part quand même : le moteur n'en fait
+// rien en jeu, sauf pour les codes de triche.
 
 const PAR_CODE: Readonly<Record<string, number>> = {
   ArrowLeft: 0xac,
@@ -29,4 +34,16 @@ export function toucheDoom(e: { code: string; key: string }): number | null {
   if (e.key.length !== 1) return null;
   const c = e.key.toLowerCase().charCodeAt(0);
   return c > 32 && c < 127 ? c : null;
+}
+
+/** Premier code de déplacement : au-dessus de tout code de touche du moteur. */
+export const DEPLACEMENT = 0x100;
+
+const DIRECTIONS: Readonly<Record<string, number>> = { KeyW: 0, KeyA: 1, KeyS: 2, KeyD: 3 };
+
+/** `DEPLACEMENT` + la direction (avancer, gauche, reculer, droite) pour une
+ *  des quatre touches de déplacement, par leur position ; sinon `null`. */
+export function deplacementDoom(e: { code: string }): number | null {
+  const d = DIRECTIONS[e.code];
+  return d === undefined ? null : DEPLACEMENT + d;
 }
