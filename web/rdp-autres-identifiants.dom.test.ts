@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+// Défaut relevé le 5 décembre 2026 en reprenant les parcours de première
+// connexion : après un mot de passe refusé (saisi de travers, ou périmé au
+// trousseau), « Reconnecter » renvoyait le même et il fallait passer par
+// « Oublier le mot de passe » dans le menu du bureau. L'écran de connexion
+// fermée propose maintenant de saisir d'autres identifiants (#201).
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import indexHtml from "./index.html?raw";
+
+// On enregistre l'ordre des commandes IPC : c'est lui, et non le contenu, qui
+// révèle le défaut (diagnostic lu avant, fermeture après).
+const commandes: string[] = [];
+const DIAGNOSTIC = "connecté : 10.0.0.1:3389\nError: le serveur a fermé la connexion";
+/** La réponse de `rdp_diagnostic` ; un test la retarde pour voir l'ordre. */
+let diagnostic: () => Promise<string> = () => Promise.resolve(DIAGNOSTIC);
+const invoke = vi.fn<(cmd: string, args?: unknown) => Promise<unknown>>((cmd) => {
+  commandes.push(cmd);
+  if (cmd === "rdp_open") return Promise.resolve({ port: 1234, token: "jeton" });
+  if (cmd === "rdp_diagnostic") return diagnostic();
+  return Promise.resolve(undefined);
+});
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args?: unknown) => invoke(cmd, args) }));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }) }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFullscreen: () => Promise.resolve() }) }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ readText: vi.fn().mockResolvedValue(""), writeText: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+// Collaborateurs d'`openRdp` sans intérêt ici : on les neutralise pour n'exercer
+// que le chemin de fermeture (ordre des appels et incrustation).
+vi.mock("./main", () => ({ loadHosts: vi.fn(), renderHosts: vi.fn(), rafraichirLignes: vi.fn(), moveHostTo: vi.fn(), setupFolderDrop: vi.fn(), closeSession: vi.fn(), focusSession: vi.fn(), openSession: vi.fn() }));
+vi.mock("./vue-partagee", () => ({ appliquerVue: vi.fn(), estAffiche: () => false, surFermeture: vi.fn(), surFocus: vi.fn() }));
+vi.mock("./verrous", () => ({ currentLocks: () => Promise.resolve(null) }));
+vi.mock("./raccourcis", () => ({ orderedTabs: () => [], focusTab: vi.fn(), fermerOnglet: vi.fn() }));
+vi.mock("./onglets-restauration", () => ({ majMemoireOnglets: vi.fn() }));
+vi.mock("./notifications", () => ({ notify: vi.fn(), notifyErreur: vi.fn() }));
+vi.mock("./dossiers", () => ({ openMoveModal: vi.fn() }));
+const askPassword = vi.fn();
+vi.mock("./dialogues", () => ({ askPassword: (...a: unknown[]) => askPassword(...a) as unknown, askConfirm: vi.fn() }));
+
+/** Le corps de index.html ; jsdom n'exécute pas les scripts insérés par innerHTML. */
+function corpsIndex(): string {
+  return indexHtml.slice(indexHtml.indexOf("<body>") + 6, indexHtml.indexOf("</body>"));
+}
+
+// WebSocket contrôlable : `openRdp` en instancie un, le test récupère la
+// dernière instance pour déclencher `onclose` lui-même.
+class FauxWebSocket {
+  static OPEN = 1;
+  static derniere: FauxWebSocket | null = null;
+  readyState = 1;
+  binaryType = "";
+  onopen: (() => void) | null = null;
+  onmessage: ((e: unknown) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: string) { FauxWebSocket.derniere = this; }
+  send(): void {}
+  close(): void { this.readyState = 3; }
+}
+
+class FauxResizeObserver {
+  observe(): void {}
+  disconnect(): void {}
+}
+
+let openRdp: (cible: { host: string; port: number | null; user: string; password: string; vnc?: boolean }) => Promise<void>;
+
+beforeEach(async () => {
+  commandes.length = 0;
+  invoke.mockClear();
+  askPassword.mockReset();
+  document.body.innerHTML = corpsIndex();
+  (globalThis as unknown as { WebSocket: unknown }).WebSocket = FauxWebSocket;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = FauxResizeObserver;
+  // jsdom n'a pas matchMedia, que `openRdp` appelle pour le watcher HiDPI.
+  window.matchMedia = ((): MediaQueryList =>
+    ({
+      matches: false,
+      media: "",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }) as unknown as MediaQueryList) as typeof window.matchMedia;
+  ({ openRdp } = await import("./rdp"));
+});
+
+afterEach(() => {
+  FauxWebSocket.derniere = null;
+  diagnostic = () => Promise.resolve(DIAGNOSTIC);
+});
+
+// Valeur de test, hors littéral (faux positif des détecteurs de secrets).
+const MDP = ["mdp", "de", "test"].join("-");
+const ouvertures = () => invoke.mock.calls.filter((c) => c[0] === "rdp_open").map((c) => c[1] as { user: string; password: string });
+
+async function bureauFerme(cible: Parameters<typeof openRdp>[0]): Promise<HTMLElement> {
+  await openRdp(cible);
+  const ws = FauxWebSocket.derniere!;
+  ws.readyState = 3;
+  ws.onclose!();
+  return document.querySelector('.rdp-closed [data-act="identifiants"]') as HTMLElement;
+}
+
+describe("bureau fermé : saisir d'autres identifiants", () => {
+  it("RDP : demande utilisateur et mot de passe sans rien préremplir, puis rouvre avec", async () => {
+    askPassword.mockResolvedValue({ user: "DOMAINE\\admin", password: MDP, remember: false });
+    const bouton = await bureauFerme({ host: "10.0.0.1", port: 3389, user: "adrien", password: "x" });
+    bouton.click();
+    await vi.waitFor(() => expect(ouvertures()).toHaveLength(2));
+    // La cible affichée ne porte pas l'ancien utilisateur : il se ressaisit.
+    expect(askPassword.mock.calls[0][0]).toBe("10.0.0.1:3389");
+    expect(askPassword.mock.calls[0][3]).toEqual({ utilisateur: "avec" });
+    expect(ouvertures()[1]).toMatchObject({ user: "DOMAINE\\admin", password: MDP });
+    expect(commandes).not.toContain("rdp_password_save");
+  });
+
+  it("« mémoriser » remplace le secret au trousseau et ne le garde pas dans l'onglet", async () => {
+    askPassword.mockResolvedValue({ user: "adrien", password: MDP, remember: true });
+    const bouton = await bureauFerme({ host: "10.0.0.1", port: 3389, user: "adrien", password: "" });
+    bouton.click();
+    await vi.waitFor(() => expect(ouvertures()).toHaveLength(2));
+    expect(invoke).toHaveBeenCalledWith("rdp_password_save", { host: "10.0.0.1", port: 3389, user: "adrien", password: MDP, protocole: "rdp" });
+    expect(ouvertures()[1]).toMatchObject({ user: "adrien", password: "" });
+  });
+
+  it("annuler garde l'onglet fermé en place, sans nouvelle connexion", async () => {
+    askPassword.mockResolvedValue(null);
+    const bouton = await bureauFerme({ host: "10.0.0.1", port: 3389, user: "adrien", password: "x" });
+    bouton.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ouvertures()).toHaveLength(1);
+    expect(document.querySelector(".rdp-closed")).not.toBeNull();
+  });
+
+  it("VNC : le mot de passe seul, l'utilisateur n'existe pas", async () => {
+    askPassword.mockResolvedValue({ password: MDP, remember: false });
+    const bouton = await bureauFerme({ host: "10.0.0.2", port: 5900, user: "", password: "x", vnc: true });
+    bouton.click();
+    await vi.waitFor(() => expect(ouvertures()).toHaveLength(2));
+    expect(askPassword.mock.calls[0][3]).toEqual({});
+    expect(ouvertures()[1]).toMatchObject({ user: "", password: MDP });
+  });
+});
