@@ -1309,7 +1309,7 @@
         <button id="keys-btn" class="manual-btn" type="button" data-i18n-title="mes-cles-ssh" data-icon="key" data-i18n="mes-cles-ssh">Mes clés SSH</button>
         <button id="tunnels-btn" class="manual-btn" type="button" data-i18n-title="tunnels" data-icon="tunnel" data-i18n="tunnels">Tunnels</button>
         <button id="snippets-btn" class="manual-btn" type="button" data-i18n-title="snippets" data-icon="zap" data-i18n="snippets">Snippets</button>
-        <button id="import-btn" class="manual-btn" type="button" data-i18n-title="importer-des-sessions" data-icon="download" data-i18n="importer-des-sessions">Importer des sessions</button>
+        <button id="import-btn" class="manual-btn" type="button" data-i18n-title="importer-des-sessions" data-icon="download" data-i18n="importer-des-sessions">Importer des hôtes</button>
       </div>
       <div class="footer"><span data-i18n="ssh-config">~/.ssh/config</span></div>
       <div class="side-resize" id="side-resize"></div>
@@ -1359,7 +1359,7 @@
               </button>
               <button class="carte" id="empty-import" type="button">
                 <span class="carte-icone" data-icon="download"></span>
-                <span class="carte-texte"><strong data-i18n="importer-des-sessions">Importer des sessions</strong><small data-i18n="accueil-import-aide">Depuis PuTTY ou MobaXterm</small></span>
+                <span class="carte-texte"><strong data-i18n="importer-des-sessions">Importer des hôtes</strong><small data-i18n="accueil-import-aide">Depuis PuTTY ou MobaXterm</small></span>
               </button>
             </div>
             <div class="accueil-raccourcis">
@@ -1793,7 +1793,7 @@
 
     <div class="modal-backdrop" id="import-modal">
       <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
-        <h2 id="import-modal-title" data-i18n="importer-des-sessions">Importer des sessions</h2>
+        <h2 id="import-modal-title" data-i18n="importer-des-sessions">Importer des hôtes</h2>
         <p class="modal-hint" data-i18n="depuis-putty-ou-mobaxterm-les-hotes-retenu">Depuis PuTTY ou MobaXterm. Les hôtes retenus sont écrits dans <code>~/.ssh/config</code><span data-i18n="import-mdp-non-repris"> ; les mots de passe ne sont jamais repris.</span></p>
         <p class="modal-hint" id="import-consultes"></p>
 
@@ -2083,7 +2083,7 @@
     <div class="modal-backdrop" id="rdp-edit-modal">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rdp-edit-modal-title">
       <form id="rdp-edit-form" autocomplete="off">
-        <h2 id="rdp-edit-modal-title" data-i18n="modifier-le-bureau-rdp">Modifier le bureau RDP</h2>
+        <h2 id="rdp-edit-modal-title" data-i18n="modifier-le-bureau-rdp">Modifier le bureau distant</h2>
         <input type="hidden" id="re-id" />
         <label data-i18n="protocole">Protocole
           <select id="re-proto">

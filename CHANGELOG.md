@@ -28,6 +28,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Page d'accueil refaite : le logo, quatre actions expliquées (connexion
   directe, clés SSH, tunnels, import) et les raccourcis clavier en colonnes,
   à la place du slogan.
+- Vocabulaire accordé dans toute l'interface (#203) : tutoiement partout
+  (six messages vouvoyaient encore), « ce poste » pour l'ordinateur de
+  l'utilisateur, « bureau distant » là où RDP et VNC sont concernés,
+  « journal des sessions » sous un seul nom, « Importer des hôtes » (le mot
+  « session » reste celui de PuTTY et de MobaXterm). En anglais :
+  « session log » et « this computer » partout.
 
 ### Corrigé
 
