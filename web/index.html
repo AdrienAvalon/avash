@@ -284,18 +284,12 @@
       font-family: var(--titre); font-weight: 600; font-size: 17px; letter-spacing: -.1px;
     }
 
-    .brand .mascot {
-      width: 30px; height: 30px; display: grid; place-items: center;
-      filter: drop-shadow(0 1px 2px rgb(0,0,0,.35));
-    }
-    .brand .mascot .mark { width: 27px; height: 27px; display: block; }
-
     .brand .ver {
       /* Devenu <button> pour être atteignable au clavier (audit du 7 septembre
          2026) : font/border remettent l'apparence de la pastille par-dessus le
          style bouton natif. font:inherit d'abord, puis font-size/weight le
          redéfinissent (le raccourci écraserait sinon la taille voulue). */
-      margin-left: auto; font: inherit; font-size: 10px; font-weight: 600; letter-spacing: .4px;
+      margin-right: auto; font: inherit; font-size: 10px; font-weight: 600; letter-spacing: .4px;
       color: var(--accent-sur-teinte); background: var(--accent-tint);
       padding: 2px 7px; border: none; border-radius: 20px; cursor: pointer;
     }
@@ -706,22 +700,46 @@
       /* Au-dessus de #terminal, qui a un fond opaque (fix barre noire) et
          le recouvrirait sinon. Masque par JS des qu'une session s'ouvre. */
       position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
-      align-items: center; justify-content: center; gap: 10px; color: var(--text-dim);
-      background:
-        radial-gradient(ellipse 60% 45% at 50% 42%, var(--accent-tint), transparent 70%),
-        var(--bg);
+      align-items: center; justify-content: center; color: var(--text-dim);
+      background: var(--bg);
     }
 
-    .terminal-empty .big-logo {
-      width: 72px; height: auto; margin-bottom: 8px; user-select: none;
-      filter: drop-shadow(0 8px 22px rgb(0,0,0,.35));
-      animation: rise .5s var(--ease) both;
+    /* La page d'accueil : une colonne alignée à gauche, centrée dans la zone,
+       comme une page de démarrage d'outil plutôt qu'un écran d'attente. */
+    .accueil {
+      width: min(700px, calc(100% - 64px)); display: flex; flex-direction: column; gap: 22px;
+      animation: rise .35s var(--ease) both;
     }
 
-    @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.96) } to { opacity: 1; transform: none } }
-    .terminal-empty .title { font-family: var(--titre); font-size: 26px; font-weight: 600; color: var(--text); letter-spacing: -.4px; }
-    .terminal-empty .hint { font-size: 13px; color: var(--text-dim); }
-    .empty-actions { display: flex; gap: 10px; margin-top: 14px; justify-content: center; }
+    @keyframes rise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
+    .accueil-tete { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    .accueil-logo { width: 64px; height: auto; user-select: none; filter: drop-shadow(0 6px 16px rgb(0,0,0,.25)); }
+    .terminal-empty .hint { margin: 0; font-size: 13px; color: var(--text-dim); }
+    .empty-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+    .carte {
+      display: flex; align-items: center; gap: 12px; padding: 13px 14px; text-align: left;
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg);
+      color: var(--text); transition: background var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
+    }
+    .carte:hover { background: var(--card-hover); border-color: var(--accent-line); }
+    .carte:active { transform: translateY(1px); }
+
+    .carte-icone {
+      flex: none; width: 34px; height: 34px; display: grid; place-items: center;
+      border-radius: var(--r-md); background: var(--accent-tint); color: var(--accent-sur-teinte, var(--accent));
+    }
+    .carte-icone svg { width: 17px; height: 17px; }
+    .carte-principale { border-color: var(--accent-line); }
+    .carte-principale .carte-icone { background: var(--accent); color: var(--accent-ink); }
+    .carte-texte { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .carte-texte strong { font-size: 13.5px; font-weight: 600; }
+    .carte-texte small { font-size: 12px; color: var(--text-dim); }
+
+    .accueil-raccourcis h2 {
+      margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .08em;
+      text-transform: uppercase; color: var(--text-faint);
+    }
 
     /* Proposition de rouvrir les onglets de la dernière fois.
        La reprise vient juste sous le titre, avant les actions, et en carte
@@ -733,9 +751,8 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      justify-content: center;
       gap: 10px;
-      margin: 6px 0 4px;
+      margin: 0;
       padding: 12px 16px;
       border: 1px solid var(--accent-line);
       border-radius: var(--r-lg);
@@ -747,8 +764,8 @@
     .restaurer[hidden] { display: none; }
 
     .shortcuts {
-      display: flex; flex-wrap: wrap; gap: 6px 22px; justify-content: center;
-      margin-top: 30px; font-size: 11.5px; color: var(--text-faint); max-width: 640px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px;
+      font-size: 12px; color: var(--text-dim);
     }
     .shortcuts span { display: inline-flex; align-items: center; gap: 4px; }
 
@@ -1272,7 +1289,10 @@
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
-        <span class="mascot"><svg class="mark"><use href="#avash-mark"/></svg></span> Avash <button type="button" class="ver" id="app-version" title="Vérifier les mises à jour" data-i18n-title="verifier-les-mises-a-jour">…</button>
+        <!-- Ni logo ni nom ici : la barre de titre, juste au-dessus, les porte
+             déjà (retour du mainteneur, 5 décembre 2026 : « Avash » écrit
+             deux fois en haut à gauche). -->
+        <button type="button" class="ver" id="app-version" title="Vérifier les mises à jour" data-i18n-title="verifier-les-mises-a-jour">…</button>
         <button id="parametres-btn" class="theme-toggle" type="button" data-icon="reglages" title="Paramètres" data-i18n-title="parametres" aria-label="Paramètres" data-i18n-aria="parametres"></button>
         <button id="theme-toggle" class="theme-toggle" type="button" title="Thème" data-i18n-title="theme" aria-label="Thème" data-i18n-aria="theme"></button>
       </div>
@@ -1308,24 +1328,50 @@
       </div>
       <div class="terminal-zone">
         <div class="terminal-empty" id="terminal-empty">
-          <img class="big-logo" src="hero.svg" alt="Avash" draggable="false" />
-          <div class="title" data-i18n="pret-quand-tu-l-es">Prêt quand tu l'es.</div>
-          <div class="restaurer" id="restaurer" hidden role="status">
-            <span id="restaurer-texte"></span>
-            <button class="btn-primary" id="restaurer-ok" type="button" data-i18n="restaurer-ok">Rouvrir</button>
-            <button class="btn-ghost" id="restaurer-non" type="button" data-i18n="restaurer-non">Ignorer</button>
-          </div>
-          <div class="hint" id="empty-hint" data-i18n="double-clic-sur-un-hote-pour-te-connecter">Double-clic sur un hôte pour te connecter</div>
-          <div class="empty-actions">
-            <button class="btn-primary" id="empty-connect" type="button" data-icon="plus" data-i18n="connexion-directe">Connexion directe</button>
-            <button class="btn-ghost" id="empty-keys" type="button" data-icon="key" data-i18n="mes-cles-ssh">Mes clés SSH</button>
-          </div>
-          <div class="shortcuts">
-            <span data-i18n="raccourci-palette"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>K</kbd> palette (Ctrl+Maj+K dans un terminal)</span>
-            <span data-i18n="fermer-l-onglet"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>W</kbd> fermer l'onglet</span>
-            <span data-i18n="raccourci-onglet-suivant"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd data-i18n="tab">Tab</kbd> onglet suivant</span>
-            <span data-i18n="raccourci-aller-onglet"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>1</kbd>…<kbd>9</kbd> aller à un onglet</span>
-            <span data-i18n="raccourci-panneau-sftp"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>B</kbd> panneau SFTP (Ctrl+Maj+B dans un terminal)</span>
+          <!-- Page d'accueil : ce qu'on peut faire, puis les raccourcis. Refaite le
+               5 décembre 2026 sur retour du mainteneur : le slogan (« Prêt quand
+               tu l'es. ») et la consigne du double-clic n'aidaient personne à
+               démarrer ; le logo reste, centré, au-dessus des actions. -->
+          <div class="accueil">
+            <div class="accueil-tete">
+              <!-- Le logo seul, sans nom : la barre de titre le porte déjà. La
+                   ligne d'aide ne se montre que sans aucun hôte (main.ts). -->
+              <img class="accueil-logo" src="hero.svg" alt="" draggable="false" />
+              <p class="hint" id="empty-hint" hidden></p>
+            </div>
+            <div class="restaurer" id="restaurer" hidden role="status">
+              <span id="restaurer-texte"></span>
+              <button class="btn-primary" id="restaurer-ok" type="button" data-i18n="restaurer-ok">Rouvrir</button>
+              <button class="btn-ghost" id="restaurer-non" type="button" data-i18n="restaurer-non">Ignorer</button>
+            </div>
+            <div class="empty-actions">
+              <button class="carte carte-principale" id="empty-connect" type="button">
+                <span class="carte-icone" data-icon="plus"></span>
+                <span class="carte-texte"><strong data-i18n="connexion-directe">Connexion directe</strong><small data-i18n="accueil-connexion-aide">SSH, RDP, VNC ou port série</small></span>
+              </button>
+              <button class="carte" id="empty-keys" type="button">
+                <span class="carte-icone" data-icon="key"></span>
+                <span class="carte-texte"><strong data-i18n="mes-cles-ssh">Mes clés SSH</strong><small data-i18n="accueil-cles-aide">Créer une clé et l'installer sur un serveur</small></span>
+              </button>
+              <button class="carte" id="empty-tunnels" type="button">
+                <span class="carte-icone" data-icon="tunnel"></span>
+                <span class="carte-texte"><strong data-i18n="tunnels">Tunnels</strong><small data-i18n="accueil-tunnels-aide">Rediriger un port à travers un hôte</small></span>
+              </button>
+              <button class="carte" id="empty-import" type="button">
+                <span class="carte-icone" data-icon="download"></span>
+                <span class="carte-texte"><strong data-i18n="importer-des-sessions">Importer des sessions</strong><small data-i18n="accueil-import-aide">Depuis PuTTY ou MobaXterm</small></span>
+              </button>
+            </div>
+            <div class="accueil-raccourcis">
+              <h2 data-i18n="accueil-raccourcis">Raccourcis clavier</h2>
+              <div class="shortcuts">
+                  <span data-i18n="raccourci-palette"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>K</kbd> palette (Ctrl+Maj+K dans un terminal)</span>
+                  <span data-i18n="fermer-l-onglet"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>W</kbd> fermer l'onglet</span>
+                  <span data-i18n="raccourci-onglet-suivant"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd data-i18n="tab">Tab</kbd> onglet suivant</span>
+                  <span data-i18n="raccourci-aller-onglet"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>1</kbd>…<kbd>9</kbd> aller à un onglet</span>
+                  <span data-i18n="raccourci-panneau-sftp"><kbd data-i18n="ctrl">Ctrl</kbd>+<kbd>B</kbd> panneau SFTP (Ctrl+Maj+B dans un terminal)</span>
+              </div>
+            </div>
           </div>
         </div>
         <div id="terminal"></div>

@@ -1326,10 +1326,10 @@ void listen<{ distante: boolean }>("session-distante-changee", (ev) => {
 
 /** L'ecran d'accueil s'adapte : sans hote, « double-clic » n'aide personne. */
 function refreshEmptyHint() {
-  $("empty-hint").textContent =
-    state.hosts.length === 0
-      ? t("accueil-aucun-hote")
-      : t("double-clic-sur-un-hote-pour-te-connecter");
+  // Avec des hôtes, la liste parle d'elle-même : la ligne ne se montre que
+  // pour dire par où commencer quand il n'y en a aucun.
+  $("empty-hint").hidden = state.hosts.length > 0;
+  $("empty-hint").textContent = t("accueil-aucun-hote");
 }
 
 /** Dernière erreur de lecture de `~/.ssh/config` et de `rdp.yaml`, montrée en

@@ -34,7 +34,7 @@ describe("Langue de l'interface", () => {
     });
     expect(await browser.execute(() => document.documentElement.lang)).toBe("en");
     expect(await texte("#keys-btn")).toBe("My SSH keys");
-    expect(await texte("#empty-hint")).toBe("Double-click a host to connect");
+    expect(await texte("#empty-keys small")).toBe("Create a key and install it on a server");
     expect(await browser.execute(() => document.querySelector("#search").placeholder)).toBe("Filter hosts…");
     expect(await browser.execute(() => localStorage.getItem("avash.langue"))).toBe("en");
   });
@@ -42,7 +42,7 @@ describe("Langue de l'interface", () => {
   it("revient au français, et le choix est mémorisé", async () => {
     await commandePalette("Passer en français");
     await browser.waitUntil(async () => (await texte("#manual-btn")) === "Connexion directe", { timeout: 5000 });
-    expect(await texte("#empty-hint")).toBe("Double-clic sur un hôte pour te connecter");
+    expect(await texte("#empty-keys small")).toBe("Créer une clé et l'installer sur un serveur");
     expect(await browser.execute(() => localStorage.getItem("avash.langue"))).toBe("fr");
   });
 });

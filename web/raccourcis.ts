@@ -140,4 +140,8 @@ window.addEventListener("keydown", (e) => {
 // sur un hote » est inapplicable.
 $("empty-connect").addEventListener("click", manualOpen);
 $("empty-keys").addEventListener("click", keysOpen);
+// Tunnels et import passent par leurs boutons de la barre latérale : une seule
+// porte d'entrée par écran, quel que soit l'endroit d'où l'on vient.
+$("empty-tunnels").addEventListener("click", () => $("tunnels-btn").click());
+$("empty-import").addEventListener("click", () => $("import-btn").click());
 manualSyncSaveRow();

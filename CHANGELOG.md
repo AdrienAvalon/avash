@@ -22,8 +22,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   passe, sans le préremplir : seul en SSH (le mot de passe ne vient ensuite
   que si le serveur le réclame), avec le mot de passe en RDP.
 - Le champ d'adresse s'appelle partout « Adresse (IP ou nom d'hôte) ».
-- La barre latérale ne répète plus le nom et la version en bas : la version
-  reste sur la pastille du haut, qui vérifie les mises à jour.
+- La barre latérale ne répète plus le nom et la version : « Avash » n'est
+  écrit qu'une fois, dans la barre de titre, et la version reste sur la
+  pastille du haut, qui vérifie les mises à jour.
+- Page d'accueil refaite : le logo, quatre actions expliquées (connexion
+  directe, clés SSH, tunnels, import) et les raccourcis clavier en colonnes,
+  à la place du slogan.
 
 ### Corrigé
 
