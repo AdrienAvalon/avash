@@ -926,7 +926,6 @@ export async function openDoom() {
     try {
       arreter = await lancerDoom({
         term,
-        vraies: state.rendu === "webgl",
         visible: () => !document.hidden && !!term.element && term.element.offsetParent !== null,
         couvert: calqueOuvert,
         surFin: () => {
