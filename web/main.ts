@@ -912,10 +912,6 @@ export async function openDoom() {
   session.serie = true;
   session.ecrire = () => {};
   sftpSyncButton();
-  // Des cellules sans interligne : les deux pixels d'une cellule (demi-bloc)
-  // ont alors la même hauteur, l'image n'est pas rayée.
-  term.options.lineHeight = 1;
-  session.fit.fit();
   let arreter: (() => void) | null = null;
   session.aLaFermeture = () => arreter?.();
   const lancer = async () => {
@@ -926,7 +922,6 @@ export async function openDoom() {
     try {
       arreter = await lancerDoom({
         term,
-        peindre: state.rendu !== "webgl",
         visible: () => !document.hidden && !!term.element && term.element.offsetParent !== null,
         couvert: calqueOuvert,
         surFin: () => {

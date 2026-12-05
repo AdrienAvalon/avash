@@ -1,17 +1,14 @@
 // Hôte « doom » : la moitié « page » de l'onglet. Elle charge les données,
-// lance le worker où tourne le moteur, lui passe les touches et écrit dans le
-// terminal ce qu'il rend. Chargée à la demande seulement : rien de tout cela
-// n'est sur le chemin de démarrage.
+// lance le worker où tourne le moteur, lui passe les touches et peint ce
+// qu'il rend sur un canevas posé sur le terminal. Chargée à la demande
+// seulement : rien de tout cela n'est sur le chemin de démarrage.
 import type { Terminal } from "@xterm/xterm";
 import { deplacementDoom, toucheDoom } from "./doom-touches";
+import { cadrer, HAUTEUR, LARGEUR } from "./doom-rendu";
 import type { VersPage, VersWorker } from "./doom-worker";
 
 export type OngletDoom = {
   term: Terminal;
-  /** Le terminal est-il dessiné par la page (rendu DOM) ? L'image est alors
-   *  peinte sur un canevas posé dessus : y réécrire des milliers de cellules
-   *  colorées prend environ 100 ms par image. */
-  peindre: boolean;
   /** L'onglet est-il sous les yeux ? Sinon la partie se fige. */
   visible: () => boolean;
   /** Une fenêtre de l'application couvre-t-elle le terminal ? */
@@ -56,42 +53,52 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
     }
   };
   const el = term.element;
-  /** Hauteur d'une cellule rapportée à sa largeur, mesurée à l'écran. */
-  const rapport = () => {
-    const ecran = el?.querySelector(".xterm-screen");
-    const l = ecran?.clientWidth ?? 0, h = ecran?.clientHeight ?? 0;
-    return l > 0 && h > 0 ? h / term.rows / (l / term.cols) : 2;
-  };
-  // Le canevas du mode peint : même grille que le texte, un pixel par
-  // demi-cellule, agrandi sans lissage.
   const ecran = el?.querySelector<HTMLElement>(".xterm-screen") ?? null;
+  // L'image du moteur, à sa taille d'origine ; `toile` la montre agrandie au
+  // point près de l'écran, sans lissage. L'agrandissement est fait ici et non
+  // par une règle CSS (`image-rendering`), que les trois moteurs de rendu
+  // n'appliquent pas de la même façon à un canevas.
+  const tampon = document.createElement("canvas");
+  tampon.width = LARGEUR;
+  tampon.height = HAUTEUR;
+  const encre = tampon.getContext("2d");
   let toile: HTMLCanvasElement | null = null;
-  const peindre = (m: Extract<VersPage, { t: "pixels" }>) => {
+  const montrer = () => {
     if (!ecran) return;
     if (!toile) {
       toile = document.createElement("canvas");
       toile.className = "doom-toile";
       toile.style.position = "absolute";
       toile.style.pointerEvents = "none";
-      toile.style.imageRendering = "pixelated";
       toile.style.zIndex = "5";
       ecran.appendChild(toile);
     }
-    if (toile.width !== m.l || toile.height !== m.h * 2) {
-      toile.width = m.l;
-      toile.height = m.h * 2;
+    const c = cadrer(ecran.clientWidth, ecran.clientHeight);
+    const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const l = Math.max(1, Math.round(c.largeur * dpr)), h = Math.max(1, Math.round(c.hauteur * dpr));
+    if (toile.width !== l || toile.height !== h) {
+      toile.width = l;
+      toile.height = h;
     }
-    const lc = ecran.clientWidth / term.cols, hc = ecran.clientHeight / term.rows;
-    toile.style.left = `${(m.x0 - 1) * lc}px`;
-    toile.style.top = `${(m.y0 - 1) * hc}px`;
-    toile.style.width = `${m.l * lc}px`;
-    toile.style.height = `${m.h * hc}px`;
-    toile.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(m.data), m.l, m.h * 2), 0, 0);
+    toile.style.left = `${c.gauche}px`;
+    toile.style.top = `${c.haut}px`;
+    toile.style.width = `${c.largeur}px`;
+    toile.style.height = `${c.hauteur}px`;
+    const ctx = toile.getContext("2d");
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tampon, 0, 0, l, h);
+  };
+  const peindre = (data: ArrayBuffer) => {
+    encre?.putImageData(new ImageData(new Uint8ClampedArray(data), LARGEUR, HAUTEUR), 0, 0);
+    montrer();
   };
   el?.addEventListener("keydown", surTouche, true);
   el?.addEventListener("keyup", surTouche, true);
   el?.addEventListener("focusout", relacher);
-  const taille = term.onResize(({ cols, rows }) => envoyer({ t: "taille", cols, rows, rapport: rapport() }));
+  // Une partie immobile (menu) n'envoie plus d'image : la fenêtre
+  // redimensionnée, la dernière est replacée et redessinée.
+  const taille = term.onResize(montrer);
 
   const arreter = () => {
     if (arrete) return;
@@ -114,16 +121,12 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
       const m = ev.data;
       if (m.t === "pret") {
         // Écran secondaire : la partie ne laisse rien dans l'historique.
-        term.write("\x1b[?1049h\x1b[?25l");
+        term.write("\x1b[?1049h\x1b[?25l\x1b[2J");
         pret();
-      } else if (m.t === "image") {
-        // Compteur lu par la suite de bout en bout : un rendu WebGL ne laisse
-        // aucun texte à lire dans la page.
-        if (el) el.dataset.images = String(++images);
-        term.write(m.s, accuser);
       } else if (m.t === "pixels") {
+        // Compteur lu par la suite de bout en bout.
         if (el) el.dataset.images = String(++images);
-        peindre(m);
+        peindre(m.data);
         // L'accusé part une fois l'image à l'écran, pas avant.
         requestAnimationFrame(accuser);
       } else {
@@ -133,7 +136,7 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
         echec(new Error("doom"));
       }
     };
-    envoyer({ t: "init", wad, cols: term.cols, rows: term.rows, rapport: rapport(), pixels: o.peindre }, [wad]);
+    envoyer({ t: "init", wad }, [wad]);
   });
   return arreter;
 }

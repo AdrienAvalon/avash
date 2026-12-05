@@ -3,10 +3,12 @@
 // et non par la position : les codes de triche se tapent comme ils s'écrivent,
 // sur un clavier AZERTY comme sur un QWERTY.
 //
-// Le déplacement, lui, suit la position : les quatre touches sous la main
-// gauche (ZQSD en AZERTY, WASD en QWERTY) avancent, reculent et font le pas de
-// côté, en plus des flèches. La lettre part quand même : le moteur n'en fait
-// rien en jeu, sauf pour les codes de triche.
+// Le déplacement, lui, suit la position, et tout se joue de la main gauche :
+// ZQSD en AZERTY (WASD en QWERTY) avancent, reculent et tournent ; les deux
+// touches au-dessus (A et E en AZERTY, Q et E en QWERTY) font le pas de côté ;
+// Ctrl, Espace et Maj sont sous la même main. Les flèches restent. La lettre
+// part quand même : le moteur n'en fait rien en jeu, sauf pour les codes de
+// triche.
 
 const PAR_CODE: Readonly<Record<string, number>> = {
   ArrowLeft: 0xac,
@@ -39,10 +41,11 @@ export function toucheDoom(e: { code: string; key: string }): number | null {
 /** Premier code de déplacement : au-dessus de tout code de touche du moteur. */
 export const DEPLACEMENT = 0x100;
 
-const DIRECTIONS: Readonly<Record<string, number>> = { KeyW: 0, KeyA: 1, KeyS: 2, KeyD: 3 };
+const DIRECTIONS: Readonly<Record<string, number>> = { KeyW: 0, KeyA: 1, KeyS: 2, KeyD: 3, KeyQ: 4, KeyE: 5 };
 
-/** `DEPLACEMENT` + la direction (avancer, gauche, reculer, droite) pour une
- *  des quatre touches de déplacement, par leur position ; sinon `null`. */
+/** `DEPLACEMENT` + la direction (avancer, tourner à gauche, reculer, tourner
+ *  à droite, pas à gauche, pas à droite) pour une des six touches de
+ *  déplacement, par leur position ; sinon `null`. */
 export function deplacementDoom(e: { code: string }): number | null {
   const d = DIRECTIONS[e.code];
   return d === undefined ? null : DEPLACEMENT + d;

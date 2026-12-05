@@ -39,12 +39,14 @@ EMSCRIPTEN_KEEPALIVE void avash_touche(int enfoncee, int touche) {
 }
 
 // Déplacement par la position des touches (ZQSD en AZERTY, WASD en QWERTY) :
-// avancer, pas à gauche, reculer, pas à droite. Menu ouvert, ces touches ne
+// avancer, tourner à gauche, reculer, tourner à droite ; puis les deux touches
+// au-dessus, pas à gauche et pas à droite. Menu ouvert, ces touches ne
 // sont que des lettres (nom d'une sauvegarde) : rien ne part. Le relâchement
 // passe toujours, pour ne jamais laisser une direction enfoncée.
 EMSCRIPTEN_KEEPALIVE void avash_deplacement(int enfoncee, int direction) {
-  static const unsigned char touches[4] = {KEY_UPARROW, KEY_STRAFE_L, KEY_DOWNARROW, KEY_STRAFE_R};
-  if (direction < 0 || direction > 3) return;
+  static const unsigned char touches[6] = {KEY_UPARROW,   KEY_LEFTARROW, KEY_DOWNARROW,
+                                           KEY_RIGHTARROW, KEY_STRAFE_L,  KEY_STRAFE_R};
+  if (direction < 0 || direction > 5) return;
   if (enfoncee && menuactive) return;
   avash_touche(enfoncee, touches[direction]);
 }
