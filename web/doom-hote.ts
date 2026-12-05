@@ -8,8 +8,6 @@ import type { VersPage, VersWorker } from "./doom-worker";
 
 export type OngletDoom = {
   term: Terminal;
-  /** Le terminal affiche-t-il les couleurs vraies (voir doom-rendu.ts) ? */
-  vraies: boolean;
   /** L'onglet est-il sous les yeux ? Sinon la partie se fige. */
   visible: () => boolean;
   /** Une fenêtre de l'application couvre-t-elle le terminal ? */
@@ -98,7 +96,7 @@ export async function lancerDoom(o: OngletDoom): Promise<() => void> {
         echec(new Error("doom"));
       }
     };
-    envoyer({ t: "init", wad, cols: term.cols, rows: term.rows, rapport: rapport(), vraies: o.vraies }, [wad]);
+    envoyer({ t: "init", wad, cols: term.cols, rows: term.rows, rapport: rapport() }, [wad]);
   });
   return arreter;
 }

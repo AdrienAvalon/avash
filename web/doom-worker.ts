@@ -6,7 +6,7 @@ import creerDoom, { type MoteurDoom } from "./doom/moteur.js";
 import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage, type EtatRendu } from "./doom-rendu";
 
 export type VersWorker =
-  | { t: "init"; wad: ArrayBuffer; cols: number; rows: number; rapport: number; vraies: boolean }
+  | { t: "init"; wad: ArrayBuffer; cols: number; rows: number; rapport: number }
   | { t: "touche"; enfoncee: boolean; code: number }
   | { t: "taille"; cols: number; rows: number; rapport: number }
   | { t: "recu" };
@@ -73,7 +73,7 @@ function tour() {
 porte.onmessage = (ev) => {
   const m = ev.data;
   if (m.t === "init") {
-    etat = creerEtatRendu(m.cols, m.rows, m.vraies, m.rapport);
+    etat = creerEtatRendu(m.cols, m.rows, m.rapport);
     void creerDoom({ print: () => {}, printErr: () => {} }).then((mot) => {
       try {
         mot.FS.writeFile("/doom.wad", new Uint8Array(m.wad));
@@ -90,7 +90,7 @@ porte.onmessage = (ev) => {
   } else if (m.t === "touche") {
     moteur?._avash_touche(m.enfoncee ? 1 : 0, m.code);
   } else if (m.t === "taille") {
-    etat = creerEtatRendu(m.cols, m.rows, etat.vraies, m.rapport);
+    etat = creerEtatRendu(m.cols, m.rows, m.rapport);
   } else {
     attente = false;
   }

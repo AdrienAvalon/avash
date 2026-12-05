@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { creerEtatRendu, HAUTEUR, indice256, LARGEUR, rendreImage } from "./doom-rendu";
+import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage } from "./doom-rendu";
 import { toucheDoom } from "./doom-touches";
 
 const unie = (couleur: number) => new Uint32Array(LARGEUR * HAUTEUR).fill(couleur);
@@ -21,12 +21,12 @@ describe("hôte doom : image du moteur en texte de terminal", () => {
 
   it("suit la forme réelle des cellules", () => {
     // Cellules de 8 x 14 : 4:3 demande 21 lignes pour 49 colonnes.
-    const e = creerEtatRendu(200, 21, true, 14 / 8);
+    const e = creerEtatRendu(200, 21, 14 / 8);
     expect(e.l).toBe(49);
     expect(e.h).toBe(21);
     // Un rapport absurde (terminal pas encore mesuré) retombe sur 2.
-    expect(creerEtatRendu(160, 50, true, 0).l).toBe(133);
-    expect(creerEtatRendu(160, 50, true, Number.NaN).h).toBe(49);
+    expect(creerEtatRendu(160, 50, 0).l).toBe(133);
+    expect(creerEtatRendu(160, 50, Number.NaN).h).toBe(49);
   });
 
   it("ne déborde jamais du terminal, même minuscule", () => {
@@ -72,26 +72,6 @@ describe("hôte doom : image du moteur en texte de terminal", () => {
   it("ignore l'octet de poids fort des pixels", () => {
     const e = creerEtatRendu(40, 12);
     expect(rendreImage(unie(0xff102030), e)).toContain("38;2;16;32;48");
-  });
-});
-
-describe("hôte doom : palette de 256 couleurs", () => {
-  it("choisit le cube pour une couleur, la rampe pour un gris", () => {
-    expect(indice256(0xff0000)).toBe(196);
-    expect(indice256(0x000000)).toBe(16);
-    expect(indice256(0xffffff)).toBe(231);
-    expect(indice256(0x808080)).toBe(244);
-    expect(indice256(0x5f87af)).toBe(67);
-  });
-
-  it("n'écrit aucune couleur vraie quand le terminal ne les affiche pas", () => {
-    // Vu dans l'application : sous le rendu DOM, la CSP refuse l'attribut
-    // `style` des couleurs vraies et l'image sortait en une seule couleur.
-    const e = creerEtatRendu(40, 12, false);
-    const s = rendreImage(unie(0xff0000), e);
-    expect(s).toContain("\x1b[38;5;196;48;5;196m");
-    expect(s).not.toContain(";2;");
-    expect(rendreImage(unie(0xfe0101), e)).toBe("");
   });
 });
 
