@@ -27,6 +27,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- Menu d'un hôte SSH : l'entrée « Journaliser les commandes de cette
+  connexion » y est de nouveau. Elle s'était retrouvée dans le menu des
+  bureaux distants, où elle ne faisait rien.
 - Connexion directe RDP : une première connexion sans mot de passe échouait
   au lieu de le demander, et il fallait recliquer sur le bureau dans la
   barre latérale. Le mot de passe est maintenant demandé, sauf s'il est déjà
