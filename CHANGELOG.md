@@ -7,6 +7,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.18.7] - 2026-12-05
+
+### Modifié
+
+- **Version de maintenance** : retouches d'affichage sans effet sur les
+  connexions ni sur les données enregistrées. Dans le README, le badge
+  de sécurité ne déborde plus de son cadre.
+
 ## [0.18.6] - 2026-12-05
 
 ### Sécurité
