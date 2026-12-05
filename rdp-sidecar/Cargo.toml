@@ -80,6 +80,10 @@ vnc-rs = "0.5.3"
 # Les listes de fichiers du presse-papiers voyagent en JSON vers l'interface.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Écritures des fichiers reçus par rapport au descripteur du dossier du lot
+# (openat, mkdirat, linkat ; poignée sous Windows) : un lien glissé après le
+# contrôle ne fait rien écrire ailleurs (#206).
+cap-std = "4.0.3"
 
 # O_NOFOLLOW pour l'ouverture sûre du fichier de trace (fuite du mot de passe
 # sinon possible via un lien symbolique planté dans /tmp). Unix seulement.
