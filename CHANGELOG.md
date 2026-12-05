@@ -15,6 +15,23 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   sous-dossier pendant la réception ne peut plus faire écrire ailleurs
   (#206).
 
+### Modifié
+
+- Connexion directe : l'utilisateur n'est plus obligatoire pour valider.
+  S'il manque, Avash le demande à la connexion, dans la boîte du mot de
+  passe, sans le préremplir : seul en SSH (le mot de passe ne vient ensuite
+  que si le serveur le réclame), avec le mot de passe en RDP.
+- Le champ d'adresse s'appelle partout « Adresse (IP ou nom d'hôte) ».
+- La barre latérale ne répète plus le nom et la version en bas : la version
+  reste sur la pastille du haut, qui vérifie les mises à jour.
+
+### Corrigé
+
+- Connexion directe RDP : une première connexion sans mot de passe échouait
+  au lieu de le demander, et il fallait recliquer sur le bureau dans la
+  barre latérale. Le mot de passe est maintenant demandé, sauf s'il est déjà
+  au trousseau.
+
 ## [0.18.7] - 2026-12-05
 
 ### Modifié

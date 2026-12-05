@@ -18,9 +18,19 @@ describe("RDP — connexion réelle au serveur de test", () => {
     });
     await $("#m-addr").setValue("127.0.0.1");
     await $("#m-port").setValue(String(RDP_PORT));
-    await $("#m-user").setValue("test");
-    await $("#m-password").setValue("test");
+    // Ni utilisateur ni mot de passe dans le formulaire : la boîte
+    // d'identifiants doit les demander, champ utilisateur vide. Signalé en
+    // usage réel le 5 décembre 2026 : le formulaire exigeait l'utilisateur, et
+    // sans mot de passe la première connexion échouait au lieu de le demander.
     await $("#m-submit").click();
+    await $("#pass-modal.open").waitForExist({ timeout: 5000, timeoutMsg: "les identifiants ne sont pas demandés" });
+    expect(await $("#pass-user").isDisplayed()).toBe(true);
+    expect(await $("#pass-user").getValue()).toBe("");
+    expect(await $("#pass-target").getText()).toBe(`127.0.0.1:${RDP_PORT}`);
+    if (process.env.AVASH_E2E_CAPTURE) await browser.saveScreenshot(process.env.AVASH_E2E_CAPTURE);
+    await $("#pass-user").setValue("test");
+    await $("#pass-input").setValue("test");
+    await $("#pass-submit").click();
 
     await $(".rdp-container canvas").waitForExist({ timeout: 20000, timeoutMsg: "aucun canvas RDP" });
     // Signal fiable d'une vraie connexion : l'onglet passe à .state.live seulement

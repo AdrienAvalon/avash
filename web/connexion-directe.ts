@@ -4,8 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { $, RdpHostT } from "./etat";
 import { loadHosts, openDoom, openManualSession, openSerie } from "./main";
 import { choisirDossierPartage, openRdp } from "./rdp";
-import { askConfirm } from "./dialogues";
-import { isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
+import { askConfirm, askPassword } from "./dialogues";
+import { cibleIdentifiants, isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
 import { t, tTexte } from "./i18n";
 import { defautCibleDirecte } from "./onglets-memoire";
 
@@ -93,7 +93,8 @@ function manualSyncProto() {
   $("m-vnc-hint").hidden = proto !== "vnc";
   // Le lecteur partagé n'existe qu'en RDP : VNC n'a pas de canal pour ça.
   $("m-rdp-partage-row").hidden = proto !== "rdp";
-  ($("m-user") as HTMLInputElement).required = proto === "ssh" || proto === "rdp";
+  // L'utilisateur n'est plus exigé ici : s'il manque, la boîte d'identifiants
+  // le demande à la connexion (retour du mainteneur, 5 décembre 2026).
   ($("m-port") as HTMLInputElement).placeholder = proto === "rdp" ? "3389" : proto === "vnc" ? "5900" : "22";
   ($("m-password") as HTMLInputElement).placeholder = "";
 }
@@ -115,6 +116,37 @@ function manualSyncAuthRows() {
   const mode = (document.querySelector('input[name="auth"]:checked') as HTMLInputElement | null)?.value;
   $("m-password-row").hidden = mode !== "password";
   $("m-key-row").hidden = mode !== "key";
+}
+
+/**
+ * Demande l'utilisateur dans la boîte d'identifiants, seul ou avec le mot de
+ * passe, et redemande tant que la saisie porte un « : » (voir
+ * `defautCibleDirecte`). `null` si la personne annule.
+ */
+async function demanderUtilisateur(cible: string, mode: "avec" | "seul") {
+  let erreur: string | undefined;
+  for (;;) {
+    const rep = await askPassword(cible, erreur, undefined, { utilisateur: mode });
+    if (!rep?.user) return null;
+    const defaut = defautCibleDirecte("x", rep.user);
+    if (!defaut) return { user: rep.user, password: rep.password, memoriser: rep.remember };
+    erreur = t(defaut);
+  }
+}
+
+/**
+ * Les identifiants d'un bureau RDP direct, complétés par la boîte quand il en
+ * manque : utilisateur et mot de passe ensemble si l'utilisateur manque, le
+ * mot de passe seul s'il n'est ni saisi ni au trousseau. `null` sur annulation.
+ */
+async function identifiantsBureau(addr: string, port: number, user: string, password: string) {
+  if (!user) return demanderUtilisateur(cibleIdentifiants({ user: "", host: addr, port }, "rdp"), "avec");
+  if (password) return { user, password, memoriser: false };
+  const connu = await invoke<boolean>("rdp_password_known", { host: addr, port, user, protocole: "rdp" }).catch(() => false);
+  // Vide et connu : `rdp_open` le lira lui-même dans le trousseau.
+  if (connu) return { user, password: "", memoriser: false };
+  const rep = await askPassword(cibleIdentifiants({ user, host: addr, port }, "rdp"));
+  return rep ? { user, password: rep.password, memoriser: rep.remember } : null;
 }
 
 export function manualReadForm(): ManualTarget {
@@ -154,11 +186,10 @@ export async function manualSubmit(ev: Event) {
     // Bureau distant : on passe par le sidecar, pas de sauvegarde ~/.ssh.
     const vnc = proto === "vnc";
     const addr = ($("m-addr") as HTMLInputElement).value.trim();
-    const user = ($("m-user") as HTMLInputElement).value.trim();
-    const password = ($("m-password") as HTMLInputElement).value;
-    // L'authentification VNC classique n'a qu'un mot de passe.
-    if (!addr || (!user && !vnc)) {
-      manualError().textContent = t(vnc ? "cd-adresse-requise" : "cd-adresse-utilisateur-requis");
+    let user = ($("m-user") as HTMLInputElement).value.trim();
+    let password = ($("m-password") as HTMLInputElement).value;
+    if (!addr) {
+      manualError().textContent = t("cd-adresse-requise");
       manualError().hidden = false;
       return;
     }
@@ -171,7 +202,7 @@ export async function manualSubmit(ev: Event) {
     const portRaw = ($("m-port") as HTMLInputElement).value.trim();
     const rport = portRaw ? Number(portRaw) : (vnc ? 5900 : 3389);
     const enregistrer = ($("m-rdp-save") as HTMLInputElement).checked;
-    const memoriser = ($("m-rdp-remember") as HTMLInputElement).checked;
+    let memoriser = ($("m-rdp-remember") as HTMLInputElement).checked;
     const nomRdp = ($("m-rdp-name") as HTMLInputElement).value.trim();
     const partage = vnc ? "" : ($("m-rdp-partage") as HTMLInputElement).value.trim();
     // Le volet SSH refuse un alias vide avant d'enregistrer ; le volet RDP
@@ -181,6 +212,18 @@ export async function manualSubmit(ev: Event) {
       manualError().textContent = t("cd-nom-bureau");
       manualError().hidden = false;
       return;
+    }
+    // Identifiants manquants : on les demande, au lieu de partir sans eux.
+    // Signalé le 5 décembre 2026 en usage réel : une première connexion RDP
+    // sans mot de passe échouait (un mot de passe vide veut dire « lis le
+    // trousseau », qui n'avait rien), et il fallait recliquer sur le bureau
+    // dans la barre latérale pour obtenir la demande. Le VNC classique n'a
+    // pas d'utilisateur et peut ne pas avoir de mot de passe : rien à demander.
+    if (!vnc) {
+      const identifiants = await identifiantsBureau(addr, rport, user, password);
+      if (!identifiants) return;
+      ({ user, password } = identifiants);
+      memoriser ||= identifiants.memoriser;
     }
     submit.disabled = true;
     const libelleRdp = submit.textContent;
@@ -239,6 +282,15 @@ export async function manualSubmit(ev: Event) {
     return;
   }
   manualError().hidden = true;
+  // Pas d'utilisateur : on le demande (champ vide, jamais deviné). Le mot de
+  // passe, lui, n'est demandé qu'ensuite et seulement si le serveur le veut.
+  if (!target.user) {
+    const user = await demanderUtilisateur(
+      cibleIdentifiants({ user: "", host: target.addr, port: target.port }, "ssh"), "seul",
+    );
+    if (!user) return;
+    target.user = user.user;
+  }
   submit.disabled = true;
   submit.textContent = t("cd-connexion-en-cours");
   // Retenu hors du bloc : l'onglet doit porter ce nom-là, pas

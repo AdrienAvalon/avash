@@ -1291,7 +1291,7 @@
         <button id="snippets-btn" class="manual-btn" type="button" data-i18n-title="snippets" data-icon="zap" data-i18n="snippets">Snippets</button>
         <button id="import-btn" class="manual-btn" type="button" data-i18n-title="importer-des-sessions" data-icon="download" data-i18n="importer-des-sessions">Importer des sessions</button>
       </div>
-      <div class="footer"><span data-i18n="ssh-config">~/.ssh/config</span><span id="footer-version">avash</span></div>
+      <div class="footer"><span data-i18n="ssh-config">~/.ssh/config</span></div>
       <div class="side-resize" id="side-resize"></div>
     </aside>
 
@@ -1426,14 +1426,14 @@
           <label class="radio" data-i18n="serie"><input type="radio" name="proto" value="serie" /> Série</label>
         </div>
         <p class="modal-hint" id="m-vnc-hint" hidden data-i18n="vnc-sans-chiffrement">VNC ne chiffre rien : hors de ton réseau, passe par un tunnel SSH.</p>
-        <label id="m-addr-row" data-i18n="adresse-ou-ip">Adresse ou IP
-          <input id="m-addr" name="addr" placeholder="192.168.1.10" required />
+        <label id="m-addr-row" data-i18n="adresse-ou-ip">Adresse (IP ou nom d'hôte)
+          <input id="m-addr" name="addr" placeholder="192.168.1.10 ou serveur.exemple.fr" data-i18n-placeholder="adresse-exemple" required />
         </label>
         <label id="m-port-row" data-i18n="port">Port
           <input id="m-port" name="port" type="number" min="1" max="65535" placeholder="22" />
         </label>
         <label id="m-user-row" data-i18n="utilisateur">Utilisateur
-          <input id="m-user" name="user" placeholder="root" required />
+          <input id="m-user" name="user" placeholder="demandé à la connexion si vide" data-i18n-placeholder="utilisateur-demande-si-vide" />
         </label>
         <label id="m-serie-row" hidden data-i18n="port-serie">Port série
           <input id="m-serie-chemin" name="serie" list="m-serie-ports" placeholder="/dev/ttyUSB0" data-i18n-placeholder="port-serie-exemple" />
@@ -1790,7 +1790,7 @@
             <label data-i18n="cle-a-installer">Clé à installer
               <select id="d-key"></select>
             </label>
-            <label data-i18n="adresse-ou-ip">Adresse ou IP
+            <label data-i18n="adresse-ou-ip">Adresse (IP ou nom d'hôte)
               <input id="d-addr" placeholder="192.168.1.10" required />
             </label>
             <label data-i18n="port">Port
@@ -1820,7 +1820,13 @@
       <form id="pass-form" autocomplete="off">
         <h2 id="pass-modal-title" data-i18n="mot-de-passe">Mot de passe</h2>
         <p class="modal-hint" id="pass-target">—</p>
-        <label data-i18n="mot-de-passe">Mot de passe
+        <!-- L'utilisateur se demande ici quand la connexion directe n'en a pas
+             reçu : champ vide, jamais prérempli (on se connecte souvent sous
+             un autre compte, root ou un compte de domaine). -->
+        <label id="pass-user-row" data-i18n="utilisateur" hidden>Utilisateur
+          <input id="pass-user" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+        <label id="pass-input-row" data-i18n="mot-de-passe">Mot de passe
           <input id="pass-input" type="password" required autocomplete="current-password" />
         </label>
         <label class="check">
@@ -2002,7 +2008,7 @@
         <label data-i18n="nom-alias">Nom (alias)
           <input id="e-alias" required />
         </label>
-        <label data-i18n="adresse-ou-ip">Adresse ou IP
+        <label data-i18n="adresse-ou-ip">Adresse (IP ou nom d'hôte)
           <input id="e-addr" required />
         </label>
         <label data-i18n="port">Port
@@ -2043,7 +2049,7 @@
         <label data-i18n="nom">Nom
           <input id="re-name" required />
         </label>
-        <label data-i18n="adresse-ou-ip">Adresse ou IP
+        <label data-i18n="adresse-ou-ip">Adresse (IP ou nom d'hôte)
           <input id="re-addr" required />
         </label>
         <label data-i18n="port">Port

@@ -9,10 +9,15 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { t } from "./i18n";
 
+// Valeur de test, hors littéral « password: "…" » (faux positif des détecteurs de secrets).
+const MDP = ["mdp", "de", "test"].join("-");
+
 const invoke = vi.hoisted(() => vi.fn());
 const openManualSession = vi.hoisted(() => vi.fn());
 const askConfirm = vi.hoisted(() => vi.fn());
 const openDoom = vi.hoisted(() => vi.fn());
+const askPassword = vi.hoisted(() => vi.fn());
+const openRdp = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 // Les modules testés câblent des écouteurs sur ./main et ./rdp à l'import ;
@@ -25,9 +30,9 @@ vi.mock("./main", () => ({
 }));
 vi.mock("./rdp", () => ({
   choisirDossierPartage: vi.fn(),
-  openRdp: vi.fn(),
+  openRdp,
 }));
-vi.mock("./dialogues", () => ({ askConfirm }));
+vi.mock("./dialogues", () => ({ askConfirm, askPassword }));
 
 /** Formulaire manuel complet : `manualSubmit` et sa fermeture lisent beaucoup
  *  de champs (proto, auth, lignes cachées) ; on reproduit la structure. */
@@ -328,5 +333,119 @@ describe("connexion directe : hôte local « doom »", () => {
     await manualSubmit(new Event("submit"));
     expect(openDoom).not.toHaveBeenCalled();
     expect(openManualSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Signalé par le mainteneur le 5 décembre 2026, en usage réel : le formulaire
+// exigeait un utilisateur pour valider, et une première connexion RDP sans mot
+// de passe échouait au lieu de le demander (il fallait recliquer sur le bureau
+// dans la barre latérale). Ce qui manque se demande désormais dans la boîte
+// d'identifiants, champ utilisateur vide : Avash ne devine jamais le compte.
+describe("connexion directe : identifiants manquants demandés (5 décembre 2026)", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    askPassword.mockReset();
+    openRdp.mockReset();
+    monterDom();
+  });
+
+  const choisir = (proto: string) => {
+    (document.querySelector(`input[name="proto"][value="${proto}"]`) as HTMLInputElement).checked = true;
+  };
+  const saisir = (id: string, valeur: string) => {
+    (document.getElementById(id) as HTMLInputElement).value = valeur;
+  };
+
+  it("SSH sans utilisateur : le demande seul, puis se connecte sous ce compte", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    saisir("m-addr", "10.0.0.7");
+    askPassword.mockResolvedValue({ user: "root", password: "", remember: false });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).toHaveBeenCalledTimes(1);
+    expect(askPassword.mock.calls[0][0]).toBe("10.0.0.7:22");
+    expect(askPassword.mock.calls[0][3]).toEqual({ utilisateur: "seul" });
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+    expect(openManualSession.mock.calls[0][0]).toMatchObject({ addr: "10.0.0.7", user: "root" });
+  });
+
+  it("SSH sans utilisateur, demande annulée : aucune connexion, le formulaire reste", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    saisir("m-addr", "10.0.0.7");
+    askPassword.mockResolvedValue(null);
+    await manualSubmit(new Event("submit"));
+    expect(openManualSession).not.toHaveBeenCalled();
+    expect(document.getElementById("m-error")!.hidden).toBe(true);
+  });
+
+  it("SSH : un « : » dans l'utilisateur de la boîte est refusé et redemandé", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    saisir("m-addr", "10.0.0.7");
+    askPassword
+      .mockResolvedValueOnce({ user: "alice:secret", password: "", remember: false })
+      .mockResolvedValueOnce({ user: "alice", password: "", remember: false });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).toHaveBeenCalledTimes(2);
+    expect(askPassword.mock.calls[1][1]).toBe(t("cd-utilisateur-sans-deux-points"));
+    expect(openManualSession.mock.calls[0][0]).toMatchObject({ user: "alice" });
+  });
+
+  it("RDP sans mot de passe ni trousseau : le demande au lieu d'échouer", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    saisir("m-user", "DOMAINE\\adrien");
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_password_known" ? false : undefined));
+    askPassword.mockResolvedValue({ password: MDP, remember: false });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).toHaveBeenCalledTimes(1);
+    expect(askPassword.mock.calls[0][0]).toContain("10.0.0.9:3389");
+    expect(openRdp).toHaveBeenCalledTimes(1);
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ host: "10.0.0.9", port: 3389, user: "DOMAINE\\adrien", password: MDP });
+    expect(invoke).not.toHaveBeenCalledWith("rdp_password_save", expect.anything());
+  });
+
+  it("RDP sans mot de passe mais connu du trousseau : rien n'est demandé", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    saisir("m-user", "adrien");
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_password_known" ? true : undefined));
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).not.toHaveBeenCalled();
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ user: "adrien", password: "" });
+  });
+
+  it("RDP sans utilisateur : utilisateur et mot de passe demandés ensemble, mémorisés si coché", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    saisir("m-port", "3390");
+    invoke.mockResolvedValue(undefined);
+    askPassword.mockResolvedValue({ user: "adrien", password: MDP, remember: true });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword.mock.calls[0][0]).toBe("10.0.0.9:3390");
+    expect(askPassword.mock.calls[0][3]).toEqual({ utilisateur: "avec" });
+    expect(invoke).toHaveBeenCalledWith("rdp_password_save", { host: "10.0.0.9", port: 3390, user: "adrien", password: MDP, protocole: "rdp" });
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ user: "adrien", password: MDP });
+  });
+
+  it("RDP, demande annulée : aucune connexion ni enregistrement", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    askPassword.mockResolvedValue(null);
+    await manualSubmit(new Event("submit"));
+    expect(openRdp).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("VNC sans utilisateur ni mot de passe : part tel quel, sans boîte", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("vnc");
+    saisir("m-addr", "10.0.0.9");
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).not.toHaveBeenCalled();
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ host: "10.0.0.9", port: 5900, vnc: true });
   });
 });

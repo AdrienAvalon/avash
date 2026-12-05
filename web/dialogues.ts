@@ -312,14 +312,14 @@ for (const back of document.querySelectorAll<HTMLElement>(".modal-backdrop, .pal
   }).observe(back, { attributes: true, attributeFilter: ["class"] });
 }
 
-// Version affichee (barre laterale + pied) : lue depuis l'app, jamais ecrite en
+// Version affichee (barre laterale ; le pied la repetait, avec le nom, retire
+// le 5 decembre 2026 sur retour du mainteneur) : lue depuis l'app, jamais ecrite en
 // dur — sinon elle derive a chaque release.
 void getVersion()
   .then((v) => `v${v}`, () => "v?")
   .then((version) => {
     const pastille = $("app-version");
     pastille.textContent = version;
-    if (version !== "v?") $("footer-version").textContent = `avash ${version}`;
     // La ligne « Version » des Paramètres (#186), à côté de la vérification ;
     // « v? » aussi quand la version est introuvable (relecture adverse).
     $("param-version").textContent = version;
@@ -352,10 +352,16 @@ let filePass: Promise<unknown> = Promise.resolve();
 /** `generer` : libellé d'un bouton qui ferme la boîte en demandant une
  *  phrase tirée au hasard (`{ generer: true }`, mot de passe vide) ; absent,
  *  le bouton est caché. */
-export type OptionsMotDePasse = { titre?: string; bouton?: string; sansMemoire?: boolean; generer?: string };
+/** `utilisateur` : la boîte demande aussi l'utilisateur (« avec » le mot de
+ *  passe, ou « seul » quand on ne sait pas encore si le serveur voudra un mot
+ *  de passe, cas de SSH). Le champ arrive vide. */
+export type OptionsMotDePasse = {
+  titre?: string; bouton?: string; sansMemoire?: boolean; generer?: string;
+  utilisateur?: "avec" | "seul";
+};
 /** La réponse de la boîte : `generer` vaut vrai quand on a demandé une phrase
  *  tirée au hasard plutôt que d'en saisir une. */
-export type ReponseMotDePasse = { password: string; remember: boolean; generer?: boolean };
+export type ReponseMotDePasse = { password: string; remember: boolean; generer?: boolean; user?: string };
 
 /**
  * Demande un mot de passe et rend la reponse.
@@ -384,11 +390,22 @@ function ouvrirPass(target: string, erreur: string | undefined, options: Options
   // ne doit pas être remplacé par « Mot de passe » si la langue change
   // pendant que la boîte est ouverte (relecture de la tâche 6).
   const titre = $("pass-modal-title");
-  if (options.titre === undefined) titre.dataset.i18n = "mot-de-passe";
+  const cleTitre = options.utilisateur === "seul" ? "utilisateur" : options.utilisateur === "avec" ? "identifiants" : "mot-de-passe";
+  if (options.titre === undefined) titre.dataset.i18n = cleTitre;
   else delete titre.dataset.i18n;
-  titre.textContent = options.titre ?? t("mot-de-passe");
+  titre.textContent = options.titre ?? t(cleTitre);
+  // L'utilisateur, demandé avec le mot de passe ou seul ; le mot de passe
+  // n'est exigé que s'il est montré (un champ `required` caché bloquerait la
+  // validation sans rien dire).
+  const seul = options.utilisateur === "seul";
+  const champUser = $("pass-user") as HTMLInputElement;
+  $("pass-user-row").hidden = options.utilisateur === undefined;
+  champUser.required = options.utilisateur !== undefined;
+  champUser.value = "";
+  $("pass-input-row").hidden = seul;
+  ($("pass-input") as HTMLInputElement).required = !seul;
   $("pass-submit").textContent = options.bouton ?? t("se-connecter");
-  ($("pass-remember").closest("label") as HTMLElement).hidden = options.sansMemoire === true;
+  ($("pass-remember").closest("label") as HTMLElement).hidden = options.sansMemoire === true || seul;
   const generer = $("pass-generate");
   generer.hidden = options.generer === undefined;
   generer.textContent = options.generer ?? "";
@@ -403,7 +420,7 @@ function ouvrirPass(target: string, erreur: string | undefined, options: Options
     err.hidden = true;
   }
   passModal().classList.add("open");
-  focaliserApres("pass", () => ($("pass-input") as HTMLInputElement).focus());
+  focaliserApres("pass", () => (options.utilisateur === undefined ? ($("pass-input") as HTMLInputElement) : champUser).focus());
   return new Promise((resolve) => {
     passResolve?.(null); // cf. askText : ne jamais abandonner une promesse
     passResolve = resolve;
@@ -418,6 +435,7 @@ function passClose(value: ReponseMotDePasse | null) {
   // du journal, ou un mot de passe d'hôte, restait sinon dans le DOM caché
   // jusqu'à la demande suivante, lisible par tout script de la page.
   ($("pass-input") as HTMLInputElement).value = "";
+  ($("pass-user") as HTMLInputElement).value = "";
   ($("pass-remember") as HTMLInputElement).checked = false;
   const r = passResolve;
   passResolve = null;
@@ -426,9 +444,20 @@ function passClose(value: ReponseMotDePasse | null) {
 
 $("pass-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  const champUser = $("pass-user") as HTMLInputElement;
+  const demande = !$("pass-user-row").hidden;
+  const user = champUser.value.trim();
+  // Des espaces seuls passent `required` : pas d'utilisateur vide, Avash ne
+  // devine jamais le compte.
+  if (demande && !user) {
+    champUser.value = "";
+    champUser.focus();
+    return;
+  }
   passClose({
     password: ($("pass-input") as HTMLInputElement).value,
     remember: ($("pass-remember") as HTMLInputElement).checked,
+    ...(demande ? { user } : {}),
   });
 });
 $("pass-cancel").addEventListener("click", () => passClose(null));
