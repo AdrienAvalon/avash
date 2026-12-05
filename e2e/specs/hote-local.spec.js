@@ -10,7 +10,7 @@ describe("Connexion directe — hôte local sans connexion", () => {
     await $("#manual-btn").click();
     await $("#manual-modal").waitForDisplayed({ timeout: 5000 });
     await $("#m-addr").setValue("doom");
-    await $("#m-user").setValue("marine");
+    // Sans utilisateur : l'adresse seule suffit, rien n'est demandé.
     await $("#m-submit").click();
     await browser.waitUntil(async () => (await $$(".state.live")).length === 1,
       { timeout: 30000, timeoutMsg: "l'onglet n'est jamais devenu vivant" });

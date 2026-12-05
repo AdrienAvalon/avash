@@ -34,16 +34,15 @@ beforeAll(async () => {
   await import("./dialogues");
 });
 
-describe("pied de page : la version survit à un changement de langue", () => {
-  it("garde « avash v{version} » après une bascule anglais puis français", async () => {
-    // On attend que la promesse getVersion() résolue ait écrit le pied.
-    await vi.waitFor(() => expect($("footer-version").textContent).toBe("avash v0.0.0-test"));
-
-    setLangue("en"); // appliquait « avash » sur #footer-version avant le correctif
-    expect($("footer-version").textContent).toBe("avash v0.0.0-test");
-
+// Le pied répétait « avash v{version} » sous la marque et la pastille du haut :
+// retiré le 5 décembre 2026 (retour du mainteneur, « Avash » écrit deux fois).
+describe("pied de page : ni nom ni version répétés", () => {
+  it("n'a plus de version : elle ne vit que dans la pastille du haut", async () => {
+    await vi.waitFor(() => expect($("app-version").textContent).toBe("v0.0.0-test"));
+    expect(document.getElementById("footer-version")).toBeNull();
+    setLangue("en");
+    expect($("app-version").textContent).toBe("v0.0.0-test");
     setLangue("fr");
-    expect($("footer-version").textContent).toBe("avash v0.0.0-test");
   });
 });
 

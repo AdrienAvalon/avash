@@ -51,7 +51,7 @@ describe("Accessibilité des boîtes de dialogue", () => {
 
   // Trouvé par l'audit du 7 septembre 2026 : `.modal input:focus { outline:
   // none }` écrasait l'anneau :focus-visible des radios cachées (0×0) des
-  // interrupteurs segmentés. En Maj+Tab depuis « Adresse ou IP » le focus
+  // interrupteurs segmentés. En Maj+Tab depuis le champ d'adresse le focus
   // arrivait sur la radio SSH sans qu'aucun indicateur n'apparaisse (WCAG
   // 2.4.7). On met l'état complet DANS l'assertion (comme axe.spec.js) : un
   // simple booléen rendrait un échec de CI indéchiffrable, et closest() renvoie
