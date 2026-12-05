@@ -6,6 +6,12 @@
 //
 // Les couleurs sont vraies (24 bits). Le rendu DOM de xterm.js les pose par un
 // attribut `style` que la CSP refusait : styles-xterm.ts le relaie (#229).
+//
+// Sous ce rendu DOM, réécrire des milliers de cellules colorées coûte environ
+// 100 ms par image (mesuré dans l'application : moteur 0,9 ms, ce module
+// 0,9 ms, affichage 100 ms). `rendrePixels` donne alors la même image, cellule
+// pour cellule, en pixels : l'hôte la peint sur un canevas posé sur le
+// terminal (voir doom-hote.ts).
 
 export const LARGEUR = 320;
 export const HAUTEUR = 200;
@@ -66,6 +72,18 @@ function moyenne(px: Uint32Array, x1: number, x2: number, y1: number, y2: number
   return n === 0 ? 0 : ((Math.round(r / n) << 16) | (Math.round(v / n) << 8) | Math.round(b / n)) >>> 0;
 }
 
+/** Les deux couleurs de la cellule (`cx`, `cy`), haut puis bas, dans `paire`. */
+const paire = new Uint32Array(2);
+function cellule(px: Uint32Array, l: number, hautPx: number, cx: number, cy: number): void {
+  const x1 = Math.floor((cx * LARGEUR) / l);
+  const x2 = Math.max(x1 + 1, Math.floor(((cx + 1) * LARGEUR) / l));
+  const ya = Math.floor((cy * 2 * HAUTEUR) / hautPx);
+  const yb = Math.floor(((cy * 2 + 1) * HAUTEUR) / hautPx);
+  const yc = Math.floor(((cy * 2 + 2) * HAUTEUR) / hautPx);
+  paire[0] = moyenne(px, x1, x2, ya, Math.max(ya + 1, yb));
+  paire[1] = moyenne(px, x1, x2, yb, Math.max(yb + 1, yc));
+}
+
 const sgr = (base: number, c: number) => `${base};2;${(c >> 16) & 255};${(c >> 8) & 255};${c & 255}`;
 
 /**
@@ -80,13 +98,8 @@ export function rendreImage(px: Uint32Array, e: EtatRendu): string {
   for (let cy = 0; cy < h; cy++) {
     let premier = -1, dernier = -1;
     for (let cx = 0; cx < l; cx++) {
-      const x1 = Math.floor((cx * LARGEUR) / l);
-      const x2 = Math.max(x1 + 1, Math.floor(((cx + 1) * LARGEUR) / l));
-      const ya = Math.floor((cy * 2 * HAUTEUR) / hautPx);
-      const yb = Math.floor(((cy * 2 + 1) * HAUTEUR) / hautPx);
-      const yc = Math.floor(((cy * 2 + 2) * HAUTEUR) / hautPx);
-      const ht = moyenne(px, x1, x2, ya, Math.max(ya + 1, yb));
-      const bs = moyenne(px, x1, x2, yb, Math.max(yb + 1, yc));
+      cellule(px, l, hautPx, cx, cy);
+      const ht = paire[0]!, bs = paire[1]!;
       const i = cy * l + cx;
       if (e.vierge || e.haut[i] !== ht || e.bas[i] !== bs) {
         if (premier < 0) premier = cx;
@@ -111,4 +124,41 @@ export function rendreImage(px: Uint32Array, e: EtatRendu): string {
   }
   e.vierge = false;
   return out === "" ? "" : out + "\x1b[0m";
+}
+
+/**
+ * La même image que `rendreImage`, en pixels : `l` de large, `2 h` de haut,
+ * quatre octets par pixel (rouge, vert, bleu, opacité). `null` si rien n'a
+ * changé depuis l'image précédente.
+ */
+export function rendrePixels(px: Uint32Array, e: EtatRendu): Uint8ClampedArray<ArrayBuffer> | null {
+  const { l, h } = e;
+  let change = e.vierge;
+  for (let cy = 0; cy < h; cy++) {
+    for (let cx = 0; cx < l; cx++) {
+      cellule(px, l, h * 2, cx, cy);
+      const i = cy * l + cx;
+      if (e.haut[i] !== paire[0] || e.bas[i] !== paire[1]) {
+        change = true;
+        e.haut[i] = paire[0]!;
+        e.bas[i] = paire[1]!;
+      }
+    }
+  }
+  e.vierge = false;
+  if (!change) return null;
+  const out = new Uint8ClampedArray(new ArrayBuffer(l * h * 8));
+  for (let cy = 0; cy < h; cy++) {
+    for (let cx = 0; cx < l; cx++) {
+      const i = cy * l + cx;
+      for (const [c, y] of [[e.haut[i]!, cy * 2], [e.bas[i]!, cy * 2 + 1]] as const) {
+        const o = (y * l + cx) * 4;
+        out[o] = (c >> 16) & 255;
+        out[o + 1] = (c >> 8) & 255;
+        out[o + 2] = c & 255;
+        out[o + 3] = 255;
+      }
+    }
+  }
+  return out;
 }

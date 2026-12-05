@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage } from "./doom-rendu";
+import { creerEtatRendu, HAUTEUR, LARGEUR, rendreImage, rendrePixels } from "./doom-rendu";
 import { DEPLACEMENT, deplacementDoom, toucheDoom } from "./doom-touches";
 
 const unie = (couleur: number) => new Uint32Array(LARGEUR * HAUTEUR).fill(couleur);
@@ -72,6 +72,33 @@ describe("hôte doom : image du moteur en texte de terminal", () => {
   it("ignore l'octet de poids fort des pixels", () => {
     const e = creerEtatRendu(40, 12);
     expect(rendreImage(unie(0xff102030), e)).toContain("38;2;16;32;48");
+  });
+});
+
+describe("hôte doom : image en pixels (terminal dessiné par la page)", () => {
+  it("donne un pixel par demi-cellule, opaque, aux couleurs de l'image", () => {
+    const e = creerEtatRendu(40, 12);
+    const p = rendrePixels(unie(0x102030), e);
+    expect(p?.length).toBe(e.l * e.h * 2 * 4);
+    expect([...p!.slice(0, 4)]).toEqual([16, 32, 48, 255]);
+    expect([...p!.slice(-4)]).toEqual([16, 32, 48, 255]);
+  });
+
+  it("ne rend rien quand l'image n'a pas changé", () => {
+    const e = creerEtatRendu(40, 12);
+    rendrePixels(unie(0x102030), e);
+    expect(rendrePixels(unie(0x102030), e)).toBeNull();
+    expect(rendrePixels(unie(0x102031), e)).not.toBeNull();
+  });
+
+  it("place le haut de l'image sur les premières lignes", () => {
+    const e = creerEtatRendu(40, 12);
+    const px = unie(0);
+    for (let x = 0; x < LARGEUR; x++) px[x] = 0xff0000; // première ligne source
+    const p = rendrePixels(px, e)!;
+    expect(p[0]).toBeGreaterThan(0); // haut de la première cellule : du rouge
+    const bas = (e.h * 2 - 1) * e.l * 4;
+    expect([...p.slice(bas, bas + 3)]).toEqual([0, 0, 0]);
   });
 });
 
