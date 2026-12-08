@@ -73,7 +73,8 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <!-- Le bloc <releases> reçoit une entrée par version publiée (RELEASE.md,
-       étape 1) ; il reste vide tant qu'aucune version n'est publiée. -->
+       étape 1). -->
   <releases>
+    <release version="0.20.0" date="2026-12-08"/>
   </releases>
 </component>

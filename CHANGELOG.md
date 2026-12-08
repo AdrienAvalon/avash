@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.20.0] - 2026-12-08
+
 Avash 0.20.0, gestionnaire de connexions au cœur
 en Rust et à l'interface légère (Tauri 2, front TypeScript) pour Linux, Windows
 et macOS.
@@ -35,4 +37,5 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/commits/main
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.20.0
