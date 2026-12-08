@@ -88,6 +88,13 @@ const STATUTS_BUREAU: readonly (readonly [RegExp, string])[] = [
   [/STATUS_ACCOUNT_(DISABLED|EXPIRED)/, "compte-desactive"],
   [/STATUS_(ACCOUNT_RESTRICTION|INVALID_LOGON_HOURS|INVALID_WORKSTATION)/, "compte-restreint"],
   [/STATUS_LOGON_FAILURE/, "identifiants"],
+  // Fins imposées par le serveur (ErrorInfo, MS-RDPBCGR 2.2.5.1.1), dans la
+  // description qu'en donne IronRDP.
+  [/forced logoff initiated by an administrative tool/, "fermee-admin"],
+  [/disconnection was initiated by an administrative tool/, "deconnectee-admin"],
+  [/idle session limit timer/, "inactivite"],
+  [/active session limit timer/, "duree-limite"],
+  [/Another user connected to the server/, "autre-connexion"],
 ];
 
 /**

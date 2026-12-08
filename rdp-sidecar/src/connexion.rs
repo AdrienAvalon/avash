@@ -70,6 +70,10 @@ fn build_config(
         ),
         None => (username, domain, a.pass.clone()),
     };
+    // Le Client Info PDU porte toujours le mot de passe ; sans INFO_AUTOLOGON,
+    // un serveur sans NLA (xrdp) l'ignore et redemande les identifiants dans
+    // sa propre fenêtre. Le drapeau n'expose rien de plus.
+    let autologon = !password.is_empty();
     connector::Config {
         credentials: Credentials::UsernamePassword { username, password },
         domain,
@@ -113,7 +117,7 @@ fn build_config(
             .and_then(|r| r.jeton.as_deref())
             .map(valeur_du_jeton)
             .map(ironrdp::pdu::nego::NegoRequestData::routing_token),
-        autologon: false,
+        autologon,
         enable_audio_playback: false,
         compression_type: None,
         pointer_software_rendering: true,
@@ -2229,6 +2233,17 @@ mod tests_configuration {
             "clientBuild annoncé : {} ; xrdp redimensionnerait sans le dire",
             c.client_build
         );
+    }
+
+    /// Sans NLA, xrdp n'ouvre la session avec le mot de passe du Client Info
+    /// PDU que si INFO_AUTOLOGON est posé ; sinon il affiche sa fenêtre de
+    /// connexion, mot de passe vide.
+    #[test]
+    fn un_mot_de_passe_fourni_ouvre_la_session_sans_redemander() {
+        let a = parse_args_de(&["--host", "x", "-u", "u"], "p").unwrap();
+        assert!(build_config(&a, None).autologon);
+        let vide = parse_args_de(&["--host", "x", "-u", "u"], "").unwrap();
+        assert!(!build_config(&vide, None).autologon);
     }
 
     /// Après une redirection, ce sont les identifiants du serveur, engendrés

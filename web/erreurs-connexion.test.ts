@@ -82,6 +82,17 @@ describe("expliquerBureau", () => {
     expect(expliquerBureau("status is STATUS_INVALID_LOGON_HOURS")?.resume).toBe(tTexte("bureau-echec-compte-restreint"));
   });
 
+  it("dit en clair une fin imposée par le serveur", () => {
+    // Texte du processus RDP : « Le serveur a mis fin à la session : » suivi
+    // de la description IronRDP de l'ErrorInfo.
+    const fin = (d: string) => expliquerBureau(`Le serveur a mis fin à la session : [Protocol independent error] ${d}`)?.resume;
+    expect(fin("The disconnection was due to a forced logoff initiated by an administrative tool on the server in another session")).toBe(tTexte("bureau-echec-fermee-admin"));
+    expect(fin("The disconnection was initiated by an administrative tool on the server in another session")).toBe(tTexte("bureau-echec-deconnectee-admin"));
+    expect(fin("The idle session limit timer on the server has elapsed")).toBe(tTexte("bureau-echec-inactivite"));
+    expect(fin("The active session limit timer on the server has elapsed")).toBe(tTexte("bureau-echec-duree-limite"));
+    expect(fin("Another user connected to the server, forcing the disconnection of the current connection")).toBe(tTexte("bureau-echec-autre-connexion"));
+  });
+
   it("dit en clair un port fermé, un hôte injoignable et un nom introuvable", () => {
     expect(expliquerBureau("connexion TCP : Connection refused (os error 111)")?.action).toBe(tTexte("bureau-echec-refusee-action"));
     expect(expliquerBureau("connexion TCP : (os error 10065)")?.resume).toBe(tTexte("echec-injoignable"));

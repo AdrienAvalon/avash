@@ -9,6 +9,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Modifié
 
+- **Fin de session imposée par le serveur** (administrateur, inactivité, durée
+  limite, autre connexion du même compte) : la cause s'affiche en clair dans
+  le bandeau au lieu du message brut du serveur.
 - **Bureau distant fermé** : un bandeau en bas du bureau remplace la boîte qui
   le masquait. Son titre nomme le protocole (« Connexion VNC fermée »), la
   cause vient en clair, le détail technique reste replié dessous ; boutons
@@ -24,6 +27,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- **xrdp et serveurs sans NLA** : le mot de passe saisi ouvre la session
+  directement, au lieu de l'écran de connexion du serveur.
 - Encre lisible sur les fonds rouges pleins (bouton destructif, entrée de menu
   destructive, croix d'onglet et de fenêtre au survol) : 6,6:1 en sombre au
   lieu de 2,99:1.
