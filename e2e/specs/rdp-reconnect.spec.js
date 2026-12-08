@@ -1,5 +1,5 @@
-// Overlay de reconnexion : on connecte un RDP à un serveur DÉDIÉ (port 33898,
-// isolé du serveur partagé), on le tue, et l'overlay « Reconnecter / Fermer »
+// Bandeau de reconnexion : on connecte un RDP à un serveur DÉDIÉ (port 33898,
+// isolé du serveur partagé), on le tue, et le bandeau « Reconnecter / Fermer »
 // doit apparaître.
 import { startRdpServer, waitForPort, attendreBureauConnecte } from "./helpers.js";
 const PORT = 33898;
@@ -31,6 +31,12 @@ describe("RDP : overlay de reconnexion à la coupure", () => {
     await $(".rdp-closed").waitForExist({ timeout: 15000, timeoutMsg: "overlay de reconnexion absent" });
     expect(await $('.rdp-closed [data-act="reconnect"]').isExisting()).toBe(true);
     expect(await $('.rdp-closed [data-act="close"]').isExisting()).toBe(true);
+    // Un bandeau, pas une boîte : le bouton principal en dernier, et aucune
+    // notification qui doublerait l'erreur.
+    const actes = await browser.execute(() =>
+      [...document.querySelectorAll(".rdp-closed-actions button")].map((b) => b.dataset.act));
+    expect(actes).toEqual(["identifiants", "close", "reconnect"]);
+    expect(await $(".toast").isExisting()).toBe(false);
   });
 
   // Au-delà des deux boutons, le bureau doit revenir. Le serveur repart sur

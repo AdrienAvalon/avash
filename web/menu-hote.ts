@@ -13,6 +13,7 @@ import { tunnelsClose, tunnelsOpen } from "./tunnels";
 import { t, tTexte } from "./i18n";
 import { basculerJournalPour, journalActifPour } from "./prefs";
 import { majReperesJournal } from "./journal-commandes";
+import { rangerSeparateurs } from "./separateurs-menu";
 
 // ---------- Menu contextuel d'un hôte ----------
 
@@ -101,6 +102,8 @@ export function ouvrirMenuAuClavier(menu: HTMLElement, origine: HTMLElement): vo
  * plutôt que de la supposer.
  */
 export function placerMenu(menu: HTMLElement, e: MouseEvent): void {
+  // Avant la mesure : un séparateur masqué change la hauteur du menu.
+  rangerSeparateurs(menu);
   menu.style.visibility = "hidden";
   menu.classList.add("open");
   const { width, height } = menu.getBoundingClientRect();

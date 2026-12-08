@@ -7,6 +7,38 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Modifié
+
+- **Bureau distant fermé** : un bandeau en bas du bureau remplace la boîte qui
+  le masquait. Son titre nomme le protocole (« Connexion VNC fermée »), la
+  cause vient en clair, le détail technique reste replié dessous ; boutons
+  dans l'ordre commun, « Reconnecter » en dernier. L'échec n'est plus notifié
+  en double.
+- **Fin de session voulue** (fermeture de session ou déconnexion Windows, fin
+  de flux propre en VNC) : aucune erreur affichée ; l'onglet passe « terminé »
+  avec une ligne qui rappelle « Entrée : se reconnecter · Ctrl+W : fermer
+  l'onglet », et Entrée reconnecte depuis le bureau. Le processus RDP l'annonce
+  par un message dédié.
+- **Terminal** : une fin normale (`exit`) s'écrit atténuée, plus en rouge ;
+  plus d'emoji ni de filets autour des messages de fin.
+
+### Corrigé
+
+- Encre lisible sur les fonds rouges pleins (bouton destructif, entrée de menu
+  destructive, croix d'onglet et de fenêtre au survol) : 6,6:1 en sombre au
+  lieu de 2,99:1.
+- Menus contextuels : plus de séparateur en tête, en fin ni en double quand
+  un groupe est masqué (menu SFTP).
+- Code dans les boîtes détaché du fond en thème clair ; guillemets insécables
+  dans la question de fermeture d'onglet.
+- États vides des Enregistrements et du Journal stylés comme les autres.
+- Bouton indisponible : curseur « interdit », l'attente restant aux actions
+  en cours.
+- VNC : une connexion réinitialisée n'est plus confondue avec une fermeture
+  propre du serveur.
+
+[Non publié]: https://github.com/AdrienAvalon/avash/commits/main
+
 ## [0.20.0] - 2026-12-08
 
 Avash 0.20.0, gestionnaire de connexions au cœur

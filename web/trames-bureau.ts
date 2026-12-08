@@ -17,6 +17,8 @@
 //   [23] reprise de la connexion (sans charge)
 //   [24] la session est en sécurité RDP standard, RC4 et serveur non
 //        authentifié (sans charge)
+//   [25] l'utilisateur a quitté la session lui-même (sans charge) ; précède
+//        la fermeture
 
 type Rect = { x: number; y: number; largeur: number; hauteur: number; decalage: number };
 
@@ -42,6 +44,7 @@ type Trame =
   | { type: "volume"; gauche: number; droite: number }
   | { type: "reprise" }
   | { type: "securite-standard" }
+  | { type: "fin-volontaire" }
   | { type: "invalide"; code: number; raison: string }
   | { type: "inconnue"; code: number };
 
@@ -143,6 +146,8 @@ export function decoderTrame(buf: ArrayBuffer): Trame {
       return { type: "reprise" };
     case 24:
       return { type: "securite-standard" };
+    case 25:
+      return { type: "fin-volontaire" };
     default:
       return { type: "inconnue", code };
   }

@@ -89,8 +89,8 @@ port encore tenu (`scripts/tests/e2e-ports-uniques.sh` l'interdit). RDP sur `338
 (`rdp-fichiers`), `33895` (`rdp-lecteur`), `33894` (`rdp-audio`) et `33893`
 (`onglets-mixtes`) ;
 VNC sur `35900` (`vnc.spec.js`, mot de passe `test`, image connue qui réagit
-aux entrées) et `35903`/`35904` (`vnc-tls`, VeNCrypt derrière son terminateur
-TLS).
+aux entrées), `35903`/`35904` (`vnc-tls`, VeNCrypt derrière son terminateur
+TLS) et `35906` (`vnc-fin`, serveur arrêté en pleine session).
 
 « Générer un document » écrit la procédure et le compte rendu dans un dossier que
 choisit une boîte native, qu'aucun pilote ne conduit : `ENV_APP` pose
@@ -107,7 +107,7 @@ fermeture). Un fichier qui veut un autre mode simulé le déclare dans
 du journal des sessions) ; le harnais relance alors le pilote avec cet
 environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
-## Couverture (107 scénarios, 43 fichiers)
+## Couverture (108 scénarios, 44 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -126,11 +126,12 @@ environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 | `sftp.spec.js`        | **panneau SFTP** sur la session SSH : listing du répertoire distant, **téléchargement d'un dossier entier** par la file des transferts (octets comparés), **copie d'un fichier vers un autre onglet SSH** sans passer par le disque local |
 | `rdp.spec.js`         | **connexion RDP réelle** (serveur dédié) → handshake CredSSP + canvas (`.state.live`) |
 | `rdp-clipboard.spec.js` | **presse-papiers RDP** (distant → local) : pilote le sidecar sur son WebSocket, sans toucher au presse-papiers du système |
-| `rdp-reconnect.spec.js` | **overlay de reconnexion** quand le serveur RDP coupe |
+| `rdp-reconnect.spec.js` | **bandeau de reconnexion** quand le serveur RDP coupe : boutons dans l'ordre commun, aucune notification en double |
 | `rdp-fichiers.spec.js` | **fichiers par le presse-papiers RDP**, dans les deux sens : liste annoncée sans contenu, réception après accord (2,5 Mo, octets comparés), offre d'un fichier local reçu par le serveur (300 Ko) |
 | `rdp-audio.spec.js`   | **son du bureau distant** : le sidecar piloté sur son WebSocket relaie le la 440 Hz du serveur de test en PCM 44,1 kHz stéréo, en temps réel, pas du silence ; rien avec `--sans-son` |
 | `vnc.spec.js`         | **connexion VNC réelle** (serveur dédié, ZRLE) : pixels rouge et bleu, carré magenta au clic, bureau vert après « g », keysym 0xe9 pour « é », mauvais mot de passe refusé avec sa raison |
 | `rdp-lecteur.spec.js` | **lecteur partagé (RDPDR)** : le dossier donné dans le formulaire est servi au serveur de test, qui annonce le lecteur « Avash », lit le volume, énumère, lit `bonjour.txt` (taille et SHA-256 exacts) et écrit `ecrit.txt` ; puis le sidecar seul avec `--sans-son`, où le canal audio muet garde le lecteur vivant |
+| `vnc-fin.spec.js`     | **fin de session VNC voulue** : le serveur ferme proprement, rien ne surgit (ni bandeau ni notification), l'onglet passe « terminé » avec une ligne de rappel, Entrée sur le bureau reconnecte |
 | `vnc-tls.spec.js`     | **VeNCrypt** : le serveur de test derrière son terminateur TLS ; type 19, sous-type X509Vnc, TLS, authentification sous TLS, pixels, empreinte épinglée sous `vnc:hôte:port` ; relancé avec un autre certificat, refus avec la raison |
 | `rdp-tls-herite.spec.js` | **serveur sans suite TLS moderne** (faux serveur : négociation acceptée, RST au premier octet TLS, comme un serveur sans suite ECDHE/AES-GCM) : proposition des suites héritées avec la cause nommée, refus respecté, réessai par la pile du système, explication si le serveur coupe encore |
 | `rdp-securite-standard.spec.js` | **serveur qui ne parle que l'ancienne sécurité RDP** (deux faux serveurs : sélection vide à toute négociation, puis réponse MCS en RC4 à 40 ou 128 bits). La question se pose dans une boîte native, qu'aucun pilote ne conduit : ce fichier vérifie les trois refus qui n'en ouvrent aucune. RC4 à 40 bits refusé avec son explication avant toute question ; hôte connu en TLS qui se dit « standard seule » refusé sans question, fichier de confiance intact ; et la page elle-même, qui ne peut ni passer l'accord à `rdp_open`, ni l'inscrire, ni faire ouvrir la boîte pour un bureau non refusé |

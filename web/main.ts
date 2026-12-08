@@ -42,6 +42,7 @@ import { basculerJournal, brancherJournal, journalOpen, majReperesJournal, purge
 import { oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
 import "./panneaux";
 import { appliquerLangue, langue, setLangue, t, tTexte } from "./i18n";
+import { texteFinSession } from "./fin-session";
 import { creerEcrivainOrdonne } from "./ecriture-ordonnee";
 import { expliquerEchec, phraseEchec } from "./erreurs-connexion";
 
@@ -910,12 +911,12 @@ export async function openDoom() {
         couvert: calqueOuvert,
         surFin: () => {
           arreter = null;
-          markClosed(session, `── ${t("session-terminee-minuscule")} ──`);
+          markClosed(session, t("session-terminee"), [], false);
         },
       });
     } catch (e) {
       // Une fin de partie pendant le chargement est déjà écrite par `surFin`.
-      if (!session.closed) markClosed(session, "⚠️ " + tTexte("echec-connexion", { e: String(e) }));
+      if (!session.closed) markClosed(session, tTexte("echec-connexion", { e: String(e) }));
       return;
     }
     // L'onglet a pu être fermé pendant le chargement.
@@ -1025,7 +1026,7 @@ async function connectByAlias(s: Session, h: Host) {
       // Mot de passe manquant, ou refusé : on redemande, trois refus au plus.
       if (password !== null) refuses++;
       if (refuses >= 3) {
-        markClosed(s, "⚠️ " + t("trois-tentatives"));
+        markClosed(s, t("trois-tentatives"));
         return;
       }
       const rep = await askPassword(
@@ -1046,11 +1047,9 @@ async function connectByAlias(s: Session, h: Host) {
 /**
  * Marque un onglet terminé et explique quoi faire : sans cette ligne,
  * l'utilisateur ne sait pas si ça charge encore ni comment relancer.
+ * `echec` faux : fin normale (`exit`), écrite sans rouge.
  */
-function markClosed(s: Session, raison: string, suite: readonly string[] = []) {
-  // Ce texte peut contenir un message du serveur distant (invite
-  // `keyboard-interactive` recopiée par le cœur) : ses séquences ANSI
-  // pourraient effacer l'écran ou imiter une invite locale.
+function markClosed(s: Session, raison: string, suite: readonly string[] = [], echec = true) {
   const why = nettoyerPourTerminal(raison);
   // L'onglet peut avoir été fermé entre-temps : `term` est alors détruit et
   // l'écriture se perd au mieux.
@@ -1061,12 +1060,7 @@ function markClosed(s: Session, raison: string, suite: readonly string[] = []) {
   // onglet qu'on n'a pas sous les yeux ne le montre pas ; et la suite bout en
   // bout le lit là, faute de texte dans un terminal rendu par WebGL.
   s.tab.title = why;
-  s.term.write(
-    `\r\n\x1b[31m${why}\x1b[0m\r\n` +
-      suite.map((l) => `\x1b[90m${nettoyerPourTerminal(l)}\x1b[0m\r\n`).join("") +
-      `\x1b[90m── \x1b[0m\x1b[1m${t("touche-entree")}\x1b[0m\x1b[90m : ${t("se-reconnecter")} · \x1b[0m` +
-      `\x1b[1mCtrl+W\x1b[0m\x1b[90m : ${t("fermer-l-onglet")} ──\x1b[0m\r\n`,
-  );
+  s.term.write(texteFinSession(raison, suite, echec));
 }
 
 /**
@@ -1076,7 +1070,7 @@ function markClosed(s: Session, raison: string, suite: readonly string[] = []) {
  */
 function fermerSurEchec(s: Session, brut: string) {
   const e = expliquerEchec(brut);
-  markClosed(s, "⚠️ " + e.resume, [e.action, e.detail].filter((x): x is string => x !== null));
+  markClosed(s, e.resume, [e.action, e.detail].filter((x): x is string => x !== null));
 }
 
 /**
@@ -1248,7 +1242,7 @@ async function listenPty() {
       // Un événement d'une session déjà remplacée (reconnexion) ne doit pas
       // marquer la nouvelle comme morte.
       if (!s || s.closed) return;
-      markClosed(s, `── ${t("session-terminee-minuscule")} ──`);
+      markClosed(s, t("session-terminee"), [], false);
     }),
     // L'enregistrement a échoué en cours de route (disque plein) : le back a
     // retiré l'enregistreur, on éteint le voyant et on prévient, plutôt que de

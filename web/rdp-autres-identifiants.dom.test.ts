@@ -152,10 +152,94 @@ describe("bureau fermé : saisir d'autres identifiants", () => {
     expect(document.querySelector(".rdp-closed-diag")!.textContent).toBe(brut);
   });
 
+  // Un bandeau en bas plutôt qu'une boîte qui masque le bureau ; le titre
+  // nomme le protocole de la session ; l'action qui ne conclut pas à gauche,
+  // le bouton principal en dernier.
+  it("le bandeau nomme le protocole et range ses boutons, le principal en dernier", async () => {
+    await bureauFerme({ host: "10.0.0.2", port: 5900, user: "", password: "x", vnc: true });
+    expect(document.querySelector(".rdp-closed-titre")!.textContent).toBe(tTexte("vnc-connexion-fermee"));
+    expect(document.querySelector(".rdp-closed")!.getAttribute("role")).toBe("alert");
+    const boutons = [...document.querySelectorAll<HTMLElement>(".rdp-closed-actions button")];
+    expect(boutons.map((b) => b.dataset.act)).toEqual(["identifiants", "close", "reconnect"]);
+    expect(boutons.at(-1)!.classList.contains("btn-primary")).toBe(true);
+    expect(document.querySelectorAll(".rdp-closed .btn-primary")).toHaveLength(1);
+  });
+
+  it("le titre d'un bureau RDP dit RDP, sans point final", async () => {
+    await bureauFerme({ host: "10.0.0.1", port: 3389, user: "alice", password: "x" });
+    const titre = document.querySelector(".rdp-closed-titre")!.textContent!;
+    expect(titre).toBe(tTexte("rdp-connexion-fermee"));
+    expect(titre).not.toMatch(/\.$/);
+  });
+
+  it("le détail technique se replie quand la cause est dite, reste ouvert sinon", async () => {
+    diagnostic = () => Promise.resolve("InvalidToken: CredSSP server returned an error status; status is STATUS_LOGON_FAILURE");
+    await bureauFerme({ host: "10.0.0.1", port: 3389, user: "alice", password: "x" });
+    const replie = document.querySelector<HTMLDetailsElement>(".rdp-closed-detail")!;
+    await vi.waitFor(() => expect(replie.hidden).toBe(false));
+    expect(replie.open).toBe(false);
+    document.querySelector(".rdp-closed")!.remove();
+    diagnostic = () => Promise.resolve("panique inattendue du processus");
+    await bureauFerme({ host: "10.0.0.3", port: 3389, user: "alice", password: "x" });
+    const ouvert = document.querySelector<HTMLDetailsElement>(".rdp-closed-detail")!;
+    await vi.waitFor(() => expect(ouvert.hidden).toBe(false));
+    expect(ouvert.open).toBe(true);
+  });
+
   it("un diagnostic sans cause sûre ne reçoit aucune phrase ajoutée", async () => {
     await bureauFerme({ host: "10.0.0.1", port: 3389, user: "alice", password: "x" });
     const zone = document.querySelector(".rdp-closed-diag") as HTMLElement;
     await vi.waitFor(() => expect(zone.hidden).toBe(false));
     expect((document.querySelector(".rdp-closed-cause") as HTMLElement).hidden).toBe(true);
+  });
+});
+
+describe("bureau quitté par l'utilisateur", () => {
+  /** Ouvre un bureau, puis le processus annonce une fin voulue ([25]) et ferme. */
+  async function finVolontaire(cible: Parameters<typeof openRdp>[0]): Promise<void> {
+    await openRdp(cible);
+    const ws = FauxWebSocket.derniere!;
+    ws.onmessage!({ data: new Uint8Array([25]).buffer });
+    ws.readyState = 3;
+    ws.onclose!();
+  }
+
+  it("rien ne surgit : l'onglet passe « terminé » et une ligne rappelle les gestes", async () => {
+    await finVolontaire({ host: "10.0.0.1", port: 3389, user: "alice", password: "x" });
+    expect(document.querySelector(".rdp-closed")).toBeNull();
+    expect(document.querySelector(".tab .state")!.classList.contains("closed")).toBe(true);
+    const ligne = document.querySelector(".rdp-fin")!;
+    expect(ligne.getAttribute("role")).toBe("status");
+    expect(ligne.textContent).toContain(`${tTexte("touche-entree")} : ${tTexte("se-reconnecter")} · Ctrl+W : ${tTexte("fermer-l-onglet")}`);
+    // Le processus est relâché comme après toute fin.
+    await vi.waitFor(() => expect(commandes).toContain("rdp_close"));
+    expect(commandes).not.toContain("rdp_diagnostic");
+  });
+
+  it("Entrée sur le bureau fermé reconnecte vers la même cible", async () => {
+    await finVolontaire({ host: "10.0.0.1", port: 3389, user: "alice", password: "x" });
+    const canvas = document.querySelector<HTMLCanvasElement>(".rdp-container canvas")!;
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(ouvertures()).toHaveLength(2));
+    expect(ouvertures()[1]).toMatchObject({ user: "alice" });
+    expect(document.querySelectorAll(".tab")).toHaveLength(1);
+  });
+
+  it("une reprise après l'annonce rend la fin suivante à nouveau imprévue", async () => {
+    await openRdp({ host: "10.0.0.1", port: 3389, user: "alice", password: "x" });
+    const ws = FauxWebSocket.derniere!;
+    ws.onmessage!({ data: new Uint8Array([25]).buffer });
+    ws.onmessage!({ data: new Uint8Array([23]).buffer });
+    ws.readyState = 3;
+    ws.onclose!();
+    expect(document.querySelector(".rdp-closed")).not.toBeNull();
+    expect(document.querySelector(".rdp-fin")).toBeNull();
+  });
+
+  it("une fin imprévue garde Entrée pour reconnecter, bandeau affiché", async () => {
+    await bureauFerme({ host: "10.0.0.1", port: 3389, user: "alice", password: "x" });
+    const canvas = document.querySelector<HTMLCanvasElement>(".rdp-container canvas")!;
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(ouvertures()).toHaveLength(2));
   });
 });

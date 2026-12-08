@@ -1,0 +1,32 @@
+// Ce que le terminal écrit à la fin d'une session.
+import { describe, it, expect } from "vitest";
+import { texteFinSession } from "./fin-session";
+
+const ROUGE = "\x1b[31m";
+
+describe("fin de session dans le terminal", () => {
+  it("une fin normale s'écrit atténuée, sans rouge", () => {
+    const texte = texteFinSession("Session terminée", [], false);
+    expect(texte).not.toContain(ROUGE);
+    expect(texte).toContain("\x1b[90mSession terminée");
+  });
+
+  it("un échec garde sa raison en rouge, et ses explications atténuées", () => {
+    const texte = texteFinSession("Connexion refusée.", ["Vérifie le port."], true);
+    expect(texte).toContain(`${ROUGE}Connexion refusée.`);
+    expect(texte).toContain("\x1b[90mVérifie le port.");
+  });
+
+  it("rappelle les deux gestes, sans filets ni emoji décoratifs", () => {
+    const texte = texteFinSession("Session terminée", [], false);
+    const lisible = texte.replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g"), "");
+    expect(lisible).toContain("Entrée : se reconnecter · Ctrl+W : fermer l'onglet");
+    expect(lisible).not.toMatch(/──|⚠/u);
+  });
+
+  it("neutralise les séquences de contrôle venues du serveur", () => {
+    const texte = texteFinSession("refus\x1b[2J", ["\x1b]0;titre\x07suite"], true);
+    expect(texte).not.toContain("\x1b[2J");
+    expect(texte).not.toContain("\x1b]0;");
+  });
+});

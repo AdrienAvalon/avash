@@ -34,6 +34,12 @@ describe("dictionnaires", () => {
   it("aucun texte n'est vide", () => {
     for (const d of [FR, EN]) for (const [k, v] of Object.entries(d)) expect(v.trim(), k).not.toBe("");
   });
+
+  it("la question de fermeture d'onglet ne laisse aucun guillemet seul en bout de ligne", () => {
+    const q = FR["onglet-fermer-question"];
+    expect(q).not.toMatch(/« | »| \?| :/);
+    expect(q).toContain("« {nom} » ?");
+  });
 });
 
 describe("t()", () => {

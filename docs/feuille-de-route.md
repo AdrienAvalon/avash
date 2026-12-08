@@ -32,7 +32,7 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 1661 Rust (835 cœur, 112 intégration, 347 interface, 334 processus RDP, 33 serveurs de test) · 668 dans les copies vendorisées d'IronRDP et vnc-rs · 820 front · 107 scénarios bout en bout dans 43 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors quatre familles (import PuTTY, régression visuelle, vraies touches, réouverture des onglets ; voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
+| Tests | 1663 Rust (835 cœur, 112 intégration, 347 interface, 336 processus RDP, 33 serveurs de test) · 670 dans les copies vendorisées d'IronRDP et vnc-rs · 842 front · 108 scénarios bout en bout dans 44 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors quatre familles (import PuTTY, régression visuelle, vraies touches, réouverture des onglets ; voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
@@ -373,7 +373,7 @@ Ces mesures sont à relever à chaque version :
 | Indicateur | Aujourd'hui | Cap |
 |---|---|---|
 | Plateformes prêtes et éprouvées | Linux et Windows construites et testées en CI, à publier ; macOS construite et testée en CI | 3 livrées et éprouvées |
-| Scénarios bout en bout | 107 | en hausse à chaque fonctionnalité |
+| Scénarios bout en bout | 108 | en hausse à chaque fonctionnalité |
 | Couverture des tests | 84 % des lignes (cœur + interface), 81 % (processus RDP), unitaires et bout en bout confondus (relevé de `docs/qualite.md`) | en hausse à chaque version |
 | Latence à la frappe (SSH local) | 1 ms jusqu'à l'écho, 9 ms jusqu'à l'image (médianes) | < 16 ms, tenue |
 | Régressions arrivées à l'utilisateur | à suivre | zéro |

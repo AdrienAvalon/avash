@@ -11,6 +11,9 @@
 //    masquerait le texte en --mono jusqu'à 3 s.
 //  - Un voyant de sonde périmé se voit comme tel.
 //  - L'incrustation « connexion en cours » d'un bureau a son style.
+//  - L'encre sur fond rouge plein tient l'AA dans les deux thèmes ; le code
+//    d'une boîte se détache de son fond ; un état vide de boîte a son style ;
+//    un bouton indisponible n'affiche pas le curseur d'attente.
 import { describe, it, expect } from "vitest";
 import indexHtml from "./index.html?raw";
 
@@ -77,5 +80,83 @@ describe("états visibles", () => {
 
   it("l_incrustation_de_connexion_d_un_bureau_a_son_style", () => {
     expect(css).toMatch(/\.rdp-connexion\s*[,{]/);
+  });
+});
+
+/** Les jetons d'un bloc de thème : sombre (`:root {`), clair système, clair forcé. */
+function blocsDeTheme(): [string, string][] {
+  const bloc = (re: RegExp): string => {
+    const m = css.match(re);
+    expect(m, `bloc ${re} introuvable`).not.toBeNull();
+    return m![1];
+  };
+  return [
+    ["sombre", bloc(/:root\s*\{([^}]*)\}/)],
+    ["clair (système)", bloc(/:root:not\(\[data-theme="dark"\]\)\s*\{([^}]*)\}/)],
+    ["clair (forcé)", bloc(/:root\[data-theme="light"\]\s*\{([^}]*)\}/)],
+  ];
+}
+
+/** Valeur d'un jeton dans un bloc clair, sinon dans le sombre (base). */
+function jeton(bloc: string, nom: string): string {
+  const lire = (b: string) => new RegExp(`--${nom}\\s*:\\s*([^;]+);`).exec(b)?.[1].trim();
+  const v = lire(bloc) ?? lire(blocsDeTheme()[0][1]);
+  expect(v, `jeton --${nom} absent`).toBeDefined();
+  return v!;
+}
+
+function luminance(hex: string): number {
+  const h = hex.replace("#", "");
+  const n = h.length === 3 ? [...h].map((c) => c + c).join("") : h;
+  const [r, g, b] = [0, 2, 4].map((i) => {
+    const c = parseInt(n.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contraste(a: string, b: string): number {
+  const [l1, l2] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+describe("encre sur fond rouge plein", () => {
+  it("les_boutons_et_croix_destructifs_ecrivent_en_err_ink_sur_err", () => {
+    for (const sel of [".btn-danger", ".ctx-item.danger:hover", ".tab .close:hover", ".tb-close:hover"]) {
+      const corps = regle(sel);
+      expect(corps, sel).toMatch(/background\s*:\s*var\(--err\)/);
+      expect(corps, sel).toMatch(/(?:^|[;\s])color\s*:\s*var\(--err-ink\)/);
+    }
+  });
+
+  it("l_encre_sur_rouge_tient_4_5_pour_1_dans_chaque_theme", () => {
+    for (const [nom, bloc] of blocsDeTheme()) {
+      const ratio = contraste(jeton(bloc, "err-ink"), jeton(bloc, "err"));
+      expect(ratio, `thème ${nom} : ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+describe("boîtes", () => {
+  it("le_code_d_une_boite_se_detache_du_fond_de_la_boite", () => {
+    const fond = /background\s*:\s*var\(--([\w-]+)\)/.exec(regle(".modal code"))?.[1];
+    expect(fond).toBeDefined();
+    for (const [nom, bloc] of blocsDeTheme()) {
+      expect(jeton(bloc, fond!), `thème ${nom}`).not.toBe(jeton(bloc, "panel"));
+    }
+  });
+
+  it("l_etat_vide_d_une_liste_de_boite_a_le_style_des_autres", () => {
+    const corps = regle(".modal .empty");
+    expect(corps).toMatch(/color\s*:\s*var\(--text-dim\)/);
+    expect(px(corps, "font-size")).toBe(12);
+  });
+
+  it("un_bouton_indisponible_n_affiche_pas_le_curseur_d_attente", () => {
+    for (const [, sel, corps] of css.matchAll(/([^{}]*:disabled[^{}]*)\{([^}]*)\}/g)) {
+      expect(corps, sel.trim()).not.toMatch(/cursor\s*:\s*progress/);
+    }
+    expect(regle(".btn-primary:disabled")).toMatch(/cursor\s*:\s*not-allowed/);
+    expect(regle('.btn-primary[aria-busy="true"]')).toMatch(/cursor\s*:\s*progress/);
   });
 });

@@ -541,7 +541,7 @@ jobs:
           cargo build --locked --release --manifest-path test-vnc-server/Cargo.toml
 
       # Les serveurs de test écoutent sur des ports fixes (33893 à 33902 pour
-      # RDP, 35900 à 35905 pour VNC) qui tombent dans la plage que Linux
+      # RDP, 35900 à 35906 pour VNC) qui tombent dans la plage que Linux
       # attribue aux connexions SORTANTES (32768 à 60999). Une connexion
       # quelconque de l'exécuteur peut donc tenir l'un d'eux au moment où le
       # serveur veut l'écouter (« Address already in use »). On retire ces

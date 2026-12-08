@@ -9,7 +9,7 @@ import { ic } from "./icons";
 import { partageClipboard, sonBureau } from "./prefs";
 import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, FileCollage, LECTURE_MAX_MS } from "./collage-rdp";
 import { LecteurAudio } from "./audio";
-import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal } from "./filters";
+import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
 import { langue, tTexte } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
@@ -140,7 +140,7 @@ export function pousseAuGeste(vnc: boolean, evenement: "focus" | "mousedown" | "
  *  `texteDistant` : le dernier texte que ce bureau a dans son presse-papiers à
  *  notre connaissance (copié par lui, ou annoncé par nous), pour ne pas le
  *  réannoncer à chaque Ctrl+V. */
-export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio }>();
+export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio; finVolontaire?: boolean }>();
 
 /** État d'un bureau enregistré pour sa pastille : `live` si l'une de ses
  *  sessions est connectée, `connecting` si l'une se connecte, rien sinon.
@@ -598,6 +598,11 @@ export async function openRdp(cible: RdpTarget) {
   canvas.addEventListener("keydown", (e) => {
     if (e.code === "F11") { e.preventDefault(); return; } // géré globalement (plein écran)
     e.preventDefault();
+    // Bureau fermé : Entrée reconnecte, comme dans un terminal SSH terminé.
+    if (rdpSessions.get(id)?.etat === "closed") {
+      if (e.key === "Enter" && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) reconnecter(id);
+      return;
+    }
     // Émis AVANT la frappe : l'ordre FIFO du WebSocket garantit que le texte est
     // posé côté serveur avant la touche qui le colle. Sans ce geste explicite,
     // rien ne part au serveur VNC.
@@ -796,6 +801,9 @@ export async function openRdp(cible: RdpTarget) {
           // Onglet « live », incrustation retirée, pastille de l'hôte allumée
           // en place, titre : `poserEtat`.
           poserEtat(id, "live");
+          // Un tour de connexion qui aboutit annule une fin annoncée au tour
+          // précédent (reprise après une fin sans image).
+          { const s = rdpSessions.get(id); if (s) s.finVolontaire = false; }
           // Un [1] suit aussi toute reprise (redirection d'un courtier RDS,
           // GNOME Remote Desktop, reprise avec le canal graphique), qui refait
           // la session distante par en dessous : partage du presse-papiers et
@@ -816,12 +824,20 @@ export async function openRdp(cible: RdpTarget) {
         case "securite-standard":
           marquerSecuriteStandard(tab);
           break;
+        case "fin-volontaire": {
+          // L'utilisateur a quitté la session lui-même : la fermeture qui suit
+          // n'est pas une erreur à afficher.
+          const s = rdpSessions.get(id);
+          if (s) s.finVolontaire = true;
+          break;
+        }
         case "reprise":
           // Le processus refait toute la connexion (redirection d'un broker RDS
           // ou de GNOME Remote Desktop, reprise du canal graphique), jusqu'à
           // 35 s : l'onglet repasse « connexion » et le dit ; le [1] suivant le
           // remet « live ».
           poserEtat(id, "connecting");
+          { const s = rdpSessions.get(id); if (s) s.finVolontaire = false; }
           montrerConnexion(id, t("rdp-reprise"));
           break;
         case "presse-papiers": {
@@ -917,6 +933,13 @@ export async function openRdp(cible: RdpTarget) {
       // L'onglet et le canvas restent : « Reconnecter » doit rester possible.
       const s = rdpSessions.get(id);
       if (s) terminerSession(s);
+      // Fin voulue par l'utilisateur : aucune erreur à dire, une ligne
+      // rappelle seulement comment reprendre.
+      if (s?.finVolontaire) {
+        montrerFinVolontaire(id);
+        void invoke("rdp_close", { id }).catch(() => {});
+        return;
+      }
       // `rdp_close` et `rdp_diagnostic` sont des commandes synchrones,
       // exécutées en ligne côté Rust dans l'ordre d'émission : `rdp_close`
       // retire le journal que `showRdpClosed` lit. On montre donc
@@ -945,8 +968,7 @@ export async function openRdp(cible: RdpTarget) {
     // marche à suivre, plutôt que par sa phrase française.
     if (String(e).includes("[AVASH_RDP_TLS_APRES_STANDARD]")) {
       poserEtat(id, "closed");
-      notify(tTexte("rdp-tls-apres-standard", { cle: `${cible.host}:${cible.port ?? 3389}` }), "erreur");
-      void showRdpClosed(id);
+      void showRdpClosed(id, String(e), tTexte("rdp-tls-apres-standard", { cle: `${cible.host}:${cible.port ?? 3389}` }));
       focusRdp(id);
       return;
     }
@@ -971,14 +993,10 @@ export async function openRdp(cible: RdpTarget) {
     }
     poserEtat(id, "closed");
     // L'échec au démarrage (port fermé, nom inconnu) arrive ici, pas dans le
-    // diagnostic du sidecar, encore vide. Dite en clair quand sa cause est
-    // sûre, le brut restant le détail technique.
-    const brut = String(e);
-    const clair = expliquerBureau(brut);
-    notify(clair
-      ? `${clair.resume} ${clair.action} ${tTexte("echec-detail", { e: brut })}`
-      : tTexte("rdp-connexion-impossible", { e: brut }), "erreur");
-    void showRdpClosed(id, brut); // proposer de réessayer
+    // diagnostic du sidecar, encore vide. Le bandeau le dit, en clair quand
+    // sa cause est sûre, le brut restant le détail technique ; aucune
+    // notification en plus, une erreur n'a qu'une surface.
+    void showRdpClosed(id, String(e));
   }
   focusRdp(id);
 }
@@ -1340,23 +1358,67 @@ export async function autresIdentifiants(cible: RdpTarget): Promise<RdpTarget | 
   return { ...cible, user, password };
 }
 
-/** Rend la lecture du diagnostic, que `ws.onclose` attend avant `rdp_close`. */
-function showRdpClosed(id: number, erreurDemarrage?: string): Promise<void> {
+/** Reconnecte un bureau fermé : un onglet neuf vers la même cible. */
+function reconnecter(id: number): void {
+  const cible = rdpSessions.get(id)?.target;
+  closeRdp(id);
+  if (cible) void openRdp(cible);
+}
+
+/** Fin voulue par l'utilisateur (fermeture de session, déconnexion) : pas
+ *  d'erreur à dire, une ligne discrète rappelle comment reprendre, comme
+ *  dans un terminal SSH. */
+function montrerFinVolontaire(id: number): void {
+  const wrap = rdpSessions.get(id)?.canvas.parentElement;
+  if (!wrap || wrap.querySelector(".rdp-fin, .rdp-closed")) return;
+  const ligne = document.createElement("p");
+  ligne.className = "rdp-fin";
+  ligne.setAttribute("role", "status");
+  ligne.innerHTML =
+    `${t("session-terminee")} · <kbd>${t("touche-entree")}</kbd> : ${t("se-reconnecter")} · ` +
+    `<kbd>Ctrl+W</kbd> : ${t("fermer-l-onglet")}`;
+  wrap.appendChild(ligne);
+}
+
+/** Bandeau de fin imprévue d'un bureau : la cause en clair quand elle est
+ *  sûre, le détail technique replié dessous, et de quoi reprendre. Rend la
+ *  lecture du diagnostic, que `ws.onclose` attend avant `rdp_close`.
+ *
+ *  `erreurDemarrage` : l'échec rendu par `rdp_open` ; `causeDite` : une
+ *  explication déjà rédigée, qui tient lieu de cause. */
+function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string): Promise<void> {
   const s = rdpSessions.get(id);
   if (!s) return Promise.resolve(); // fermeture volontaire (l'onglet est déjà retiré)
   const wrap = s.canvas.parentElement as HTMLElement | null;
   if (!wrap || wrap.querySelector(".rdp-closed")) return Promise.resolve();
+  wrap.querySelector(".rdp-fin")?.remove();
   const ov = document.createElement("div");
   ov.className = "rdp-closed";
+  ov.setAttribute("role", "alert");
+  // Ordre des boutons : l'action qui ne conclut pas à gauche, le principal
+  // en dernier.
   ov.innerHTML =
-    `<div class="rdp-closed-box"><p>${t("rdp-connexion-fermee")}</p>` +
+    `<div class="rdp-closed-box"><div class="rdp-closed-texte">` +
+    `<p class="rdp-closed-titre">${t(s.target?.vnc ? "vnc-connexion-fermee" : "rdp-connexion-fermee")}</p>` +
     `<p class="rdp-closed-cause" hidden></p>` +
-    `<pre class="rdp-closed-diag" hidden></pre>` +
+    `<details class="rdp-closed-detail" hidden><summary>${t("detail-technique")}</summary>` +
+    `<pre class="rdp-closed-diag"></pre></details></div>` +
     `<div class="rdp-closed-actions">` +
-    `<button type="button" class="btn-primary" data-act="reconnect">${t("rdp-reconnecter")}</button>` +
     `<button type="button" class="btn-ghost" data-act="identifiants">${t("rdp-autres-identifiants")}</button>` +
     `<button type="button" class="btn-ghost" data-act="close">${t("fermer-l-onglet-maj")}</button>` +
+    `<button type="button" class="btn-primary" data-act="reconnect">${t("rdp-reconnecter")}</button>` +
     `</div></div>`;
+  const cause = ov.querySelector<HTMLElement>(".rdp-closed-cause")!;
+  const detail = ov.querySelector<HTMLDetailsElement>(".rdp-closed-detail")!;
+  const zone = ov.querySelector<HTMLElement>(".rdp-closed-diag")!;
+  // Le texte brut (anglais du système, « Error: », « Caused by: ») ne se lit
+  // que déplié ; replié d'office quand la cause est dite en clair, ouvert
+  // quand il est la seule explication.
+  const montrerDetail = (texte: string) => {
+    zone.textContent = texte;
+    detail.hidden = false;
+    detail.open = cause.hidden === true;
+  };
   // « Connexion RDP fermée » sans un mot de plus ne dit pas si le serveur a
   // redémarré, si le réseau a lâché ou si le processus a échoué. Le sidecar
   // écrit ses raisons ; on les montre (avec relances, cf. `lireDiagnosticRdp`).
@@ -1364,32 +1426,37 @@ function showRdpClosed(id: number, erreurDemarrage?: string): Promise<void> {
   // a une ; le diagnostic du sidecar, lu ensuite, la remplace s'il est plus
   // précis (identifiants refusés, compte verrouillé).
   const direCause = (texte: string) => {
+    if (causeDite) return;
     const clair = expliquerBureau(texte);
-    const cause = ov.querySelector(".rdp-closed-cause") as HTMLElement | null;
-    if (!clair || !cause) return;
+    if (!clair) return;
     const resume = document.createElement("strong");
     resume.textContent = clair.resume;
     cause.replaceChildren(resume, document.createTextNode(" " + clair.action));
     cause.hidden = false;
+    detail.open = false;
   };
-  if (erreurDemarrage) direCause(erreurDemarrage);
+  if (causeDite) {
+    cause.textContent = causeDite;
+    cause.hidden = false;
+  }
+  const brut = erreurDemarrage ? nettoyerMarqueurs(erreurDemarrage).trim() : "";
+  if (erreurDemarrage) {
+    direCause(erreurDemarrage);
+    if (brut) montrerDetail(brut);
+  }
   const lecture = lireDiagnosticRdp(id).then((diag) => {
-    const zone = ov.querySelector(".rdp-closed-diag") as HTMLElement | null;
     // L'utilisateur a pu reconnecter ou fermer l'onglet pendant les relances :
-    // ne rien écrire dans une incrustation déjà retirée du document.
-    if (!zone || !zone.isConnected || !diag) return;
-    zone.textContent = diag.split("\n").slice(-4).join("\n");
-    zone.hidden = false;
+    // ne rien écrire dans un bandeau déjà retiré du document.
+    if (!zone.isConnected || !diag) return;
+    const queue = diag.split("\n").slice(-4).join("\n");
+    // L'échec de démarrage reste en tête s'il n'est pas déjà dans le journal.
+    montrerDetail(brut && !queue.includes(brut) ? `${brut}\n${queue}` : queue);
     // Le diagnostic reste le détail technique ; quand il dit sans ambiguïté
     // ce qui s'est passé (identifiants refusés, compte verrouillé, port
     // fermé), on le dit d'abord en clair, avec l'action à mener.
-    direCause(zone.textContent);
-  }).catch(() => { /* pas de diagnostic : l'incrustation reste sobre */ });
-  ov.querySelector('[data-act="reconnect"]')!.addEventListener("click", () => {
-    const t = s.target;
-    closeRdp(id);
-    if (t) void openRdp(t);
-  });
+    direCause(queue);
+  }).catch(() => { /* pas de diagnostic : le bandeau reste sobre */ });
+  ov.querySelector('[data-act="reconnect"]')!.addEventListener("click", () => reconnecter(id));
   // Un mot de passe refusé (saisi de travers, ou périmé au trousseau) se
   // rattrape d'ici : « Reconnecter » renverrait le même. L'onglet reste en
   // place tant que la demande n'est pas validée : annuler ne perd rien.

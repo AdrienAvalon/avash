@@ -240,6 +240,7 @@ Entiers en little-endian.
 | `18` | Bilan d'une réception ou d'une offre | JSON `{ sens: "reception" \| "offre", dossier?, fichiers, octets, erreurs: [] }` |
 | `20` | Bloc de son | `format:u8`, `ts:u32`, `cadence:u32`, `canaux:u8`, `bits:u8`, puis PCM 16 bits entrelacé (un mégaoctet au plus) |
 | `21` | Volume demandé par le serveur | `gauche:u16`, `droit:u16` |
+| `25` | Fin voulue par l'utilisateur | (aucune) : fermeture de session ou déconnexion côté RDP (`ErrorInfo`), fin de flux propre côté VNC ; précède la fermeture, l'interface n'affiche alors aucune erreur |
 
 Le son passe par le canal statique RDPSND ([MS-RDPEA]) : `rdp-sidecar/src/son.rs`
 n'annonce que du PCM 16 bits (44,1 et 48 kHz, stéréo puis mono), reçoit les
@@ -281,7 +282,7 @@ Le code `3` est géré par le front mais **n'est jamais émis** : un échec surv
 avant la connexion sort sur l'erreur standard du processus et remonte comme
 message d'erreur d'ouverture ; un échec en cours de session ferme le WebSocket,
 et l'interface relit les dernières lignes du processus (`rdp_diagnostic`) pour
-les afficher dans l'incrustation « Connexion RDP fermée ». Le code reste réservé.
+les afficher dans le bandeau « Connexion RDP fermée ». Le code reste réservé.
 
 
 Le code `13` évite l'**union englobante** des zones modifiées, où deux

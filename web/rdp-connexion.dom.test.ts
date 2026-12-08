@@ -335,9 +335,9 @@ describe("sécurité RDP standard", () => {
     // Aucune boîte HTML : ni la confirmation maison, ni la question « sans NLA ».
     expect(dialogues.askConfirm).not.toHaveBeenCalled();
     expect(document.getElementById("confirm-modal")!.classList.contains("open")).toBe(false);
-    // Refusé : une seule tentative, et l'échec se dit.
+    // Refusé : une seule tentative, et l'échec se dit dans le bandeau.
     expect(appels("rdp_open")).toHaveLength(1);
-    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Connexion RDP impossible"), "erreur");
+    expect(document.querySelector(".rdp-closed")).not.toBeNull();
   });
 
   it("apres_l_accord_natif_la_page_rouvre_sans_rien_passer_elle_meme", async () => {
@@ -363,7 +363,7 @@ describe("sécurité RDP standard", () => {
     natif(new Error("Une confirmation est déjà ouverte pour ce bureau."));
     await rdp.openRdp({ host: "10.0.0.7", port: 3389, user: "moi", password: "" });
     expect(appels("rdp_open")).toHaveLength(1);
-    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Connexion RDP impossible"), "erreur");
+    expect(document.querySelector(".rdp-closed")).not.toBeNull();
   });
 
   it("l_onglet_porte_la_marque_tant_que_la_session_vit_et_seulement_si_le_processus_le_dit", async () => {
@@ -418,7 +418,9 @@ describe("serveur épinglé en sécurité standard qui propose maintenant TLS", 
   it("le_refus_dit_que_le_serveur_propose_tls_et_comment_retirer_l_epingle", async () => {
     refuser();
     await rdp.openRdp({ host: "10.0.0.7", port: 3389, user: "moi", password: "" });
-    const dit = avis.notify.mock.calls.map((c) => String((c as unknown[])[0])).join(" | ");
+    // Dit dans le bandeau, à la place de la cause, et nulle part ailleurs.
+    const dit = document.querySelector(".rdp-closed-cause")!.textContent!;
+    expect(avis.notify).not.toHaveBeenCalled();
     expect(dit).toContain("10.0.0.7:3389");
     expect(dit).toContain("propose maintenant TLS");
     expect(dit).toContain("rdp_known_hosts");
@@ -439,7 +441,7 @@ describe("serveur épinglé en sécurité standard qui propose maintenant TLS", 
     } finally {
       i18n.setLangue("fr");
     }
-    const dit = avis.notify.mock.calls.map((c) => String((c as unknown[])[0])).join(" | ");
+    const dit = document.querySelector(".rdp-closed-cause")!.textContent!;
     expect(dit).toContain("now offers TLS");
     expect(dit).toContain("rdp_known_hosts");
     expect(dit).not.toContain("en français");

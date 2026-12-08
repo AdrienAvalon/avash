@@ -148,11 +148,10 @@ describe("raison d'une fin en erreur", () => {
 
 describe("échec au démarrage", () => {
   // Port fermé : l'erreur arrive de `rdp_open`, le diagnostic du sidecar est
-  // vide. La boîte ne doit pas se contenter de « Connexion RDP fermée. », ni
-  // la notification montrer le brut, anglais compris.
-  it("un_port_ferme_est_dit_en_clair_dans_la_boite_et_la_notification", async () => {
+  // vide. Le bandeau ne doit pas se contenter de « Connexion RDP fermée », et
+  // le brut, anglais compris, ne se lit que dans le détail replié.
+  it("un_port_ferme_est_dit_en_clair_dans_le_bandeau_le_brut_replie_dessous", async () => {
     const { tTexte } = await import("./i18n");
-    const { notify } = await import("./notifications");
     echecOuverture = "connexion TCP à 127.0.0.1:1\n\nCaused by:\n    Connection refused (os error 111)";
     diagnostic = () => Promise.resolve("");
     await openRdp({ host: "127.0.0.1", port: 1, user: "admin", password: "x" });
@@ -160,8 +159,24 @@ describe("échec au démarrage", () => {
     expect(cause).not.toBeNull();
     expect(cause.hidden).toBe(false);
     expect(cause.textContent).toContain(tTexte("echec-refusee"));
-    const message = String(vi.mocked(notify).mock.calls.at(-1)?.[0]);
-    expect(message.startsWith(tTexte("echec-refusee"))).toBe(true);
-    expect(message).toContain("os error 111");
+    expect(cause.textContent).not.toContain("Caused by");
+    const detail = document.querySelector<HTMLDetailsElement>(".rdp-closed-detail")!;
+    expect(detail.hidden).toBe(false);
+    expect(detail.open).toBe(false);
+    expect(detail.textContent).toContain("os error 111");
+  });
+
+  // Une erreur, une surface : le bandeau la dit, aucune notification ne la
+  // double.
+  it("un_echec_affiche_dans_le_bandeau_n_est_pas_notifie_en_plus", async () => {
+    const { notify, notifyErreur } = await import("./notifications");
+    vi.mocked(notify).mockClear();
+    vi.mocked(notifyErreur).mockClear();
+    echecOuverture = "connexion TCP à 127.0.0.1:1\n\nCaused by:\n    Connection refused (os error 111)";
+    diagnostic = () => Promise.resolve("");
+    await openRdp({ host: "127.0.0.1", port: 1, user: "admin", password: "x" });
+    expect(document.querySelector(".rdp-closed")).not.toBeNull();
+    expect(vi.mocked(notify)).not.toHaveBeenCalled();
+    expect(vi.mocked(notifyErreur)).not.toHaveBeenCalled();
   });
 });
