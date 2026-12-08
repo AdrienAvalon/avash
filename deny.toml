@@ -1,0 +1,57 @@
+# cargo-deny : ce que cargo-audit ne dit pas.
+#
+# `cargo audit` ne regarde que les vulnérabilités déclarées. cargo-deny ferme
+# trois angles morts (défauts de sûreté, licences, sources), d'autant plus
+# utiles que le projet embarque du code tiers modifié (rdp-sidecar/vendor).
+
+[advisories]
+# cargo-deny 0.20 dénie d'office les vulnérabilités ET les défauts de sûreté
+# (« unsound » : comportement indéfini atteignable), d'où « check advisories »
+# dans la chaîne.
+# « unmaintained = workspace » ne signale que nos dépendances directes non
+# maintenues, pas les transitives : toute la pile GTK que Tauri embarque l'est,
+# hors de notre contrôle, et l'imposer arrêterait la chaîne sur du code qu'on ne
+# peut pas changer.
+unmaintained = "workspace"
+ignore = [
+  # RUSTSEC-2023-0071 (rsa, attaque Marvin) n'est pas ignoré ici : russh
+  # 0.65.2 tire `rsa` 0.10.0, qui le corrige (arithmétique à temps constant
+  # sur crypto-bigint) ; une entrée fantôme serait refusée
+  # (scripts/tests/deny-ignore-sans-avis-fantome.sh).
+  # Le processus de bureau distant garde la sienne tant que picky retient une
+  # préversion de rsa : voir rdp-sidecar/deny.toml.
+  # RUSTSEC-2024-0429 (glib, VariantStrIter non sûr) n'est pas ignoré ici.
+  # L'avis est porté par une FONCTION précise
+  # (`glib::VariantStrIter::next`, versions >=0.15 <0.20) : cargo-deny ne le
+  # rapproche jamais de glib 0.18.5 et répondrait « advisory-not-detected » :
+  # une entrée ici ne protégerait rien. L'exception vit dans `.cargo/audit.toml`,
+  # où cargo-audit rencontre l'avis (scripts/tests/deny-ignore-sans-avis-fantome.sh).
+]
+
+[licenses]
+# Refuser par défaut, autoriser explicitement : une licence inattendue doit
+# arrêter la chaîne, pas passer inaperçue.
+allow = [
+  # La nôtre. avash et avash-ui sont sous AGPL : sans cette ligne, le projet se
+  # refuserait lui-même.
+  "AGPL-3.0-or-later",
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause",
+  "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CC0-1.0",
+  "Unlicense", "BSL-1.0",
+  # webpki-root-certs : les certificats racines de Mozilla.
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+# Une dépendance en « * » rend la construction imprévisible, sauf pour les
+# dépendances de CHEMIN internes au dépôt, qui n'ont pas de version à porter.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Un dépôt git admis serait déclaré ici ; il n'y en a aucun.
+allow-git = []

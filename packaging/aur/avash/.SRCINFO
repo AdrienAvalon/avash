@@ -1,0 +1,24 @@
+pkgbase = avash
+	pkgdesc = Gestionnaire de connexions à distance (SSH, RDP, VNC, SFTP, série) ouvert, sûr et rapide
+	pkgver = 0.20.0
+	pkgrel = 1
+	url = https://github.com/AdrienAvalon/avash
+	arch = x86_64
+	license = AGPL-3.0-or-later
+	makedepends = cargo
+	makedepends = nodejs
+	makedepends = npm
+	makedepends = pkgconf
+	depends = webkit2gtk-4.1
+	depends = gtk3
+	depends = librsvg
+	depends = gcc-libs
+	depends = glibc
+	optdepends = gnome-keyring: trousseau des mots de passe (Secret Service)
+	optdepends = kwallet: trousseau des mots de passe (Secret Service)
+	optdepends = putty: conversion des clés .ppk lors de l import PuTTY
+	options = !lto
+	source = avash-0.20.0.tar.gz::https://github.com/AdrienAvalon/avash/archive/refs/tags/v0.20.0.tar.gz
+	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+
+pkgname = avash

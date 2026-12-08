@@ -1,0 +1,52 @@
+[package]
+name = "test-rdp-server"
+version = "0.1.0"
+edition = "2021"
+# Même plancher que l'espace de travail : voir le Cargo.toml racine.
+rust-version = "1.98"
+# Serveur de test non publié sur crates.io : empêche une publication par
+# mégarde. La licence MIT OR Apache-2.0 de la copie d'ironrdp-server (vendor/)
+# reste distincte et ne qualifie pas ce paquet-ci.
+publish = false
+description = "Avash, serveur RDP de test pour la suite bout en bout"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+# `rdpdr` et `svc` : le côté serveur de la redirection de lecteur (MS-RDPEFS),
+# joué par src/rdpdr/ pour que la suite bout en bout vérifie le lecteur que le
+# sidecar annonce.
+ironrdp = { version = "0.17", features = ["server", "cliprdr", "rdpsnd", "connector", "rdpdr", "svc"] }
+anyhow = "1"
+async-trait = "0.1"
+rand = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+pico-args = "0.5"
+opus2 = "0.4.0"
+# Empreinte du fichier lu sur le lecteur redirigé, imprimée pour que le
+# scénario la compare à celle du fichier du poste.
+sha2 = "0.11"
+
+# ironrdp-server 0.13.0 n'offre aucun point d'attache pour un canal statique
+# autre que cliprdr, rdpsnd et drdynvc, attachés en dur. La copie ajoute une
+# fabrique de canal, par laquelle passe rdpdr. Voir vendor/README.md.
+[patch.crates-io]
+ironrdp-server = { path = "vendor/ironrdp-server" }
+# Le connecteur porté par le processus RDP, dont la voie carte à puce est
+# retirée : l'amont tire `heapless` 0.7.17 par sspi, winscard et iso7816 (avis
+# « unsound » RUSTSEC-2026-0574 à 0582). Le serveur de test n'ouvre aucune
+# session par carte à puce.
+ironrdp-connector = { path = "../rdp-sidecar/vendor/ironrdp-connector" }
+
+# Politique de sûreté commune au processus RDP et aux serveurs de test : ce
+# paquet est hors de l'espace de travail et n'en hérite rien. Aucun `unsafe`
+# ici hors de `vendor/` (dont les paquets gardent leurs propres réglages) : ces
+# lints signalent le premier qui arriverait sans justification.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+deprecated_safe_2024 = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_comment = "warn"

@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Avash, the open, secure and fast remote connection manager</title>
+  <meta name="description" content="Avash brings SSH, RDP, VNC, SFTP and serial ports together in a single application, on Linux, Windows and macOS. It reads and writes your ~/.ssh/config as is and verifies every server before sending a credential.">
+  <link rel="icon" href="../hero.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="fr" href="https://adrienavalon.github.io/avash/">
+  <link rel="alternate" hreflang="en" href="https://adrienavalon.github.io/avash/en/">
+  <meta property="og:title" content="Avash, the open, secure and fast remote connection manager">
+  <meta property="og:description" content="SSH, RDP, VNC, SFTP and serial ports in a single application, on Linux, Windows and macOS.">
+  <meta property="og:image" content="https://adrienavalon.github.io/avash/captures/en/apercu-social.png">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="barre">
+    <div class="conteneur">
+      <a class="marque" href="./"><img src="../hero.svg" alt="" width="30" height="30">Avash</a>
+      <nav aria-label="Sections">
+        <a href="#features">Features</a>
+        <a href="#security">Security</a>
+        <a href="#quality">Quality</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/AdrienAvalon/avash">GitHub</a>
+        <a href="../" hreflang="fr" lang="fr">Français</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="accueil">
+      <div class="conteneur">
+        <span class="surtitre">Open · secure · fast</span>
+        <h1>Avash, the open, secure and fast remote connection manager.</h1>
+        <p class="chapeau">
+          Avash brings SSH, RDP, VNC, SFTP and serial ports together in a single
+          application, on Linux, Windows and macOS. It reads and writes your
+          <code>~/.ssh/config</code> as is and verifies every server before
+          sending a credential.
+        </p>
+        <div class="actions">
+          <a class="bouton" href="#install">Download</a>
+          <a class="bouton secondaire" href="https://github.com/AdrienAvalon/avash">View the code</a>
+        </div>
+        <p class="plateformes">Linux · Windows · macOS &nbsp;·&nbsp; <a data-version href="https://github.com/AdrienAvalon/avash/releases/latest">Latest version on GitHub</a></p>
+        <div class="vitrine">
+          <img src="../captures/en/demo.webp" alt="Demo: the home screen, an SSH terminal with its security bar, the SFTP panel, then a Linux (XFCE) desktop over RDP, inside Avash" width="1280" height="800">
+        </div>
+      </div>
+    </section>
+
+    <section id="why">
+      <div class="conteneur">
+        <h2>Principles</h2>
+        <div class="grille">
+          <article class="carte">
+            <h3>Secure</h3>
+            <p>Secrets encrypted at rest, servers verified before any credential, code analyzed, fuzzed and tested on every commit.</p>
+          </article>
+          <article class="carte">
+            <h3>Fast</h3>
+            <p>Rust core, lightweight interface (Tauri 2, no Electron); 9 ms from keystroke to frame (median) on the reference measurement; <a href="https://github.com/AdrienAvalon/avash/blob/main/docs/qualite.md#banc-de-performance--mesurer-avant-de-croire">the bench compares typing latency</a> (in French) on every PR that touches code.</p>
+          </article>
+          <article class="carte">
+            <h3>Everywhere</h3>
+            <p>The same features on Linux, Windows and macOS; your hosts come from <code>~/.ssh/config</code>, read and written as is.</p>
+          </article>
+          <article class="carte">
+            <h3>Traceable</h3>
+            <p>Every SSH and serial session is logged, encrypted, and can produce its procedure or report, without sending anything off your computer.</p>
+          </article>
+          <article class="carte">
+            <h3>Open</h3>
+            <p>Free AGPL-3.0 license, no usage limits, no account, no telemetry.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="conteneur">
+        <h2>Features</h2>
+        <div class="deux">
+          <img src="../captures/en/bureau-rdp.png" alt="A Linux (XFCE) desktop over RDP inside Avash, the host list on the left" width="1280" height="800" loading="lazy">
+          <ul class="liste">
+            <li><strong>SSH.</strong> Full terminal (xterm.js), tabs, chained <code>ProxyJump</code>, agent, keys generated and deployed from the app.</li>
+            <li><strong>RDP.</strong> Windows, xrdp and GNOME Remote Desktop desktops built in (IronRDP), native resizing, clipboard shared on request, files copied and pasted both ways, a local folder served as a drive on the remote desktop, remote sound.</li>
+            <li><strong>VNC.</strong> VNC desktops in the same window, through the same process as RDP; encrypted with VeNCrypt when the server offers it, certificate pinned on first contact.</li>
+            <li><strong>SFTP.</strong> A file panel on the terminal's own session: whole folders, resume of an interrupted transfer, a queue with speeds, host-to-host copy without touching your disk.</li>
+            <li><strong>Serial.</strong> The console of a switch, a router or a board in a tab, ports detected on the machine.</li>
+            <li><strong>Tunnels.</strong> Local, remote and SOCKS, with live status.</li>
+            <li><strong>Organization.</strong> Folders, tags, instant search, command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> in a terminal), snippets, host health, session recording.</li>
+            <li><strong>Log and documents.</strong> Encrypted session log, command history, a procedure or report generated from sessions, with nothing sent off your machine.</li>
+            <li><strong>Import.</strong> PuTTY (files or registry) and MobaXterm, RDP desktops and folders included.</li>
+            <li><strong>Two languages.</strong> Interface in English and French, fully keyboard-driven.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="conteneur">
+        <h2>Security</h2>
+        <div class="deux">
+          <ul class="liste">
+            <li><strong>Passwords in the system keyring</strong>, never in clear text on disk (except in a generated procedure, below) nor handed to the interface: the Rust core reads them when connecting, and the RDP password goes to the RDP process through standard input, invisible in the process list.</li>
+            <li><strong>Generated procedure</strong>: it includes passwords in clear text by default, so it can be replayed as is; the option can be unchecked and is confirmed at each generation. The session log keeps keystrokes, encrypted at rest.</li>
+            <li><strong>Host keys verified</strong> (TOFU), connection refused when the key changes, including when only the algorithm differs. Same rule for the RDP server, before CredSSP sends any credential.</li>
+            <li><strong>Clipboard shared</strong> with a remote desktop only if you want it, revocable at any time.</li>
+            <li><strong>Nothing unbounded from the network</strong>: resolution, surfaces, images, command output, clipboard, all capped. The parsers run under cargo-fuzz.</li>
+            <li><strong>Supply chain</strong>: pinned actions, <code>cargo audit</code>, <code>cargo deny</code>, CodeQL, gitleaks, OpenSSF Scorecard, an attested SBOM with every release.</li>
+          </ul>
+          <img src="../captures/en/terminal-ssh.png" alt="An SSH session inside Avash" width="1280" height="800" loading="lazy">
+        </div>
+        <p class="note">The security model, what it covers and what it does not: <a href="https://github.com/AdrienAvalon/avash/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+      </div>
+    </section>
+
+    <section id="quality">
+      <div class="conteneur">
+        <h2>Quality</h2>
+        <div class="chiffres">
+          <div class="chiffre"><b>3256</b><span>tests, from the Rust core to the real application</span></div>
+          <div class="chiffre"><b>7</b><span>workflows in one GitHub Actions pipeline</span></div>
+          <div class="chiffre"><b>3</b><span>operating systems built and tested</span></div>
+          <div class="chiffre"><b>22</b><span>fuzzing targets</span></div>
+        </div>
+        <p class="intro">
+          Unit tests, integration tests against a real sshd, end-to-end tests on
+          the real application with actual SSH, RDP and VNC connections, replay of
+          RDP session recordings, an accessibility audit, xrdp servers in
+          containers. Every new test must first be seen to fail. The details:
+          <a href="https://github.com/AdrienAvalon/avash/blob/main/docs/qualite.md">docs/qualite.md</a> (in French).
+        </p>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="conteneur">
+        <h2>Install</h2>
+        <p class="intro">Binaries are signed for the built-in updater (checked and installed on demand) and shipped with their checksums, a provenance attestation and an SBOM. <span data-version></span></p>
+        <p class="note">AUR, winget, Homebrew and Flathub packages are coming; until then, take the files from the releases page.</p>
+        <div class="onglets" role="tablist">
+          <button type="button" role="tab" data-onglet="linux" aria-selected="true">Linux</button>
+          <button type="button" role="tab" data-onglet="windows" aria-selected="false">Windows</button>
+          <button type="button" role="tab" data-onglet="macos" aria-selected="false">macOS</button>
+        </div>
+
+        <div class="panneau" data-panneau="linux" data-actif>
+          <ul class="fichiers" data-famille="linux">
+            <li><a href="https://github.com/AdrienAvalon/avash/releases/latest">AppImage, .deb and .rpm on the releases page</a></li>
+          </ul>
+          <p class="note">The AppImage bundles everything, WebKitGTK included. The <code>.deb</code> (Debian, Ubuntu) and the <code>.rpm</code> (Fedora, openSUSE) install through the package manager.</p>
+<pre><code>chmod +x Avash_*_amd64.AppImage &amp;&amp; ./Avash_*_amd64.AppImage
+sudo apt install ./Avash_*_amd64.deb        # Debian, Ubuntu
+sudo dnf install ./Avash-*.x86_64.rpm       # Fedora
+sudo zypper install ./Avash-*.x86_64.rpm    # openSUSE</code></pre>
+        </div>
+
+        <div class="panneau" data-panneau="windows">
+          <ul class="fichiers" data-famille="windows">
+            <li><a href="https://github.com/AdrienAvalon/avash/releases/latest">Installer and portable build on the releases page</a></li>
+          </ul>
+          <p class="note">The installer is a regular installation; the portable build unzips and runs without writing to the registry. Windows shows a warning on first launch, as Avash is not yet signed with an Authenticode certificate: "More info", then "Run anyway".</p>
+        </div>
+
+        <div class="panneau" data-panneau="macos">
+          <ul class="fichiers" data-famille="macos">
+            <li><a href="https://github.com/AdrienAvalon/avash/releases/latest">Disk image on the releases page</a></li>
+          </ul>
+          <p class="note">For Apple silicon Macs. The app is not notarized, so macOS blocks it on first launch; then open <strong>System Settings › Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong> next to Avash, once (macOS 15 and later). If macOS reports the app as damaged or offers no such button, <code>xattr -dr com.apple.quarantine /Applications/Avash.app</code> removes the quarantine attribute set at download, and with it the Gatekeeper check for this application only. The macOS version is built and tested in CI (core, RDP process and interface tests, end-to-end scenarios without a server); real SSH and RDP connections are not yet proven on macOS, and feedback is welcome.</p>
+        </div>
+
+        <h3>Verify what you downloaded</h3>
+<pre><code>sha256sum --ignore-missing -c SHA256SUMS                         # integrity
+gh attestation verify Avash_x.y.z_amd64.AppImage --repo AdrienAvalon/avash --signer-workflow AdrienAvalon/avash/.github/workflows/release.yml --source-ref refs/tags/vx.y.z --deny-self-hosted-runners   # provenance</code></pre>
+        <p class="note">The second command proves the file was attested (Sigstore) by this repository's release workflow, run on this version's tag and on a GitHub-hosted runner. Replace <code>x.y.z</code> with the version you downloaded. <code>SHA256SUMS</code> lists every file of the release: <code>--ignore-missing</code> only checks the ones you downloaded. On macOS: <code>shasum -a 256 --ignore-missing -c SHA256SUMS</code>; on Windows (PowerShell), <code>(Get-FileHash .\Avash_x.y.z_x64-setup.exe -Algorithm SHA256).Hash</code> gives the hash, to compare with the file's line in <code>SHA256SUMS</code>.</p>
+
+        <h3>First launch, in three steps</h3>
+        <div class="deux">
+          <ol class="liste">
+            <li>Your hosts from <code>~/.ssh/config</code> are already in the sidebar; double-click to open a terminal, <kbd>Ctrl</kbd>+<kbd>B</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> in a terminal) for the file panel.</li>
+            <li><strong>Direct connection</strong> for an SSH server, an RDP or VNC desktop, or a serial port that is not there yet; check "save" and it stays.</li>
+            <li><kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> in a terminal) for everything else: hosts, tunnels, snippets, language, host health, recordings. The password, once: it goes to the keyring.</li>
+          </ol>
+          <img src="../captures/en/sftp.png" alt="The SFTP panel next to the terminal: a backups folder, a finished transfer in the queue" width="1280" height="800" loading="lazy">
+        </div>
+      </div>
+    </section>
+
+    <section id="compare">
+      <div class="conteneur">
+        <h2>Compared with other tools</h2>
+        <div class="tableau">
+          <table>
+            <thead>
+              <tr><th></th><th>Avash</th><th><a href="https://www.chiark.greenend.org.uk/~sgtatham/putty/">PuTTY</a></th><th><a href="https://mobaxterm.mobatek.net/">MobaXterm</a></th><th><a href="https://remmina.org/">Remmina</a></th><th><a href="https://termius.com/">Termius</a></th></tr>
+            </thead>
+            <tbody>
+              <tr><td>SSH, RDP, VNC and SFTP in one window</td><td class="oui">✓</td><td>SSH</td><td class="oui">✓</td><td class="oui">✓</td><td>SSH, SFTP</td></tr>
+              <tr><td>Reads and writes <code>~/.ssh/config</code></td><td class="oui">✓</td><td>–</td><td>–</td><td>–</td><td>import</td></tr>
+              <tr><td>Linux, Windows, macOS</td><td class="oui">✓</td><td>Windows, Unix</td><td>Windows</td><td>Linux</td><td class="oui">✓</td></tr>
+              <tr><td>No Electron</td><td class="oui">✓</td><td class="oui">✓</td><td class="oui">✓</td><td class="oui">✓</td><td>–</td></tr>
+              <tr><td>RDP host key checked before credentials</td><td class="oui">✓</td><td>not applicable</td><td>not documented</td><td class="oui">✓</td><td>not applicable</td></tr>
+              <tr><td>Passwords in the system keyring</td><td class="oui">✓</td><td>–</td><td>own encrypted vault</td><td class="oui">✓</td><td>encrypted vault, synced per account</td></tr>
+              <tr><td>License or model</td><td>AGPL-3.0</td><td>MIT</td><td>proprietary, free and paid editions</td><td>GPL-2.0</td><td>proprietary, free and subscription</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">From each tool's public documentation; these tools evolve, and their documentation is authoritative. A wrong cell? <a href="https://github.com/AdrienAvalon/avash/issues/new/choose">Open an issue</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="conteneur">
+      <span>Avash is distributed under the <a href="https://github.com/AdrienAvalon/avash/blob/main/LICENSE">AGPL-3.0-or-later</a> license. © 2026 The Avash contributors.</span>
+      <nav aria-label="Links">
+        <a href="https://github.com/AdrienAvalon/avash/blob/main/CHANGELOG.md" hreflang="fr">Changelog (in French)</a>
+        <a href="https://github.com/AdrienAvalon/avash/blob/main/CONTRIBUTING.md" hreflang="fr">Contributing (in French)</a>
+        <a href="https://github.com/AdrienAvalon/avash/blob/main/SECURITY.md" hreflang="fr">Security (in French)</a>
+        <a href="https://github.com/AdrienAvalon/avash/blob/main/THIRD_PARTY_NOTICES.md" hreflang="fr">Third-party components (in French)</a>
+        <a href="https://github.com/AdrienAvalon/avash/discussions">Discussions</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="../site.js" defer></script>
+</body>
+</html>

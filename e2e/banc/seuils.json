@@ -1,0 +1,7 @@
+{
+  "defaut": { "seuil": 0.1 },
+  "metriques": {},
+  "absolus": {
+    "endurance/pente-memoire": { "max": 60 }
+  }
+}

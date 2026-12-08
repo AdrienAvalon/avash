@@ -1,0 +1,12 @@
+# Avis npm connus, examinés et acceptés (lus par scripts/npm-audit.sh).
+#
+# Jumeau de .cargo/audit.toml pour les arbres npm (web/ et e2e/) : un avis ne
+# s'accepte ici que s'il n'a aucun correctif amont ET ne peut pas atteindre ce
+# qu'Avash livre. Un paquet n'est retiré du compte que s'il n'est vulnérable
+# QUE par des avis acceptés, propagation comprise (stylelint → micromatch →
+# braces) : tout autre avis sur le même chemin compte toujours. Un avis
+# accepté qui ne sort plus de l'audit est signalé, pour qu'on le retire.
+#
+# Format : un identifiant GHSA en début de ligne, le reste est commentaire.
+
+# (vide)

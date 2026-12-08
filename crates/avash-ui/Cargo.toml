@@ -1,0 +1,97 @@
+[package]
+name = "avash-ui"
+# Métadonnées héritées du workspace : un seul numéro à changer pour une release.
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+# Application, pas bibliothèque : empêche une publication par mégarde sur
+# crates.io et lève l'avertissement de cargo-deny sur la dépendance de chemin.
+publish = false
+description = "Avash GUI, native shell (Tauri 2)"
+
+[lib]
+name = "avash_ui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Serveur WebDriver embarqué pour la suite bout en bout là où aucun pilote
+# natif ne tient (Edge WebDriver ≥ 133 ne lance plus WebView2, macOS n'en a
+# pas). Il écoute sur 127.0.0.1 dès le démarrage : jamais dans un binaire livré.
+webdriver = ["dep:tauri-plugin-wdio-webdriver"]
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+avash = { path = "../avash" }
+# Dossier des téléchargements du système, pour la réception des fichiers d'un
+# bureau distant (`rdp_reception`) ; déjà tiré par le cœur, même version.
+dirs = "7"
+tokio = { version = "1", features = ["full"] }
+whoami = "2"
+open = "5.4.2"
+zeroize = "1"
+# Journal de l'application. Pas de `tracing-appender` : il ne tourne que par
+# date, et le journal doit rester borné en taille (deux fichiers d'un Mo).
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-clipboard-manager = "2"
+# Épinglé sur la 1.5.0 : avec la 1.5.1, Maj+Tab n'atteint pas l'interrupteur
+# de protocole de la connexion directe (E2E_EMBARQUE=1). Outil de test,
+# jamais livré.
+tauri-plugin-wdio-webdriver = { version = "=1.5.0", optional = true }
+
+# Pageant (agent SSH de PuTTY) : le diagnostic le sonde pour ne pas annoncer
+# « aucun agent » sur un poste où seul Pageant tourne (il n'expose pas le tube
+# OpenSSH). Même transport que l'auth du crate `avash`. Cible Windows seule.
+[target.'cfg(windows)'.dependencies]
+pageant = "0.2"
+# Réglages de la vue WebView2 que Tauri n'expose pas : raccourcis de
+# navigateur coupés (F5 et Ctrl+R rechargeraient l'interface) et reprise d'un
+# moteur de rendu arrêté. Mêmes versions que celles de wry, déjà dans le graphe.
+webview2-com = "0.39"
+windows-core = "0.62"
+
+[dev-dependencies]
+# Moteur d'exécution factice de Tauri : de quoi construire un `State` et un
+# `AppHandle` sans fenêtre, donc exercer les commandes et le magasin de sessions.
+tauri = { version = "2", features = ["test"] }
+# Temps figé (`start_paused`) : relais de sortie, contre-pression et délai de
+# garde du sidecar (60 s) s'éprouvent sans dormir pour de vrai.
+tokio = { version = "1", features = ["full", "test-util"] }
+# Rouvrir l'archive chiffrée de l'export asciicast et vérifier qu'elle redonne
+# le `.cast`. Même version et mêmes fonctionnalités que le cœur.
+zip = { version = "9.8.1", default-features = false, features = ["aes-crypto", "deflate-flate2"] }
+# `geteuid`, pour refuser un dossier de réception qui n'est pas au compte
+# courant (`rdp_reception`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Pseudo-terminal pour les tests de `serie_open` : l'esclave tient lieu de port
+# série, le maître de l'équipement.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", features = ["term", "fs", "user"] }
+# Serveur SSH+SFTP en mémoire du cœur, pour éprouver SFTP, tunnels et dépôt de
+# clé contre une vraie session (`commands/tests_reseau.rs`). Développement
+# seulement : le résolveur 2 ne l'unifie pas dans un binaire publié.
+avash = { path = "../avash", features = ["outils-de-test"] }
+
+[[bench]]
+name = "utf8"
+harness = false
+
+[[bench]]
+name = "coalesce"
+harness = false
+
+[lints]
+workspace = true

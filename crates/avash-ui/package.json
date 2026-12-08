@@ -1,0 +1,5 @@
+{
+  "name": "avash-ui",
+  "private": true,
+  "description": "Marqueur du dossier front pour tauri-cli, qui lance beforeBuildCommand (npm --prefix ../../web) depuis le dossier qui contient un package.json. Aucune dépendance : tauri-cli s'installe par cargo, en version exacte."
+}

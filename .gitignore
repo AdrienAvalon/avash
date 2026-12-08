@@ -1,0 +1,56 @@
+/target
+web/node_modules/
+web/dist/
+
+# Artefacts de release (générés par scripts/release.sh)
+dist-release/
+rdp-sidecar/target/
+# Les paquets IronRDP portés se compilent aussi seuls (verifier-portes.sh).
+rdp-sidecar/vendor/*/target/
+test-rdp-server/target/
+test-rdp-server/*.pem
+test-vnc-server/target/
+crates/avash-ui/binaries/
+e2e/node_modules/
+
+# node_modules (tous emplacements) + binaires de test
+node_modules/
+crates/avash/avash-test
+avash-test
+web/public/hero.png
+
+# Bytecode Python des scripts et des serveurs de conformité, régénéré à chaque exécution
+__pycache__/
+
+# Extraction d'une AppImage (squashfs-root) : artefact local, jamais versionné
+squashfs-root/
+
+# Captures de régression visuelle produites localement (les références sont dans e2e/visuel/reference)
+e2e/.tmp/
+# Résultats du banc de mesures (scripts/banc.mjs) : les chiffres
+# retenus sont reportés dans docs/feuille-de-route.md
+e2e/banc/resultats/
+
+# Schémas générés par Tauri à chaque construction (autocomplétion des
+# capacités) : leur contenu suit les fonctionnalités compilées, ils ne se
+# commitent pas, le modèle officiel les ignore aussi.
+crates/avash-ui/gen/schemas/
+
+# Construction Flatpak locale (packaging/flathub)
+build-flatpak/
+.flatpak-builder/
+
+# Archive des sources téléchargée par makepkg (packaging/aur)
+packaging/aur/avash/*.tar.gz
+packaging/aur/avash/src/
+packaging/aur/avash/pkg/
+
+# Rapports de scripts/couverture.sh (HTML et résumés), régénérés à chaque passage
+couverture/
+# Profils bruts de couverture écrits par un binaire instrumenté lancé hors du script
+*.profraw
+
+# Le paquet ironrdp-server porté se teste depuis son répertoire (check.sh, CI) :
+# ses artefacts restent chez lui ; son verrou, lui, est suivi comme ceux des
+# paquets portés du sidecar.
+test-rdp-server/vendor/ironrdp-server/target/

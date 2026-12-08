@@ -1,0 +1,64 @@
+# cargo-deny pour le processus RDP, hors espace de travail.
+#
+# Ce crate a son propre Cargo.lock, donc sa propre analyse. La politique est
+# la même qu'à la racine : toute divergence doit être délibérée.
+#
+# Au-delà de `cargo audit` (vulnérabilités déclarées), cargo-deny contrôle
+# licences, doublons et sources, d'autant plus utile que rdp-sidecar/vendor
+# embarque du code tiers modifié.
+
+[advisories]
+# cargo-deny refuse d'office les vulnérabilités et les défauts de sûreté
+# (« unsound » : comportement indéfini atteignable).
+# « unmaintained = workspace » ne signale que les dépendances directes non
+# maintenues : les transitives sont hors de notre contrôle.
+unmaintained = "workspace"
+ignore = [
+  # RUSTSEC-2023-0071 : rsa, canal auxiliaire temporel Marvin. Côté sidecar,
+  # `rsa` arrive par picky (tiré par sspi et ironrdp-connector), pour vérifier
+  # des signatures X.509 : aucune clé privée RSA côté client, donc pas la
+  # surface que vise Marvin. Le correctif existe (rsa 0.10.0) mais picky et
+  # sspi épinglent `=0.10.0-rc.18` : à lever dès qu'ils l'acceptent.
+  "RUSTSEC-2023-0071",
+  # RUSTSEC-2026-0620 : curve25519-dalek, multiplication scalaire fausse dans
+  # le moteur AVX-512. Côté sidecar, picky 7.0.0-rc.25 (tiré par
+  # ironrdp-connector) épingle ed25519-dalek 3.0.0-rc.1, donc
+  # curve25519-dalek 5.0.0-rc.1, et la correction (5.1.0) est hors de portée.
+  # Pour 4.2.0 à 5.0.0-rc.1, l'avis précise que le moteur fautif ne s'active
+  # qu'avec `--cfg curve25519_dalek_backend="unstable_avx512"` sur nightly :
+  # le sidecar se construit sur stable, sans ce cfg ni `target-cpu=native`
+  # (absents de .cargo/ et des workflows), donc sur le moteur serial ou simd
+  # (AVX2), non touchés.
+  # L'espace de travail est monté en 5.1.0. À lever dès que picky accepte
+  # ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0.
+  "RUSTSEC-2026-0620",
+  # RUSTSEC-2024-0429 (glib), ignoré à la racine, n'a pas lieu d'être ici :
+  # glib n'est pas dans le graphe du processus de bureau distant.
+]
+
+[licenses]
+# Refuser par défaut, autoriser explicitement : une licence inattendue doit
+# arrêter la chaîne, pas passer inaperçue.
+allow = [
+  # Celle du projet (avash et avash-ui sont sous AGPL).
+  "AGPL-3.0-or-later",
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause",
+  "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CC0-1.0",
+  "Unlicense", "BSL-1.0",
+  # webpki-root-certs : les certificats racines de Mozilla.
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+# Une dépendance en « * » rend la construction imprévisible, sauf pour les
+# dépendances de chemin internes au dépôt, qui n'ont pas de version à porter.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Aucun dépôt git n'est admis.
+allow-git = []

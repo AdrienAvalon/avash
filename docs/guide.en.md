@@ -1,0 +1,162 @@
+# User guide
+
+This guide covers how to use Avash in detail; the [README](../README.en.md)
+gives the overview, [SECURITY.md](../SECURITY.md) the security model (in
+French).
+
+## Your hosts, as they are
+
+- **Nothing to migrate.** Avash reads `~/.ssh/config` and writes what you add
+  in OpenSSH's own format: your hosts show up on first launch, and `ssh` on the
+  command line keeps seeing the same thing.
+- **Transparent.** Under every terminal, one line states what the connection
+  really negotiated: host key already known or learned just now, fingerprint,
+  key exchange, cipher, authentication method. Nothing is inferred from the
+  configuration.
+
+## First launch
+
+1. Your hosts from `~/.ssh/config` are already in the sidebar; **double-click**
+   to open a terminal, `Ctrl+Shift+B` for the file panel.
+2. **Direct connection** for an SSH server, an RDP or VNC desktop, or a
+   serial port that is not there yet; check “save” and it stays (an SSH host, in OpenSSH's own format).
+3. `Ctrl+Shift+K` for everything else: hosts, tunnels, snippets, language, host
+   health, recordings. The password, once: it goes to the keyring.
+
+## Day to day
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+K` | Command palette: hosts, actions, language, health, recordings |
+| `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Close (asks first if the session is live), next, go to a tab |
+| `Ctrl+Shift+C` · `Ctrl+Shift+V` | Copy, paste in a terminal; on Windows, `Ctrl+C` (with a selection) and `Ctrl+V` too, as in Windows Terminal |
+| `Ctrl+Shift+B` | File panel (SFTP) |
+| `Ctrl+Shift+E` | Split view: two tabs side by side |
+| `↑` `↓` `Enter` `Shift+F10` | The whole sidebar from the keyboard |
+
+Outside a terminal, `Ctrl+K` and `Ctrl+B` are enough; inside one, they stay
+with the remote shell (tmux prefix, readline's kill to end of line).
+
+- **Settings**: the gear at the top of the sidebar gathers every setting
+  (language, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and
+  sound, command log, session log); the palette keeps them too. It also checks
+  for updates, like a click on the version number.
+- Interface in **French** and **English**: follows the locale, switchable from
+  the settings or the palette, or `AVASH_LANGUE=fr|en`.
+- **Dark or light**: the theme switches with one click at the top of the
+  sidebar. Fonts are bundled, the interface loads nothing from the network.
+- **Host health**: one TCP probe per host, on demand or at start-up, a light on
+  each row.
+- **Asciicast recording** of a session (asciicast v2, terminal menu “Record the
+  session (asciinema)”), replayable with `asciinema play`; the output, never the
+  keystrokes. Not to be confused with the session log below, encrypted and
+  always on.
+- **Command log** of what is run over SSH, read from the session logs (and
+  from the plain-text command log, one file per day, optional and off by
+  default): the line as it was on
+  screen when it was sent, so never a password typed at a prompt; secrets
+  written in a command masked, search, export, adjustable retention (90 days
+  by default). The remote shell's OSC 133 marks, when it sends them, add the
+  exit code.
+- **Session log**, always on, with no switch: every SSH and serial session is
+  recorded on your computer, output, keystrokes (typed passwords included), commands and exit codes,
+  in an **encrypted** (AES-256-GCM) and chained file whose key lives in the
+  system keyring. “Check integrity” tells, for each session, whether it is
+  intact, truncated or altered; a light on each tab says it is recorded. The
+  key exports and imports under a passphrase, retention is adjustable (one
+  year by default), and a session exports to asciicast, keystrokes only in an
+  encrypted zip archive. What it keeps and what it guarantees is in
+  [SECURITY.md](../SECURITY.md).
+- **Generate a document** of a session from the session log, without
+  AI and without sending anything off your computer: pick a period and its
+  sessions, Avash writes in Markdown a **procedure** (to redo later, or
+  reusable on another machine, names and addresses replaced by placeholders),
+  a **report** reviewed item by item before it is written, and a full
+  **audit** that only leaves in an encrypted zip archive. A marker set with
+  `Ctrl+Shift+M` opens a step. By default, the procedure keeps
+  **everything**, in order: full outputs, typos, and **typed passwords in clear
+  text**, with the tokens in
+  commands and the secrets in outputs (confirmed at every generation; uncheck
+  “Include passwords” for a procedure without them). The report is cleaned up (corrected
+  typos, duplicates, read-only commands), truncated, and its typed passwords
+  and displayed secrets are always masked by heuristics, which have their
+  limits (written in [SECURITY.md](../SECURITY.md)): it is reviewed before it is
+  written. “Clean up”, “Full outputs” and “Colors” are chosen per document:
+  with colors (the procedure's default), a colored output comes out as an
+  HTML `<pre>` block with inline styles, which most Markdown editors show in
+  color and GitHub shows without (it strips the styles). A
+  full-screen application (vim, less, top) is summarized, not reproduced.
+  Commands checked under bash, zsh, fish, tmux, PowerShell and cmd.exe. The
+  **document banner** (“Header” section) is an optional free text at the top
+  of the document, for example “Draft” or “Version 2”.
+- **Accessible**: full keyboard navigation, contrasts checked by `axe-core` on
+  both themes.
+- **Last time's tabs**: on launch, the home screen offers to reopen what was
+  open, direct connections included (host, port and user, never the password,
+  asked again on reopening); offered, never imposed.
+- **A diagnostic to attach to an issue**: “Export a diagnostic…” in the palette
+  writes versions, system, configuration as counts and remote desktop logs;
+  never a password or a host name.
+
+## Security in practice
+
+- Passwords **only in the system keyring**, never in clear text on disk
+  (except in a procedure generated with “Include passwords”, checked by default
+  so that a procedure can be replayed as is, can be unchecked, confirmed at each
+  generation) nor handed to the interface: the Rust core reads them when connecting, and the
+  RDP password goes to the RDP process through standard input, invisible in
+  the process list.
+- SSH host keys verified (TOFU), connection refused when the key changes,
+  **including when only the algorithm differs**. Same rule for the RDP server,
+  **before** CredSSP sends any credential. NLA is required: falling back to
+  plain TLS is only offered after NLA fails and only happens with your
+  explicit consent, remembered for that desktop if it is saved (for the
+  current session only with a direct connection). A server that only speaks legacy RDP security (RC4, no TLS:
+  typically an xrdp that cannot read its private key) is refused by default;
+  Avash can connect to it with your consent, stating what it costs, and marks
+  the tab “RC4”. Same rule again for a VNC server under VeNCrypt: certificate
+  pinned on first contact, refused if it changes.
+- **What was negotiated is on screen.** The status bar of an SSH session shows
+  the algorithm and SHA-256 fingerprint of the server key, the key exchange,
+  the cipher, the integrity code and the authentication method recorded during
+  the handshake. A **first contact**, where the key was just learned and nobody
+  compared it to a reference, is flagged in orange.
+- Clipboard shared with remote desktops only if you want it, both ways,
+  revocable at any time. A folder shared as an RDP drive gives that folder
+  only: every path the server asks for is brought back under its root before
+  anything is opened.
+- Atomic writes of `~/.ssh/config`, `known_hosts` and the configuration files;
+  nothing unbounded comes from the network (resolution, surfaces, images,
+  command output, clipboard: all capped).
+- The session log writes **nothing in clear text** on its own: output and
+  keystrokes are encrypted and chained; only the asciicast export without
+  keystrokes, which you ask for and which warns you, comes out in clear text.
+  A session modified, cut short or deleted reads as “altered”, within written
+  limits: with the keyring, what follows the last stored head can vanish
+  without an alert; under a passphrase or an ephemeral key there is no anchor
+  off the disk, and the end of the last launch can vanish without an alert;
+  and whoever also holds the key can rewrite everything ([SECURITY.md](../SECURITY.md)).
+- No telemetry. Apart from your connections, only the update check contacts
+  GitHub: when you ask for it (version badge or Settings), and once at launch
+  if you postponed an update to the next launch (Windows).
+- **A supply chain kept in check**: no dependency alert stays open without a
+  written justification, CI actions are pinned to their commit, and every
+  published binary carries a verifiable provenance attestation.
+
+The full model, what it covers and what it does not:
+[SECURITY.md](../SECURITY.md) (in French).
+
+## Compared with other tools
+
+| | Avash | [PuTTY](https://www.chiark.greenend.org.uk/~sgtatham/putty/) | [MobaXterm](https://mobaxterm.mobatek.net/) | [Remmina](https://remmina.org/) | [Termius](https://termius.com/) |
+|---|:-:|:-:|:-:|:-:|:-:|
+| SSH, RDP, VNC and SFTP in one window | ✓ | SSH | ✓ | ✓ | SSH, SFTP |
+| Reads and writes `~/.ssh/config` | ✓ | – | – | – | import |
+| Linux, Windows, macOS | ✓ | Windows, Unix | Windows | Linux | ✓ |
+| No Electron | ✓ | ✓ | ✓ | ✓ | – |
+| RDP host key checked before credentials | ✓ | not applicable | not documented | ✓ | not applicable |
+| Passwords in the system keyring | ✓ | – | own encrypted vault | ✓ | encrypted vault, synced per account |
+| License or model | AGPL-3.0 | MIT | proprietary, free and paid editions | GPL-2.0 | proprietary, free and subscription |
+
+From each tool's public documentation; these tools evolve, and their
+documentation is authoritative. Open an issue if a cell is wrong.

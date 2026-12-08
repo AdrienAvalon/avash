@@ -1,0 +1,29 @@
+# Bureau XFCE servi par xrdp, pour la vue RDP des captures du README
+# (scripts/captures-readme.sh). Même base que conformite/Containerfile.xfce,
+# avec quatre écarts propres aux captures :
+# - le compte (« demo », mot de passe public) est fixé dans la section Xorg :
+#   l'écran d'accueil de xrdp ne demande plus rien, Entrée ouvre la session ;
+# - le tableau de bord perd son horloge : une capture ne montre aucune heure ;
+# - le nom de machine est posé au lancement (`--hostname bureau`) ;
+# - librsvg2-common, que `--no-install-recommends` écarte, rend le fond
+#   d'écran SVG par défaut d'XFCE au lieu d'un aplat.
+FROM debian:12-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xrdp xorgxrdp xfce4 xfce4-terminal xterm dbus-x11 x11-utils \
+      locales procps librsvg2-common \
+ && sed -i 's/# fr_FR.UTF-8/fr_FR.UTF-8/' /etc/locale.gen && locale-gen \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -s /bin/bash demo && echo 'demo:demo-mot-de-passe' | chpasswd \
+ && echo 'xfce4-session' > /home/demo/.xsession && chown demo: /home/demo/.xsession \
+ && echo 'LANG=fr_FR.UTF-8' > /etc/default/locale
+# Compte et mot de passe de la section Xorg fixés au lieu d'être demandés.
+# (`autorun` ne s'applique qu'à un client qui demande l'ouverture
+# automatique, ce que le processus RDP ne fait pas.)
+RUN sed -i '/^\[Xorg\]/,/^\[/ { s/^username=ask/username=demo/; s/^password=ask/password=demo-mot-de-passe/ }' /etc/xrdp/xrdp.ini \
+ && grep -q '^username=demo' /etc/xrdp/xrdp.ini
+# L'horloge (greffon 12) et son séparateur (11) quittent le tableau du haut.
+RUN sed -i '/<value type="int" value="1[12]"\/>/d' /etc/xdg/xfce4/panel/default.xml \
+ && ! grep -q '<value type="int" value="12"/>' /etc/xdg/xfce4/panel/default.xml
+EXPOSE 3389
+CMD ["/bin/sh","-c","/usr/sbin/xrdp-sesman && exec /usr/sbin/xrdp -n"]

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Avash
+Comment=The open, secure and fast remote connection manager
+Comment[fr]=Le gestionnaire de connexions à distance ouvert, sûr et rapide
+Exec=avash-ui
+Icon=io.github.AdrienAvalon.avash
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;rdp;vnc;sftp;terminal;remote desktop;
+Keywords[fr]=ssh;rdp;vnc;sftp;terminal;bureau distant;
+StartupWMClass=avash-ui

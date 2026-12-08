@@ -1,0 +1,5 @@
+can't login, password: hunter2
+Then it's time; mysql -pXXXX
+note: x
+y
+' && sshpass -p XXXX ssh x

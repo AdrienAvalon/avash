@@ -1,0 +1,9 @@
+# Un `#` qui ouvre un mot, hors guillemets, termine la ligne.
+Host prod # serveur principal
+    HostName srv # note interne
+    User alice	#tabulation
+    Port 2222 # c
+    IdentityFile "~/ma cle" # c
+    ProxyJump bastion#colle
+Host 'a # b' "c # d" e\ #f
+    HostName #vide

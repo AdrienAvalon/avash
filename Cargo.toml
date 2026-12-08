@@ -1,0 +1,79 @@
+[workspace]
+resolver = "2"
+members = ["crates/avash", "crates/avash-ui"]
+exclude = ["rdp-sidecar", "test-rdp-server", "test-vnc-server", "fuzz"]
+
+# Metadonnees communes, heritees par les deux crates membres (`*.workspace =
+# true`) : bumper cette version suffit pour eux. Le sidecar rdp-sidecar est hors
+# espace de travail (exclude ci-dessus) et garde sa propre version ; tauri.conf.json
+# et web/package.json aussi. Les emplacements restants sont listes dans RELEASE.md.
+[workspace.package]
+version = "0.20.0"
+edition = "2021"
+# Version minimale de Rust : celle de l'extension rust-stable de Flathub, le
+# canal qui compile avec le Rust le plus ancien. La déclarer fait refuser par
+# cargo une dépendance qui exigerait plus récent, et retient clippy de proposer
+# une écriture que ce canal ne compilerait pas. Vérifiée par `cargo +1.98.1
+# check` sur l'espace de travail et le processus de bureau distant. À relever
+# quand Flathub monte.
+rust-version = "1.98"
+license = "AGPL-3.0-or-later"
+authors = ["Les contributeurs d'Avash"]
+repository = "https://github.com/AdrienAvalon/avash"
+
+# Un seul cargo build --release pour tout le workspace : les dependances
+# communes (russh, tokio, serde) ne sont compilees qu'une fois, et le
+# repertoire target est partage au lieu d'etre duplique par crate.
+# Qualite de code : le mode pedant de clippy est le socle. Les exceptions
+# ci-dessous sont justifiees, pas des renoncements.
+# `cfg(coverage)` n'est posé que par cargo-llvm-cov (scripts/couverture.sh) :
+# le déclarer évite l'avertissement « cfg inattendu » partout ailleurs.
+# `cfg(fuzzing)` n'est posé que par cargo-fuzz (fuzz/) : il ouvre au fuzzing
+# quelques fabriques du journal de session, jamais dans un binaire publié.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)", "cfg(fuzzing)"] }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Les commandes Tauri recoivent leurs arguments par valeur (deserialisation
+# owned) : les passer par reference n'a pas de sens a cette frontiere.
+needless_pass_by_value = "allow"
+# Application, pas bibliotheque publiee : documenter # Errors / # Panics sur
+# chaque fonction faillible alourdirait sans lecteur pour en profiter.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Des bras de match volontairement distincts pour la lisibilite (ex. « NoEntry
+# n'est pas une erreur ») valent mieux fusionnes.
+match_same_arms = "allow"
+# Les methodes du trait Handler (russh, cote client comme serveur de test)
+# ont une signature async imposee ; certains corps n'ont pas de .await.
+unused_async_trait_impl = "allow"
+# Beaucoup de nos casts sont bornes en amont (codes de sortie 8 bits, tailles
+# de terminal). Les cas dangereux sont traites au cas par cas.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+# Une panique en production est un défaut, pas une gestion d'erreur. Bloquants
+# par le `-D warnings` de check.sh, du hook et de la CI ; les tests les
+# autorisent (clippy.toml), les exemples et utilitaires de test par un
+# `#![allow]` en tête de fichier. scripts/tests/lint-panique-declare.sh
+# empêche qu'ils disparaissent sans bruit.
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1  # une seule unité : optimisation inter-fonctions maximale (binaire plus rapide/compact)
+strip = true
+
+# Argon2id (clés du journal sous phrase de passe, 64 Mio et 3 passes) prend
+# près de 2 s par dérivation compilé sans optimisation : les tests des clés
+# du journal, qui en font une ou deux chacun sous le verrou de
+# l'environnement, coûteraient une vingtaine de secondes à la suite.
+# Optimiser ces deux paquets en debug rend la dérivation aussi rapide qu'en
+# release sans toucher au reste ni aux paramètres testés.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

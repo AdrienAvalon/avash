@@ -1,0 +1,10 @@
+[Bookmarks]
+SubRep=
+ImgNum=42
+Banc=#109#0%192.0.2.40%22%alice%
+Bureau=#91#4%10.0.0.9%3389%alice%...
+
+[Bookmarks_1]
+SubRep=Exemple\Dossier
+ImgNum=41
+web exemple=#109#0%web.example.org%2222%%%-1%-1%%%%%0%0%0%_CurrentDrive_:\Users\a\.ssh\id_ed25519%%-1%0%0%0%%1080%%0%0%1%#MobaFont%10#0# #-1

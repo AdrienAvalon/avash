@@ -1,0 +1,33 @@
+# xrdp + GNOME : toolkit et rendu différents de XFCE ; c'est la diversité de
+# rendu qui fait apparaître les défauts de décodage.
+#
+# Une VRAIE session GNOME, celle de Debian 12 : xrdp et xorgxrdp du paquet,
+# `gnome-session` lancé par le Xsession du système, gnome-shell sur Xorg.
+# Sans systemd ni bus système, gnome-session s'arrête sur « Failed to connect
+# to system bus » et la session meurt aussitôt ouverte. GNOME exige logind,
+# donc systemd en PID 1 (avec elogind, la session ne s'enregistre pas et
+# gnome-session abandonne) ; voir scripts/conformite-rdp.sh pour les options que
+# cela demande au moteur.
+FROM debian:12-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus dbus-user-session libpam-systemd \
+      xrdp xorgxrdp gnome-session gnome-shell gnome-settings-daemon \
+      gnome-terminal libgl1-mesa-dri adwaita-icon-theme xterm dbus-x11 \
+      x11-utils locales sudo procps \
+ && sed -i 's/# fr_FR.UTF-8/fr_FR.UTF-8/' /etc/locale.gen && locale-gen \
+ && apt-get clean && rm -rf /var/lib/apt/lists/* \
+ && systemctl enable xrdp xrdp-sesman
+# Sous systemd, xrdp tourne sous son propre compte : il lui faut le groupe
+# ssl-cert pour lire la clé du certificat, comme sur toute Debian où l'on
+# active TLS. Sans cela il retombe sur l'ancienne sécurité RDP, qu'Avash
+# refuse.
+RUN adduser xrdp ssl-cert \
+ && useradd -m -s /bin/bash essai && echo 'essai:essai-mot-de-passe' | chpasswd
+# `security_layer` au réglage de Debian (`negotiate`), `crypt_level=high`,
+# comme pour le conteneur XFCE.
+RUN grep -q '^security_layer=negotiate' /etc/xrdp/xrdp.ini \
+ && sed -i 's/^crypt_level=.*/crypt_level=high/' /etc/xrdp/xrdp.ini
+EXPOSE 3389
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

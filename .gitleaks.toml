@@ -1,0 +1,20 @@
+# Configuration gitleaks du dépôt.
+#
+# On garde toutes les règles par défaut (`useDefault = true`) et l'on n'ajoute
+# qu'une liste d'autorisation pour des valeurs FACTICES de tests, jamais des
+# secrets. La règle générique `generic-api-key` prend le jeton binaire d'un
+# `#[tokio::test]` du contrôle d'accès local du sidecar (`0123456789abcdef`)
+# pour une clé d'API.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Jetons factices de tests (pas des secrets) : jeton binaire du contrôle d'accès local du sidecar et autres valeurs de démonstration"
+# La valeur factice ELLE-MÊME, et rien qui la contienne. Les ancres ne sont pas
+# décoratives : gitleaks évalue ces regexes en correspondance libre sur le
+# secret détecté, si bien que sans elles toute clé d'API contenant cette suite
+# serait blanchie où qu'elle soit dans le dépôt
+# (garde : scripts/tests/gitleaks-allowlist-etroite.sh).
+regexes = [
+  '''^0123456789abcdef$''',
+]

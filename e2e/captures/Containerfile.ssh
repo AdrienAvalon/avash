@@ -1,0 +1,45 @@
+# sshd de démonstration pour les captures du README (scripts/captures-readme.sh) :
+# compte « alice », nom de machine posé au lancement (`--hostname app`),
+# authentification par clé seulement, et une arborescence /srv/app que le
+# terminal et le panneau SFTP montrent. Même base que
+# conformite/Containerfile.ssh, en Debian 13 : son OpenSSH négocie l'échange de
+# clés hybride post-quantique (mlkem768x25519), que la barre de sécurité montre.
+# Rien n'y vient de la machine qui construit.
+FROM debian:13-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openssh-server libpam-modules tree \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+# Locale lue par pam_env à l'ouverture de session (les traits de `tree`) ;
+# les clés d'hôte du paquet, nommées d'après la machine de construction, partent.
+RUN useradd -m -s /bin/bash alice \
+ && install -d -m 700 -o alice -g alice /home/alice/.ssh \
+ && echo 'LANG=C.UTF-8' > /etc/default/locale \
+ && rm -f /etc/motd /etc/update-motd.d/* /etc/ssh/ssh_host_* \
+ && printf '%s\n' \
+      'PasswordAuthentication no' \
+      'KbdInteractiveAuthentication no' \
+      'PubkeyAuthentication yes' \
+      'PermitRootLogin no' \
+      'PrintMotd no' \
+      'PrintLastLog no' \
+      > /etc/ssh/sshd_config.d/captures.conf
+# Une application déployée, de tailles plausibles (fichiers creux), datée
+# d'un jour fixe : le panneau SFTP n'affiche pas l'heure de la construction.
+RUN d=/srv/app \
+ && mkdir -p $d/config $d/backups $d/releases/v2.3.0 $d/releases/v2.4.0 \
+ && printf 'server {\n    listen 443 ssl;\n    server_name app.example.org;\n    root /srv/app/current;\n}\n' > $d/config/nginx.conf \
+ && printf 'services:\n  web:\n    image: nginx:stable\n    ports: ["443:443"]\n' > $d/config/docker-compose.yml \
+ && printf '#!/bin/sh\nset -eu\nln -sfn "releases/$1" /srv/app/current\n' > $d/deploy.sh && chmod +x $d/deploy.sh \
+ && printf '# app\n\nDéploiement : ./deploy.sh v2.4.0\n' > $d/README.md \
+ && truncate -s 3146245 $d/backups/db-weekly.sql.gz \
+ && truncate -s 2097240 $d/backups/db-daily.sql.gz \
+ && truncate -s 11534377 $d/releases/v2.4.0/app.tar.gz \
+ && truncate -s 11010089 $d/releases/v2.3.0/app.tar.gz \
+ && chown -R alice:alice $d \
+ && find $d -exec touch -h -d "2026-01-15 09:30" {} +
+EXPOSE 22
+# Clés d'hôte neuves à chaque lancement (commentaire au nom de la machine),
+# clé cliente autorisée reçue par CLE_AUTORISEE ; /run est un tmpfs recréé au
+# démarrage, d'où le répertoire de séparation de privilèges recréé ici.
+CMD ["/bin/sh","-c","ssh-keygen -A >/dev/null && mkdir -p /run/sshd && printf '%s\\n' \"$CLE_AUTORISEE\" > /home/alice/.ssh/authorized_keys && chown alice: /home/alice/.ssh/authorized_keys && chmod 600 /home/alice/.ssh/authorized_keys && exec /usr/sbin/sshd -D -e"]

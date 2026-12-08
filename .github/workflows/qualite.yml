@@ -1,0 +1,225 @@
+name: Qualité
+
+# Ce que la chaîne de chaque commit ne mesure pas : la couverture des tests et
+# leur force par mutation, sur les modules de sécurité en priorité. Chaque
+# lundi et à la demande ; les rapports sont des artefacts et le résumé du job.
+# Les chiffres à retenir vont dans docs/qualite.md et docs/feuille-de-route.md
+# à chaque version, à la main : une mesure sans lecture ne sert à rien.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+# Aucun job ne pousse : `persist-credentials: false` sur chaque checkout.
+# Commandes cargo en --locked, outils en version exacte.
+permissions:
+  contents: read
+
+concurrency:
+  group: qualite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Image épinglée sur ubuntu-24.04 : voir la note en tête des jobs de ci.yml.
+  # Les paquets portés (rdp-sidecar/vendor, test-rdp-server/vendor) ne remontent
+  # pas tout seuls : Dependabot ne voit que les dépendances déclarées. Ce job
+  # compare chaque paquet porté à crates.io et rougit dès que l'amont a avancé,
+  # pour que la fusion de ses correctifs sur les nôtres soit une décision et
+  # non un retard qui s'accumule.
+  portes-amont:
+    name: Paquets portés (dérive par rapport à l'amont)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - run: ./scripts/portes-amont.sh
+
+  # Couverture réelle : tests unitaires ET suite bout en bout, sur des binaires
+  # instrumentés (scripts/couverture.sh) : les commandes Tauri et la boucle
+  # du processus RDP, que seule la suite bout en bout traverse, compteraient
+  # sinon pour zéro. Ce job monte donc tout ce que le job E2E de ci.yml
+  # monte : pilotes WebDriver, serveurs de test, sshd du harnais.
+  couverture:
+    name: Couverture (unitaires + bout en bout, cargo-llvm-cov)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Dépendances système + WebDriver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf \
+            webkit2gtk-driver xvfb socat
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Sidecar (bâti instrumenté par scripts/couverture.sh) et serveurs de
+          # test, tous hors espace de travail : sans les nommer, rust-cache ne
+          # cache que `./target` et recompile IronRDP/rustls/tokio à chaque
+          # passage. `.` reste listé.
+          workspaces: |
+            .
+            rdp-sidecar
+            test-rdp-server
+            test-vnc-server
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - name: tauri-driver
+        run: cargo install tauri-driver --version 2.0.6 --locked
+      # Le front que le binaire embarque, la suite, et les serveurs de test
+      # (non instrumentés : ce sont des serveurs, pas le code mesuré). Le
+      # certificat du serveur RDP de test n'est pas versionné.
+      - name: Front, suite bout en bout, serveurs de test
+        run: |
+          (cd web && npm ci && npx vite build)
+          (cd e2e && npm ci)
+          cargo build --locked --release --manifest-path test-rdp-server/Cargo.toml
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" \
+            -keyout test-rdp-server/key.pem -out test-rdp-server/cert.pem 2>/dev/null
+          cargo build --locked --release --manifest-path test-vnc-server/Cargo.toml
+      # Même réservation que le job E2E de ci.yml (voir son commentaire) : les
+      # ports fixes des serveurs de test tombent dans la plage des connexions
+      # sortantes, et ce job joue la même suite bout en bout.
+      - name: Ports des serveurs de test réservés
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=33890-33910,35900-35910
+      - name: Couverture (binaires instrumentés, unitaires, suite bout en bout)
+        run: scripts/couverture.sh couverture
+      - name: Couverture du front (Vitest)
+        working-directory: web
+        # Sans `shell:` explicite, GitHub lance `bash -e {0}` SANS pipefail ;
+        # `… | tee front.txt` rendrait le code de retour de `tee` (toujours 0)
+        # et un Vitest en échec laisserait l'étape verte et le chiffre de
+        # couverture absent.
+        # La redirection propage le code de retour de vitest (et un crash sur
+        # stderr rend l'étape rouge, front.txt fût-il vide) ; le `cat` suit.
+        run: |
+          npx vitest run --coverage --coverage.reporter=text --coverage.reporter=html --coverage.reportsDirectory=../couverture/front --silent > ../couverture/front.txt
+          cat ../couverture/front.txt
+      - name: Résumé
+        run: |
+          for f in espace-de-travail processus-rdp front; do
+            {
+              echo "## Couverture : $f"
+              echo '```'
+              cat "couverture/$f.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: couverture
+          path: couverture
+          retention-days: 30
+
+  # Un job par groupe de modules, chacun sous sa propre limite de temps : le
+  # premier groupe compte déjà plus de cinq cents mutants, et les six heures
+  # d'un exécuteur hébergé ne tiendraient pas tout. Outre ssh.rs, keys.rs,
+  # secrets.rs et lib.rs, les chemins qu'un serveur hostile atteint sont
+  # mutés : sftp.rs (noms d'entrées venus du serveur confinés par
+  # `nom_d_entree_sur`, borne `ENTREES_MAX`, reprise et points de contrôle),
+  # journal_commandes.rs (masquage des secrets), et dans le processus RDP,
+  # hors espace de travail, disque.rs (confinement du lecteur partagé),
+  # empreintes.rs (TOFU RDP), acces_local.rs (jeton du canal local) et
+  # vnc_tls.rs (épinglage). commands/sessions.rs, qui exige l'interface Tauri
+  # compilée à chaque mutant, attend un passage mesuré.
+  mutation:
+    name: Mutation (cargo-mutants, ${{ matrix.titre }})
+    runs-on: ubuntu-24.04
+    # Chaque mutant rejoue les tests de son crate : c'est long par construction.
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Les filtres se lisent depuis la racine de l'espace de travail
+          # (`src/ssh.rs` ne sélectionne rien).
+          - nom: coeur
+            titre: "cœur : ssh.rs, keys.rs, secrets.rs, lib.rs"
+            cible: -p avash
+            filtres: >-
+              -f crates/avash/src/ssh.rs -f crates/avash/src/keys.rs
+              -f crates/avash/src/secrets.rs -f crates/avash/src/lib.rs
+          - nom: sftp
+            titre: "cœur : sftp.rs"
+            cible: -p avash
+            filtres: -f crates/avash/src/sftp.rs
+          - nom: journal
+            titre: "cœur : journal_commandes.rs"
+            cible: -p avash
+            filtres: -f crates/avash/src/journal_commandes.rs
+          # Hors espace de travail : `-d` désigne le crate, et les filtres se
+          # lisent depuis sa racine.
+          - nom: processus-rdp
+            titre: "processus RDP : disque.rs, empreintes.rs, acces_local.rs, vnc_tls.rs"
+            cible: -d rdp-sidecar
+            filtres: >-
+              -f src/disque.rs -f src/empreintes.rs
+              -f src/acces_local.rs -f src/vnc_tls.rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Le processus RDP est hors espace de travail : sans le nommer,
+          # rust-cache ne cache que `./target`. `.` reste listé, sinon on perd
+          # le cache racine.
+          workspaces: |
+            .
+            rdp-sidecar
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants@27.1.0
+      # --in-place : le mode copie emporte le dossier target entier à chaque
+      # mutant. Les paramètres de la matrice passent par l'environnement,
+      # jamais interpolés dans le script.
+      - name: Mutants
+        env:
+          CIBLE: ${{ matrix.cible }}
+          FILTRES: ${{ matrix.filtres }}
+          TITRE: ${{ matrix.titre }}
+        run: |
+          # shellcheck disable=SC2086 # découpage voulu : options de la matrice
+          cargo mutants $CIBLE --in-place --timeout 300 --cargo-arg=--locked \
+            $FILTRES -o mutants || true
+          {
+            echo "## Mutation : $TITRE"
+            echo '```'
+            # `-o mutants` écrit dans mutants/mutants.out/ : le résumé cherche
+            # outcomes.json à ce niveau.
+            cat mutants/mutants.out/outcomes.json | python3 -c '
+          import json, sys, collections
+          d = json.load(sys.stdin)
+          c = collections.Counter(o["summary"] for o in d["outcomes"])
+          for k, v in sorted(c.items()): print(f"{k}: {v}")
+          print()
+          print("survivants :")
+          for o in d["outcomes"]:
+              if o["summary"] == "MissedMutant": print(" -", o["scenario"]["Mutant"]["file"], o["scenario"]["Mutant"]["function"]["function_name"], "@", o["scenario"]["Mutant"]["span"]["start"]["line"], ":", o["scenario"]["Mutant"]["replacement"])
+          '
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.nom }}
+          path: |
+            mutants/mutants.out/outcomes.json
+            mutants/mutants.out/missed.txt
+            mutants/mutants.out/caught.txt
+            mutants/mutants.out/timeout.txt
+            mutants/mutants.out/unviable.txt
+          retention-days: 30

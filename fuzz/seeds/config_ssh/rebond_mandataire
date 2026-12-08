@@ -1,0 +1,8 @@
+Host bastion
+  HostName 10.0.0.1
+  ProxyCommand nc %h %p
+Host *.test
+  User motif
+  ProxyJump none
+Host cible
+  ProxyJump admin@bastion:2200,db.test

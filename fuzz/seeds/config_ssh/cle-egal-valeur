@@ -1,0 +1,10 @@
+# La forme OpenSSH `Clé=Valeur`, un seul `=` et des blancs facultatifs.
+Host=prod
+    HostName=example.com
+    User = alice
+    Port =2222
+    ProxyJump= bastion
+    HostName==x
+
+Host	=	web
+    IdentityFile="~/.ssh/ma cle"

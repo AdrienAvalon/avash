@@ -1,0 +1,491 @@
+// @vitest-environment jsdom
+// « Connexion directe » face à une clé d'hôte changée : comme le chemin par
+// alias, elle propose d'oublier l'ancienne clé puis fait un seul nouvel essai,
+// et aucun marqueur interne `[AVASH_…]` n'apparaît dans le message affiché.
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { t } from "./i18n";
+
+// Valeur de test, hors littéral « password: "…" » (faux positif des détecteurs de secrets).
+const MDP = ["mdp", "de", "test"].join("-");
+
+const invoke = vi.hoisted(() => vi.fn());
+const openManualSession = vi.hoisted(() => vi.fn());
+const askConfirm = vi.hoisted(() => vi.fn());
+const openDoom = vi.hoisted(() => vi.fn());
+const askPassword = vi.hoisted(() => vi.fn());
+const openRdp = vi.hoisted(() => vi.fn());
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+// Les modules testés câblent des écouteurs sur ./main et ./rdp à l'import ;
+// on les remplace pour n'exercer que la soumission du formulaire.
+vi.mock("./main", () => ({
+  loadHosts: vi.fn(),
+  openManualSession,
+  openDoom,
+  openSerie: vi.fn(),
+}));
+vi.mock("./rdp", () => ({
+  choisirDossierPartage: vi.fn(),
+  openRdp,
+}));
+vi.mock("./dialogues", () => ({ askConfirm, askPassword }));
+
+/** Formulaire manuel complet : `manualSubmit` et sa fermeture lisent beaucoup
+ *  de champs (proto, auth, lignes cachées) ; on reproduit la structure. */
+function monterDom() {
+  document.body.innerHTML = `
+    <button id="manual-btn"></button>
+    <div id="manual-modal">
+      <form id="manual-form">
+        <label class="radio"><input type="radio" name="proto" value="ssh" checked /></label>
+        <label class="radio"><input type="radio" name="proto" value="rdp" /></label>
+        <label class="radio"><input type="radio" name="proto" value="vnc" /></label>
+        <label class="radio"><input type="radio" name="proto" value="serie" /></label>
+        <p id="m-vnc-hint" hidden></p>
+        <label id="m-addr-row"><input id="m-addr" value="" /></label>
+        <label id="m-port-row"><input id="m-port" value="" /></label>
+        <label id="m-user-row"><input id="m-user" value="" /></label>
+        <label id="m-serie-row" hidden><input id="m-serie-chemin" list="m-serie-ports" /><datalist id="m-serie-ports"></datalist><select id="m-serie-vitesse"><option value="115200">115200</option></select><span id="m-serie-hint"></span></label>
+        <label id="m-serie-vitesse-row" hidden></label>
+        <div id="m-auth-switch">
+          <label class="radio"><input type="radio" name="auth" value="password" checked /></label>
+          <label class="radio"><input type="radio" name="auth" value="key" /></label>
+        </div>
+        <label id="m-password-row"><input id="m-password" value="" /></label>
+        <label id="m-key-row" hidden><input id="m-key" value="" /></label>
+        <label id="m-rdp-remember-row" hidden><input type="checkbox" id="m-rdp-remember" /></label>
+        <label id="m-rdp-save-row" hidden><input type="checkbox" id="m-rdp-save" /></label>
+        <label id="m-rdp-name-row" hidden><input id="m-rdp-name" /></label>
+        <label id="m-rdp-partage-row" hidden><input id="m-rdp-partage" /><button type="button" id="m-rdp-partage-choisir"></button></label>
+        <label class="check" id="m-save-row"><input type="checkbox" id="m-save" /></label>
+        <label id="m-alias-row" hidden><input id="m-alias" value="" /></label>
+        <p id="m-error" hidden></p>
+        <button id="m-cancel"></button>
+        <button type="submit" id="m-submit">Se connecter</button>
+      </form>
+    </div>`;
+}
+
+const HOST_KEY_CHANGED = "[AVASH_HOST_KEY_CHANGED] LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.7:22.";
+const PASSWORD_REQUIRED = "[AVASH_PASSWORD_REQUIRED] Aucune méthode d'authentification n'a abouti.";
+
+/** Renseigne l'adresse et déclenche la soumission SSH (sans enregistrement). */
+async function soumettre(manualSubmit: (ev: Event) => Promise<void>) {
+  (document.getElementById("m-addr") as HTMLInputElement).value = "10.0.0.7";
+  (document.getElementById("m-user") as HTMLInputElement).value = "root";
+  await manualSubmit(new Event("submit"));
+}
+
+describe("connexion directe : clé d'hôte changée", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    askConfirm.mockReset();
+    monterDom();
+  });
+
+  it("propose d'oublier l'ancienne clé, l'oublie et relance une fois", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    // Premier essai refusé (clé changée), second essai accepté après oubli.
+    openManualSession.mockRejectedValueOnce(new Error(HOST_KEY_CHANGED)).mockResolvedValueOnce(undefined);
+    askConfirm.mockResolvedValue(true);
+    invoke.mockResolvedValue(1);
+
+    await soumettre(manualSubmit);
+
+    expect(askConfirm).toHaveBeenCalledTimes(1);
+    // Le marqueur ne doit pas apparaître dans la question posée.
+    expect(askConfirm.mock.calls[0][0]).not.toContain("[AVASH_");
+    expect(invoke).toHaveBeenCalledWith("known_hosts_forget", { addr: "10.0.0.7", port: null });
+    // Un seul nouvel essai : deux appels au total (échec + reprise).
+    expect(openManualSession).toHaveBeenCalledTimes(2);
+    // Pas de ré-enregistrement de l'hôte (case décochée) : aucun host_save.
+    expect(invoke).not.toHaveBeenCalledWith("host_save", expect.anything());
+  });
+
+  it("refus de l'oubli : message propre, sans marqueur, pas d'oubli ni de reprise", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockRejectedValueOnce(new Error(HOST_KEY_CHANGED));
+    askConfirm.mockResolvedValue(false);
+
+    await soumettre(manualSubmit);
+
+    const erreur = document.getElementById("m-error") as HTMLElement;
+    expect(erreur.hidden).toBe(false);
+    expect(erreur.textContent).not.toContain("[AVASH_");
+    expect(erreur.textContent).toContain("LA CLÉ D'HÔTE A CHANGÉ");
+    expect(invoke).not.toHaveBeenCalledWith("known_hosts_forget", expect.anything());
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("connexion directe : autres marqueurs nettoyés", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    askConfirm.mockReset();
+    monterDom();
+  });
+
+  it("un mot de passe requis n'affiche jamais le marqueur brut", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockRejectedValueOnce(new Error(PASSWORD_REQUIRED));
+
+    await soumettre(manualSubmit);
+
+    const erreur = document.getElementById("m-error") as HTMLElement;
+    expect(erreur.hidden).toBe(false);
+    expect(erreur.textContent).not.toContain("[AVASH_");
+    // askConfirm ne concerne que la clé d'hôte : pas de proposition d'oubli ici.
+    expect(askConfirm).not.toHaveBeenCalled();
+  });
+});
+
+// host_save précède la connexion : après un échec, un second envoi ne doit pas
+// rappeler host_save, qu'append_host refuserait (« déjà déclaré »).
+describe("connexion directe : enregistrement puis connexion échouée", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    askConfirm.mockReset();
+    monterDom();
+  });
+
+  /** Coche « Enregistrer », saisit un alias, adresse et utilisateur, soumet. */
+  async function soumettreAvecEnregistrement(manualSubmit: (ev: Event) => Promise<void>) {
+    (document.getElementById("m-addr") as HTMLInputElement).value = "10.0.0.7";
+    (document.getElementById("m-user") as HTMLInputElement).value = "root";
+    (document.getElementById("m-save") as HTMLInputElement).checked = true;
+    (document.getElementById("m-alias") as HTMLInputElement).value = "prod";
+    await manualSubmit(new Event("submit"));
+  }
+
+  it("décoche la case après l'enregistrement et ne rappelle plus host_save au second essai", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    // host_save réussit ; la connexion échoue une fois (mot de passe faux) puis aboutit.
+    invoke.mockResolvedValue(1);
+    openManualSession
+      .mockRejectedValueOnce(new Error("Authentification refusée."))
+      .mockResolvedValueOnce(undefined);
+
+    await soumettreAvecEnregistrement(manualSubmit);
+
+    const save = document.getElementById("m-save") as HTMLInputElement;
+    const erreur = document.getElementById("m-error") as HTMLElement;
+    // L'hôte est enregistré : la case est décochée pour ne pas le réécrire…
+    expect(save.checked).toBe(false);
+    // …et le message rappelle que l'enregistrement a bien eu lieu.
+    expect(erreur.hidden).toBe(false);
+    expect(erreur.textContent).toContain(t("cd-hote-enregistre"));
+    expect(erreur.textContent).toContain("Authentification refusée.");
+    const appelsSave1 = invoke.mock.calls.filter((c) => c[0] === "host_save");
+    expect(appelsSave1).toHaveLength(1);
+    // L'alias saisi est passé à la session : l'onglet porte « prod ».
+    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), "prod");
+
+    // Second submit (mot de passe corrigé) : plus de host_save, la connexion passe.
+    await manualSubmit(new Event("submit"));
+    const appelsSave2 = invoke.mock.calls.filter((c) => c[0] === "host_save");
+    expect(appelsSave2).toHaveLength(1);
+    expect(openManualSession).toHaveBeenCalledTimes(2);
+    // L'onglet du nouvel essai garde « prod » : l'hôte est enregistré sous ce
+    // nom même si la case a été décochée entre-temps.
+    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), "prod");
+  });
+});
+
+// Une énumération des ports série en échec (droits sur /dev, libudev absent)
+// n'est pas « Aucun port série détecté » : `serie_ports` rend l'erreur et le
+// formulaire la dit.
+describe("connexion directe : ports série", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    monterDom();
+  });
+
+  const indication = () => document.getElementById("m-serie-hint") as HTMLElement;
+
+  it("le_formulaire_dit_quand_l_enumeration_echoue", async () => {
+    const { manualOpen } = await import("./connexion-directe");
+    invoke.mockImplementation((cmd: string) =>
+      // L'invoke de Tauri rejette avec le `Err(String)` de la commande, pas avec
+      // un `Error` : le test reproduit cette forme.
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+      cmd === "serie_ports" ? Promise.reject("libudev introuvable") : Promise.resolve(null),
+    );
+
+    manualOpen();
+
+    await vi.waitFor(() => expect(indication().textContent).toContain("libudev introuvable"));
+    expect(indication().textContent).toBe(t("serie-enumeration-impossible", { e: "libudev introuvable" }));
+    expect(indication().textContent).not.toBe(t("serie-aucun-port"));
+  });
+
+  it("une énumération vide dit toujours qu'aucun port n'est détecté", async () => {
+    const { manualOpen } = await import("./connexion-directe");
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "serie_ports" ? [] : null));
+
+    manualOpen();
+
+    await vi.waitFor(() => expect(indication().textContent).toBe(t("serie-aucun-port")));
+  });
+
+  it("les ports trouvés remplissent la liste proposée et l'indication", async () => {
+    const { manualOpen } = await import("./connexion-directe");
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "serie_ports" ? [{ chemin: "/dev/ttyUSB0", description: "FT232R" }] : null),
+    );
+
+    manualOpen();
+
+    await vi.waitFor(() => expect(indication().textContent).toBe(t("serie-ports-trouves", { n: 1 })));
+    const options = [...document.querySelectorAll<HTMLOptionElement>("#m-serie-ports option")];
+    expect(options.map((o) => o.value)).toEqual(["/dev/ttyUSB0"]);
+    expect(options[0].label).toBe("FT232R");
+  });
+});
+
+describe("connexion directe : pas d'identifiant dans l'adresse", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    monterDom();
+  });
+
+  // « alice:motdepasse@srv » saisi dans l'adresse serait retenu par la mémoire
+  // des onglets : l'adresse refuse « @ » et les espaces, l'utilisateur « : »,
+  // avant toute connexion.
+  for (const proto of ["ssh", "rdp", "vnc"]) {
+    it(`refuse un « @ » dans l'adresse en ${proto}`, async () => {
+      const { manualSubmit } = await import("./connexion-directe");
+      (document.querySelector(`input[name="proto"][value="${proto}"]`) as HTMLInputElement).checked = true;
+      (document.getElementById("m-addr") as HTMLInputElement).value = "alice:motdepasse@srv";
+      (document.getElementById("m-user") as HTMLInputElement).value = "alice";
+      await manualSubmit(new Event("submit"));
+      const erreur = document.getElementById("m-error") as HTMLElement;
+      expect(erreur.hidden).toBe(false);
+      expect(erreur.textContent).toBe(t("cd-adresse-sans-identifiant"));
+      expect(openManualSession).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    });
+  }
+
+  it("refuse un « : » dans l'utilisateur et un espace dans l'adresse", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    (document.getElementById("m-addr") as HTMLInputElement).value = "srv";
+    (document.getElementById("m-user") as HTMLInputElement).value = "alice:motdepasse";
+    await manualSubmit(new Event("submit"));
+    expect(document.getElementById("m-error")!.textContent).toBe(t("cd-utilisateur-sans-deux-points"));
+    (document.getElementById("m-addr") as HTMLInputElement).value = "srv motdepasse";
+    (document.getElementById("m-user") as HTMLInputElement).value = "alice";
+    await manualSubmit(new Event("submit"));
+    expect(document.getElementById("m-error")!.textContent).toBe(t("cd-adresse-sans-identifiant"));
+    expect(openManualSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("connexion directe : hôte local « doom »", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    openDoom.mockReset();
+    openDoom.mockResolvedValue(undefined);
+    monterDom();
+  });
+
+  const remplir = (addr: string, port = "") => {
+    (document.getElementById("m-addr") as HTMLInputElement).value = addr;
+    (document.getElementById("m-port") as HTMLInputElement).value = port;
+    (document.getElementById("m-user") as HTMLInputElement).value = "marine";
+  };
+
+  it("sans port, ouvre l'onglet local et ne se connecte nulle part", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    remplir("Doom");
+    await manualSubmit(new Event("submit"));
+    expect(openDoom).toHaveBeenCalledTimes(1);
+    expect(openManualSession).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("avec un port, vise une vraie machine de ce nom", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockResolvedValue(undefined);
+    remplir("doom", "22");
+    await manualSubmit(new Event("submit"));
+    expect(openDoom).not.toHaveBeenCalled();
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("ne prend pas un nom voisin pour lui", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockResolvedValue(undefined);
+    remplir("doom.example.org");
+    await manualSubmit(new Event("submit"));
+    expect(openDoom).not.toHaveBeenCalled();
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Utilisateur ou mot de passe manquant : il se demande dans la boîte
+// d'identifiants, champ utilisateur vide (Avash ne devine jamais le compte),
+// RDP compris.
+describe("connexion directe : identifiants manquants demandés", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    askPassword.mockReset();
+    openRdp.mockReset();
+    monterDom();
+  });
+
+  const choisir = (proto: string) => {
+    (document.querySelector(`input[name="proto"][value="${proto}"]`) as HTMLInputElement).checked = true;
+  };
+  const saisir = (id: string, valeur: string) => {
+    (document.getElementById(id) as HTMLInputElement).value = valeur;
+  };
+
+  it("SSH sans utilisateur : le demande seul, puis se connecte sous ce compte", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    saisir("m-addr", "10.0.0.7");
+    askPassword.mockResolvedValue({ user: "root", password: "", remember: false });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).toHaveBeenCalledTimes(1);
+    expect(askPassword.mock.calls[0][0]).toBe("10.0.0.7:22");
+    expect(askPassword.mock.calls[0][3]).toEqual({ utilisateur: "seul" });
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+    expect(openManualSession.mock.calls[0][0]).toMatchObject({ addr: "10.0.0.7", user: "root" });
+  });
+
+  it("SSH sans utilisateur, demande annulée : aucune connexion, le formulaire reste", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    saisir("m-addr", "10.0.0.7");
+    askPassword.mockResolvedValue(null);
+    await manualSubmit(new Event("submit"));
+    expect(openManualSession).not.toHaveBeenCalled();
+    expect(document.getElementById("m-error")!.hidden).toBe(true);
+  });
+
+  it("SSH : un « : » dans l'utilisateur de la boîte est refusé et redemandé", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    saisir("m-addr", "10.0.0.7");
+    askPassword
+      .mockResolvedValueOnce({ user: "alice:secret", password: "", remember: false })
+      .mockResolvedValueOnce({ user: "alice", password: "", remember: false });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).toHaveBeenCalledTimes(2);
+    expect(askPassword.mock.calls[1][1]).toBe(t("cd-utilisateur-sans-deux-points"));
+    expect(openManualSession.mock.calls[0][0]).toMatchObject({ user: "alice" });
+  });
+
+  it("RDP sans mot de passe ni trousseau : le demande au lieu d'échouer", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    saisir("m-user", "DOMAINE\\alice");
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_password_known" ? false : undefined));
+    askPassword.mockResolvedValue({ password: MDP, remember: false });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).toHaveBeenCalledTimes(1);
+    expect(askPassword.mock.calls[0][0]).toContain("10.0.0.9:3389");
+    expect(openRdp).toHaveBeenCalledTimes(1);
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ host: "10.0.0.9", port: 3389, user: "DOMAINE\\alice", password: MDP });
+    expect(invoke).not.toHaveBeenCalledWith("rdp_password_save", expect.anything());
+  });
+
+  it("RDP sans mot de passe mais connu du trousseau : rien n'est demandé", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    saisir("m-user", "alice");
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_password_known" ? true : undefined));
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).not.toHaveBeenCalled();
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ user: "alice", password: "" });
+  });
+
+  it("RDP sans utilisateur : utilisateur et mot de passe demandés ensemble, mémorisés si coché", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    saisir("m-port", "3390");
+    invoke.mockResolvedValue(undefined);
+    askPassword.mockResolvedValue({ user: "alice", password: MDP, remember: true });
+    await manualSubmit(new Event("submit"));
+    expect(askPassword.mock.calls[0][0]).toBe("10.0.0.9:3390");
+    expect(askPassword.mock.calls[0][3]).toEqual({ utilisateur: "avec" });
+    expect(invoke).toHaveBeenCalledWith("rdp_password_save", { host: "10.0.0.9", port: 3390, user: "alice", password: MDP, protocole: "rdp" });
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ user: "alice", password: MDP });
+  });
+
+  it("RDP, demande annulée : aucune connexion ni enregistrement", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    askPassword.mockResolvedValue(null);
+    await manualSubmit(new Event("submit"));
+    expect(openRdp).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("RDP : la boîte d'identifiants ne s'empile pas sur la connexion directe, qui revient intacte si on annule", async () => {
+    // Une seule boîte visible à la fois.
+    const { manualSubmit } = await import("./connexion-directe");
+    document.getElementById("manual-modal")!.classList.add("open");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    let ouverteDessous: boolean | null = null;
+    askPassword.mockImplementation(() => {
+      ouverteDessous = document.getElementById("manual-modal")!.classList.contains("open");
+      return Promise.resolve(null);
+    });
+    await manualSubmit(new Event("submit"));
+    expect(ouverteDessous).toBe(false);
+    expect(document.getElementById("manual-modal")!.classList.contains("open")).toBe(true);
+    expect((document.getElementById("m-addr") as HTMLInputElement).value).toBe("10.0.0.9");
+    expect(openRdp).not.toHaveBeenCalled();
+    // Le focus revient dans le formulaire, pas sur le bouton caché derrière.
+    expect(document.activeElement?.id).toBe("m-submit");
+  });
+
+  it("RDP, mot de passe connu du trousseau : la connexion directe ne clignote pas", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    const modale = document.getElementById("manual-modal")!;
+    modale.classList.add("open");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    saisir("m-user", "alice");
+    const etats: boolean[] = [];
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "rdp_password_known") { etats.push(modale.classList.contains("open")); return Promise.resolve(true); }
+      return Promise.resolve(undefined);
+    });
+    await manualSubmit(new Event("submit"));
+    expect(etats).toEqual([true]);
+    expect(askPassword).not.toHaveBeenCalled();
+  });
+
+  it("RDP : l'utilisateur saisi dans la boîte reste dans le formulaire si l'enregistrement échoue", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("rdp");
+    saisir("m-addr", "10.0.0.9");
+    (document.getElementById("m-rdp-save") as HTMLInputElement).checked = true;
+    saisir("m-rdp-name", "bureau");
+    askPassword.mockResolvedValue({ user: "alice", password: MDP, remember: false });
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "rdp_host_save" ? Promise.reject(new Error("nom déjà pris")) : Promise.resolve(undefined));
+    await manualSubmit(new Event("submit"));
+    expect(openRdp).not.toHaveBeenCalled();
+    expect((document.getElementById("m-user") as HTMLInputElement).value).toBe("alice");
+  });
+
+  it("VNC sans utilisateur ni mot de passe : part tel quel, sans boîte", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    choisir("vnc");
+    saisir("m-addr", "10.0.0.9");
+    await manualSubmit(new Event("submit"));
+    expect(askPassword).not.toHaveBeenCalled();
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ host: "10.0.0.9", port: 5900, vnc: true });
+  });
+});

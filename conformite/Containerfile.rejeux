@@ -1,0 +1,15 @@
+# Machine neutre où `scripts/enregistrer-rejeu.py` enregistre les sessions de
+# shell des rejeux du journal (`crates/avash/src/journal/doc/rejeux/`), quand
+# AVASH_REJEU_CONTENEUR=1 est posé.
+#
+# Ce que ces fichiers figent est la sortie exacte des commandes : `ps aux`,
+# `free -m`, `df -h .`, les suggestions de fish (tirées du PATH), le contenu
+# des répertoires. Enregistrés ailleurs, ils décriraient les programmes
+# installés et la mémoire de cette machine. Ici, rien que les paquets de la
+# liste, un compte `alice1` sans configuration, la machine `poste` (posée au
+# lancement), et un /proc/meminfo fixe (voir le script).
+FROM docker.io/library/archlinux:latest
+RUN pacman -Syu --noconfirm --needed --disable-sandbox \
+      bash zsh fish tmux less vim procps-ng which findutils grep coreutils \
+ && pacman -Scc --noconfirm \
+ && useradd -M -d /tmp/avash-corpus -s /bin/bash alice1

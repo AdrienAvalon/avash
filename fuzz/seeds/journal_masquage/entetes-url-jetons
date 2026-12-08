@@ -1,0 +1,7 @@
+Authorization: Bearer abc
+remote http://a:b@h/x
+password: "ouvert
+eyJabc.eyJdef.ghi
+AKIA
+machine h login a password b
+h:5432:d:u:p

@@ -1,0 +1,4 @@
+error: can't connect, retry with --password=XXXX
+l'hôte refuse : export GITHUB_TOKEN=XXXX
+don't use mysql -pXXXX here
+it's 'quoted' and PGPASSWORD='a b' psql

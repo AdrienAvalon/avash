@@ -1,0 +1,4 @@
+HostName=alice@bastion.example.net
+Protocol=ssh
+PublicKeyFile=C:\Users\a\cle.ppk
+ProxyMethod=5

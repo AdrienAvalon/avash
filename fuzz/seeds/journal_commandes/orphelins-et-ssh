@@ -1,0 +1,5 @@
+' && sshpass -p XXXX ssh x
+" ; mysql -pXXXX
+fin"' && sshpass -p XXXX ssh x
+ssh h "my"'sql' -pXXXX
+ssh -p 2222 h 'echo a; mysql' -pXXXX

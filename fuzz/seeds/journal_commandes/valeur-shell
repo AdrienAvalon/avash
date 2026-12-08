@@ -1,0 +1,7 @@
+ssh h 'cd '\''/srv/x'\'' && mysql -pXXXX'
+bash -c 'ssh h "bash -c '\''mysql -pXXXX'\''"'
+ssh h 'mysql -p'"XXXX"
+ssh h mysql' -pXXXX'
+ssh h 'mysql -pXXXX'x
+sudo -u w bash -c $'mysql -pXXXX'
+COMMAND=/usr/bin/bash -c 'mysql -pXXXX'

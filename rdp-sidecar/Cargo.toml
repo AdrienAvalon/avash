@@ -1,0 +1,149 @@
+[package]
+name = "avash-rdp"
+version = "0.20.0"
+edition = "2021"
+# Même plancher que l'espace de travail : voir le Cargo.toml racine.
+rust-version = "1.98"
+# Application non publiée sur crates.io : empêche une publication par mégarde
+# et lève l'avertissement de cargo-deny sur la dépendance de chemin interne.
+publish = false
+description = "Avash, sidecar client RDP (IronRDP), isolé de russh"
+license = "AGPL-3.0-or-later"
+
+# Bibliothèque en plus du binaire : `tests/` et les cibles `fuzz/` doivent
+# pouvoir piloter les parseurs du sidecar (cadrage EGFX, motifs RDPDR, etc.)
+# depuis l'extérieur du crate.
+[lib]
+name = "avash_rdp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "avash-rdp"
+path = "src/main.rs"
+
+# Micro-banc du décodeur RLGR (entropie RemoteFX) : `cargo bench --bench rlgr`.
+# Il passe par le décodeur tel qu'Avash l'appelle (ironrdp::graphics, redirigé
+# vers vendor/ par [patch.crates-io]).
+[[bench]]
+name = "rlgr"
+harness = false
+
+[dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ironrdp = { version = "0.17", default-features = false, features = ["connector", "session", "graphics", "input", "svc", "dvc", "displaycontrol", "cliprdr", "rdpsnd", "rdpdr", "pdu", "core"] }
+ironrdp-tokio = { version = "0.10", features = ["reqwest"] }
+ironrdp-tls = { version = "0.3", features = ["rustls"] }
+# Chemin TLS hérité (`--tls-herite`, voir tls_herite.rs) : la pile du système
+# pour les serveurs sans suite moderne (suites TLS anciennes seulement, comme Windows Server 2012 R2).
+# Sous Linux, `vendored` embarque OpenSSL : l'AppImage et le Flatpak ne
+# dépendent d'aucune libssl du poste.
+tokio-native-tls = "0.3"
+native-tls = { version = "0.2", features = ["vendored"] }
+# VeNCrypt (VNC sous TLS) : le même rustls qu'ironrdp-tls, même fournisseur.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+tokio = { version = "1", features = ["full"] }
+# Sondes de vie TCP et délai d'acquittement de la socket du bureau : la
+# bibliothèque standard et tokio ne savent poser ni l'intervalle des sondes ni
+# `TCP_USER_TIMEOUT`. Déjà dans l'arbre par tokio ; `all` ouvre ces réglages.
+socket2 = { version = "0.6", features = ["all"] }
+anyhow = "1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+x509-cert = "0.3"
+tokio-tungstenite = "0.30"
+# Le tampon des messages d'image, réutilisé d'une image à l'autre et passé à
+# tungstenite sans copie. Déjà dans l'arbre
+# par tungstenite, dont les messages binaires sont des `Bytes`.
+bytes = "1"
+futures-util = "0.3.34"
+rand = "0.10.2"
+sha2 = "0.11"
+# Sécurité RDP standard (securite_standard.rs) : la dérivation
+# des clés et la signature des paquets sont définies sur MD5 et SHA-1
+# (MS-RDPBCGR §5.3.5 et §5.3.6), l'aléa client se chiffre en RSA brut
+# (§5.3.4.1). Les trois sont déjà dans l'arbre, par ironrdp-pdu et sspi ; ils
+# ne servent qu'à ce mode dégradé, jamais ailleurs.
+md-5 = "0.11"
+sha1 = "0.11"
+num-bigint = "0.4"
+# Les clés de session, l'aléa client et la table RC4 de ce même mode sont
+# effacés de la mémoire à la libération. Déjà dans l'arbre, par rustls et sspi.
+zeroize = { version = "1", features = ["derive"] }
+dirs = "7"
+# Client VNC (RFB 3.8, ZRLE, CopyRect, Raw) : copie portée, voir vendor/README.md.
+vnc-rs = "0.5.3"
+# Les listes de fichiers du presse-papiers voyagent en JSON vers l'interface.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Écritures des fichiers reçus par rapport au descripteur du dossier du lot
+# (openat, mkdirat, linkat ; poignée sous Windows) : un lien glissé après le
+# contrôle ne fait rien écrire ailleurs.
+cap-std = "4.0.3"
+
+# O_NOFOLLOW pour l'ouverture sûre du fichier de trace (fuite du mot de passe
+# sinon possible via un lien symbolique planté dans /tmp). Unix seulement.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Chemin chaud CPU-bound (décodage graphique) : LTO + une seule unité de
+# codegen pour l'inlining inter-crates ; strip pour un binaire plus compact.
+# Les dépendances optimisées même en développement : les tests rejouent des
+# enregistrements à travers RLGR, les ondelettes, ClearCodec et NSCodec, et
+# le fuzzing par mutation en fait cent cinquante tours ; non optimisés, ils
+# rendraient la suite plusieurs minutes plus lente. Notre propre code reste au
+# niveau 0, débogable et vite recompilé.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# `cfg(coverage)` n'est posé que par cargo-llvm-cov (scripts/couverture.sh) :
+# le déclarer évite l'avertissement « cfg inattendu » partout ailleurs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+
+# Même règle que l'espace de travail (voir son Cargo.toml) : pas de panique en
+# production. Le clippy.toml de la racine autorise unwrap et expect en test.
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+
+[patch.crates-io]
+ironrdp-session = { path = "vendor/ironrdp-session" }
+ironrdp-connector = { path = "vendor/ironrdp-connector" }
+# Porté pour la liste de périphériques vide que Windows attend avant
+# d'annoncer l'ouverture de session : sans elle, aucun lecteur partagé. Voir
+# vendor/README.md.
+ironrdp-rdpdr = { path = "vendor/ironrdp-rdpdr" }
+# Porté pour un défaut de décodage ClearCodec : voir vendor/README.md.
+ironrdp-pdu = { path = "vendor/ironrdp-pdu" }
+# Porté pour le sous-codec NSCodec de ClearCodec, absent de l'amont : les
+# icônes de la barre des tâches de Windows arriveraient noires. Voir
+# vendor/README.md.
+ironrdp-graphics = { path = "vendor/ironrdp-graphics" }
+# Porté pour borner ce qu'un serveur VNC fait allouer, retirer deux
+# comportements indéfinis et détacher la file des événements du verrou du
+# client. Voir vendor/README.md.
+vnc-rs = { path = "vendor/vnc-rs" }
+# Porté pour borner le réassemblage des morceaux d'un canal statique
+# (dechunkify) : sans borne, un serveur hostile ferait grossir le tampon
+# jusqu'à l'OOM du sidecar. Voir vendor/README.md.
+ironrdp-svc = { path = "vendor/ironrdp-svc" }
+
+[target.'cfg(windows)'.dependencies]
+# Espace libre du volume partagé (redirection de lecteur).
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+# Le runtime Visual C++ lié statiquement sous Windows (build.rs), comme
+# tauri-build le fait pour avash.exe : sinon avash-rdp.exe importe
+# VCRUNTIME140.dll, absent d'un Windows neuf. Épinglé à la version que
+# tauri-build tire dans l'espace de travail. Aucune dépendance.
+[build-dependencies]
+static_vcruntime = "=3.0.0"
+
+[dev-dependencies]
+# `pem` pour l'identité du serveur TLS 1.0 de `tls_herite::tests`.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

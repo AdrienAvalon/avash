@@ -1,0 +1,171 @@
+# Guide d'utilisation
+
+Ce guide détaille l'usage d'Avash ; le [README](../README.md) en donne la vue
+d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
+
+## Vos hôtes, tels quels
+
+- **Rien à migrer.** Avash lit `~/.ssh/config` et y écrit ce que vous ajoutez, au
+  format d'OpenSSH : vos hôtes apparaissent au premier lancement, et `ssh` en
+  ligne de commande continue de voir la même chose.
+- **Lisible.** Sous chaque terminal, une ligne dit ce que la connexion a
+  réellement négocié : clé d'hôte déjà connue ou apprise à l'instant, empreinte,
+  échange de clés, chiffrement, méthode d'authentification. Rien n'est déduit
+  de la configuration.
+
+## Premier lancement
+
+1. Vos hôtes de `~/.ssh/config` sont déjà dans la barre latérale ; **double-clic**
+   pour ouvrir un terminal, `Ctrl+Maj+B` pour le panneau de fichiers.
+2. **Connexion directe** pour un serveur SSH, un bureau RDP ou VNC, ou un
+   port série qui n'y est pas encore ; cochez « enregistrer » et il y reste (un hôte SSH, au format d'OpenSSH).
+3. `Ctrl+Maj+K` pour tout le reste : hôtes, tunnels, snippets, langue, santé des
+   hôtes, enregistrements. Le mot de passe, une seule fois : il va au trousseau.
+
+## Au quotidien
+
+| Raccourci | Action |
+|---|---|
+| `Ctrl+Maj+K` | Palette de commandes : hôtes, actions, langue, santé, enregistrements |
+| `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Fermer (confirmation si la session est ouverte), suivant, aller à un onglet |
+| `Ctrl+Maj+C` · `Ctrl+Maj+V` | Copier, coller dans un terminal ; sous Windows, `Ctrl+C` (avec une sélection) et `Ctrl+V` aussi, comme dans Windows Terminal |
+| `Ctrl+Maj+B` | Panneau de fichiers (SFTP) |
+| `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte |
+| `↑` `↓` `Entrée` `Maj+F10` | La barre latérale entière au clavier |
+
+Hors d'un terminal, `Ctrl+K` et `Ctrl+B` suffisent ; dans un terminal, ils
+restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
+
+- **Paramètres** : la roue crantée en haut de la barre latérale réunit tous les
+  réglages (langue, thème, taille du texte, `Ctrl+C`/`Ctrl+V`, presse-papiers
+  et son des bureaux distants, journal des commandes, journal des sessions) ;
+  la palette les garde aussi. On y vérifie les mises à jour, comme d'un clic
+  sur le numéro de version.
+- Interface en **français** et en **anglais** : suit la locale, se change dans les
+  paramètres ou la palette, ou `AVASH_LANGUE=fr|en`.
+- **Sombre ou clair** : le thème se change d'un clic en haut de la barre
+  latérale. Les polices sont embarquées, l'interface ne charge rien du réseau.
+- **Santé des hôtes** : une sonde TCP par hôte, à la demande ou au démarrage,
+  voyant sur chaque ligne.
+- **Enregistrement asciicast** d'une session (format asciicast v2, menu du
+  terminal « Enregistrer la session (asciinema) »), rejouable avec `asciinema play` ; la
+  sortie, jamais les frappes. À ne pas confondre avec le journal des sessions
+  ci-dessous, chiffré et toujours actif.
+- **Journal des commandes** passées en SSH, lu dans les journaux de session
+  (et dans le journal des commandes en clair, un fichier par jour, facultatif
+  et coupé par défaut) : la ligne
+  telle qu'elle était à l'écran quand elle est partie, donc jamais un mot de
+  passe tapé à une invite ; secrets écrits dans une commande masqués,
+  recherche, export, conservation réglable (90 jours par défaut). Les
+  marqueurs OSC 133 du shell distant, quand il les envoie, ajoutent le code
+  de retour.
+- **Journal des sessions**, toujours actif, sans interrupteur : chaque session
+  SSH et série est enregistrée sur votre ordinateur, sorties, frappes (mots de
+  passe tapés compris),
+  commandes et codes de retour, dans un fichier **chiffré** (AES-256-GCM) et
+  chaîné, dont la clé vit dans le trousseau du système. « Vérifier
+  l'intégrité » dit de chaque session si elle est intacte, tronquée ou
+  altérée ; un voyant sur chaque onglet dit qu'il est enregistré. La clé
+  s'exporte et s'importe sous phrase de passe, la conservation se règle (un
+  an par défaut), et une session s'exporte en asciicast, les frappes
+  seulement dans une archive zip chiffrée. Ce qu'il garde et ce qu'il
+  garantit est dans [SECURITY.md](../SECURITY.md).
+- **Générer un document** de session à partir du journal des sessions, sans
+  IA et sans rien envoyer hors de votre ordinateur : choisissez une période et ses
+  sessions, Avash écrit en Markdown une **procédure** (à refaire plus tard,
+  ou réutilisable sur une autre machine, noms et adresses remplacés par des
+  marques), un **compte rendu** relu élément par élément avant d'être écrit,
+  et un **audit** complet qui ne sort que dans une archive zip chiffrée. Un
+  repère posé par `Ctrl+Maj+M` ouvre une étape. Par défaut, la procédure
+  garde **tout**, dans l'ordre : sorties entières, fautes de frappe, et
+  **mots de passe tapés, en clair**, avec les jetons des commandes et les secrets des sorties
+  (confirmé à chaque génération ; décochez « Inclure les mots de passe »
+  pour une procédure sans eux). Le compte rendu,
+  lui, est nettoyé (fautes reprises, doublons, consultation), tronqué, et
+  ses mots de passe tapés et secrets affichés sont toujours masqués par des
+  heuristiques, qui ont leurs limites (écrites dans
+  [SECURITY.md](../SECURITY.md)) : il se relit avant d'être écrit.
+  « Nettoyer », « Sorties complètes » et « Couleurs » se choisissent par
+  document : avec les couleurs (procédure par défaut), une sortie colorée
+  sort en bloc HTML `<pre>` à styles en ligne, que la plupart des éditeurs
+  Markdown affichent en couleur et que GitHub montre sans (il retire les
+  styles). Une application plein écran (vim, less, top) est résumée, pas
+  reproduite. Commandes vérifiées sous bash, zsh, fish, tmux, PowerShell et
+  cmd.exe. Le **bandeau du document** (section « En-tête ») est un texte libre
+  facultatif en tête du document, par exemple « Brouillon » ou « Version 2 ».
+- **Accessible** : navigation complète au clavier, contrastes vérifiés par
+  `axe-core` sur les deux thèmes.
+- **Les onglets de la dernière fois** : au lancement, l'accueil propose de
+  rouvrir ce qui était ouvert, connexions directes comprises (hôte, port et
+  utilisateur, jamais le mot de passe, redemandé à la réouverture) ; proposé,
+  jamais imposé.
+- **Un diagnostic à joindre à un ticket** : « Exporter un diagnostic… » dans
+  la palette écrit versions, système, configuration en nombre et journaux des
+  bureaux distants ; jamais un mot de passe ni un nom d'hôte.
+
+## Sécurité en pratique
+
+- Mots de passe **uniquement dans le trousseau du système**, jamais en clair sur
+  le disque (hors une procédure générée avec « Inclure les mots de passe », case
+  cochée par défaut pour qu'une procédure se rejoue telle quelle, décochable et
+  confirmée à chaque génération) ni transmis à l'interface : le cœur en Rust les lit au moment de
+  connecter, et le mot de passe RDP part par l'entrée standard du processus RDP,
+  invisible dans la liste des processus.
+- Clés d'hôte SSH vérifiées (TOFU), connexion refusée si la clé change, **y
+  compris quand seul l'algorithme diffère**. Même règle pour le serveur RDP,
+  **avant** que CredSSP ne transmette le moindre identifiant. NLA est exigé :
+  le repli vers TLS seul n'est proposé qu'après l'échec de NLA et n'a lieu que
+  sur votre accord explicite, retenu pour ce bureau s'il est enregistré (pour
+  la session en cours seulement en connexion directe). Un serveur qui ne parle que l'ancienne sécurité
+  RDP (RC4, sans TLS : typiquement un xrdp qui ne peut pas lire sa clé
+  privée) est refusé par défaut ; Avash peut s'y connecter sur votre accord,
+  en disant ce que cela coûte, et marque l'onglet « RC4 ». Même règle encore pour un serveur VNC sous
+  VeNCrypt : certificat épinglé au premier contact, refusé s'il change.
+- **Ce qui a été négocié se lit à l'écran.** La barre d'état d'une session SSH
+  affiche l'algorithme et l'empreinte SHA-256 de la clé du serveur, l'échange
+  de clés, le chiffrement, le code d'intégrité et la méthode d'authentification
+  relevés pendant la poignée de main. Un **premier contact**, où la clé vient
+  d'être apprise sans que personne l'ait comparée à une référence, y est
+  signalé en orange.
+- Presse-papiers partagé avec les bureaux distants seulement si vous le voulez,
+  dans les deux sens, révocable à tout moment. Un dossier partagé comme lecteur
+  RDP ne donne que ce dossier : chaque chemin demandé par le serveur est ramené
+  sous sa racine avant toute ouverture.
+- Écritures atomiques de `~/.ssh/config`, `known_hosts` et des fichiers de
+  configuration ; rien d'illimité ne vient du réseau (résolution, surfaces,
+  images, sortie de commande, presse-papiers, tous plafonnés).
+- Le journal des sessions n'écrit **rien en clair** de lui-même : sorties et
+  frappes sont chiffrées et chaînées ; seul l'export asciicast sans les
+  frappes, que vous demandez et qui vous prévient, sort en clair. Une session
+  modifiée, raccourcie ou supprimée se lit « altérée », avec des limites
+  écrites : avec le trousseau, ce qui suit la dernière tête rangée peut
+  disparaître sans alerte ; sous phrase de passe ou clé éphémère, il n'y a
+  aucune ancre hors du disque, et la fin du dernier lancement peut disparaître
+  sans alerte ; et qui détient aussi la clé peut tout réécrire
+  ([SECURITY.md](../SECURITY.md)).
+- Aucune télémétrie. En dehors de vos connexions, seule la vérification de
+  mise à jour contacte GitHub : quand vous la demandez (pastille de version
+  ou Paramètres), et une fois au lancement si vous avez reporté une mise à
+  jour au prochain lancement (Windows).
+- **Chaîne d'approvisionnement tenue** : aucune alerte de dépendance ne reste
+  ouverte sans justification écrite, les actions de la chaîne d'intégration
+  sont épinglées sur leur commit, et chaque binaire publié porte une
+  attestation de provenance vérifiable.
+
+Le modèle complet, ce qu'il couvre et ce qu'il ne couvre pas :
+[SECURITY.md](../SECURITY.md).
+
+## Face aux autres outils
+
+| | Avash | [PuTTY](https://www.chiark.greenend.org.uk/~sgtatham/putty/) | [MobaXterm](https://mobaxterm.mobatek.net/) | [Remmina](https://remmina.org/) | [Termius](https://termius.com/) |
+|---|:-:|:-:|:-:|:-:|:-:|
+| SSH, RDP, VNC et SFTP dans la même fenêtre | ✓ | SSH | ✓ | ✓ | SSH, SFTP |
+| Lit et écrit `~/.ssh/config` | ✓ | – | – | – | import |
+| Linux, Windows, macOS | ✓ | Windows, Unix | Windows | Linux | ✓ |
+| Sans Electron | ✓ | ✓ | ✓ | ✓ | – |
+| Clé d'hôte RDP vérifiée avant les identifiants | ✓ | sans objet | non documenté | ✓ | sans objet |
+| Mots de passe dans le trousseau du système | ✓ | – | coffre chiffré propre | ✓ | coffre chiffré, synchronisé par compte |
+| Licence ou modèle | AGPL-3.0 | MIT | propriétaire, édition gratuite et payante | GPL-2.0 | propriétaire, gratuit et abonnement |
+
+D'après la documentation publique de chaque outil ; ces outils évoluent, et
+leur documentation fait foi. Une case fausse se signale par un ticket.

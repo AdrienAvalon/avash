@@ -1,0 +1,77 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Avash",
+  "version": "0.20.0",
+  "identifier": "dev.avash.app",
+  "build": {
+    "beforeBuildCommand": "npm --prefix ../../web run build",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Avash",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 760,
+        "minHeight": 480,
+        "resizable": true,
+        "decorations": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'self' ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "externalBin": [
+      "binaries/avash-rdp"
+    ],
+    "targets": [
+      "appimage",
+      "deb",
+      "rpm",
+      "nsis"
+    ],
+    "publisher": "Les contributeurs d'Avash",
+    "homepage": "https://github.com/AdrienAvalon/avash",
+    "category": "Utility",
+    "copyright": "Copyright © 2026 Les contributeurs d'Avash. AGPL-3.0-or-later.",
+    "licenseFile": "../../LICENSE",
+    "resources": {
+      "../../THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES"
+    },
+    "shortDescription": "Le gestionnaire de connexions à distance ouvert, sûr et rapide",
+    "longDescription": "Avash réunit terminaux SSH, bureaux distants RDP et VNC, consoles série et transferts SFTP dans une seule application. Il lit et écrit ~/.ssh/config tel quel, garde les mots de passe dans le trousseau du système et vérifie les clés d'hôte avant le moindre identifiant. Tunnels (-L/-R/-D), snippets, journal des sessions chiffré. Sans télémétrie.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "French",
+          "English"
+        ]
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY5M0RGQ0EyRUE1RjFFMzkKUldRNUhsL3Fvdnc5K2RCTHVLZklWLzYrazR5VDNoL1Q1UVBUWEVlMW9lTWVtMTBSWWVJemZ6VEEK",
+      "endpoints": [
+        "https://github.com/AdrienAvalon/avash/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Barriere rapide avant commit sur tout le workspace.
+# Contournement ponctuel : git commit --no-verify
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+# Les vérifications ci-dessous portent sur l'arbre de travail, pas sur
+# l'index. Avec un ajout partiel (git add -p, ou un fichier modifié après git
+# add) l'index diffère de l'arbre : le hook pourrait être vert sur un commit
+# qui ne compile pas, ou refuser un commit sain. On ne remise PAS l'arbre pour
+# isoler l'index : `git stash --keep-index` puis `git stash pop` corrompt
+# l'arbre justement dans ce cas (marqueurs de conflit dans le fichier suivi).
+# Le hook refuse donc le commit quand l'index diffère de l'arbre suivi, en
+# expliquant pourquoi : il ne rend un verdict que lorsqu'il peut valider
+# exactement ce qui sera commité.
+if ! git diff --quiet; then
+  echo "✗ pre-commit : l'index differe de l'arbre de travail (ajout partiel," >&2
+  echo "  ou fichier modifie apres 'git add'). Le hook verifie l'arbre : son" >&2
+  echo "  verdict ne refleterait pas le commit produit (faux vert possible)." >&2
+  echo "  Indexe tout ('git add -u' ou 'git add .') puis recommence, ou" >&2
+  echo "  contourne par 'git commit --no-verify' en t'appuyant sur ./check.sh." >&2
+  exit 1
+fi
+
+# Quand check.sh vient d'être vert sur cet arbre exactement (témoin écrit par
+# lui, empreinte de scripts/temoin-arbre.sh : HEAD, différences suivies,
+# fichiers non suivis), rejouer clippy, tests, sidecar et front ne prouverait
+# rien de plus. Le moindre changement donne une autre empreinte, et tout est
+# rejoué. La garde index/arbre ci-dessus reste première : le témoin décrit
+# l'arbre, et le commit doit être l'arbre.
+# Chemin par `git rev-parse --git-path` : dans un worktree, `.git` est un
+# fichier, et chaque worktree a son témoin.
+temoin="$(git rev-parse --git-path avash-temoin-check)"
+if [ -f "$temoin" ] && [ -x scripts/temoin-arbre.sh ] \
+   && [ "$(cat "$temoin")" = "$(scripts/temoin-arbre.sh)" ]; then
+  echo "✓ pre-commit : arbre identique a celui que check.sh vient de valider, rien a rejouer"
+  exit 0
+fi
+
+# Les tests ne touchent pas le trousseau du système : ceux qui écrivent exprès
+# dans le Secret Service ouvriraient une demande de déverrouillage et
+# bloqueraient le commit. Un bus de session introuvable les fait passer par
+# leur branche « pas de trousseau », celle de la CI. Pour les jouer contre le
+# vrai trousseau : AVASH_TESTS_TROUSSEAU_REEL=1.
+if [ "${AVASH_TESTS_TROUSSEAU_REEL:-}" != 1 ] && [ "$(uname -s)" = Linux ]; then
+  export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-avash-tests
+fi
+echo "▸ pre-commit : garde front"
+./scripts/guard.sh
+echo "▸ pre-commit : format"
+cargo fmt --all --check
+echo "▸ pre-commit : clippy"
+cargo clippy --locked --workspace --all-targets -- -D warnings
+echo "▸ pre-commit : tests"
+cargo test --locked --workspace --all-targets
+# Le sidecar RDP est hors du workspace : sans cette ligne, ses tests, dont le
+# TOFU de certificat, ne passeraient par aucune porte.
+echo "▸ pre-commit : processus RDP"
+(cd rdp-sidecar && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && ./verifier-portes.sh)
+# Les trois étapes front les plus rapides : un typage ou un test front cassé
+# ne doit pas attendre la CI pour rougir.
+echo "▸ pre-commit : front"
+(cd web && npx tsc --noEmit && npx eslint . && npx stylelint index.html && npx knip && npx vitest run --silent)

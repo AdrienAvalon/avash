@@ -1,0 +1,183 @@
+# Fuzzing guidé par la couverture (cargo-fuzz, libFuzzer) des parseurs du cœur :
+# ce qui entre depuis un fichier que l'utilisateur, un outil tiers ou un dépôt de
+# dotfiles a écrit. Hors de l'espace de travail (nightly seulement), d'où son
+# propre `[workspace]` ; voir `fuzz/README.md`.
+[package]
+name = "avash-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+avash = { path = "../crates/avash" }
+# Cible journal_doc_rendu : construire des `SaisieSecrete` (texte en
+# `Zeroizing`), dans la version du cœur, déjà dans le verrou.
+zeroize = "1.7"
+# Le décodeur ClearCodec porté (sous-codec NSCodec) ; son parseur vient du
+# paquet ironrdp-pdu porté lui aussi (RLEX à une couleur), par le patch.
+# La cible rlgr compare le décodeur RLGR rapide à l'original, que la
+# fonctionnalité rlgr-reference expose (jamais posée par le processus RDP).
+ironrdp-graphics = { path = "../rdp-sidecar/vendor/ironrdp-graphics", features = ["rlgr-reference"] }
+# Le mode d'entropie (`EntropyAlgorithm`) de la cible rlgr ; la copie
+# portée, par le patch ci-dessous.
+ironrdp-pdu = "0.9.0"
+# Le client VNC porté (bornes sur ce qu'un serveur fait allouer) ; son
+# scénario tourne sur un moteur tokio à un seul fil.
+vnc-rs = { path = "../rdp-sidecar/vendor/vnc-rs" }
+tokio = { version = "1", features = ["rt", "io-util", "time", "macros"] }
+# Cible yaml_config : le lecteur YAML du cœur, dans la même version que lui.
+serde = "1"
+serde-saphyr = { version = "2.2", default-features = false, features = ["serialize", "deserialize"] }
+
+[patch.crates-io]
+ironrdp-pdu = { path = "../rdp-sidecar/vendor/ironrdp-pdu" }
+
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "config_ssh"
+path = "fuzz_targets/config_ssh.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "putty_session"
+path = "fuzz_targets/putty_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reg_query"
+path = "fuzz_targets/reg_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mobaxterm_ini"
+path = "fuzz_targets/mobaxterm_ini.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "asciicast"
+path = "fuzz_targets/asciicast.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_commandes"
+path = "fuzz_targets/journal_commandes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_relire"
+path = "fuzz_targets/journal_relire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_cles"
+path = "fuzz_targets/journal_cles.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_secrets_terminal"
+path = "fuzz_targets/journal_secrets_terminal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_doc_etapes"
+path = "fuzz_targets/journal_doc_etapes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_doc_rendu"
+path = "fuzz_targets/journal_doc_rendu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_couleurs"
+path = "fuzz_targets/journal_couleurs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clearcodec"
+path = "fuzz_targets/clearcodec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vnc_serveur"
+path = "fuzz_targets/vnc_serveur.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "glob_match_pur"
+path = "fuzz_targets/glob_match_pur.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osinfo"
+path = "fuzz_targets/osinfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yaml_config"
+path = "fuzz_targets/yaml_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rlgr"
+path = "fuzz_targets/rlgr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_masquage"
+path = "fuzz_targets/journal_masquage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vnc_texte_coupe"
+path = "fuzz_targets/vnc_texte_coupe.rs"
+test = false
+doc = false
+bench = false

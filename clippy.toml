@@ -1,0 +1,6 @@
+# Configuration de clippy pour tout le dépôt (espace de travail, processus RDP,
+# serveurs de test : clippy cherche ce fichier en remontant depuis chaque
+# manifeste). `unwrap_used` est bloquant en production ; dans les tests, un
+# unwrap qui échoue est un échec lisible, pas une panne de l'application.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

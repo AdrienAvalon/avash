@@ -1,0 +1,2035 @@
+//! Le modèle d'étapes d'une session : ce que les documents (procédure, compte
+//! rendu, audit) racontent, tiré des événements relus, et les plages
+//! secrètes **recalculées**.
+//!
+//! # Fermé par défaut
+//!
+//! C'est le cœur de sécurité de la génération : aucun mot de passe ne doit
+//! atteindre la procédure ni le compte rendu. Le modèle garde tout en clair
+//! (l'audit en a besoin) et **marque** ce qui ne doit pas sortir ailleurs,
+//! par `retiree_secret` ; le nettoyage ne reprend jamais une étape
+//! marquée. Une étape est marquée quand :
+//!
+//! 1. sa **ligne** touche une plage secrète, enregistrée (`secret` du
+//!    journal) ou recalculée (rejeu de [`DetecteurSecrets`] puis `fin()`).
+//!    Le rejeu rattrape un verdict différé jamais écrit (plantage, arrêt
+//!    dépassé, disque plein) ;
+//! 2. sa commande, sa sortie ou son titre **montre le texte** d'un secret de
+//!    4 caractères au moins, où qu'il ait été tapé (un mot de passe tapé avec
+//!    écho, puis réaffiché par `history`) ;
+//! 3. quelle que soit la longueur du secret : sa **commande finit par** un
+//!    secret tapé depuis le début de la ligne de la commande précédente (le
+//!    front note une `cmd` pour une ligne tapée avec écho à une invite :
+//!    `813` après `PIN: `), ou une ligne de sa **sortie finit par** un secret
+//!    dont l'écho a pu y paraître (voir « Zone d'écho »). « Finit par »
+//!    accepte l'écho d'une touche de contrôle derrière le secret, espaces
+//!    entre eux permis (`PIN: 813^C`, `PIN: 813 ^C`, saisie abandonnée) ;
+//! 4. le texte affiché d'un secret est **inconnu** (sa ligne contient, de son
+//!    début à sa fin, autre chose que des caractères imprimables, Retour
+//!    arrière, Ctrl+U, Ctrl+W et les marques de collage : liste blanche, voir
+//!    `texte_inconnu` ; ou elle a été lue tronquée, sans sa fin) et la
+//!    commande a été notée juste après lui (depuis l'Entrée de la ligne
+//!    rapprochée de la commande précédente, la plus ancienne de celles qui
+//!    la terminent), ou sa sortie croise la zone
+//!    d'écho du secret et une ligne s'y clôt (dans le rendu de la sortie,
+//!    marqueurs coupés entre deux `out` compris) ;
+//! 5. une **perte d'événements** (« N events lost ») est notée entre le début
+//!    de sa ligne et la commande suivante : la note arrive au vidage, après
+//!    ce qui a été perdu, et ce qui manque ne se juge plus.
+//!
+//! Le texte d'un secret est jugé sur ses octets **et** sur toute sa ligne
+//! jusqu'à sa fin (Entrée, Ctrl+C, Ctrl+D sur une ligne vide), effacements
+//! appliqués : la plage s'arrête à la dernière frappe imprimable, et
+//! `8135 ⌫` affiche `813`.
+//!
+//! **Retraits volontairement excessifs** (fermé par défaut) :
+//! - un secret d'un caractère (`y` tapé sans écho) retire les commandes
+//!   notées ensuite qui finissent par lui (`python3 app.py`), par la règle 3
+//!   sur la commande ;
+//! - un secret au texte inconnu suivi d'une sortie sans retour à la ligne sur
+//!   plus de 4 Kio (appli plein écran) : sa zone d'écho court jusqu'à la fin
+//!   du journal, et toutes les étapes suivantes partent ;
+//! - un secret au texte inconnu retire la commande notée juste après lui, même
+//!   quand c'est la suivante tapée au shell : la ligne du code n'a pas
+//!   forcément de `cmd`, et l'on ne sait pas laquelle est la sienne.
+//!
+//! **Session tronquée ou altérée.** [`super::super::relire`] s'arrête au
+//! premier lot qui manque ou ne s'authentifie pas : les événements relus sont
+//! un préfixe authentique et chaîné du journal, sans trou, et la
+//! numérotation des `in` n'y est jamais décalée. Le seul `secret` qu'on ne
+//! sait pas recalculer, `injected`, est poussé dans la même file, sous le
+//! même verrou, juste après les `in` qu'il couvre ; s'il manque, tout ce qui
+//! le suivait manque aussi : ces `in` sont en queue du préfixe, après la
+//! dernière `cmd` et la dernière sortie, et n'entrent dans aucune étape.
+//!
+//! # Numérotation des `in`
+//!
+//! Celle d'`avash-ui::journal_session` (« Numérotation des secrets ») :
+//! `from_seq` est le rang de l'événement `in` parmi les `in` du fichier, depuis
+//! 0 ; `out`, `cmd`, `secret` et le reste ne comptent pas. Le rejeu passe
+//! chaque `in` au détecteur sous ce rang, et chaque `out`, dans l'ordre du
+//! fichier : c'est l'ordre de la file de l'onglet, tenue sous un seul verrou,
+//! donc un ordre total (l'heure `t`, à la milliseconde, n'a pas à départager).
+//! Un `in` jeté sur le vif faute de place n'a été ni compté ni montré au
+//! détecteur : absent du fichier, il ne décale rien. Un `out` jeté, lui, a été
+//! montré au détecteur mais manque au rejeu : un écho manquant ne peut que
+//! faire marquer davantage.
+//!
+//! # Étapes
+//!
+//! Une étape par `cmd` et par `marker`, dans l'ordre du fichier.
+//!
+//! - **Ligne d'une `cmd`** : une ligne est faite des `in` entre deux fins
+//!   de ligne (un `in` qui porte `\r`, `\n`, Ctrl+C, ou Ctrl+D sur une ligne
+//!   vide : ailleurs readline efface vers l'avant, voir
+//!   `marquer_fins_de_ligne`). Le front note la `cmd` une
+//!   fois l'écho revenu, donc après l'`in` de son Entrée ; mais l'ordre entre
+//!   la `cmd` (une commande Tauri) et les `in` suivants (d'autres commandes)
+//!   n'est pas garanti, et deux `cmd` peuvent arriver en retard l'une
+//!   derrière l'autre. La `cmd` est donc rapprochée par son **contenu** : sa
+//!   ligne est, parmi les 16 dernières closes avant elle, la plus récente
+//!   dont le texte édité la termine, à condition que ce texte ait au moins
+//!   deux caractères (un leurre `3` ou `y` termine presque tout). Ses
+//!   frappes vont de cette ligne à la `cmd`, lignes suivantes et frappes
+//!   encore ouvertes comprises (fermé par défaut) ; toute autre candidate
+//!   qui la termine est vérifiée elle aussi. Le mot de passe tapé à
+//!   `sudo` est sur une ligne d'avant, et la commande qui suit reste. Sans
+//!   ligne qui convienne (rappel de l'historique, Tab, édition au curseur,
+//!   leurre, frappes perdues), ses frappes deviennent tout ce qui suit la
+//!   ligne de la commande précédente. Une `cmd` sans frappe du tout reprend
+//!   celles de la `cmd` précédente.
+//! - **Code** : le premier `exit` qui suit la `cmd`, avant la `cmd`
+//!   suivante.
+//! - **Sortie** : les `out` entre l'Entrée de la commande (le dernier `in`
+//!   de ses frappes qui porte un retour chariot ; à défaut la `cmd`
+//!   elle-même) et l'Entrée de la commande suivante. L'Entrée plutôt que la
+//!   `cmd` : le front note la `cmd` après avoir lu l'écho, souvent après la
+//!   sortie d'une commande brève, qui serait sinon tombée dans l'étape
+//!   précédente. Avec l'intégration du shell (OSC 133), la sortie va de `C`
+//!   à `D` (ou au premier `A`/`B`) ; sans elle, la dernière ligne
+//!   inachevée, l'invite suivante et l'écho de la commande suivante, est
+//!   écartée. Quand le lancement de la commande (son `C` et sa fin, voir
+//!   [`super::lancements`]) ne tombe pas dans cette fenêtre, la sortie
+//!   montrée est celle du lancement, à l'octet près : c'est le cas d'une
+//!   commande tapée en avance, et de celle pendant laquelle on l'a tapée.
+//!   L'écho brut des lignes tapées en avance, devenues
+//!   depuis des commandes, en est retiré. Les deux fenêtres sont alors
+//!   jugées pour les secrets : la seconde ne peut que marquer davantage.
+//! - **Sans relevé** : un lancement resté sans `cmd`, hors écran alterné,
+//!   après une ligne tapée qui ne commence pas par une espace, est une
+//!   commande que le front n'a pas su relever. Elle est comptée
+//!   (`sans_releve`) et le document le dit, sans rien en montrer.
+//! - **Collage** : un `collage` (`in` avec `paste`) de plusieurs lignes,
+//!   jugé sur tous les morceaux d'un même appel (découpage à 64 Kio : `in`
+//!   collés consécutifs de même `t`), marque les `cmd` qui l'ont dans leurs
+//!   frappes.
+//! - **Zone d'écho d'un secret** : de son premier `in` jusqu'à la première
+//!   ligne affichée non vide après son Entrée (la règle du détecteur pour un
+//!   écho tardif), au plus 4 Kio de sortie, quelle que soit l'étape à
+//!   laquelle ces `out` reviennent : sur une liaison lente, l'écho d'un code
+//!   tapé avant la commande suivante tombe dans la sortie de celle-ci.
+//! - **Machine** : l'alias de la connexion, sinon `utilisateur@hôte`.
+//! - **`cwd`** (OSC 7) : donnée du serveur, non fiable ; gardée telle
+//!   quelle, pour l'affichage seulement.
+//!
+//! Les lignes de sortie sont nettoyées : séquences ANSI (CSI, OSC, DCS, APC,
+//! PM, SOS, en 7 et 8 bits) retirées, retour chariot qui ramène le curseur
+//! en début de ligne (le texte suivant réécrit par-dessus), retour arrière
+//! qui le recule, effacement de ligne (`CSI K`) et déplacements horizontaux
+//! (`CSI C`, `D`, `G`) appliqués, découpage sur `\n`. Rien n'est tronqué
+//! ici.
+
+use super::super::export_asciicast::est_une_perte;
+use super::super::secrets_terminal::{
+    est_signalement_de_focus, longueur_reponse_terminal, longueur_sequence_entree,
+    DetecteurSecrets, PlageSecrete, SuiviEcranAlterne,
+};
+use super::super::{Evenement, OrigineSecret};
+use super::couleurs::{a_du_style, Style};
+use super::lancements::{attribuer, lancements, marques, Lancement, Reperes};
+use super::lecture::{ResumeSession, SessionLue};
+use std::ops::Range;
+use zeroize::{Zeroize as _, Zeroizing};
+
+/// Longueur (en caractères) à partir de laquelle le texte d'un secret est
+/// cherché partout (règle 2) : en dessous, un code de 3 caractères se
+/// retrouverait dans la moitié des sorties.
+const SECRET_CHERCHE_PARTOUT: usize = 4;
+/// Colonne au-delà de laquelle un déplacement du curseur est borné : une
+/// séquence `CSI 99999999 C` suivie d'un caractère ne doit pas faire
+/// allouer des millions d'espaces.
+const COLONNE_MAX: usize = 4096;
+/// Ce qu'on garde du contenu d'une chaîne OSC pour y reconnaître `133;X`.
+const OSC_GARDE: usize = 16;
+/// Paramètres lus au plus d'une séquence SGR : au-delà, elle est ignorée.
+const PARAMETRES_SGR: usize = 16;
+/// Sortie examinée après l'Entrée d'un secret pour y trouver son écho :
+/// celle que le détecteur garde lui-même avant de trancher.
+const APRES_ENTREE_MAX: usize = 4096;
+
+/// Une étape d'une session : une commande lue à l'écran, ou un repère posé à
+/// la main (`repere`, sans commande).
+///
+/// Tout est en clair (l'audit garde tout) et effacé de la mémoire à la
+/// libération, comme les événements dont l'étape vient.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Etape {
+    /// L'heure de la `cmd` ou du `marker`, en millisecondes depuis
+    /// l'ouverture de la session.
+    pub t: u64,
+    pub machine: String,
+    pub commande: Option<String>,
+    /// Le répertoire courant annoncé par le serveur (OSC 7) : non fiable,
+    /// affiché seulement.
+    pub cwd: Option<String>,
+    pub code: Option<i32>,
+    /// Lignes de sortie, nettoyées (voir le module), non tronquées.
+    pub sortie: Vec<String>,
+    /// Le style de chaque caractère de chaque ligne de `sortie` (option
+    /// « Couleurs ») : vide quand aucun caractère n'a de style, sinon une
+    /// entrée par ligne et un style par caractère.
+    pub couleurs: Vec<Vec<Style>>,
+    /// Une application plein écran (vim, less, top) a tourné : ce qu'elle a
+    /// dessiné n'est pas dans `sortie`, le document le dit.
+    pub plein_ecran: bool,
+    pub repere: Option<String>,
+    /// La commande vient d'un bloc de plusieurs lignes collé d'un coup.
+    pub collage: bool,
+    /// L'étape touche un secret : jamais dans la procédure ni le compte rendu.
+    pub retiree_secret: bool,
+}
+
+impl Drop for Etape {
+    fn drop(&mut self) {
+        self.machine.zeroize();
+        self.commande.zeroize();
+        self.cwd.zeroize();
+        self.sortie.zeroize();
+        self.repere.zeroize();
+    }
+}
+
+/// Une session mise en étapes, avec toutes ses plages secrètes (enregistrées
+/// ∪ recalculées), rangées et sans doublon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEtapes {
+    pub resume: ResumeSession,
+    pub etapes: Vec<Etape>,
+    pub plages_secretes: Vec<PlageSecrete>,
+    /// Le texte tapé de chaque plage qui tombe dans les `in` relus, dans
+    /// l'ordre des plages : **pour l'audit seulement**, qui relève les
+    /// secrets saisis tels qu'enregistrés (le mot de passe tapé à `sudo`
+    /// n'est dans aucune étape). La procédure et le compte rendu ne le lisent
+    /// jamais.
+    pub saisies_secretes: Vec<SaisieSecrete>,
+    /// Les commandes que le shell dit avoir lancées (OSC 133) et que le
+    /// front n'a pas relevées : aucune étape ne les porte, le document dit
+    /// combien, pour qu'une étape manquante se voie.
+    pub sans_releve: usize,
+}
+
+/// Un secret tapé, en clair, effacé de la mémoire à la libération.
+///
+/// Calculé pour chaque session, quel que soit le document demandé : le
+/// modèle ne connaît pas le profil, et la génération rend
+/// plusieurs profils à partir des mêmes étapes. Ces octets sont déjà en
+/// mémoire, en clair, dans les événements relus ; ils ne sortent que par
+/// l'audit, et jamais par `Debug` (voir son implémentation).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SaisieSecrete {
+    /// L'heure de son premier `in`, en millisecondes depuis l'ouverture.
+    pub t: u64,
+    pub origine: OrigineSecret,
+    /// Les octets de la plage tels qu'enregistrés (UTF-8 approché), touches
+    /// de contrôle comprises : l'audit les montre bruts.
+    pub texte: Zeroizing<String>,
+}
+
+/// Le texte n'est jamais écrit : une trace, un `{:?}` dans un message
+/// d'erreur ou une assertion ratée ne doivent pas montrer un mot de passe.
+impl std::fmt::Debug for SaisieSecrete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaisieSecrete")
+            .field("t", &self.t)
+            .field("origine", &self.origine)
+            .field(
+                "texte",
+                &format_args!("<{} octets masqués>", self.texte.len()),
+            )
+            .finish()
+    }
+}
+
+/// Les plages que le détecteur trouve en rejouant les `in` et `out` de la
+/// session dans l'ordre, avec la numérotation du module, puis `fin()`.
+#[must_use]
+pub fn plages_recalculees(evenements: &[Evenement]) -> Vec<PlageSecrete> {
+    let mut d = DetecteurSecrets::new();
+    let mut plages = Vec::new();
+    let mut seq = 0u64;
+    for e in evenements {
+        match e {
+            Evenement::In { data, .. } => {
+                plages.extend(d.entree(seq, data));
+                seq += 1;
+            }
+            Evenement::Out { data, .. } => plages.extend(d.sortie(data)),
+            _ => {}
+        }
+    }
+    plages.extend(d.fin());
+    plages
+}
+
+/// Les plages notées dans le journal (événements `secret`).
+fn plages_enregistrees(evenements: &[Evenement]) -> impl Iterator<Item = PlageSecrete> + '_ {
+    evenements.iter().filter_map(|e| match e {
+        Evenement::Secret {
+            from_seq,
+            from_byte,
+            to_byte,
+            origin,
+            ..
+        } => Some(PlageSecrete {
+            from_seq: *from_seq,
+            from_byte: *from_byte,
+            to_byte: *to_byte,
+            origine: *origin,
+        }),
+        _ => None,
+    })
+}
+
+fn rang_origine(o: OrigineSecret) -> u8 {
+    match o {
+        OrigineSecret::NoEcho => 0,
+        OrigineSecret::Prompt => 1,
+        OrigineSecret::Injected => 2,
+    }
+}
+
+/// Un `in` relu, à son rang.
+struct Entree<'a> {
+    /// Sa place parmi tous les événements.
+    indice: usize,
+    t: u64,
+    data: &'a str,
+    paste: bool,
+    /// Les octets de `data` qui closent une ligne ([`marquer_fins_de_ligne`]).
+    fins: Vec<usize>,
+    /// Le shell a annoncé une invite ou la fin d'une commande (OSC 133 `A`,
+    /// `B` ou `D`), ou l'écran alterné a été pris ou rendu, depuis l'`in`
+    /// précédent.
+    apres_invite: bool,
+    /// L'écran alterné (vim, less, tmux) est tenu quand cet `in` est tapé.
+    dans_alterne: bool,
+}
+
+impl Entree<'_> {
+    /// L'`in` clôt une ligne (ou plusieurs : collage).
+    fn porte_une_entree(&self) -> bool {
+        !self.fins.is_empty()
+    }
+}
+
+/// Début de ligne au-delà duquel un Ctrl+D ne la trouve plus vide : de quoi
+/// ne pas rejouer l'édition d'une ligne immense à chaque Ctrl+D.
+const LIGNE_VIDE_MAX: usize = 4096;
+
+/// Les fins de ligne de chaque `in`. Entrée (CR ou LF) et Ctrl+C (abandon)
+/// closent toujours une ligne. Ctrl+D ne la clôt que si elle est **vide**
+/// (fin de saisie) : sur une ligne qui porte du texte, readline efface le
+/// caractère sous le curseur, et un terminal en mode canonique transmet la
+/// ligne sans la finir. Le compter comme une fin couperait `mysql -pZx9 ⌃D
+/// base` en deux lignes, et la commande `mysql -pZx9 base` resterait gardée.
+/// Vide : rien que des touches de la
+/// liste blanche, dont l'édition ne laisse aucun caractère, espaces compris.
+/// Dans le doute (début de ligne trop long, touche hors de la liste), elle
+/// n'est pas vide : la ligne continue, ce qui ne peut que marquer davantage.
+///
+/// Une invite du shell (OSC 133 `A`, `B`, `D`) clôt aussi la ligne en cours
+/// quand elle porte du texte, sur le dernier octet de l'`in` qui la précède,
+/// comme le fait le détecteur (`DetecteurSecrets`) : le
+/// `q` qui quitte `top` appartient au programme fini, pas à la commande tapée
+/// ensuite, qui partait sinon avec lui. L'écran alterné pris ou rendu
+/// (`CSI ? 1049 h` et `l`, `1047`, `47`) clôt de même la ligne, comme le fait
+/// le détecteur, qui juge l'écran alterné : le `q` qui quitte `less` n'est pas
+/// le début de la commande suivante.
+fn marquer_fins_de_ligne(entrees: &mut [Entree<'_>]) {
+    let mut ligne = Zeroizing::new(Vec::new());
+    for i in 0..entrees.len() {
+        if entrees[i].apres_invite && i > 0 && !editer(&ligne, false).is_empty() {
+            let precedente = &mut entrees[i - 1];
+            if let Some(dernier) = precedente.data.len().checked_sub(1) {
+                if precedente.fins.last() != Some(&dernier) {
+                    precedente.fins.push(dernier);
+                }
+            }
+            ligne.zeroize();
+        }
+        let e = &mut entrees[i];
+        for (k, &b) in e.data.as_bytes().iter().enumerate() {
+            let fin = match b {
+                b'\r' | b'\n' | 0x03 => true,
+                0x04 => {
+                    ligne.len() <= LIGNE_VIDE_MAX
+                        && !hors_liste_blanche(&ligne)
+                        && editer(&ligne, false).is_empty()
+                }
+                _ => false,
+            };
+            if fin {
+                e.fins.push(k);
+                ligne.zeroize();
+            } else if ligne.len() <= LIGNE_VIDE_MAX {
+                ligne.push(b);
+            }
+        }
+    }
+}
+
+/// Une plage rapportée aux `in` relus : les rangs qu'elle touche, le texte
+/// qu'elle couvre, découpé en lignes éditées, et les événements où son écho
+/// a pu paraître.
+struct Secret {
+    /// L'heure du premier `in` de la plage.
+    t: u64,
+    origine: OrigineSecret,
+    /// Les octets de la plage, bruts (pour l'audit).
+    brut: Zeroizing<String>,
+    rangs: Range<usize>,
+    textes: Vec<Zeroizing<String>>,
+    zone: Range<usize>,
+    /// Entre le début du secret et la fin de sa ligne, une frappe hors de la
+    /// liste blanche ([`texte_inconnu`]) : le texte affiché ne se déduit pas
+    /// des frappes.
+    inconnu: bool,
+    /// Toutes ses frappes ont été tapées dans l'écran alterné (voir
+    /// `etapes`, règle 4).
+    alterne: bool,
+}
+
+impl Secret {
+    /// Un `in` de la plage tombe dans les événements `evenements`.
+    fn tape_dans(&self, entrees: &[Entree<'_>], evenements: &Range<usize>) -> bool {
+        self.rangs
+            .clone()
+            .any(|r| evenements.contains(&entrees[r].indice))
+    }
+
+    /// `texte` finit par le texte de la plage, ou le montre suivi de l'écho
+    /// d'une touche de contrôle (`PIN: 813^C`, `813^\\Quit (core dumped)`) :
+    /// le terminal affiche `^C` derrière ce qui a été tapé quand on abandonne
+    /// une saisie, et le texte ne finit alors plus la ligne.
+    fn termine(&self, texte: &str) -> bool {
+        let texte = texte.trim_end();
+        self.textes
+            .iter()
+            .any(|s| texte.ends_with(s.as_str()) || suivi_d_un_controle(texte, s))
+    }
+}
+
+/// `texte` montre `secret` suivi de l'écho d'un caractère de contrôle en
+/// notation `^X` (ECHOCTL : `^@` à `^_`, et `^?`).
+///
+/// Des espaces peuvent les séparer : `8 1 3 espace ^C` s'affiche
+/// `PIN: 813 ^C`. Chaque position est essayée, occurrences qui se
+/// chevauchent comprises : `match_indices` ne verrait dans `12121^C` que le
+/// `121` de tête.
+fn suivi_d_un_controle(texte: &str, secret: &str) -> bool {
+    !secret.is_empty()
+        && texte.char_indices().any(|(i, _)| {
+            texte[i..].strip_prefix(secret).is_some_and(|apres| {
+                let mut apres = apres.trim_start().chars();
+                apres.next() == Some('^')
+                    && apres.next().is_some_and(|c| matches!(c, '@'..='_' | '?'))
+            })
+        })
+}
+
+/// Les `in` que la plage touche et les octets qu'elle couvre. `None` si son
+/// premier `in` n'a pas été relu (parti avec la fin du journal) : rien ne
+/// reste à cacher. Fermé par défaut : une plage vide ou inversée touche au
+/// moins son premier `in`, une plage qui déborde des frappes relues touche
+/// tout ce qui suit.
+fn couvrir(
+    plage: &PlageSecrete,
+    entrees: &[Entree<'_>],
+    evenements: &[Evenement],
+) -> Option<Secret> {
+    let debut = usize::try_from(plage.from_seq).ok()?;
+    if debut >= entrees.len() {
+        return None;
+    }
+    let de = plage.from_byte;
+    let jusqu_a = plage.to_byte.max(de.saturating_add(1));
+    let mut octets = Zeroizing::new(Vec::new());
+    let mut fin = debut + 1;
+    let mut cumul = 0u64;
+    for (rang, e) in entrees.iter().enumerate().skip(debut) {
+        if cumul >= jusqu_a {
+            break;
+        }
+        let (avant, apres) = (cumul, cumul + e.data.len() as u64);
+        if avant < jusqu_a && apres > de {
+            fin = rang + 1;
+            // Bornes dans l'événement : `avant <= max(avant, de) < min(apres,
+            // jusqu_a) <= apres`, toutes deux dans sa taille.
+            let premier = usize::try_from(de.max(avant) - avant).unwrap_or(0);
+            let dernier = usize::try_from(jusqu_a.min(apres) - avant).unwrap_or(0);
+            if let Some(tranche) = e.data.as_bytes().get(premier..dernier) {
+                octets.extend_from_slice(tranche);
+            }
+        }
+        cumul = apres;
+    }
+    // Le texte affiché se juge jusqu'à l'Entrée : la plage s'arrête à la
+    // dernière frappe imprimable, et un effacement tapé ensuite (`8135 ⌫`)
+    // change ce que l'écran montre.
+    let (ligne, ligne_entiere) = jusqu_a_l_entree(entrees, debut, de, jusqu_a);
+    let (avant, debut_entier) = debut_de_ligne(entrees, debut, de);
+    let mut textes = textes_edites(&octets);
+    for t in textes_edites(&ligne) {
+        if !textes.iter().any(|d| d.as_str() == t.as_str()) {
+            textes.push(t);
+        }
+    }
+    let rangs = debut..fin;
+    Some(Secret {
+        t: entrees[debut].t,
+        origine: plage.origine,
+        brut: Zeroizing::new(String::from_utf8_lossy(&octets).into_owned()),
+        zone: zone_d_echo(evenements, entrees, &rangs),
+        alterne: entrees[rangs.clone()].iter().all(|e| e.dans_alterne),
+        rangs,
+        textes,
+        inconnu: !ligne_entiere
+            || !debut_entier
+            || hors_liste_blanche(&avant)
+            || texte_inconnu(&ligne),
+    })
+}
+
+/// Les octets tapés depuis le début d'une plage (`de`, compté depuis l'`in`
+/// de rang `debut`) jusqu'à la fin de sa ligne comprise : la première fin
+/// de ligne ([`marquer_fins_de_ligne`]) qui n'est pas avant sa fin
+/// (`jusqu_a`), au plus [`JUSQU_A_L_ENTREE_MAX`] octets. Le booléen dit si
+/// la fin a été trouvée : une ligne tronquée à la borne, ou coupée par la
+/// fin du journal, a un texte inconnu.
+fn jusqu_a_l_entree(
+    entrees: &[Entree<'_>],
+    debut: usize,
+    de: u64,
+    jusqu_a: u64,
+) -> (Zeroizing<Vec<u8>>, bool) {
+    let mut ligne = Zeroizing::new(Vec::new());
+    let mut cumul = 0u64;
+    for e in entrees.iter().skip(debut) {
+        let octets = e.data.as_bytes();
+        let avant = cumul;
+        cumul += octets.len() as u64;
+        if cumul <= de {
+            continue;
+        }
+        let premier = usize::try_from(de.saturating_sub(avant)).unwrap_or(0);
+        for (k, &b) in octets.iter().enumerate().skip(premier) {
+            if ligne.len() >= JUSQU_A_L_ENTREE_MAX {
+                return (ligne, false);
+            }
+            ligne.push(b);
+            let position = avant + k as u64;
+            // Ctrl+C aussi : une invite abandonnée avalerait sinon la ligne
+            // suivante, et `uptime` deviendrait le texte d'un secret.
+            if position + 1 >= jusqu_a && e.fins.binary_search(&k).is_ok() {
+                return (ligne, true);
+            }
+        }
+    }
+    (ligne, false)
+}
+
+/// Les octets de la ligne d'une plage **avant** elle : depuis la fin de ligne
+/// qui précède son premier octet (`de`, compté depuis l'`in` de rang `debut`).
+/// Une touche hors de la liste blanche tapée là (Ctrl+R avant la première
+/// frappe imprimable) change aussi ce que l'écran montre. Le booléen dit si ce
+/// début a été lu en entier (au plus [`JUSQU_A_L_ENTREE_MAX`] octets).
+fn debut_de_ligne(entrees: &[Entree<'_>], debut: usize, de: u64) -> (Zeroizing<Vec<u8>>, bool) {
+    // L'`in` et l'octet où la plage commence.
+    let mut rang = debut;
+    let mut decalage = de;
+    while let Some(e) = entrees.get(rang) {
+        let taille = e.data.len() as u64;
+        if decalage < taille {
+            break;
+        }
+        decalage -= taille;
+        rang += 1;
+    }
+    let Some(e) = entrees.get(rang) else {
+        return (Zeroizing::new(Vec::new()), true);
+    };
+    let mut fin = usize::try_from(decalage).unwrap_or(e.data.len());
+    // Les morceaux, du plus proche au plus lointain.
+    let mut morceaux: Vec<&[u8]> = Vec::new();
+    let mut lus = 0usize;
+    let mut entier = false;
+    for e in entrees[..=rang].iter().rev() {
+        let octets = &e.data.as_bytes()[..fin.min(e.data.len())];
+        let depart = e
+            .fins
+            .iter()
+            .rev()
+            .find(|&&k| k < octets.len())
+            .map(|&k| k + 1);
+        let morceau = &octets[depart.unwrap_or(0)..];
+        lus += morceau.len();
+        morceaux.push(morceau);
+        if lus > JUSQU_A_L_ENTREE_MAX {
+            break;
+        }
+        if depart.is_some() {
+            entier = true;
+            break;
+        }
+        fin = usize::MAX;
+    }
+    // Arrivé au premier `in` du journal sans fin de ligne : la ligne commence
+    // avec lui, lue en entière si la borne n'a pas été passée.
+    entier |= lus <= JUSQU_A_L_ENTREE_MAX;
+    let mut avant = Zeroizing::new(Vec::with_capacity(lus));
+    for m in morceaux.iter().rev() {
+        avant.extend_from_slice(m);
+    }
+    (avant, entier)
+}
+
+/// Le texte affiché d'une ligne tapée est-il **inconnu** ? Il n'est connu,
+/// donc déductible des frappes, que si la ligne n'est faite que de touches
+/// de la liste blanche ([`hors_liste_blanche`]), puis de sa fin (Entrée,
+/// Ctrl+C, Ctrl+D) en dernier. Une fin au milieu (plage qui couvre plusieurs
+/// lignes), un Ctrl+D qui ne clôt pas la ligne, tout autre octet de
+/// contrôle ou séquence d'échappement la rendent inconnue.
+///
+/// Une liste blanche, et non la liste des touches qui déplacent le curseur :
+/// readline en a bien d'autres qui changent l'affichage sans que le texte
+/// calculé ne suive (Ctrl+T transpose, Ctrl+Y recolle, Alt+⌫ efface un mot,
+/// ↑ rappelle l'historique, Tab complète, Ctrl+K coupe, `ESC d/t/u/l/c/y`),
+/// et chacune laisserait passer un code.
+fn texte_inconnu(ligne: &[u8]) -> bool {
+    let sans_fin = match ligne.last() {
+        Some(b'\r' | b'\n' | 0x03 | 0x04) => &ligne[..ligne.len() - 1],
+        _ => ligne,
+    };
+    hors_liste_blanche(sans_fin)
+}
+
+/// Des octets tapés contiennent-ils autre chose que des caractères
+/// imprimables, Retour arrière (`^H`, DEL), Ctrl+U, Ctrl+W, les marques de
+/// collage entre crochets (`ESC[200~`, `ESC[201~`), les signalements de
+/// focus (`ESC[I`, `ESC[O`, que `ConPTY` demande) et les réponses exactes du
+/// terminal (`longueur_reponse_terminal`) ?
+fn hors_liste_blanche(octets: &[u8]) -> bool {
+    let texte = Zeroizing::new(String::from_utf8_lossy(octets).into_owned());
+    let mut reste: &str = &texte;
+    while let Some(c) = reste.chars().next() {
+        if let Some(apres) = reste
+            .strip_prefix("\x1b[200~")
+            .or_else(|| reste.strip_prefix("\x1b[201~"))
+        {
+            reste = apres;
+            continue;
+        }
+        if est_signalement_de_focus(reste.as_bytes()) {
+            reste = &reste[3..];
+            continue;
+        }
+        // Les réponses du terminal aux questions du serveur (fish 4 : couleur,
+        // position, attributs à chaque invite), comme au repérage.
+        if let Some(n) = longueur_reponse_terminal(reste.as_bytes()) {
+            reste = &reste[n..];
+            continue;
+        }
+        reste = &reste[c.len_utf8()..];
+        match c {
+            '\x08' | '\x7f' | '\x15' | '\x17' => {}
+            c if c.is_control() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Les événements où l'écho d'une saisie (les `in` de rangs `rangs`) a pu
+/// paraître : de son premier `in` jusqu'à la sortie qui clôt la première
+/// ligne affichée non vide après son Entrée, cherchée dans les
+/// [`APRES_ENTREE_MAX`] premiers octets de sortie ; faute d'Entrée ou de
+/// ligne trouvée, jusqu'à la fin du journal.
+fn zone_d_echo(
+    evenements: &[Evenement],
+    entrees: &[Entree<'_>],
+    rangs: &Range<usize>,
+) -> Range<usize> {
+    let debut = entrees[rangs.start].indice;
+    let dernier = rangs.end - 1;
+    let entree = entrees[dernier..]
+        .iter()
+        .find(|e| e.porte_une_entree())
+        .map(|e| e.indice);
+    let depart = entree.unwrap_or(entrees[dernier].indice);
+    let mut texte = Zeroizing::new(String::new());
+    // Pour chaque `out` lu : l'octet de `texte` où il finit, et sa place.
+    let mut bornes: Vec<(usize, usize)> = Vec::new();
+    // Sans ligne trouvée (pas d'Entrée, borne de recherche atteinte), la
+    // zone court jusqu'à la fin du journal : l'écho a pu se clore plus loin.
+    let mut fin = evenements.len();
+    for (k, e) in evenements.iter().enumerate().skip(depart + 1) {
+        if let Evenement::Out { data, .. } = e {
+            texte.push_str(data);
+            bornes.push((texte.len(), k));
+            if texte.len() >= APRES_ENTREE_MAX {
+                break;
+            }
+        }
+    }
+    if entree.is_some() {
+        // Sans l'intégration du shell : un `D` ou un `A` n'arrête pas la
+        // recherche, seule une ligne non vide le fait.
+        let mut ecran = Ecran::default();
+        if let Some(octet) = ecran.avaler(&texte, true) {
+            if let Some(&(_, k)) = bornes.iter().find(|(f, _)| *f >= octet) {
+                fin = k + 1;
+            }
+        }
+    }
+    debut..fin.max(debut + 1)
+}
+
+/// Une sortie peut-elle montrer l'écho d'un secret au texte inconnu ? Sa
+/// fenêtre croise la zone d'écho, et une ligne se clôt après le début de la
+/// partie commune : un retour à la ligne, ou un marqueur OSC 133 (qui fait
+/// garder la ligne en cours). Sans cela, l'écho reste sur la dernière ligne
+/// inachevée, que le rendu écarte : la commande précédente, dont la sortie
+/// court jusqu'à l'Entrée de la ligne du secret, n'a pas à partir. La zone
+/// court jusqu'à la fin du journal quand elle n'a pas trouvé la ligne de l'écho
+/// : toute clôture qui suit le secret y est.
+///
+/// Les clôtures se cherchent dans le rendu même de la fenêtre, et non `out`
+/// par `out` : un marqueur coupé entre deux `out` (`ESC` dans l'un, `]133;D`
+/// dans l'autre) ne serait vu par aucun, et `PIN: 813` resterait dans la
+/// sortie.
+///
+/// Une clôture plus loin dans la fenêtre, même hors de la zone, compte aussi :
+/// elle garde tout autant la ligne où l'écho a pu s'écrire. C'est ce qui
+/// permet de rendre chaque fenêtre une seule fois ([`Rendu`]) : la rendre
+/// pour chaque secret jusqu'à la fin de la partie commune serait quadratique.
+fn peut_montrer(s: &Secret, fenetre: &Range<usize>, rendu: &Rendu) -> bool {
+    let commun = s.zone.start.max(fenetre.start)..s.zone.end.min(fenetre.end);
+    if commun.is_empty() {
+        return false;
+    }
+    let debut_commun = rendu
+        .debuts
+        .get(commun.start - fenetre.start)
+        .copied()
+        .unwrap_or(0);
+    rendu
+        .derniere_cloture
+        .is_some_and(|octet| octet > debut_commun)
+}
+
+/// Le texte d'une saisie tel qu'il a été tapé : touches de xterm.js avalées
+/// exactement comme le détecteur (`longueur_sequence_entree` : CSI de
+/// paramètres `0-9;` et de finale de touche, SS3 des flèches en mode
+/// application), un ESC d'une autre forme ignoré seul et la suite comptée
+/// comme tapée (Alt+touche, Alt+[ suivi de chiffres) ; Retour arrière,
+/// Ctrl+U et Ctrl+W appliqués ; une entrée par ligne (collage de plusieurs
+/// lignes), espaces de bord retirés, lignes vides écartées. Ctrl+D n'y est
+/// pas une fin de ligne : sur une ligne vide, il n'y a rien à séparer ;
+/// ailleurs, au bout de la ligne, il ne change rien.
+pub(super) fn textes_edites(octets: &[u8]) -> Vec<Zeroizing<String>> {
+    editer(octets, true)
+}
+
+/// [`textes_edites`], espaces de bord retirés (`rogner`) ou gardés (une
+/// ligne d'espaces n'est pas vide pour readline).
+fn editer(octets: &[u8], rogner: bool) -> Vec<Zeroizing<String>> {
+    let texte = Zeroizing::new(String::from_utf8_lossy(octets).into_owned());
+    let mut lignes = Vec::new();
+    let mut ligne = Zeroizing::new(String::new());
+    let mut clore = |ligne: &mut Zeroizing<String>| {
+        let net = if rogner { ligne.trim() } else { ligne.as_str() };
+        if !net.is_empty() {
+            lignes.push(Zeroizing::new(net.to_owned()));
+        }
+        ligne.zeroize();
+    };
+    let mut i = 0;
+    while i < texte.len() {
+        if texte.as_bytes()[i] == 0x1b {
+            // Une touche de xterm.js est avalée entière ; tout autre ESC est
+            // ignoré seul (la longueur est faite d'octets ASCII : `i` reste
+            // sur une frontière de caractère).
+            i += longueur_sequence_entree(&texte.as_bytes()[i..]).unwrap_or(1);
+            continue;
+        }
+        let Some(c) = texte.get(i..).and_then(|r| r.chars().next()) else {
+            break;
+        };
+        i += c.len_utf8();
+        match c {
+            '\r' | '\n' | '\x03' => clore(&mut ligne),
+            '\x7f' | '\x08' => {
+                ligne.pop();
+            }
+            '\x15' => ligne.zeroize(),
+            '\x17' => {
+                let sans_blancs = ligne.trim_end().len();
+                ligne.truncate(sans_blancs);
+                while ligne
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_whitespace())
+                {
+                    ligne.pop();
+                }
+            }
+            c if c.is_control() => {}
+            c => ligne.push(c),
+        }
+    }
+    clore(&mut ligne);
+    lignes
+}
+
+/// Un brouillon d'étape, avant que sa sortie ne soit connue.
+struct Brouillon {
+    /// Place de la `cmd` ou du `marker` parmi les événements.
+    indice: usize,
+    t: u64,
+    /// `None` pour un repère.
+    cmd: Option<BrouillonCmd>,
+    repere: Option<String>,
+    code: Option<i32>,
+}
+
+struct BrouillonCmd {
+    ligne: String,
+    cwd: Option<String>,
+    /// Rangs des `in` de ses frappes (voir « Ligne d'une `cmd` »).
+    frappes: Range<usize>,
+    /// Toutes les lignes candidates dont le texte la termine, quelle que soit
+    /// leur longueur : chacune est vérifiée.
+    semblables: Vec<Range<usize>>,
+    /// Premier événement de ses frappes (la `cmd` elle-même, faute de
+    /// frappes) : le début de la fenêtre où une perte la touche.
+    debut_frappes: usize,
+    /// L'événement après lequel commence sa sortie : son Entrée.
+    ancre: usize,
+    /// Le premier événement de ce qui a été tapé après sa ligne : après
+    /// l'Entrée de la ligne qui lui a été rapprochée, au repli après la
+    /// première Entrée de ses frappes, à défaut le début de ses frappes.
+    apres_sa_ligne: usize,
+}
+
+/// Les plages enregistrées ∪ recalculées, rangées, sans doublon.
+fn plages_unies(evenements: &[Evenement]) -> Vec<PlageSecrete> {
+    let mut plages: Vec<PlageSecrete> = plages_enregistrees(evenements)
+        .chain(plages_recalculees(evenements))
+        .collect();
+    plages.sort_by_key(|p| (p.from_seq, p.from_byte, p.to_byte, rang_origine(p.origine)));
+    plages.dedup();
+    plages
+}
+
+/// Les `in` de la session, à leur rang.
+fn entrees_relues(evenements: &[Evenement]) -> Vec<Entree<'_>> {
+    let mut invite = false;
+    let mut ecran = SuiviEcranAlterne::default();
+    let mut entrees: Vec<Entree<'_>> = evenements
+        .iter()
+        .enumerate()
+        .filter_map(|(indice, e)| match e {
+            Evenement::In { t, data, paste } => Some(Entree {
+                indice,
+                t: *t,
+                data,
+                paste: *paste,
+                fins: Vec::new(),
+                apres_invite: std::mem::take(&mut invite),
+                dans_alterne: ecran.pris(),
+            }),
+            Evenement::Out { data, .. } => {
+                invite |= porte_une_invite(data);
+                // Le même analyseur que le détecteur, à travers les `out`.
+                invite |= ecran.sortie(data);
+                None
+            }
+            _ => None,
+        })
+        .collect();
+    marquer_fins_de_ligne(&mut entrees);
+    entrees
+}
+
+/// La sortie porte-t-elle un marqueur d'invite ou de fin de commande (OSC
+/// 133 `A`, `B` ou `D`, seul ou suivi de `;`, fini par BEL ou `ESC \`) ?
+/// Un marqueur coupé entre deux `out` n'est pas vu : la ligne continue, ce
+/// qui ne peut que marquer davantage.
+fn porte_une_invite(data: &str) -> bool {
+    data.match_indices("\x1b]133;").any(|(i, motif)| {
+        let reste = data.as_bytes().get(i + motif.len()..).unwrap_or_default();
+        matches!(reste.first(), Some(b'A' | b'B' | b'D'))
+            && matches!(reste.get(1), Some(b';' | 0x07 | 0x1b))
+    })
+}
+
+/// La session `session` mise en étapes (voir le module).
+#[must_use]
+pub fn etapes(session: &SessionLue) -> SessionEtapes {
+    let evenements = &session.evenements;
+    let plages = plages_unies(evenements);
+    let entrees = entrees_relues(evenements);
+    let secrets: Vec<Secret> = plages
+        .iter()
+        .filter_map(|p| couvrir(p, &entrees, evenements))
+        .collect();
+    let mut touche = vec![false; entrees.len()];
+    for s in &secrets {
+        touche[s.rangs.clone()].fill(true);
+    }
+    let colle = rangs_de_collage(&entrees);
+    let pertes = pertes(evenements);
+
+    let brouillons = brouillons(evenements, &entrees);
+    let machine = if session.resume.alias.is_empty() {
+        format!("{}@{}", session.resume.utilisateur, session.resume.hote)
+    } else {
+        session.resume.alias.clone()
+    };
+    // Pour chaque commande : sa place, son ancre, le début de ses frappes et
+    // celui de ce qui a été tapé après sa ligne.
+    let cmds: Vec<(usize, usize, usize, usize)> = brouillons
+        .iter()
+        .filter_map(|b| {
+            b.cmd
+                .as_ref()
+                .map(|c| (b.indice, c.ancre, c.debut_frappes, c.apres_sa_ligne))
+        })
+        .collect();
+    let lances = Lances::relever(evenements, &entrees, &brouillons, &cmds);
+    let mut rang_cmd = 0;
+    let mut etapes = Vec::with_capacity(brouillons.len());
+    for b in brouillons {
+        let Some(c) = b.cmd else {
+            etapes.push(etape_repere(b.t, &machine, b.repere));
+            continue;
+        };
+        let suivante = cmds.get(rang_cmd + 1);
+        let fin = suivante.map_or(evenements.len(), |&(_, ancre, _, _)| ancre);
+        let fenetre = c.ancre + 1..fin.max(c.ancre + 1);
+        // Règle 3, commande : depuis le début de la ligne de la commande
+        // précédente (son Entrée ne suffit pas : sa `cmd` peut être notée
+        // après l'Entrée d'une saisie qui la suit).
+        let depuis = rang_cmd
+            .checked_sub(1)
+            .map_or(0, |r| cmds[r].2)
+            .min(b.indice);
+        let tape_avant = depuis..b.indice;
+        // Ce qui a été tapé juste avant elle : depuis l'Entrée de la ligne
+        // rapprochée de la commande précédente, et non depuis sa `cmd`, qui
+        // peut être notée après les frappes qui la suivent, ni depuis son
+        // ancre, la dernière Entrée vue avant sa `cmd`, qui peut être celle du
+        // secret lui-même.
+        let juste_avant = rang_cmd
+            .checked_sub(1)
+            .map_or(0, |r| cmds[r].3.min(cmds[r].1 + 1))
+            .min(b.indice)..b.indice;
+        let rang = rang_cmd;
+        rang_cmd += 1;
+        let mut rendu = rendre_sortie(evenements.get(fenetre.clone()).unwrap_or_default());
+        // Son lancement, quand la fenêtre ne tombe pas dessus.
+        let du_lancement = lances.rendu_de(evenements, rang, &fenetre);
+        // Ses frappes, et toute ligne candidate qui la termine aussi (deux
+        // lignes identiques : seule la plus récente fait ses frappes, mais
+        // si l'autre touche un secret, la commande part).
+        let mut retiree = touche[c.frappes.clone()].contains(&true)
+            || c.semblables
+                .iter()
+                .any(|r| touche[r.clone()].contains(&true));
+        // Règle 3 : la commande, ou une ligne de sortie où son écho a pu
+        // paraître, finit par un secret.
+        // Un secret dont le texte affiché est inconnu (ligne éditée au
+        // curseur) : on ne sait pas ce qu'il faut chercher, la commande tapée
+        // avant lui et toute sortie qui croise sa zone d'écho sont retirées.
+        // Déjà retirée : rien de plus à chercher (une zone d'écho qui court
+        // jusqu'à la fin du journal croise toutes les fenêtres suivantes).
+        //
+        // Un secret tapé tout entier dans l'écran alterné (flèches de `less`,
+        // réponse du terminal à vim) n'a pas cette règle-là : ce que l'écran
+        // alterné montre n'entre dans aucun document (la sortie est résumée),
+        // sa ligne est close au plus tard quand l'écran alterné est rendu (le
+        // détecteur et `marquer_fins_de_ligne` le font), et le front n'y note
+        // aucune commande qui pourrait être la sienne. Les règles 1 à 3 lui
+        // restent (texte réaffiché plus tard, commande qui finit par lui).
+        // Sans cette exception, juger l'écran alterné retirerait `less` et la
+        // commande tapée après lui.
+        // Jugée sur sa fenêtre et, s'il est rendu à part, sur son lancement
+        // (les événements entiers de son `C` à sa fin) : ce qui est montré a
+        // toujours été jugé, et la seconde fenêtre ne peut que retirer.
+        let juge = Juge {
+            secrets: &secrets,
+            entrees: &entrees,
+            tape_avant,
+            juste_avant,
+            ligne: &c.ligne,
+        };
+        retiree = retiree
+            || juge.montre_un_secret(&fenetre, &rendu)
+            || du_lancement
+                .as_ref()
+                .is_some_and(|(f, r)| juge.montre_un_secret(f, r));
+        // Règle 4 : une perte entre le début de la ligne et la commande
+        // suivante.
+        let jusqu_a = suivante.map_or(evenements.len(), |&(indice, _, _, _)| indice);
+        retiree |= pertes
+            .iter()
+            .any(|&p| (c.debut_frappes..jusqu_a).contains(&p));
+        retirer_l_echo_de_la_commande(&mut rendu, &c.ligne);
+        if let Some((f, mut r)) = du_lancement {
+            lances.retirer_les_echos(&cmds, rang, &f, &mut r);
+            rendu = r;
+        }
+        etapes.push(Etape {
+            t: b.t,
+            machine: machine.clone(),
+            commande: Some(c.ligne),
+            cwd: c.cwd,
+            code: b.code,
+            sortie: std::mem::take(&mut rendu.lignes),
+            couleurs: std::mem::take(&mut rendu.couleurs),
+            plein_ecran: rendu.plein_ecran,
+            repere: None,
+            collage: colle[c.frappes].contains(&true),
+            retiree_secret: retiree,
+        });
+    }
+    retirer_ce_qui_montre_un_secret(&mut etapes, &secrets);
+
+    SessionEtapes {
+        resume: session.resume.clone(),
+        etapes,
+        plages_secretes: plages,
+        saisies_secretes: saisies(&secrets),
+        sans_releve: lances.sans_releve,
+    }
+}
+
+/// La place des notes de perte d'événements (« N events lost »).
+fn pertes(evenements: &[Evenement]) -> Vec<usize> {
+    evenements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, Evenement::Note { text, .. } if est_une_perte(text)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// De quoi juger si la sortie d'une commande, rendue sur une fenêtre
+/// d'événements, montre un secret (règles 3 et 4 du module).
+struct Juge<'a> {
+    secrets: &'a [Secret],
+    entrees: &'a [Entree<'a>],
+    /// Depuis le début de la ligne de la commande précédente.
+    tape_avant: Range<usize>,
+    /// Depuis l'Entrée de la ligne de la commande précédente.
+    juste_avant: Range<usize>,
+    /// La ligne de la commande.
+    ligne: &'a str,
+}
+
+impl Juge<'_> {
+    fn montre_un_secret(&self, fenetre: &Range<usize>, rendu: &Rendu) -> bool {
+        self.secrets.iter().any(|s| {
+            let zone_croisee = s.zone.start < fenetre.end && fenetre.start < s.zone.end;
+            let inconnu = s.inconnu && !s.alterne;
+            (inconnu && peut_montrer(s, fenetre, rendu))
+                || (s.tape_dans(self.entrees, &self.tape_avant) && s.termine(self.ligne))
+                || (inconnu && s.tape_dans(self.entrees, &self.juste_avant))
+                || (zone_croisee && rendu.lignes.iter().any(|l| s.termine(l)))
+        })
+    }
+}
+
+/// Les lancements d'une session (voir [`super::lancements`]), celui de
+/// chaque commande, et ce qu'il faut pour rendre leur sortie.
+struct Lances {
+    tous: Vec<Lancement>,
+    /// Pour chaque `cmd`, dans l'ordre, le rang de son lancement.
+    de: Vec<Option<usize>>,
+    /// La ligne de chaque `cmd`, espaces de bord retirés.
+    lignes: Vec<Zeroizing<String>>,
+    sans_releve: usize,
+}
+
+impl Lances {
+    /// `cmds` : pour chaque commande, sa place, son ancre, le début de ses
+    /// frappes et celui de ce qui a été tapé après sa ligne.
+    fn relever(
+        evenements: &[Evenement],
+        entrees: &[Entree<'_>],
+        brouillons: &[Brouillon],
+        cmds: &[(usize, usize, usize, usize)],
+    ) -> Self {
+        let tous = lancements(&marques(evenements));
+        let reperes: Vec<Reperes> = cmds
+            .iter()
+            .map(|&(indice, _, _, apres_sa_ligne)| Reperes {
+                indice,
+                entree: apres_sa_ligne.saturating_sub(1).min(indice),
+            })
+            .collect();
+        let (de, pris) = attribuer(&tous, &reperes);
+        let lignes = brouillons
+            .iter()
+            .filter_map(|b| b.cmd.as_ref())
+            .map(|c| Zeroizing::new(c.ligne.trim().to_owned()))
+            .collect();
+        let sans_releve = sans_releve(&tous, &pris, entrees);
+        Self {
+            tous,
+            de,
+            lignes,
+            sans_releve,
+        }
+    }
+
+    /// Le rendu du lancement de la commande de rang `rang`, quand sa fenêtre
+    /// par événements ne tombe pas dessus (commande tapée en avance, ou
+    /// pendant laquelle on a tapé la suivante).
+    fn rendu_de(
+        &self,
+        evenements: &[Evenement],
+        rang: usize,
+        fenetre: &Range<usize>,
+    ) -> Option<(Range<usize>, Rendu)> {
+        self.de
+            .get(rang)
+            .copied()
+            .flatten()
+            .and_then(|n| self.tous.get(n))
+            .filter(|l| !fenetre_sur_le_lancement(&self.tous, fenetre, l))
+            .map(|l| rendre_lancement(evenements, l))
+    }
+
+    /// Retire du rendu `r` du lancement de la commande `rang` (fenêtre `f`)
+    /// l'écho brut des commandes tapées pendant qu'elle tournait : le
+    /// terminal distant l'écrit au fil de la frappe, ce n'est pas sa sortie.
+    /// À faire après le repérage des secrets, qui doit avoir vu ces lignes.
+    fn retirer_les_echos(
+        &self,
+        cmds: &[(usize, usize, usize, usize)],
+        rang: usize,
+        f: &Range<usize>,
+        r: &mut Rendu,
+    ) {
+        for (suivante, ligne) in cmds.iter().zip(&self.lignes).skip(rang + 1) {
+            if suivante.2 >= f.end {
+                break;
+            }
+            let entree = suivante.3.saturating_sub(1);
+            if f.contains(&entree) && suivante.3 > suivante.2 {
+                retirer_une_ligne(r, ligne);
+            }
+        }
+    }
+}
+
+/// La fenêtre par événements rend-elle déjà ce lancement ? Son `C` est le
+/// premier de la fenêtre, et sa fin y est aussi.
+fn fenetre_sur_le_lancement(lances: &[Lancement], fenetre: &Range<usize>, l: &Lancement) -> bool {
+    let premier = lances.iter().find(|x| x.c.ev >= fenetre.start);
+    premier.is_some_and(|p| p.c == l.c && fenetre.contains(&p.c.ev))
+        && l.fin.is_none_or(|fin| fin.ev < fenetre.end)
+}
+
+/// La sortie d'un lancement, de l'octet qui suit son `C` à sa fin (marqueur
+/// de fin compris, qui arrête le rendu), et les événements qu'elle couvre.
+/// Sans fin, la commande tournait encore à la fin du journal.
+fn rendre_lancement(evenements: &[Evenement], l: &Lancement) -> (Range<usize>, Rendu) {
+    let dernier = l.fin.map_or(evenements.len().saturating_sub(1), |f| f.ev);
+    let fenetre = l.c.ev..(dernier + 1).max(l.c.ev + 1);
+    let mut texte = Zeroizing::new(String::new());
+    let mut debuts = Vec::with_capacity(fenetre.len());
+    for k in fenetre.clone() {
+        debuts.push(texte.len());
+        let Some(Evenement::Out { data, .. }) = evenements.get(k) else {
+            continue;
+        };
+        let de = if k == l.c.ev { l.c.fin } else { 0 };
+        let a = match l.fin {
+            Some(f) if f.ev == k => f.fin,
+            _ => data.len(),
+        };
+        texte.push_str(data.get(de..a.max(de)).unwrap_or_default());
+    }
+    let mut ecran = Ecran::default();
+    ecran.osc133 = true;
+    ecran.resumer_applis = true;
+    ecran.c_vu = true;
+    ecran.avaler(&texte, false);
+    let derniere_cloture = ecran.clotures;
+    let plein_ecran = ecran.appli_vue;
+    let (lignes, styles) = ecran.finir();
+    let rendu = Rendu {
+        marquee: true,
+        couleurs: if styles.iter().any(|l| a_du_style(l)) {
+            styles
+        } else {
+            Vec::new()
+        },
+        lignes,
+        debuts,
+        derniere_cloture,
+        plein_ecran,
+    };
+    (fenetre, rendu)
+}
+
+/// Retire la première ligne du rendu qui est exactement `ligne`.
+fn retirer_une_ligne(rendu: &mut Rendu, ligne: &str) {
+    if ligne.is_empty() || ligne.contains('\n') {
+        return;
+    }
+    if let Some(k) = rendu.lignes.iter().position(|l| l.trim() == ligne) {
+        let mut l = rendu.lignes.remove(k);
+        l.zeroize();
+        if k < rendu.couleurs.len() {
+            rendu.couleurs.remove(k);
+        }
+    }
+}
+
+/// Les lancements que le front n'a pas relevés : sans `cmd`, hors écran
+/// alterné (le front n'y note rien, et le shell d'un tmux a ses propres
+/// marqueurs), et précédés d'une ligne tapée qui ne commence pas par une
+/// espace. Sans ligne tapée pour lui, le marqueur n'est que la parole du
+/// serveur ; avec une espace en tête, la ligne est écartée exprès
+/// (`HISTCONTROL=ignorespace`) et n'a pas à être signalée.
+fn sans_releve(lances: &[Lancement], pris: &[bool], entrees: &[Entree<'_>]) -> usize {
+    // Pour chaque ligne tapée : l'événement de sa fin, et si elle se voit.
+    let mut tapees: Vec<(usize, bool)> = Vec::new();
+    let mut debut = 0;
+    for (rang, e) in entrees.iter().enumerate() {
+        if !e.porte_une_entree() {
+            continue;
+        }
+        let mut octets = Zeroizing::new(Vec::new());
+        for x in &entrees[debut..=rang] {
+            octets.extend_from_slice(x.data.as_bytes());
+        }
+        let texte = editer(&octets, false);
+        let visible = texte
+            .first()
+            .is_some_and(|t| !t.starts_with(char::is_whitespace));
+        tapees.push((e.indice, visible));
+        debut = rang + 1;
+    }
+    let mut n = 0;
+    for (k, l) in lances.iter().enumerate() {
+        if pris[k] || l.c.alterne {
+            continue;
+        }
+        // Plus de lignes tapées que de lancements avant lui : l'une d'elles
+        // peut être la sienne, même tapée bien avant (en avance, pendant un
+        // lancement précédent).
+        let avant = tapees.partition_point(|&(ev, _)| ev < l.c.ev);
+        let derniere = avant.checked_sub(1).map(|i| tapees[i]);
+        if avant > k && derniere.is_some_and(|(_, visible)| visible) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Sans marqueur `C`, la sortie commence à l'Entrée ; `ConPTY` (PowerShell,
+/// cmd.exe sous Windows) y repeint la ligne de la commande avant sa sortie
+/// quand elle a été envoyée d'un bloc (collage, saisie rapide) : la première
+/// ligne, invite comprise, finit par la commande. Ce n'est pas sa sortie.
+/// Fait
+/// après le repérage des secrets, qui a vu toutes les lignes : retirer une
+/// ligne ne montre rien.
+fn retirer_l_echo_de_la_commande(rendu: &mut Rendu, commande: &str) {
+    let commande = commande.trim();
+    if rendu.marquee || commande.is_empty() || commande.contains('\n') {
+        return;
+    }
+    if rendu
+        .lignes
+        .first()
+        .is_some_and(|l| l.trim_end().ends_with(commande))
+    {
+        let mut l = rendu.lignes.remove(0);
+        l.zeroize();
+        if !rendu.couleurs.is_empty() {
+            rendu.couleurs.remove(0);
+        }
+    }
+}
+
+/// L'étape d'un repère posé à la main : un titre, sans commande.
+fn etape_repere(t: u64, machine: &str, repere: Option<String>) -> Etape {
+    Etape {
+        t,
+        machine: machine.to_owned(),
+        commande: None,
+        cwd: None,
+        code: None,
+        sortie: Vec::new(),
+        couleurs: Vec::new(),
+        plein_ecran: false,
+        repere,
+        collage: false,
+        retiree_secret: false,
+    }
+}
+
+/// Le texte tapé de chaque secret, pour l'audit.
+fn saisies(secrets: &[Secret]) -> Vec<SaisieSecrete> {
+    secrets
+        .iter()
+        .map(|s| SaisieSecrete {
+            t: s.t,
+            origine: s.origine,
+            texte: s.brut.clone(),
+        })
+        .collect()
+}
+
+/// Règle 2 : une étape dont la commande, la sortie ou le titre montre le
+/// texte d'un secret assez long est retirée, où qu'elle soit.
+fn retirer_ce_qui_montre_un_secret(etapes: &mut [Etape], secrets: &[Secret]) {
+    let cherches: Vec<&str> = secrets
+        .iter()
+        .flat_map(|s| s.textes.iter())
+        .filter(|t| t.chars().count() >= SECRET_CHERCHE_PARTOUT)
+        .map(|t| t.as_str())
+        .collect();
+    if cherches.is_empty() {
+        return;
+    }
+    for e in etapes.iter_mut().filter(|e| !e.retiree_secret) {
+        let montre = e
+            .commande
+            .iter()
+            .chain(e.sortie.iter())
+            .chain(e.repere.iter())
+            .any(|texte| cherches.iter().any(|secret| texte.contains(secret)));
+        e.retiree_secret |= montre;
+    }
+}
+
+/// Les `in` qui appartiennent à un collage de plusieurs lignes. Les morceaux
+/// d'un même collage (découpé à 64 Kio par `noter_entree`) sont des `in`
+/// collés de rangs consécutifs et de même `t` : ils se jugent ensemble.
+fn rangs_de_collage(entrees: &[Entree<'_>]) -> Vec<bool> {
+    let mut colle = vec![false; entrees.len()];
+    let mut debut = 0;
+    while debut < entrees.len() {
+        if !entrees[debut].paste {
+            debut += 1;
+            continue;
+        }
+        let mut fin = debut + 1;
+        while fin < entrees.len() && entrees[fin].paste && entrees[fin].t == entrees[debut].t {
+            fin += 1;
+        }
+        let mut texte = Zeroizing::new(String::new());
+        for e in &entrees[debut..fin] {
+            texte.push_str(e.data);
+        }
+        let sans_crochets = Zeroizing::new(texte.replace("\x1b[200~", "").replace("\x1b[201~", ""));
+        if sans_crochets
+            .trim_end_matches(['\r', '\n'])
+            .contains(['\r', '\n'])
+        {
+            colle[debut..fin].fill(true);
+        }
+        debut = fin;
+    }
+    colle
+}
+
+/// Lignes candidates d'une `cmd`, les plus récentes avant elle : de quoi
+/// retrouver la sienne quand plusieurs `cmd` arrivent en retard, sans aller
+/// la chercher dans toute la session.
+const LIGNES_CANDIDATES: usize = 16;
+/// Longueur (en caractères) en dessous de laquelle une ligne qui termine une
+/// commande ne suffit pas à la désigner.
+const LIGNE_SUFFISANTE: usize = 2;
+/// Octets lus après le début d'un secret pour trouver son Entrée.
+const JUSQU_A_L_ENTREE_MAX: usize = 64 * 1024;
+
+/// Une Entrée : le rang de l'`in` qui la porte, et l'octet qui suit son
+/// dernier retour à la ligne (ce qui vient après est déjà la ligne suivante,
+/// tapée d'avance).
+#[derive(Clone, Copy)]
+struct Retour {
+    rang: usize,
+    apres: usize,
+}
+
+/// Une ligne tapée : les rangs de ses `in` et son texte édité (une entrée
+/// par ligne d'un collage).
+struct Ligne {
+    rangs: Range<usize>,
+    textes: Vec<Zeroizing<String>>,
+}
+
+/// Les lignes tapées, dans l'ordre de leur Entrée. Une ligne commence après
+/// la dernière Entrée de l'`in` qui clôt la précédente : ce qui suit cette
+/// Entrée dans le même `in` (une ligne tapée d'avance) en fait partie, la
+/// seule fin d'un collage entre crochets (`ESC[201~`) non.
+fn lignes(entrees: &[Entree<'_>]) -> Vec<Ligne> {
+    let mut v = Vec::new();
+    let mut precedente: Option<Retour> = None;
+    for (rang, e) in entrees.iter().enumerate() {
+        let Some(&fin_de_ligne) = e.fins.last() else {
+            continue;
+        };
+        let derniere = Retour {
+            rang,
+            apres: fin_de_ligne + 1,
+        };
+        let mut octets = Zeroizing::new(Vec::new());
+        let mut debut = precedente.map_or(0, |p| p.rang + 1);
+        if let Some(p) = precedente {
+            let reste = &entrees[p.rang].data.as_bytes()[p.apres..];
+            if !textes_edites(reste).is_empty() {
+                octets.extend_from_slice(reste);
+                debut = p.rang;
+            }
+        }
+        for e in &entrees[precedente.map_or(0, |p| p.rang + 1)..rang] {
+            octets.extend_from_slice(e.data.as_bytes());
+        }
+        octets.extend_from_slice(&e.data.as_bytes()[..derniere.apres]);
+        v.push(Ligne {
+            rangs: debut..rang + 1,
+            textes: textes_edites(&octets),
+        });
+        precedente = Some(derniere);
+    }
+    v
+}
+
+/// Les étapes dans l'ordre, avec leurs frappes, leur ancre et leur code.
+fn brouillons(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Vec<Brouillon> {
+    let lignes = lignes(entrees);
+    let mut v: Vec<Brouillon> = Vec::new();
+    let mut seq = 0usize;
+    // Lignes closes avant l'événement courant.
+    let mut closes = 0usize;
+    // Rang du premier `in` après la `cmd` précédente.
+    let mut apres_cmd = 0usize;
+    // Fin (exclue) des frappes de la commande précédente.
+    let mut fin_precedente = 0usize;
+    let mut frappes_precedentes = 0..0;
+    let mut derniere_entree: Option<usize> = None;
+    // L'étape (commande) qui attend encore son code.
+    let mut sans_code: Option<usize> = None;
+    for (i, e) in evenements.iter().enumerate() {
+        match e {
+            Evenement::In { .. } => {
+                if entrees.get(seq).is_some_and(Entree::porte_une_entree) {
+                    derniere_entree = Some(i);
+                    closes += 1;
+                }
+                seq += 1;
+            }
+            Evenement::Cmd { t, line, cwd } => {
+                let commande = line.trim_end();
+                let candidates = &lignes[closes.saturating_sub(LIGNES_CANDIDATES)..closes];
+                // Sa ligne : la plus récente dont le texte édité la termine,
+                // si ce texte a au moins deux caractères (un leurre d'un
+                // caractère, `3` ou `y`, termine presque tout). Avec elle,
+                // tout ce qui a été tapé ensuite avant la `cmd` (lignes et
+                // frappes encore ouvertes) : fermé par défaut.
+                let la_termine =
+                    |l: &Ligne| l.textes.iter().any(|t| commande.ends_with(t.as_str()));
+                let semblables: Vec<Range<usize>> = candidates
+                    .iter()
+                    .filter(|l| la_termine(l))
+                    .map(|l| l.rangs.clone())
+                    .collect();
+                let sienne = candidates.iter().rposition(la_termine).filter(|&k| {
+                    candidates[k].textes.iter().any(|t| {
+                        t.chars().count() >= LIGNE_SUFFISANTE && commande.ends_with(t.as_str())
+                    })
+                });
+                let mut frappes = match sienne {
+                    Some(k) => candidates[k].rangs.start..seq,
+                    // Aucune (ligne rappelée de l'historique, complétée par
+                    // Tab, éditée au curseur, leurre trop court, frappes
+                    // perdues) : tout ce qui suit la commande précédente,
+                    // dernière ligne comprise.
+                    None => {
+                        candidates
+                            .last()
+                            .map_or(seq, |l| l.rangs.start)
+                            .min(fin_precedente)
+                            .min(apres_cmd)..seq
+                    }
+                };
+                if frappes.is_empty() {
+                    frappes = frappes_precedentes.clone();
+                }
+                frappes_precedentes = frappes.clone();
+                fin_precedente = frappes.end.max(fin_precedente.min(frappes.start));
+                apres_cmd = seq;
+                let debut_frappes = entrees.get(frappes.start).map_or(i, |e| e.indice.min(i));
+                // Ce qui suit sa ligne : après l'Entrée de celle qui lui a été
+                // rapprochée ; au repli, après la première Entrée de ses
+                // frappes. Les `cmd` arrivent dans l'ordre de leurs lignes :
+                // la sienne est l'une de ses frappes, et les lignes qui la
+                // suivent ne peuvent être que celles des commandes d'après.
+                // Partir de la première Entrée n'exclut donc qu'une ligne qui
+                // est la sienne, ou qui précède la sienne et n'a pas de `cmd`.
+                let entree_de_sa_ligne = match sienne {
+                    // La plus ancienne des lignes qui la terminent, et non la
+                    // plus récente : `./pin.sh` retapée avant que les `cmd`
+                    // n'arrivent, la première `cmd` prendrait la seconde
+                    // ligne, et le code tapé entre les deux ne serait plus
+                    // « juste avant » `813`.
+                    Some(k) => entrees.get(
+                        semblables
+                            .first()
+                            .map_or(candidates[k].rangs.end, |r| r.end)
+                            - 1,
+                    ),
+                    None => entrees
+                        .get(frappes.clone())
+                        .and_then(|f| f.iter().find(|e| e.porte_une_entree())),
+                };
+                let apres_sa_ligne = entree_de_sa_ligne.map_or(debut_frappes, |e| e.indice + 1);
+                sans_code = Some(v.len());
+                v.push(Brouillon {
+                    indice: i,
+                    t: *t,
+                    cmd: Some(BrouillonCmd {
+                        ligne: line.clone(),
+                        cwd: cwd.clone(),
+                        frappes,
+                        semblables,
+                        debut_frappes,
+                        ancre: derniere_entree.take().unwrap_or(i),
+                        apres_sa_ligne,
+                    }),
+                    repere: None,
+                    code: None,
+                });
+            }
+            Evenement::Exit { code, .. } => {
+                if let Some(k) = sans_code.take() {
+                    v[k].code = Some(*code);
+                }
+            }
+            Evenement::Marker { t, title, .. } => v.push(Brouillon {
+                indice: i,
+                t: *t,
+                cmd: None,
+                repere: Some(title.clone()),
+                code: None,
+            }),
+            _ => {}
+        }
+    }
+    debug_assert!(v.windows(2).all(|w| w[0].indice < w[1].indice));
+    v
+}
+
+/// Le rendu d'une fenêtre de sortie, fait une seule fois par étape.
+struct Rendu {
+    /// Les lignes affichées (voir le module).
+    lignes: Vec<String>,
+    /// Le style de chaque caractère de chaque ligne ; vide si aucun n'a de
+    /// style.
+    couleurs: Vec<Vec<Style>>,
+    /// Une application plein écran a tourné : sa sortie n'est pas rendue.
+    plein_ecran: bool,
+    /// La sortie a commencé à un marqueur `C` (OSC 133).
+    marquee: bool,
+    /// Pour chaque événement de la fenêtre, l'octet du texte rendu où il
+    /// commence.
+    debuts: Vec<usize>,
+    /// L'octet qui suit la dernière clôture de ligne vue ([`Ecran::clotures`]).
+    derniere_cloture: Option<usize>,
+}
+
+impl Drop for Rendu {
+    fn drop(&mut self) {
+        self.lignes.zeroize();
+    }
+}
+
+/// Les lignes que les `out` de `evenements` affichent (voir le module), et
+/// de quoi y situer les clôtures de ligne.
+fn rendre_sortie(evenements: &[Evenement]) -> Rendu {
+    let mut texte = Zeroizing::new(String::new());
+    let mut debuts = Vec::with_capacity(evenements.len());
+    for e in evenements {
+        debuts.push(texte.len());
+        if let Evenement::Out { data, .. } = e {
+            texte.push_str(data);
+        }
+    }
+    let mut ecran = Ecran::default();
+    ecran.osc133 = true;
+    ecran.resumer_applis = true;
+    ecran.attend_c = porte_un_c(&texte);
+    ecran.avaler(&texte, false);
+    let derniere_cloture = ecran.clotures;
+    let plein_ecran = ecran.appli_vue;
+    let marquee = ecran.c_vu;
+    let (lignes, styles) = ecran.finir();
+    Rendu {
+        marquee,
+        couleurs: if styles.iter().any(|l| a_du_style(l)) {
+            styles
+        } else {
+            Vec::new()
+        },
+        lignes,
+        debuts,
+        derniere_cloture,
+        plein_ecran,
+    }
+}
+
+/// Les lignes d'une sortie brute et le style de chacun de leurs caractères,
+/// comme une étape les rend (sans marqueur OSC 133) : pour la cible
+/// cargo-fuzz `journal_couleurs`.
+#[doc(hidden)]
+#[must_use]
+pub fn lignes_stylees(sortie: &str) -> (Vec<String>, Vec<Vec<Style>>) {
+    let mut ecran = Ecran::default();
+    ecran.osc133 = true;
+    ecran.avaler(sortie, false);
+    ecran.finir()
+}
+
+/// Le texte porte-t-il un marqueur `C` (OSC 133) ?
+fn porte_un_c(texte: &str) -> bool {
+    texte
+        .match_indices("133;C")
+        .any(|(i, _)| texte[..i].ends_with("\x1b]") || texte[..i].ends_with('\u{9d}'))
+}
+
+/// Un curseur sur un texte, qui sait à quel octet il en est (la zone d'écho
+/// s'arrête à un octet précis de la sortie).
+struct Curseur<'a> {
+    texte: &'a str,
+    pos: usize,
+}
+
+impl<'a> Curseur<'a> {
+    fn new(texte: &'a str) -> Self {
+        Self { texte, pos: 0 }
+    }
+
+    fn voir(&self) -> Option<char> {
+        self.texte.get(self.pos..)?.chars().next()
+    }
+
+    fn prendre(&mut self) -> Option<char> {
+        let c = self.voir()?;
+        self.pos += c.len_utf8();
+        Some(c)
+    }
+
+    fn prendre_si(&mut self, f: impl FnOnce(char) -> bool) -> Option<char> {
+        let c = self.voir()?;
+        if !f(c) {
+            return None;
+        }
+        self.pos += c.len_utf8();
+        Some(c)
+    }
+}
+
+/// Le contenu d'une chaîne OSC, DCS, APC, PM ou SOS, jusqu'à son terminateur
+/// (BEL, `ESC \`, ST), interrompue comme dans xterm.js par un autre ESC, CAN
+/// ou SUB. Seul le début est rendu (de quoi reconnaître `133;X`), avec l'ESC
+/// qui l'a interrompue s'il n'était pas suivi de `\` : il ouvre la séquence
+/// suivante, que l'appelant doit traiter.
+fn chaine(it: &mut Curseur<'_>) -> (String, Option<char>) {
+    let mut garde = String::new();
+    while let Some(c) = it.prendre() {
+        match c {
+            '\x07' | '\u{9c}' | '\x18' | '\x1a' => break,
+            '\x1b' => {
+                if it.prendre_si(|n| n == '\\').is_none() {
+                    return (garde, Some('\x1b'));
+                }
+                break;
+            }
+            c => {
+                if garde.len() < OSC_GARDE {
+                    garde.push(c);
+                }
+            }
+        }
+    }
+    (garde, None)
+}
+
+/// L'écran virtuel d'une sortie : la ligne en cours (avec son curseur) et
+/// les lignes closes, effacées à la libération (la zone d'écho y rend le
+/// texte d'un secret).
+///
+/// Ses drapeaux sont des faits indépendants que les séquences posent et
+/// retirent chacune de son côté (marqueurs, écran alterné, curseur, clavier) :
+/// une machine à états les compliquerait.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Default)]
+struct Ecran {
+    lignes: Vec<String>,
+    ligne: Vec<char>,
+    /// Le style de chaque caractère de `ligne` et de chaque ligne de
+    /// `lignes` (option « Couleurs »).
+    styles: Vec<Style>,
+    lignes_styles: Vec<Vec<Style>>,
+    /// Le style courant (dernière séquence SGR).
+    style: Style,
+    col: usize,
+    /// Rendu d'une étape : une application plein écran (écran alterné, ou
+    /// dessin par positionnement du curseur caché) est résumée, pas rendue.
+    resumer_applis: bool,
+    /// L'écran alterné est pris (`CSI ? 1049 h`, `1047`, `47`).
+    alterne: bool,
+    /// Le curseur est caché (`CSI ? 25 l`).
+    curseur_cache: bool,
+    /// Le clavier en mode application (`CSI ? 1 h`, `ESC =`), que posent les
+    /// programmes plein écran.
+    clavier_appli: bool,
+    /// Curseur caché, clavier en mode application, puis curseur ramené en
+    /// haut à gauche (`CSI H`) : la commande dessine l'écran sans écran
+    /// alterné (`top`), jusqu'à la fin de la fenêtre. `ConPTY` cache le
+    /// curseur et le positionne à chaque repeint, mais ne pose pas le mode
+    /// application : ses sorties restent rendues.
+    dessin: bool,
+    /// Une application plein écran a tourné dans cette sortie.
+    appli_vue: bool,
+    /// Les marqueurs OSC 133 bornent la sortie (rendu d'une étape ; pas pour
+    /// la recherche d'un écho).
+    osc133: bool,
+    /// Fin de la commande vue (OSC 133 `D`, `A` ou `B`) : la suite est
+    /// l'invite suivante.
+    arrete: bool,
+    /// La fenêtre porte un `C` qui n'est pas encore passé : un `D`, `A` ou
+    /// `B` avant lui est le redessin de l'invite, pas une fin (bash, dont le
+    /// PS1 porte `D`, redessine son invite avant d'exécuter un collage de
+    /// plusieurs lignes).
+    attend_c: bool,
+    /// Un `C` est passé : les suivants (bash écrit PS0 avant chaque ligne
+    /// d'un collage) continuent la même sortie, sans l'effacer.
+    c_vu: bool,
+    /// L'octet du texte qui suit la dernière clôture de ligne vue : retour à
+    /// la ligne, ou marqueur OSC 133 reconnu (avec `osc133`).
+    clotures: Option<usize>,
+}
+
+impl Drop for Ecran {
+    fn drop(&mut self) {
+        self.lignes.zeroize();
+        self.ligne.zeroize();
+    }
+}
+
+/// Un style par caractère, effacé comme le texte : sa longueur dit celle de
+/// la ligne.
+fn vider_styles(styles: &mut Vec<Style>) {
+    styles.fill(Style::default());
+    styles.clear();
+}
+
+impl Ecran {
+    /// Passe `texte` à l'écran. Avec `premiere_ligne`, s'arrête à la première
+    /// ligne close non vide et rend l'octet qui suit son retour à la ligne.
+    fn avaler(&mut self, texte: &str, premiere_ligne: bool) -> Option<usize> {
+        let mut it = Curseur::new(texte);
+        // Un ESC qui a interrompu une chaîne : il ouvre la séquence suivante.
+        let mut repris: Option<char> = None;
+        while let Some(c) = repris.take().or_else(|| it.prendre()) {
+            if self.arrete {
+                break;
+            }
+            match c {
+                '\x1b' => match it.voir() {
+                    Some('[') => {
+                        it.prendre();
+                        self.csi(&mut it);
+                    }
+                    Some(']') => {
+                        it.prendre();
+                        let (contenu, interrompue) = chaine(&mut it);
+                        if self.osc(&contenu) {
+                            self.clotures = Some(it.pos);
+                        }
+                        repris = interrompue;
+                    }
+                    Some('P' | '_' | '^' | 'X') => {
+                        it.prendre();
+                        repris = chaine(&mut it).1;
+                    }
+                    Some(_) => {
+                        // ESC, intermédiaires (`ESC ( B`), puis la finale.
+                        let mut intermediaire = false;
+                        while it.prendre_si(|n| ('\x20'..='\x2f').contains(&n)).is_some() {
+                            intermediaire = true;
+                        }
+                        match it.prendre_si(|n| ('\x30'..='\x7e').contains(&n)) {
+                            Some('=') if !intermediaire => self.clavier_appli = true,
+                            Some('>') if !intermediaire => self.clavier_appli = false,
+                            _ => {}
+                        }
+                    }
+                    None => {}
+                },
+                '\u{9b}' => self.csi(&mut it),
+                '\u{9d}' => {
+                    let (contenu, interrompue) = chaine(&mut it);
+                    if self.osc(&contenu) {
+                        self.clotures = Some(it.pos);
+                    }
+                    repris = interrompue;
+                }
+                '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => repris = chaine(&mut it).1,
+                // Ce qu'une application plein écran dessine n'est pas rendu ;
+                // les clôtures de ligne comptent toujours (zone d'écho).
+                '\n' if self.en_plein_ecran() => self.clotures = Some(it.pos),
+                _ if self.en_plein_ecran() => {}
+                '\r' => self.col = 0,
+                '\n' => {
+                    self.saut();
+                    self.clotures = Some(it.pos);
+                    if premiere_ligne && self.lignes.last().is_some_and(|l| !l.is_empty()) {
+                        return Some(it.pos);
+                    }
+                }
+                '\x08' => self.col = self.col.saturating_sub(1),
+                '\t' => self.col = ((self.col / 8 + 1) * 8).min(COLONNE_MAX),
+                c if c.is_control() => {}
+                c => self.ecrire(c),
+            }
+        }
+        None
+    }
+
+    fn en_plein_ecran(&self) -> bool {
+        self.resumer_applis && (self.alterne || self.dessin)
+    }
+
+    fn ecrire(&mut self, c: char) {
+        if self.col < self.ligne.len() {
+            self.ligne[self.col] = c;
+            self.styles[self.col] = self.style;
+        } else {
+            self.ligne.resize(self.col, ' ');
+            self.styles.resize(self.col, Style::default());
+            self.ligne.push(c);
+            self.styles.push(self.style);
+        }
+        self.col += 1;
+    }
+
+    fn saut(&mut self) {
+        let mut s: String = self.ligne.iter().collect();
+        let net = s.trim_end().len();
+        s.truncate(net);
+        let mut styles = std::mem::take(&mut self.styles);
+        styles.truncate(s.chars().count());
+        self.lignes.push(s);
+        self.lignes_styles.push(styles);
+        self.ligne.zeroize();
+        self.col = 0;
+    }
+
+    /// Une séquence CSI, introducteur déjà lu : paramètres, intermédiaires,
+    /// finale. Seuls l'effacement de ligne et les déplacements horizontaux
+    /// changent la ligne ; le reste (couleurs, modes privés) est retiré.
+    fn csi(&mut self, it: &mut Curseur<'_>) {
+        let mut prive = false;
+        let mut n: Option<usize> = None;
+        let mut autre_parametre = false;
+        // Tous les paramètres, pour SGR (au plus `PARAMETRES_SGR`) ; une
+        // forme à deux-points ou un intermédiaire la fait ignorer.
+        let mut params = [0u16; PARAMETRES_SGR];
+        let mut nb = 0usize;
+        let mut sgr_lisible = true;
+        let finale = loop {
+            let Some(c) = it.voir() else {
+                return;
+            };
+            if c.is_ascii_digit() {
+                if nb == 0 {
+                    nb = 1;
+                }
+                if let Some(p) = params.get_mut(nb - 1) {
+                    *p = p.saturating_mul(10).saturating_add(c as u16 - '0' as u16);
+                }
+            }
+            match c {
+                '0'..='9' if !autre_parametre => {
+                    it.prendre();
+                    let chiffre = c as usize - '0' as usize;
+                    n = Some(
+                        n.unwrap_or(0)
+                            .saturating_mul(10)
+                            .saturating_add(chiffre)
+                            .min(COLONNE_MAX),
+                    );
+                }
+                '0'..='9' => {
+                    it.prendre();
+                }
+                ':' | '\x20'..='\x2f' => {
+                    it.prendre();
+                    sgr_lisible = false;
+                }
+                ';' => {
+                    it.prendre();
+                    autre_parametre = true;
+                    // `;` sans chiffre avant lui : un paramètre vide, 0.
+                    nb = (nb.max(1) + 1).min(PARAMETRES_SGR + 1);
+                    if nb > PARAMETRES_SGR {
+                        sgr_lisible = false;
+                    }
+                }
+                '<' | '=' | '>' | '?' => {
+                    it.prendre();
+                    prive = true;
+                }
+                '\x40'..='\x7e' => {
+                    it.prendre();
+                    break c;
+                }
+                // Séquence interrompue : le caractère est traité à part.
+                _ => return,
+            }
+        };
+        if prive {
+            self.mode_prive(finale, n);
+            return;
+        }
+        match finale {
+            'm' if sgr_lisible => self.style.sgr(&params[..nb.min(PARAMETRES_SGR)]),
+            'H' | 'f'
+                if self.curseur_cache
+                    && self.clavier_appli
+                    && self.resumer_applis
+                    && n.unwrap_or(1) <= 1 =>
+            {
+                self.dessin = true;
+                self.appli_vue = true;
+            }
+            // Le curseur en tête d'une ligne : ConPTY (serveur Windows) passe
+            // ainsi à la ligne au lieu d'écrire CR LF, et la dernière ligne
+            // d'une sortie, suivie de l'invite placée par `CSI l;1 H`, serait
+            // écartée comme invite. La ligne en cours est close.
+            // Au rendu d'une étape seulement : la recherche d'un écho garde
+            // ses clôtures d'avant (fermé par défaut).
+            'H' | 'f' if self.resumer_applis && (nb < 2 || params[1] <= 1) => {
+                if self.ligne.iter().any(|c| !c.is_whitespace()) {
+                    self.saut();
+                }
+                self.col = 0;
+            }
+            'K' => match n.unwrap_or(0) {
+                0 => {
+                    self.ligne.truncate(self.col);
+                    self.styles.truncate(self.col);
+                }
+                1 => {
+                    let jusqu_a = (self.col + 1).min(self.ligne.len());
+                    self.ligne[..jusqu_a].fill(' ');
+                    self.styles[..jusqu_a].fill(Style::default());
+                }
+                2 => {
+                    self.ligne.zeroize();
+                    vider_styles(&mut self.styles);
+                }
+                _ => {}
+            },
+            'C' => self.col = (self.col + n.unwrap_or(1).max(1)).min(COLONNE_MAX),
+            'D' => self.col = self.col.saturating_sub(n.unwrap_or(1).max(1)),
+            'G' => self.col = n.unwrap_or(1).max(1) - 1,
+            _ => {}
+        }
+    }
+
+    /// Un mode privé posé (`CSI ? n h`) ou retiré (`l`) : écran alterné,
+    /// curseur caché, clavier en mode application.
+    fn mode_prive(&mut self, finale: char, n: Option<usize>) {
+        if !matches!(finale, 'h' | 'l') {
+            return;
+        }
+        let pose = finale == 'h';
+        match n {
+            Some(47 | 1047 | 1049) => {
+                self.alterne = pose;
+                self.appli_vue |= pose && self.resumer_applis;
+            }
+            Some(25) => self.curseur_cache = !pose,
+            Some(1) => self.clavier_appli = pose,
+            _ => {}
+        }
+    }
+
+    /// Une chaîne OSC : seules celles de l'intégration du shell (133)
+    /// changent quelque chose, et seulement au rendu d'une étape. `C` : la
+    /// commande part, la sortie commence ici (ce qui précède est le redessin
+    /// de la ligne par le shell). `D`, `A` ou `B` : elle est finie. Rend
+    /// vrai pour un marqueur 133 pris en compte.
+    fn osc(&mut self, contenu: &str) -> bool {
+        if !self.osc133 {
+            return false;
+        }
+        let Some(genre) = contenu.strip_prefix("133;").and_then(|r| r.chars().next()) else {
+            return false;
+        };
+        match genre {
+            'C' if !self.c_vu => {
+                self.lignes.zeroize();
+                self.ligne.zeroize();
+                self.lignes_styles.clear();
+                vider_styles(&mut self.styles);
+                self.col = 0;
+                self.c_vu = true;
+                self.attend_c = false;
+            }
+            'A' | 'B' | 'D' if !self.attend_c => self.arrete = true,
+            _ => {}
+        }
+        true
+    }
+
+    /// Les lignes rendues. Sans marqueur de fin, la dernière ligne
+    /// inachevée est l'invite suivante (et l'écho de la commande suivante) :
+    /// écartée. Avec, elle est la fin de la sortie (`printf` sans retour à
+    /// la ligne). Lignes vides de début et de fin retirées.
+    fn finir(mut self) -> (Vec<String>, Vec<Vec<Style>>) {
+        if self.arrete && self.ligne.iter().any(|c| !c.is_whitespace()) {
+            self.saut();
+        }
+        let mut lignes = std::mem::take(&mut self.lignes);
+        let mut styles = std::mem::take(&mut self.lignes_styles);
+        while lignes.last().is_some_and(String::is_empty) {
+            lignes.pop();
+            styles.pop();
+        }
+        let vides = lignes.iter().take_while(|l| l.is_empty()).count();
+        lignes.drain(..vides);
+        styles.drain(..vides.min(styles.len()));
+        (lignes, styles)
+    }
+}

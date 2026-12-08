@@ -1,0 +1,156 @@
+[package]
+name = "avash"
+# Métadonnées héritées de l'espace de travail : un seul numéro de version à
+# changer pour une publication.
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+# Application, pas bibliothèque : rien n'est publié sur crates.io. Le dire
+# empêche une publication par mégarde, et lève l'avertissement de cargo-deny
+# sur la dépendance de chemin interne.
+publish = false
+description = "Avash, native SSH/RDP connection manager. Light, fast, secure, multi-platform."
+license.workspace = true
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+# RSA est pris en charge (clés d'hôte RSA, clés id_rsa) : sans la
+# fonctionnalité `rsa`, la connexion échoue sur un opaque « Wrong server
+# signature ». Ne pas redescendre russh sous la 0.65.2 : les versions inférieures
+# tirent un `rsa` visé par RUSTSEC-2023-0071 (attaque Marvin, canal temporel).
+# `ring` plutôt que `aws-lc-rs` (le défaut) : même fonctionnement, 2 Mo de
+# moins sur le binaire final.
+russh = { version = "0.65", default-features = false, features = [
+    "flate2",
+    "ring",
+    "rsa",
+] }
+russh-sftp = "4"
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "2.2", default-features = false, features = ["serialize", "deserialize"] }
+# Enregistrements asciicast : une ligne JSON par événement.
+serde_json = "1"
+dirs = "7"
+anyhow = "1"
+whoami = "2"
+rand = "0.10"
+keyring = "4"
+# Port série : sans libudev, l'énumération lit /dev (ttyS*, ttyUSB*, ttyACM*),
+# et la construction n'a pas besoin de libudev-dev.
+serialport = { version = "4", default-features = false }
+
+# join_all : le téléchargement SFTP lit en bandes parallèles, dont le nombre
+# dépend de la taille du fichier ; tokio::join! ne prend qu'un nombre fixe de
+# futures. `futures` est déjà dans l'arbre (russh en dépend).
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+
+# Journal du cœur : ce qui ne remonte pas comme une erreur mais ne doit pas
+# être avalé en silence (clé publique illisible, carte de reprise non écrite).
+# Le cœur ne fait qu'émettre ; l'abonné qui écrit le journal est posé par
+# l'interface. Sans ses macros procédurales : `tracing` 0.1 est déjà dans
+# l'arbre, et `std` suffit à `warn!`.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+# Effacement des mots de passe à leur libération (`Zeroizing<String>`), au lieu
+# d'octets qui restent dans le tas jusqu'à réutilisation, donc dans un vidage
+# mémoire. Déjà dans l'arbre (russh, ssh-key).
+zeroize = "1.7"
+# Marqueurs `@revoked`/`@cert-authority` sur un `known_hosts` haché
+# (`|1|sel|condensat`, HMAC-SHA1 du nom) : mêmes versions que russh, qui s'en
+# sert déjà pour les clés, donc rien de neuf à compiler.
+hmac = "0.13"
+sha1 = "0.11"
+data-encoding = "2"
+# Journal de session (`journal`) : chaque lot d'événements est chiffré et
+# authentifié par AES-256-GCM sous une clé de fichier, elle-même enveloppée par
+# la clé maîtresse, et chaîné au précédent par SHA-256. Les deux sont déjà
+# dans l'arbre aux mêmes versions (`aes-gcm` par pkcs8/russh, `sha2` 0.11 par
+# tauri-codegen) : rien de neuf à auditer.
+# `zeroize` efface le calendrier de clé AES à la libération du chiffreur.
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+sha2 = { version = "0.11.1", default-features = false }
+# Clés du journal sous phrase de passe (`keys.avk`, export de la clé) :
+# Argon2id dérive de la phrase la clé AES-256-GCM qui chiffre le jeu de clés.
+# Déjà dans l'arbre à la même version (ssh-key, pour les clés privées OpenSSH
+# chiffrées) : rien de neuf à compiler ni à auditer.
+# Sans `password-hash` (chaînes PHC inutiles ici) ; `zeroize`, déjà dans
+# l'arbre, efface les 64 Mio de blocs mémoire à la fin de chaque dérivation.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+# Export asciicast avec les frappes et export d'audit du journal : une archive
+# zip chiffrée en AES-256 (WinZip AE-2), lisible sans Avash (7-Zip, PeaZip,
+# file-roller). Déjà dans l'arbre à la même version (le greffon de mise à
+# jour sous Windows), et ses briques de chiffrement aussi (`aes`, `hmac`,
+# `pbkdf2`, `sha1` par russh et ssh-key). Sans ses fonctionnalités par
+# défaut : ni bzip2, ni zstd, ni lzma, ni zopfli, ni `time` ; seulement
+# `aes-crypto` et deflate par flate2. `deflate-flate2` et non
+# `deflate-flate2-zlib-rs` : sans choix de moteur, flate2 garde celui que
+# russh lui demande déjà (`miniz_oxide`), au lieu de faire passer la
+# compression des sessions SSH sur `zlib-rs` sous Linux et macOS. Si russh
+# cessait de le demander, la compilation échouerait (flate2 sans moteur),
+# elle ne changerait pas de moteur en silence.
+# Plancher 9.8.1 : version éprouvée, une version toute neuve ne s'adopte
+# qu'après un délai.
+zip = { version = "9.8.1", default-features = false, features = ["aes-crypto", "deflate-flate2"] }
+# Délai d'acquittement TCP des sessions (`TCP_USER_TIMEOUT`) : la
+# bibliothèque standard et tokio n'exposent pas l'option. Déjà dans l'arbre
+# (tokio, mio), même version : rien de neuf à compiler. `all` porte les
+# options propres à Linux.
+socket2 = { version = "0.6", features = ["all"] }
+# Seulement pour le serveur SSH de test (`outils-de-test`).
+bytes = { version = "1.12.1", optional = true }
+
+[features]
+# Serveur SSH+SFTP en mémoire et aides de test (`avash::testutil`), partagés
+# avec les tests d'`avash-ui`. Jamais dans un binaire publié : seules les
+# `[dev-dependencies]` la posent (auto-dépendance ci-dessous, et celle
+# d'`avash-ui`).
+outils-de-test = ["dep:bytes"]
+
+# Pageant (agent SSH de PuTTY) : russh l'utilise déjà pour l'auth
+# (`connect_pageant`) et le tire donc dans l'arbre sous Windows. On le prend en
+# dépendance directe pour ouvrir son transport BRUT (`PageantStream`) et relayer
+# la redirection d'agent d'une copie directe d'hôte à hôte : l'`AgentClient` de
+# russh (couche protocole) n'expose pas ce flux. Cible Windows seulement : nul
+# effet sur les autres plateformes.
+[target.'cfg(windows)'.dependencies]
+pageant = "0.2.5"
+# `TCP_MAXRT` sur la socket d'une session, que socket2 n'expose pas.
+# Même version que celle que socket2 tire déjà sous Windows. `Win32_System_Time`
+# (et `Win32_Foundation`, qui porte `SYSTEMTIME`) : le décalage horaire local du
+# journal de session (`journal::decalage_local_minutes`), sans crate de dates.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_System_Time",
+] }
+# Le trousseau Windows range ses identifiants en persistance « Enterprise »
+# (itinérante) si on ne lui dit rien ; `keyring` n'expose ni les modificateurs
+# ni la recherche, son cœur si. Même version
+# que celle que `keyring` tire déjà : rien de nouveau dans le graphe.
+keyring-core = "1.1"
+
+[dev-dependencies]
+# Auto-dépendance : les tests d'intégration (`tests/integration.rs`) et les
+# tests unitaires reçoivent ainsi la fonctionnalité `outils-de-test`, donc le
+# serveur SSH+SFTP en mémoire, sans `required-features` sur la cible de test
+# (qui ferait disparaître ces tests en silence d'un `cargo test -p avash`).
+# Le résolveur 2 de l'espace de travail ne l'unifie qu'aux constructions de
+# développement : un binaire publié ne la voit jamais.
+avash = { path = ".", features = ["outils-de-test"] }
+# Pas de `log` : le journal du cœur passe par `tracing`.
+
+# Un pseudo-terminal pour éprouver la session série sans matériel, et un tube
+# nommé pour les tests de `known_hosts` : les fonctions `posix_openpt`,
+# `ptsname_r` et `mkfifo` de `nix` remplacent les blocs `unsafe` de FFI libc
+# que les tests portaient. Même version que celle de l'interface : aucune
+# nouvelle copie dans l'arbre.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", default-features = false, features = ["term", "fs"] }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "config_ssh"
+harness = false
