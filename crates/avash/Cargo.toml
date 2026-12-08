@@ -119,7 +119,7 @@ pageant = "0.2.5"
 # Même version que celle que socket2 tire déjà sous Windows. `Win32_System_Time`
 # (et `Win32_Foundation`, qui porte `SYSTEMTIME`) : le décalage horaire local du
 # journal de session (`journal::decalage_local_minutes`), sans crate de dates.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_System_Time",
