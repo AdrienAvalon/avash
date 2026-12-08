@@ -86,8 +86,10 @@ describe("RDP : fichiers par le presse-papiers", () => {
         await new Promise((r) => setTimeout(r, 50));
       }
     };
-    mkdirSync(recuParLePoste, { recursive: true });
-    mkdirSync(choisiParLaPage, { recursive: true });
+    // En 0700, comme l'application : avec un umask 002 (groupe privé, Ubuntu)
+    // le dossier serait inscriptible par le groupe, et la réception refusée.
+    mkdirSync(recuParLePoste, { recursive: true, mode: 0o700 });
+    mkdirSync(choisiParLaPage, { recursive: true, mode: 0o700 });
     const [wsPort, token] = await new Promise((ok, ko) => {
       const t = setTimeout(() => ko(new Error("le sidecar n'a rien annoncé")), 15000);
       const guetter = setInterval(() => {

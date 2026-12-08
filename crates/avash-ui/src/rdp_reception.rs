@@ -454,7 +454,7 @@ mod tests {
         let maison =
             std::env::temp_dir().join(format!("avash-reception-maison-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&maison);
-        std::fs::create_dir_all(maison.join(".config")).unwrap();
+        super::creer_prive(&maison.join(".config"), true).unwrap();
         std::fs::write(
             maison.join(".config").join("user-dirs.dirs"),
             "XDG_DOWNLOAD_DIR=\"$HOME/\"\n",
@@ -520,7 +520,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("avash-reception-partage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("Avash")).unwrap();
+        super::creer_prive(&base.join("Avash"), true).unwrap();
         for mode in [0o777, 0o770, 0o702] {
             std::fs::set_permissions(base.join("Avash"), std::fs::Permissions::from_mode(mode))
                 .unwrap();
@@ -645,8 +645,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&racine);
         let ouvert = racine.join("ouvert");
         let sain = racine.join("sain");
-        std::fs::create_dir_all(&ouvert).unwrap();
-        std::fs::create_dir_all(&sain).unwrap();
+        super::creer_prive(&ouvert, true).unwrap();
+        super::creer_prive(&sain, true).unwrap();
         std::fs::set_permissions(&ouvert, std::fs::Permissions::from_mode(0o777)).unwrap();
         std::os::unix::fs::symlink(&ouvert, racine.join("vers-ouvert")).unwrap();
         std::os::unix::fs::symlink(&sain, racine.join("vers-sain")).unwrap();
