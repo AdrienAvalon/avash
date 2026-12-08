@@ -26,7 +26,7 @@ makedepends=('cargo' 'nodejs' 'npm' 'pkgconf')
 # Rust fait son propre LTO.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums=('806a159c68b08f65d9e996cecae9532f01814f4984cc45a2d3c6346d42489fe6')
 
 prepare() {
   cd "$pkgname-$pkgver"

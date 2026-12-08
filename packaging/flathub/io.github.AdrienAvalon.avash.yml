@@ -130,7 +130,7 @@ modules:
         tag: v0.20.0
         # Le commit du tag, posé à la publication (RELEASE.md, section 8) ;
         # entre guillemets, sinon YAML peut le lire comme un nombre.
-        commit: "0000000000000000000000000000000000000000"
+        commit: "8258fb1bbabf471b832c7180b02942aa212b1227"
       - cargo-sources.json
       - cargo-sources-rdp.json
       - node-sources.json

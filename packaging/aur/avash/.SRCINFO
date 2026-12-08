@@ -19,6 +19,6 @@ pkgbase = avash
 	optdepends = putty: conversion des clés .ppk lors de l import PuTTY
 	options = !lto
 	source = avash-0.20.0.tar.gz::https://github.com/AdrienAvalon/avash/archive/refs/tags/v0.20.0.tar.gz
-	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+	sha256sums = 806a159c68b08f65d9e996cecae9532f01814f4984cc45a2d3c6346d42489fe6
 
 pkgname = avash

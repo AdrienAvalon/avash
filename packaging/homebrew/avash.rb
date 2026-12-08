@@ -4,7 +4,7 @@
 # `brew bump-cask-pr`.
 cask "avash" do
   version "0.20.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "0d3ff871f19efdaf360bf6e68978d59fdc40fb181bf977687128ea616779fad8"
 
   url "https://github.com/AdrienAvalon/avash/releases/download/v#{version}/Avash_#{version}_aarch64.dmg",
       verified: "github.com/AdrienAvalon/avash/"
