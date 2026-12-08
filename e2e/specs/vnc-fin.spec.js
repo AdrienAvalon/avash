@@ -21,7 +21,10 @@ async function connecterVnc() {
 }
 
 describe("VNC : fin de session voulue", () => {
-  before(async () => {
+  before(async function () {
+    // Sous Windows, un processus tué avec des données non lues réinitialise
+    // ses connexions (RST) : la fermeture propre ne s'y simule pas ainsi.
+    if (process.platform === "win32") this.skip();
     srv = startVncServer(VNC_PORT, (ligne) => { journal += ligne; });
     await waitForPort(VNC_PORT);
   });

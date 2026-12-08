@@ -1,10 +1,15 @@
+// @vitest-environment jsdom
 // Ce que le terminal écrit à la fin d'une session.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import { texteFinSession } from "./fin-session";
+import { setLangue } from "./i18n";
 
 const ROUGE = "\x1b[31m";
 
 describe("fin de session dans le terminal", () => {
+  // Les gestes sont traduits : sans langue fixée, celle du système décide.
+  beforeAll(() => setLangue("fr"));
+
   it("une fin normale s'écrit atténuée, sans rouge", () => {
     const texte = texteFinSession("Session terminée", [], false);
     expect(texte).not.toContain(ROUGE);
