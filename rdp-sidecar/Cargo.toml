@@ -135,7 +135,7 @@ ironrdp-svc = { path = "vendor/ironrdp-svc" }
 
 [target.'cfg(windows)'.dependencies]
 # Espace libre du volume partagé (redirection de lecteur).
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 # Le runtime Visual C++ lié statiquement sous Windows (build.rs), comme
 # tauri-build le fait pour avash.exe : sinon avash-rdp.exe importe
