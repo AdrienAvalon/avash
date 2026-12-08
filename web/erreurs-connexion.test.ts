@@ -91,6 +91,8 @@ describe("expliquerBureau", () => {
     expect(fin("The idle session limit timer on the server has elapsed")).toBe(tTexte("bureau-echec-inactivite"));
     expect(fin("The active session limit timer on the server has elapsed")).toBe(tTexte("bureau-echec-duree-limite"));
     expect(fin("Another user connected to the server, forcing the disconnection of the current connection")).toBe(tTexte("bureau-echec-autre-connexion"));
+    // xrdp dont le bureau ne démarre pas : ultimatum MCS, sans ErrorInfo.
+    expect(expliquerBureau("Error: [decode error] decode error\n\nCaused by:\n    [decode_send_data_indication] other (received disconnect provider ultimatum)")?.resume).toBe(tTexte("bureau-echec-ultimatum"));
   });
 
   it("dit en clair un port fermé, un hôte injoignable et un nom introuvable", () => {

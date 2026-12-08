@@ -95,6 +95,8 @@ const STATUTS_BUREAU: readonly (readonly [RegExp, string])[] = [
   [/idle session limit timer/, "inactivite"],
   [/active session limit timer/, "duree-limite"],
   [/Another user connected to the server/, "autre-connexion"],
+  // Ultimatum MCS sans ErrorInfo : le serveur ferme sans dire pourquoi.
+  [/disconnect provider ultimatum/, "ultimatum"],
 ];
 
 /**
