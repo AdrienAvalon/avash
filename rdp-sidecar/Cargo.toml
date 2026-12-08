@@ -64,7 +64,7 @@ sha2 = "0.11"
 # ne servent qu'à ce mode dégradé, jamais ailleurs.
 md-5 = "0.11"
 sha1 = "0.11"
-num-bigint = "0.4"
+num-bigint = "0.5"
 # Les clés de session, l'aléa client et la table RC4 de ce même mode sont
 # effacés de la mémoire à la libération. Déjà dans l'arbre, par rustls et sspi.
 zeroize = { version = "1", features = ["derive"] }
