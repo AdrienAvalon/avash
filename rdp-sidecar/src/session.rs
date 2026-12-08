@@ -10,7 +10,7 @@ use crate::fichiers::{self, Offre, Reception};
 use crate::presse_papiers::{ClipBackend, ClipReq, LocalClip};
 use crate::reactivation::{dessin_precoce, Differees};
 use crate::son::{Son, SonBackend};
-use crate::trames::{nouvelle_taille, TamponTrames, REPRISE, SECURITE_STANDARD};
+use crate::trames::{nouvelle_taille, TamponTrames, FIN_VOLONTAIRE, REPRISE, SECURITE_STANDARD};
 use crate::verrou::Verrou as _;
 use crate::{egfx, magnetoscope};
 use anyhow::{Context, Result};
@@ -921,6 +921,11 @@ pub async fn executer(
                             // (`suivre_diagnostic`) l'affiche dans l'incrustation
                             // « Connexion RDP fermée ».
                             eprintln!("{}", motif_terminaison(&raison));
+                            // Une fin voulue par l'utilisateur n'est pas une
+                            // erreur : l'interface ne l'affiche pas comme telle.
+                            if fin_volontaire(&raison) {
+                                sink.send(Message::Binary(vec![FIN_VOLONTAIRE].into())).await.ok();
+                            }
                             return Ok(Suite::Fini);
                         }
                         ActiveStageOutput::Redirection(r) => return Ok(Suite::Rediriger(r)),
@@ -1084,6 +1089,69 @@ fn motif_terminaison(raison: &GracefulDisconnectReason) -> String {
         GracefulDisconnectReason::Other(description) => description.clone(),
     };
     format!("Le serveur a mis fin à la session : {cause}")
+}
+
+/// La session s'arrête-t-elle parce que l'utilisateur l'a quittée lui-même ?
+///
+/// Windows dit pourquoi par un `ErrorInfo` (MS-RDPBCGR 2.2.5.1.1) : fermeture
+/// de session (`ERRINFO_LOGOFF_BY_USER`) ou « Déconnecter » du menu Démarrer
+/// (`ERRINFO_RPC_INITIATED_DISCONNECT_BYUSER`). Le vendor n'en garde que la
+/// description : on la compare à celle des codes retenus. Un ultimatum MCS
+/// « demandé par l'utilisateur » compte aussi. Tout le reste (limite
+/// d'inactivité, éviction par un administrateur, autre ouverture de session,
+/// arrêt du serveur) reste une fin imprévue, dite à l'utilisateur.
+fn fin_volontaire(raison: &GracefulDisconnectReason) -> bool {
+    use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+    match raison {
+        GracefulDisconnectReason::UserInitiated => true,
+        GracefulDisconnectReason::ServerInitiated => false,
+        GracefulDisconnectReason::Other(description) => [
+            ProtocolIndependentCode::LogoffByUser,
+            ProtocolIndependentCode::RpcInitiatedDisconnectByuser,
+        ]
+        .into_iter()
+        .any(|code| *description == ErrorInfo::ProtocolIndependentCode(code).description()),
+    }
+}
+
+#[cfg(test)]
+mod tests_fin_volontaire {
+    use super::fin_volontaire;
+    use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+    use ironrdp::session::GracefulDisconnectReason;
+
+    fn par_code(code: ProtocolIndependentCode) -> GracefulDisconnectReason {
+        GracefulDisconnectReason::Other(ErrorInfo::ProtocolIndependentCode(code).description())
+    }
+
+    #[test]
+    fn fermer_sa_session_ou_se_deconnecter_est_une_fin_volontaire() {
+        assert!(fin_volontaire(&par_code(
+            ProtocolIndependentCode::LogoffByUser
+        )));
+        assert!(fin_volontaire(&par_code(
+            ProtocolIndependentCode::RpcInitiatedDisconnectByuser
+        )));
+        assert!(fin_volontaire(&GracefulDisconnectReason::UserInitiated));
+    }
+
+    #[test]
+    fn une_fin_imposee_par_le_serveur_reste_imprevue() {
+        for code in [
+            ProtocolIndependentCode::IdleTimeout,
+            ProtocolIndependentCode::LogonTimeout,
+            ProtocolIndependentCode::RpcInitiatedDisconnect,
+            ProtocolIndependentCode::RpcInitiatedLogoff,
+            ProtocolIndependentCode::DisconnectedByOtherconnection,
+            ProtocolIndependentCode::ServerDeniedConnection,
+        ] {
+            assert!(!fin_volontaire(&par_code(code)), "{code:?}");
+        }
+        assert!(!fin_volontaire(&GracefulDisconnectReason::ServerInitiated));
+        assert!(!fin_volontaire(&GracefulDisconnectReason::Other(
+            String::new()
+        )));
+    }
 }
 
 #[cfg(test)]

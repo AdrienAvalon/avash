@@ -22,7 +22,7 @@
 
 use crate::acces_local::{etablir_poste, Poste};
 use crate::args::{taille_sure, Args};
-use crate::trames::{ajouter_rect, nouvelle_taille, TamponTrames};
+use crate::trames::{ajouter_rect, nouvelle_taille, TamponTrames, FIN_VOLONTAIRE};
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use ironrdp::graphics::image_processing::PixelFormat;
@@ -477,7 +477,13 @@ pub async fn executer(args: &Args) -> Result<()> {
             }
             ev = evenements.recv() => {
                 let Some(premier) = ev else {
-                    anyhow::bail!("Le serveur a fermé la connexion.");
+                    // La file se ferme sur une fin de flux propre : la session
+                    // distante a pris fin (fermeture de session, arrêt du
+                    // serveur VNC). Une erreur de lecture arrive, elle, en
+                    // `VncEvent::Error`.
+                    eprintln!("Le serveur a fermé la session.");
+                    sink.send(Message::Binary(vec![FIN_VOLONTAIRE].into())).await.ok();
+                    break;
                 };
                 // Tout ce qui attend déjà part dans la même trame.
                 let mut lot = vec![premier];

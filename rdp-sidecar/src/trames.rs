@@ -21,6 +21,12 @@ pub(crate) const REPRISE: u8 = 23;
 /// Suit le `[1] CONNECTED` de chaque tour concerné.
 pub(crate) const SECURITE_STANDARD: u8 = 24;
 
+/// `[25]` FIN VOLONTAIRE, du processus vers l'interface, sans charge : la
+/// session s'arrête parce que l'utilisateur l'a quittée lui-même (fermeture de
+/// session ou déconnexion côté RDP, fermeture propre du flux côté VNC). Précède
+/// la fermeture du WebSocket ; l'interface n'affiche alors aucune erreur.
+pub(crate) const FIN_VOLONTAIRE: u8 = 25;
+
 /// Nouvelle taille d'écran annoncée par le serveur : ne remplace l'image que si
 /// la taille change vraiment, et dit s'il faut l'annoncer à l'interface.
 ///

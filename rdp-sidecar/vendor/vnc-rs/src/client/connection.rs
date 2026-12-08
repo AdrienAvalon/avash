@@ -609,6 +609,10 @@ where
 {
     let mut buffer = [0; 65535];
     let mut pending = 0;
+    // Ce que le décodeur reçoit en fin de boucle : une fin de flux propre, ou
+    // l'erreur de lecture qui a coupé la connexion, pour qu'il ne prenne pas
+    // une coupure pour une fermeture voulue par le serveur.
+    let mut fin = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
 
     // main traffic loop
     loop {
@@ -641,20 +645,25 @@ where
                     }
                     Err(e) => {
                         error!("{}", e.to_string());
+                        fin = e;
                         break;
                     }
                 }
             }
             Some(msg) = input_ch.recv() => {
-                msg.write(&mut stream).await?;
+                if let Err(e) = msg.write(&mut stream).await {
+                    fin = match e {
+                        VncError::IoError(e) => e,
+                        autre => std::io::Error::other(autre.to_string()),
+                    };
+                    break;
+                }
             }
         }
     }
 
     // notify the decoding thread
-    let _ = conn_ch
-        .send(Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)))
-        .await;
+    let _ = conn_ch.send(Err(fin)).await;
 
     Ok(())
 }

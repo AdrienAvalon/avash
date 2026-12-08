@@ -414,7 +414,7 @@ Copie de `vnc-rs` 0.5.3 (client RFB : poignée de main, authentification VNC
 classique, ZRLE, Tight, Raw, CopyRect), qui sert la session VNC d'Avash
 (`src/vnc.rs`). Les dépendances de développement (`minifb`, qui tire X11) et
 le profil de compilation, ignoré hors racine, sont retirés du `Cargo.toml`.
-Quatre familles de changements, chacune avec son test dans
+Cinq familles de changements, chacune avec son test dans
 `src/client/tests_hostiles.rs` (un serveur entier scénarisé dans un tampon) :
 
 - **Ce qu'un serveur fait allouer.** Chaque longueur lue sur le fil (ZRLE,
@@ -449,6 +449,12 @@ Quatre familles de changements, chacune avec son test dans
   sidecar en lecture jusqu'au délai de connexion (25 s), à empiler en mémoire
   tout ce qu'il y déversait. `auth::lire_raison` s'en tient désormais à la
   longueur annoncée, bornée à 1024 octets, et une fin de flux y reste un refus.
+- **Fin propre ou coupure.** Une erreur de lecture ou d'écriture sur le flux
+  (connexion réinitialisée) parvenait au décodeur comme une fin de flux, que
+  rien ne distinguait d'une fermeture voulue par le serveur. La boucle réseau
+  (`connection.rs`) lui transmet désormais l'erreur elle-même :
+  elle sort en `VncEvent::Error`, et seule une vraie fin de flux ferme la file
+  sans erreur. Le sidecar s'en sert pour taire une fin de session voulue.
 
 Et un détail de protocole : le texte du presse-papiers voyage en Latin-1
 (RFC 6143, 7.5.6), un octet par caractère, mais beaucoup de serveurs y mettent

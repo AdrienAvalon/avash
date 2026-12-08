@@ -904,3 +904,113 @@ async fn un_collage_demesure_est_ecarte_sans_couper_la_session() {
     let ecrit = ecrit.await.unwrap();
     assert_eq!(texte_coupe_ecrit(&ecrit).as_deref(), Some(&b"ok"[..]));
 }
+
+/// Un serveur qui dit son script puis ferme proprement son côté du flux, en
+/// continuant de lire ce que le client écrit : une fin de session distante.
+fn serveur_qui_ferme_proprement(script: Vec<u8>) -> DuplexStream {
+    let (client, mut serveur) = duplex(1 << 16);
+    tokio::spawn(async move {
+        serveur.write_all(&script).await.unwrap();
+        serveur.shutdown().await.unwrap();
+        let mut recu = Vec::new();
+        let _ = tokio::io::AsyncReadExt::read_to_end(&mut serveur, &mut recu).await;
+    });
+    client
+}
+
+/// Le côté client d'un flux dont la fin arrive en coupure (`ConnectionReset`)
+/// au lieu d'une fin propre.
+struct FluxCoupe(DuplexStream);
+
+impl tokio::io::AsyncRead for FluxCoupe {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let avant = buf.filled().len();
+        match std::pin::Pin::new(&mut self.0).poll_read(cx, buf) {
+            std::task::Poll::Ready(Ok(()))
+                if buf.filled().len() == avant && buf.remaining() > 0 =>
+            {
+                std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+            }
+            autre => autre,
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for FluxCoupe {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// Les événements jusqu'à la fermeture de la file ; `Some(message)` si une
+/// erreur est passée avant.
+async fn erreur_avant_la_fin(
+    evenements: &mut tokio::sync::mpsc::Receiver<VncEvent>,
+) -> Option<String> {
+    let mut erreur = None;
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), evenements.recv()).await {
+            Ok(Some(VncEvent::Error(m))) => erreur = Some(m),
+            Ok(Some(_)) => {}
+            Ok(None) => return erreur,
+            Err(_) => panic!("la file des événements ne s'est pas fermée"),
+        }
+    }
+}
+
+/// Une fermeture propre du serveur (fin de la session distante) ferme la file
+/// sans erreur : l'appelant la distingue d'une coupure.
+#[tokio::test]
+async fn une_fin_de_flux_propre_ferme_la_file_sans_erreur() {
+    let flux = serveur_qui_ferme_proprement(script_sans_auth(4, 4));
+    let client = connecteur(flux)
+        .try_start()
+        .await
+        .unwrap()
+        .finish()
+        .unwrap();
+    let mut evenements = client.take_events().await.expect("file des événements");
+    assert_eq!(erreur_avant_la_fin(&mut evenements).await, None);
+}
+
+/// Une erreur de lecture (connexion réinitialisée) passait pour une fin de
+/// flux propre : elle arrive maintenant en erreur avant la fermeture de la file.
+#[tokio::test]
+async fn une_coupure_de_la_connexion_arrive_en_erreur() {
+    let flux = FluxCoupe(serveur_qui_ferme_proprement(script_sans_auth(4, 4)));
+    let client = VncConnector::new(flux)
+        .set_auth_method(async { Ok("secret".to_owned()) })
+        .add_encoding(VncEncoding::Raw)
+        .set_pixel_format(PixelFormat::rgba())
+        .build()
+        .unwrap()
+        .try_start()
+        .await
+        .unwrap()
+        .finish()
+        .unwrap();
+    let mut evenements = client.take_events().await.expect("file des événements");
+    assert!(erreur_avant_la_fin(&mut evenements).await.is_some());
+}

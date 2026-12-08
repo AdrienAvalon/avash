@@ -18,6 +18,8 @@
 //!                       [1] suivant
 //!                     · [24]=SÉCURITÉ STANDARD (sans charge) : la session est
 //!                       chiffrée en RC4, serveur non authentifié
+//!                     · [25]=FIN VOLONTAIRE (sans charge) : l'utilisateur a
+//!                       quitté la session lui-même ; précède la fermeture
 //!                     ([3]=ERROR est réservé et géré côté front, mais nous ne
 //!                      l'émettons pas : un échec avant connexion sort sur
 //!                      stderr, un échec en session ferme le WebSocket et le
