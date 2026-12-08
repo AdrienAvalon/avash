@@ -12,7 +12,7 @@ use super::*;
 use crate::journal_session::{self, JournalOnglet, JournalSessions};
 use avash::journal::cles;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Manager as _;
 use zeroize::Zeroizing;
 
@@ -35,7 +35,14 @@ fn racine(g: &HomeGuard) -> PathBuf {
 }
 
 fn demarrer(dir: &Path) -> AppDeTest {
-    let app = app_de_test_avec(JournalSessions::nouveau(Some(dir.to_owned())));
+    // Attentes larges : ces tests portent sur les documents, pas sur les
+    // délais de 3 s, qu'un exécuteur chargé dépasse (onglet alors sans
+    // journal).
+    let app = app_de_test_avec(
+        JournalSessions::nouveau(Some(dir.to_owned()))
+            .avec_attente(Duration::from_secs(60))
+            .avec_attente_creation(Duration::from_secs(60)),
+    );
     app.state::<JournalSessions>()
         .demarrer(app.handle().clone());
     app
