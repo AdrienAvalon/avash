@@ -25,6 +25,9 @@ const FIN_DE_COMMANDE = /\x1b\]133;D/g;
 const LANCEE_PAR_FISH = /\x1b\]133;C;cmdline_url=/;
 /** La fin de l'invite (OSC 133 ; B), que fish 4 écrit. */
 const FIN_D_INVITE = /\x1b\]133;B/;
+/** Le début d'invite de fish 4.0, qui ne la termine jamais par 133 ; B ;
+ *  fish 4.1 et suivants posent click_events et écrivent B. */
+const INVITE_SANS_FIN = /\x1b\]133;A(?![^\x07\x1b]*click_events)/;
 /* eslint-enable no-control-regex */
 
 /** Les invites des shells qui n'annoncent rien, seules sur leur ligne.
@@ -59,9 +62,14 @@ export function estUneInvite(ligne) {
 export function aRenduLaMain(brut) {
   const texte = String(brut);
   const fins = [...texte.matchAll(FIN_DE_COMMANDE)];
-  if (fins.length > 0) {
-    return !LANCEE_PAR_FISH.test(texte) || FIN_D_INVITE.test(texte.slice(fins.at(-1).index));
-  }
   const lignes = lignesDe(texte).filter((l) => l !== "");
+  if (fins.length > 0) {
+    if (!LANCEE_PAR_FISH.test(texte)) return true;
+    const apres = texte.slice(fins.at(-1).index);
+    if (FIN_D_INVITE.test(apres)) return true;
+    // fish 4.0 n'écrit pas 133 ; B et n'interroge pas le terminal : son
+    // invite (133 ; A sans click_events) se reconnaît à sa forme.
+    return INVITE_SANS_FIN.test(apres) && estUneInvite(lignes.at(-1) ?? "");
+  }
   return lignes.length > 1 && estUneInvite(lignes.at(-1));
 }

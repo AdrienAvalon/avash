@@ -115,3 +115,14 @@ test("fish 4 : la commande introuvable, puis la fin annoncée (forme reconstitu�
   assert.ok(aRenduLaMain(sansMarqueurs(frappe + fin)));
   assert.equal(lignesDe(sansMarqueurs(frappe + fin)).filter((l) => l !== "").at(-1), "alice@localhost /v/log [127]>");
 });
+
+test("fish 4.0 : fin annoncée, invite sans marqueur de fin (forme relevée sous Debian 13)", () => {
+  // fish 4.0 écrit 133 ; A, C et D, jamais 133 ; B, et n'interroge pas le
+  // terminal : l'invite dessinée après la fin de commande suffit.
+  const frappe = "echo \x1b[36msalut\x1b[30m\x1b(B\x1b[m\r\x1b[32C\r\n\x1b[30m\x1b(B\x1b[m\x1b]133;C;cmdline_url=echo%20salut\x07\x1b[?2004l\x1b[>4;0m\x1b[=0u\x1b>\x1b]0;echo salut /tmp\x07\x1b[30m\x1b(B\x1b[m\r";
+  const fin = "salut\r\n\x1b]133;D;0\x07\x1b[?25h\x1b[2m⏎\x1b(B\x1b[m      \r⏎ \r\x1b[K\x1b]0;/tmp\x07\x1b[30m\x1b(B\x1b[m";
+  const invite = "\x1b]133;A;special_key=1\x07\x1b[92malice\x1b(B\x1b[m@\x1b(B\x1b[mlocalhost\x1b(B\x1b[m \x1b[32m/tmp\x1b(B\x1b[m\x1b(B\x1b[m> \x1b[K\r\x1b[22C\x1b[?2004h";
+  assert.ok(!aRenduLaMain(frappe), "commande lancée, pas encore finie");
+  assert.ok(!aRenduLaMain(frappe + fin), "fin annoncée, invite pas encore dessinée");
+  assert.ok(aRenduLaMain(frappe + fin + invite));
+});
