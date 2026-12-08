@@ -33,6 +33,13 @@ describe("causeEchec", () => {
     expect(causeEchec("Authentification échouée pour root. Le serveur propose encore : publickey.")).toBe("authentification");
   });
 
+  it("explique un mot de passe refusé sans montrer le marqueur interne", () => {
+    const e = expliquerEchec("[AVASH_PASSWORD_REFUSED] Authentification échouée pour root. Le serveur propose encore : password.");
+    expect(e.action).not.toBeNull();
+    expect(e.detail).toContain("Authentification échouée pour root");
+    expect(e.detail).not.toContain("[AVASH_");
+  });
+
   it("ne devine rien d'un message inconnu ni d'un délai déjà expliqué par le cœur", () => {
     expect(causeEchec("srv:22 n'a pas répondu en 10 s (connexion TCP sans réponse : hôte éteint, injoignable, ou pare-feu qui ignore la demande ?).")).toBeNull();
     expect(causeEchec("Répertoire personnel introuvable")).toBeNull();

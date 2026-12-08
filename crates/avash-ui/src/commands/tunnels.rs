@@ -156,9 +156,10 @@ impl Drop for OuvertureEnCours<'_> {
     }
 }
 
-/// Ouvre un tunnel. `password` suit la même convention que `pty_open` : le
-/// marqueur `PASSWORD_REQUIRED` dans l'erreur invite l'interface à le
-/// demander puis à réessayer.
+/// Ouvre un tunnel. `password` suit la même convention que `pty_open` : les
+/// marqueurs `PASSWORD_REQUIRED` (aucun mot de passe) et `PASSWORD_REFUSED`
+/// (mot de passe refusé, le serveur en prend encore un) dans l'erreur invitent
+/// l'interface à le demander puis à réessayer.
 #[tauri::command]
 pub async fn tunnel_start<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -199,7 +200,9 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     let session =
         AvashSession::connect_via(&target.jumps, &target.addr, target.port, &target.auth())
             .await
-            .map_err(|e| e.to_string())?;
+            // `{e:#}` : derrière un rebond, le contexte « Rebond hôte:port »
+            // cacherait sinon le marqueur que l'interface guette.
+            .map_err(|e| format!("{e:#}"))?;
     let tunnel = Tunnel::open(session, def)
         .await
         .map_err(|e| e.to_string())?;

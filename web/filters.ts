@@ -112,6 +112,34 @@ export function isPasswordRequired(errorMessage: string): boolean {
   return errorMessage.includes(PASSWORD_REQUIRED);
 }
 
+/** Le mot de passe essayé (saisi ou mémorisé) a-t-il été refusé par un serveur
+ *  qui en accepte encore un ? Le cœur ne pose ce marqueur que dans ce cas : une
+ *  nouvelle saisie a alors un sens, bornée par l'appelant. */
+function isPasswordRefused(errorMessage: string): boolean {
+  return errorMessage.includes("[AVASH_PASSWORD_REFUSED]");
+}
+
+/**
+ * Ce que dit la boîte de mot de passe quand une connexion le réclame, et si sa
+ * case « mémoriser » arrive cochée. `saisi` : le dernier essai portait un mot
+ * de passe tapé ; sans lui, c'était le trousseau (ou rien).
+ *
+ * Un mot de passe mémorisé refusé (le serveur a changé le sien) laisse place à
+ * la saisie, case cochée : la nouvelle saisie, si elle aboutit, remplace
+ * l'ancienne au trousseau, qui ne resservirait sinon qu'à échouer. `null` :
+ * aucune saisie n'a de sens (le message ne porte aucun des deux marqueurs).
+ */
+export function relanceMotDePasse(
+  errorMessage: string,
+  saisi: boolean,
+): { message: "mdp-refuse-nouvelle-tentative" | "mdp-memorise-refuse" | null; memoriser: boolean } | null {
+  const refuse = isPasswordRefused(errorMessage);
+  if (!refuse && !isPasswordRequired(errorMessage)) return null;
+  if (saisi) return { message: "mdp-refuse-nouvelle-tentative", memoriser: false };
+  if (refuse) return { message: "mdp-memorise-refuse", memoriser: true };
+  return { message: null, memoriser: false };
+}
+
 /**
  * Retire les marqueurs internes `[AVASH_…]` d'un message avant de le montrer.
  *

@@ -1102,8 +1102,9 @@ async fn un_serveur_sans_authentification_ouvre_sans_rien_demander() {
     );
 }
 
-/// Avec un mauvais mot de passe, le message doit dire l'échec, et surtout PAS
-/// porter le marqueur, sans quoi l'interface redemanderait indéfiniment.
+/// Avec un mauvais mot de passe, le message doit dire l'échec, et PAS porter le
+/// marqueur de saisie manquante : un refus a le sien, que l'interface borne à
+/// trois essais.
 #[tokio::test]
 async fn un_mauvais_mot_de_passe_ne_porte_pas_le_marqueur() {
     let port = spawn_test_sshd().await;
@@ -1147,6 +1148,77 @@ async fn le_bon_mot_de_passe_est_accepte() {
     assert!(avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
         .is_ok());
+}
+
+/// Un mot de passe refusé par un serveur qui en accepte encore un porte le
+/// marqueur de refus : l'interface redemande alors la saisie, comme OpenSSH,
+/// au lieu de fermer l'onglet. Vaut aussi pour un mot de passe mémorisé
+/// périmé, essayé d'office.
+#[tokio::test]
+async fn un_mot_de_passe_refuse_porte_le_marqueur_de_refus() {
+    let port = spawn_test_sshd().await;
+    let _home = virtual_home();
+    let mut auth = test_auth();
+    auth.user = "refuse".into();
+    auth.password = Some(avash::secrets::Zeroizing::new("mauvais".into()));
+
+    let Err(e) = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await else {
+        panic!("un mauvais mot de passe doit remonter")
+    };
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with(avash::ssh::PASSWORD_REFUSED),
+        "l'interface ne saura pas redemander le mot de passe : {e}"
+    );
+    assert!(
+        e.contains("Authentification échouée"),
+        "message inattendu : {e}"
+    );
+}
+
+/// Même refus par la conversation PAM (`keyboard-interactive` seul) : le
+/// serveur propose encore cette méthode, une nouvelle saisie a un sens.
+#[tokio::test]
+async fn un_refus_par_pam_porte_le_marqueur_de_refus() {
+    let port = spawn_test_sshd().await;
+    let _home = virtual_home();
+    let auth = avash::ssh::ClientAuth {
+        user: "pam-seul".into(),
+        key_path: None,
+        password: Some(avash::secrets::Zeroizing::new("mauvais".into())),
+    };
+    let Err(e) = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await else {
+        panic!("un mauvais mot de passe doit remonter")
+    };
+    let e = format!("{e:#}");
+    assert!(
+        e.contains(avash::ssh::PASSWORD_REFUSED),
+        "marqueur de refus absent : {e}"
+    );
+}
+
+/// Un serveur qui, après le refus, ne propose plus que la clé : redemander
+/// ferait taper un mot de passe en vain. Aucun marqueur, l'échec est final.
+#[tokio::test]
+async fn un_refus_sans_autre_essai_possible_ne_porte_aucun_marqueur() {
+    let port = spawn_test_sshd().await;
+    let _home = virtual_home();
+    let mut auth = test_auth();
+    auth.user = "refuse-definitif".into();
+    auth.password = Some(avash::secrets::Zeroizing::new("mauvais".into()));
+
+    let Err(e) = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await else {
+        panic!("le refus doit remonter")
+    };
+    let e = format!("{e:#}");
+    assert!(
+        !e.contains("[AVASH_"),
+        "aucune nouvelle saisie ne doit être proposée : {e}"
+    );
+    assert!(
+        e.contains("publickey"),
+        "le message doit dire ce que le serveur propose : {e}"
+    );
 }
 
 /// Un serveur qui annonce plus qu'il ne sert ne doit pas produire un « succès ».

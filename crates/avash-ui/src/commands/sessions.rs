@@ -738,7 +738,7 @@ async fn etablir(
     // `{e:#}` et non `to_string()` : un `anyhow::Error` n'affiche par `Display`
     // que son contexte externe. Or `connect_via` enrobe l'échec d'un rebond
     // d'un « Rebond hôte:port », ce qui enterre les marqueurs
-    // `[AVASH_HOST_KEY_CHANGED]` / `[AVASH_PASSWORD_REQUIRED]` posés par la
+    // `[AVASH_HOST_KEY_CHANGED]` / `[AVASH_PASSWORD_REQUIRED]` / `[AVASH_PASSWORD_REFUSED]` posés par la
     // couche SSH, que l'interface repère par inclusion. Le format alterné
     // déroule toute la chaîne, marqueur compris.
     let mut session =

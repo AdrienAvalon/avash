@@ -363,7 +363,7 @@ export const config = {
   exclude: LOCAL_SERVERS
     ? []
     : [
-        "./specs/ssh.spec.js", "./specs/sftp.spec.js",
+        "./specs/ssh.spec.js", "./specs/ssh-mot-de-passe.spec.js", "./specs/sftp.spec.js",
         "./specs/rdp.spec.js", "./specs/rdp-reconnect.spec.js",
         "./specs/rdp-clipboard.spec.js", "./specs/rdp-fichiers.spec.js", "./specs/rdp-audio.spec.js", "./specs/rdp-lecteur.spec.js", "./specs/vnc.spec.js", "./specs/vnc-tls.spec.js", "./specs/vnc-fin.spec.js",
         "./specs/onglets-mixtes.spec.js", "./specs/enregistrer-et-connecter.spec.js",

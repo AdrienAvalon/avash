@@ -11,7 +11,7 @@ import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus,
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal } from "./prefs";
-import { filterHosts, isPasswordRequired, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
+import { filterHosts, relanceMotDePasse, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirGenerationDoc } from "./journal-doc";
@@ -1016,7 +1016,8 @@ async function connectByAlias(s: Session, h: Host) {
         cleReapprise = true;
         continue; // réessayer : TOFU réapprend la nouvelle clé
       }
-      if (!isPasswordRequired(msg)) {
+      const relance = relanceMotDePasse(msg, password !== null);
+      if (relance === null) {
         // Fermeture volontaire pendant la connexion : rien à signaler, l'onglet
         // n'existe plus. Le back le marque explicitement.
         if (msg.includes("[AVASH_ANNULE]")) return;
@@ -1024,6 +1025,8 @@ async function connectByAlias(s: Session, h: Host) {
         return;
       }
       // Mot de passe manquant, ou refusé : on redemande, trois refus au plus.
+      // Seules les saisies comptent : le mot de passe mémorisé, essayé
+      // d'office, laisse ses trois essais à l'utilisateur.
       if (password !== null) refuses++;
       if (refuses >= 3) {
         markClosed(s, t("trois-tentatives"));
@@ -1031,8 +1034,9 @@ async function connectByAlias(s: Session, h: Host) {
       }
       const rep = await askPassword(
         label,
-        password === null ? undefined : t("mdp-refuse-nouvelle-tentative"),
+        relance.message === null ? undefined : t(relance.message),
         () => state.sessions.has(id),
+        { memoriser: relance.memoriser },
       );
       if (!rep) {
         markClosed(s, t("connexion-annulee"));

@@ -238,6 +238,14 @@ impl TestSshSession {
     }
 }
 
+/// Un refus qui ne propose plus que la clé.
+fn rejet_vers_cle_seule() -> Auth {
+    Auth::Reject {
+        proceed_with_methods: Some(russh::MethodSet::from(&[russh::MethodKind::PublicKey][..])),
+        partial_success: false,
+    }
+}
+
 impl russh::server::Handler for TestSshSession {
     type Error = anyhow::Error;
 
@@ -272,7 +280,10 @@ impl russh::server::Handler for TestSshSession {
         // Les chemins d'échec : « refuse » produit le marqueur
         // PASSWORD_REQUIRED, sur lequel repose la relance de saisie côté
         // interface.
-        if matches!(user, "refuse" | "cles-seules" | "sans-auth") {
+        if matches!(
+            user,
+            "refuse" | "cles-seules" | "sans-auth" | "refuse-definitif"
+        ) {
             return Ok(Auth::reject());
         }
         Ok(Auth::Accept)
@@ -288,6 +299,9 @@ impl russh::server::Handler for TestSshSession {
         _submethods: &str,
         response: Option<russh::server::Response<'a>>,
     ) -> Result<Auth, Self::Error> {
+        if user == "refuse-definitif" {
+            return Ok(rejet_vers_cle_seule());
+        }
         // « pam-seul » n'accepte QUE cette méthode, comme un serveur dont
         // PasswordAuthentication est désactivé.
         if user != "pam-seul" && user != "pam-double" && user != "pam-otp" {
@@ -336,6 +350,11 @@ impl russh::server::Handler for TestSshSession {
         // « il en faut un » de « celui-ci est mauvais ».
         if user == "refuse" && password != "le-bon" {
             return Ok(Auth::reject());
+        }
+        // « refuse-definitif » refuse le mot de passe et ne propose plus que la
+        // clé : une nouvelle saisie serait vaine.
+        if user == "refuse-definitif" {
+            return Ok(rejet_vers_cle_seule());
         }
         Ok(Auth::Accept)
     }

@@ -133,7 +133,24 @@ describe("isPasswordRequired", () => {
   });
 });
 
-import { isHostKeyChanged, nettoyerMarqueurs } from "./filters";
+import { isHostKeyChanged, nettoyerMarqueurs, relanceMotDePasse } from "./filters";
+
+describe("relanceMotDePasse", () => {
+  const REFUS = "[AVASH_PASSWORD_REFUSED] Authentification échouée pour moi. Le serveur propose encore : password.";
+  it("un mot de passe saisi puis refusé redemande la saisie en disant le refus", () => {
+    expect(relanceMotDePasse(REFUS, true)).toEqual({ message: "mdp-refuse-nouvelle-tentative", memoriser: false });
+  });
+  it("un mot de passe mémorisé refusé laisse place à la saisie, case « mémoriser » cochée", () => {
+    expect(relanceMotDePasse(REFUS, false)).toEqual({ message: "mdp-memorise-refuse", memoriser: true });
+  });
+  it("un mot de passe manquant se demande sans message d'erreur", () => {
+    expect(relanceMotDePasse("[AVASH_PASSWORD_REQUIRED] requis", false)).toEqual({ message: null, memoriser: false });
+  });
+  it("un échec sans marqueur ne redemande rien", () => {
+    expect(relanceMotDePasse("Authentification échouée pour moi. Le serveur propose encore : publickey.", true)).toBeNull();
+    expect(relanceMotDePasse("Connection refused (os error 111)", false)).toBeNull();
+  });
+});
 
 describe("isHostKeyChanged", () => {
   it("reconnaît le marqueur du backend", () => {

@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { ic } from "./icons";
-import { etiquetteHote, isPasswordRequired, describeTunnel, tunnelFlag, tunnelTraffic, activeTunnelsByHost, type TunnelDef, type TunnelStatus, type TunnelKind } from "./filters";
+import { etiquetteHote, relanceMotDePasse, describeTunnel, tunnelFlag, tunnelTraffic, activeTunnelsByHost, type TunnelDef, type TunnelStatus, type TunnelKind } from "./filters";
 import { $, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { notifyErreur } from "./notifications";
@@ -248,7 +248,8 @@ async function tunnelStart(d: TunnelDef) {
         // l'ouverture ») est la suite de la demande, pas une erreur à montrer.
         if (abandonnee()) return;
         const msg = String(e);
-        if (!isPasswordRequired(msg)) {
+        const relance = relanceMotDePasse(msg, password !== null);
+        if (relance === null) {
           // #t-error vit dans le <details> « Nouveau tunnel », souvent refermé :
           // le motif va sur la ligne du tunnel (.terr) et dans un bandeau.
           tunnels.erreurs.set(d.id, tTexte("tunnels-demarrage-impossible", { e: msg }));
@@ -257,10 +258,16 @@ async function tunnelStart(d: TunnelDef) {
         }
         // Trois mots de passe refusés au plus, comme pour un onglet
         // (main.ts, « trois-tentatives ») ; le premier essai, sans saisie, ne
-        // compte pas : c'est le serveur qui dit alors qu'il en faut un.
+        // compte pas : c'est le serveur qui dit alors qu'il en faut un, ou
+        // qu'il refuse le mot de passe mémorisé.
         if (password !== null) refuses++;
         if (refuses >= 3) break;
-        const rep = await askPassword(label, password === null ? undefined : t("mdp-refuse-nouvelle-tentative"));
+        const rep = await askPassword(
+          label,
+          relance.message === null ? undefined : t(relance.message),
+          undefined,
+          { memoriser: relance.memoriser },
+        );
         if (!rep || abandonnee()) return;
         password = rep.password;
         rememberAsked = rep.remember;

@@ -247,6 +247,13 @@ pub fn current_username() -> String {
 
 pub const PASSWORD_REQUIRED: &str = "[AVASH_PASSWORD_REQUIRED]";
 
+/// Marqueur d'un mot de passe essayé puis refusé, quand le serveur en accepte
+/// encore un : l'interface redemande alors la saisie en disant le refus, comme
+/// OpenSSH, et borne elle-même le nombre d'essais. Distinct de
+/// [`PASSWORD_REQUIRED`], qui ne naît que sans mot de passe : un refus ne doit
+/// pas se lire comme un simple oubli de saisie.
+pub const PASSWORD_REFUSED: &str = "[AVASH_PASSWORD_REFUSED]";
+
 /// Marqueur placé en tête du message quand la clé d'hôte a CHANGÉ. L'interface
 /// le reconnaît pour proposer d'oublier l'ancienne clé et réessayer.
 pub const HOST_KEY_CHANGED: &str = "[AVASH_HOST_KEY_CHANGED]";
@@ -560,6 +567,14 @@ pub enum EtatCleHote {
     /// à une empreinte de référence. C'est le moment où une interception passe
     /// inaperçue, d'où l'intérêt de le montrer.
     PremierContact,
+}
+
+/// Issue d'une conversation `keyboard-interactive` menée avec le mot de passe.
+enum IssueClavier {
+    Reussie,
+    /// Refusée ; porte les méthodes que le serveur accepte encore (vide quand
+    /// il ne l'a pas dit).
+    Refusee(Vec<&'static str>),
 }
 
 /// Le serveur accepte-t-il un mot de passe, directement ou par une invite PAM ?
@@ -1751,8 +1766,12 @@ impl AvashSession {
             // hôte dont PAM mène l'authentification désactive souvent
             // `PasswordAuthentication` et fait conduire la conversation par PAM,
             // en `keyboard-interactive`. OpenSSH bascule de même.
-            if Self::authenticate_clavier(session, &auth.user, password.as_str()).await? {
-                return Ok(MethodeAuth::ClavierInteractif);
+            match Self::authenticate_clavier(session, &auth.user, password.as_str()).await? {
+                IssueClavier::Reussie => return Ok(MethodeAuth::ClavierInteractif),
+                // La dernière réponse du serveur fait foi pour ce qu'il
+                // accepte encore.
+                IssueClavier::Refusee(apres) if !apres.is_empty() => restantes = apres,
+                IssueClavier::Refusee(_) => {}
             }
         }
         // Marqueur reconnu par l'interface : elle demande alors le mot de
@@ -1798,8 +1817,16 @@ impl AvashSession {
                 auth.user
             ));
         }
+        // Le mot de passe a été refusé et le serveur en prend encore un : une
+        // nouvelle saisie a un sens. Sinon (clé seule désormais), redemander
+        // ferait taper en vain, et l'échec reste sans marqueur.
+        let marqueur = if reclame_un_mot_de_passe(&restantes) {
+            format!("{PASSWORD_REFUSED} ")
+        } else {
+            String::new()
+        };
         Err(anyhow!(
-            "Authentification échouée pour {}. Le serveur propose encore : {}.{detail_cle}",
+            "{marqueur}Authentification échouée pour {}. Le serveur propose encore : {}.{detail_cle}",
             auth.user,
             restantes.join(", ")
         ))
@@ -1834,7 +1861,7 @@ impl AvashSession {
         session: &mut russh::client::Handle<AvashAuth>,
         user: &str,
         password: &str,
-    ) -> Result<bool> {
+    ) -> Result<IssueClavier> {
         use russh::client::KeyboardInteractiveAuthResponse as Reponse;
 
         // Le serveur peut enchaîner plusieurs tours ; on borne pour ne pas
@@ -1845,8 +1872,14 @@ impl AvashSession {
             .await?;
         for _ in 0..TOURS_MAX {
             match reponse {
-                Reponse::Success => return Ok(true),
-                Reponse::Failure { .. } => return Ok(false),
+                Reponse::Success => return Ok(IssueClavier::Reussie),
+                Reponse::Failure {
+                    remaining_methods, ..
+                } => {
+                    return Ok(IssueClavier::Refusee(
+                        remaining_methods.iter().map(<&str>::from).collect(),
+                    ))
+                }
                 Reponse::InfoRequest { prompts, .. } => {
                     // Un tour sans question : le serveur se contente d'afficher
                     // quelque chose (bannière PAM). On répond une liste vide.
@@ -1860,7 +1893,7 @@ impl AvashSession {
                 }
             }
         }
-        Ok(false)
+        Ok(IssueClavier::Refusee(Vec::new()))
     }
 
     /// L'agent SSH expose-t-il au moins une identité ? Permet à l'interface de

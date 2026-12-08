@@ -332,6 +332,60 @@ describe("connexion", () => {
     expect(s.tab.title).toMatch(/trois/i);
   });
 
+  it("un_mot_de_passe_refuse_est_redemande_en_disant_le_refus_trois_fois_au_plus", async () => {
+    // Le cœur marque d'un refus le mot de passe rejeté par un serveur qui en
+    // prend encore un : l'onglet redemande au lieu de se fermer.
+    const REFUS = "[AVASH_PASSWORD_REFUSED] Authentification échouée pour root. Le serveur propose encore : password.";
+    const reponses = ["[AVASH_PASSWORD_REQUIRED] requis", REFUS, REFUS, REFUS];
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") { const r = reponses.shift(); return r ? Promise.reject(new Error(r)) : Promise.resolve(); }
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    dialogues.askPassword.mockResolvedValue({ password: SAISIE_RELANCE, remember: true });
+    await main.openSession(hote("srv-mdp"));
+    expect(appels("pty_open")).toHaveLength(4);
+    expect(dialogues.askPassword).toHaveBeenCalledTimes(3);
+    expect(dialogues.askPassword.mock.calls[0][1]).toBeUndefined();
+    expect(dialogues.askPassword.mock.calls[1][1]).toBe("Mot de passe refusé, nouvelle tentative.");
+    expect(dialogues.askPassword.mock.calls[2][1]).toBe("Mot de passe refusé, nouvelle tentative.");
+    const { s } = derniere();
+    expect(s.closed).toBe(true);
+    expect(s.tab.title).toMatch(/trois/i);
+    // Rien n'est mémorisé : aucune saisie n'a abouti.
+    expect(appels("password_save")).toHaveLength(0);
+  });
+
+  it("un_mot_de_passe_memorise_refuse_laisse_place_a_la_saisie_qui_le_remplace", async () => {
+    // Premier essai sans saisie : le cœur a pris le mot de passe du trousseau,
+    // que le serveur refuse. La saisie est proposée, case « mémoriser »
+    // cochée, et la nouvelle valeur remplace l'ancienne une fois acceptée.
+    const reponses = ["[AVASH_PASSWORD_REFUSED] Authentification échouée pour root. Le serveur propose encore : password."];
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") { const r = reponses.shift(); return r ? Promise.reject(new Error(r)) : Promise.resolve(); }
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    dialogues.askPassword.mockResolvedValue({ password: SAISIE_RELANCE, remember: true });
+    await main.openSession(hote("srv-memorise"));
+    expect(dialogues.askPassword).toHaveBeenCalledTimes(1);
+    const [, message, , options] = dialogues.askPassword.mock.calls[0];
+    expect(message).toBe("Le mot de passe mémorisé a été refusé : saisissez-le de nouveau.");
+    expect(options).toEqual({ memoriser: true });
+    expect(appels("pty_open").map((c) => (c[1] as { password: string | null }).password)).toEqual([null, SAISIE_RELANCE]);
+    expect(appels("password_save")).toEqual([["password_save", { addr: "10.0.0.1", port: 22, user: "root", password: SAISIE_RELANCE }]]);
+    expect(derniere().s.closed).toBe(false);
+  });
+
+  it("un_refus_sans_marqueur_ferme_l_onglet_sans_redemander", async () => {
+    // Le serveur ne prend plus de mot de passe : redemander serait vain.
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "pty_open"
+        ? Promise.reject(new Error("Authentification échouée pour root. Le serveur propose encore : publickey."))
+        : Promise.resolve(reponsesParDefaut(cmd)));
+    await main.openSession(hote("srv-cle"));
+    expect(dialogues.askPassword).not.toHaveBeenCalled();
+    expect(derniere().s.closed).toBe(true);
+  });
+
   it("annuler_le_mot_de_passe_reclame_laisse_l_onglet_relancable", async () => {
     // L'onglet est créé avant la demande, qui suit la réclamation du serveur :
     // l'annuler ne le laisse pas figé sur « connexion en cours », et Entrée

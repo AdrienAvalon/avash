@@ -102,6 +102,33 @@ describe("le champ se vide à la fermeture", () => {
   });
 });
 
+// Un mot de passe mémorisé refusé : la case « mémoriser » arrive cochée pour
+// que la nouvelle saisie le remplace ; la demande suivante repart décochée.
+describe("la case « mémoriser » cochée d'avance", () => {
+  it("est cochée sur demande, décochable, et ne déborde pas sur la demande suivante", async () => {
+    const r = dialogues.askPassword(CIBLE_1, "refusé", undefined, { memoriser: true });
+    await pause();
+    expect($("pass-remember").checked).toBe(true);
+    expect(document.getElementById("pass-error")!.hidden).toBe(false);
+    $("pass-remember").checked = false;
+    repondre(SAISIE_1);
+    expect((await r)?.remember).toBe(false);
+    const r2 = dialogues.askPassword(CIBLE_2);
+    await pause();
+    expect($("pass-remember").checked).toBe(false);
+    $("pass-cancel").click();
+    await r2;
+  });
+
+  it("reste décochée quand la boîte n'a rien à mémoriser", async () => {
+    const r = dialogues.askPassword(CIBLE_1, undefined, undefined, { memoriser: true, sansMemoire: true });
+    await pause();
+    expect($("pass-remember").checked).toBe(false);
+    $("pass-cancel").click();
+    await r;
+  });
+});
+
 // La phrase d'une archive peut être tirée au hasard. Le bouton
 // n'apparaît que si l'appelant le demande, et la boîte rend alors une
 // réponse marquée `generer`, sans rien de ce qui était tapé.

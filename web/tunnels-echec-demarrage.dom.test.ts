@@ -163,6 +163,56 @@ describe("tunnelStart : rendre visible l'échec de démarrage", () => {
   });
 });
 
+// Un mot de passe refusé (saisi, ou mémorisé et périmé) se redemande, comme
+// pour un onglet, au lieu d'arrêter le tunnel sur l'échec.
+describe("tunnelStart : un mot de passe refusé se redemande", () => {
+  const REFUS = "[AVASH_PASSWORD_REFUSED] Authentification échouée pour root. Le serveur propose encore : password.";
+
+  it("un mot de passe mémorisé refusé laisse place à la saisie, qui le remplace au trousseau", async () => {
+    state.hosts = [{ alias: "srv", hostname: "10.0.0.9", user: "root", port: 22 } as unknown as Host];
+    askPassword.mockResolvedValue({ password: "nouveau", remember: true });
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "tunnel_start") {
+        const premier = invoke.mock.calls.filter((c) => c[0] === "tunnel_start").length === 1;
+        return premier ? Promise.reject(new Error(REFUS)) : Promise.resolve({ id: "t1" });
+      }
+      if (cmd === "tunnel_defs") return Promise.resolve(tunnels.defs);
+      if (cmd === "tunnel_status") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+    renderTunnels();
+    boutonToggle().click();
+    await attendre();
+    expect(askPassword).toHaveBeenCalledTimes(1);
+    expect(askPassword.mock.calls[0][1]).toBe("Le mot de passe mémorisé a été refusé : saisissez-le de nouveau.");
+    expect(askPassword.mock.calls[0][3]).toEqual({ memoriser: true });
+    expect(invoke).toHaveBeenCalledWith("tunnel_start", { id: "t1", password: "nouveau" });
+    expect(invoke).toHaveBeenCalledWith("password_save", expect.objectContaining({ addr: "10.0.0.9", password: "nouveau" }));
+    expect(texteToasts()).not.toContain("Démarrage impossible");
+    state.hosts = [];
+  });
+
+  it("trois saisies refusées arrêtent les essais et l'annoncent", async () => {
+    askPassword.mockResolvedValue({ password: "faux", remember: false });
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "tunnel_start") {
+        const premier = invoke.mock.calls.filter((c) => c[0] === "tunnel_start").length === 1;
+        return Promise.reject(new Error(premier ? "[AVASH_PASSWORD_REQUIRED] requis" : REFUS));
+      }
+      if (cmd === "tunnel_defs") return Promise.resolve(tunnels.defs);
+      if (cmd === "tunnel_status") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+    renderTunnels();
+    boutonToggle().click();
+    await attendre();
+    expect(invoke.mock.calls.filter((c) => c[0] === "tunnel_start")).toHaveLength(4);
+    expect(askPassword).toHaveBeenCalledTimes(3);
+    expect(askPassword.mock.calls[1][1]).toBe("Mot de passe refusé, nouvelle tentative.");
+    expect(texteToasts()).toContain("Trois tentatives");
+  });
+});
+
 // Face à un hôte muet (pare-feu en DROP, tarpit), l'ouverture d'un tunnel
 // s'annule : `tunnel_stop` fonctionne pendant l'ouverture (le cœur note l'arrêt
 // et referme à l'arrivée), la ligne propose donc « Annuler ».

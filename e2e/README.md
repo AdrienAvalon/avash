@@ -90,7 +90,8 @@ port encore tenu (`scripts/tests/e2e-ports-uniques.sh` l'interdit). RDP sur `338
 (`onglets-mixtes`) ;
 VNC sur `35900` (`vnc.spec.js`, mot de passe `test`, image connue qui réagit
 aux entrées), `35903`/`35904` (`vnc-tls`, VeNCrypt derrière son terminateur
-TLS) et `35906` (`vnc-fin`, serveur arrêté en pleine session).
+TLS) et `35906` (`vnc-fin`, serveur arrêté en pleine session). Un second sshd,
+dédié au mot de passe refusé, écoute sur `2225` (`ssh-mot-de-passe`).
 
 « Générer un document » écrit la procédure et le compte rendu dans un dossier que
 choisit une boîte native, qu'aucun pilote ne conduit : `ENV_APP` pose
@@ -107,7 +108,7 @@ fermeture). Un fichier qui veut un autre mode simulé le déclare dans
 du journal des sessions) ; le harnais relance alors le pilote avec cet
 environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
-## Couverture (108 scénarios, 44 fichiers)
+## Couverture (110 scénarios, 45 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -123,6 +124,7 @@ environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 | `isolation.spec.js`   | **garde-fou d'isolation** : chaque fichier part de l'état semé, sans reste des autres scénarios |
 | `modals.spec.js`      | « Connexion directe » ne se ferme pas au clic dehors, se ferme à Échap ; palette Ctrl+K |
 | `ssh.spec.js`         | **connexion SSH réelle** (sshd local, auth par clé) → session live ; police à chasse fixe et couleurs 24 bits du terminal (rendu DOM sous la CSP) |
+| `ssh-mot-de-passe.spec.js` | **mot de passe SSH refusé** (sshd dédié sur `2225`, mot de passe seul, qui refuse tout faute de droits) : la connexion directe dit le refus sans marqueur interne ; un mot de passe mémorisé refusé laisse place à la saisie, case « mémoriser » cochée ; chaque saisie refusée est redemandée en le disant, trois au plus, puis l'onglet dit l'échec (hors Windows, dont le sshd du système est à clé seule) |
 | `sftp.spec.js`        | **panneau SFTP** sur la session SSH : listing du répertoire distant, **téléchargement d'un dossier entier** par la file des transferts (octets comparés), **copie d'un fichier vers un autre onglet SSH** sans passer par le disque local |
 | `rdp.spec.js`         | **connexion RDP réelle** (serveur dédié) → handshake CredSSP + canvas (`.state.live`) |
 | `rdp-clipboard.spec.js` | **presse-papiers RDP** (distant → local) : pilote le sidecar sur son WebSocket, sans toucher au presse-papiers du système |
@@ -162,7 +164,7 @@ un **sshd non-root** (port 2223, clé) est monté dans `onPrepare` pour `ssh.spe
 
 Sans serveur local (`E2E_NO_RDP=1` : le job macOS de la chaîne, ou une machine sans
 sshd ni serveurs de test), la configuration **exclut** les fichiers qui exigent
-un serveur local (`ssh`, `sftp`, `rdp`, `rdp-reconnect`, `rdp-clipboard`, `rdp-fichiers`, `rdp-audio`, `rdp-lecteur`, `vnc`, `vnc-tls`,
+un serveur local (`ssh`, `ssh-mot-de-passe`, `sftp`, `rdp`, `rdp-reconnect`, `rdp-clipboard`, `rdp-fichiers`, `rdp-audio`, `rdp-lecteur`, `vnc`, `vnc-tls`,
 `onglets-mixtes`, `enregistrer-et-connecter`, `enregistrement`, `sante`,
 `restauration`, `vue-partagee`, `serie`).
 Les jobs Linux (`ci.yml`) et Windows, eux, jouent la suite

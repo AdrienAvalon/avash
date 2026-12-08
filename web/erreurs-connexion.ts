@@ -9,6 +9,7 @@
 // On reconnaît les erreurs du système par leur CODE, pas par leur texte :
 // Windows traduit le texte dans la langue du poste, le code ne bouge pas.
 
+import { nettoyerMarqueurs } from "./filters";
 import { tTexte } from "./i18n";
 
 export type CauseEchec =
@@ -62,7 +63,10 @@ export interface EchecExplique {
 }
 
 /** Explique un échec de connexion. Non reconnu, il garde sa forme d'avant. */
-export function expliquerEchec(brut: string): EchecExplique {
+export function expliquerEchec(message: string): EchecExplique {
+  // Les marqueurs internes du cœur (mot de passe refusé…) ne regardent que
+  // l'interface : ni à classer, ni à montrer.
+  const brut = nettoyerMarqueurs(message);
   const cause = causeEchec(brut);
   if (cause === null) {
     return { resume: tTexte("echec-connexion", { e: brut }), action: null, detail: null };

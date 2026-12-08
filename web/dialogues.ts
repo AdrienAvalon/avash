@@ -338,9 +338,12 @@ let filePass: Promise<unknown> = Promise.resolve();
 /** `utilisateur` : la boîte demande aussi l'utilisateur (« avec » le mot de
  *  passe, ou « seul » quand on ne sait pas encore si le serveur voudra un mot
  *  de passe, cas de SSH). Le champ arrive vide. */
+/** `memoriser` : la case « mémoriser » arrive cochée. Sert quand le mot de
+ *  passe mémorisé vient d'être refusé : la nouvelle saisie le remplace au
+ *  trousseau, sauf si l'utilisateur décoche. */
 export type OptionsMotDePasse = {
   titre?: string; bouton?: string; sansMemoire?: boolean; generer?: string;
-  utilisateur?: "avec" | "seul";
+  utilisateur?: "avec" | "seul"; memoriser?: boolean;
 };
 /** La réponse de la boîte : `generer` vaut vrai quand on a demandé une phrase
  *  tirée au hasard plutôt que d'en saisir une. */
@@ -394,7 +397,7 @@ function ouvrirPass(target: string, erreur: string | undefined, options: Options
   generer.textContent = options.generer ?? "";
   $("pass-target").textContent = target;
   ($("pass-input") as HTMLInputElement).value = "";
-  ($("pass-remember") as HTMLInputElement).checked = false;
+  ($("pass-remember") as HTMLInputElement).checked = options.memoriser === true && options.sansMemoire !== true;
   const err = $("pass-error");
   if (erreur) {
     err.textContent = erreur;

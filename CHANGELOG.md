@@ -31,6 +31,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 - **xrdp et serveurs sans NLA** : le mot de passe saisi ouvre la session
   directement, au lieu de l'écran de connexion du serveur.
+- **SSH, mot de passe refusé** : l'onglet ou le tunnel redemande la saisie
+  (« Mot de passe refusé »), trois essais au plus, au lieu de se fermer. Un
+  mot de passe mémorisé refusé laisse place à la saisie, qui le remplace au
+  trousseau si « mémoriser » reste coché.
 - Encre lisible sur les fonds rouges pleins (bouton destructif, entrée de menu
   destructive, croix d'onglet et de fenêtre au survol) : 6,6:1 en sombre au
   lieu de 2,99:1.
