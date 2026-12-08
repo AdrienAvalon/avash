@@ -652,6 +652,22 @@ pub(crate) struct Progression {
     pub(crate) nombre: usize,
 }
 
+/// Crée un dossier de test (et ses parents) en 0700, comme l'application
+/// (`creer_prive`, rdp_reception.rs) : avec le masque du compte, un umask 002
+/// (groupe privé d'Ubuntu) le rendrait inscriptible par le groupe, et le
+/// contrôle de propriété le refuserait.
+#[cfg(test)]
+pub(crate) fn dossier_de_test(p: &Path) {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    b.create(p).unwrap();
+}
+
 impl Reception {
     /// Réception dans `dossier`, ouvert pour l'occasion : raccourci des tests,
     /// la session passe par [`demande_de_reception`].
@@ -662,7 +678,7 @@ impl Reception {
         data_id: Option<u32>,
         premier_flux: u32,
     ) -> Self {
-        std::fs::create_dir_all(&dossier).unwrap();
+        dossier_de_test(&dossier);
         let racine = ouvrir_racine(&dossier).unwrap();
         Self::sur(dossier, racine, fichiers, data_id, premier_flux)
     }
@@ -1501,7 +1517,7 @@ mod tests {
     fn temp(nom: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("avash-fichiers-{}-{nom}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        crate::fichiers::dossier_de_test(&p);
         p
     }
 
@@ -1862,7 +1878,7 @@ mod tests {
         let parent = temp("remplace");
         let dehors = temp("remplace-dehors");
         let d = parent.join("lot");
-        std::fs::create_dir(&d).unwrap();
+        crate::fichiers::dossier_de_test(&d);
         let mut r = Reception::nouvelle(d.clone(), vec![fichier("f.txt", 3)], None, 1);
         // L'échange, après l'ouverture et avant la première écriture.
         let ecarte = parent.join("lot-ecarte");
@@ -2090,7 +2106,7 @@ mod tests {
     #[tokio::test]
     async fn une_designation_en_route_n_est_pas_prise_pour_une_absence() {
         let d = temp("offre-en-route");
-        std::fs::create_dir_all(&d).unwrap();
+        crate::fichiers::dossier_de_test(&d);
         let choisi = d.join("doc.txt");
         std::fs::write(&choisi, b"doc").unwrap();
         let designes = std::sync::Arc::new(Designations::default());
@@ -2116,7 +2132,7 @@ mod tests {
     #[tokio::test]
     async fn une_offre_ne_porte_que_des_chemins_designes_par_l_utilisateur() {
         let d = temp("offre-designee");
-        std::fs::create_dir_all(&d).unwrap();
+        crate::fichiers::dossier_de_test(&d);
         let choisi = d.join("doc.txt");
         let secret = d.join("id_ed25519");
         std::fs::write(&choisi, b"doc").unwrap();
@@ -2145,7 +2161,7 @@ mod tests {
     #[tokio::test]
     async fn une_offre_parcourt_les_dossiers_et_sert_les_plages() {
         let d = temp("offre");
-        std::fs::create_dir_all(d.join("doc").join("sous")).unwrap();
+        crate::fichiers::dossier_de_test(&d.join("doc").join("sous"));
         std::fs::write(d.join("doc").join("a.txt"), b"hello").unwrap();
         std::fs::write(d.join("doc").join("sous").join("b.txt"), b"world!").unwrap();
         std::fs::write(d.join("seul.bin"), b"xyz").unwrap();
@@ -2219,7 +2235,7 @@ mod tests_bornes_reception {
     fn temp(nom: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("avash-bornes-{}-{nom}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        crate::fichiers::dossier_de_test(&p);
         p
     }
 
@@ -2279,7 +2295,7 @@ mod tests_bornes_reception {
         // Le dossier du lot sous un parent à nous, comme `Avash/<lot>`.
         let parent = temp("accord");
         let d = parent.join("lot");
-        std::fs::create_dir(&d).unwrap();
+        crate::fichiers::dossier_de_test(&d);
         let victime = temp("accord-victime");
         let accords = Accords::default();
         let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
@@ -2345,7 +2361,7 @@ mod tests_bornes_reception {
         use std::os::unix::fs::PermissionsExt as _;
         let racine = temp("lot-partage");
         let lot = racine.join("Avash").join("h-1");
-        std::fs::create_dir_all(&lot).unwrap();
+        crate::fichiers::dossier_de_test(&lot);
         let accords = Accords::default();
         let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
         let accorder = || {
@@ -2429,7 +2445,7 @@ mod tests_bornes_reception {
     async fn un_lot_caduc_oublie_ses_accords() {
         let parent = temp("caduc");
         let d = parent.join("lot");
-        std::fs::create_dir(&d).unwrap();
+        crate::fichiers::dossier_de_test(&d);
         let accords = Accords::default();
         let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
         accords.accorder(Accord {
@@ -2551,7 +2567,7 @@ mod tests_bornes_reception {
     async fn les_racines_designees_comptent_dans_fichiers_max() {
         let d = temp("offre-racines-max");
         let dossier = d.join("lot");
-        std::fs::create_dir_all(&dossier).unwrap();
+        crate::fichiers::dossier_de_test(&dossier);
         for n in 0..super::FICHIERS_MAX - 2 {
             std::fs::write(dossier.join(format!("{n}")), b"").unwrap();
         }
@@ -2584,7 +2600,7 @@ mod tests_bornes_reception {
     async fn une_offre_a_la_borne_ne_depend_pas_des_liens_du_dossier() {
         let d = temp("offre-liens");
         let dossier = d.join("lot");
-        std::fs::create_dir_all(&dossier).unwrap();
+        crate::fichiers::dossier_de_test(&dossier);
         // Liens d'abord, fichiers ensuite : tmpfs (le `/tmp` courant) rend les
         // entrées de la plus récente à la plus ancienne, les liens viennent
         // donc après le dernier fichier ; ailleurs, l'ordre haché les mêle.
