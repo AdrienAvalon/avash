@@ -93,7 +93,10 @@ async def main():
              "--port", port_rdp, "-u", "essai", "--securite-rdp-standard",
              "--width", "1024", "--height", "768"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=erreurs, text=True, env=env)
-        p.stdin.write("essai-mot-de-passe\n")
+        # Sans mot de passe, xrdp reste sur son écran d'accueil, qui redessine
+        # chaque frappe : avec, la session s'ouvrirait (INFO_AUTOLOGON) et
+        # les frappes n'y produiraient plus de trafic.
+        p.stdin.write("\n")
         p.stdin.flush()
         annonce = (p.stdout.readline() or "").split()
 

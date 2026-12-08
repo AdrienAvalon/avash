@@ -30,6 +30,9 @@ DELAI=45
 # exemples Rust par CONFORMITE_HOTE, qu'ils lisent eux-mêmes.
 cible() { scripts/conformite-rdp.sh cible "$1"; }
 SORTIE="$(mktemp -d)"; trap 'rm -rf "$SORTIE"' EXIT
+# Une configuration jetable pour tout le script : les empreintes des
+# conteneurs, reconstruits à volonté, n'ont rien à faire dans celle du poste.
+MAISON="$SORTIE/maison"; mkdir -p "$MAISON"; export AVASH_HOME="$MAISON"
 echecs=0
 # Nombre de contrôles réellement joués : un verdict vert n'a de sens que si
 # quelque chose a été éprouvé (voir la garde de non-vacuité en fin de script).
@@ -155,6 +158,20 @@ eprouver() { # nom
     printf '  \033[33m~\033[0m %s\n' "rafraîchissement (python-websockets absent)"
   fi
 
+  # 6. Le mot de passe fourni ouvre la session sans passer par la mire
+  #    (INFO_AUTOLOGON) : le bureau s'affiche, se rafraîchit et suit la taille.
+  if python3 -c "import websockets" 2>/dev/null; then
+    local dir_ av2 de2 ap2 co2
+    if dir_=$(CONFORMITE_MDP="$MDP" python3 conformite/rafraichissement.py "$port" --ouverture-directe \
+                --animer "$(scripts/conformite-rdp.sh animer "$nom")" 2>"$SORTIE/$nom.directe"); then
+      read -r av2 de2 ap2 co2 <<<"$dir_"
+      vert "ouverture directe : bureau sans mire, nouvelle taille en $de2 s (repeint à $co2)"
+    else
+      rouge "le mot de passe fourni n'ouvre pas la session"
+      sed 's/^/      /' "$SORTIE/$nom.directe"
+    fi
+  fi
+
   # Viser la ligne « Send ConnectInitial » : c'est CELLE qu'on envoie. Les
   # capacités échangées ensuite contiennent d'autres champs du même nom, à zéro,
   # qui feraient conclure à tort.
@@ -248,7 +265,7 @@ eprouver_standard() { # nom
       rouge "avec consentement, RC4 à 40 bits n'a pas été refusé comme attendu (voir $journal)"
       sed -n '$p' "$journal" | cut -c1-300 | sed 's/^/      /'
     fi
-    unset AVASH_HOME
+    export AVASH_HOME="$MAISON"
     return
   fi
 
@@ -266,7 +283,7 @@ eprouver_standard() { # nom
   else
     rouge "avec consentement, connexion échouée ou expirée (voir $journal)"
     sed -n '$p' "$journal" | cut -c1-300 | sed 's/^/      /'
-    unset AVASH_HOME
+    export AVASH_HOME="$MAISON"
     return
   fi
 
@@ -401,7 +418,7 @@ eprouver_standard() { # nom
       printf '  \033[33m~\033[0m %s\n' "trames, session, renouvellement des clés et rafraîchissement (python-websockets absent)"
     fi
   fi
-  unset AVASH_HOME
+  export AVASH_HOME="$MAISON"
 }
 
 eprouver_ssh() {

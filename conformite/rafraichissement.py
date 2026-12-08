@@ -171,15 +171,17 @@ class Bureau:
         return self.calme_depuis(4) or time.monotonic() - self.plein_depuis >= 12
 
 
-async def controler(ws, mdp, animer, a_la_mire=False):
+async def controler(ws, mdp, animer, a_la_mire=False, directe=False):
     b = Bureau(ws)
-    # La mire de connexion de xrdp : attendre qu'elle soit peinte et au repos.
+    # La mire de connexion de xrdp (ou, en ouverture directe, le bureau) :
+    # attendre qu'elle soit peinte et au repos.
     if await b.ecouter(DELAI_MIRE, lambda: b.taille is not None) is None:
         raise Echec("aucune annonce de taille : la connexion n'a pas abouti")
     if b.taille != DEPART:
         raise Echec(f"taille négociée {b.taille}, demandée {DEPART}")
-    await b.ecouter(DELAI_MIRE, lambda: b.part_couverte() > 0.9 and b.calme_depuis(1.5))
-    if a_la_mire:
+    if not directe:
+        await b.ecouter(DELAI_MIRE, lambda: b.part_couverte() > 0.9 and b.calme_depuis(1.5))
+    if a_la_mire and not directe:
         await ws.send(bytes([5]) + A_LA_MIRE[0].to_bytes(2, "little") + A_LA_MIRE[1].to_bytes(2, "little"))
         await b.ecouter(DELAI_TAILLE, lambda: b.taille == A_LA_MIRE)
         if b.taille != A_LA_MIRE:
@@ -190,14 +192,16 @@ async def controler(ws, mdp, animer, a_la_mire=False):
         await b.ecouter(DELAI_MIRE, lambda: b.part_couverte() > 0.9 and b.calme_depuis(1.5))
         if b.part_couverte() <= 0.9:
             raise Echec(f"la mire de connexion n'a été repeinte qu'à {b.part_couverte():.0%} après le changement de taille")
-    for c in mdp:
-        await b.touche(TOUCHES[c])
-    await b.touche(ENTREE)
-    # Le bureau : la mire s'efface, la session démarre, puis l'écran se calme.
+    if not directe:
+        for c in mdp:
+            await b.touche(TOUCHES[c])
+        await b.touche(ENTREE)
+    # Le bureau : la mire s'efface (ou la session s'ouvre d'elle-même), puis
+    # l'écran se calme.
     b.repartir()
     await b.ecouter(DELAI_BUREAU, b.bureau_pret)
     if b.part_couverte() <= 0.9:
-        raise Echec("le bureau ne s'est pas affiché après la mire de connexion")
+        raise Echec("le bureau ne s'est pas affiché" + ("" if directe else " après la mire de connexion"))
     # GNOME ouvre sa session sur la vue d'ensemble, où les fenêtres ne sont
     # que des vignettes : Échap la quitte, et ne fait rien ailleurs.
     await b.touche(ECHAP)
@@ -237,6 +241,9 @@ async def main():
     ap.add_argument("--animer", required=True)
     ap.add_argument("--acces", default="--sans-nla")
     ap.add_argument("--a-la-mire", action="store_true")
+    # Avec le mot de passe, le processus ouvre la session lui-même
+    # (INFO_AUTOLOGON) ; sans, xrdp montre sa mire et on l'y tape.
+    ap.add_argument("--ouverture-directe", action="store_true")
     a = ap.parse_args()
     mdp = os.environ.get("CONFORMITE_MDP", "")
     if not mdp or any(c not in TOUCHES for c in mdp):
@@ -251,7 +258,7 @@ async def main():
              "--width", str(DEPART[0]), "--height", str(DEPART[1])],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "AVASH_HOME": maison})
-        p.stdin.write(mdp + "\n")
+        p.stdin.write((mdp if a.ouverture_directe else "") + "\n")
         p.stdin.flush()
         annonce = (p.stdout.readline() or "").split()
         try:
@@ -260,7 +267,7 @@ async def main():
             port, jeton = annonce
             async with websockets.connect(f"ws://127.0.0.1:{port}", max_size=None) as ws:
                 await ws.send(jeton.encode())  # binaire, comme l'interface
-                avant, delai, apres, couvert = await controler(ws, mdp, a.animer, a.a_la_mire)
+                avant, delai, apres, couvert = await controler(ws, mdp, a.animer, a.a_la_mire, a.ouverture_directe)
         except Echec as e:
             # Un processus qui a fermé la session de lui-même écrit sa raison
             # en sortant : lui laisser le temps de la dire avant de le tuer.

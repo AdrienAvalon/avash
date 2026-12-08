@@ -75,7 +75,10 @@ async def main():
          "-u", "essai", *(sys.argv[3:] or ["--sans-nla"]),
          "--width", "1280", "--height", "800"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    p.stdin.write("essai-mot-de-passe\n")
+    # Sans mot de passe, xrdp reste sur sa mire de connexion : la scène
+    # mesurée est la même d'une fois sur l'autre (le mot de passe ouvrirait la
+    # session, INFO_AUTOLOGON, et la mesure dépendrait du bureau).
+    p.stdin.write("\n")
     p.stdin.flush()
     annonce = (p.stdout.readline() or "").split()
     if len(annonce) != 2:
