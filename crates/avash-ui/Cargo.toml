@@ -59,7 +59,7 @@ pageant = "0.2"
 # navigateur coupés (F5 et Ctrl+R rechargeraient l'interface) et reprise d'un
 # moteur de rendu arrêté. Mêmes versions que celles de wry, déjà dans le graphe.
 webview2-com = "0.39"
-windows-core = "0.62"
+windows-core = "0.101"
 
 [dev-dependencies]
 # Moteur d'exécution factice de Tauri : de quoi construire un `State` et un
