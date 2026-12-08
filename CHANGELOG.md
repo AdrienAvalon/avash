@@ -11,7 +11,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 - **Fin de session imposée par le serveur** (administrateur, inactivité, durée
   limite, autre connexion du même compte, fermeture sans raison) : la cause
-  s'affiche en clair dans le bandeau au lieu du message brut du serveur.
+  s'affiche en clair dans le bandeau au lieu du message brut du serveur. Une
+  empreinte changée et une liaison perdue en cours de session y sont dites
+  en premier.
 - **Bureau distant fermé** : un bandeau en bas du bureau remplace la boîte qui
   le masquait. Son titre nomme le protocole (« Connexion VNC fermée »), la
   cause vient en clair, le détail technique reste replié dessous ; boutons

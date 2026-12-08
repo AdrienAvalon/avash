@@ -95,6 +95,13 @@ describe("expliquerBureau", () => {
     expect(expliquerBureau("Error: [decode error] decode error\n\nCaused by:\n    [decode_send_data_indication] other (received disconnect provider ultimatum)")?.resume).toBe(tTexte("bureau-echec-ultimatum"));
   });
 
+  it("met l'empreinte changée et la liaison perdue en cause principale", () => {
+    expect(expliquerBureau("Le certificat de 192.0.2.7:3389 a changé.\n\nSoit le serveur a été réinstallé, soit quelqu'un intercepte la connexion.")?.resume).toBe(tTexte("bureau-echec-empreinte-changee"));
+    expect(expliquerBureau("La clé RSA de srv:3389 a changé.")?.resume).toBe(tTexte("bureau-echec-empreinte-changee"));
+    expect(expliquerBureau("Error: lecture PDU\n\nCaused by:\n    Connection timed out (os error 110)")?.resume).toBe(tTexte("bureau-echec-liaison-perdue"));
+    expect(expliquerBureau("Error: lecture PDU\n\nCaused by:\n    (os error 10060)")?.resume).toBe(tTexte("bureau-echec-liaison-perdue"));
+  });
+
   it("dit en clair un port fermé, un hôte injoignable et un nom introuvable", () => {
     expect(expliquerBureau("connexion TCP : Connection refused (os error 111)")?.action).toBe(tTexte("bureau-echec-refusee-action"));
     expect(expliquerBureau("connexion TCP : (os error 10065)")?.resume).toBe(tTexte("echec-injoignable"));

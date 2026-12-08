@@ -95,6 +95,11 @@ const STATUTS_BUREAU: readonly (readonly [RegExp, string])[] = [
   [/idle session limit timer/, "inactivite"],
   [/active session limit timer/, "duree-limite"],
   [/Another user connected to the server/, "autre-connexion"],
+  // Empreinte épinglée qui ne correspond plus (rdp-sidecar : connexion.rs,
+  // vnc_tls.rs) : l'alerte doit être la cause, pas un détail replié.
+  [/(Le certificat|La clé RSA) de \S+ a changé/, "empreinte-changee"],
+  // Sondes TCP sans réponse en pleine session : le lien est mort.
+  [/lecture PDU[\s\S]*(timed out|os error (110|10060))/, "liaison-perdue"],
   // Ultimatum MCS sans ErrorInfo : le serveur ferme sans dire pourquoi.
   [/disconnect provider ultimatum/, "ultimatum"],
 ];
