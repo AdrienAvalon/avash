@@ -1602,7 +1602,9 @@ de publication a contrôlé sur les fichiers de cette version :
   Control Flow Guard, runtime durci de macOS) ;
 - **les avis de sécurité des dépendances**, rejoués à la date de la
   publication (`cargo audit`, `cargo deny`, `npm audit`) ;
-- **l'analyse de code** : aucune alerte CodeQL ouverte ;
+- **l'analyse de code** : aucune alerte CodeQL ouverte, et le nombre de
+  celles classées après examen (code de test, faux positifs, choix
+  documentés ici) ;
 - **les secrets et le fuzzing**, joués avant toute signature ;
 - **une analyse antivirus** de chaque paquet par VirusTotal, donnée telle
   quelle, avec le lien pour la rouvrir. Elle informe et ne bloque pas : un

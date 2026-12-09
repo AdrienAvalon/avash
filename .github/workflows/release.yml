@@ -317,25 +317,37 @@ jobs:
       - name: Avis de sécurité des dépendances (npm)
         working-directory: web
         run: npm ci && ../scripts/npm-audit.sh high
+      # Les alertes de CodeQL seulement, page après page : les autres outils
+      # qui déposent des résultats au même endroit (Scorecard) jugent la tenue
+      # du dépôt, pas le code publié.
       - name: Alertes d'analyse de code ouvertes (CodeQL)
+        id: alertes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          n=$(gh api "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100" --jq length)
-          echo "Alertes ouvertes : $n"
-          if [ "$n" != 0 ]; then
-            echo "::error::$n alerte(s) d'analyse de code ouverte(s) : à corriger ou à classer avant de publier."
+          compter() {
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?tool_name=CodeQL&state=$1&per_page=100" --jq '.[].number' > "$RUNNER_TEMP/alertes-$1"
+            wc -l < "$RUNNER_TEMP/alertes-$1" | tr -d ' '
+          }
+          ouvertes=$(compter open)
+          classees=$(compter dismissed)
+          echo "Alertes ouvertes : $ouvertes ; classées après examen : $classees"
+          if [ "$ouvertes" != 0 ]; then
+            echo "::error::$ouvertes alerte(s) d'analyse de code ouverte(s) : à corriger ou à classer avant de publier."
             exit 1
           fi
+          echo "classees=$classees" >> "$GITHUB_OUTPUT"
       # Atteint seulement si tout ce qui précède a réussi.
       - name: Relevé des contrôles
+        env:
+          CLASSEES: ${{ steps.alertes.outputs.classees }}
         run: |
-          jq -n '[
+          jq -n --arg classees "$CLASSEES" '[
             {nom: "Binaires des paquets", resultat: "réussi", detail: "durcissement, glibc maximale, absence de serveur WebDriver, sur chaque paquet"},
             {nom: "Avis de sécurité des dépendances Rust", resultat: "réussi", detail: "cargo-audit 0.22.2 et cargo-deny 0.20.2, interface et processus de bureau distant ; aucun avis hors des avis acceptés"},
             {nom: "Licences et sources des dépendances Rust", resultat: "réussi", detail: "cargo-deny 0.20.2"},
             {nom: "Avis de sécurité des dépendances npm", resultat: "réussi", detail: "aucun avis de gravité haute ou critique"},
-            {nom: "Analyse de code (CodeQL)", resultat: "réussi", detail: "aucune alerte ouverte à la publication"}
+            {nom: "Analyse de code (CodeQL)", resultat: "réussi", detail: ("aucune alerte ouverte à la publication ; " + $classees + " classée(s) après examen (code de test, faux positifs, choix documentés)")}
           ]' > verification/controles.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

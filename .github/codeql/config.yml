@@ -5,9 +5,23 @@
 # licence), ce que CodeQL signale à raison mais que nous ne pouvons pas
 # changer sans casser l'interopérabilité. Les exemples du cœur sont des outils
 # de vérification manuelle qui affichent volontairement ce qu'ils lisent.
+#
+# Le code de test n'entre dans aucun binaire publié : fichiers de tests du
+# front et du cœur, suite de bout en bout, cibles de fuzzing, serveur RDP
+# d'essai. Il manipule exprès des mots de passe factices, des clés fixes et
+# des commandes construites, que CodeQL signale à chaque fois. L'écarter ici
+# garde les alertes lisibles ; les tests logés dans un fichier de production
+# (`mod tests`) restent analysés, et leurs alertes sont classées une à une.
 name: avash
 paths-ignore:
   - rdp-sidecar/vendor
   - crates/avash/examples
   - web/dist
   - node_modules
+  - "**/*.test.ts"
+  - e2e
+  - fuzz
+  - test-rdp-server
+  - "**/tests.rs"
+  - "**/tests_*.rs"
+  - crates/avash/src/tests_lib
