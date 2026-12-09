@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.21.0] - 2026-12-09
+
 ### Modifié
 
 - **Fin de session imposée par le serveur** (administrateur, inactivité, durée
@@ -48,8 +50,6 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - VNC : une connexion réinitialisée n'est plus confondue avec une fermeture
   propre du serveur.
 
-[Non publié]: https://github.com/AdrienAvalon/avash/commits/main
-
 ## [0.20.0] - 2026-12-08
 
 Avash 0.20.0, gestionnaire de connexions au cœur
@@ -80,5 +80,6 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.20.0...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.0
 [0.20.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.20.0
