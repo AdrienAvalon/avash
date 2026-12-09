@@ -368,6 +368,7 @@ impl Decodeur {
                     [p.y_quant, p.cb_quant, p.cr_quant]
                 })
         };
+        let rects = rectangles_peints(region, surface);
 
         for tuile in &region.tiles {
             let (x_idx, y_idx) = match tuile {
@@ -452,9 +453,7 @@ impl Decodeur {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))
             .context("conversion YCbCr")?;
-            if let Some(z) = reporter(&self.tuile, x_idx, y_idx, surface) {
-                zones.push(z);
-            }
+            reporter(&self.tuile, x_idx, y_idx, &rects, surface, zones);
         }
         Ok(())
     }
@@ -524,32 +523,83 @@ impl Decodeur {
     }
 }
 
-/// Recopie une tuile 64×64 dans la surface, en la rognant sur ses bords.
+/// Au-delà de ce nombre de rectangles dans une région, on n'en garde que la
+/// boîte englobante : chaque tuile est confrontée à chaque rectangle, et un
+/// serveur peut en annoncer 65 535 pour autant de tuiles.
+const RECTS_REGION_MAX: usize = 1024;
+
+/// Les rectangles de la région, rognés sur la surface : seule leur surface est
+/// mise à jour (MS-RDPEGFX 2.2.4.2.1.4, et `update_tiles` de FreeRDP). Une
+/// tuile qui ne les remplit pas porte, hors d'eux, des coefficients nuls : xrdp
+/// n'y encode rien, et YCbCr nul se décode en vert.
+fn rectangles_peints(region: &ProgressiveRegion<'_>, surface: &Surface) -> Vec<Zone> {
+    let rects: Vec<Zone> = region
+        .rects
+        .iter()
+        .filter_map(|r| {
+            Zone {
+                x: r.x,
+                y: r.y,
+                largeur: r.width,
+                hauteur: r.height,
+            }
+            .rognee(surface.largeur, surface.hauteur)
+        })
+        .collect();
+    if rects.len() <= RECTS_REGION_MAX {
+        return rects;
+    }
+    let x0 = rects.iter().map(|z| z.x).min().unwrap_or(0);
+    let y0 = rects.iter().map(|z| z.y).min().unwrap_or(0);
+    // Rognées sur la surface : `x + largeur` tient dans un u16.
+    let x1 = rects.iter().map(|z| z.x + z.largeur).max().unwrap_or(0);
+    let y1 = rects.iter().map(|z| z.y + z.hauteur).max().unwrap_or(0);
+    vec![Zone {
+        x: x0,
+        y: y0,
+        largeur: x1 - x0,
+        hauteur: y1 - y0,
+    }]
+}
+
+/// Recopie une tuile 64×64 dans la surface, sur sa seule intersection avec les
+/// rectangles de la région, et ajoute à `zones` ce qui a été peint.
 ///
 /// Une surface dont les côtés ne sont pas multiples de 64 reçoit des tuiles qui
 /// débordent : les recopier sans rogner écrirait dans la ligne suivante et
-/// produirait une image en escalier.
-fn reporter(tuile: &[u8], x_idx: u16, y_idx: u16, surface: &mut Surface) -> Option<Zone> {
-    let x0 = usize::from(x_idx) * COTE;
-    let y0 = usize::from(y_idx) * COTE;
+/// produirait une image en escalier. Les rectangles, eux, sont déjà rognés sur
+/// la surface (`rectangles_peints`).
+fn reporter(
+    tuile: &[u8],
+    x_idx: u16,
+    y_idx: u16,
+    rects: &[Zone],
+    surface: &mut Surface,
+    zones: &mut Vec<Zone>,
+) {
+    let (Some(x0), Some(y0)) = (
+        x_idx.checked_mul(COTE as u16),
+        y_idx.checked_mul(COTE as u16),
+    ) else {
+        return;
+    };
+    let bornes = Zone {
+        x: x0,
+        y: y0,
+        largeur: COTE as u16,
+        hauteur: COTE as u16,
+    };
     let sl = usize::from(surface.largeur);
-    let sh = usize::from(surface.hauteur);
-    if x0 >= sl || y0 >= sh {
-        return None;
+    for z in rects.iter().filter_map(|r| r.intersection(bornes)) {
+        let (dx, dy) = (usize::from(z.x - x0), usize::from(z.y - y0));
+        let largeur = usize::from(z.largeur) * 4;
+        for ligne in 0..usize::from(z.hauteur) {
+            let src = ((dy + ligne) * COTE + dx) * 4;
+            let dst = ((usize::from(z.y) + ligne) * sl + usize::from(z.x)) * 4;
+            surface.pixels[dst..dst + largeur].copy_from_slice(&tuile[src..src + largeur]);
+        }
+        zones.push(z);
     }
-    let largeur = COTE.min(sl - x0);
-    let hauteur = COTE.min(sh - y0);
-    for ligne in 0..hauteur {
-        let src = (ligne * COTE) * 4;
-        let dst = ((y0 + ligne) * sl + x0) * 4;
-        surface.pixels[dst..dst + largeur * 4].copy_from_slice(&tuile[src..src + largeur * 4]);
-    }
-    Some(Zone {
-        x: x_idx * COTE as u16,
-        y: y_idx * COTE as u16,
-        largeur: u16::try_from(largeur).unwrap_or(u16::MAX),
-        hauteur: u16::try_from(hauteur).unwrap_or(u16::MAX),
-    })
 }
 
 #[cfg(test)]
@@ -709,20 +759,32 @@ mod tests {
         assert_eq!(d.composantes[0], double);
     }
 
+    /// Peint une tuile avec, pour seul rectangle de région, toute la surface.
+    fn peindre(tuile: &[u8], x: u16, y: u16, s: &mut Surface) -> Vec<Zone> {
+        let tout = Zone {
+            x: 0,
+            y: 0,
+            largeur: s.largeur,
+            hauteur: s.hauteur,
+        };
+        let mut zones = Vec::new();
+        reporter(tuile, x, y, &[tout], s, &mut zones);
+        zones
+    }
+
     #[test]
     fn une_tuile_de_bord_est_rognee_et_non_debordante() {
         // 100 de large : la deuxième colonne de tuiles n'a que 36 pixels utiles.
         let mut s = Surface::nouvelle(100, 70);
         let tuile = vec![0xABu8; COTE * COTE * 4];
-        let z = reporter(&tuile, 1, 0, &mut s).expect("tuile dans la surface");
         assert_eq!(
-            z,
-            Zone {
+            peindre(&tuile, 1, 0, &mut s),
+            [Zone {
                 x: 64,
                 y: 0,
                 largeur: 36,
                 hauteur: 64
-            }
+            }]
         );
         // Le dernier pixel de la première ligne est peint…
         assert_eq!(s.pixels[(99) * 4], 0xAB);
@@ -736,8 +798,9 @@ mod tests {
         // faire paniquer le client : c'est une entrée venue du réseau.
         let mut s = Surface::nouvelle(64, 64);
         let tuile = vec![0xFFu8; COTE * COTE * 4];
-        assert!(reporter(&tuile, 5, 0, &mut s).is_none());
-        assert!(reporter(&tuile, 0, 9, &mut s).is_none());
+        assert!(peindre(&tuile, 5, 0, &mut s).is_empty());
+        assert!(peindre(&tuile, 0, 9, &mut s).is_empty());
+        assert!(peindre(&tuile, u16::MAX, u16::MAX, &mut s).is_empty());
         assert!(s.pixels.iter().all(|&o| o == 0));
     }
 
@@ -745,9 +808,62 @@ mod tests {
     fn la_hauteur_est_rognee_comme_la_largeur() {
         let mut s = Surface::nouvelle(64, 70);
         let tuile = vec![0x11u8; COTE * COTE * 4];
-        let z = reporter(&tuile, 0, 1, &mut s).expect("tuile dans la surface");
-        assert_eq!(z.hauteur, 6, "70 - 64 lignes utiles");
+        let z = peindre(&tuile, 0, 1, &mut s);
+        assert_eq!(z.len(), 1, "tuile dans la surface");
+        assert_eq!(z[0].hauteur, 6, "70 - 64 lignes utiles");
         assert_eq!(s.pixels.len(), 64 * 70 * 4);
+    }
+
+    /// xrdp 0.10.6 (Fedora 45) : une région de 1010 × 27 porte une ligne de
+    /// tuiles de 64 de haut, nulles sous la ligne 27. Peintes en entier, ces
+    /// 37 lignes de YCbCr nul recouvraient le bureau d'une bande verte.
+    #[test]
+    fn une_tuile_ne_peint_que_les_rectangles_de_sa_region() {
+        let mut s = Surface::nouvelle(128, 64);
+        let mut tuile = vec![0u8; COTE * COTE * 4];
+        for (i, px) in tuile.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // Chaque pixel porte sa ligne : on vérifie aussi le décalage.
+            px.copy_from_slice(&[u8::try_from(i / COTE).unwrap(), 1, 2, 3]);
+        }
+        let rects = [
+            Zone {
+                x: 0,
+                y: 0,
+                largeur: 128,
+                hauteur: 27,
+            },
+            Zone {
+                x: 10,
+                y: 40,
+                largeur: 4,
+                hauteur: 2,
+            },
+        ];
+        let mut zones = Vec::new();
+        reporter(&tuile, 0, 0, &rects, &mut s, &mut zones);
+        assert_eq!(
+            zones,
+            [
+                Zone {
+                    x: 0,
+                    y: 0,
+                    largeur: 64,
+                    hauteur: 27
+                },
+                Zone {
+                    x: 10,
+                    y: 40,
+                    largeur: 4,
+                    hauteur: 2
+                }
+            ]
+        );
+        let px = |x: usize, y: usize| &s.pixels[(y * 128 + x) * 4..][..4];
+        assert_eq!(px(63, 26), &[26, 1, 2, 3], "dernière ligne du rectangle");
+        assert_eq!(px(0, 27), &[0; 4], "sous le rectangle : intact");
+        assert_eq!(px(64, 0), &[0; 4], "hors de la tuile : intact");
+        assert_eq!(px(12, 41), &[41, 1, 2, 3], "second rectangle, bon décalage");
+        assert_eq!(px(14, 41), &[0; 4]);
     }
 
     #[test]

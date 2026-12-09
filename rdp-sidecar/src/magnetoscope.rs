@@ -308,8 +308,9 @@ pub fn rejouer_jusqu_a(
     // Le canal graphique en fait partie : c'est le seul chemin par lequel GNOME
     // Remote Desktop dessine, et sans lui un enregistrement de ce serveur
     // rejouerait sur un écran noir sans que rien ne le signale.
-    let (egfx, _canal, file) = crate::egfx::Egfx::nouveau();
-    canaux.insert(ironrdp::dvc::DrdynvcClient::new().with_dynamic_channel(egfx));
+    let mut dvc = ironrdp::dvc::DrdynvcClient::new();
+    let (_canal, file) = crate::egfx::Egfx::brancher(&mut dvc);
+    canaux.insert(dvc);
     canaux.insert(ironrdp::cliprdr::CliprdrClient::new(Box::new(
         PressePapiersMuet,
     )));

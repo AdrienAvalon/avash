@@ -884,17 +884,19 @@ pub(crate) async fn connect(
     let tcp = ouvrir_tcp(a).await?;
     let client_addr = tcp.local_addr()?;
     let mut framed = ironrdp_tokio::TokioFramed::new(tcp);
-    let (egfx, canal_egfx, file_egfx) = egfx::Egfx::nouveau();
     // Canal Display Control (DVC) : permet le redimensionnement natif du
     // bureau distant (le serveur re-rend à la nouvelle résolution).
     let mut dvc = DrdynvcClient::new()
         .with_dynamic_channel(DisplayControlClient::new(|_caps| Ok(Vec::new())));
     // Le canal graphique n'est offert qu'aux serveurs qui ont montré n'en avoir
     // pas d'autre : l'accepter suffit à faire taire un serveur Windows. Voir
-    // `egfx::Politique`.
-    if graphique == egfx::Politique::Accepter {
-        dvc.attach_dynamic_channel(egfx);
-    }
+    // `egfx::Politique`. Il passe par un écouteur, pour être rouvert après une
+    // fermeture (voir `egfx::Ecouteur`).
+    let (canal_egfx, file_egfx) = if graphique == egfx::Politique::Accepter {
+        egfx::Egfx::brancher(&mut dvc)
+    } else {
+        Default::default()
+    };
     let mut connector = connector::ClientConnector::new(build_config(a, redirection), client_addr)
         .with_static_channel(dvc)
         // Canal CLIPRDR : presse-papiers partagé poste <-> bureau distant (texte).

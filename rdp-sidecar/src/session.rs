@@ -675,27 +675,25 @@ pub async fn executer(
                         ),
                     }
                 }
-                // Annonce des capacités graphiques, une fois le canal ouvert et
-                // dans une écriture qui lui est propre (voir `egfx::start`).
-                // Deux issues selon ce que le serveur nous a laissé faire. Si
-                // le canal graphique est ouvert, il ne reste qu'à annoncer nos
-                // capacités, dans une écriture qui lui soit propre. S'il ne
-                // l'est pas et que rien n'a été dessiné, c'est que ce serveur
-                // n'a que celui-là : il faut reprendre en le lui accordant.
+                // Annonce des capacités graphiques, à chaque ouverture du canal
+                // et dans une écriture qui lui est propre (voir `egfx::start`).
+                // Sans condition sur le dessin classique : un pointeur dessiné
+                // par le poste compte comme tel, et un canal rouvert après un
+                // redimensionnement (voir `egfx::Ecouteur`) attendrait sinon
+                // une annonce qui ne viendrait jamais.
+                if let Some((id, pdu)) = egfx::annonce_a_emettre(&canal_egfx) {
+                    eprintln!("egfx : annonce des capacités sur le canal {id}");
+                    let bytes = active
+                        .process_svc_processor_messages(egfx::lot_dvc(id, pdu)?)
+                        .context("encodage egfx")?;
+                    framed.write_all(&bytes).await.context("écriture egfx")?;
+                }
+                // Canal refusé et rien de dessiné : ce serveur n'a que
+                // celui-là, il faut reprendre en le lui accordant.
                 const ATTENTE_EGFX: Duration = Duration::from_secs(4);
                 if !dessin_classique {
                     let depuis = *silence.get_or_insert_with(Instant::now);
-                    if egfx::canal_ouvert(&canal_egfx).is_some() {
-                        if let Some((id, pdu)) = egfx::annonce_a_emettre(&canal_egfx) {
-                            eprintln!("egfx : annonce des capacités sur le canal {id}");
-                            let bytes = active
-                                .process_svc_processor_messages(egfx::lot_dvc(id, pdu)?)
-                                .context("encodage egfx")?;
-                            framed.write_all(&bytes).await.context("écriture egfx")?;
-                        }
-                    } else if graphique == egfx::Politique::Observer
-                        && depuis.elapsed() >= ATTENTE_EGFX
-                    {
+                    if graphique == egfx::Politique::Observer && depuis.elapsed() >= ATTENTE_EGFX {
                         return Ok(Suite::ReprendreAvecGraphique);
                     }
                 }

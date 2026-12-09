@@ -12,6 +12,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **GNOME Remote Desktop en ouverture de session à distance** : après la
   redirection vers la session d'accueil, la connexion reprend avec le canal
   graphique au lieu de s'arrêter sur « Le serveur a fermé la connexion ».
+- **RDP vers xrdp 0.10** : une session neuve redimensionnée à l'ouverture
+  s'affiche de nouveau, au lieu de rester figée sur l'ancienne taille avec des
+  bandes vertes et un fond noir.
 
 ## [0.21.0] - 2026-12-09
 

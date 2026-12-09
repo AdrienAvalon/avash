@@ -417,7 +417,7 @@ pub fn memoriser(cle: &str, chemin: &std::path::Path) {
 /// Identifiant du canal graphique, partagé avec la boucle de session.
 ///
 /// `None` tant que le serveur ne l'a pas créé ; l'annonce est émise puis la
-/// case remise à `None`, pour n'annoncer qu'une fois.
+/// case remise à `None`, pour n'annoncer qu'une fois par ouverture.
 pub type CanalPartage = std::sync::Arc<std::sync::Mutex<Option<u32>>>;
 
 /// Un morceau d'image décodé, prêt à être peint aux coordonnées de l'écran.
@@ -551,6 +551,19 @@ impl Egfx {
             canal,
             file,
         )
+    }
+
+    /// Offre le canal graphique sur `dvc` et rend les deux cases partagées
+    /// avec la boucle de session. Par un [`Ecouteur`], pas par
+    /// `attach_dynamic_channel` : le canal doit pouvoir être recréé.
+    pub fn brancher(dvc: &mut ironrdp::dvc::DrdynvcClient) -> (CanalPartage, FilePartagee) {
+        let canal = CanalPartage::default();
+        let file = FilePartagee::default();
+        dvc.attach_listener(Ecouteur {
+            canal: canal.clone(),
+            file: file.clone(),
+        });
+        (canal, file)
     }
 
     /// Décrit une commande sur stderr : nom, surfaces, rectangles, codec, ce
@@ -1038,16 +1051,41 @@ pub fn lot_dvc(
     ))
 }
 
-/// L'identifiant du canal, sans le consommer.
-#[must_use]
-pub fn canal_ouvert(canal: &CanalPartage) -> Option<u32> {
-    *canal.verrou()
-}
-
-/// Le PDU d'annonce à émettre, une fois le canal ouvert, et une seule.
+/// Le PDU d'annonce à émettre, une fois le canal ouvert, et une seule par
+/// ouverture.
 pub fn annonce_a_emettre(canal: &CanalPartage) -> Option<(u32, Vec<u8>)> {
     let id = canal.verrou().take()?;
     Some((id, caps_advertise()))
+}
+
+/// Ouvre le canal graphique autant de fois que le serveur le crée.
+///
+/// Un canal enregistré par `with_dynamic_channel` ne s'ouvre qu'une fois : le
+/// processeur est cédé à la première création, puis détruit à la fermeture.
+/// Or xrdp 0.10 ferme le canal graphique quand il redimensionne une session
+/// neuve (Display Control), puis le recrée après la réactivation : refusé
+/// (`NO_LISTENER`), il ne dessine plus rien et l'image reste figée sur
+/// l'ancienne taille. Chaque création reçoit donc un processeur neuf (zgfx,
+/// surfaces et cache repartent de zéro, comme le serveur), branché sur les
+/// mêmes cases que la boucle de session.
+pub struct Ecouteur {
+    canal: CanalPartage,
+    file: FilePartagee,
+}
+
+impl ironrdp::dvc::DvcChannelListener for Ecouteur {
+    fn channel_name(&self) -> &str {
+        CHANNEL_NAME
+    }
+
+    fn create(&mut self, _channel_id: u32) -> Option<Box<dyn DvcProcessor>> {
+        Some(Box::new(Egfx {
+            canal: self.canal.clone(),
+            file: self.file.clone(),
+            journal: std::env::var_os("AVASH_RDP_JOURNAL_EGFX").is_some(),
+            ..Default::default()
+        }))
+    }
 }
 
 impl DvcProcessor for Egfx {
@@ -1230,6 +1268,48 @@ mod tests {
         assert!(annonce_a_emettre(&canal).is_none(), "la case est vidée");
     }
 
+    /// xrdp 0.10.6 (Fedora 45), sur une session neuve redimensionnée : il ferme
+    /// le canal graphique, réactive, puis le recrée sous le même identifiant.
+    /// Refusée (`NO_LISTENER`, 0xC0000001), la recréation laissait l'image
+    /// figée sur l'ancienne taille.
+    #[test]
+    fn le_canal_graphique_se_rouvre_apres_une_fermeture() {
+        use ironrdp::svc::SvcProcessor as _;
+        let mut dvc = ironrdp::dvc::DrdynvcClient::new();
+        let (canal, file) = super::Egfx::brancher(&mut dvc);
+        let mut creation = vec![0x10, 1]; // Create Request, canal 1
+        creation.extend_from_slice(super::CHANNEL_NAME.as_bytes());
+        creation.push(0);
+        // Le dernier PDU rendu est la réponse : en-tête, canal, statut (i32).
+        let statut = |dvc: &mut ironrdp::dvc::DrdynvcClient| {
+            let r = dvc.process(&creation).expect("création traitée");
+            let o = r
+                .last()
+                .expect("réponse")
+                .encode_unframed_pdu()
+                .expect("encodage");
+            assert_eq!(&o[..2], &[0x10, 1], "réponse de création du canal 1");
+            u32::from_le_bytes([o[2], o[3], o[4], o[5]])
+        };
+        dvc.process(&[0x50, 0, 1, 0]).expect("capacités");
+        assert_eq!(statut(&mut dvc), 0, "première ouverture acceptée");
+        assert_eq!(annonce_a_emettre(&canal).map(|(id, _)| id), Some(1));
+        dvc.process(&[0x40, 1]).expect("fermeture");
+        assert_eq!(statut(&mut dvc), 0, "réouverture acceptée");
+        assert_eq!(
+            annonce_a_emettre(&canal).map(|(id, _)| id),
+            Some(1),
+            "le canal rouvert s'annonce de nouveau"
+        );
+        // Le processeur neuf dessine dans la file de la session : un
+        // ResetGraphics (segment ZGFX unique, non compressé) y arrive.
+        let mut reset = vec![0x30, 1, 0xE0, 0x04];
+        reset.extend_from_slice(&[0x0E, 0, 0, 0, 20, 0, 0, 0]);
+        reset.extend_from_slice(&[0x32, 0x05, 0, 0, 0x9E, 0x03, 0, 0, 0, 0, 0, 0]);
+        dvc.process(&reset).expect("données du canal rouvert");
+        assert_eq!(file.verrou().taille, Some((1330, 926)));
+    }
+
     #[test]
     fn les_identifiants_suivent_la_specification() {
         // Ancrés sur MS-RDPEGFX 2.2.2 et vérifiés contre une capture de FreeRDP :
@@ -1389,8 +1469,15 @@ mod tests {
         flux_progressif_en(&vec![(0, 0); usize::from(tuiles)])
     }
 
-    /// Le même flux, une tuile simple par position `(x_idx, y_idx)` donnée.
+    /// Le même flux, une tuile simple par position `(x_idx, y_idx)` donnée, sous
+    /// un rectangle de région qui les couvre toutes.
     fn flux_progressif_en(positions: &[(u16, u16)]) -> Vec<u8> {
+        let fin = |f: fn(&(u16, u16)) -> u16| positions.iter().map(f).max().unwrap_or(0) * 64 + 64;
+        flux_progressif_sous(positions, [0, 0, fin(|p| p.0), fin(|p| p.1)])
+    }
+
+    /// Le même flux, sous un seul rectangle de région `[x, y, largeur, hauteur]`.
+    fn flux_progressif_sous(positions: &[(u16, u16)], rect: [u16; 4]) -> Vec<u8> {
         let mut f = bloc(0xCCC0, &[0xCA, 0xAC, 0xCC, 0xCA, 0x00, 0x01]); // SYNC
         f.extend(bloc(0xCCC3, &[0, 0x40, 0, 0])); // CONTEXT, tuiles de 64
         f.extend(bloc(0xCCC1, &[0, 0, 0, 0, 1, 0])); // FRAME_BEGIN, une région
@@ -1407,7 +1494,9 @@ mod tests {
         let mut region = vec![0x40, 1, 0, 1, 0, 0]; // 64, un rectangle, un quantificateur
         region.extend_from_slice(&u16::try_from(positions.len()).unwrap().to_le_bytes());
         region.extend_from_slice(&u32::try_from(tuiles.len()).unwrap().to_le_bytes());
-        region.extend_from_slice(&[0, 0, 0, 0, 64, 0, 64, 0]);
+        for v in rect {
+            region.extend_from_slice(&v.to_le_bytes());
+        }
         region.extend_from_slice(&[0x66; 5]);
         region.extend_from_slice(&tuiles);
         f.extend(bloc(0xCCC4, &region));
@@ -1438,6 +1527,46 @@ mod tests {
         );
         let octets: usize = trames.iter().map(|t| t.pixels.len()).sum();
         assert!(octets <= super::OCTETS_PUBLIES_MAX, "{octets} octets");
+    }
+
+    /// xrdp 0.10.6 (Fedora 45) met à jour une bande de 27 lignes par une ligne
+    /// de tuiles de 64 : sous la bande, les tuiles ne portent que des
+    /// coefficients nuls, du vert une fois décodés. Seul le rectangle de la
+    /// région doit être peint et publié ; le reste de la surface ne bouge pas.
+    #[test]
+    fn une_image_progressive_ne_deborde_pas_de_sa_region() {
+        let (mut e, _canal, file) = super::Egfx::nouveau();
+        e.traiter(&pdu(super::CMD_CREATE_SURFACE, &[1, 0, 64, 0, 64, 0, 0x20]));
+        // Fond rouge, pour voir ce que la tuile écraserait.
+        e.traiter(&pdu(
+            super::CMD_SOLIDFILL,
+            &[1, 0, 0, 0, 0xFF, 0, 1, 0, 0, 0, 0, 0, 64, 0, 64, 0],
+        ));
+        std::mem::take(&mut file.verrou().trames);
+        let flux = flux_progressif_sous(&[(0, 0)], [0, 0, 64, 27]);
+        let mut c = vec![1, 0];
+        c.extend_from_slice(&super::CODEC_CAPROGRESSIVE.to_le_bytes());
+        c.extend_from_slice(&[0, 0, 0, 0, 0x20]);
+        c.extend_from_slice(&u32::try_from(flux.len()).unwrap().to_le_bytes());
+        c.extend_from_slice(&flux);
+        e.traiter(&pdu(super::CMD_WIRE_TO_SURFACE_2, &c));
+        let trames = std::mem::take(&mut file.verrou().trames);
+        assert_eq!(trames.len(), 1, "une seule zone publiée");
+        assert_eq!(
+            (
+                trames[0].x,
+                trames[0].y,
+                trames[0].largeur,
+                trames[0].hauteur
+            ),
+            (0, 0, 64, 27),
+            "la zone publiée est le rectangle de la région"
+        );
+        let s = &e.surfaces[&1];
+        let px = |y: usize| &s.pixels[y * 64 * 4..][..4];
+        assert_ne!(px(26), &[0xFF, 0, 0, 0xFF], "la région est peinte");
+        assert_eq!(px(27), &[0xFF, 0, 0, 0xFF], "sous la région, le fond reste");
+        assert_eq!(px(63), &[0xFF, 0, 0, 0xFF]);
     }
 
     /// Une image progressive ne donne pas une allocation par tuile 64×64 : au-delà

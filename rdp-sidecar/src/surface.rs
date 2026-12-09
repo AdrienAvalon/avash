@@ -43,6 +43,23 @@ impl Zone {
         })
     }
 
+    /// Partie commune à deux zones. `None` si elles ne se recouvrent pas.
+    #[must_use]
+    pub fn intersection(self, autre: Self) -> Option<Self> {
+        // En u32 : `x + largeur` peut dépasser 65535 sur des valeurs du réseau.
+        let fin = |debut: u16, cote: u16| u32::from(debut) + u32::from(cote);
+        let x0 = self.x.max(autre.x);
+        let y0 = self.y.max(autre.y);
+        let x1 = fin(self.x, self.largeur).min(fin(autre.x, autre.largeur));
+        let y1 = fin(self.y, self.hauteur).min(fin(autre.y, autre.hauteur));
+        (x1 > u32::from(x0) && y1 > u32::from(y0)).then(|| Self {
+            x: x0,
+            y: y0,
+            largeur: u16::try_from(x1 - u32::from(x0)).unwrap_or(u16::MAX),
+            hauteur: u16::try_from(y1 - u32::from(y0)).unwrap_or(u16::MAX),
+        })
+    }
+
     /// Lit un rectangle « gauche, haut, droite, bas » tel que le porte le
     /// protocole, bornes hautes exclues.
     #[must_use]
