@@ -67,7 +67,7 @@ jobs:
       # coupe aussi le cache npm que setup-node pose de lui-même quand un
       # package.json déclare `packageManager`. Garde :
       # scripts/tests/release-construit-sans-cache.sh.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
@@ -310,7 +310,7 @@ jobs:
           (cd rdp-sidecar && cargo audit --deny unsound)
           cargo deny --locked check advisories licenses bans sources
           cargo deny --locked --manifest-path rdp-sidecar/Cargo.toml check advisories licenses bans sources
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
@@ -713,7 +713,7 @@ jobs:
           } > notes-release.md
           cat notes-release.md
 
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: Avash ${{ github.ref_name }}
           body_path: notes-release.md
