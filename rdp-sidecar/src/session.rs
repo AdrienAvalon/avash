@@ -4,7 +4,7 @@ use crate::acces_local::{etablir_poste, Poste};
 use crate::args::{taille_sure, Args};
 use crate::cadence::{pdus_de, Cadence, Ordre};
 use crate::capture::{run_shot, Graphique};
-use crate::connexion::{connect, session_close_par_le_serveur, NLA_INDISPONIBLE};
+use crate::connexion::{connect, erreur_de_session, NLA_INDISPONIBLE};
 use crate::entrees::{input_ops, lock_sync_event};
 use crate::fichiers::{self, Offre, Reception};
 use crate::presse_papiers::{ClipBackend, ClipReq, LocalClip};
@@ -890,20 +890,17 @@ pub async fn executer(
                     // n'affiche pas le code brut du système. Voir
                     // session_close_par_le_serveur.
                     let t = format!("{e} {e:?}");
-                    if session_close_par_le_serveur(&t) {
-                        anyhow::anyhow!(
-                            "Le serveur a fermé la connexion. Si cela se produit \
-                             juste après l'ouverture, c'est que la session ne \
-                             démarre pas de son côté ; son journal le dira."
-                        )
-                    } else {
-                        anyhow::Error::new(e).context("lecture PDU")
-                    }
+                    erreur_de_session(&t, anyhow::Error::new(e).context("lecture PDU"))
                 })?;
                 if let Some(m) = magneto.as_mut() {
                     m.ajouter(action, &payload);
                 }
-                let sorties = active.process(&mut image, action, &payload)?;
+                // Un ultimatum que la session n'attendait pas remonte en erreur
+                // de décodage : c'est pourtant le serveur qui raccroche.
+                let sorties = active.process(&mut image, action, &payload).map_err(|e| {
+                    let e = anyhow::Error::new(e);
+                    erreur_de_session(&format!("{e:#} {e:?}"), e)
+                })?;
                 peindre_egfx!();
                 for o in sorties {
                     match o {
@@ -938,20 +935,22 @@ pub async fn executer(
                             // à sa mire de connexion) attend la nouvelle image :
                             // voir `reactivation`.
                             let mut differees = Differees::default();
+                            // GNOME Remote Desktop, après une redirection, raccroche
+                            // ici quand le canal graphique lui manque.
                             let (size, affichage_neuf) = loop {
                                 buf.clear();
                                 let ecrit = if seq.next_pdu_hint().is_some() {
-                                    let (action, trame) = framed.read_pdu().await.context("réactivation")?;
+                                    let (action, trame) = framed.read_pdu().await.map_err(|e| reactivation(e.into()))?;
                                     if dessin_precoce(action, &trame) {
-                                        differees.garder(action, &trame).context("réactivation")?;
+                                        differees.garder(action, &trame).map_err(reactivation)?;
                                         continue;
                                     }
-                                    seq.step(&trame, &mut buf).context("réactivation")?
+                                    seq.step(&trame, &mut buf).map_err(|e| reactivation(e.into()))?
                                 } else {
-                                    seq.step_no_input(&mut buf).context("réactivation")?
+                                    seq.step_no_input(&mut buf).map_err(|e| reactivation(e.into()))?
                                 };
                                 if ecrit.size().is_some() {
-                                    framed.write_all(buf.filled()).await.context("réactivation")?;
+                                    framed.write_all(buf.filled()).await.map_err(|e| reactivation(e.into()))?;
                                 }
                                 if let ConnectionActivationState::Finalized { desktop_size, share_id, display_updates, .. } =
                                     seq.connection_activation_state()
@@ -1003,6 +1002,13 @@ pub async fn executer(
         }
     }
     Ok(Suite::Fini)
+}
+
+/// Une erreur de la séquence de réactivation, rendue sous `FermeeParLeServeur`
+/// quand c'est le serveur qui a raccroché.
+fn reactivation(e: anyhow::Error) -> anyhow::Error {
+    let e = e.context("réactivation");
+    erreur_de_session(&format!("{e:#} {e:?}"), e)
 }
 
 /// Combien de temps une offre de fichiers attend que le canal du

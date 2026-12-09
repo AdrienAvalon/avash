@@ -163,6 +163,37 @@ impl std::fmt::Display for FermeeApresAuthentification {
 
 impl std::error::Error for FermeeApresAuthentification {}
 
+/// Le serveur a mis fin à une session déjà active, par un *Disconnect Provider
+/// Ultimatum* ou en coupant la connexion.
+///
+/// Après une redirection, GNOME Remote Desktop ne raccroche qu'une fois la
+/// session active quand on lui refuse le canal graphique : sans ce marqueur,
+/// `faut_il_reprendre` ne verrait qu'une erreur de décodage.
+#[derive(Debug)]
+pub struct FermeeParLeServeur;
+
+impl std::fmt::Display for FermeeParLeServeur {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Le serveur a fermé la connexion. Si cela se produit juste après \
+             l'ouverture, c'est que la session ne démarre pas de son côté ; son \
+             journal le dira.",
+        )
+    }
+}
+
+impl std::error::Error for FermeeParLeServeur {}
+
+/// L'erreur d'une session active, rendue sous `FermeeParLeServeur` quand le
+/// serveur l'a fermée (`texte` : l'erreur et toute sa chaîne de causes).
+pub(crate) fn erreur_de_session(texte: &str, e: anyhow::Error) -> anyhow::Error {
+    if session_close_par_le_serveur(texte) {
+        anyhow::Error::new(FermeeParLeServeur)
+    } else {
+        e
+    }
+}
+
 /// Le serveur a-t-il mis fin à la session après nous avoir authentifiés ?
 ///
 /// Deux formes pour un même événement, qui reçoivent le même message :
@@ -2374,5 +2405,27 @@ mod tests_sondes_de_vie {
             assert_eq!(s.tcp_keepalive_retries().unwrap(), super::SONDES_MAX);
             assert_eq!(s.tcp_user_timeout().unwrap(), Some(super::ACQUITTEMENT_MAX));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_fermee_par_le_serveur {
+    use super::{erreur_de_session, FermeeParLeServeur};
+
+    /// La forme relevée face à GNOME Remote Desktop après une redirection :
+    /// l'ultimatum arrive en session active et remonte en erreur de décodage.
+    #[test]
+    fn un_ultimatum_en_session_active_est_une_fermeture_par_le_serveur() {
+        let texte = "[decode error] decode error [decode_send_data_indication] other \
+                     (received disconnect provider ultimatum)";
+        let e = erreur_de_session(texte, anyhow::anyhow!("brute"));
+        assert!(e.downcast_ref::<FermeeParLeServeur>().is_some());
+    }
+
+    #[test]
+    fn une_autre_erreur_passe_telle_quelle() {
+        let e = erreur_de_session("[decode error] invalid field", anyhow::anyhow!("brute"));
+        assert!(e.downcast_ref::<FermeeParLeServeur>().is_none());
+        assert_eq!(e.to_string(), "brute");
     }
 }

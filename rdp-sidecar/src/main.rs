@@ -80,7 +80,7 @@
 use anyhow::Result;
 use avash_rdp::acces_local::Poste;
 use avash_rdp::args::parse_args;
-use avash_rdp::connexion::{FermeeApresAuthentification, TOURS_MAX};
+use avash_rdp::connexion::{FermeeApresAuthentification, FermeeParLeServeur, TOURS_MAX};
 use avash_rdp::empreintes::chemin_canal_graphique;
 use avash_rdp::session::{executer, EtatInterface, Suite};
 use avash_rdp::{capture, egfx, fichiers, magnetoscope, vnc};
@@ -107,7 +107,8 @@ fn ecrire_le_profil_en_continu() {
 /// Seulement si aucune image n'a été dessinée alors qu'on refusait le canal
 /// graphique (`Observer`), ET que la session s'est terminée sans dessin :
 /// `Suite::Fini`, ou fermeture par le serveur APRÈS authentification
-/// (`FermeeApresAuthentification`, cas de GNOME Remote Desktop). Un échec
+/// (`FermeeApresAuthentification`, cas de GNOME Remote Desktop), ou une fois
+/// la session active (`FermeeParLeServeur`, le même après une redirection). Un échec
 /// pré-session (mot de passe, NLA, certificat, TCP) ne doit ni mémoriser ni
 /// relancer.
 fn faut_il_reprendre(issue: &Result<Suite>, graphique: egfx::Politique, dessine: bool) -> bool {
@@ -116,7 +117,10 @@ fn faut_il_reprendre(issue: &Result<Suite>, graphique: egfx::Politique, dessine:
     }
     match issue {
         Ok(Suite::Fini) => true,
-        Err(e) => e.downcast_ref::<FermeeApresAuthentification>().is_some(),
+        Err(e) => {
+            e.downcast_ref::<FermeeApresAuthentification>().is_some()
+                || e.downcast_ref::<FermeeParLeServeur>().is_some()
+        }
         Ok(_) => false,
     }
 }
@@ -311,7 +315,7 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests_reprise {
-    use super::{faut_il_reprendre, FermeeApresAuthentification};
+    use super::{faut_il_reprendre, FermeeApresAuthentification, FermeeParLeServeur};
     use anyhow::Result;
     use avash_rdp::egfx::Politique;
     use avash_rdp::session::Suite;
@@ -355,6 +359,19 @@ mod tests_reprise {
             "session fermée après auth".to_owned(),
         )));
         assert!(faut_il_reprendre(&issue, Politique::Observer, false));
+    }
+
+    /// Après une redirection, GNOME Remote Desktop raccroche une fois la session
+    /// active : même reprise, mais jamais si l'on a déjà dessiné ou si le canal
+    /// était déjà accordé.
+    #[test]
+    fn serveur_qui_raccroche_en_session_active_reprend() {
+        let issue: Result<Suite> = Err(anyhow::Error::new(FermeeParLeServeur));
+        assert!(faut_il_reprendre(&issue, Politique::Observer, false));
+        let issue: Result<Suite> = Err(anyhow::Error::new(FermeeParLeServeur));
+        assert!(!faut_il_reprendre(&issue, Politique::Observer, true));
+        let issue: Result<Suite> = Err(anyhow::Error::new(FermeeParLeServeur));
+        assert!(!faut_il_reprendre(&issue, Politique::Accepter, false));
     }
 
     /// Une fin de session sans dessin, sous Observer, reste le cas légitime.

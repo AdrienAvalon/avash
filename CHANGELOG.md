@@ -7,6 +7,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **GNOME Remote Desktop en ouverture de session à distance** : après la
+  redirection vers la session d'accueil, la connexion reprend avec le canal
+  graphique au lieu de s'arrêter sur « Le serveur a fermé la connexion ».
+
 ## [0.21.0] - 2026-12-09
 
 ### Modifié
