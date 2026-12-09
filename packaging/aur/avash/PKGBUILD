@@ -9,7 +9,7 @@
 # d'ici là, l'empreinte nulle fait échouer la vérification de l'archive.
 
 pkgname=avash
-pkgver=0.20.0
+pkgver=0.21.0
 pkgrel=1
 pkgdesc="Gestionnaire de connexions à distance (SSH, RDP, VNC, SFTP, série) ouvert, sûr et rapide"
 arch=('x86_64')
@@ -26,7 +26,7 @@ makedepends=('cargo' 'nodejs' 'npm' 'pkgconf')
 # Rust fait son propre LTO.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('806a159c68b08f65d9e996cecae9532f01814f4984cc45a2d3c6346d42489fe6')
+sha256sums=('82bedea7997769ecff6b35ea59c6b46a2cde306f234c9827eecc3f2af61b0f79')
 
 prepare() {
   cd "$pkgname-$pkgver"
