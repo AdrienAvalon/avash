@@ -21,13 +21,16 @@ permissions:
   contents: read
 
 jobs:
-  # Image épinglée sur ubuntu-24.04 : voir la note en tête des jobs de ci.yml.
+  # Linux sur ubuntu-22.04, la base la plus ancienne annoncée (RELEASE.md :
+  # Debian 12, Ubuntu 22.04) : un binaire lie les versions de symboles de la
+  # glibc de son image, et ne démarre pas sur une glibc plus ancienne. Le
+  # contrôle « Base glibc » le vérifie sur ce qui est livré.
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             triple: x86_64-unknown-linux-gnu
             nom: linux
           - os: windows-latest
@@ -43,7 +46,7 @@ jobs:
         with: { persist-credentials: false }
 
       - name: Dépendances système (Linux)
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.nom == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
@@ -143,6 +146,12 @@ jobs:
       - name: Aucun serveur WebDriver embarqué
         shell: bash
         run: bash scripts/verifier-sans-webdriver.sh target/release/avash-ui${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+
+      # Aucun binaire Linux livré n'exige une glibc plus récente que celle de
+      # la base la plus ancienne annoncée (voir le script).
+      - name: Base glibc (Linux)
+        if: matrix.nom == 'linux'
+        run: bash scripts/verifier-glibc.sh target/release/avash-ui crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }} target/release/bundle/deb/*.deb
 
       # L'archive que le greffon updater télécharge sur macOS, à la structure
       # de celle de tauri-cli (voir le script

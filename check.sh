@@ -235,6 +235,9 @@ if python3 -c "import yaml" >/dev/null 2>&1; then
   # La publication se construit à froid : aucun cache restauré, tauri-cli
   # installé à part, aucune fonctionnalité cargo, binaire vérifié.
   run "release : construite sans cache ni webdriver" "$ROOT" ./scripts/tests/release-construit-sans-cache.sh
+  # Les binaires Linux publiés sont construits sur la base la plus ancienne
+  # annoncée et vérifiés contre sa glibc.
+  run "release : binaires Linux sur la glibc d'Ubuntu 22.04" "$ROOT" ./scripts/tests/release-linux-base-glibc.sh
   # Les outils installés en CI sont en version exacte : Dependabot ne voit pas
   # ces lignes, et une plage prendrait la dernière publiée.
   run "CI : outils en version exacte et cohérente" "$ROOT" ./scripts/tests/ci-outils-epingles.sh

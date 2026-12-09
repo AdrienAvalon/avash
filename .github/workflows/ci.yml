@@ -38,8 +38,9 @@ jobs:
   # Image épinglée sur ubuntu-24.04, pas ubuntu-latest : la 26.04 n'a plus le
   # paquet webkit2gtk-driver (remplacé par webkitgtk-webdriver), dont les jobs
   # bout en bout dépendent. Les références de régression visuelle
-  # dépendent aussi des polices de l'image, et le binaire publié
-  # (release.yml) de sa glibc : la montée se décide, elle ne se subit pas.
+  # dépendent aussi des polices de l'image : la montée se décide, elle ne se
+  # subit pas. Le binaire Linux publié se construit, lui, sur ubuntu-22.04
+  # (release.yml, base la plus ancienne annoncée).
   build:
     name: "Avash : lint, tests, build"
     runs-on: ubuntu-24.04

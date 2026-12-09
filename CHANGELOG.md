@@ -9,6 +9,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- **Linux, Debian 12 et Ubuntu 22.04** : le processus RDP et VNC démarre de
+  nouveau. Il exigeait une glibc 2.38 : la fenêtre s'ouvrait, mais aucune
+  connexion RDP ni VNC n'aboutissait. Les paquets Linux sont construits sur
+  la base la plus ancienne annoncée et vérifiés avant publication.
 - **GNOME Remote Desktop en ouverture de session à distance** : après la
   redirection vers la session d'accueil, la connexion reprend avec le canal
   graphique au lieu de s'arrêter sur « Le serveur a fermé la connexion ».
