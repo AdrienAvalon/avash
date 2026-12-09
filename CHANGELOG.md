@@ -20,6 +20,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   pile non exécutable et RELRO complet sous Linux, ASLR à haute entropie et
   DEP sous Windows. Une protection absente arrête la publication.
 
+### Corrigé
+
+- **Journal : une commande tapée sous fish pouvait manquer au compte
+  rendu.** Quand la suggestion grisée de fish arrivait après la frappe
+  suivante, la commande passait pour une saisie sans écho : elle était
+  comptée comme touchant un secret et retirée du compte rendu. Rien n'était
+  divulgué ; une étape légitime manquait.
+
 ## [0.21.1] - 2026-12-09
 
 ### Corrigé

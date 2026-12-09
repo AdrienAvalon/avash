@@ -31,8 +31,9 @@
 //!    que `ConPTY` ou tmux posent) ; sinon le texte qui suit est dessiné
 //!    ailleurs et exclu jusqu'au prochain CR/LF, la restauration ou le
 //!    retour sur la ligne : barre d'état de tmux, messages du noyau. `CSI n
-//!    C` juste après un CR restaure ce qui était à gauche du curseur, s'il a
-//!    été dessiné depuis la dernière frappe (fish, `avancer_apres_cr`) ;
+//!    C` juste après un CR restaure ce qui était à gauche du curseur, si la
+//!    ligne a reçu du texte depuis la dernière frappe (fish,
+//!    `avancer_apres_cr`) ;
 //!    `CSI 1 K` et `CSI 2 K` effacent la ligne. L'écran alterné est jugé
 //!    comme le reste ; le prendre ou le rendre tranche la ligne ouverte
 //!    (`basculer_plein_ecran`).
@@ -973,28 +974,36 @@ impl DetecteurSecrets {
     ///
     /// Trois conditions : l'avance suit le CR **immédiatement** (vérifié par
     /// l'appelant) ; rien ne l'a effacée entre-temps (`CSI K`, positionnement
-    /// absolu : `avant_cr` est vidé) ; et la ligne quittée portait, à gauche du
-    /// curseur, du texte dessiné **depuis la dernière frappe**. Sans cette
-    /// dernière, une invite qui montre déjà le code attendu
-    /// (`Exemple 4242, puis Entrée. Clé : `) suivie de `\r CSI 12 C`
-    /// blanchirait un `4242` tapé sans écho : le texte restauré était d'avant
-    /// la frappe, ce n'est pas un écho. Ailleurs (curseur déjà au bout de la
-    /// ligne), l'avance ne change rien au texte.
+    /// absolu : `avant_cr` est vidé) ; et la ligne quittée portait du texte
+    /// dessiné **depuis la dernière frappe**. Sans cette dernière, une invite
+    /// qui montre déjà le code attendu (`Exemple 4242, puis Entrée. Clé : `)
+    /// suivie de `\r CSI 12 C` blanchirait un `4242` tapé sans écho : le
+    /// texte restauré était d'avant la frappe, ce n'est pas un écho. Ailleurs
+    /// (curseur déjà au bout de la ligne), l'avance ne change rien au texte.
+    ///
+    /// Le texte frais peut être tout entier à droite du curseur : une
+    /// suggestion de fish arrivée après la frappe suivante. La gauche revient
+    /// alors sans compter pour fraîche, et ce qui datait d'avant la saisie
+    /// reste `ancien` : elle ne blanchit rien, mais l'écho qui suit s'écrit à
+    /// sa suite, comme à l'écran.
     fn avancer_apres_cr(&mut self, n: usize) {
         if !self.affichage.is_empty() || self.avant_cr.is_empty() {
             return;
         }
-        if self.avant_cr_frais.is_none_or(|f| f >= n) {
+        let Some(frais) = self.avant_cr_frais.take() else {
             self.avant_cr.clear();
-            self.avant_cr_frais = None;
             return;
-        }
+        };
         let mut ligne = std::mem::take(&mut self.avant_cr);
         if let Some((coupe, _)) = ligne.char_indices().nth(n) {
             ligne.truncate(coupe);
         }
         self.affichage = ligne;
-        self.frais = self.avant_cr_frais.take();
+        // Tout le texte frais est à droite du curseur (la suggestion grisée
+        // de fish, arrivée après la frappe suivante) : la gauche revient
+        // telle que l'écran la garde, mais elle date d'avant la frappe et ne
+        // compte pas pour fraîche.
+        self.frais = (frais < n).then_some(frais);
         self.ancien = std::mem::take(&mut self.avant_cr_ancien).min(n);
         self.entree_ici = self.avant_cr_entree.take().map(|e| e.min(n));
     }
@@ -2911,6 +2920,55 @@ mod tests {
         assert_eq!(secret[0].origine, OrigineSecret::NoEcho);
     }
 
+    /// Octets de fish 3 pour `echo juste` tapé lettre à lettre dans
+    /// `/var/log`, après un `echo maison` resté dans l'historique : fish
+    /// propose en gris la fin de l'historique puis, après `j`, le dossier
+    /// `journal/`. Cette suggestion de chemin, calculée à part, arrive ici
+    /// après la frappe suivante (`u`) : tout le texte frais est alors à droite
+    /// du curseur que `CR`, `CSI 9 C` replace. La gauche (`$ echo j`) doit
+    /// rester, sinon l'écho de la suite ne porte plus le début de la commande
+    /// et la ligne passe pour une saisie sans écho.
+    #[test]
+    fn une_suggestion_de_fish_arrivee_apres_la_frappe_suivante_ne_fait_pas_un_secret() {
+        let plages = rejouer(&[
+            (false, "\r\x1b[K$ \x1b[K\r\x1b[2C"),
+            (true, "e"),
+            (false, "e\r\x1b[3C"),
+            (false, "cho maison\r\x1b[3C"),
+            (false, "\x08echo maison\r\x1b[3C"),
+            (true, "c"),
+            (false, "cho maison\r\x1b[4C"),
+            (true, "h"),
+            (false, "ho maison\r\x1b[5C"),
+            (true, "o"),
+            (false, "o maison\r\x1b[6C"),
+            (false, "\x08\x08\x08\x08echo maison\r\x1b[6C"),
+            (true, " "),
+            (false, " maison\r\x1b[7C"),
+            (false, "\x08 maison\r\x1b[7C"),
+            (true, "j"),
+            (false, "j\x1b[K\r\x1b[8C"),
+            (false, "\x08j\r\x1b[8C"),
+            (true, "u"),
+            (false, "ournal/\r\x1b[8C"),
+            (false, "u\x1b[K\r\x1b[9C"),
+            (false, "\x08\x08ju\r\x1b[9C"),
+            (true, "s"),
+            (true, "t"),
+            (false, "st\r\x1b[11C"),
+            (true, "e"),
+            (false, "e\r\x1b[12C"),
+            (true, "\r"),
+            (
+                false,
+                "\r\n\x1b]0;echo juste /v/log\x07\x1b[30m\x1b(B\x1b[m\r",
+            ),
+            (false, "juste\r\n"),
+            (false, "\u{23ce}   \r\u{23ce} \r\x1b[K$ \x1b[K\r\x1b[2C"),
+        ]);
+        assert_eq!(plages, vec![], "{plages:?}");
+    }
+
     /// fish 4 interroge le terminal à chaque invite (couleur du fond OSC 11,
     /// position du curseur, attributs DA1) et xterm.js répond par le même canal
     /// que les frappes. La position (`CSI r;c R`) passe pour une touche ; la
@@ -3244,6 +3302,27 @@ mod tests {
             ("i", "\r"),
         ]);
         assert_eq!(plages.len(), 1, "{plages:?}");
+        // Du texte frais à droite du curseur seulement : la gauche revient,
+        // mais elle date d'avant la saisie et ne blanchit rien.
+        let plages = sonde(&[
+            ("o", "Exemple 4242, puis Entree. Cle : "),
+            ("i", "4242"),
+            ("o", "****\r\x1b[12C"),
+            ("i", "\r"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
+        let plages = sonde(&[
+            ("o", "Code : "),
+            ("i", "h"),
+            ("o", "indice\r\x1b[7C"),
+            ("i", "u"),
+            ("o", "\r\x1b[7C"),
+            ("i", "\r"),
+            ("o", "\r\nok\r\n"),
+        ]);
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages[0].origine, OrigineSecret::NoEcho);
         // Le cas de fish, lui, reste un écho.
         let plages = sonde(&[
             ("o", "$ "),
