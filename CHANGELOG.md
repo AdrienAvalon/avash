@@ -7,6 +7,19 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- **Rapport de vérification joint à chaque version**
+  (`avash-vX.Y.Z-verification.md`, et le même en JSON) : ce que la chaîne de
+  publication a contrôlé sur les fichiers publiés. Durcissement des binaires
+  de chaque paquet, glibc exigée, avis de sécurité des dépendances, analyse
+  de code, analyse antivirus par VirusTotal. Les avis acceptés sont publiés
+  au format OpenVEX. Le rapport figure dans `SHA256SUMS` et il est attesté
+  comme les binaires.
+- **Durcissement des binaires exigé à la publication** : adresses aléatoires,
+  pile non exécutable et RELRO complet sous Linux, ASLR à haute entropie et
+  DEP sous Windows. Une protection absente arrête la publication.
+
 ## [0.21.1] - 2026-12-09
 
 ### Corrigé

@@ -1,0 +1,29 @@
+{
+  "_": "Avis de sécurité connus, examinés et acceptés, sous une forme lisible par une machine. Source du document VEX publié avec chaque release (scripts/rapport-verification.py). Les listes que lisent les outils restent .cargo/audit.toml, rdp-sidecar/.cargo/audit.toml, les deux deny.toml et scripts/npm-audit-acceptes.txt : la garde scripts/tests/avis-acceptes-alignes.sh refuse tout écart entre elles et ce fichier.",
+  "avis": [
+    {
+      "id": "RUSTSEC-2024-0429",
+      "paquet": "glib 0.18.5",
+      "composant": "avash-ui (Linux)",
+      "statut": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "explication": "L'avis vise l'itérateur glib::VariantStrIter. glib arrive par la pile GTK de Tauri ; ni Avash ni aucune de ses dépendances n'appelle cet itérateur. Le correctif remontera par Tauri."
+    },
+    {
+      "id": "RUSTSEC-2023-0071",
+      "paquet": "rsa 0.10.0-rc",
+      "composant": "avash-rdp",
+      "statut": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "explication": "L'attaque Marvin vise le déchiffrement avec une clé privée RSA. Le processus de bureau distant ne se sert de rsa que pour vérifier des signatures X.509 : il ne détient aucune clé privée RSA. À lever quand picky et sspi acceptent rsa 0.10.0."
+    },
+    {
+      "id": "RUSTSEC-2026-0620",
+      "paquet": "curve25519-dalek 5.0.0-rc.1",
+      "composant": "avash-rdp",
+      "statut": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "explication": "Le défaut est dans le moteur AVX-512, compilé seulement avec le cfg unstable_avx512 sur la chaîne nightly. Le processus de bureau distant se construit sur la chaîne stable, sans ce cfg : le moteur fautif n'est pas dans le binaire. À lever quand picky accepte curve25519-dalek 5.1.0."
+    }
+  ]
+}

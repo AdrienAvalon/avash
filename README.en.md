@@ -157,6 +157,8 @@ steps are in [CONTRIBUTING.md](CONTRIBUTING.md) (in French).
   generation.
 - A provenance attestation on every published binary, a software bill of
   materials per release, no telemetry.
+- A verification report attached to every release: binary hardening,
+  dependency security advisories, antivirus scan.
 
 Security model and vulnerability reporting: [SECURITY.md](SECURITY.md) (reporting section in English).
 

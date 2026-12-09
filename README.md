@@ -155,6 +155,8 @@ suffisent ; les étapes sont dans [CONTRIBUTING.md](CONTRIBUTING.md).
   génération.
 - Attestation de provenance sur chaque binaire publié, nomenclature logicielle
   par version, aucune télémétrie.
+- Rapport de vérification joint à chaque version : durcissement des binaires,
+  avis de sécurité des dépendances, analyse antivirus.
 
 Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 

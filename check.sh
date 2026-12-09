@@ -238,6 +238,10 @@ if python3 -c "import yaml" >/dev/null 2>&1; then
   # Les binaires Linux publiés sont construits sur la base la plus ancienne
   # annoncée et vérifiés contre sa glibc.
   run "release : binaires Linux sur la glibc d'Ubuntu 22.04" "$ROOT" ./scripts/tests/release-linux-base-glibc.sh
+  # Chaque release publie un rapport de vérification (durcissement des
+  # binaires, avis de sécurité, antivirus), fait de contrôles qui ont tourné
+  # sur les paquets publiés et qui savent refuser.
+  run "release : rapport de vérification publié et attesté" "$ROOT" ./scripts/tests/release-rapport-verification.sh
   # Les outils installés en CI sont en version exacte : Dependabot ne voit pas
   # ces lignes, et une plage prendrait la dernière publiée.
   run "CI : outils en version exacte et cohérente" "$ROOT" ./scripts/tests/ci-outils-epingles.sh
@@ -350,6 +354,9 @@ run "docs : qualité, sous-comptes des serveurs de test" "$ROOT" ./scripts/tests
 # acceptés y est centralisée, sans --ignore résiduel, et deny.toml n'accepte
 # rien d'inconnu de cette liste ni ne s'en écarte sans l'écrire.
 run "audit : avis cargo-audit centralisés (.cargo/audit.toml)" "$ROOT" ./scripts/tests/audit-config-centralise.sh
+# Le fichier d'où sort le document VEX de chaque release liste exactement les
+# avis que les outils acceptent.
+run "audit : avis acceptés alignés avec le rapport (avis-acceptes.json)" "$ROOT" ./scripts/tests/avis-acceptes-alignes.sh
 # Toute commande cargo de la CI porte --locked : sinon Cargo.lock serait
 # réécrit sur l'exécuteur pendant que le SBOM attesté décrit le verrou commité.
 run "CI : commandes cargo en --locked" "$ROOT" ./scripts/tests/ci-cargo-locked.sh

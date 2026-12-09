@@ -153,6 +153,17 @@ jobs:
         if: matrix.nom == 'linux'
         run: bash scripts/verifier-glibc.sh target/release/avash-ui crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }} target/release/bundle/deb/*.deb
 
+      # Protections de durcissement des deux binaires (adresses aléatoires,
+      # pile non exécutable, RELRO, ASLR et DEP sous Windows) : exigées sur
+      # chaque plateforme, au plus tôt. Le job `verification` rejoue le
+      # contrôle sur les paquets eux-mêmes.
+      - name: Durcissement des binaires
+        shell: bash
+        run: |
+          ${{ matrix.os == 'windows-latest' && 'python' || 'python3' }} scripts/durcissement.py \
+            target/release/avash-ui${{ matrix.os == 'windows-latest' && '.exe' || '' }} \
+            crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }}${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+
       # L'archive que le greffon updater télécharge sur macOS, à la structure
       # de celle de tauri-cli (voir le script
       # et sa garde, release-archive-macos-structure.sh).
@@ -259,6 +270,113 @@ jobs:
       - name: "Fuzz : 30 s par cible, toutes les cibles"
         run: DUREE=30 fuzz/fuzz.sh
 
+  # Ce qui sera téléchargé, vérifié tel quel. Chaque paquet est ouvert et ses
+  # binaires relus (durcissement, glibc, absence de WebDriver) ; les
+  # dépendances sont auditées à la date de la publication, un avis ayant pu
+  # paraître depuis le dernier passage de la CI ; aucune alerte d'analyse de
+  # code ne doit être ouverte. Le job écrit ce qu'il a constaté : le rapport
+  # de vérification publié avec la release en est fait
+  # (scripts/rapport-verification.py). Aucun secret, aucun droit d'écriture.
+  verification:
+    name: Vérification des paquets (durcissement, dépendances)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      security-events: read # compter les alertes d'analyse de code ouvertes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: artefacts, pattern: "avash-*" }
+      - name: Outils d'extraction
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools squashfs-tools 7zip
+      - name: Binaires des paquets
+        run: |
+          mkdir verification
+          find artefacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.app.tar.gz' \) -print0 \
+            | xargs -0 python3 scripts/verifier-paquets.py --json verification/paquets.json
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      # Les mêmes outils, aux mêmes versions, que ci.yml.
+      - name: Avis de sécurité des dépendances (cargo-audit, cargo-deny)
+        run: |
+          cargo install cargo-audit --version 0.22.2 --locked --root "$RUNNER_TEMP/outils"
+          cargo install cargo-deny --version 0.20.2 --locked --root "$RUNNER_TEMP/outils"
+          export PATH="$RUNNER_TEMP/outils/bin:$PATH"
+          cargo audit --deny unsound
+          (cd rdp-sidecar && cargo audit --deny unsound)
+          cargo deny --locked check advisories licenses bans sources
+          cargo deny --locked --manifest-path rdp-sidecar/Cargo.toml check advisories licenses bans sources
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Avis de sécurité des dépendances (npm)
+        working-directory: web
+        run: npm ci && ../scripts/npm-audit.sh high
+      - name: Alertes d'analyse de code ouvertes (CodeQL)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100" --jq length)
+          echo "Alertes ouvertes : $n"
+          if [ "$n" != 0 ]; then
+            echo "::error::$n alerte(s) d'analyse de code ouverte(s) : à corriger ou à classer avant de publier."
+            exit 1
+          fi
+      # Atteint seulement si tout ce qui précède a réussi.
+      - name: Relevé des contrôles
+        run: |
+          jq -n '[
+            {nom: "Binaires des paquets", resultat: "réussi", detail: "durcissement, glibc maximale, absence de serveur WebDriver, sur chaque paquet"},
+            {nom: "Avis de sécurité des dépendances Rust", resultat: "réussi", detail: "cargo-audit 0.22.2 et cargo-deny 0.20.2, interface et processus de bureau distant ; aucun avis hors des avis acceptés"},
+            {nom: "Licences et sources des dépendances Rust", resultat: "réussi", detail: "cargo-deny 0.20.2"},
+            {nom: "Avis de sécurité des dépendances npm", resultat: "réussi", detail: "aucun avis de gravité haute ou critique"},
+            {nom: "Analyse de code (CodeQL)", resultat: "réussi", detail: "aucune alerte ouverte à la publication"}
+          ]' > verification/controles.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification
+          path: verification/
+          retention-days: 7
+          if-no-files-found: error
+
+  # Les paquets sont soumis à VirusTotal, et le verdict entre dans le rapport
+  # de vérification, tel quel. Le job informe et ne bloque pas (voir
+  # scripts/virustotal.py) ; il attend `verification` pour ne rien envoyer
+  # d'une construction déjà refusée. Sa clé n'ouvre que ce service : elle
+  # n'est pas dans l'environnement `release`, et le job n'a aucun autre
+  # droit que lire le dépôt. Sans clé, le rapport dit « non soumis ».
+  antivirus:
+    name: Analyse antivirus (VirusTotal)
+    needs: [build, verification]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: artefacts, pattern: "avash-*" }
+      - name: Soumettre les paquets
+        env:
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+        run: |
+          mkdir antivirus
+          find artefacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.app.tar.gz' \) -print0 \
+            | xargs -0 python3 scripts/virustotal.py --json antivirus/antivirus.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: antivirus
+          path: antivirus/
+          retention-days: 7
+          if-no-files-found: error
+
   # L'outil qui signera, construit à part et sans aucun secret : le job
   # `signer` reçoit ce binaire tout fait et ne compile rien. Construit dans
   # `signer` même, un build.rs de l'arbre de tauri-cli aurait pu laisser un
@@ -337,7 +455,7 @@ jobs:
           if-no-files-found: error
 
   publier:
-    needs: [build, securite, signer]
+    needs: [build, securite, verification, antivirus, signer]
     runs-on: ubuntu-24.04
     # L'événement autant que la référence : `workflow_dispatch` sert à ESSAYER
     # un build sans créer de tag, mais le bouton « Run workflow » laisse
@@ -467,6 +585,34 @@ jobs:
               done >> SHA256SUMS
           sha256sum avash-*.spdx.json >> SHA256SUMS
           cat SHA256SUMS
+
+      # Rapport de vérification : ce que les jobs `verification`, `antivirus`
+      # et `securite` ont constaté sur CES fichiers, en un document à lire
+      # (.md), le même pour un outil (.json) et les avis acceptés au format
+      # OpenVEX. Le générateur refuse un paquet dont l'empreinte n'est pas
+      # celle de SHA256SUMS. Les trois fichiers rejoignent SHA256SUMS et les
+      # sujets de l'attestation : le rapport se vérifie comme un binaire.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: verification, path: verification }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: antivirus, path: antivirus }
+      - name: Rapport de vérification
+        run: |
+          cibles=$(grep -c '^\[\[bin\]\]' source/fuzz/Cargo.toml source/fuzz/rdp/Cargo.toml | awk -F: '{n += $2} END {print n}')
+          jq --arg cibles "$cibles" '[
+            {nom: "Secrets dans l\u0027historique", resultat: "réussi", detail: "gitleaks 8.30.1, tout l\u0027historique"},
+            {nom: "Fuzzing des analyseurs", resultat: "réussi", detail: "\($cibles) cibles, 30 secondes chacune, aucun plantage"}
+          ] + .' verification/controles.json > controles.json
+          python3 source/scripts/rapport-verification.py \
+            --tag "$GITHUB_REF_NAME" --depot "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" \
+            --execution "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --paquets verification/paquets.json --controles controles.json \
+            --antivirus antivirus/antivirus.json --avis source/scripts/avis-acceptes.json \
+            --empreintes SHA256SUMS --dossier .
+          sha256sum "avash-${GITHUB_REF_NAME}-verification.md" "avash-${GITHUB_REF_NAME}-verification.json" "avash-${GITHUB_REF_NAME}.openvex.json" >> SHA256SUMS
+          cat "avash-${GITHUB_REF_NAME}-verification.md"
+
       # Attestation de provenance : preuve cryptographique (Sigstore) que ces
       # binaires ont bien été produits par ce dépôt, à ce commit, par ce
       # workflow, et non substitués en chemin. À vérifier côté utilisateur avec
@@ -494,6 +640,9 @@ jobs:
             artefacts/**/*.dmg
             artefacts/**/*.app.tar.gz
             SHA256SUMS
+            avash-*-verification.md
+            avash-*-verification.json
+            avash-*.openvex.json
 
       # Le lot Sigstore de cette attestation est joint à la release sous le
       # nom que les outils reconnaissent (`.intoto.jsonl`). L'attestation vit
@@ -548,7 +697,7 @@ jobs:
             echo
             echo "---"
             echo
-            echo "Vérifier un fichier téléchargé : \`sha256sum --ignore-missing -c SHA256SUMS\` depuis le dossier de téléchargement, et \`gh attestation verify <fichier> --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml --source-ref refs/tags/${GITHUB_REF_NAME} --deny-self-hosted-runners\` pour sa provenance. La nomenclature logicielle (SBOM, SPDX) est jointe et attestée elle aussi. Mise à jour intégrée depuis une version installée, à la demande : pastille de version, ou « Vérifier les mises à jour » dans les Paramètres."
+            echo "Vérifier un fichier téléchargé : \`sha256sum --ignore-missing -c SHA256SUMS\` depuis le dossier de téléchargement, et \`gh attestation verify <fichier> --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml --source-ref refs/tags/${GITHUB_REF_NAME} --deny-self-hosted-runners\` pour sa provenance. La nomenclature logicielle (SBOM, SPDX) est jointe et attestée elle aussi. Le rapport de vérification (\`avash-${GITHUB_REF_NAME}-verification.md\`) dit ce qui a été contrôlé sur ces fichiers : durcissement des binaires, avis de sécurité des dépendances, analyse antivirus. Mise à jour intégrée depuis une version installée, à la demande : pastille de version, ou « Vérifier les mises à jour » dans les Paramètres."
           } > notes-release.md
           cat notes-release.md
 
@@ -575,4 +724,7 @@ jobs:
             latest.json
             SHA256SUMS
             avash-*.spdx.json
+            avash-*-verification.md
+            avash-*-verification.json
+            avash-*.openvex.json
           generate_release_notes: true

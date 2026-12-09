@@ -1590,6 +1590,35 @@ base de vulnérabilités (`grype sbom:avash-vX.Y.Z.spdx.json`) sans reconstruire
 quoi que ce soit. Sa limite est celle de `Cargo.lock`, qui ne distingue pas les
 dépendances de développement : elles y figurent.
 
+**Rapport de vérification.** Chaque release joint un rapport
+(`avash-vX.Y.Z-verification.md`, et le même en JSON) qui dit ce que la chaîne
+de publication a contrôlé sur les fichiers de cette version :
+
+- **les binaires de chaque paquet**, ouvert tel qu'il se télécharge : adresses
+  aléatoires, pile non exécutable, RELRO complet et recherche de bibliothèques
+  sûre sous Linux ; ASLR à haute entropie et DEP sous Windows ; glibc maximale
+  exigée ; absence du serveur WebDriver. Une protection absente arrête la
+  publication. Ce qui n'est pas exigé est relevé tel quel (canaris de pile,
+  Control Flow Guard, runtime durci de macOS) ;
+- **les avis de sécurité des dépendances**, rejoués à la date de la
+  publication (`cargo audit`, `cargo deny`, `npm audit`) ;
+- **l'analyse de code** : aucune alerte CodeQL ouverte ;
+- **les secrets et le fuzzing**, joués avant toute signature ;
+- **une analyse antivirus** de chaque paquet par VirusTotal, donnée telle
+  quelle, avec le lien pour la rouvrir. Elle informe et ne bloque pas : un
+  binaire neuf sans signature d'éditeur attire des détections heuristiques.
+
+Les avis acceptés (`scripts/avis-acceptes.json`, tenu égal aux listes des
+outils par `scripts/tests/avis-acceptes-alignes.sh`) sont publiés au format
+OpenVEX (`avash-vX.Y.Z.openvex.json`), chacun avec la raison pour laquelle il
+n'atteint pas le code livré : un scanner qui lit le SBOM peut les écarter sans
+nous croire sur parole. Le rapport et ce document figurent dans `SHA256SUMS`
+et sont attestés par Sigstore comme les binaires.
+
+Ce rapport prouve que ces contrôles automatiques ont tourné sur ces fichiers.
+Ce n'est pas un audit indépendant, et il ne remplace pas la lecture du code.
+Garde : `scripts/tests/release-rapport-verification.sh`.
+
 **Fuzzing.** Ce que le cœur lit depuis un fichier écrit par quelqu'un d'autre
 (`~/.ssh/config`, sessions PuTTY et MobaXterm, registre, enregistrements
 asciicast) passe sous cargo-fuzz (génération guidée par la couverture, sur

@@ -114,6 +114,11 @@ signature (section 4) réduit ce risque, et Avash n'utilise ni compression
 d'exécutable ni obfuscation. Un faux positif se signale à l'éditeur de
 l'antivirus avec l'empreinte SHA-256 de l'artefact.
 
+Chaque paquet publié est soumis à VirusTotal par le job `antivirus` de
+`release.yml`, et le verdict entre tel quel dans le rapport de vérification
+de la release. Le job lit le secret de dépôt `VIRUSTOTAL_API_KEY` (une clé de
+l'interface publique suffit) ; sans lui, le rapport dit « non soumis ».
+
 ## 6. Ce que le dépôt fournit déjà
 
 - `tauri.conf.json` : cibles AppImage, deb, rpm et NSIS, métadonnées,
@@ -135,6 +140,12 @@ l'antivirus avec l'empreinte SHA-256 de l'artefact.
   `SHA256SUMS`, le SBOM et une **attestation de provenance Sigstore**, dont le
   lot est aussi joint à la release (`avash-vX.Y.Z.intoto.jsonl`, vérifiable
   hors ligne par `gh attestation verify --bundle`), puis publie la release.
+  Avant cela, le job `verification` ouvre chaque paquet et contrôle ses
+  binaires, rejoue les audits de dépendances et refuse toute alerte d'analyse
+  de code ouverte ; la release reçoit le **rapport de vérification**
+  (`avash-vX.Y.Z-verification.md` et `.json`) et les avis acceptés au format
+  OpenVEX (`avash-vX.Y.Z.openvex.json`), attestés eux aussi
+  (SECURITY.md, « Chaîne d'approvisionnement »).
 
 À fournir par l'éditeur : le **certificat Authenticode** (Windows) et, pour
 signer `SHA256SUMS` lors d'une construction locale, une **clé GPG**
