@@ -22,8 +22,9 @@ async function connecterVnc() {
 
 describe("VNC : fin de session voulue", () => {
   before(async function () {
-    // Sous Windows, un processus tué avec des données non lues réinitialise
-    // ses connexions (RST) : la fermeture propre ne s'y simule pas ainsi.
+    // Sous Windows, le serveur de test est tué sans recevoir de signal : il
+    // ne peut pas fermer ses connexions proprement, et des données non lues
+    // les réinitialisent (RST). La fermeture propre ne s'y simule pas ainsi.
     if (process.platform === "win32") this.skip();
     srv = startVncServer(VNC_PORT, (ligne) => { journal += ligne; });
     await waitForPort(VNC_PORT);
@@ -33,7 +34,10 @@ describe("VNC : fin de session voulue", () => {
   it("une fermeture propre ne fait rien surgir, et Entrée reconnecte", async () => {
     await connecterVnc();
     await attendreBureauConnecte("le bureau VNC");
-    // Le serveur s'arrête : le noyau ferme sa connexion proprement.
+    // Le serveur s'arrête : à SIGTERM, son relais ferme chaque connexion
+    // proprement (test-vnc-server/src/relais.rs). Le noyau seul ne le
+    // garantit pas : des octets reçus et pas encore lus, et c'est une
+    // réinitialisation.
     srv.kill("SIGTERM");
     try {
       await $(".rdp-fin").waitForExist({ timeout: 15000 });

@@ -20,9 +20,15 @@
 //! d'adresse) : à ne lancer que le temps d'un test, avec un mot de passe qui
 //! ne vaut rien.
 //!
+//! `--port` est tenu par un relais (voir `relais.rs`), devant la bibliothèque
+//! qui écoute sur un port interne : à `SIGTERM`, chaque connexion est fermée
+//! proprement, et le scénario qui arrête le serveur voit une fin de session,
+//! pas une coupure.
+//!
 //! Usage : test-vnc-server [--port 35900] [--pass test] [--width 640] [--height 480]
 //!         [--tls-port 35902 --cert cert.pem --key key.pem]   (VeNCrypt, voir vencrypt.rs)
 
+mod relais;
 mod vencrypt;
 
 use anyhow::Context as _;
@@ -181,8 +187,39 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
-    serveur.listen(o.port).await.context("écoute VNC")?;
+    // Le port interne : libre à l'instant, rendu juste avant que la
+    // bibliothèque ne le prenne. Elle ne sait écouter que sur un numéro.
+    let interne = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .context("port interne")?
+        .port();
+    let ecoute = tokio::net::TcpListener::bind(("0.0.0.0", o.port))
+        .await
+        .with_context(|| format!("écoute VNC sur le port {}", o.port))?;
+    let (arreter, arret) = tokio::sync::watch::channel(false);
+    tokio::spawn(demander_l_arret(arreter));
+    tokio::select! {
+        r = serveur.listen(interne) => r.context("écoute VNC interne")?,
+        () = relais::ecouter(ecoute, interne, arret) => {}
+    }
     Ok(())
+}
+
+/// Passe `arreter` à `true` à `SIGTERM`. Ailleurs que sous Unix, rien ne
+/// demande l'arrêt : le processus est tué, comme avant.
+async fn demander_l_arret(arreter: tokio::sync::watch::Sender<bool>) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut fin) = signal(SignalKind::terminate()) {
+            fin.recv().await;
+            let _ = arreter.send(true);
+            return;
+        }
+    }
+    // Garde l'émetteur en vie : le lâcher vaudrait un arrêt.
+    std::future::pending::<()>().await;
+    drop(arreter);
 }
 
 #[cfg(test)]
