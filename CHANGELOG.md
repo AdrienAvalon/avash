@@ -28,6 +28,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   comptée comme touchant un secret et retirée du compte rendu. Rien n'était
   divulgué ; une étape légitime manquait.
 
+### Sécurité
+
+- **Signature ECDSA P-521 : bibliothèques corrigées** (`ecdsa` 0.17.1,
+  `p521` 0.14.1, avis RUSTSEC-2026-0662). Le défaut touche la signature
+  d'un condensé de 66 octets ou plus. Une session SSH signe un condensé
+  SHA-512 de 64 octets : les clés P-521 utilisées avec Avash n'ont pas à
+  être remplacées.
+
 ## [0.21.1] - 2026-12-09
 
 ### Corrigé
