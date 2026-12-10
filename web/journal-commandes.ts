@@ -8,7 +8,7 @@ import type { Terminal } from "@xterm/xterm";
 import { $, state, type Session } from "./etat";
 import { langue, t, tTexte } from "./i18n";
 import { CapteurCommandes } from "./journal-capteur";
-import { suivre } from "./journal-en-vol";
+import { enFile, suivre } from "./journal-en-vol";
 import { notify, notifyErreur } from "./notifications";
 import { dureeJournal, journalActifPour, journalGlobal, setDureeJournal, setJournalGlobal } from "./prefs";
 
@@ -55,18 +55,24 @@ export function brancherJournal(s: Session, term: Terminal): CapteurCommandes | 
 }
 
 function creerCapteur(s: Session, term: Terminal): CapteurCommandes {
+  // Une commande qui finit aussitôt (`ls /absent`) est notée avec son code
+  // dans la même lecture du terminal : envoyé de son côté, le code peut
+  // arriver au cœur avant elle, qui ne le rattache alors à rien. Chaque
+  // journal reçoit donc ses annotations l'une après l'autre.
+  const session = enFile();
+  const clair = enFile();
   return new CapteurCommandes(
     term,
     (commande, cwd) => {
       // Le journal de session (chiffré) reçoit toujours la commande, et c'est
       // lui que la fenêtre lit d'abord ; le journal des commandes en clair ne la
       // reçoit que s'il est allumé pour cet onglet.
-      suivre(invoke("journal_session_cmd", { id: s.id, ligne: commande, cwd }));
-      if (journalActifPourOnglet(s)) invoke("journal_noter", { id: s.id, commande }).catch(signalerEchec);
+      suivre(session(() => invoke("journal_session_cmd", { id: s.id, ligne: commande, cwd })));
+      if (journalActifPourOnglet(s)) clair(() => invoke("journal_noter", { id: s.id, commande })).catch(signalerEchec);
     },
     (code) => {
-      suivre(invoke("journal_session_exit", { id: s.id, code }));
-      if (journalActifPourOnglet(s)) invoke("journal_noter_code", { id: s.id, code }).catch(signalerEchec);
+      suivre(session(() => invoke("journal_session_exit", { id: s.id, code })));
+      if (journalActifPourOnglet(s)) clair(() => invoke("journal_noter_code", { id: s.id, code })).catch(signalerEchec);
     },
     () => capteurActifPourOnglet(s),
     () => journalActifPourOnglet(s),

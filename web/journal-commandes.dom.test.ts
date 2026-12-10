@@ -287,6 +287,41 @@ describe("capteur : journal de session toujours, journal en clair selon le régl
     expect(appels).not.toContain("journal_noter_code");
   });
 
+  // Une commande qui échoue aussitôt (`ls /absent`) : le shell écrit `C`, la
+  // sortie et `D` d'un seul bloc, la commande et son code sont notés dans la
+  // même lecture. Le cœur traite deux commandes Tauri sans ordre garanti : le
+  // code ne part qu'une fois la commande arrivée, sinon il peut la doubler et
+  // n'être rattaché à rien.
+  it("le code de retour ne part qu'après l'arrivée de sa commande", async () => {
+    const { Terminal } = await import("@xterm/xterm");
+    prefs.setJournalGlobal(true);
+    const arrivees: Record<string, () => void> = {};
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "journal_session_cmd" || cmd === "journal_noter"
+        ? new Promise<null>((r) => { arrivees[cmd] = () => r(null); })
+        : Promise.resolve(null));
+    const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const s = { id: 5, alias: "web", serie: false, closed: false, etat: "live" } as unknown as Session;
+    const capteur = mod.brancherJournal(s, term)!;
+    await afficher(term, "\x1b]133;B\x07$ ");
+    for (const c of "ls /absent") {
+      capteur.frappe(c);
+      await afficher(term, c);
+    }
+    capteur.frappe("\r");
+    await afficher(term, "\r\n\x1b]133;C\x07ls: introuvable\r\n\x1b]133;D;2\x07");
+    const partis = () => invoke.mock.calls.map((c) => c[0]);
+    expect(partis()).toEqual(["journal_session_cmd", "journal_noter"]);
+    arrivees.journal_session_cmd!();
+    arrivees.journal_noter!();
+    await vi.waitFor(() => expect(partis()).toEqual([
+      "journal_session_cmd", "journal_noter", "journal_session_exit", "journal_noter_code",
+    ]));
+    expect(invoke).toHaveBeenCalledWith("journal_session_exit", { id: 5, code: 2 });
+    capteur.dispose();
+    term.dispose();
+  });
+
   it("journal des commandes allumé : le journal en clair reçoit aussi les siens", async () => {
     const appels = await passerCommande(true);
     expect(invoke).toHaveBeenCalledWith("journal_session_cmd", { id: 5, ligne: "ls", cwd: "/srv/app" });

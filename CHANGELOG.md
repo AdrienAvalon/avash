@@ -33,6 +33,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   suivante, la commande passait pour une saisie sans écho : elle était
   comptée comme touchant un secret et retirée du compte rendu. Rien n'était
   divulgué ; une étape légitime manquait.
+- **Journal : le code de retour d'une commande qui échoue aussitôt pouvait
+  manquer.** La commande et son code partaient au cœur par deux envois
+  séparés ; pour une commande finie dans l'instant (`ls` sur un chemin
+  absent), le code pouvait arriver le premier et n'être rattaché à rien.
+  Les annotations d'un onglet partent désormais l'une après l'autre.
 
 ### Sécurité
 

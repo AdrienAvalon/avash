@@ -12,6 +12,25 @@ export function suivre(p: Promise<unknown>): void {
   void p.catch(() => {}).finally(() => enVol.delete(p));
 }
 
+/** Une file d'envois au cœur : chacun part quand le précédent est arrivé, ou
+ *  a échoué ; le premier, file vide, part tout de suite. Le cœur traite deux
+ *  commandes Tauri envoyées coup sur coup sans ordre garanti ; ce qui doit y
+ *  arriver dans l'ordre (une commande, puis son code de retour) passe par
+ *  une même file. La promesse rendue est celle de l'envoi, échec compris. */
+export function enFile(): (envoi: () => Promise<unknown>) => Promise<unknown> {
+  let dernier: Promise<unknown> | null = null;
+  return (envoi) => {
+    const p = dernier ? dernier.then(envoi) : new Promise<unknown>((r) => r(envoi()));
+    // L'échec d'un envoi ne retient pas les suivants.
+    const fini = p.catch(() => {});
+    dernier = fini;
+    void fini.then(() => {
+      if (dernier === fini) dernier = null;
+    });
+    return p;
+  };
+}
+
 /** Ce que les onglets doivent encore au journal de session, rendu au cœur
  *  avant un document : chaque capteur lit la commande dont il attendait
  *  l'écho, puis on attend que chaque écriture en route soit arrivée. Sans
