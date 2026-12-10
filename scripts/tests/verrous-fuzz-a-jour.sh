@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Contrôle reproductible : les verrous des cibles de fuzzing (`fuzz/` et
 # `fuzz/rdp/`) concordent avec les manifestes qu'ils décrivent. Ces cibles sont
-# hors espace de travail et le fuzzing de la CI se construit sans --locked :
-# une dépendance ajoutée au cœur ou au processus RDP sans que ces verrous
-# suivent ne se verrait qu'au job « Sécurité avant publication » (--locked),
-# au moment même de publier.
+# hors espace de travail et une PR les compile sans --locked : une dépendance
+# ajoutée ou montée dans le cœur ou le processus RDP sans que ces verrous
+# suivent ne se verrait qu'après la fusion, à la campagne de fuzzing de main,
+# puis au job « Sécurité avant publication ».
+#
+# Appelé par check.sh, par le hook de pré-commit et par la CI.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 

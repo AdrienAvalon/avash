@@ -181,6 +181,13 @@ jobs:
           CARGO_TARGET_DIR="$PWD/test-rdp-server/target/portes" \
             cargo test --locked --manifest-path test-rdp-server/vendor/ironrdp-server/Cargo.toml
 
+      # Les verrous de fuzz/ et fuzz/rdp/ sont hors espace de travail : aucune
+      # étape ci-dessus ne les lit, et une PR compile les cibles de fuzzing
+      # sans --locked. Sans cette étape, un verrou en retard ne ferait rougir
+      # que la campagne de fuzzing de main, après la fusion.
+      - name: "Fuzz : verrous à jour"
+        run: scripts/tests/verrous-fuzz-a-jour.sh
+
       # Le sidecar RDP est audité aussi : il est compilé et livré dans le bundle.
       - name: "Rust : audit des dépendances"
         # Les avis acceptés sont dans .cargo/audit.toml, lu automatiquement par

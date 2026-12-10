@@ -57,6 +57,10 @@ cargo test --locked --workspace --all-targets
 # TOFU de certificat, ne passeraient par aucune porte.
 echo "▸ pre-commit : processus RDP"
 (cd rdp-sidecar && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && ./verifier-portes.sh)
+# Les verrous de fuzz/ et fuzz/rdp/ suivent ceux du cœur et du processus RDP :
+# aucune commande ci-dessus ne les lit.
+echo "▸ pre-commit : verrous de fuzzing"
+./scripts/tests/verrous-fuzz-a-jour.sh
 # Les trois étapes front les plus rapides : un typage ou un test front cassé
 # ne doit pas attendre la CI pour rougir.
 echo "▸ pre-commit : front"
