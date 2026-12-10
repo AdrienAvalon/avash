@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.21.2] - 2026-12-10
+
 ### Ajouté
 
 - **Rapport de vérification joint à chaque version**
@@ -139,7 +141,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.21.1...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.21.2...HEAD
+[0.21.2]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.2
 [0.21.1]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.1
 [0.21.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.0
 [0.20.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.20.0
