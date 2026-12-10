@@ -243,16 +243,28 @@ coupe la session de pilotage embarquée (la page ne répond plus, `ECONNRESET`).
 
 ## Dépendances : les `overrides` de `package.json`
 
-Deux `overrides` restent, tous deux pour mocha, que WebdriverIO 10 tire en
-version 12 : il demande `minimatch` `^10.2.2` et `glob` `^13.0.0`, des lignes
-visées par des avis que seules les suivantes corrigent. Ils sont forcés en
-`minimatch` `^11.0.9` et `glob` `^14.0.6`, les versions que `@wdio/cli` et
-`@wdio/config` demandent déjà d'eux-mêmes ; la suite tourne pareil. C'est du
-code de test, jamais embarqué, et `npm audit` n'y bloque que sur « critique »
-pour cette raison ; il n'y trouve aujourd'hui aucun avis.
+Trois `overrides` restent. C'est du code de test, jamais embarqué, et
+`npm audit` n'y bloque que sur « critique » pour cette raison ; il n'y trouve
+aujourd'hui aucun avis.
 
-Conditions de retrait : retirer chacun dès que mocha exigera lui-même
-`minimatch` 11 ou `glob` 14, ou plus.
+Deux sont pour mocha, que WebdriverIO 10 tire en version 12 : il demande
+`minimatch` `^10.2.2` et `glob` `^13.0.0`, des lignes visées par des avis que
+seules les suivantes corrigent. Ils sont forcés en `minimatch` `^11.0.9` et
+`glob` `^14.0.6`, les versions que `@wdio/cli` et `@wdio/config` demandent
+déjà d'eux-mêmes ; la suite tourne pareil.
+
+Le troisième est pour `css-what`, l'analyseur de sélecteurs de cheerio, que
+WebdriverIO tire. `css-select` 5 et `cheerio-select` 2 le demandent en
+`^6.1.0`, une ligne visée par GHSA-4x64-245j-54h4 (délimiteurs CSS réémis
+tels quels), corrigé à partir de la 8.1.0. Il est forcé en `^8.1.0` : ce que
+ces deux paquets en emploient (`parse`, `isTraversal`, `SelectorType`,
+`AttributeAction`) y est toujours. La 8 est un module ES, que Node 22 charge
+aussi par `require`.
+
+Conditions de retrait : retirer ceux de mocha dès qu'il exigera lui-même
+`minimatch` 11 ou `glob` 14, ou plus ; retirer celui de `css-what` dès que
+`css-select` et `cheerio-select`, tels que WebdriverIO les tire, demanderont
+la 8.1 ou plus.
 
 Trois versions minimales sont tenues sans `overrides`, par les dépendances
 elles-mêmes : WebdriverIO 10 exige `deepmerge-ts` 8 (la 7 épuise la pile sur
