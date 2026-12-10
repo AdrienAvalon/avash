@@ -22,7 +22,7 @@ tokio = { version = "1", features = ["full"] }
 # tirent un `rsa` visé par RUSTSEC-2023-0071 (attaque Marvin, canal temporel).
 # `ring` plutôt que `aws-lc-rs` (le défaut) : même fonctionnement, 2 Mo de
 # moins sur le binaire final.
-russh = { version = "0.65", default-features = false, features = [
+russh = { version = "0.66", default-features = false, features = [
     "flate2",
     "ring",
     "rsa",
