@@ -16,6 +16,12 @@ updates:
       # la fois : retirer cette entrée pour essayer la suivante.
       - dependency-name: tauri-plugin-wdio-webdriver
         versions: ["1.5.1"]
+      # windows-core doit rester à la version de webview2-com : montée seule,
+      # deux `windows_core::Interface` et deux `windows_result::Error`
+      # cohabitent et avash-ui ne compile plus sous Windows. À remonter avec
+      # webview2-com, quand Tauri la suit.
+      - dependency-name: windows-core
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: cargo
     directory: /rdp-sidecar
     schedule: { interval: weekly, day: monday }
