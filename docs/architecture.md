@@ -438,6 +438,12 @@ tapée, est compté et dit en tête des documents.
   `rsa` ne sert qu'à vérifier des signatures X.509 (aucune clé privée).
 - **russh sans `aws-lc-rs`, avec `ring`** : même fonctionnement vérifié contre
   `sshd`, mais un binaire final plus léger (~2 Mo de moins).
+- **Les algorithmes SSH sont une liste explicite.** russh les range derrière
+  des fonctionnalités de compilation ; `crates/avash/Cargo.toml` active ceux
+  qu'Avash propose (clés RSA et ECDSA, lecture des clés chiffrées et PuTTY,
+  échange hybride post-quantique, Diffie-Hellman, AES-GCM et AES-CTR) et
+  laisse éteints CBC, 3DES, SHA-1 et DSA. `ssh::tests_algorithmes` échoue si
+  l'un d'eux disparaît ou si un algorithme affaibli apparaît.
 - **RDP via IronRDP** dans un sidecar, avec le canal **Display Control (DVC)**
   pour le redimensionnement natif et **CLIPRDR** pour le presse-papiers.
 - **Le canal graphique (MS-RDPEGFX) s'apprend, il ne se devine pas.** Deux

@@ -755,6 +755,41 @@ fn chiffrement_authentifie(nom: &str) -> bool {
     nom.contains("gcm") || nom.contains("poly1305")
 }
 
+/// Un algorithme négocié pour chaque sens de la connexion (RFC 4253, 7.1), en
+/// un seul libellé : le nom seul quand les deux sens s'accordent, ce qui est
+/// le cas ordinaire, sinon chaque nom suivi de son sens (`C→S` du client vers
+/// le serveur, `S→C` dans l'autre). `None` : rien dans aucun sens.
+fn libelle_par_sens(vers_serveur: Option<&str>, vers_client: Option<&str>) -> Option<String> {
+    match (vers_serveur, vers_client) {
+        (Some(aller), Some(retour)) if aller == retour => Some(aller.to_owned()),
+        (Some(aller), Some(retour)) => Some(format!("{aller} (C→S), {retour} (S→C)")),
+        (Some(aller), None) => Some(format!("{aller} (C→S)")),
+        (None, Some(retour)) => Some(format!("{retour} (S→C)")),
+        (None, None) => None,
+    }
+}
+
+/// Chiffrement et code d'authentification à montrer pour une session, depuis
+/// ce qui a été négocié dans chaque sens. Le code d'un sens n'est retenu que
+/// si le chiffrement de ce sens n'authentifie pas lui-même les messages.
+fn chiffrement_et_integrite(
+    chiffrement_vers_serveur: &str,
+    chiffrement_vers_client: &str,
+    code_vers_serveur: &str,
+    code_vers_client: &str,
+) -> (String, Option<String>) {
+    let chiffrement = libelle_par_sens(
+        Some(chiffrement_vers_serveur),
+        Some(chiffrement_vers_client),
+    )
+    .unwrap_or_default();
+    let integrite = libelle_par_sens(
+        (!chiffrement_authentifie(chiffrement_vers_serveur)).then_some(code_vers_serveur),
+        (!chiffrement_authentifie(chiffrement_vers_client)).then_some(code_vers_client),
+    );
+    (chiffrement, integrite)
+}
+
 /// Handler d'auth + vérification `known_hosts`.
 struct AvashAuth {
     host: String,
@@ -984,11 +1019,15 @@ impl russh::client::Handler for AvashAuth {
         noms: &russh::Names,
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
-        let chiffrement = noms.cipher.as_ref().to_owned();
+        let (chiffrement, integrite) = chiffrement_et_integrite(
+            noms.client_cipher.as_ref(),
+            noms.server_cipher.as_ref(),
+            noms.client_mac.as_ref(),
+            noms.server_mac.as_ref(),
+        );
         let mut securite = self.securite.verrou();
         noms.kex.as_ref().clone_into(&mut securite.echange_de_cles);
-        securite.integrite =
-            (!chiffrement_authentifie(&chiffrement)).then(|| noms.server_mac.as_ref().to_owned());
+        securite.integrite = integrite;
         securite.chiffrement = chiffrement;
         Ok(())
     }
@@ -2583,6 +2622,138 @@ mod tests {
         // Un client SSH a toujours besoin d'un nom : le repli garantit une
         // valeur non vide même sans compte système lisible.
         assert_ne!(current_username(), "");
+    }
+}
+
+#[cfg(test)]
+mod tests_algorithmes {
+    use super::chiffrement_et_integrite;
+
+    /// russh range ses algorithmes derrière des fonctionnalités de
+    /// compilation : une liste incomplète dans `Cargo.toml` les retire sans
+    /// erreur, et la connexion échoue ensuite chez l'utilisateur dont le
+    /// serveur ou la clé en dépend.
+    #[test]
+    fn les_algorithmes_attendus_sont_compiles() {
+        let preferes = russh::Preferred::DEFAULT;
+        let echanges: Vec<&str> = preferes.kex.iter().map(AsRef::as_ref).collect();
+        for attendu in [
+            "mlkem768x25519-sha256",
+            "curve25519-sha256",
+            "diffie-hellman-group-exchange-sha256",
+            "diffie-hellman-group16-sha512",
+            "diffie-hellman-group14-sha256",
+        ] {
+            assert!(
+                echanges.contains(&attendu),
+                "échange {attendu} absent : {echanges:?}"
+            );
+        }
+        let chiffrements: Vec<&str> = preferes.cipher.iter().map(AsRef::as_ref).collect();
+        for attendu in [
+            "chacha20-poly1305@openssh.com",
+            "aes256-gcm@openssh.com",
+            "aes256-ctr",
+            "aes128-ctr",
+        ] {
+            assert!(
+                chiffrements.contains(&attendu),
+                "chiffrement {attendu} absent : {chiffrements:?}"
+            );
+        }
+        let cles: Vec<&str> = preferes
+            .key
+            .iter()
+            .map(russh::keys::Algorithm::as_str)
+            .collect();
+        for attendu in [
+            "ssh-ed25519",
+            "ecdsa-sha2-nistp256",
+            "ecdsa-sha2-nistp384",
+            "ecdsa-sha2-nistp521",
+            "rsa-sha2-512",
+            "rsa-sha2-256",
+        ] {
+            assert!(cles.contains(&attendu), "clé {attendu} absente : {cles:?}");
+        }
+    }
+
+    /// Ce qui n'a jamais été proposé ne doit pas l'être par une montée de
+    /// version : CBC, les codes en SHA-1 et les échanges sur de petits groupes.
+    #[test]
+    fn rien_d_affaibli_n_est_propose() {
+        let preferes = russh::Preferred::DEFAULT;
+        let noms = preferes
+            .kex
+            .iter()
+            .map(AsRef::as_ref)
+            .chain(preferes.cipher.iter().map(AsRef::as_ref))
+            .chain(preferes.mac.iter().map(AsRef::as_ref));
+        for nom in noms {
+            assert!(
+                !nom.contains("cbc") && !nom.contains("sha1") && !nom.contains("3des"),
+                "{nom} ne doit pas être proposé"
+            );
+        }
+    }
+
+    /// Avash ne déchiffre pas de clé lui-même : une clé protégée passe par
+    /// l'agent. Mais la même fonctionnalité de russh porte la lecture des clés
+    /// `PuTTY` et des PEM chiffrés : la perdre changerait ce qu'une clé donnée
+    /// en `IdentityFile` devient.
+    #[test]
+    fn la_lecture_des_cles_chiffrees_reste_compilee() {
+        use russh::keys::{Algorithm, PrivateKey};
+        let cle = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let pem = cle
+            .encrypt(&mut rand::rng(), "phrase-de-passe")
+            .unwrap()
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap();
+        assert!(russh::keys::decode_secret_key(&pem, None).is_err());
+        let relue = russh::keys::decode_secret_key(&pem, Some("phrase-de-passe")).unwrap();
+        assert_eq!(relue.public_key(), cle.public_key());
+    }
+
+    #[test]
+    fn le_meme_chiffrement_dans_les_deux_sens_s_affiche_une_fois() {
+        assert_eq!(
+            chiffrement_et_integrite(
+                "chacha20-poly1305@openssh.com",
+                "chacha20-poly1305@openssh.com",
+                "hmac-sha2-256",
+                "hmac-sha2-256",
+            ),
+            ("chacha20-poly1305@openssh.com".to_owned(), None)
+        );
+        assert_eq!(
+            chiffrement_et_integrite("aes256-ctr", "aes256-ctr", "hmac-sha2-512", "hmac-sha2-512"),
+            ("aes256-ctr".to_owned(), Some("hmac-sha2-512".to_owned()))
+        );
+    }
+
+    #[test]
+    fn deux_chiffrements_differents_s_affichent_avec_leur_sens() {
+        // Le code n'est montré que pour le sens qui s'en sert.
+        assert_eq!(
+            chiffrement_et_integrite(
+                "aes256-gcm@openssh.com",
+                "aes256-ctr",
+                "hmac-sha2-256",
+                "hmac-sha2-512",
+            ),
+            (
+                "aes256-gcm@openssh.com (C→S), aes256-ctr (S→C)".to_owned(),
+                Some("hmac-sha2-512 (S→C)".to_owned())
+            )
+        );
+        assert_eq!(
+            chiffrement_et_integrite("aes256-ctr", "aes128-ctr", "hmac-sha2-256", "hmac-sha2-512"),
+            (
+                "aes256-ctr (C→S), aes128-ctr (S→C)".to_owned(),
+                Some("hmac-sha2-256 (C→S), hmac-sha2-512 (S→C)".to_owned())
+            )
+        );
     }
 }
 

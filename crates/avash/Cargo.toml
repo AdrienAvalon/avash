@@ -16,16 +16,35 @@ license.workspace = true
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
-# RSA est pris en charge (clés d'hôte RSA, clés id_rsa) : sans la
-# fonctionnalité `rsa`, la connexion échoue sur un opaque « Wrong server
-# signature ». Ne pas redescendre russh sous la 0.65.2 : les versions inférieures
-# tirent un `rsa` visé par RUSTSEC-2023-0071 (attaque Marvin, canal temporel).
+# russh range ses algorithmes derrière des fonctionnalités : sans valeurs par
+# défaut, il ne reste qu'Ed25519, Curve25519 et ChaCha20-Poly1305. La liste
+# ci-dessous est ce qu'Avash propose depuis toujours, ni plus ni moins, et
+# `ssh::tests_algorithmes` échoue si une ligne en disparaît :
+# - `key-rsa`, `key-ecdsa` : clés d'hôte et clés d'utilisateur RSA et ECDSA
+#   (sans RSA, la connexion échoue sur un opaque « Wrong server signature ») ;
+# - `key-encryption` : lecture des clés chiffrées et des clés PuTTY (`.ppk`).
+#   Avash ne déchiffre pas une clé lui-même (une clé protégée passe par
+#   l'agent), mais une `.ppk` en clair donnée en `IdentityFile` se lit par là ;
+# - `kex-mlkem` : échange hybride post-quantique ; `kex-dh` : Diffie-Hellman
+#   sur les groupes 14 à 18, pour les serveurs anciens ;
+# - `cipher-aes-gcm`, `cipher-aes-ctr` : AES, pour les serveurs sans ChaCha20.
+# Restent éteints, faute d'avoir jamais été proposés : CBC, 3DES, les codes en
+# SHA-1, DSA, et les algorithmes ajoutés par la 0.66 (ECDH NIST, ML-DSA,
+# sntrup), à activer un par un, en connaissance de cause.
+# Ne pas redescendre sous la 0.66 : elle corrige l'acceptation d'un certificat
+# d'utilisateur comme clé d'hôte (GHSA-x27v-4rm5-89m6).
 # `ring` plutôt que `aws-lc-rs` (le défaut) : même fonctionnement, 2 Mo de
 # moins sur le binaire final.
-russh = { version = "0.65", default-features = false, features = [
+russh = { version = "0.66.1", default-features = false, features = [
     "flate2",
     "ring",
-    "rsa",
+    "key-rsa",
+    "key-ecdsa",
+    "key-encryption",
+    "kex-mlkem",
+    "kex-dh",
+    "cipher-aes-gcm",
+    "cipher-aes-ctr",
 ] }
 russh-sftp = "4"
 serde = { version = "1", features = ["derive"] }

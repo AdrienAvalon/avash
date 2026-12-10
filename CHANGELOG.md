@@ -20,6 +20,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   pile non exécutable et RELRO complet sous Linux, ASLR à haute entropie et
   DEP sous Windows. Une protection absente arrête la publication.
 
+### Modifié
+
+- **Barre d'état SSH : le chiffrement est relevé pour chaque sens.** Quand un
+  serveur négocie deux chiffrements différents, la barre montre les deux avec
+  leur sens (`C→S`, `S→C`). Dans le cas ordinaire, rien ne change.
+
 ### Corrigé
 
 - **Journal : une commande tapée sous fish pouvait manquer au compte
@@ -35,6 +41,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   d'un condensé de 66 octets ou plus. Une session SSH signe un condensé
   SHA-512 de 64 octets : les clés P-521 utilisées avec Avash n'ont pas à
   être remplacées.
+- **russh 0.66.1.** La version corrige deux défauts qu'Avash ne déclenche
+  pas : il refuse les serveurs qui présentent un certificat, et il n'embarque
+  pas le serveur d'agent de russh. Les algorithmes proposés ne changent pas :
+  leur liste est désormais explicite et gardée par un test.
 
 ## [0.21.1] - 2026-12-09
 
