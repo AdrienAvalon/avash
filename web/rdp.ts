@@ -1077,7 +1077,7 @@ function marquerSecuriteStandard(tab: HTMLElement) {
   marque.setAttribute("role", "img");
   marque.setAttribute("aria-label", tTexte("rdp-securite-standard-marque"));
   tab.insertBefore(marque, tab.querySelector(".close"));
-  notify(tTexte("rdp-securite-standard-marque"), "erreur");
+  notify(tTexte("rdp-securite-standard-marque"), "attention");
   // Un accord « toujours pour cet hôte » vient d'être inscrit dans la fiche,
   // côté natif, maintenant que la session est ouverte : la liste le relit.
   void loadHosts();
@@ -1100,7 +1100,7 @@ function marquerVncClair(id: number, tab: HTMLElement) {
   tab.insertBefore(marque, tab.querySelector(".close"));
   noterBureauEnClair(id, true);
   setTitlebar();
-  notify(tTexte("vnc-clair-marque"), "erreur");
+  notify(tTexte("vnc-clair-marque"), "attention");
   // Un accord « toujours pour ce bureau » vient d'être inscrit dans la fiche,
   // côté natif, maintenant que la session est ouverte : la liste le relit.
   void loadHosts();

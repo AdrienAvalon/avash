@@ -385,7 +385,7 @@ describe("sécurité RDP standard", () => {
     expect(marque.getAttribute("role")).toBe("img");
     expect(marque.getAttribute("aria-label")).toBe("Sécurité RDP standard : chiffrement faible (RC4), serveur non authentifié");
     expect(marque.title).toBe(marque.getAttribute("aria-label"));
-    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("serveur non authentifié"), "erreur");
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("serveur non authentifié"), "attention");
     // La liste des bureaux est relue : un accord « toujours » vient peut-être
     // d'être inscrit par le natif, maintenant que la session est ouverte.
     expect(principal.loadHosts).toHaveBeenCalled();
@@ -574,7 +574,7 @@ describe("session VNC non chiffrée", () => {
     expect(marque.getAttribute("role")).toBe("img");
     expect(marque.getAttribute("aria-label")).toBe("Session VNC non chiffrée : image, frappes et presse-papiers en clair, mot de passe sous DES faible");
     expect(marque.title).toBe(marque.getAttribute("aria-label"));
-    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("non chiffrée"), "erreur");
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("non chiffrée"), "attention");
     expect(principal.loadHosts).toHaveBeenCalled();
     // La barre de sécurité le redit, pour cet onglet.
     expect(barre().hidden).toBe(false);

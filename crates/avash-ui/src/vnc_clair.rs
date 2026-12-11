@@ -49,13 +49,18 @@ pub(crate) fn question_depuis_erreur(erreur: &str, hote: &str, port: u16) -> Opt
 /// La question : ce qu'une session VNC sans chiffrement expose, dit sans
 /// détour, puis la voie recommandée.
 pub(crate) fn boite_question(q: &Question, nom: &str, anglais: bool) -> Boite {
-    let nom = sur_une_ligne(nom, 80);
     let cle = sur_une_ligne(&q.cle(), 120);
+    // Sans fiche, le nom est l'hôte : le dire deux fois n'apprend rien.
+    let cible = if nom == q.hote {
+        cle
+    } else {
+        format!("{} ({cle})", sur_une_ligne(nom, 80))
+    };
     if anglais {
         Boite::nouvelle(
             "Unencrypted VNC session",
             format!(
-                "{nom} ({cle}) offers no encryption: no VeNCrypt with a certificate.\n\n\
+                "{cible} offers no encryption: no VeNCrypt with a certificate.\n\n\
                  By continuing, you accept:\n\
                  • that the picture, the keystrokes and the clipboard travel unencrypted: \
                  anyone on the network can read them;\n\
@@ -73,7 +78,7 @@ pub(crate) fn boite_question(q: &Question, nom: &str, anglais: bool) -> Boite {
         Boite::nouvelle(
             "Session VNC non chiffrée",
             format!(
-                "{nom} ({cle}) n'offre aucun chiffrement : pas de VeNCrypt avec certificat.\n\n\
+                "{cible} n'offre aucun chiffrement : pas de VeNCrypt avec certificat.\n\n\
                  En continuant, vous acceptez :\n\
                  • que l'image, les frappes et le presse-papiers circulent en clair : \
                  quiconque est placé sur le réseau peut les lire ;\n\
@@ -189,6 +194,18 @@ mod tests {
         assert!(question_depuis_erreur("Error: Mot de passe VNC refusé.", "h", 1).is_none());
         assert!(question_depuis_erreur("[AVASH_RDP_SECURITE_STANDARD] x", "h", 1).is_none());
         assert_eq!(question().cle(), "10.0.0.7:5900");
+    }
+
+    /// Sans fiche, le nom transmis est l'hôte : l'adresse n'est dite qu'une
+    /// fois.
+    #[test]
+    fn sans_fiche_l_adresse_n_est_pas_repetee() {
+        let fr = boite_question(&question(), "10.0.0.7", false).texte();
+        assert!(
+            fr.contains("10.0.0.7:5900 n'offre aucun chiffrement"),
+            "{fr}"
+        );
+        assert!(!fr.contains("10.0.0.7 ("), "{fr}");
     }
 
     /// Ce que la boîte doit dire sans détour, dans les deux langues : rien

@@ -11,13 +11,15 @@ import { t } from "./i18n";
 // sans perdre ce qu'il était en train de faire, et peut la faire disparaître.
 
 /** Nature du message : change la couleur du liseré et l'insistance annoncée. */
-type NatureAvis = "info" | "erreur" | "succes";
+type NatureAvis = "info" | "erreur" | "succes" | "attention";
 
 /**
  * Affiche un bandeau temporaire en bas à droite.
  *
  * Les erreurs restent plus longtemps et sont annoncées de façon assertive aux
- * lecteurs d'écran : ce sont elles qu'il ne faut pas manquer.
+ * lecteurs d'écran : ce sont elles qu'il ne faut pas manquer. Une mise en
+ * garde (`attention`) a la même insistance sans se dire un échec : ce qu'elle
+ * signale a réussi.
  */
 /** Raccourci : tous les anciens `alert()` signalaient un échec. */
 export function notifyErreur(message: string): void {
@@ -26,13 +28,15 @@ export function notifyErreur(message: string): void {
 
 export function notify(message: string, nature: NatureAvis = "info"): void {
   const zone = $("toasts");
-  zone.setAttribute("aria-live", nature === "erreur" ? "assertive" : "polite");
+  const insistant = nature === "erreur" || nature === "attention";
+  zone.setAttribute("aria-live", insistant ? "assertive" : "polite");
   const el = document.createElement("div");
-  el.className = `toast ${nature}`;
-  el.setAttribute("role", nature === "erreur" ? "alert" : "status");
+  // Une mise en garde garde le liseré d'une erreur.
+  el.className = nature === "attention" ? "toast erreur attention" : `toast ${nature}`;
+  el.setAttribute("role", insistant ? "alert" : "status");
   const titre = document.createElement("span");
   titre.className = "titre";
-  titre.textContent = nature === "erreur" ? t("notif-echec") : nature === "succes" ? t("notif-fait") : t("notif-information");
+  titre.textContent = nature === "erreur" ? t("notif-echec") : nature === "attention" ? t("notif-attention") : nature === "succes" ? t("notif-fait") : t("notif-information");
   const corps = document.createElement("span");
   corps.textContent = message; // textContent : le message peut venir d'un serveur
   const aide = document.createElement("span");
@@ -46,5 +50,5 @@ export function notify(message: string, nature: NatureAvis = "info"): void {
   };
   el.addEventListener("click", retirer);
   zone.appendChild(el);
-  window.setTimeout(retirer, nature === "erreur" ? 9000 : 4500);
+  window.setTimeout(retirer, insistant ? 9000 : 4500);
 }

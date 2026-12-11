@@ -9,6 +9,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- **Bureau en sécurité RDP standard : l'avis ne s'intitule plus « Échec ».**
+  La session ouverte sous accord a réussi ; l'avis qui rappelle son
+  chiffrement faible s'intitule « Attention », comme celui d'une session VNC
+  non chiffrée.
 - **SSH : les serveurs qui n'offrent que l'échange de clés ECDH sur courbes
   NIST sont joignables** (`ecdh-sha2-nistp256`, `nistp384`, `nistp521`).
   Avash ne proposait pas ces échanges ; il les range désormais après
