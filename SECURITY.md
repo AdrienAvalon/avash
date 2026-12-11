@@ -839,6 +839,13 @@ avec les marqueurs OSC 133 les lignes suivantes de la même commande (suite par
 `\`, here-doc) jusqu'à son lancement, une invite, une fin ou Ctrl+C, et ce
 qu'on répond à un programme qui tourne.
 
+**Serveur SSH de Windows Server 2022.** Son pseudo-terminal (ConPTY) transmet
+un marqueur OSC 133 dès qu'il le lit, avant le texte qu'il tient encore en
+attente : la fin d'une commande brève peut arriver avant sa sortie. Dans un
+document généré, cette sortie manque alors sous la commande ; la commande et
+son code de retour restent justes. Windows Server 2025 transmet le tout dans
+l'ordre.
+
 **Une commande tapée en avance** (pendant que la précédente tourne) est notée,
 et elle seule. Avec les marqueurs OSC 133, une ligne validée pendant qu'une
 commande tourne va soit au programme (un mot de passe, une réponse), soit au

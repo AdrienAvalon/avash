@@ -168,6 +168,19 @@ export async function taperDansLeTerminal(texte) {
   }
 }
 
+/** Ctrl+Tab dans l'élément actif. Le serveur WebDriver embarqué synthétise les
+ *  touches spéciales (Tab, Entrée, flèches) sans l'état des modificateurs :
+ *  son Ctrl+Tab est une tabulation nue. On y forge l'événement complet. */
+export async function ctrlTab() {
+  if (!EMBARQUE) return browser.keys(["Control", "Tab"]);
+  await browser.execute(() => {
+    const cible = document.activeElement ?? document.body;
+    for (const type of ["keydown", "keyup"]) {
+      cible.dispatchEvent(new KeyboardEvent(type, { key: "Tab", code: "Tab", keyCode: 9, which: 9, ctrlKey: true, bubbles: true, cancelable: true }));
+    }
+  });
+}
+
 export async function findFolderRow(name) {
   const r = await trouverLigne("#host-list .folder-row", ".fname", name);
   if (!r) throw new Error(`dossier « ${name} » introuvable`);

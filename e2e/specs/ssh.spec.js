@@ -1,6 +1,6 @@
 // Connexion SSH de bout en bout : double-clic sur l'hôte « test-ssh » semé,
 // servi par le sshd local (auth par clé). Valide la chaîne UI → russh → PTY.
-import { attendreSessionLive, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, resultatDeEcho, sortiePty, taperDansLeTerminal } from "./helpers.js";
+import { attendreSessionLive, ctrlTab, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, resultatDeEcho, sortiePty, taperDansLeTerminal } from "./helpers.js";
 import { EMBARQUE } from "../wdio.conf.js";
 
 describe("SSH : connexion réelle (sshd local)", () => {
@@ -78,7 +78,7 @@ describe("SSH : connexion réelle (sshd local)", () => {
   // doit rien recevoir, et dit que « ec » n'est pas une commande.
   it("Ctrl+Tab ne tabule pas dans le shell", async () => {
     await taperDansLeTerminal("ec");
-    await browser.keys(["Control", "Tab"]);
+    await ctrlTab();
     await browser.keys("Enter");
     const introuvable = /ec: (command )?not found|command not found: ec|unknown command: ec/i;
     await browser.waitUntil(async () => introuvable.test(await sortiePty()), {

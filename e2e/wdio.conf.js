@@ -83,6 +83,11 @@ export const ENV_APP = {
   // fichier qui veut un autre mode simulé le déclare dans TROUSSEAU_DES_SPECS ;
   // garde : scripts/tests/e2e-trousseau-isole.mjs.
   AVASH_TROUSSEAU: "memoire",
+  // Windows : sans cela, WebView2 range son profil (stockage local compris)
+  // sous le compte, où il survit à la passe et se confond avec celui de
+  // l'application installée. La variable prime sur le dossier que l'application
+  // demande.
+  WEBVIEW2_USER_DATA_FOLDER: join(sandbox, "webview2"),
   // Pas de WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS : l'application retire toute
   // valeur héritée, et le serveur embarqué n'ouvre aucun port de débogage.
 };
@@ -188,6 +193,9 @@ export function seedSandbox() {
   rmSync(join(sandbox, ".local", "share"), { recursive: true, force: true });
   rmSync(join(sandbox, ".local", "state"), { recursive: true, force: true });
   rmSync(join(sandbox, ".cache"), { recursive: true, force: true });
+  // Windows : même remise à zéro pour le profil WebView2. Le moteur peut
+  // tenir ses fichiers un instant après la fin de l'application.
+  rmSync(join(sandbox, "webview2"), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   // Le dossier doit exister, vide : certains pilotes graphiques n'y créent
   // leur cache de shaders que si le parent est là, sans quoi chaque lancement
   // recompile les shaders et fausse les mesures du démarrage.
