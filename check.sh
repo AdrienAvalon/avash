@@ -360,6 +360,7 @@ run "audit : avis acceptés alignés avec le rapport (avis-acceptes.json)" "$ROO
 # Toute commande cargo de la CI porte --locked : sinon Cargo.lock serait
 # réécrit sur l'exécuteur pendant que le SBOM attesté décrit le verrou commité.
 run "CI : commandes cargo en --locked" "$ROOT" ./scripts/tests/ci-cargo-locked.sh
+run "CI : avis de licence vérifiés" "$ROOT" ./scripts/tests/ci-avis-licences.sh
 # L'archive de mise à jour macOS, fabriquée par script hors de tauri-cli, a
 # la structure que le greffon updater installe.
 run "release : archive de mise à jour macOS conforme" "$ROOT" ./scripts/tests/release-archive-macos-structure.sh
