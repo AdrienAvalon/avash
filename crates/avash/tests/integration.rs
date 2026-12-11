@@ -3420,14 +3420,16 @@ async fn l_envoi_garde_plusieurs_ecritures_en_vol() {
 }
 
 /// Le même défaut, vu comme l'utilisateur le voit : derrière un relais qui
-/// retarde chaque sens de 20 ms (40 ms d'aller-retour), 4 Mio
-/// montés une écriture de 64 Kio à la fois coûtent au moins 64 allers-retours
-/// (2,6 s). Pipelinés par huit, une dizaine. Le seuil de 24 allers-retours
-/// laisse un facteur deux de chaque côté : la charge d'un exécuteur ne peut que
-/// ralentir, jamais faire passer un envoi séquentiel sous ce seuil.
+/// retarde chaque sens de 100 ms (200 ms d'aller-retour), 4 Mio montés une
+/// écriture de 64 Kio à la fois coûtent au moins 64 allers-retours (12,8 s).
+/// Pipelinés par huit, une dizaine (2 s). Le seuil de 24 allers-retours
+/// (4,8 s) laisse donc plusieurs secondes au temps de calcul, qui s'ajoute aux
+/// allers-retours : sur des cœurs lents et une suite lancée en parallèle, il
+/// approche la seconde. La charge d'un exécuteur ne peut que ralentir, jamais
+/// faire passer un envoi séquentiel sous ce seuil.
 #[tokio::test]
 async fn un_envoi_sous_latence_garde_plusieurs_ecritures_en_vol() {
-    const ALLER_RETOUR: std::time::Duration = std::time::Duration::from_millis(40);
+    const ALLER_RETOUR: std::time::Duration = std::time::Duration::from_millis(200);
     let contenu = motif(4 * 1024 * 1024, 8);
     let local = dossier_temp("envoi-latence").join("gros.bin");
     std::fs::write(&local, &contenu).unwrap();
@@ -3445,7 +3447,7 @@ async fn un_envoi_sous_latence_garde_plusieurs_ecritures_en_vol() {
     assert_eq!(fs_lire("/fs/latence/envoi.bin").unwrap(), contenu);
     assert!(
         duree < ALLER_RETOUR * 24,
-        "4 Mio montés en {duree:?} à 40 ms d'aller-retour : une écriture à la fois"
+        "4 Mio montés en {duree:?} à 200 ms d'aller-retour : une écriture à la fois"
     );
     let _ = std::fs::remove_dir_all(local.parent().unwrap());
     sftp.close().await.unwrap();
