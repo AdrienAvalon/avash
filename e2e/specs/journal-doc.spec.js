@@ -184,21 +184,41 @@ async function cliquerEnBas(selecteur) {
   await $(selecteur).click();
 }
 
-describe("Générer un document (SSH)", () => {
-  // Un scénario qui échoue fenêtre ouverte ne doit pas faire échouer le
-  // suivant sur la liste des hôtes qu'elle couvre.
-  afterEach(async () => {
-    for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
-      if (await browser.execute((i) => document.getElementById(i)?.classList.contains("open") ?? false, id)) {
-        await browser.keys("Escape");
-        await browser.waitUntil(
-          () => browser.execute((i) => !document.getElementById(i)?.classList.contains("open"), id),
-          { timeout: 5000, timeoutMsg: `${id} reste ouverte après Échap` },
-        );
-      }
+/** Ferme la fenêtre « Générer un document ». Elle ignore Échap tant qu'une
+ *  génération écrit, et le fichier `.md` qu'un scénario attend paraît sur le
+ *  disque avant la fin de l'écriture (images, PDF, retour au front) : Échap
+ *  n'est donc envoyé qu'une fois le bouton « Générer » rendu. */
+async function fermerFenetreDoc() {
+  await browser.waitUntil(
+    () => browser.execute(() => !document.getElementById("jdoc-generer")?.disabled),
+    { timeout: 30000, timeoutMsg: "la génération ne se termine pas : « Générer » reste désactivé" },
+  );
+  await browser.keys("Escape");
+  await browser.waitUntil(
+    () => browser.execute(() => !document.getElementById("jdoc-modal")?.classList.contains("open")),
+    { timeout: 5000, timeoutMsg: "jdoc-modal reste ouverte après Échap" },
+  );
+}
+
+/** Crochet de fin de scénario : un scénario qui échoue fenêtre ouverte ne
+ *  doit pas faire échouer le suivant sur la liste des hôtes qu'elle couvre.
+ *  La relecture d'abord : elle est au-dessus, et Échap lui revient. */
+async function fermerLesFenetres() {
+  const ouverte = (id) => browser.execute((i) => document.getElementById(i)?.classList.contains("open") ?? false, id);
+  for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
+    if (!(await ouverte(id))) continue;
+    if (id === "jdoc-modal") {
+      await fermerFenetreDoc();
+      continue;
     }
-    await ecarterLesAvis();
-  });
+    await browser.keys("Escape");
+    await browser.waitUntil(async () => !(await ouverte(id)), { timeout: 5000, timeoutMsg: `${id} reste ouverte après Échap` });
+  }
+  await ecarterLesAvis();
+}
+
+describe("Générer un document (SSH)", () => {
+  afterEach(fermerLesFenetres);
 
   it("tire du journal une procédure et un compte rendu sans mot de passe ni faute, avec le repère et le bandeau", async () => {
     await ecouterSortiePty();
@@ -332,7 +352,7 @@ describe("Générer un document (SSH)", () => {
     // encore ouverte, garde ses choix d'une ouverture à l'autre).
     await choisirBandeau("");
 
-    await browser.keys("Escape");
+    await fermerFenetreDoc();
   });
 
   // Une session encore ouverte est dite « en cours » ; la génération vide
@@ -422,7 +442,7 @@ describe("Générer un document (SSH)", () => {
     expect(md).toContain("Session en cours (ouverte à");
     // Bandeau vide : pas d'image.
     expect(md).not.toContain("](images/bandeau");
-    await browser.keys("Escape");
+    await fermerFenetreDoc();
     await fermerOngletActif({ vivant: true });
   });
 });
@@ -546,7 +566,7 @@ async function genererDocuments(profils) {
     throw new Error(`documents ${profils.join(", ")} non écrits ; ${await constat()}`);
   }
   const docs = Object.fromEntries(profils.map((p) => [p, documentEcrit(p).md]));
-  await browser.keys("Escape");
+  await fermerFenetreDoc();
   return docs;
 }
 
@@ -623,14 +643,7 @@ async function lignesEtAttendre(lignes) {
 }
 
 describe("Générer un document : matrice des shells", () => {
-  afterEach(async () => {
-    for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
-      if (await browser.execute((i) => document.getElementById(i)?.classList.contains("open") ?? false, id)) {
-        await browser.keys("Escape");
-      }
-    }
-    await ecarterLesAvis();
-  });
+  afterEach(fermerLesFenetres);
 
   for (const [shell, s] of Object.entries(SHELLS)) {
     it(`${shell} : procédure par défaut complète onglet ouvert, puis procédure et compte rendu onglet fermé`, async function () {
@@ -884,14 +897,7 @@ const SHELLS_WINDOWS = {
 };
 
 describe("Générer un document : PowerShell et cmd.exe (Windows)", () => {
-  afterEach(async () => {
-    for (const id of ["jdoc-relecture-modal", "jdoc-modal", "journal-modal"]) {
-      if (await browser.execute((i) => document.getElementById(i)?.classList.contains("open") ?? false, id)) {
-        await browser.keys("Escape");
-      }
-    }
-    await ecarterLesAvis();
-  });
+  afterEach(fermerLesFenetres);
 
   for (const [shell, s] of Object.entries(SHELLS_WINDOWS)) {
     it(`${shell} : procédure par défaut entière, compte rendu sans mot de passe`, async function () {
