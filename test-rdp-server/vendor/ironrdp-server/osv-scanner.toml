@@ -1,0 +1,64 @@
+# Avis de sécurité examinés et acceptés pour le verrou de ce dossier, au
+# format d'OSV-Scanner (lu par le Scorecard de l'OpenSSF). Un fichier par
+# verrou : la configuration ne descend pas dans les sous-dossiers.
+# Un avis de vulnérabilité ou de sûreté n'est accepté ici que s'il l'est déjà,
+# avec sa justification complète et sa condition de retrait, dans
+# test-rdp-server/.cargo/audit.toml. Les avis « non maintenu », que cargo-audit
+# signale sans refuser, ne sont justifiés qu'ici
+# (garde : scripts/tests/osv-avis-acceptes.sh).
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+reason = "rsa 0.10.0-rc.18 épinglé par picky et sspi (pile RDP) ; serveur de test seulement, clé RSA jetable sur la boucle locale. À lever dès que picky et sspi acceptent rsa 0.10.0."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "curve25519-dalek 5.0.0-rc.1 épinglé par picky ; le moteur AVX-512 fautif ne s'active qu'avec un cfg nightly jamais posé ici."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0441"
+reason = "pin-utils, non maintenu : dépendance transitive de sspi (async-dnssd), sans remplaçant côté amont ; aucun défaut de sécurité signalé."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0134"
+reason = "rustls-pemfile, non maintenu : lecture du certificat du serveur de test, qui n'entre dans aucun binaire publié ; aucun défaut de sécurité signalé."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0089"
+reason = "atomic-polyfill, non maintenu : tiré par heapless 0.7.17, dans ce seul verrou autonome."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0574"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0575"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0576"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0577"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0578"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0579"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0580"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0581"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0582"
+reason = "heapless 0.7.17, avis « unsound » : présent dans ce seul verrou autonome, où les tests du paquet tirent le connecteur de l'amont ; aucune session par carte à puce n'y est ouverte."

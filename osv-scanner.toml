@@ -1,0 +1,32 @@
+# Avis de sécurité examinés et acceptés pour le verrou de ce dossier, au
+# format d'OSV-Scanner (lu par le Scorecard de l'OpenSSF). Un fichier par
+# verrou : la configuration ne descend pas dans les sous-dossiers.
+# Un avis de vulnérabilité ou de sûreté n'est accepté ici que s'il l'est déjà,
+# avec sa justification complète et sa condition de retrait, dans
+# .cargo/audit.toml et deny.toml. Les avis « non maintenu », que cargo-audit
+# signale sans refuser, ne sont justifiés qu'ici
+# (garde : scripts/tests/osv-avis-acceptes.sh).
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0429"
+reason = "glib 0.18.5, VariantStrIter non sûr. Dépendance transitive de la pile GTK de Tauri, hors de portée ; le correctif remontera par Tauri."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0370"
+reason = "proc-macro-error, non maintenu : macro de compilation de glib-macros. Dépendance transitive de la pile GTK de Tauri, hors de portée ; le correctif remontera par Tauri."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant, non maintenu : dépendance transitive de zbus (accès au trousseau par keyring), sans défaut de sécurité signalé ; suivra la prochaine version de zbus."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names, non maintenu : dépendance transitive de zbus (accès au trousseau par keyring), sans défaut de sécurité signalé ; suivra la prochaine version de zbus."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive, non maintenu : dépendance transitive de zbus (accès au trousseau par keyring), sans défaut de sécurité signalé ; suivra la prochaine version de zbus."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono, non maintenu : présent dans le verrou par une fonctionnalité facultative de serde_with, jamais compilé (absent de cargo tree pour toutes les cibles)."

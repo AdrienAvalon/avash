@@ -354,6 +354,7 @@ run "docs : qualité, sous-comptes des serveurs de test" "$ROOT" ./scripts/tests
 # acceptés y est centralisée, sans --ignore résiduel, et deny.toml n'accepte
 # rien d'inconnu de cette liste ni ne s'en écarte sans l'écrire.
 run "audit : avis cargo-audit centralisés (.cargo/audit.toml)" "$ROOT" ./scripts/tests/audit-config-centralise.sh
+run "audit : avis acceptés déclarés à OSV-Scanner" "$ROOT" ./scripts/tests/osv-avis-acceptes.sh
 # Le fichier d'où sort le document VEX de chaque release liste exactement les
 # avis que les outils acceptent.
 run "audit : avis acceptés alignés avec le rapport (avis-acceptes.json)" "$ROOT" ./scripts/tests/avis-acceptes-alignes.sh

@@ -1,0 +1,20 @@
+# Avis de sécurité examinés et acceptés pour le verrou de ce dossier, au
+# format d'OSV-Scanner (lu par le Scorecard de l'OpenSSF). Un fichier par
+# verrou : la configuration ne descend pas dans les sous-dossiers.
+# Un avis de vulnérabilité ou de sûreté n'est accepté ici que s'il l'est déjà,
+# avec sa justification complète et sa condition de retrait, dans
+# rdp-sidecar/.cargo/audit.toml. Les avis « non maintenu », que cargo-audit
+# signale sans refuser, ne sont justifiés qu'ici
+# (garde : scripts/tests/osv-avis-acceptes.sh).
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+reason = "rsa 0.10.0-rc.18 épinglé par picky et sspi (pile RDP) ; le processus RDP ne s'en sert que pour vérifier des signatures X.509, sans clé privée RSA. À lever dès que picky et sspi acceptent rsa 0.10.0."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "curve25519-dalek 5.0.0-rc.1 épinglé par picky ; le moteur AVX-512 fautif ne s'active qu'avec un cfg nightly jamais posé ici."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0441"
+reason = "pin-utils, non maintenu : dépendance transitive de sspi (async-dnssd), sans remplaçant côté amont ; aucun défaut de sécurité signalé."
