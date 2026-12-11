@@ -1489,6 +1489,27 @@ impl Collecte {
     }
 }
 
+/// Les échanges de clés proposés, par ordre de préférence : la liste de russh,
+/// avec les trois ECDH sur courbes NIST rangés après Curve25519 et avant
+/// Diffie-Hellman, à la place qu'`OpenSSH` leur donne. russh les compile sans
+/// les proposer de lui-même, et un serveur qui n'offre qu'eux serait refusé.
+fn echanges_preferes() -> Vec<russh::kex::Name> {
+    let mut liste = russh::Preferred::DEFAULT.kex.into_owned();
+    let avant = liste
+        .iter()
+        .position(|n| n.as_ref().starts_with("diffie-hellman"))
+        .unwrap_or(liste.len());
+    liste.splice(
+        avant..avant,
+        [
+            russh::kex::ECDH_SHA2_NISTP256,
+            russh::kex::ECDH_SHA2_NISTP384,
+            russh::kex::ECDH_SHA2_NISTP521,
+        ],
+    );
+    liste
+}
+
 impl AvashSession {
     /// Config russh commune (keepalive : détecte une coupure NAT au lieu de
     /// laisser une session zombie).
@@ -1506,6 +1527,10 @@ impl AvashSession {
             // segment précédent n'est pas acquitté, ce qui retarde l'écho du
             // shell. OpenSSH pose TCP_NODELAY sans condition pour cette raison.
             nodelay: true,
+            preferred: russh::Preferred {
+                kex: std::borrow::Cow::Owned(echanges_preferes()),
+                ..russh::Preferred::DEFAULT
+            },
             ..Default::default()
         })
     }
@@ -2627,7 +2652,7 @@ mod tests {
 
 #[cfg(test)]
 mod tests_algorithmes {
-    use super::chiffrement_et_integrite;
+    use super::{chiffrement_et_integrite, echanges_preferes};
 
     /// russh range ses algorithmes derrière des fonctionnalités de
     /// compilation : une liste incomplète dans `Cargo.toml` les retire sans
@@ -2636,10 +2661,14 @@ mod tests_algorithmes {
     #[test]
     fn les_algorithmes_attendus_sont_compiles() {
         let preferes = russh::Preferred::DEFAULT;
-        let echanges: Vec<&str> = preferes.kex.iter().map(AsRef::as_ref).collect();
+        let proposes = echanges_preferes();
+        let echanges: Vec<&str> = proposes.iter().map(AsRef::as_ref).collect();
         for attendu in [
             "mlkem768x25519-sha256",
             "curve25519-sha256",
+            "ecdh-sha2-nistp256",
+            "ecdh-sha2-nistp384",
+            "ecdh-sha2-nistp521",
             "diffie-hellman-group-exchange-sha256",
             "diffie-hellman-group16-sha512",
             "diffie-hellman-group14-sha256",
@@ -2678,13 +2707,44 @@ mod tests_algorithmes {
         }
     }
 
+    /// L'ordre est une préférence annoncée au serveur : le post-quantique et
+    /// Curve25519 d'abord, les courbes NIST ensuite, Diffie-Hellman en dernier
+    /// recours. La liste entière est fixée ici : une montée de russh qui la
+    /// change doit se voir.
+    #[test]
+    fn l_ordre_des_echanges_est_celui_attendu() {
+        let proposes = echanges_preferes();
+        let echanges: Vec<&str> = proposes.iter().map(AsRef::as_ref).collect();
+        assert_eq!(
+            echanges,
+            [
+                "mlkem768x25519-sha256",
+                "curve25519-sha256",
+                "curve25519-sha256@libssh.org",
+                "ecdh-sha2-nistp256",
+                "ecdh-sha2-nistp384",
+                "ecdh-sha2-nistp521",
+                "diffie-hellman-group-exchange-sha256",
+                "diffie-hellman-group18-sha512",
+                "diffie-hellman-group17-sha512",
+                "diffie-hellman-group16-sha512",
+                "diffie-hellman-group15-sha512",
+                "diffie-hellman-group14-sha256",
+                "ext-info-c",
+                "ext-info-s",
+                "kex-strict-c-v00@openssh.com",
+                "kex-strict-s-v00@openssh.com",
+            ]
+        );
+    }
+
     /// Ce qui n'a jamais été proposé ne doit pas l'être par une montée de
     /// version : CBC, les codes en SHA-1 et les échanges sur de petits groupes.
     #[test]
     fn rien_d_affaibli_n_est_propose() {
         let preferes = russh::Preferred::DEFAULT;
-        let noms = preferes
-            .kex
+        let proposes = echanges_preferes();
+        let noms = proposes
             .iter()
             .map(AsRef::as_ref)
             .chain(preferes.cipher.iter().map(AsRef::as_ref))

@@ -9,6 +9,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- **SSH : les serveurs qui n'offrent que l'échange de clés ECDH sur courbes
+  NIST sont joignables** (`ecdh-sha2-nistp256`, `nistp384`, `nistp521`).
+  Avash ne proposait pas ces échanges ; il les range désormais après
+  Curve25519 et avant Diffie-Hellman, comme OpenSSH.
 - **VNC : un serveur TigerVNC en réglage par défaut est joignable.**
   Il annonce l'authentification VNC classique et VeNCrypt en TLS anonyme ;
   Avash choisissait VeNCrypt puis refusait la connexion, faute de certificat.

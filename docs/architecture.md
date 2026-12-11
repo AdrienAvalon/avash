@@ -441,9 +441,12 @@ tapée, est compté et dit en tête des documents.
 - **Les algorithmes SSH sont une liste explicite.** russh les range derrière
   des fonctionnalités de compilation ; `crates/avash/Cargo.toml` active ceux
   qu'Avash propose (clés RSA et ECDSA, lecture des clés chiffrées et PuTTY,
-  échange hybride post-quantique, Diffie-Hellman, AES-GCM et AES-CTR) et
-  laisse éteints CBC, 3DES, SHA-1 et DSA. `ssh::tests_algorithmes` échoue si
-  l'un d'eux disparaît ou si un algorithme affaibli apparaît.
+  échange hybride post-quantique, ECDH sur courbes NIST, Diffie-Hellman,
+  AES-GCM et AES-CTR) et laisse éteints CBC, 3DES, SHA-1 et DSA. L'ordre des
+  échanges de clés est fixé par `ssh::echanges_preferes` : post-quantique et
+  Curve25519, puis les courbes NIST, puis Diffie-Hellman.
+  `ssh::tests_algorithmes` échoue si l'un d'eux disparaît, si l'ordre change
+  ou si un algorithme affaibli apparaît.
 - **RDP via IronRDP** dans un sidecar, avec le canal **Display Control (DVC)**
   pour le redimensionnement natif et **CLIPRDR** pour le presse-papiers.
 - **Le canal graphique (MS-RDPEGFX) s'apprend, il ne se devine pas.** Deux

@@ -27,10 +27,15 @@ tokio = { version = "1", features = ["full"] }
 #   l'agent), mais une `.ppk` en clair donnée en `IdentityFile` se lit par là ;
 # - `kex-mlkem` : échange hybride post-quantique ; `kex-dh` : Diffie-Hellman
 #   sur les groupes 14 à 18, pour les serveurs anciens ;
+# - `kex-ecdh` : ECDH sur les courbes NIST, qu'OpenSSH propose par défaut et
+#   que certains serveurs en configuration restreinte sont seuls à offrir.
+#   russh ne les met pas dans sa liste par défaut : `ssh::echanges_preferes`
+#   les y range ;
 # - `cipher-aes-gcm`, `cipher-aes-ctr` : AES, pour les serveurs sans ChaCha20.
 # Restent éteints, faute d'avoir jamais été proposés : CBC, 3DES, les codes en
-# SHA-1, DSA, et les algorithmes ajoutés par la 0.66 (ECDH NIST, ML-DSA,
-# sntrup), à activer un par un, en connaissance de cause.
+# SHA-1, DSA, et les algorithmes ajoutés par la 0.66 (ML-DSA, sntrup,
+# hybrides ML-KEM sur courbes NIST), à activer un par un, en connaissance de
+# cause.
 # Ne pas redescendre sous la 0.66 : elle corrige l'acceptation d'un certificat
 # d'utilisateur comme clé d'hôte (GHSA-x27v-4rm5-89m6).
 # `ring` plutôt que `aws-lc-rs` (le défaut) : même fonctionnement, 2 Mo de
@@ -43,6 +48,7 @@ russh = { version = "0.66.1", default-features = false, features = [
     "key-encryption",
     "kex-mlkem",
     "kex-dh",
+    "kex-ecdh",
     "cipher-aes-gcm",
     "cipher-aes-ctr",
 ] }

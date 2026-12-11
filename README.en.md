@@ -17,7 +17,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
-[![Tests](https://img.shields.io/badge/tests-3312-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-3314-informational.svg)](docs/qualite.md)
 
 <img src="docs/captures/en/demo.webp" alt="Demo: the home screen, an SSH terminal with its security bar, the SFTP panel, then a Linux (XFCE) desktop over RDP, inside Avash" width="880">
 
@@ -164,12 +164,12 @@ Security model and vulnerability reporting: [SECURITY.md](SECURITY.md) (reportin
 
 ## Quality
 
-**3312 tests** on every commit, all of them on Linux, a large share on
+**3314 tests** on every commit, all of them on Linux, a large share on
 Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 | Level | Tests | In a word |
 |---|---:|---|
-| Rust core and integration against a real sshd | 950 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
+| Rust core and integration against a real sshd | 952 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
 | Tauri interface | 347 | commands, session store, keyboard |
 | RDP process | 345 | negotiation, graphics pipeline, VNC session, clipboard files, replay of session recordings, mutation fuzzing |
 | Test servers | 33 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the client channel) and the VNC server |

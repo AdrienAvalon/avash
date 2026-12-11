@@ -503,6 +503,23 @@ async fn l_etat_de_securite_dit_ce_que_la_poignee_de_main_a_etabli() {
     assert_eq!(seconde.securite().cle_hote, Some(EtatCleHote::Connue));
 }
 
+/// Un serveur en configuration restreinte peut n'offrir que l'ECDH sur une
+/// courbe NIST : la connexion doit aboutir, par cet échange.
+#[tokio::test]
+async fn un_serveur_limite_a_l_ecdh_nist_est_joint() {
+    for echange in [
+        russh::kex::ECDH_SHA2_NISTP256,
+        russh::kex::ECDH_SHA2_NISTP384,
+        russh::kex::ECDH_SHA2_NISTP521,
+    ] {
+        let port = spawn_test_sshd_echanges(&[echange]).await;
+        let session = avash::ssh::AvashSession::connect("127.0.0.1", port, &test_auth())
+            .await
+            .unwrap_or_else(|e| panic!("{} : {e}", echange.as_ref()));
+        assert_eq!(session.securite().echange_de_cles, echange.as_ref());
+    }
+}
+
 /// La clé d'hôte s'écrit dans `known_hosts` pendant l'échange de clés, avant
 /// l'authentification : une première tentative ratée (mot de passe refusé) ne
 /// doit pas faire passer la suivante pour une « clé connue » et taire le

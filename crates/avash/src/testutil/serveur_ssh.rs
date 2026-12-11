@@ -1795,8 +1795,23 @@ pub struct ServeurDeTest {
 
 /// Démarre un serveur de test sur un port libre de 127.0.0.1.
 pub async fn lancer_serveur() -> ServeurDeTest {
+    lancer_serveur_avec(russh::Preferred::DEFAULT).await
+}
+
+/// Un serveur de test qui n'offre que ces échanges de clés, et rend son port.
+pub async fn spawn_test_sshd_echanges(echanges: &[russh::kex::Name]) -> u16 {
+    lancer_serveur_avec(russh::Preferred {
+        kex: std::borrow::Cow::Owned(echanges.to_vec()),
+        ..russh::Preferred::DEFAULT
+    })
+    .await
+    .port
+}
+
+async fn lancer_serveur_avec(preferred: russh::Preferred) -> ServeurDeTest {
     let config = Arc::new(russh::server::Config {
         keys: vec![CLE_HOTE.clone()],
+        preferred,
         ..Default::default()
     });
     let mut server = TestSshServer::default();
