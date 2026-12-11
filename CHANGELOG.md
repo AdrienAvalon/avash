@@ -20,9 +20,23 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **VNC : un serveur TigerVNC en réglage par défaut est joignable.**
   Il annonce l'authentification VNC classique et VeNCrypt en TLS anonyme ;
   Avash choisissait VeNCrypt puis refusait la connexion, faute de certificat.
-  Il se replie désormais sur l'authentification classique, en clair, comme
-  pour un serveur sans VeNCrypt. Un serveur déjà connu sous TLS avec
-  certificat n'est jamais rétrogradé.
+  Il se replie désormais sur l'authentification classique, en clair, aux
+  mêmes conditions qu'un serveur sans VeNCrypt (voir « Sécurité »). Un
+  serveur déjà connu sous TLS avec certificat n'est jamais rétrogradé.
+
+### Sécurité
+
+- **VNC : une session sans chiffrement demande un accord explicite.** Un
+  serveur VNC sans VeNCrypt avec certificat était joint en clair sans
+  question. Avash refuse désormais avant d'envoyer quoi que ce soit qui
+  dépende du mot de passe, puis demande, dans une boîte du système, en
+  disant que ni l'image, ni les frappes, ni le presse-papiers ne seront
+  chiffrés et que le mot de passe n'est protégé que par un DES faible.
+  L'accord vaut pour la connexion, ou se retient pour un bureau enregistré
+  et se retire dans sa fiche. Tant que la session dure, l'onglet porte la
+  marque « CLAIR » et la barre de sécurité le rappelle. Une connexion à
+  `127.0.0.1` ou `::1` (tunnel SSH, la voie recommandée) n'est pas
+  concernée. Les serveurs sous VeNCrypt avec certificat ne changent pas.
 
 ## [0.21.2] - 2026-12-10
 

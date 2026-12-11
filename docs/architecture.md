@@ -119,7 +119,12 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
   et le clavier, en keysyms (message `14`). Quand le serveur offre VeNCrypt,
   le client vendorisé rend le flux à `src/vnc_tls.rs`, qui monte TLS (le même
   rustls que le RDP) et épingle le certificat sous `vnc:<hôte>:<port>` dans
-  le fichier des empreintes, avant l'authentification.
+  le fichier des empreintes, avant l'authentification. Sans VeNCrypt avec
+  certificat, la session serait en clair : hors de la boucle locale, le
+  processus la refuse (`[AVASH_VNC_CLAIR]`) tant que le natif ne lui passe pas
+  `--vnc-clair`, accord donné dans une boîte native
+  (`crates/avash-ui/src/vnc_clair.rs`), puis l'annonce à l'interface (message
+  `26`) et au natif (ligne `VNC_CLAIR` de la sortie standard).
 
 Au moment de la release, le sidecar est compilé puis embarqué dans l'AppImage
 via le mécanisme `externalBin` de Tauri, à côté de l'exécutable principal.
@@ -241,6 +246,7 @@ Entiers en little-endian.
 | `20` | Bloc de son | `format:u8`, `ts:u32`, `cadence:u32`, `canaux:u8`, `bits:u8`, puis PCM 16 bits entrelacé (un mégaoctet au plus) |
 | `21` | Volume demandé par le serveur | `gauche:u16`, `droit:u16` |
 | `25` | Fin voulue par l'utilisateur | (aucune) : fermeture de session ou déconnexion côté RDP (`ErrorInfo`), fin de flux propre côté VNC ; précède la fermeture, l'interface n'affiche alors aucune erreur |
+| `26` | Session VNC non chiffrée | (aucune) : la session VNC ouverte est en clair et sort de la boucle locale ; suit le premier `1`, l'interface en marque l'onglet et la barre de sécurité |
 
 Le son passe par le canal statique RDPSND ([MS-RDPEA]) : `rdp-sidecar/src/son.rs`
 n'annonce que du PCM 16 bits (44,1 et 48 kHz, stéréo puis mono), reçoit les

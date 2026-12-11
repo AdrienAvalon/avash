@@ -115,7 +115,13 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   typically an xrdp that cannot read its private key) is refused by default;
   Avash can connect to it with your consent, stating what it costs, and marks
   the tab “RC4”. Same rule again for a VNC server under VeNCrypt: certificate
-  pinned on first contact, refused if it changes.
+  pinned on first contact, refused if it changes. A VNC server that encrypts
+  nothing (no VeNCrypt with a certificate) is refused by default: Avash only
+  connects with your consent, after stating that the picture, the keystrokes
+  and the clipboard will travel in the clear, and marks the tab “PLAIN” for
+  as long as the session lasts. The consent can be remembered for a saved
+  desktop and withdrawn in its entry. Through an SSH tunnel to `127.0.0.1`,
+  the recommended path, nothing is asked.
 - **What was negotiated is on screen.** The status bar of an SSH session shows
   the algorithm and SHA-256 fingerprint of the server key, the key exchange,
   the cipher, the integrity code and the authentication method recorded during

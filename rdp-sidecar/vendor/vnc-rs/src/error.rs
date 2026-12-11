@@ -36,6 +36,11 @@ pub enum VncError {
          client ne les accepte pas."
     )]
     VeNCryptSansX509 { clair_offert: bool },
+    /// La session se poursuivrait en RFB clair et l'appelant l'a interdit
+    /// (`refuser_clair`, portage avash). Rendue avant de choisir le type de
+    /// sécurité : ni réponse au défi ni `ClientInit` ne sont partis.
+    #[error("Le serveur n'offre pas de chiffrement, et la session en clair n'est pas admise.")]
+    ClairRefuse,
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for VncError {

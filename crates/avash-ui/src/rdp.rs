@@ -12,6 +12,7 @@ use tokio::process::Child;
 
 use crate::rdp_reception;
 use crate::rdp_standard;
+use crate::vnc_clair;
 
 /// Sessions RDP vivantes, par id d'onglet.
 #[derive(Default)]
@@ -45,6 +46,12 @@ pub struct RdpStore {
     /// Les accords donnés dans la boîte native, par « hôte:port », à usage
     /// unique : la prochaine ouverture vers cet hôte le consomme.
     pub(crate) accords_standard: Mutex<HashMap<String, rdp_standard::Accord>>,
+    /// La question du VNC en clair en attente pour un onglet, née comme celle
+    /// de la sécurité RDP standard (voir `vnc_clair`).
+    pub(crate) questions_vnc_clair: Mutex<HashMap<u64, vnc_clair::Question>>,
+    /// Les accords au VNC en clair donnés dans la boîte native, par
+    /// « hôte:port », à usage unique.
+    pub(crate) accords_vnc_clair: Mutex<HashMap<String, vnc_clair::Accord>>,
 }
 
 /// L'état de la boîte de consentement d'un onglet.
@@ -309,6 +316,10 @@ fn partage_designe(
 /// `vnc` : le serveur parle RFB. Même processus, même canal local ; le port
 /// par défaut devient 5900 et l'utilisateur peut être vide.
 ///
+/// Une session VNC sans chiffrement n'est pas non plus une option de la
+/// page : même boîte native (`rdp_accord_vnc_clair`), même lecture ici
+/// (`accord_vnc_clair_pour`).
+///
 /// `partage` : le dossier servi au
 /// bureau distant n'est accepté que s'il a été désigné par la boîte native
 /// (`invoke("choisir_fichiers_locaux", { titre, dossiers: true })`, qui le
@@ -368,16 +379,8 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
                 .to_owned(),
         );
     };
-    let (standard, cle_accordee) = if matches!(protocole, rdphost::Protocole::Rdp) {
-        accord_standard_pour(&state, &d.host, port, &d.user, std::time::Instant::now()).await
-    } else {
-        (rdp_standard::Passe::Aucun, None)
-    };
-    // Une question restée d'une tentative précédente de cet onglet ne vaut
-    // plus : seule celle de CETTE ouverture pourra être posée.
-    state.questions_standard.verrou().remove(&id);
-    let a_inscrire = matches!(standard, rdp_standard::Passe::Frais { toujours: true })
-        .then(|| (d.host.clone(), port, d.user.clone()));
+    let (standard, cle_accordee, clair, a_inscrire) =
+        accords_pour(&state, protocole, &d, port).await;
     let mut cmd = commande_sidecar(
         &bin,
         &d,
@@ -385,6 +388,7 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
         partage.as_deref(),
         standard,
         cle_accordee.as_deref(),
+        clair,
     );
     let compte = rdphost::keyring_account_pour(protocole, &d.user, &d.host, port);
     let password = mot_de_passe_a_transmettre(app, d.password, compte).await?;
@@ -463,9 +467,7 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
             // Le serveur ne propose que la sécurité RDP standard : la question
             // se retient ici, pour la boîte native, avec l'hôte de CETTE
             // ouverture. La page ne pourra que demander qu'elle soit posée.
-            if let Some(q) = rdp_standard::question_depuis_erreur(&e, &d.host, port, &d.user) {
-                state.questions_standard.verrou().insert(id, q);
-            }
+            retenir_question(&state, protocole, id, (&d.host, port, &d.user), &e);
             return Err(echec(&state, id, pid, e).await);
         }
     };
@@ -481,6 +483,63 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
         return Err(CONNEXION_ANNULEE.into());
     }
     Ok(RdpConn { port, token })
+}
+
+/// Les accords que cette ouverture passe au sidecar (sécurité RDP standard
+/// et sa clé, VNC en clair), et ceux qui restent à inscrire dans la fiche.
+/// Oublie au passage la question restée d'une tentative précédente de cet
+/// onglet : seule celle de CETTE ouverture pourra être posée.
+async fn accords_pour(
+    state: &RdpStore,
+    protocole: rdphost::Protocole,
+    d: &Demande,
+    port: u16,
+) -> (
+    rdp_standard::Passe,
+    Option<String>,
+    vnc_clair::Passe,
+    AInscrire,
+) {
+    let maintenant = std::time::Instant::now();
+    let (standard, cle_accordee) = if matches!(protocole, rdphost::Protocole::Rdp) {
+        accord_standard_pour(state, &d.host, port, &d.user, maintenant).await
+    } else {
+        (rdp_standard::Passe::Aucun, None)
+    };
+    let clair = if matches!(protocole, rdphost::Protocole::Vnc) {
+        accord_vnc_clair_pour(state, &d.host, port, maintenant).await
+    } else {
+        vnc_clair::Passe::Aucun
+    };
+    state.questions_standard.verrou().remove(&d.id);
+    state.questions_vnc_clair.verrou().remove(&d.id);
+    let a_inscrire = AInscrire {
+        standard: matches!(standard, rdp_standard::Passe::Frais { toujours: true })
+            .then(|| (d.host.clone(), port, d.user.clone())),
+        vnc_clair: matches!(clair, vnc_clair::Passe::Frais { toujours: true })
+            .then(|| (d.host.clone(), port)),
+    };
+    (standard, cle_accordee, clair, a_inscrire)
+}
+
+/// Retient, pour la boîte native, la question que pose l'échec `e` de cette
+/// ouverture. Le marqueur du VNC en clair ne vaut que pour une ouverture
+/// VNC : la raison d'un échec RDP peut porter du texte venu du serveur.
+fn retenir_question(
+    state: &RdpStore,
+    protocole: rdphost::Protocole,
+    id: u64,
+    (hote, port, utilisateur): (&str, u16, &str),
+    e: &str,
+) {
+    if let Some(q) = rdp_standard::question_depuis_erreur(e, hote, port, utilisateur) {
+        state.questions_standard.verrou().insert(id, q);
+    }
+    if matches!(protocole, rdphost::Protocole::Vnc) {
+        if let Some(q) = vnc_clair::question_depuis_erreur(e, hote, port) {
+            state.questions_vnc_clair.verrou().insert(id, q);
+        }
+    }
 }
 
 /// Les contrôles d'avant lancement : mot de passe transmissible, dossier
@@ -561,6 +620,7 @@ fn commande_sidecar(
     partage: Option<&str>,
     standard: rdp_standard::Passe,
     cle_accordee: Option<&str>,
+    clair: vnc_clair::Passe,
 ) -> tokio::process::Command {
     use std::process::Stdio;
     let mut cmd = tokio::process::Command::new(bin);
@@ -592,6 +652,8 @@ fn commande_sidecar(
             .into_iter()
             .flatten(),
     )
+    // Même règle pour le VNC en clair : voir `accord_vnc_clair_pour`.
+    .args(clair.drapeau())
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -813,6 +875,17 @@ fn expliquer_code_de_sortie(statut: std::process::ExitStatus) -> String {
     }
 }
 
+/// Les accords « toujours » donnés pour cette ouverture, pas encore inscrits
+/// dans la fiche : ils ne le seront que si le sidecar annonce la session
+/// ouverte dans le mode consenti (voir `suivre_sortie`).
+#[derive(Debug, Default)]
+pub(crate) struct AInscrire {
+    /// Sécurité RDP standard : hôte, port, utilisateur.
+    standard: Option<(String, u16, String)>,
+    /// VNC en clair : hôte, port.
+    vnc_clair: Option<(String, u16)>,
+}
+
 /// Lit la sortie standard du sidecar après l'annonce, jusqu'à sa fin.
 ///
 /// Elle porte les lots de fichiers que le distant a copiés (`FICHIERS
@@ -827,12 +900,13 @@ fn suivre_sortie(
     pid: Option<u32>,
     hote: &str,
     mut lignes: SuiteSortie,
-    accord_a_inscrire: Option<(String, u16, String)>,
+    a_inscrire: AInscrire,
 ) -> bool {
     let sortie = std::sync::Arc::new(Mutex::new(rdp_reception::Sortie {
         hote: hote.to_owned(),
         lot: None,
-        accord_a_inscrire,
+        accord_a_inscrire: a_inscrire.standard,
+        vnc_clair_a_inscrire: a_inscrire.vnc_clair,
     }));
     {
         let enfants = state.inner.verrou();
@@ -860,6 +934,18 @@ fn suivre_sortie(
                         eprintln!(
                             "avash : accord de sécurité RDP standard non inscrit dans la fiche"
                         );
+                    }
+                }
+            } else if l == vnc_clair::SESSION_OUVERTE {
+                // La session VNC est ouverte en clair, hors boucle locale :
+                // même instant d'inscription, même prise unique.
+                let a_inscrire = sortie.verrou().vnc_clair_a_inscrire.take();
+                if let Some((hote, port)) = a_inscrire {
+                    let issue =
+                        tokio::task::spawn_blocking(move || inscrire_vnc_clair(&hote, port, true))
+                            .await;
+                    if !matches!(issue, Ok(Ok(_))) {
+                        eprintln!("avash : accord au VNC en clair non inscrit dans la fiche");
                     }
                 }
             } else if l == "FICHIERS_CADUC" {
@@ -1144,6 +1230,8 @@ pub fn rdp_close(state: tauri::State<'_, RdpStore>, id: u64) -> Result<(), Strin
     state.journaux_finis.verrou().remove(&id);
     state.sorties.verrou().remove(&id);
     state.questions_standard.verrou().remove(&id);
+    state.questions_vnc_clair.verrou().remove(&id);
+    state.questions_vnc_clair.verrou().remove(&id);
     Ok(())
 }
 
@@ -1372,6 +1460,17 @@ mod tests_drapeaux {
         );
     }
 
+    /// Même règle pour le VNC en clair : aucun champ des options ne le porte,
+    /// et un script de la webview qui en invente un n'obtient rien.
+    #[test]
+    fn la_page_ne_peut_pas_passer_l_accord_au_vnc_en_clair() {
+        let forge: Options = serde_json::from_str(
+            r#"{"sansNla":false,"tlsHerite":false,"vnc":true,"sansSon":false,"vncClair":true,"vncClairMemorise":true}"#,
+        )
+        .unwrap();
+        assert_eq!(drapeaux(forge, None), ["--vnc"]);
+    }
+
     /// Le marqueur est un contrat entre trois programmes (processus RDP,
     /// natif, page) : sa valeur ne bouge pas.
     #[test]
@@ -1437,6 +1536,13 @@ pub fn rdp_host_save(
         .ok()
         .and_then(|tous| tous.into_iter().find(|x| x.id == h.id))
         .is_some_and(|x| x.securite_standard && fiche_de(&x, &h.host, h.port, &h.user));
+    // Même règle pour l'accord au VNC en clair : il porte sur un serveur, et
+    // tombe si l'hôte, le port ou le protocole change.
+    h.vnc_clair = matches!(h.protocole, rdphost::Protocole::Vnc)
+        && rdphost::load_hosts_brut_from(&rdphost::hosts_path())
+            .ok()
+            .and_then(|tous| tous.into_iter().find(|x| x.id == h.id))
+            .is_some_and(|x| x.vnc_clair && fiche_vnc_de(&x, &h.host, h.port));
     // Le dossier servi au bureau distant vient de la boîte de sélection
     // native, ou reste celui que la fiche portait déjà : une chaîne libre de
     // la page partagerait `~` entier avec le serveur d'un script hostile.
@@ -1682,6 +1788,164 @@ pub(crate) fn inscrire_securite_standard(
         avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))?;
     }
     Ok(touchees)
+}
+
+/// Un bureau enregistré est-il celui de cette connexion VNC ? Même hôte, même
+/// port, en VNC. L'utilisateur n'entre pas en compte : l'authentification VNC
+/// classique n'en a pas, et l'accord porte sur ce que le serveur ne chiffre
+/// pas.
+fn fiche_vnc_de(h: &RdpHost, hote: &str, port: u16) -> bool {
+    matches!(h.protocole, rdphost::Protocole::Vnc) && h.host == hote && h.port == port
+}
+
+/// Retire l'accord « toujours pour ce bureau » au VNC en clair d'un bureau,
+/// et de ses jumelles (même hôte, même port) : le retirer de la seule fiche
+/// décochée le laisserait valoir par une autre. Aucune confirmation : c'est
+/// revenir au refus par défaut. Il n'existe pas de commande pour le donner.
+#[tauri::command(async)]
+pub fn rdp_host_retirer_vnc_clair(id: String) -> Result<(), String> {
+    let chemin = avash::rdphost::hosts_path();
+    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
+    let Some(fiche) = tous.iter().find(|h| h.id == id) else {
+        return Err(format!("Bureau VNC inconnu : {id}"));
+    };
+    let (hote, port) = (fiche.host.clone(), fiche.port);
+    for h in &mut tous {
+        if h.id == id || fiche_vnc_de(h, &hote, port) {
+            h.vnc_clair = false;
+        }
+    }
+    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+}
+
+/// Inscrit (ou retire) l'accord « toujours pour ce bureau » au VNC en clair
+/// dans les fiches de cette connexion. Rend le nombre de fiches touchées. Pas
+/// une commande : la page ne peut pas l'appeler.
+pub(crate) fn inscrire_vnc_clair(hote: &str, port: u16, valeur: bool) -> Result<usize, String> {
+    let chemin = avash::rdphost::hosts_path();
+    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
+    let mut touchees = 0;
+    for h in tous.iter_mut().filter(|h| fiche_vnc_de(h, hote, port)) {
+        h.vnc_clair = valeur;
+        touchees += 1;
+    }
+    if touchees > 0 {
+        avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(touchees)
+}
+
+/// Ce que cette ouverture passe au processus de bureau distant pour le VNC en
+/// clair : l'accord donné à l'instant dans la boîte native pour cet hôte,
+/// consommé ici, sinon celui de la fiche du bureau, sinon rien.
+async fn accord_vnc_clair_pour(
+    state: &RdpStore,
+    hote: &str,
+    port: u16,
+    maintenant: std::time::Instant,
+) -> vnc_clair::Passe {
+    let frais = {
+        let mut accords = state.accords_vnc_clair.verrou();
+        accords.retain(|_, a| a.valable(maintenant));
+        accords.remove(&format!("{hote}:{port}"))
+    };
+    if let Some(a) = frais {
+        return vnc_clair::Passe::Frais {
+            toujours: a.toujours,
+        };
+    }
+    let memorise = lire_bureaux_bruts()
+        .await
+        .iter()
+        .any(|h| h.vnc_clair && fiche_vnc_de(h, hote, port));
+    if memorise {
+        vnc_clair::Passe::Memorise
+    } else {
+        vnc_clair::Passe::Aucun
+    }
+}
+
+/// Retient la décision prise dans la boîte native pour la question `q` du
+/// VNC en clair. Rend vrai si une ouverture peut être retentée.
+pub(crate) fn retenir_decision_vnc_clair(
+    state: &RdpStore,
+    q: &vnc_clair::Question,
+    decision: rdp_standard::Decision,
+    maintenant: std::time::Instant,
+) -> bool {
+    let toujours = match decision {
+        rdp_standard::Decision::Refus => {
+            state.accords_vnc_clair.verrou().remove(&q.cle());
+            return false;
+        }
+        rdp_standard::Decision::UneFois => false,
+        rdp_standard::Decision::Toujours => true,
+    };
+    // « Toujours » n'est PAS inscrit ici : il ne le sera que si la session
+    // s'ouvre réellement en clair (voir `suivre_sortie`). Un serveur joint
+    // sous VeNCrypt malgré l'accord ne laisse rien dans la fiche.
+    state.accords_vnc_clair.verrou().insert(
+        q.cle(),
+        vnc_clair::Accord {
+            toujours,
+            donne: maintenant,
+        },
+    );
+    true
+}
+
+/// Pose, dans une boîte NATIVE, la question du VNC en clair pour l'onglet
+/// `id`, dont l'ouverture vient d'échouer sur le marqueur du processus de
+/// bureau distant. Rend `true` si l'utilisateur a accepté : la page peut alors
+/// rappeler `rdp_open`, qui trouvera l'accord ici, côté natif.
+///
+/// Même contrat que `rdp_accord_securite_standard` : la page peut demander la
+/// boîte, pas y répondre ; une boîte à la fois par onglet, un répit après un
+/// refus.
+#[tauri::command]
+pub async fn rdp_accord_vnc_clair<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    id: u64,
+    anglais: Option<bool>,
+) -> Result<bool, String> {
+    use tauri::Manager as _;
+    let state = app.state::<RdpStore>();
+    let anglais = anglais == Some(true);
+    let q = state
+        .questions_vnc_clair
+        .verrou()
+        .get(&id)
+        .cloned()
+        .ok_or("Aucune question de VNC en clair n'est en attente pour ce bureau.")?;
+    let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
+    let fiche = lire_bureaux_bruts()
+        .await
+        .into_iter()
+        .find(|h| fiche_vnc_de(h, &q.hote, q.port));
+    let nom = fiche.as_ref().map_or(q.hote.as_str(), |h| h.name.as_str());
+    let question = vnc_clair::boite_question(&q, nom, anglais);
+    let reponse = montrer_boite(&app, &question).await;
+    let decision = match rdp_standard::lire_question(&question, &reponse) {
+        Some(d) => d,
+        // Consenti. Une fiche existe : retenir l'accord, ou non ?
+        None if fiche.is_some() => {
+            let retenir = vnc_clair::boite_retenir(nom, anglais);
+            let reponse = montrer_boite(&app, &retenir).await;
+            rdp_standard::lire_retenir(&retenir, &reponse)
+        }
+        None => rdp_standard::Decision::UneFois,
+    };
+    // La question a reçu sa réponse : elle ne se rejoue pas.
+    state.questions_vnc_clair.verrou().remove(&id);
+    if decision == rdp_standard::Decision::Refus {
+        garde.refusee();
+    }
+    Ok(retenir_decision_vnc_clair(
+        &state,
+        &q,
+        decision,
+        std::time::Instant::now(),
+    ))
 }
 
 /// Ce que cette ouverture passe au processus RDP pour la sécurité standard.
@@ -2735,7 +2999,7 @@ mod tests_sidecar_factice {
             pid,
             "h",
             tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout)),
-            None,
+            super::AInscrire::default(),
         ));
         assert!(
             state.journaux.lock().unwrap().is_empty() && state.sorties.lock().unwrap().is_empty(),
@@ -3241,6 +3505,326 @@ mod tests_sidecar_factice {
             "{argv}"
         );
         rdp_close(app.state::<RdpStore>(), 2).unwrap();
+    }
+
+    /// Une demande d'ouverture VNC vers le sidecar factice.
+    fn demande_vnc(f: &Factice, id: u64) -> Demande {
+        Demande {
+            port: Some(5900),
+            user: String::new(),
+            options: Options {
+                vnc: true,
+                ..Options::default()
+            },
+            ..f.demande(id, "p")
+        }
+    }
+
+    /// Enregistre une fiche VNC `id` vers `hote:port`.
+    fn fiche_vnc(app: &tauri::App<tauri::test::MockRuntime>, id: &str, hote: &str, port: u16) {
+        rdp_host_save(
+            app.state::<ChoixLocaux>(),
+            Some(id.into()),
+            id.into(),
+            hote.into(),
+            port,
+            String::new(),
+            0,
+            0,
+            None,
+            Some("vnc".into()),
+            None,
+        )
+        .unwrap();
+    }
+
+    fn vnc_clair_inscrit(id: &str) -> bool {
+        avash::rdphost::load_hosts()
+            .unwrap()
+            .iter()
+            .any(|h| h.id == id && h.vnc_clair)
+    }
+
+    /// Le refus marqué du processus de bureau distant.
+    fn refus_vnc_clair() -> String {
+        format!(
+            "IFS= read -r mdp\necho 'Error: {} Ce serveur VNC ne chiffre rien.' >&2\nexit 1\n",
+            crate::vnc_clair::MARQUEUR
+        )
+    }
+
+    /// Le processus de bureau distant ne reçoit `--vnc-clair` que de ce
+    /// côté-ci : après une décision prise dans la boîte native, pour l'hôte
+    /// de la question, une seule fois, et dans son délai. La question naît de
+    /// l'échec d'une ouverture VNC, pas d'un argument de la page.
+    #[tokio::test]
+    async fn l_accord_au_vnc_en_clair_ne_passe_qu_apres_la_boite_native_et_une_fois() {
+        use crate::rdp_standard::Decision;
+        use crate::vnc_clair::MARQUEUR;
+        use avash::Verrou as _;
+        let _g = with_ssh_config("");
+        let f = Factice::nouveau(&refus_vnc_clair());
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        let passe = |argv: &str| argv.lines().any(|l| l == "--vnc-clair");
+
+        // Première ouverture : refusée, sans drapeau, et la question est née.
+        let e = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 1))
+            .await
+            .err()
+            .unwrap();
+        assert!(e.contains(MARQUEUR), "{e}");
+        assert!(!passe(&f.lire("argv").unwrap()));
+        let q = state.questions_vnc_clair.verrou().get(&1).cloned().unwrap();
+        assert_eq!((q.hote.as_str(), q.port), (f.hote.as_str(), 5900));
+
+        // Refus dans la boîte : rien n'est retenu, rien ne passe.
+        let t = std::time::Instant::now();
+        assert!(!super::retenir_decision_vnc_clair(
+            &state,
+            &q,
+            Decision::Refus,
+            t
+        ));
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 2)).await;
+        assert!(!passe(&f.lire("argv").unwrap()));
+
+        // Accord « pour cette fois » : il passe à l'ouverture suivante…
+        assert!(super::retenir_decision_vnc_clair(
+            &state,
+            &q,
+            Decision::UneFois,
+            t
+        ));
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 3)).await;
+        assert!(passe(&f.lire("argv").unwrap()));
+        // … et une seule fois.
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 4)).await;
+        assert!(
+            !passe(&f.lire("argv").unwrap()),
+            "l'accord a servi deux fois"
+        );
+
+        // Il ne vaut ni pour un autre port, ni pour une ouverture RDP vers le
+        // même hôte, qui ne le consomme pas non plus.
+        assert!(super::retenir_decision_vnc_clair(
+            &state,
+            &q,
+            Decision::UneFois,
+            t
+        ));
+        let mut autre_port = demande_vnc(&f, 5);
+        autre_port.port = Some(5901);
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), autre_port).await;
+        assert!(!passe(&f.lire("argv").unwrap()));
+        let mut en_rdp = f.demande(6, "p");
+        en_rdp.port = Some(5900);
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), en_rdp).await;
+        assert!(!passe(&f.lire("argv").unwrap()));
+        assert!(
+            !state.questions_vnc_clair.verrou().contains_key(&6),
+            "un échec RDP qui cite le marqueur a posé la question du VNC en clair"
+        );
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 7)).await;
+        assert!(passe(&f.lire("argv").unwrap()), "accord perdu en route");
+
+        // Ni passé son délai.
+        let vieux = t
+            .checked_sub(crate::rdp_standard::VALIDITE * 2)
+            .unwrap_or(t);
+        if vieux != t {
+            assert!(super::retenir_decision_vnc_clair(
+                &state,
+                &q,
+                Decision::UneFois,
+                vieux
+            ));
+            let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 8)).await;
+            assert!(!passe(&f.lire("argv").unwrap()), "un accord périmé a servi");
+        }
+    }
+
+    /// « Toujours pour ce bureau » ne s'inscrit dans la fiche qu'une fois la
+    /// session réellement ouverte en clair : c'est le processus de bureau
+    /// distant qui le dit, sur sa sortie standard. Un serveur joint sous
+    /// `VeNCrypt` malgré l'accord n'inscrit rien.
+    #[tokio::test]
+    async fn toujours_ne_s_inscrit_qu_apres_une_session_vnc_ouverte_en_clair() {
+        use crate::rdp_standard::Decision;
+        use avash::Verrou as _;
+        let _g = with_ssh_config("");
+        let f = Factice::nouveau(&refus_vnc_clair());
+        let scenario = |texte: &str| std::fs::write(f.dir.join("scenario.sh"), texte).unwrap();
+        let app = app_de_test();
+        let state = app.state::<RdpStore>();
+        fiche_vnc(&app, "v1", &f.hote, 5900);
+        let consentir = |id: u64| {
+            let q = state
+                .questions_vnc_clair
+                .verrou()
+                .get(&id)
+                .cloned()
+                .unwrap();
+            let t = std::time::Instant::now();
+            assert!(super::retenir_decision_vnc_clair(
+                &state,
+                &q,
+                Decision::Toujours,
+                t
+            ));
+        };
+
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 1)).await;
+        consentir(1);
+        assert!(
+            !vnc_clair_inscrit("v1"),
+            "inscrit dès le clic, avant toute session"
+        );
+
+        // La session s'ouvre, mais chiffrée (le serveur offre VeNCrypt) : rien.
+        scenario("IFS= read -r mdp\necho '5000 jeton-factice'\nexec sleep 30\n");
+        ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 2))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            !vnc_clair_inscrit("v1"),
+            "inscrit pour une session qui n'est pas en clair"
+        );
+        rdp_close(app.state::<RdpStore>(), 2).unwrap();
+
+        // La session s'ouvre en clair : le processus le dit, et alors
+        // seulement l'accord entre dans la fiche.
+        scenario(&refus_vnc_clair());
+        let _ = ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 3)).await;
+        consentir(3);
+        scenario("IFS= read -r mdp\necho '5000 jeton-factice'\necho 'VNC_CLAIR'\nexec sleep 30\n");
+        ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 4))
+            .await
+            .unwrap();
+        let debut = std::time::Instant::now();
+        while !vnc_clair_inscrit("v1") && debut.elapsed() < std::time::Duration::from_secs(5) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            vnc_clair_inscrit("v1"),
+            "session ouverte en clair, accord non inscrit"
+        );
+        rdp_close(app.state::<RdpStore>(), 4).unwrap();
+
+        // Sans accord « toujours », la même annonce n'inscrit rien.
+        assert_eq!(super::inscrire_vnc_clair(&f.hote, 5900, false), Ok(1));
+        ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 5))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!vnc_clair_inscrit("v1"), "inscrit sans accord « toujours »");
+        rdp_close(app.state::<RdpStore>(), 5).unwrap();
+    }
+
+    /// L'accord de la fiche passe le drapeau à chaque ouverture VNC vers ce
+    /// serveur ; il vaut par bureau (hôte et port, en VNC), survit à un
+    /// renommage, tombe si le serveur ou le protocole change, et se retire,
+    /// jumelles comprises, par la commande que la fiche propose.
+    #[tokio::test]
+    async fn l_accord_au_vnc_en_clair_de_la_fiche_vaut_par_bureau_et_se_retire() {
+        let _g = with_ssh_config("");
+        let f = Factice::nouveau(ANNONCE_PUIS_ATTENTE);
+        let app = app_de_test();
+        let passe = || f.lire("argv").unwrap().lines().any(|l| l == "--vnc-clair");
+        fiche_vnc(&app, "v1", &f.hote, 5900);
+        fiche_vnc(&app, "v2", &f.hote, 5900);
+        fiche_vnc(&app, "v3", &f.hote, 5901);
+        fiche_vnc(&app, "v4", "un-autre-hote", 5900);
+        // Une fiche RDP vers le même hôte et le même port n'est pas concernée.
+        rdp_host_save(
+            app.state::<ChoixLocaux>(),
+            Some("r1".into()),
+            "r1".into(),
+            f.hote.clone(),
+            5900,
+            "admin".into(),
+            800,
+            600,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!vnc_clair_inscrit("v1"), "refusé par défaut");
+        ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 1))
+            .await
+            .unwrap();
+        assert!(!passe(), "drapeau passé sans accord");
+        rdp_close(app.state::<RdpStore>(), 1).unwrap();
+
+        assert_eq!(super::inscrire_vnc_clair(&f.hote, 5900, true), Ok(2));
+        assert!(vnc_clair_inscrit("v1") && vnc_clair_inscrit("v2"));
+        assert!(!vnc_clair_inscrit("v3"), "ni à un autre port");
+        assert!(!vnc_clair_inscrit("v4"), "ni à un autre hôte");
+        assert!(!vnc_clair_inscrit("r1"), "ni à une fiche RDP");
+        let v1 = avash::rdphost::load_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == "v1")
+            .unwrap();
+        assert!(
+            !v1.securite_standard && !v1.sans_nla && !v1.tls_herite,
+            "un accord n'en donne pas un autre"
+        );
+        assert_eq!(super::inscrire_vnc_clair("inconnu", 5900, true), Ok(0));
+
+        ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 2))
+            .await
+            .unwrap();
+        assert!(passe(), "l'accord de la fiche n'a pas passé le drapeau");
+        rdp_close(app.state::<RdpStore>(), 2).unwrap();
+        // Vers un autre port du même hôte : rien.
+        let mut autre_port = demande_vnc(&f, 3);
+        autre_port.port = Some(5901);
+        ouvrir_avec(app.handle(), Some(Factice::bin()), autre_port)
+            .await
+            .unwrap();
+        assert!(!passe());
+        rdp_close(app.state::<RdpStore>(), 3).unwrap();
+
+        // Renommer la fiche garde l'accord ; changer de port le fait tomber ;
+        // repasser la fiche en RDP aussi.
+        let enregistrer = |id: &str, nom: &str, port: u16, protocole: &str| {
+            rdp_host_save(
+                app.state::<ChoixLocaux>(),
+                Some(id.into()),
+                nom.into(),
+                f.hote.clone(),
+                port,
+                "admin".into(),
+                0,
+                0,
+                None,
+                Some(protocole.into()),
+                None,
+            )
+            .unwrap();
+        };
+        enregistrer("v1", "renommée", 5900, "vnc");
+        assert!(vnc_clair_inscrit("v1"), "perdu au renommage");
+        enregistrer("v1", "renommée", 5902, "vnc");
+        assert!(!vnc_clair_inscrit("v1"), "gardé pour un autre serveur");
+        assert_eq!(super::inscrire_vnc_clair(&f.hote, 5902, true), Ok(1));
+        enregistrer("v1", "renommée", 5902, "rdp");
+        assert!(!vnc_clair_inscrit("v1"), "gardé après le passage en RDP");
+
+        // Le retrait vaut pour les jumelles, et rien ne permet de donner.
+        fiche_vnc(&app, "v5", &f.hote, 5900);
+        assert_eq!(super::inscrire_vnc_clair(&f.hote, 5900, true), Ok(2));
+        super::rdp_host_retirer_vnc_clair("v5".into()).unwrap();
+        assert!(!vnc_clair_inscrit("v5") && !vnc_clair_inscrit("v2"));
+        assert!(super::rdp_host_retirer_vnc_clair("inconnu".into()).is_err());
+        ouvrir_avec(app.handle(), Some(Factice::bin()), demande_vnc(&f, 4))
+            .await
+            .unwrap();
+        assert!(!passe(), "drapeau passé après le retrait");
+        rdp_close(app.state::<RdpStore>(), 4).unwrap();
     }
 
     /// Même règle à l'enregistrement de la fiche : désigné, ou inchangé.

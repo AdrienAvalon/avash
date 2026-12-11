@@ -120,7 +120,13 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   RDP (RC4, sans TLS : typiquement un xrdp qui ne peut pas lire sa clé
   privée) est refusé par défaut ; Avash peut s'y connecter sur votre accord,
   en disant ce que cela coûte, et marque l'onglet « RC4 ». Même règle encore pour un serveur VNC sous
-  VeNCrypt : certificat épinglé au premier contact, refusé s'il change.
+  VeNCrypt : certificat épinglé au premier contact, refusé s'il change. Un
+  serveur VNC qui ne chiffre rien (sans VeNCrypt avec certificat) est refusé
+  par défaut : Avash ne s'y connecte que sur votre accord, après avoir dit que
+  l'image, les frappes et le presse-papiers circuleront en clair, et marque
+  l'onglet « CLAIR » tant que la session dure. L'accord se retient pour un
+  bureau enregistré et se retire dans sa fiche. Par un tunnel SSH vers
+  `127.0.0.1`, la voie recommandée, rien n'est demandé.
 - **Ce qui a été négocié se lit à l'écran.** La barre d'état d'une session SSH
   affiche l'algorithme et l'empreinte SHA-256 de la clé du serveur, l'échange
   de clés, le chiffrement, le code d'intégrité et la méthode d'authentification

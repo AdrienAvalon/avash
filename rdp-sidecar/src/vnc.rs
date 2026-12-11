@@ -10,24 +10,31 @@
 //! redimensionnement à la demande n'existe pas (le serveur décide de sa
 //! taille ; l'interface adapte le canvas).
 //!
-//! Le RFB classique ne chiffre rien et ne présente rien à vérifier ;
-//! `SECURITY.md` recommande un tunnel SSH pour tout ce qui sort du réseau
-//! local. En revanche, dès qu'une session VeNCrypt a réussi sur un serveur, sa
-//! clé publique est épinglée (`vnc:<hôte>:<port>`, voir `vnc_tls`) : les
-//! connexions suivantes exigent alors TLS et refusent toute rétrogradation vers
-//! le RFB en clair (modèle HSTS), sinon un interposeur retirant VeNCrypt de la
+//! Le RFB classique ne chiffre rien et ne présente rien à vérifier : hors de
+//! la boucle locale (le bout d'un tunnel SSH), il est refusé sans l'accord de
+//! l'utilisateur (`--vnc-clair`), avant que rien ne parte qui dépende du mot
+//! de passe, et la session ouverte ainsi s'annonce à l'interface (`[26]`) ;
+//! voir `clair_admis`.
+//!
+//! Dès qu'une session VeNCrypt a réussi sur un serveur, sa clé publique est
+//! épinglée (`vnc:<hôte>:<port>`, voir `vnc_tls`) : les connexions suivantes
+//! exigent alors TLS et refusent toute rétrogradation vers le RFB en clair
+//! (modèle HSTS), accord ou non, sinon un interposeur retirant VeNCrypt de la
 //! liste (échangée en clair) ferait fuiter la réponse DES puis la session
 //! entière. Il n'y a donc « aucune empreinte à épingler » que tant qu'aucune
 //! session VeNCrypt n'a eu lieu.
 
 use crate::acces_local::{etablir_poste, Poste};
 use crate::args::{taille_sure, Args};
-use crate::trames::{ajouter_rect, nouvelle_taille, TamponTrames, FIN_VOLONTAIRE};
+use crate::trames::{ajouter_rect, nouvelle_taille, TamponTrames, FIN_VOLONTAIRE, VNC_CLAIR};
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::pdu::geometry::InclusiveRectangle;
 use ironrdp::session::image::DecodedImage;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -38,6 +45,31 @@ const ACK_TIMEOUT: Duration = Duration::from_millis(250);
 /// Une connexion (TCP, poignée de main, authentification) doit aboutir ou dire
 /// pourquoi ; un serveur muet ne laisse pas un onglet figé.
 const DELAI_CONNEXION: Duration = Duration::from_secs(25);
+
+/// Marqueur du refus d'une session en clair : l'application y reconnaît la
+/// question à poser (`vnc_clair::MARQUEUR` côté natif).
+pub const MARQUEUR_CLAIR: &str = "[AVASH_VNC_CLAIR]";
+
+/// Ligne de la sortie standard qui dit au parent : session ouverte en clair,
+/// hors boucle locale. Doit rester identique à celle que l'application attend
+/// (`vnc_clair::SESSION_OUVERTE`).
+pub const LIGNE_SESSION_CLAIR: &str = "VNC_CLAIR";
+
+/// L'adresse réellement jointe est-elle la boucle locale ? `127.0.0.0/8`,
+/// `::1`, et leur forme IPv4 projetée en IPv6. Le nom donné n'entre pas en
+/// compte : `localhost` vaut par ce qu'il a résolu, et un nom qui se dit local
+/// sans l'être ne gagne rien.
+pub(crate) fn boucle_locale(pair: IpAddr) -> bool {
+    pair.to_canonical().is_loopback()
+}
+
+/// Une session sans chiffrement est-elle admise vers ce pair ? Sur la boucle
+/// locale, oui : c'est le bout d'un tunnel SSH, la voie recommandée, et rien
+/// n'y circule sur un réseau. Ailleurs, seulement avec l'accord de
+/// l'utilisateur.
+pub(crate) fn clair_admis(accord: bool, pair_local: bool) -> bool {
+    accord || pair_local
+}
 
 /// Ce que l'interface envoie sur le canal local, une fois décodé.
 #[derive(Debug, PartialEq, Eq)]
@@ -189,6 +221,12 @@ fn message(e: vnc::VncError) -> anyhow::Error {
         vnc::VncError::NoPassword => {
             anyhow::anyhow!("Le serveur VNC demande un mot de passe, et aucun n'a été donné.")
         }
+        vnc::VncError::ClairRefuse => anyhow::anyhow!(
+            "{MARQUEUR_CLAIR} Ce serveur VNC n'offre pas de chiffrement (pas de VeNCrypt avec \
+             certificat) : ni l'image, ni les frappes, ni le presse-papiers ne seraient chiffrés, \
+             et le mot de passe ne serait protégé que par un DES faible. Avash ne s'y connecte \
+             pas sans accord. Voie recommandée : un tunnel SSH, puis une connexion à 127.0.0.1."
+        ),
         vnc::VncError::VeNCryptSansX509 { .. } => anyhow::anyhow!(
             "Le serveur ne propose sous VeNCrypt que du TLS anonyme (sans certificat), que ce \
              client ne parle pas. Autorisez VeNCrypt avec certificat (X.509) ou \
@@ -302,33 +340,62 @@ async fn ouvrir_tcp(args: &Args) -> Result<TcpStream> {
 
 /// Faut-il retenter sans VeNCrypt ? Oui quand le serveur n'y propose que du
 /// TLS anonyme, qu'il offrait aussi un type RFB classique, et qu'aucune
-/// session TLS ne l'a épinglé : c'est le serveur que l'on accepterait en
-/// clair s'il n'annonçait pas VeNCrypt. Un serveur épinglé n'est jamais
-/// rétrogradé.
+/// session TLS ne l'a épinglé : c'est le serveur que l'on joindrait en clair
+/// s'il n'annonçait pas VeNCrypt, et la seconde connexion reste soumise à
+/// `clair_admis`. Un serveur épinglé n'est jamais rétrogradé.
 fn repli_en_clair(e: &vnc::VncError, exige_tls: bool) -> bool {
     !exige_tls && matches!(e, vnc::VncError::VeNCryptSansX509 { clair_offert: true })
 }
 
+/// Ce qui juge l'adresse jointe : `boucle_locale` hors des tests, qui n'ont
+/// que la boucle locale pour y poser un faux serveur.
+type JugePair = fn(IpAddr) -> bool;
+
+/// Une session VNC établie, et ce que sa poignée de main a constaté.
+pub(crate) struct Etablie {
+    pub(crate) client: vnc::VncClient,
+    /// La session n'est pas chiffrée et sort de la boucle locale : elle n'a pu
+    /// s'ouvrir que sous l'accord, et l'interface doit le montrer.
+    pub(crate) clair_hors_boucle: bool,
+}
+
 /// La poignée de main RFB sur une connexion neuve. `avec_tls` pose le monteur
 /// VeNCrypt ; sans lui, le client ne choisit que les types RFB classiques.
+///
+/// Le clair n'est admis que selon `clair_admis`, jugé sur l'adresse du pair de
+/// CETTE connexion : le client refuse sinon avant de choisir un type de
+/// sécurité (`VncError::ClairRefuse`).
 async fn poignee_de_main(
     args: &Args,
     avec_tls: bool,
     exige_tls: bool,
-) -> Result<std::result::Result<vnc::VncClient, vnc::VncError>> {
+    pair_local: JugePair,
+) -> Result<std::result::Result<Etablie, vnc::VncError>> {
     let tcp = ouvrir_tcp(args).await?;
+    let local = pair_local(tcp.peer_addr().context("adresse du serveur joint")?.ip());
+    let admis = clair_admis(args.vnc_clair, local);
     let pass = args.pass.clone();
     let cle_tls = format!("vnc:{}:{}", args.host, args.port);
+    let chiffree = Arc::new(AtomicBool::new(false));
     let mut connecteur = VncConnector::new(crate::vnc_tls::MaybeTls::Clair(tcp));
     if avec_tls {
         // VeNCrypt : si le serveur l'offre, le flux passe sous TLS et le
         // certificat est épinglé (vnc_tls) ; sinon, l'authentification VNC
-        // classique, en clair.
-        connecteur = connecteur.set_tls_upgrader(crate::vnc_tls::monteur(&args.host, args.port));
+        // classique, en clair, si elle est admise.
+        let monteur = crate::vnc_tls::monteur(&args.host, args.port);
+        let temoin = chiffree.clone();
+        connecteur = connecteur.set_tls_upgrader(Box::new(move |flux| {
+            Box::pin(async move {
+                let monte = monteur(flux).await?;
+                temoin.store(true, Ordering::Relaxed);
+                Ok(monte)
+            })
+        }));
     }
-    tokio::time::timeout(DELAI_CONNEXION, async move {
+    let issue = tokio::time::timeout(DELAI_CONNEXION, async move {
         connecteur
             .exiger_tls(exige_tls.then_some(cle_tls))
+            .refuser_clair(!admis)
             .set_auth_method(async move { Ok(pass) })
             // L'ordre est une préférence annoncée au serveur : ZRLE d'abord
             // (sans perte, compact), CopyRect pour les déplacements, Raw parce
@@ -353,7 +420,13 @@ async fn poignee_de_main(
             "La poignée de main VNC n'a pas abouti en {} s.",
             DELAI_CONNEXION.as_secs()
         )
-    })
+    })?;
+    Ok(issue.map(|client| Etablie {
+        client,
+        // Dit d'après le transport réellement monté, pas d'après l'accord
+        // reçu : un serveur joint sous VeNCrypt ne porte pas la marque.
+        clair_hors_boucle: !chiffree.load(Ordering::Relaxed) && !local,
+    }))
 }
 
 /// Une entrée ou une demande d'image pour le serveur. Quand le moteur du
@@ -376,11 +449,26 @@ async fn envoyer(client: &vnc::VncClient, evenement: X11Event) -> Result<()> {
 async fn connecter(
     args: &Args,
     exige_tls: bool,
-) -> Result<std::result::Result<vnc::VncClient, vnc::VncError>> {
-    match poignee_de_main(args, true, exige_tls).await? {
-        Err(e) if repli_en_clair(&e, exige_tls) => poignee_de_main(args, false, false).await,
+    pair_local: JugePair,
+) -> Result<std::result::Result<Etablie, vnc::VncError>> {
+    match poignee_de_main(args, true, exige_tls, pair_local).await? {
+        Err(e) if repli_en_clair(&e, exige_tls) => {
+            poignee_de_main(args, false, false, pair_local).await
+        }
         issue => Ok(issue),
     }
+}
+
+fn annoncer_session_en_clair(sortie: &mut impl std::io::Write) {
+    // Un parent qui ne lit plus ne doit pas faire tomber la session.
+    let _ = writeln!(sortie, "{LIGNE_SESSION_CLAIR}");
+    let _ = sortie.flush();
+}
+
+/// Ce qui suit le `[1] CONNECTED` d'une session : la trame `[26]` quand elle
+/// est en clair hors de la boucle locale, rien sinon.
+fn trame_de_marque(clair_hors_boucle: bool) -> Option<Vec<u8>> {
+    clair_hors_boucle.then(|| vec![VNC_CLAIR])
 }
 
 pub async fn executer(args: &Args) -> Result<()> {
@@ -394,7 +482,12 @@ pub async fn executer(args: &Args) -> Result<()> {
     let exige_tls = crate::empreintes::empreinte_memorisee(&cle_tls)
         .context("fichier de confiance illisible, connexion refusée")?
         .is_some();
-    let client = connecter(args, exige_tls).await?.map_err(message)?;
+    let Etablie {
+        client,
+        clair_hors_boucle,
+    } = connecter(args, exige_tls, boucle_locale)
+        .await?
+        .map_err(message)?;
     let mut evenements = client
         .take_events()
         .await
@@ -418,6 +511,14 @@ pub async fn executer(args: &Args) -> Result<()> {
     hello.extend_from_slice(&w.to_le_bytes());
     hello.extend_from_slice(&h.to_le_bytes());
     sink.send(Message::Binary(hello.into())).await?;
+    // VNC EN CLAIR [26] : l'interface en marque l'onglet tant que la session
+    // vit. Et au parent, sur la sortie standard : c'est sur cette ligne, la
+    // session réellement ouverte en clair, qu'il inscrit un accord « toujours
+    // pour ce bureau » dans la fiche.
+    if let Some(marque) = trame_de_marque(clair_hors_boucle) {
+        sink.send(Message::Binary(marque.into())).await?;
+        annoncer_session_en_clair(&mut std::io::stdout());
+    }
 
     let mut pointeur = Pointeur::default();
     // Voir `TamponTrames`.
@@ -911,7 +1012,7 @@ mod tests_presse_papiers {
 
 #[cfg(test)]
 mod tests_repli_tls_anonyme {
-    use super::connecter;
+    use super::{boucle_locale, connecter};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
 
@@ -965,7 +1066,9 @@ mod tests_repli_tls_anonyme {
     #[tokio::test]
     async fn un_serveur_a_tls_anonyme_est_repris_par_l_authentification_classique() {
         let (port, tache) = serveur_tigervnc_par_defaut().await;
-        let issue = connecter(&arguments(&port), false).await.unwrap();
+        let issue = connecter(&arguments(&port), false, boucle_locale)
+            .await
+            .unwrap();
         assert!(
             matches!(issue, Err(vnc::VncError::WrongPassword)),
             "la seconde connexion doit aller jusqu'au verdict du mot de passe"
@@ -978,7 +1081,9 @@ mod tests_repli_tls_anonyme {
     #[tokio::test]
     async fn un_serveur_epingle_n_est_pas_repris_en_clair() {
         let (port, tache) = serveur_tigervnc_par_defaut().await;
-        let issue = connecter(&arguments(&port), true).await.unwrap();
+        let issue = connecter(&arguments(&port), true, boucle_locale)
+            .await
+            .unwrap();
         assert!(matches!(
             issue,
             Err(vnc::VncError::VeNCryptSansX509 { clair_offert: true })
@@ -989,7 +1094,7 @@ mod tests_repli_tls_anonyme {
 
 #[cfg(test)]
 mod tests_fin_de_session {
-    use super::{connecter, envoyer};
+    use super::{boucle_locale, connecter, envoyer};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
     use vnc::X11Event;
@@ -1043,7 +1148,11 @@ mod tests_fin_de_session {
         let args =
             crate::args::parse_args_de(&["--vnc", "--host", "127.0.0.1", "--port", &port], "")
                 .unwrap();
-        let client = connecter(&args, false).await.unwrap().unwrap();
+        let client = connecter(&args, false, boucle_locale)
+            .await
+            .unwrap()
+            .unwrap()
+            .client;
         // La file des événements se ferme sans erreur : fin propre.
         let mut evenements = client.take_events().await.unwrap();
         let fin = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1058,5 +1167,279 @@ mod tests_fin_de_session {
         envoyer(&client, X11Event::Refresh)
             .await
             .expect("un envoi au moteur arrêté ne doit pas être une erreur de session");
+    }
+}
+
+#[cfg(test)]
+mod tests_clair_sous_accord {
+    use super::{
+        annoncer_session_en_clair, boucle_locale, clair_admis, connecter, message, trame_de_marque,
+        Etablie, LIGNE_SESSION_CLAIR, MARQUEUR_CLAIR,
+    };
+    use std::net::IpAddr;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// Les faux serveurs n'écoutent que sur la boucle locale : pour éprouver
+    /// la règle des adresses distantes, le juge du pair est remplacé.
+    fn jamais_local(_: IpAddr) -> bool {
+        false
+    }
+
+    /// Lit ce que le client envoie jusqu'à `n` octets ; moins s'il raccroche.
+    async fn lire_au_plus(flux: &mut TcpStream, recu: &mut Vec<u8>, n: usize) -> bool {
+        let mut tampon = vec![0u8; n];
+        let mut lus = 0;
+        while lus < n {
+            match flux.read(&mut tampon[lus..]).await {
+                Ok(0) | Err(_) => break,
+                Ok(k) => lus += k,
+            }
+        }
+        recu.extend_from_slice(&tampon[..lus]);
+        lus == n
+    }
+
+    /// Une connexion d'un serveur qui annonce `types` : sous VeNCrypt (19) il
+    /// n'a que le TLS anonyme (258) ; VncAuth (2) et « aucune » (1) vont
+    /// jusqu'à une session ouverte. Rend tout ce que le client a envoyé après
+    /// sa version.
+    async fn servir(mut flux: TcpStream, types: &[u8]) -> Vec<u8> {
+        let mut recu = Vec::new();
+        let mut version = [0u8; 12];
+        flux.write_all(b"RFB 003.008\n").await.unwrap();
+        flux.read_exact(&mut version).await.unwrap();
+        let mut annonce = vec![u8::try_from(types.len()).unwrap()];
+        annonce.extend_from_slice(types);
+        flux.write_all(&annonce).await.unwrap();
+        if !lire_au_plus(&mut flux, &mut recu, 1).await {
+            return recu;
+        }
+        match recu[0] {
+            19 => {
+                flux.write_all(&[0, 2]).await.unwrap();
+                lire_au_plus(&mut flux, &mut recu, 2).await;
+                flux.write_all(&[0, 1]).await.unwrap();
+                flux.write_all(&258u32.to_be_bytes()).await.unwrap();
+                lire_au_plus(&mut flux, &mut recu, 64).await;
+                return recu;
+            }
+            2 => {
+                flux.write_all(&[7u8; 16]).await.unwrap();
+                if !lire_au_plus(&mut flux, &mut recu, 16).await {
+                    return recu;
+                }
+                flux.write_all(&[0, 0, 0, 0]).await.unwrap();
+            }
+            _ => flux.write_all(&[0, 0, 0, 0]).await.unwrap(),
+        }
+        // ClientInit, puis le cadre : 4×4, 32 bits, vraies couleurs.
+        if !lire_au_plus(&mut flux, &mut recu, 1).await {
+            return recu;
+        }
+        let mut init = Vec::new();
+        init.extend_from_slice(&4u16.to_be_bytes());
+        init.extend_from_slice(&4u16.to_be_bytes());
+        init.extend_from_slice(&[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
+        init.extend_from_slice(&1u32.to_be_bytes());
+        init.push(b't');
+        flux.write_all(&init).await.unwrap();
+        // Le client annonce son format et ses codages : lus sans être
+        // comptés, pour qu'il n'écrive pas dans une connexion fermée.
+        let mut suite = [0u8; 256];
+        while let Ok(Ok(n)) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), flux.read(&mut suite)).await
+        {
+            if n == 0 {
+                break;
+            }
+        }
+        recu
+    }
+
+    /// Un serveur qui annonce `types` à chaque connexion et sert `attendues`
+    /// connexions, puis guette un instant une connexion de trop. Rend ce que
+    /// le client a envoyé sur chacune, après sa version.
+    async fn serveur(
+        types: &'static [u8],
+        attendues: usize,
+    ) -> (String, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        let ecoute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = ecoute.local_addr().unwrap().port().to_string();
+        let tache = tokio::spawn(async move {
+            let mut recus = Vec::new();
+            loop {
+                let delai = if recus.len() < attendues { 5000 } else { 300 };
+                let Ok(Ok((flux, _))) =
+                    tokio::time::timeout(std::time::Duration::from_millis(delai), ecoute.accept())
+                        .await
+                else {
+                    break;
+                };
+                recus.push(servir(flux, types).await);
+            }
+            recus
+        });
+        (port, tache)
+    }
+
+    /// VncAuth seul : un serveur RFB classique.
+    const CLASSIQUE: &[u8] = &[2];
+    /// TigerVNC par défaut : VncAuth à côté de VeNCrypt, lui-même anonyme.
+    const TLS_ANONYME: &[u8] = &[2, 19];
+    /// Ce que le client envoie sous VeNCrypt avant de constater le TLS
+    /// anonyme : son choix (19) et sa version (0.2). Rien du mot de passe.
+    const CONSTAT_VENCRYPT: &[u8] = &[19, 0, 2];
+
+    fn arguments(port: &str, accord: bool) -> crate::args::Args {
+        let mut a = vec!["--vnc", "--host", "127.0.0.1", "--port", port];
+        if accord {
+            a.push("--vnc-clair");
+        }
+        crate::args::parse_args_de(&a, "secret").unwrap()
+    }
+
+    #[test]
+    fn seule_l_adresse_jointe_dit_la_boucle_locale() {
+        for locale in ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"] {
+            assert!(boucle_locale(locale.parse().unwrap()), "{locale}");
+        }
+        for distante in [
+            "10.0.0.7",
+            "192.168.1.20",
+            "169.254.1.1",
+            "0.0.0.0",
+            "126.255.255.255",
+            "128.0.0.1",
+            "fe80::1",
+            "::",
+            "::ffff:10.0.0.7",
+            "2001:db8::1",
+        ] {
+            assert!(!boucle_locale(distante.parse().unwrap()), "{distante}");
+        }
+    }
+
+    #[test]
+    fn le_clair_n_est_admis_que_sous_accord_ou_sur_la_boucle_locale() {
+        assert!(!clair_admis(false, false), "refus par défaut");
+        assert!(clair_admis(true, false));
+        assert!(clair_admis(false, true));
+        assert!(clair_admis(true, true));
+    }
+
+    /// Le marqueur, la ligne et la trame sont des contrats avec l'application
+    /// et la page.
+    #[test]
+    fn le_refus_et_la_marque_ont_une_forme_fixe() {
+        assert_eq!(MARQUEUR_CLAIR, "[AVASH_VNC_CLAIR]");
+        let refus = message(vnc::VncError::ClairRefuse).to_string();
+        assert!(refus.starts_with("[AVASH_VNC_CLAIR] "), "{refus}");
+        for attendu in ["presse-papiers", "DES", "tunnel SSH", "127.0.0.1"] {
+            assert!(refus.contains(attendu), "{attendu:?} absent de {refus}");
+        }
+        let mut sortie = Vec::new();
+        annoncer_session_en_clair(&mut sortie);
+        assert_eq!(sortie, b"VNC_CLAIR\n");
+        assert_eq!(LIGNE_SESSION_CLAIR, "VNC_CLAIR");
+        assert_eq!(trame_de_marque(true), Some(vec![26]));
+        assert_eq!(trame_de_marque(false), None);
+    }
+
+    /// Sans accord, un serveur RFB classique hors boucle locale est refusé
+    /// avant de choisir le type de sécurité : il ne reçoit ni réponse au défi
+    /// ni ClientInit.
+    #[tokio::test]
+    async fn sans_accord_un_serveur_sans_vencrypt_est_refuse_avant_la_reponse_au_defi() {
+        let (port, tache) = serveur(CLASSIQUE, 1).await;
+        let issue = connecter(&arguments(&port, false), false, jamais_local)
+            .await
+            .unwrap();
+        let Err(e) = issue else {
+            panic!("session en clair ouverte sans accord")
+        };
+        assert!(matches!(e, vnc::VncError::ClairRefuse), "{e:?}");
+        assert!(message(e).to_string().contains(MARQUEUR_CLAIR));
+        assert_eq!(tache.await.unwrap(), [Vec::<u8>::new()]);
+    }
+
+    /// Même refus pour le repli : après le constat du TLS anonyme, la seconde
+    /// connexion s'arrête avant le choix de l'authentification classique.
+    #[tokio::test]
+    async fn sans_accord_le_repli_apres_un_tls_anonyme_est_refuse_avant_la_reponse_au_defi() {
+        let (port, tache) = serveur(TLS_ANONYME, 2).await;
+        let issue = connecter(&arguments(&port, false), false, jamais_local)
+            .await
+            .unwrap();
+        assert!(matches!(issue, Err(vnc::VncError::ClairRefuse)));
+        assert_eq!(tache.await.unwrap(), [CONSTAT_VENCRYPT.to_vec(), vec![]]);
+    }
+
+    /// L'accord ouvre les deux chemins, et la session dit qu'elle est en
+    /// clair hors de la boucle locale.
+    #[tokio::test]
+    async fn avec_l_accord_les_deux_chemins_en_clair_passent_et_portent_la_marque() {
+        for (types, connexions) in [(CLASSIQUE, 1), (TLS_ANONYME, 2)] {
+            let (port, tache) = serveur(types, connexions).await;
+            let Etablie {
+                client,
+                clair_hors_boucle,
+            } = connecter(&arguments(&port, true), false, jamais_local)
+                .await
+                .unwrap()
+                .expect("l'accord doit laisser passer la session en clair");
+            assert!(clair_hors_boucle, "session en clair sans marque");
+            let recus = tache.await.unwrap();
+            let derniere = recus.last().unwrap();
+            // Le choix VncAuth, la réponse au défi (16 octets), ClientInit.
+            assert_eq!((derniere[0], derniere.len()), (2, 18), "{recus:?}");
+            drop(client);
+        }
+    }
+
+    /// La boucle locale est le bout d'un tunnel SSH : ni refus, ni question,
+    /// ni marque, avec ou sans accord.
+    #[tokio::test]
+    async fn sur_la_boucle_locale_le_clair_passe_sans_accord_et_sans_marque() {
+        for accord in [false, true] {
+            for (types, connexions) in [(CLASSIQUE, 1), (TLS_ANONYME, 2)] {
+                let (port, tache) = serveur(types, connexions).await;
+                let etablie = connecter(&arguments(&port, accord), false, boucle_locale)
+                    .await
+                    .unwrap()
+                    .expect("la boucle locale est exemptée");
+                assert!(!etablie.clair_hors_boucle, "marque sur la boucle locale");
+                assert_eq!(tache.await.unwrap().len(), connexions);
+            }
+        }
+    }
+
+    /// Un serveur épinglé sous TLS n'est jamais rétrogradé, accord ou non,
+    /// boucle locale ou non : l'exigence de TLS passe avant, et rien du mot
+    /// de passe ne part.
+    #[tokio::test]
+    async fn un_serveur_epingle_n_est_pas_retrograde_meme_avec_l_accord() {
+        for juge in [jamais_local, boucle_locale] {
+            let (port, tache) = serveur(CLASSIQUE, 1).await;
+            let issue = connecter(&arguments(&port, true), true, juge)
+                .await
+                .unwrap();
+            let Err(vnc::VncError::General(m)) = issue else {
+                panic!("un serveur épinglé sous TLS a été joint en clair sous l'accord")
+            };
+            assert!(m.contains("TLS") && m.contains("rdp_known_hosts"), "{m}");
+            assert_eq!(tache.await.unwrap(), [Vec::<u8>::new()]);
+
+            // TLS anonyme : pas de seconde connexion, pas de repli.
+            let (port, tache) = serveur(TLS_ANONYME, 1).await;
+            let issue = connecter(&arguments(&port, true), true, juge)
+                .await
+                .unwrap();
+            assert!(matches!(
+                issue,
+                Err(vnc::VncError::VeNCryptSansX509 { clair_offert: true })
+            ));
+            assert_eq!(tache.await.unwrap(), [CONSTAT_VENCRYPT.to_vec()]);
+        }
     }
 }

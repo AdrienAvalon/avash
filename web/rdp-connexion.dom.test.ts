@@ -497,6 +497,166 @@ describe("retrait de l'accord de sécurité RDP standard dans la fiche du bureau
   });
 });
 
+describe("session VNC non chiffrée", () => {
+  // Un serveur VNC sans VeNCrypt X.509, hors boucle locale : le processus de
+  // bureau distant refuse, la question se pose dans une boîte NATIVE et
+  // l'accord reste côté natif, comme pour la sécurité RDP standard.
+  const REFUS = "[AVASH_VNC_CLAIR] Ce serveur VNC n'offre pas de chiffrement.";
+  const bureau = (extra: object = {}) => ({ id: "v1", name: "ecran-atelier", host: "10.0.0.8", port: 5900, user: "", width: 0, height: 0, folder: "", protocole: "vnc" as const, ...extra });
+  const natif = (reponse: boolean | Error) => {
+    let accorde = false;
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "rdp_password_known") return Promise.resolve(true);
+      if (cmd === "rdp_accord_vnc_clair") {
+        if (reponse instanceof Error) return Promise.reject(reponse);
+        accorde = reponse;
+        return Promise.resolve(reponse);
+      }
+      if (cmd !== "rdp_open") return Promise.resolve(undefined);
+      return accorde ? Promise.resolve({ port: 4000, token: "jeton" }) : Promise.reject(new Error(REFUS));
+    });
+  };
+  const argsDe = (appel: unknown[]) => appel[1] as { id: number; options: Record<string, unknown> };
+  const barre = () => document.getElementById("barre-securite")!;
+
+  it("la_question_est_posee_par_la_boite_native_et_le_refus_laisse_l_onglet_ferme", async () => {
+    natif(false);
+    state.rdpHosts = [bureau()];
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    const demandes = appels("rdp_accord_vnc_clair");
+    expect(demandes).toHaveLength(1);
+    expect((demandes[0] as unknown[])[1]).toEqual({ id: argsDe(appels("rdp_open")[0]).id, anglais: false });
+    // Aucune boîte HTML, et aucune autre question.
+    expect(dialogues.askConfirm).not.toHaveBeenCalled();
+    expect(appels("rdp_accord_securite_standard")).toHaveLength(0);
+    // Refusé : une seule tentative, rien ne repart.
+    expect(appels("rdp_open")).toHaveLength(1);
+    expect(document.querySelector(".rdp-closed")).not.toBeNull();
+  });
+
+  it("apres_l_accord_natif_la_page_rouvre_sans_rien_passer_elle_meme", async () => {
+    natif(true);
+    state.rdpHosts = [bureau({ vnc_clair: true })];
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    expect(appels("rdp_open")).toHaveLength(2);
+    // Pas même pour un bureau dont la fiche porte l'accord : le natif le lit.
+    for (const appel of appels("rdp_open")) {
+      expect(argsDe(appel).options.vnc).toBe(true);
+      expect(Object.keys(argsDe(appel).options).join(" ").toLowerCase()).not.toContain("clair");
+    }
+    const commandes = invoke.mock.calls.map((c) => String(c[0]));
+    expect(commandes.filter((c) => c.includes("clair"))).toEqual(["rdp_accord_vnc_clair"]);
+  });
+
+  it("une_boite_native_indisponible_vaut_refus", async () => {
+    natif(new Error("Une confirmation est déjà ouverte pour ce bureau."));
+    await rdp.openRdp({ host: "10.0.0.8", port: 5900, user: "", password: "x", vnc: true });
+    expect(appels("rdp_open")).toHaveLength(1);
+    expect(document.querySelector(".rdp-closed")).not.toBeNull();
+  });
+
+  it("l_onglet_et_la_barre_portent_la_marque_tant_que_la_session_vit_et_seulement_si_le_processus_le_dit", async () => {
+    // La fiche qui porte l'accord ne suffit pas : un serveur joint sous
+    // VeNCrypt, ou par la boucle locale, n'envoie pas le message [26].
+    state.rdpHosts = [bureau({ vnc_clair: true })];
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "rdp_password_known" ? true : cmd === "rdp_open" ? { port: 4000, token: "jeton" } : undefined));
+    await rdp.connectRdpSaved(state.rdpHosts[0]);
+    const id = [...rdp.rdpSessions.keys()].at(-1)!;
+    const ws = FauxWebSocket.toutes.at(-1)!;
+    const tab = rdp.rdpSessions.get(id)!.tab;
+    ws.recoit(1, ...u16(1024), ...u16(768));
+    expect(tab.querySelector(".rdp-securite-faible")).toBeNull();
+    expect(barre().hidden).toBe(true);
+    ws.recoit(26);
+    const marque = tab.querySelector<HTMLElement>(".rdp-securite-faible.vnc-clair")!;
+    expect(marque.textContent).toBe("CLAIR");
+    expect(marque.getAttribute("role")).toBe("img");
+    expect(marque.getAttribute("aria-label")).toBe("Session VNC non chiffrée : image, frappes et presse-papiers en clair, mot de passe sous DES faible");
+    expect(marque.title).toBe(marque.getAttribute("aria-label"));
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("non chiffrée"), "erreur");
+    expect(principal.loadHosts).toHaveBeenCalled();
+    // La barre de sécurité le redit, pour cet onglet.
+    expect(barre().hidden).toBe(false);
+    expect(barre().classList.contains("non-chiffre")).toBe(true);
+    expect(barre().textContent).toContain("Session VNC non chiffrée");
+    // Un changement de taille du bureau ([1] en cours de session) ne
+    // l'efface pas, et le message répété ne double pas la marque.
+    ws.recoit(1, ...u16(800), ...u16(600));
+    ws.recoit(26);
+    expect(tab.querySelectorAll(".rdp-securite-faible")).toHaveLength(1);
+    expect(barre().hidden).toBe(false);
+    // Session fermée : plus de marque sur l'onglet resté ouvert, ni de barre.
+    ws.onclose!();
+    await pause();
+    expect(tab.querySelector(".rdp-securite-faible")).toBeNull();
+    expect(barre().hidden).toBe(true);
+  });
+
+  it("la_barre_ne_parle_que_de_l_onglet_actif_et_se_tait_a_sa_fermeture", async () => {
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_open" ? { port: 4000, token: "jeton" } : undefined));
+    await rdp.openRdp({ host: "10.0.0.8", port: 5900, user: "", password: "x", vnc: true });
+    const clair = [...rdp.rdpSessions.keys()].at(-1)!;
+    const wsClair = FauxWebSocket.toutes.at(-1)!;
+    wsClair.recoit(1, ...u16(1024), ...u16(768));
+    wsClair.recoit(26);
+    expect(barre().hidden).toBe(false);
+    // Un second bureau, chiffré, prend le premier plan : la barre se tait.
+    await rdp.openRdp({ host: "10.0.0.9", port: 5900, user: "", password: "x", vnc: true });
+    FauxWebSocket.toutes.at(-1)!.recoit(1, ...u16(1024), ...u16(768));
+    expect(barre().hidden).toBe(true);
+    // De retour sur le bureau en clair, elle le redit.
+    rdp.focusRdp(clair);
+    expect(barre().hidden).toBe(false);
+    rdp.closeRdp(clair);
+    expect(barre().hidden).toBe(true);
+  });
+});
+
+describe("retrait de l'accord au VNC en clair dans la fiche du bureau", () => {
+  const fiche = (accord: boolean) => ({ id: "v1", name: "ecran-atelier", host: "10.0.0.8", port: 5900, user: "", width: 0, height: 0, folder: "", protocole: "vnc" as const, ...(accord ? { vnc_clair: true } : {}) });
+  const ouvrirFiche = (h: ReturnType<typeof fiche>) => {
+    state.rdpHosts = [h];
+    rdp.openRdpMenu(h, new MouseEvent("contextmenu"));
+    document.querySelector<HTMLElement>('#rdp-context [data-act="edit"]')!.click();
+  };
+  const ligne = () => document.getElementById("re-vnc-clair-row");
+  const coche = () => document.getElementById("re-vnc-clair") as HTMLInputElement;
+  const enregistrer = async () => {
+    document.getElementById("rdp-edit-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(appels("rdp_host_save")).toHaveLength(1));
+    await pause();
+  };
+
+  it("la_fiche_montre_l_accord_et_la_case_decochee_le_retire", async () => {
+    ouvrirFiche(fiche(true));
+    expect(ligne()!.hidden).toBe(false);
+    expect(coche().checked).toBe(true);
+    // La case dit ce que l'accord expose ; celle du RDP reste cachée.
+    expect(ligne()!.textContent).toContain("presse-papiers en clair");
+    expect(document.getElementById("re-securite-standard-row")!.hidden).toBe(true);
+    coche().checked = false;
+    await enregistrer();
+    expect((appels("rdp_host_retirer_vnc_clair")[0] as unknown[])[1]).toEqual({ id: "v1" });
+    const ordre = invoke.mock.calls.map((c) => String(c[0]));
+    expect(ordre.indexOf("rdp_host_retirer_vnc_clair")).toBeGreaterThan(ordre.indexOf("rdp_host_save"));
+  });
+
+  it("une_case_laissee_cochee_ne_retire_rien", async () => {
+    ouvrirFiche(fiche(true));
+    await enregistrer();
+    expect(appels("rdp_host_retirer_vnc_clair")).toHaveLength(0);
+  });
+
+  it("un_bureau_sans_accord_ne_montre_pas_la_case_et_rien_ne_permet_de_le_donner", async () => {
+    ouvrirFiche(fiche(false));
+    expect(ligne()!.hidden).toBe(true);
+    coche().checked = true;
+    await enregistrer();
+    expect(invoke.mock.calls.map((c) => String(c[0])).filter((c) => c.includes("clair"))).toEqual([]);
+  });
+});
+
 describe("dossier partagé d'un bureau enregistré", () => {
   it("le_dossier_partage_se_choisit_par_la_boite_native_et_se_retire", async () => {
     // La page ne choisit pas quel dossier du poste servir au distant : le

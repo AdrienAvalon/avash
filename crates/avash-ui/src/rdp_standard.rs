@@ -47,7 +47,7 @@ impl Question {
 
 /// Texte venu d'ailleurs, montré dans une boîte : une ligne, sans caractère
 /// de contrôle, bornée.
-fn sur_une_ligne(texte: &str, max: usize) -> String {
+pub(crate) fn sur_une_ligne(texte: &str, max: usize) -> String {
     let propre: String = texte
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -153,6 +153,23 @@ pub(crate) struct Boite {
 }
 
 impl Boite {
+    /// Une boîte d'un autre consentement au même contrat (`vnc_clair`).
+    pub(crate) fn nouvelle(
+        titre: &str,
+        message: String,
+        defaut: &str,
+        oui: &str,
+        fermeture: &str,
+    ) -> Self {
+        Self {
+            titre: titre.to_owned(),
+            message,
+            defaut: defaut.to_owned(),
+            oui: oui.to_owned(),
+            fermeture: fermeture.to_owned(),
+        }
+    }
+
     /// Le message tel qu'on peut le confier au greffon de dialogue. Il porte
     /// le nom de la fiche, l'hôte et la raison donnée par le processus RDP :
     /// du texte venu d'ailleurs. Sous GTK la description est une chaîne de

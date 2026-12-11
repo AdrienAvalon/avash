@@ -48,6 +48,10 @@ pub(crate) struct Sortie {
     /// fiche : hôte, port, utilisateur. Il ne le sera que si ce processus
     /// annonce une session ouverte en sécurité standard (`rdp_standard`).
     pub(crate) accord_a_inscrire: Option<(String, u16, String)>,
+    /// Même attente pour un accord « toujours pour ce bureau » au VNC en
+    /// clair : hôte, port. Inscrit seulement si ce processus annonce une
+    /// session ouverte en clair (`vnc_clair`).
+    pub(crate) vnc_clair_a_inscrire: Option<(String, u16)>,
 }
 
 /// Une ligne de la sortie standard du sidecar est-elle l'annonce d'un lot ?

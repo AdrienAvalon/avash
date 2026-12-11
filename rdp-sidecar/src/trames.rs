@@ -27,6 +27,11 @@ pub(crate) const SECURITE_STANDARD: u8 = 24;
 /// la fermeture du WebSocket ; l'interface n'affiche alors aucune erreur.
 pub(crate) const FIN_VOLONTAIRE: u8 = 25;
 
+/// `[26]` VNC EN CLAIR, du processus vers l'interface, sans charge : la
+/// session VNC ouverte n'est pas chiffrée et sort de la boucle locale. Suit le
+/// premier `[1] CONNECTED`.
+pub(crate) const VNC_CLAIR: u8 = 26;
+
 /// Nouvelle taille d'écran annoncée par le serveur : ne remplace l'image que si
 /// la taille change vraiment, et dit s'il faut l'annoncer à l'interface.
 ///

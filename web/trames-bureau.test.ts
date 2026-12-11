@@ -122,6 +122,12 @@ describe("decoderTrame : messages courts", () => {
     expect(decoderTrame(trame(25))).toEqual({ type: "fin-volontaire" });
   });
 
+  it("une_session_vnc_non_chiffree_est_annoncee_par_le_message_26", () => {
+    // Dit par le processus, d'après le transport réellement monté et
+    // l'adresse jointe : jamais déduit de la fiche.
+    expect(decoderTrame(trame(26))).toEqual({ type: "vnc-clair" });
+  });
+
   it("un_code_inconnu_ou_une_trame_vide_ne_font_rien_lever", () => {
     expect(decoderTrame(trame(99, 1, 2))).toEqual({ type: "inconnue", code: 99 });
     expect(decoderTrame(new ArrayBuffer(0)).type).toBe("invalide");

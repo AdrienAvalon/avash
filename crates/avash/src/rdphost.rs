@@ -41,6 +41,9 @@ impl Protocole {
     }
 }
 
+// Quatre accords indépendants, un champ du fichier chacun : les regrouper
+// changerait la forme de `rdp.yaml`.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RdpHost {
     pub id: String,
@@ -72,6 +75,14 @@ pub struct RdpHost {
     /// abaissé (voir `connexion::connect` du processus RDP).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub securite_standard: bool,
+    /// L'utilisateur a accepté, pour ce serveur et pour toujours, une session
+    /// VNC sans chiffrement. Faux par défaut, fichier antérieur compris, et
+    /// absent du fichier tant qu'il est faux. Cet accord ne vaut que si le
+    /// serveur n'offre pas `VeNCrypt` avec certificat : un serveur qui chiffre,
+    /// ou déjà épinglé sous TLS, n'est jamais rétrogradé (voir `vnc` du
+    /// processus de bureau distant).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vnc_clair: bool,
     /// RDP sauf mention contraire : un fichier antérieur n'a pas ce champ.
     #[serde(default)]
     pub protocole: Protocole,
@@ -108,6 +119,7 @@ impl RdpHost {
             sans_nla: false,
             tls_herite: false,
             securite_standard: false,
+            vnc_clair: false,
             protocole: Protocole::Rdp,
             partage: None,
         }
@@ -502,6 +514,33 @@ mod tests {
         assert!(relu[0].securite_standard);
         assert!(
             !relu[0].sans_nla && !relu[0].tls_herite,
+            "un accord n'en donne pas un autre"
+        );
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// Même règle pour l'accord au VNC en clair : faux pour un fichier sans
+    /// ce champ, absent du fichier tant qu'il est faux, relu une fois donné,
+    /// et sans effet sur les autres accords.
+    #[test]
+    fn l_accord_au_vnc_en_clair_est_faux_par_defaut_et_se_relit() {
+        let p = temp();
+        let _ = std::fs::remove_file(&p);
+        let mut h = RdpHost::new("ecran", "10.0.0.7", 5900, "", 0, 0).en(Protocole::Vnc);
+        assert!(!h.vnc_clair);
+        save_hosts_to(&p, std::slice::from_ref(&h)).unwrap();
+        let texte = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            !texte.contains("vnc_clair"),
+            "un accord jamais donné ne s'écrit pas : {texte}"
+        );
+        assert!(!load_hosts_from(&p).unwrap()[0].vnc_clair);
+        h.vnc_clair = true;
+        save_hosts_to(&p, std::slice::from_ref(&h)).unwrap();
+        let relu = load_hosts_from(&p).unwrap();
+        assert!(relu[0].vnc_clair);
+        assert!(
+            !relu[0].securite_standard && !relu[0].sans_nla && !relu[0].tls_herite,
             "un accord n'en donne pas un autre"
         );
         let _ = std::fs::remove_file(&p);

@@ -45,6 +45,7 @@ type Trame =
   | { type: "reprise" }
   | { type: "securite-standard" }
   | { type: "fin-volontaire" }
+  | { type: "vnc-clair" }
   | { type: "invalide"; code: number; raison: string }
   | { type: "inconnue"; code: number };
 
@@ -148,6 +149,8 @@ export function decoderTrame(buf: ArrayBuffer): Trame {
       return { type: "securite-standard" };
     case 25:
       return { type: "fin-volontaire" };
+    case 26:
+      return { type: "vnc-clair" };
     default:
       return { type: "inconnue", code };
   }

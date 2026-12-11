@@ -26,7 +26,7 @@ import { setTitlebar } from "./titre";
 import { notify, notifyErreur } from "./notifications";
 import { openMoveModal } from "./dossiers";
 import { sftp, sftpAppliquerVue } from "./sftp";
-import { rendreBarreSecurite } from "./securite-session";
+import { noterBureauEnClair, rendreBarreSecurite } from "./securite-session";
 import { t } from "./i18n";
 
 // ---------- RDP (bureau distant, via le sidecar avash-rdp) ----------
@@ -204,8 +204,12 @@ function poserEtat(id: number, etat: "connecting" | "live" | "closed"): void {
       etat === "connecting" ? t("session-connexion-en-cours") : etat === "live" ? t("session-connectee") : t("session-terminee");
   }
   // La marque de sécurité RDP standard ne vaut que pour une session ouverte :
-  // une reprise ou une reconnexion peut aboutir en TLS.
-  if (etat !== "live") s.tab.querySelector(".rdp-securite-faible")?.remove();
+  // une reprise ou une reconnexion peut aboutir en TLS. Même règle pour celle
+  // du VNC en clair (même classe), et pour la barre de sécurité qui la redit.
+  if (etat !== "live") {
+    s.tab.querySelector(".rdp-securite-faible")?.remove();
+    noterBureauEnClair(id, false);
+  }
   if (etat !== "connecting") retirerConnexion(id);
   if (s.hostId) rafraichirLignes([`rdp:${s.hostId}`]);
   setTitlebar();
@@ -824,6 +828,9 @@ export async function openRdp(cible: RdpTarget) {
         case "securite-standard":
           marquerSecuriteStandard(tab);
           break;
+        case "vnc-clair":
+          marquerVncClair(id, tab);
+          break;
         case "fin-volontaire": {
           // L'utilisateur a quitté la session lui-même : la fermeture qui suit
           // n'est pas une erreur à afficher.
@@ -983,6 +990,14 @@ export async function openRdp(cible: RdpTarget) {
       await openRdp(cible);
       return;
     }
+    // Le serveur VNC n'offre pas de chiffrement, hors boucle locale : même
+    // parcours, même boîte native, et l'accord reste côté natif.
+    if (String(e).includes("[AVASH_VNC_CLAIR]")
+      && (await invoke<boolean>("rdp_accord_vnc_clair", { id, anglais: langue() === "en" }).catch(() => false))) {
+      closeRdp(id);
+      await openRdp(cible);
+      return;
+    }
     // Le serveur ne sait pas faire d'authentification réseau. Ce n'est pas
     // forcément une attaque (un xrdp dont le module PAM n'est pas configuré
     // est dans ce cas), mais ce n'est pas à nous d'en décider en silence.
@@ -1064,6 +1079,29 @@ function marquerSecuriteStandard(tab: HTMLElement) {
   tab.insertBefore(marque, tab.querySelector(".close"));
   notify(tTexte("rdp-securite-standard-marque"), "erreur");
   // Un accord « toujours pour cet hôte » vient d'être inscrit dans la fiche,
+  // côté natif, maintenant que la session est ouverte : la liste le relit.
+  void loadHosts();
+}
+
+/** Marque l'onglet d'une session VNC ouverte sans chiffrement, tant qu'elle
+ *  vit, et le fait dire à la barre de sécurité.
+ *
+ *  C'est le processus de bureau distant qui l'annonce (message [26]), d'après
+ *  le transport réellement monté : un serveur joint sous VeNCrypt malgré
+ *  l'accord, ou par la boucle locale (tunnel SSH), ne porte aucune marque. */
+function marquerVncClair(id: number, tab: HTMLElement) {
+  if (tab.querySelector(".rdp-securite-faible")) return;
+  const marque = document.createElement("span");
+  marque.className = "rdp-securite-faible vnc-clair";
+  marque.textContent = tTexte("vnc-clair-sigle");
+  marque.title = tTexte("vnc-clair-marque");
+  marque.setAttribute("role", "img");
+  marque.setAttribute("aria-label", tTexte("vnc-clair-marque"));
+  tab.insertBefore(marque, tab.querySelector(".close"));
+  noterBureauEnClair(id, true);
+  setTitlebar();
+  notify(tTexte("vnc-clair-marque"), "erreur");
+  // Un accord « toujours pour ce bureau » vient d'être inscrit dans la fiche,
   // côté natif, maintenant que la session est ouverte : la liste le relit.
   void loadHosts();
 }
@@ -1278,6 +1316,7 @@ export function closeRdp(id: number) {
   s.canvas.parentElement?.remove();
   s.tab.remove();
   rdpSessions.delete(id);
+  noterBureauEnClair(id, false);
   majMemoireOnglets();
   if (state.active === id) {
     // `focusRdp` masque tous les terminaux SSH : fermer le bureau actif doit
@@ -1565,6 +1604,9 @@ function openEditRdp(h: RdpHostT) {
   // que pour un bureau qui le porte.
   $("re-securite-standard-row").hidden = h.securite_standard !== true;
   ($("re-securite-standard") as HTMLInputElement).checked = h.securite_standard === true;
+  // Même règle pour l'accord au VNC en clair.
+  $("re-vnc-clair-row").hidden = h.vnc_clair !== true;
+  ($("re-vnc-clair") as HTMLInputElement).checked = h.vnc_clair === true;
   ($("rdp-edit-form") as HTMLFormElement).dataset.folder = h.folder ?? "";
   $("rdp-edit-modal").classList.add("open");
   setTimeout(() => ($("re-name") as HTMLInputElement).focus(), 30);
@@ -1642,6 +1684,11 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
     // (qui le garde tant que le serveur et le compte ne changent pas).
     if (!$("re-securite-standard-row").hidden && !($("re-securite-standard") as HTMLInputElement).checked) {
       await invoke("rdp_host_retirer_securite_standard", { id: val("re-id") })
+        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
+    }
+    // Même retrait pour l'accord au VNC en clair.
+    if (!$("re-vnc-clair-row").hidden && !($("re-vnc-clair") as HTMLInputElement).checked) {
+      await invoke("rdp_host_retirer_vnc_clair", { id: val("re-id") })
         .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
     }
     // Le compte du trousseau dépend de host/port/user et du protocole : si

@@ -48,6 +48,11 @@ pub struct Args {
     /// facultatif (l'authentification VNC classique n'a qu'un mot de passe) et
     /// le port par défaut est 5900.
     pub vnc: bool,
+    /// `--vnc-clair` : l'utilisateur a accepté une session VNC sans
+    /// chiffrement vers ce serveur. Sans effet sur un serveur qui offre
+    /// VeNCrypt avec certificat, ni sur un serveur épinglé sous TLS : voir
+    /// `vnc::clair_admis`.
+    pub(crate) vnc_clair: bool,
     /// `--sans-son` : ne pas annoncer le canal audio (réglage de l'interface).
     pub(crate) sans_son: bool,
     /// `--sans-presse-papiers` : le partage du presse-papiers est coupé dès le
@@ -91,6 +96,7 @@ const OPTIONS_A_VALEUR: &[&str] = &[
 /// Drapeaux, reconnus seulement en position de clé.
 const DRAPEAUX: &[&str] = &[
     "--vnc",
+    "--vnc-clair",
     "--sans-nla",
     "--tls-herite",
     "--securite-rdp-standard",
@@ -215,6 +221,7 @@ fn parse_args_de_pa(a: &Pa, pass: String, detecter: impl FnOnce() -> u32) -> Res
             a.req2("-u", "--username")?
         },
         vnc,
+        vnc_clair: a.drapeau("--vnc-clair"),
         pass,
         domain: a.opt("--domain"),
         sans_nla: a.drapeau("--sans-nla"),
@@ -552,6 +559,35 @@ mod tests_vnc {
         assert_eq!(a.pass, "s");
         let a = parse_args_de(&["--vnc", "--host", "h", "--port", "5901", "-u", "x"], "s").unwrap();
         assert_eq!((a.port, a.user.as_str()), (5901, "x"));
+    }
+
+    /// Refusé par défaut ; un hôte nommé comme le drapeau ne vaut pas accord,
+    /// et aucun autre consentement ne le donne.
+    #[test]
+    fn l_accord_au_vnc_en_clair_ne_vient_que_de_son_drapeau() {
+        assert!(
+            !parse_args_de(&["--vnc", "--host", "h"], "s")
+                .unwrap()
+                .vnc_clair
+        );
+        let a = parse_args_de(&["--vnc", "--host", "--vnc-clair"], "s").unwrap();
+        assert_eq!(a.host, "--vnc-clair");
+        assert!(!a.vnc_clair);
+        let a = parse_args_de(
+            &[
+                "--vnc",
+                "--host",
+                "h",
+                "--sans-nla",
+                "--tls-herite",
+                "--securite-rdp-standard",
+            ],
+            "s",
+        )
+        .unwrap();
+        assert!(!a.vnc_clair);
+        let a = parse_args_de(&["--vnc", "--host", "h", "--vnc-clair"], "s").unwrap();
+        assert!(a.vnc_clair && !a.securite_rdp_standard && !a.sans_nla);
     }
 
     #[test]

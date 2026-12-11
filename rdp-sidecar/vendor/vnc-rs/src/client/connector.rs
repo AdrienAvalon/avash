@@ -88,6 +88,14 @@ where
                         }
                     }
 
+                    // Session en clair interdite par l'appelant (portage
+                    // avash) : même instant que ci-dessus, avant de choisir le
+                    // type de sécurité. En RFB 3.3 le serveur a déjà choisi,
+                    // mais rien n'est encore parti du client.
+                    if connector.clair_refuse && !prend_vencrypt {
+                        return Err(VncError::ClairRefuse);
+                    }
+
                     if prend_vencrypt {
                         let clair_offert = security_types.contains(&SecurityType::None)
                             || security_types.contains(&SecurityType::VncAuth);
@@ -223,6 +231,7 @@ where
         encodings,
         tls_upgrader,
         cle_tls_exigee: _,
+        clair_refuse: _,
     } = connector;
     SecurityType::write(&SecurityType::VeNCrypt, &mut stream).await?;
     // Version du serveur (majeur, mineur) ; on répond 0.2, la seule qui
@@ -313,6 +322,10 @@ where
     /// avant qu'un mot de passe ne parte. `None` = aucune exigence (premier
     /// contact ou serveur jamais vu sous TLS).
     cle_tls_exigee: Option<String>,
+    /// Refuse toute session qui ne passe pas sous TLS (portage avash) : le
+    /// RFB classique ne chiffre rien, c'est à l'appelant de dire s'il l'admet.
+    /// Faux par défaut, comme la bibliothèque d'origine.
+    clair_refuse: bool,
 }
 
 /// Ce qui transforme le flux en clair en flux chiffré, à l'instant que VeNCrypt
@@ -373,6 +386,7 @@ where
             encodings: Vec::new(),
             tls_upgrader: None,
             cle_tls_exigee: None,
+            clair_refuse: false,
         }
     }
 
@@ -391,6 +405,15 @@ where
     /// ligne retirer si la reconfiguration en clair est légitime.
     pub fn exiger_tls(mut self, cle: Option<String>) -> Self {
         self.cle_tls_exigee = cle;
+        self
+    }
+
+    /// Interdit (`true`) la poursuite en RFB clair (portage avash) : un
+    /// serveur sans VeNCrypt, ou joint sans monteur TLS, est refusé par
+    /// `VncError::ClairRefuse` avant que le client n'ait choisi un type de
+    /// sécurité, donc avant la réponse au défi et avant `ClientInit`.
+    pub fn refuser_clair(mut self, refuser: bool) -> Self {
+        self.clair_refuse = refuser;
         self
     }
 

@@ -250,9 +250,10 @@ fn bureaux() -> String {
             let sans_nla = hs.iter().filter(|h| h.sans_nla).count();
             let tls_herite = hs.iter().filter(|h| h.tls_herite).count();
             let standard = hs.iter().filter(|h| h.securite_standard).count();
+            let clair = hs.iter().filter(|h| h.vnc_clair).count();
             format!(
                 "{} RDP ({sans_nla} sans NLA, {tls_herite} en TLS hérité, \
-                 {standard} en sécurité RDP standard), {vnc} VNC",
+                 {standard} en sécurité RDP standard), {vnc} VNC ({clair} en clair sous accord)",
                 hs.len() - vnc
             )
         }

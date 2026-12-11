@@ -625,6 +625,11 @@
     .barre-securite .bs-cle svg { width: 13px; height: 13px; }
     .barre-securite.premier-contact .bs-cle { color: var(--warn); }
 
+    /* Bureau VNC ouvert sans chiffrement : le verdict se voit, son détail se
+       tronque comme les noms d'algorithmes. */
+    .barre-securite.non-chiffre .bs-cle { color: var(--err); }
+    .barre-securite .bs-detail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
     .barre-securite .bs-mono {
       font-family: var(--mono); font-size: 11px;
       flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
@@ -1552,7 +1557,7 @@
           <label class="radio" data-i18n="vnc"><input type="radio" name="proto" value="vnc" /> VNC</label>
           <label class="radio" data-i18n="serie"><input type="radio" name="proto" value="serie" /> Série</label>
         </div>
-        <p class="modal-hint" id="m-vnc-hint" hidden data-i18n="vnc-sans-chiffrement">Chiffré si le serveur offre VeNCrypt (certificat épinglé au premier contact) ; sinon VNC ne chiffre rien : hors de votre réseau, passez par un tunnel SSH.</p>
+        <p class="modal-hint" id="m-vnc-hint" hidden data-i18n="vnc-sans-chiffrement">Chiffré si le serveur offre VeNCrypt (certificat épinglé au premier contact). Sinon VNC ne chiffre rien : Avash refuse et demande votre accord, sauf vers 127.0.0.1 (tunnel SSH, la voie recommandée).</p>
         <label id="m-addr-row" data-i18n="adresse-ou-ip">Adresse (IP ou nom d'hôte)
           <input id="m-addr" name="addr" placeholder="192.168.1.10 ou serveur.example.org" data-i18n-placeholder="adresse-exemple" required />
         </label>
@@ -2157,7 +2162,7 @@
             <option value="vnc">VNC</option>
           </select>
         </label>
-        <p class="modal-hint" id="re-vnc-hint" hidden data-i18n="vnc-sans-chiffrement">Chiffré si le serveur offre VeNCrypt (certificat épinglé au premier contact) ; sinon VNC ne chiffre rien : hors de votre réseau, passez par un tunnel SSH.</p>
+        <p class="modal-hint" id="re-vnc-hint" hidden data-i18n="vnc-sans-chiffrement">Chiffré si le serveur offre VeNCrypt (certificat épinglé au premier contact). Sinon VNC ne chiffre rien : Avash refuse et demande votre accord, sauf vers 127.0.0.1 (tunnel SSH, la voie recommandée).</p>
         <label data-i18n="nom">Nom
           <input id="re-name" required />
         </label>
@@ -2185,6 +2190,10 @@
         <div id="re-securite-standard-row" hidden>
           <label class="check"><input type="checkbox" id="re-securite-standard" aria-describedby="re-securite-standard-aide" /><span data-i18n="rdp-securite-standard-accord">Sécurité RDP standard acceptée pour ce bureau (RC4, serveur non authentifié)</span></label>
           <p class="field-hint" id="re-securite-standard-aide" data-i18n="rdp-securite-standard-accord-aide">Décochez puis enregistrez pour retirer l'accord : Avash refusera de nouveau ce mode et reposera la question.</p>
+        </div>
+        <div id="re-vnc-clair-row" hidden>
+          <label class="check"><input type="checkbox" id="re-vnc-clair" aria-describedby="re-vnc-clair-aide" /><span data-i18n="vnc-clair-accord">Session VNC non chiffrée acceptée pour ce bureau (image, frappes et presse-papiers en clair)</span></label>
+          <p class="field-hint" id="re-vnc-clair-aide" data-i18n="vnc-clair-accord-aide">Décochez puis enregistrez pour retirer l'accord : Avash refusera de nouveau une session en clair et reposera la question.</p>
         </div>
         <p class="modal-error" id="re-error" hidden></p>
         <div class="modal-actions">

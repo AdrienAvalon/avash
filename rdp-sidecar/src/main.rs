@@ -20,6 +20,8 @@
 //!                       chiffrée en RC4, serveur non authentifié
 //!                     · [25]=FIN VOLONTAIRE (sans charge) : l'utilisateur a
 //!                       quitté la session lui-même ; précède la fermeture
+//!                     · [26]=VNC EN CLAIR (sans charge) : la session VNC n'est
+//!                       pas chiffrée et sort de la boucle locale
 //!                     ([3]=ERROR est réservé et géré côté front, mais nous ne
 //!                      l'émettons pas : un échec avant connexion sort sur
 //!                      stderr, un échec en session ferme le WebSocket et le
@@ -36,7 +38,7 @@
 //!                      [18]FICHIERS_TERMINE, en JSON)
 //!
 //! Usage : avash-rdp --host H [--port 3389] -u USER [--width W --height H] [--domain D] [--shot out.png] [--layout fr] [--sans-nla] [--tls-herite] [--securite-rdp-standard]
-//!         avash-rdp --vnc --host H [--port 5900] [-u USER]
+//!         avash-rdp --vnc --host H [--port 5900] [-u USER] [--vnc-clair]
 //!         Le mot de passe se lit toujours sur la première ligne de l'entrée
 //!         standard, jamais en argument. Hors
 //!         `--shot`, la fin de l'entrée standard (le parent a disparu) met fin
@@ -64,7 +66,10 @@
 //!       éléments ; `caches` compte les noms à point de toute la liste), ce
 //!       que la boîte native montre ;
 //!     · `FICHIERS_CADUC` quand le distant change son presse-papiers : le lot
-//!       annoncé n'existe plus, les accords en attente sont oubliés.
+//!       annoncé n'existe plus, les accords en attente sont oubliés ;
+//!     · `SECURITE_STANDARD` quand la session RDP s'ouvre en sécurité standard,
+//!       `VNC_CLAIR` quand la session VNC s'ouvre sans chiffrement hors de la
+//!       boucle locale : le parent n'inscrit un accord durable qu'alors.
 
 // Lints stylistiques assumés pour ce petit binaire d'orchestration :
 // noms de produits en prose (doc_markdown), main() qui séquence tout le

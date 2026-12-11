@@ -17,7 +17,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
-[![Tests](https://img.shields.io/badge/tests-3315-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-3349-informational.svg)](docs/qualite.md)
 
 <img src="docs/captures/demo.webp" alt="Démonstration : l'accueil, un terminal SSH et sa barre de sécurité, le panneau SFTP, puis un bureau Linux (XFCE) par RDP, dans Avash" width="880">
 
@@ -42,7 +42,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 |---|---|
 | **SSH** | terminal complet (xterm.js), onglets, `~/.ssh/config` lu et écrit tel quel, `ProxyJump` en chaîne, agent, clés générées et déployées, barre d'état des algorithmes négociés |
 | **RDP** | bureaux Windows, xrdp et GNOME Remote Desktop (IronRDP), redimensionnement natif, presse-papiers et fichiers dans les deux sens, dossier local servi comme lecteur, son du distant |
-| **VNC** | dans la même fenêtre, chiffré par VeNCrypt quand le serveur l'offre, certificat épinglé au premier contact |
+| **VNC** | dans la même fenêtre, chiffré par VeNCrypt quand le serveur l'offre, certificat épinglé au premier contact ; sans chiffrement, seulement sur accord explicite |
 | **SFTP** | panneau de fichiers sur la session du terminal, dossiers entiers, reprise d'un transfert coupé, copie d'un hôte à l'autre |
 | **Série** | console d'un commutateur, d'un routeur ou d'une carte dans un onglet |
 | **Tunnels** | locaux (`-L`), distants (`-R`) et SOCKS (`-D`), avec leur état en direct |
@@ -162,17 +162,17 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**3315 tests** à chaque commit, tous sous Linux, une large partie sous
+**3349 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 952 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 347 | commandes, magasin de sessions, clavier |
-| Processus RDP | 346 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
+| Cœur Rust et intégration contre un vrai sshd | 953 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 358 | commandes, magasin de sessions, clavier |
+| Processus RDP | 355 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
 | Serveurs de test | 33 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
-| Copies vendorisées d'IronRDP et vnc-rs | 671 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Interface web (Vitest) | 856 | logique pure, keysyms VNC, traductions |
+| Copies vendorisées d'IronRDP et vnc-rs | 674 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
+| Interface web (Vitest) | 866 | logique pure, keysyms VNC, traductions |
 | Bout en bout (WebdriverIO) | 110 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 

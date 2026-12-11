@@ -438,6 +438,65 @@ async fn le_serveur_deja_connu_en_tls_refuse_la_retrogradation() {
     );
 }
 
+/// `refuser_clair` : un serveur sans VeNCrypt est refusé avant de choisir le
+/// type de sécurité. Les scripts sont ceux de sessions en clair QUI
+/// RÉUSSISSENT (VncAuth, puis sans authentification) : sans la garde, le
+/// client répondrait au défi DES ou enverrait `ClientInit`. Le serveur ne doit
+/// avoir reçu que les douze octets de la version.
+#[tokio::test]
+async fn le_clair_refuse_s_arrete_avant_le_choix_de_securite() {
+    let mut vnc_auth = VERSION.to_vec();
+    vnc_auth.extend_from_slice(&[1, 2]); // un seul type : VncAuth
+    vnc_auth.extend_from_slice(&[0x5a; 16]); // défi VncAuth
+    vnc_auth.extend_from_slice(&0u32.to_be_bytes()); // AuthResult : ok
+    vnc_auth.extend_from_slice(&script_sans_auth(4, 4)[VERSION.len() + 2 + 4..]);
+    for script in [vnc_auth, script_sans_auth(4, 4)] {
+        let (flux, ecoute) = serveur_qui_ecoute(script);
+        let issue = VncConnector::new(flux)
+            .set_auth_method(async { Ok("secret".to_owned()) })
+            .refuser_clair(true)
+            .add_encoding(VncEncoding::Raw)
+            .set_pixel_format(PixelFormat::rgba())
+            .build()
+            .unwrap()
+            .try_start()
+            .await;
+        assert!(
+            matches!(issue, Err(crate::VncError::ClairRefuse)),
+            "une session en clair interdite a été poursuivie"
+        );
+        let recu = ecoute.await.unwrap();
+        assert_eq!(
+            recu.len(),
+            VERSION.len(),
+            "le client a envoyé plus que sa version ({recu:?})"
+        );
+    }
+}
+
+/// RFB 3.3 : le serveur impose le type de sécurité, VeNCrypt n'existe pas.
+/// `refuser_clair` y vaut aussi : ni réponse au défi ni `ClientInit`.
+#[tokio::test]
+async fn le_clair_refuse_vaut_aussi_en_rfb_3_3() {
+    let mut s = b"RFB 003.003\n".to_vec();
+    s.extend_from_slice(&2u32.to_be_bytes()); // type imposé : VncAuth
+    s.extend_from_slice(&[0x5a; 16]); // défi VncAuth
+    s.extend_from_slice(&0u32.to_be_bytes()); // AuthResult : ok
+    let (flux, ecoute) = serveur_qui_ecoute(s);
+    let issue = VncConnector::new(flux)
+        .set_auth_method(async { Ok("secret".to_owned()) })
+        .set_tls_upgrader(upgrader_identite())
+        .refuser_clair(true)
+        .add_encoding(VncEncoding::Raw)
+        .set_pixel_format(PixelFormat::rgba())
+        .build()
+        .unwrap()
+        .try_start()
+        .await;
+    assert!(matches!(issue, Err(crate::VncError::ClairRefuse)));
+    assert_eq!(ecoute.await.unwrap().len(), VERSION.len());
+}
+
 /// La longueur du nom du bureau (ServerInit, name-length en u32) doit être
 /// bornée AVANT toute allocation, comme le texte du presse-papiers : allouée
 /// telle quelle, une annonce de 0xFFFFFFFF réclame 4 Gio avant de lire un octet
@@ -618,6 +677,37 @@ async fn vencrypt_x509vnc_repond_au_defi_et_se_connecte() {
         .try_start()
         .await
         .expect("VeNCrypt X509Vnc doit aboutir")
+        .finish()
+        .expect("le client doit être connecté");
+}
+
+/// `refuser_clair` n'interdit que le clair : un serveur qui offre VeNCrypt
+/// X.509 à côté de l'authentification classique est joint sous TLS, comme
+/// sans la garde.
+#[tokio::test]
+async fn le_clair_refuse_laisse_passer_vencrypt_x509() {
+    let mut s = VERSION.to_vec();
+    s.extend_from_slice(&[2, 2, 19]); // VncAuth et VeNCrypt
+    s.extend_from_slice(&[0, 2]); // version 0.2
+    s.push(0); // ack de version
+    s.push(1); // un sous-type
+    s.extend_from_slice(&261u32.to_be_bytes()); // X509Vnc
+    s.push(1); // ack du sous-type choisi
+    s.extend_from_slice(&[0x5a; 16]); // défi
+    s.extend_from_slice(&0u32.to_be_bytes()); // AuthResult : ok
+    s.extend_from_slice(&server_init_4x4());
+    let flux = serveur(&s).await;
+    VncConnector::new(flux)
+        .set_auth_method(async { Ok("secret".to_owned()) })
+        .set_tls_upgrader(upgrader_identite())
+        .refuser_clair(true)
+        .add_encoding(VncEncoding::Raw)
+        .set_pixel_format(PixelFormat::rgba())
+        .build()
+        .unwrap()
+        .try_start()
+        .await
+        .expect("VeNCrypt X.509 doit aboutir malgré le refus du clair")
         .finish()
         .expect("le client doit être connecté");
 }

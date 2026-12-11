@@ -1,4 +1,5 @@
-// Barre d'état de sécurité d'une session SSH.
+// Barre d'état de sécurité d'une session SSH, et d'un bureau VNC ouvert sans
+// chiffrement.
 //
 // Le premier contact (clé apprise sans comparaison à une référence) est le
 // moment le plus fragile d'une connexion et ne doit pas passer pour une
@@ -37,6 +38,29 @@ function bouclier(): SVGElement {
   trait.setAttribute("d", "M12 3 19 6v6c0 5-3 8-7 9-4-1-7-4-7-9V6Z");
   svg.append(trait);
   return svg;
+}
+
+/** Bureaux VNC dont la session est ouverte sans chiffrement, par id
+ *  d'onglet. Dit par le processus de bureau distant (trame [26]), jamais
+ *  déduit de la fiche ; retiré dès que la session n'est plus en direct. */
+const bureauxEnClair = new Set<number>();
+
+/** Note qu'un bureau est (ou n'est plus) en session VNC non chiffrée. La
+ *  barre suit au prochain `majBarreSecurite`. */
+export function noterBureauEnClair(id: number, enClair: boolean): void {
+  if (enClair) bureauxEnClair.add(id);
+  else bureauxEnClair.delete(id);
+}
+
+/** La barre d'un bureau VNC non chiffré : ce qui circule en clair, et la
+ *  voie recommandée. Elle reste tant que la session vit. */
+export function rendreBarreVncClair(barre: HTMLElement): void {
+  barre.hidden = false;
+  barre.classList.remove("premier-contact", "deplie");
+  barre.classList.add("non-chiffre");
+  const verdict = morceau("bs-cle", t("vnc-clair-barre"), t("vnc-clair-marque"));
+  verdict.prepend(bouclier());
+  barre.replaceChildren(verdict, morceau("bs-detail", t("vnc-clair-barre-detail"), t("vnc-clair-barre-detail")));
 }
 
 /** Barre dépliée : un choix de l'utilisateur, gardé d'un onglet à l'autre. */
@@ -82,6 +106,7 @@ function morceau(classe: string, texte: string, titre?: string): HTMLElement {
  * lignes, sous les yeux de l'utilisateur.
  */
 export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void {
+  barre.classList.remove("non-chiffre");
   if (!s || s.serie) {
     barre.hidden = true;
     barre.replaceChildren();
@@ -143,6 +168,10 @@ export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void
 export function majBarreSecurite(): void {
   const barre = document.getElementById("barre-securite");
   if (!barre) return;
+  if (state.active !== null && bureauxEnClair.has(state.active)) {
+    rendreBarreVncClair(barre);
+    return;
+  }
   const s = state.active === null ? null : (state.sessions.get(state.active) ?? null);
   rendreBarreSecurite(barre, s);
 }

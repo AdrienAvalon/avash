@@ -126,14 +126,43 @@ répondent.
     sous-types TLS anonymes (sans certificat) ne prouvent pas à qui l'on parle.
     Un serveur qui n'offre sous VeNCrypt que du TLS anonyme, à côté de
     l'authentification VNC classique (réglage par défaut de TigerVNC), est
-    joint par cette dernière, en clair, comme s'il n'annonçait pas VeNCrypt ;
-    un serveur déjà épinglé sous TLS n'est jamais rétrogradé ainsi.
-  - **Exception assumée : le RFB classique**, sans VeNCrypt, ne chiffre rien et
-    n'a rien à épingler ; le mot de passe y est protégé par un DES à 56 bits
-    qui ne résiste à personne, et l'image passe en clair. Avash le dit dans le
-    formulaire : hors d'un réseau que vous contrôlez, ouvrez un tunnel SSH
-    (`Tunnels`) vers le port du serveur et connectez le bureau VNC sur
-    `127.0.0.1`.
+    traité comme s'il n'annonçait pas VeNCrypt : il ne chiffre rien, et relève
+    de l'exception ci-dessous. Un serveur déjà épinglé sous TLS n'est jamais
+    rétrogradé, accord ou non.
+  - **Exception assumée, sous accord explicite : le RFB classique**, sans
+    VeNCrypt avec certificat, ne chiffre rien et n'a rien à épingler ; le mot
+    de passe y est protégé par un DES à 56 bits qui ne résiste à personne, et
+    l'image, les frappes et le presse-papiers passent en clair.
+    - *Refus par défaut.* Le processus de bureau distant refuse une telle
+      session avant d'avoir choisi un type de sécurité : ni réponse au défi
+      DES ni `ClientInit` ne partent. Il remonte un marqueur
+      (`[AVASH_VNC_CLAIR]`), et la question se pose dans une **boîte native**,
+      par le même mécanisme que la sécurité RDP standard (voir plus bas) : la
+      page peut demander la boîte, pas y répondre, `rdp_open` n'accepte aucune
+      option de la page pour ce mode, et l'accord reste dans le processus
+      natif (par « hôte:port », deux minutes, une seule ouverture). Seul un
+      clic sur « Se connecter en clair » consent. La boîte dit ce qui circule
+      en clair et recommande le tunnel SSH.
+    - *Accord retenu par bureau, retirable.* Pour un bureau enregistré, une
+      seconde boîte propose « Toujours pour ce bureau » ; l'accord ne
+      s'inscrit dans la fiche (`vnc_clair: true` dans `rdp.yaml`) qu'une fois
+      la session effectivement ouverte en clair, sur l'annonce du processus,
+      et il tombe si l'hôte, le port ou le protocole de la fiche change. Une
+      case de la fiche le retire ; aucune commande ne le donne. Il n'est lié
+      à aucune clé, faute de clé : il vaut pour qui répond à cette adresse.
+    - *La boucle locale est exemptée.* Un tunnel SSH (`Tunnels`) vers le port
+      du serveur, puis un bureau VNC sur `127.0.0.1`, reste la voie
+      recommandée : Avash n'y demande rien et n'y marque rien. L'exemption
+      se décide dans le processus de bureau distant, sur l'adresse du pair de
+      la connexion TCP établie (`127.0.0.0/8`, `::1`), jamais sur le nom
+      saisi : `localhost` vaut par ce qu'il résout. Avash ne sait pas ce qui
+      écoute sur ce port local : un relais qui ne chiffrerait pas ne serait
+      pas vu.
+    - *La marque reste.* Tant qu'une session VNC en clair vit hors de la
+      boucle locale, l'onglet porte « CLAIR » et la barre de sécurité le dit.
+      C'est le processus qui l'annonce (message `26`), d'après le transport
+      réellement monté : un serveur joint sous VeNCrypt malgré un accord
+      mémorisé ne porte aucune marque.
 - **Un serveur malveillant, compromis ou simplement défaillant.** Une fois la
   session établie, tout ce qu'il envoie est traité comme une entrée non fiable :
   tailles bornées, rectangles rognés, décodeurs graphiques exercés par fuzzing à

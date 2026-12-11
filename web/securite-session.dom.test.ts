@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeAll } from "vitest";
 
 vi.mock("./main", () => ({ renderHosts: vi.fn() }));
 
-import { rendreBarreSecurite, type SecuriteSession } from "./securite-session";
+import { rendreBarreSecurite, rendreBarreVncClair, type SecuriteSession } from "./securite-session";
 import type { Session } from "./etat";
 import { setLangue } from "./i18n";
 
@@ -115,6 +115,25 @@ describe("barre d'état de sécurité", () => {
     // Vivante mais sans état relevé (le cœur n'a pas répondu) : pas d'invention.
     rendreBarreSecurite(b, session({ securite: null }));
     expect(b.querySelector(".bs-cle")).toBeNull();
+  });
+
+  it("dit_qu_un_bureau_vnc_est_ouvert_sans_chiffrement_puis_l_oublie", () => {
+    const b = barre();
+    rendreBarreVncClair(b);
+    expect(b.hidden).toBe(false);
+    expect(b.classList.contains("non-chiffre")).toBe(true);
+    expect(b.querySelector(".bs-cle")!.textContent).toBe("Session VNC non chiffrée");
+    expect(b.querySelector<HTMLElement>(".bs-cle")!.title).toContain("DES faible");
+    expect(b.textContent).toContain("presse-papiers");
+    expect(b.textContent).toContain("tunnel SSH, puis 127.0.0.1");
+    // L'onglet suivant (session SSH, ou rien) ne garde pas l'alerte.
+    rendreBarreSecurite(b, session({ securite: etabli }));
+    expect(b.classList.contains("non-chiffre")).toBe(false);
+    expect(b.textContent).not.toContain("VNC");
+    rendreBarreVncClair(b);
+    rendreBarreSecurite(b, null);
+    expect(b.hidden).toBe(true);
+    expect(b.classList.contains("non-chiffre")).toBe(false);
   });
 
   it("n_interprete_pas_en_html_ce_qui_vient_du_serveur", () => {

@@ -475,6 +475,13 @@ fermeture, puis reprend l'authentification classique. Le montage lui-même
 contre TigerVNC et contre le serveur de test, dont `src/vencrypt.rs` joue le
 terminateur TLS.
 
+**Un refus, le clair.** `VncConnector::refuser_clair(true)` interdit toute
+session qui ne passe pas par VeNCrypt : la bibliothèque rend `VncError::ClairRefuse`
+après avoir lu la liste des types de sécurité et avant d'en choisir un, donc
+avant la réponse au défi DES et avant `ClientInit` (RFB 3.3 compris, où le
+serveur impose le type). Le sidecar le pose quand l'utilisateur n'a pas
+accordé le VNC en clair et que le serveur n'est pas sur la boucle locale.
+
 ## `ironrdp-rdpdr` : la liste de périphériques part même vide
 
 Copie de `ironrdp-rdpdr` 0.7.0 (redirection de périphériques, MS-RDPEFS), qui
