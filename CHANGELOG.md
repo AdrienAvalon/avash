@@ -7,6 +7,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **VNC : un serveur TigerVNC en réglage par défaut est joignable.**
+  Il annonce l'authentification VNC classique et VeNCrypt en TLS anonyme ;
+  Avash choisissait VeNCrypt puis refusait la connexion, faute de certificat.
+  Il se replie désormais sur l'authentification classique, en clair, comme
+  pour un serveur sans VeNCrypt. Un serveur déjà connu sous TLS avec
+  certificat n'est jamais rétrogradé.
+
 ## [0.21.2] - 2026-12-10
 
 ### Ajouté

@@ -89,7 +89,9 @@ where
                     }
 
                     if prend_vencrypt {
-                        return vencrypt(connector).await;
+                        let clair_offert = security_types.contains(&SecurityType::None)
+                            || security_types.contains(&SecurityType::VncAuth);
+                        return vencrypt(connector, clair_offert).await;
                     }
 
                     if security_types.contains(&SecurityType::None) {
@@ -203,7 +205,10 @@ where
 /// l'appelant, puis le défi VNC (X509Vnc) ou le seul résultat (X509None).
 ///
 /// Ce que le serveur annonce est lu tel quel, borné : au plus 32 sous-types.
-async fn vencrypt<S, F>(connector: VncConnector<S, F>) -> Result<VncState<S, F>, VncError>
+async fn vencrypt<S, F>(
+    connector: VncConnector<S, F>,
+    clair_offert: bool,
+) -> Result<VncState<S, F>, VncError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
     F: Future<Output = Result<String, VncError>> + Send + Sync + 'static,
@@ -252,12 +257,7 @@ where
     } else if sous_types.contains(&VENCRYPT_X509_NONE) {
         VENCRYPT_X509_NONE
     } else {
-        return Err(VncError::General(
-            "Le serveur VeNCrypt ne propose aucun sous-type X.509 : les sous-types \
-             TLS anonymes (sans certificat) ne prouvent pas à qui l'on parle, et ce \
-             client ne les accepte pas."
-                .to_owned(),
-        ));
+        return Err(VncError::VeNCryptSansX509 { clair_offert });
     };
     stream.write_all(&choisi.to_be_bytes()).await?;
     if stream.read_u8().await? != 1 {

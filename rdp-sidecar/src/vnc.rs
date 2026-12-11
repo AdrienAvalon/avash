@@ -189,6 +189,11 @@ fn message(e: vnc::VncError) -> anyhow::Error {
         vnc::VncError::NoPassword => {
             anyhow::anyhow!("Le serveur VNC demande un mot de passe, et aucun n'a été donné.")
         }
+        vnc::VncError::VeNCryptSansX509 { .. } => anyhow::anyhow!(
+            "Le serveur ne propose sous VeNCrypt que du TLS anonyme (sans certificat), que ce \
+             client ne parle pas. Autorisez VeNCrypt avec certificat (X.509) ou \
+             l'authentification VNC classique, ou passez par un tunnel SSH."
+        ),
         vnc::VncError::General(m) if m.contains("has not been implemented") => anyhow::anyhow!(
             "Le serveur n'accepte que des authentifications que ce client ne parle pas \
              (TLS anonyme, RSA-AES). Autorisez VeNCrypt avec certificat (X.509) ou \
@@ -277,7 +282,8 @@ fn presse_papiers_vers_serveur(
     }
 }
 
-pub async fn executer(args: &Args) -> Result<()> {
+/// La connexion TCP au serveur, bornée dans le temps.
+async fn ouvrir_tcp(args: &Args) -> Result<TcpStream> {
     let tcp = tokio::time::timeout(
         DELAI_CONNEXION,
         TcpStream::connect((args.host.as_str(), args.port)),
@@ -291,24 +297,37 @@ pub async fn executer(args: &Args) -> Result<()> {
     })?
     .with_context(|| format!("connexion à {}:{}", args.host, args.port))?;
     tcp.set_nodelay(true).ok();
+    Ok(tcp)
+}
+
+/// Faut-il retenter sans VeNCrypt ? Oui quand le serveur n'y propose que du
+/// TLS anonyme, qu'il offrait aussi un type RFB classique, et qu'aucune
+/// session TLS ne l'a épinglé : c'est le serveur que l'on accepterait en
+/// clair s'il n'annonçait pas VeNCrypt. Un serveur épinglé n'est jamais
+/// rétrogradé.
+fn repli_en_clair(e: &vnc::VncError, exige_tls: bool) -> bool {
+    !exige_tls && matches!(e, vnc::VncError::VeNCryptSansX509 { clair_offert: true })
+}
+
+/// La poignée de main RFB sur une connexion neuve. `avec_tls` pose le monteur
+/// VeNCrypt ; sans lui, le client ne choisit que les types RFB classiques.
+async fn poignee_de_main(
+    args: &Args,
+    avec_tls: bool,
+    exige_tls: bool,
+) -> Result<std::result::Result<vnc::VncClient, vnc::VncError>> {
+    let tcp = ouvrir_tcp(args).await?;
     let pass = args.pass.clone();
-    // VeNCrypt : si le serveur l'offre, le flux passe sous TLS et le
-    // certificat est épinglé (vnc_tls) ; sinon, l'authentification VNC
-    // classique, en clair.
-    let monteur = crate::vnc_tls::monteur(&args.host, args.port);
-    // Modèle HSTS : si une session VeNCrypt a déjà épinglé ce serveur (une ligne
-    // `vnc:<hôte>:<port>` existe), on exige TLS et l'on refuse toute
-    // rétrogradation en RFB clair : un interposeur ne peut pas contourner
-    // l'épinglage en retirant VeNCrypt de la liste.
     let cle_tls = format!("vnc:{}:{}", args.host, args.port);
-    // Fichier de confiance illisible : on refuse plutôt que de croire à l'absence
-    // d'épinglage (qui rétrograderait vers du RFB clair). Voir `empreinte_memorisee`.
-    let exige_tls = crate::empreintes::empreinte_memorisee(&cle_tls)
-        .context("fichier de confiance illisible, connexion refusée")?
-        .is_some();
-    let client = tokio::time::timeout(DELAI_CONNEXION, async move {
-        VncConnector::new(crate::vnc_tls::MaybeTls::Clair(tcp))
-            .set_tls_upgrader(monteur)
+    let mut connecteur = VncConnector::new(crate::vnc_tls::MaybeTls::Clair(tcp));
+    if avec_tls {
+        // VeNCrypt : si le serveur l'offre, le flux passe sous TLS et le
+        // certificat est épinglé (vnc_tls) ; sinon, l'authentification VNC
+        // classique, en clair.
+        connecteur = connecteur.set_tls_upgrader(crate::vnc_tls::monteur(&args.host, args.port));
+    }
+    tokio::time::timeout(DELAI_CONNEXION, async move {
+        connecteur
             .exiger_tls(exige_tls.then_some(cle_tls))
             .set_auth_method(async move { Ok(pass) })
             // L'ordre est une préférence annoncée au serveur : ZRLE d'abord
@@ -334,8 +353,35 @@ pub async fn executer(args: &Args) -> Result<()> {
             "La poignée de main VNC n'a pas abouti en {} s.",
             DELAI_CONNEXION.as_secs()
         )
-    })?
-    .map_err(message)?;
+    })
+}
+
+/// VeNCrypt d'abord ; sur un serveur qui n'y propose que du TLS anonyme, une
+/// seconde connexion sans VeNCrypt quand `repli_en_clair` l'admet. Le
+/// protocole ne revient pas sur le choix de VeNCrypt : le repli passe par une
+/// connexion neuve.
+async fn connecter(
+    args: &Args,
+    exige_tls: bool,
+) -> Result<std::result::Result<vnc::VncClient, vnc::VncError>> {
+    match poignee_de_main(args, true, exige_tls).await? {
+        Err(e) if repli_en_clair(&e, exige_tls) => poignee_de_main(args, false, false).await,
+        issue => Ok(issue),
+    }
+}
+
+pub async fn executer(args: &Args) -> Result<()> {
+    // Modèle HSTS : si une session VeNCrypt a déjà épinglé ce serveur (une ligne
+    // `vnc:<hôte>:<port>` existe), on exige TLS et l'on refuse toute
+    // rétrogradation en RFB clair : un interposeur ne peut pas contourner
+    // l'épinglage en retirant VeNCrypt de la liste.
+    let cle_tls = format!("vnc:{}:{}", args.host, args.port);
+    // Fichier de confiance illisible : on refuse plutôt que de croire à l'absence
+    // d'épinglage (qui rétrograderait vers du RFB clair). Voir `empreinte_memorisee`.
+    let exige_tls = crate::empreintes::empreinte_memorisee(&cle_tls)
+        .context("fichier de confiance illisible, connexion refusée")?
+        .is_some();
+    let client = connecter(args, exige_tls).await?.map_err(message)?;
     let mut evenements = client
         .take_events()
         .await
@@ -849,5 +895,83 @@ mod tests_presse_papiers {
         assert_eq!(presse_papiers_vers_serveur(&mut memoire, &[22], true), None);
         let mut memoire = Some("a".repeat(super::TEXTE_VERS_SERVEUR_MAX));
         assert!(presse_papiers_vers_serveur(&mut memoire, &[22], true).is_some());
+    }
+}
+
+#[cfg(test)]
+mod tests_repli_tls_anonyme {
+    use super::connecter;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    /// TigerVNC par défaut : VncAuth (2) à côté de VeNCrypt (19), et sous
+    /// VeNCrypt le seul TLSVnc (258), anonyme. Le serveur note le type de
+    /// sécurité que le client choisit à chaque connexion, refuse le mot de
+    /// passe à celle qui prend VncAuth, et rend la liste des choix.
+    async fn serveur_tigervnc_par_defaut() -> (String, tokio::task::JoinHandle<Vec<u8>>) {
+        let ecoute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = ecoute.local_addr().unwrap().port().to_string();
+        let tache = tokio::spawn(async move {
+            let mut choix = Vec::new();
+            while let Ok(Ok((mut flux, _))) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), ecoute.accept()).await
+            {
+                let mut version = [0u8; 12];
+                flux.write_all(b"RFB 003.008\n").await.unwrap();
+                flux.read_exact(&mut version).await.unwrap();
+                flux.write_all(&[2, 2, 19]).await.unwrap();
+                let pris = flux.read_u8().await.unwrap();
+                choix.push(pris);
+                if pris == 19 {
+                    let mut v = [0u8; 2];
+                    flux.write_all(&[0, 2]).await.unwrap();
+                    flux.read_exact(&mut v).await.unwrap();
+                    flux.write_all(&[0, 1]).await.unwrap();
+                    flux.write_all(&258u32.to_be_bytes()).await.unwrap();
+                    // Le client raccroche : il ne parle pas le TLS anonyme.
+                    let _ = flux.read_u8().await;
+                } else {
+                    let mut reponse = [0u8; 16];
+                    flux.write_all(&[7u8; 16]).await.unwrap();
+                    flux.read_exact(&mut reponse).await.unwrap();
+                    // Résultat de sécurité : échec, sans raison.
+                    flux.write_all(&[0, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
+                }
+            }
+            choix
+        });
+        (port, tache)
+    }
+
+    fn arguments(port: &str) -> crate::args::Args {
+        crate::args::parse_args_de(&["--vnc", "--host", "127.0.0.1", "--port", port], "secret")
+            .unwrap()
+    }
+
+    /// Le serveur que l'on accepterait en clair s'il n'annonçait pas VeNCrypt
+    /// ne doit pas être refusé parce qu'il l'annonce : après le constat du TLS
+    /// anonyme, une seconde connexion prend l'authentification VNC classique.
+    #[tokio::test]
+    async fn un_serveur_a_tls_anonyme_est_repris_par_l_authentification_classique() {
+        let (port, tache) = serveur_tigervnc_par_defaut().await;
+        let issue = connecter(&arguments(&port), false).await.unwrap();
+        assert!(
+            matches!(issue, Err(vnc::VncError::WrongPassword)),
+            "la seconde connexion doit aller jusqu'au verdict du mot de passe"
+        );
+        assert_eq!(tache.await.unwrap(), [19, 2]);
+    }
+
+    /// Un serveur épinglé sous TLS n'est jamais rétrogradé : pas de seconde
+    /// connexion, et l'erreur reste celle du TLS anonyme.
+    #[tokio::test]
+    async fn un_serveur_epingle_n_est_pas_repris_en_clair() {
+        let (port, tache) = serveur_tigervnc_par_defaut().await;
+        let issue = connecter(&arguments(&port), true).await.unwrap();
+        assert!(matches!(
+            issue,
+            Err(vnc::VncError::VeNCryptSansX509 { clair_offert: true })
+        ));
+        assert_eq!(tache.await.unwrap(), [19]);
     }
 }

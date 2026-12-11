@@ -25,6 +25,17 @@ pub enum VncError {
     IoError(#[from] std::io::Error),
     #[error("VNC Error with message: {0}")]
     General(String),
+    /// VeNCrypt choisi, mais le serveur n'y propose que du TLS anonyme
+    /// (portage avash). `clair_offert` dit si la liste des types de sécurité
+    /// portait aussi un type RFB classique : l'appelant peut alors se
+    /// reconnecter sans VeNCrypt, le protocole ne permettant pas de revenir
+    /// en arrière sur la même connexion.
+    #[error(
+        "Le serveur VeNCrypt ne propose aucun sous-type X.509 : les sous-types \
+         TLS anonymes (sans certificat) ne prouvent pas à qui l'on parle, et ce \
+         client ne les accepte pas."
+    )]
+    VeNCryptSansX509 { clair_offert: bool },
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for VncError {

@@ -466,7 +466,9 @@ None et VncAuth, donc tout passait en clair. `VncConnector::set_tls_upgrader`
 reçoit une fermeture qui monte TLS sur le flux ; quand le serveur annonce le
 type 19 (VeNCrypt), `connector::vencrypt` négocie la version 0.2, choisit
 X509Vnc (261) sinon X509None (260), refuse les sous-types TLS anonymes (qui
-ne présentent aucun certificat, donc rien à épingler), remonte le flux par la
+ne présentent aucun certificat, donc rien à épingler) par une erreur typée,
+`VncError::VeNCryptSansX509`, qui dit si un type RFB classique était offert
+(le sidecar se reconnecte alors sans VeNCrypt), remonte le flux par la
 fermeture, puis reprend l'authentification classique. Le montage lui-même
 (rustls, épinglage TOFU sous `vnc:<hôte>:<port>`) reste dans le sidecar,
 `src/vnc_tls.rs` : le paquet ne dépend d'aucune bibliothèque TLS. Testé

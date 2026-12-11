@@ -570,6 +570,32 @@ async fn vencrypt_refuse_les_sous_types_tls_anonymes() {
         e.to_string().contains("X.509"),
         "l'erreur doit nommer X.509 et le refus des sous-types anonymes : {e}"
     );
+    assert!(
+        matches!(e, crate::VncError::VeNCryptSansX509 { clair_offert: false }),
+        "aucun type RFB classique n'était offert : rien vers quoi se replier ({e:?})"
+    );
+}
+
+/// TigerVNC par défaut : VncAuth à côté de VeNCrypt en TLS anonyme. L'erreur
+/// dit qu'un type RFB classique était offert, pour que l'appelant se
+/// reconnecte sans VeNCrypt au lieu de refuser un serveur qu'il accepterait
+/// s'il ne proposait pas TLS.
+#[tokio::test]
+async fn vencrypt_anonyme_a_cote_de_vnc_auth_signale_le_repli_possible() {
+    let mut s = VERSION.to_vec();
+    s.extend_from_slice(&[2, 2, 19]); // VncAuth (2) et VeNCrypt (19)
+    s.extend_from_slice(&[0, 2]); // version VeNCrypt 0.2
+    s.push(0); // ack de version : ok
+    s.push(1); // un sous-type
+    s.extend_from_slice(&258u32.to_be_bytes()); // TLSVnc (anonyme)
+    let flux = serveur(&s).await;
+    let Err(e) = connecteur_avec_tls(flux).try_start().await else {
+        panic!("un sous-type TLS anonyme a été accepté")
+    };
+    assert!(
+        matches!(e, crate::VncError::VeNCryptSansX509 { clair_offert: true }),
+        "VncAuth était offert : l'erreur doit le dire ({e:?})"
+    );
 }
 
 /// Sous-type X509Vnc (261) : après le passage TLS, le client répond au défi

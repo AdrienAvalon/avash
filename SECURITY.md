@@ -124,6 +124,10 @@ répondent.
     refus explicite avec les deux empreintes si elle change, avant que le mot
     de passe ne parte. Seuls les sous-types X.509 sont acceptés : les
     sous-types TLS anonymes (sans certificat) ne prouvent pas à qui l'on parle.
+    Un serveur qui n'offre sous VeNCrypt que du TLS anonyme, à côté de
+    l'authentification VNC classique (réglage par défaut de TigerVNC), est
+    joint par cette dernière, en clair, comme s'il n'annonçait pas VeNCrypt ;
+    un serveur déjà épinglé sous TLS n'est jamais rétrogradé ainsi.
   - **Exception assumée : le RFB classique**, sans VeNCrypt, ne chiffre rien et
     n'a rien à épingler ; le mot de passe y est protégé par un DES à 56 bits
     qui ne résiste à personne, et l'image passe en clair. Avash le dit dans le
