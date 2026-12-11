@@ -1,6 +1,6 @@
 pkgbase = avash
 	pkgdesc = Gestionnaire de connexions à distance (SSH, RDP, VNC, SFTP, série) ouvert, sûr et rapide
-	pkgver = 0.21.1
+	pkgver = 0.21.2
 	pkgrel = 1
 	url = https://github.com/AdrienAvalon/avash
 	arch = x86_64
@@ -18,7 +18,7 @@ pkgbase = avash
 	optdepends = kwallet: trousseau des mots de passe (Secret Service)
 	optdepends = putty: conversion des clés .ppk lors de l import PuTTY
 	options = !lto
-	source = avash-0.21.1.tar.gz::https://github.com/AdrienAvalon/avash/archive/refs/tags/v0.21.1.tar.gz
-	sha256sums = 772ce84ee0804628242ea3eba4157d10ec78b01d1cafb5a9835f3432704203a5
+	source = avash-0.21.2.tar.gz::https://github.com/AdrienAvalon/avash/archive/refs/tags/v0.21.2.tar.gz
+	sha256sums = c325fb2de95f76898adf48d1d111615e932a8a296fcfe603613566a73a6ade7a
 
 pkgname = avash
