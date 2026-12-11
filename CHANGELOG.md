@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.21.3] - 2026-12-11
+
 ### Corrigé
 
 - **Bureau en sécurité RDP standard : l'avis ne s'intitule plus « Échec ».**
@@ -176,7 +178,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.21.2...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.21.3...HEAD
+[0.21.3]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.3
 [0.21.2]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.2
 [0.21.1]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.1
 [0.21.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.0

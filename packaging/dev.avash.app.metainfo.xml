@@ -75,6 +75,7 @@
   <!-- Le bloc <releases> reçoit une entrée par version publiée (RELEASE.md,
        étape 1). -->
   <releases>
+    <release version="0.21.3" date="2026-12-11"/>
     <release version="0.21.2" date="2026-12-10"/>
     <release version="0.21.1" date="2026-12-09"/>
     <release version="0.21.0" date="2026-12-09"/>
