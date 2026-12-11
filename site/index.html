@@ -88,7 +88,7 @@
           <ul class="liste">
             <li><strong>SSH.</strong> Terminal complet (xterm.js), onglets, <code>ProxyJump</code> en chaîne, agent, clés générées et déployées depuis l'application.</li>
             <li><strong>RDP.</strong> Bureaux Windows, xrdp et GNOME Remote Desktop intégrés (IronRDP), redimensionnement natif, presse-papiers partagé sur demande, fichiers copiés-collés dans les deux sens, un dossier local servi comme lecteur sur le distant, son du distant.</li>
-            <li><strong>VNC.</strong> Les bureaux VNC dans la même fenêtre, par le même processus que le RDP ; chiffrés par VeNCrypt quand le serveur l'offre, certificat épinglé au premier contact.</li>
+            <li><strong>VNC.</strong> Les bureaux VNC dans la même fenêtre, par le même processus que le RDP ; chiffrés par VeNCrypt quand le serveur l'offre, certificat épinglé au premier contact ; sans chiffrement, seulement sur accord explicite.</li>
             <li><strong>SFTP.</strong> Un panneau de fichiers sur la session du terminal : dossiers entiers, reprise d'un transfert coupé, file avec vitesse, copie d'un hôte à l'autre sans passer par votre disque.</li>
             <li><strong>Série.</strong> La console d'un commutateur, d'un routeur ou d'une carte dans un onglet, ports série de la machine détectés.</li>
             <li><strong>Tunnels.</strong> Locaux, distants et SOCKS, avec leur état en direct.</li>
@@ -123,7 +123,7 @@
       <div class="conteneur">
         <h2>Qualité</h2>
         <div class="chiffres">
-          <div class="chiffre"><b>3352</b><span>tests, du cœur Rust à l'application réelle</span></div>
+          <div class="chiffre"><b>3362</b><span>tests, du cœur Rust à l'application réelle</span></div>
           <div class="chiffre"><b>7</b><span>workflows d'une chaîne GitHub Actions</span></div>
           <div class="chiffre"><b>3</b><span>systèmes construits et testés</span></div>
           <div class="chiffre"><b>22</b><span>cibles de fuzzing</span></div>
@@ -182,8 +182,8 @@ gh attestation verify Avash_x.y.z_amd64.AppImage --repo AdrienAvalon/avash --sig
         <div class="deux">
           <ol class="liste">
             <li>Vos hôtes de <code>~/.ssh/config</code> sont déjà dans la barre latérale ; double-clic pour ouvrir un terminal, <kbd>Ctrl</kbd>+<kbd>B</kbd> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>B</kbd> dans un terminal) pour le panneau de fichiers.</li>
-            <li><strong>Connexion directe</strong> pour un serveur SSH, un bureau RDP ou VNC, ou un port série qui n'y est pas encore ; cochez « enregistrer » et il y reste.</li>
-            <li><kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>K</kbd> dans un terminal) pour tout le reste : hôtes, tunnels, snippets, langue, santé des hôtes, enregistrements. Le mot de passe, une fois : il part dans le trousseau.</li>
+            <li><strong>Connexion directe</strong> pour un serveur SSH, un bureau RDP ou VNC, ou un port série qui n'y est pas encore ; cochez « enregistrer » et un hôte SSH ou un bureau y reste.</li>
+            <li><kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>K</kbd> dans un terminal) pour tout le reste : hôtes, bureaux, langue, santé des hôtes, enregistrements, journal, diagnostic, paramètres. Le mot de passe, une fois : il part dans le trousseau.</li>
           </ol>
           <img src="captures/sftp.png" alt="Le panneau SFTP à côté du terminal : un dossier de sauvegardes, un transfert terminé dans la file" width="1280" height="800" loading="lazy">
         </div>

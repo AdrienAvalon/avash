@@ -32,7 +32,7 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 1700 Rust (837 cœur, 116 intégration, 359 interface, 355 processus RDP, 33 serveurs de test) · 674 dans les copies vendorisées d'IronRDP et vnc-rs · 868 front · 110 scénarios bout en bout dans 45 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors quatre familles (import PuTTY, régression visuelle, vraies touches, réouverture des onglets ; voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
+| Tests | 1703 Rust (838 cœur, 116 intégration, 359 interface, 355 processus RDP, 35 serveurs de test) · 674 dans les copies vendorisées d'IronRDP et vnc-rs · 875 front · 110 scénarios bout en bout dans 45 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
@@ -259,9 +259,9 @@ scénario bout en bout.
 Construit et testé à chaque poussée ; installeur NSIS et archive portable
 publiés à chaque version. La suite bout en bout, serveurs locaux compris (sshd
 d'OpenSSH Server, serveurs RDP et VNC de test), passe sous Windows à chaque
-poussée par le serveur WebDriver embarqué ; seuls l'import PuTTY, la régression
-visuelle, la réouverture des onglets et les vraies touches restent réservés à
-Linux. La console du processus RDP
+poussée par le serveur WebDriver embarqué ; l'import PuTTY, la régression
+visuelle, la réouverture des onglets, les vraies touches et quelques scénarios
+(port série, shells zsh et fish) restent réservés à Linux. La console du processus RDP
 est masquée (`CREATE_NO_WINDOW`) et le sidecar porte son suffixe `.exe`.
 
 ### À faire
@@ -330,8 +330,9 @@ protocole sans module payant ni outil d'appoint.
   que le RDP (client `vnc-rs` vendorisé et durci dans `rdp-sidecar/vendor/`),
   clavier en keysyms, presse-papiers, mot de passe au trousseau ; VeNCrypt
   (TLS, sous-types X.509, certificat épinglé). Le VNC sans VeNCrypt n'est
-  pas chiffré : le formulaire et `SECURITY.md` le disent, et recommandent un
-  tunnel SSH.
+  pas chiffré : hors de la boucle locale, la session est refusée sans accord
+  explicite, puis marquée sur l'onglet ; le formulaire et `SECURITY.md`
+  recommandent un tunnel SSH.
 - **Port série** : mode Série de la connexion directe (ports série de la
   machine proposés, vitesse), session dans un onglet de terminal.
 - **Fichiers par le presse-papiers RDP**, comme mstsc : fichiers copiés sur le

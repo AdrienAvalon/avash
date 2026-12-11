@@ -6,18 +6,18 @@ unitaires (juge d'accessibilité extérieur, rejeu d'enregistrements de sessions
 conformité RDP contre des serveurs xrdp en conteneur, banc de performance,
 couverture et mutations).
 
-**3352 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
+**3362 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
 Windows et macOS en jouent une partie (voir « Par plateforme » plus bas) :
 
 | Niveau | Nombre | En une phrase |
 |---|---|---|
-| Cœur (`crates/avash`) | 837 | parseurs, import, journaux, documents, secrets, tunnels |
+| Cœur (`crates/avash`) | 838 | parseurs, import, journaux, documents, secrets, tunnels |
 | Intégration | 116 | contre un vrai serveur SSH : authentification, PTY, SFTP, tunnels, rebonds |
 | Interface (`crates/avash-ui`) | 359 | commandes Tauri, journal des onglets, magasin de sessions |
 | Processus RDP | 355 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
-| Serveurs de test | 33 | serveur VNC (4), suspension de la mire RDP (1) et côté serveur RDPDR (`test-rdp-server/src/rdpdr/`, 28) |
+| Serveurs de test | 35 | serveur VNC (6), suspension de la mire RDP (1) et côté serveur RDPDR (`test-rdp-server/src/rdpdr/`, 28) |
 | Copies vendorisées d'IronRDP et vnc-rs | 674 | nos correctifs et les tests amont |
-| Interface web (Vitest) | 868 | logique pure et traductions |
+| Interface web (Vitest) | 875 | logique pure et traductions |
 | Bout en bout (WebdriverIO) | 110 | l'application réelle, connexions effectives, accessibilité |
 
 S'y ajoutent `clippy` en mode strict, **en profil debug et en profil release**,
@@ -33,8 +33,8 @@ conteneur comprise).
 **Par plateforme.** Sous Linux, tout ce qui précède. Sous Windows, les tests
 du cœur, de l'interface et du processus RDP, et la suite bout en bout
 serveurs locaux compris (sshd d'OpenSSH Server, serveurs RDP et VNC de test),
-hors import PuTTY, régression visuelle, vraies touches et réouverture des
-onglets. Sous macOS, les tests du cœur (serveur SSH en mémoire compris), de
+hors import PuTTY, régression visuelle, vraies touches, réouverture des
+onglets et quelques scénarios propres à Linux (liste dans `e2e/README.md`). Sous macOS, les tests du cœur (serveur SSH en mémoire compris), de
 l'interface et du processus RDP, et les scénarios bout en bout sans serveur
 local : aucune connexion SSH, RDP ou VNC effective n'y est jouée. Les tests
 du front, des copies vendorisées et des serveurs de test, la conformité xrdp et
@@ -175,7 +175,7 @@ les tests exercent réellement, sans bloquer les poussées : la couverture par
 `scripts/couverture.sh` (rapports HTML en artefact, résumé dans le journal du
 passage), puis `cargo-mutants`, qui altère le code un point à la fois et
 compte les mutants que les tests ne voient pas. La mutation tourne en quatre
-jobs, chacun sous sa propre limite de six heures : les modules de sécurité du
+jobs, chacun sous sa propre limite de cinq heures trente : les modules de sécurité du
 cœur (`ssh.rs`, `keys.rs`, `secrets.rs`, `lib.rs`), `sftp.rs` (noms d'entrées
 venus du serveur, borne des listages, reprise), `journal_commandes.rs`
 (masquage des secrets), et dans le processus RDP `disque.rs` (confinement du

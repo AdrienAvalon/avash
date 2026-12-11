@@ -127,12 +127,11 @@ La porte qualité complète est le script `check.sh` à la racine :
   CSS d'`index.html`, knip (fichiers jamais importés, exports jamais lus,
   dépendances jamais utilisées, que ni `tsc` ni ESLint ne voient),
   `tsc --noEmit`,
-  Vitest, `npm audit` sur le front et sur la suite bout en bout, puis le
-  build Vite ;
+  Vitest, `npm audit` sur le front et sur la suite bout en bout ;
 - les gardes de documentation, d'audit et d'IPC (`scripts/tests/`), que la
   chaîne GitHub ne joue pas toutes ;
-- au build release enfin : la construction du processus RDP **avant** celle
-  d'`avash-ui`, qui en dépend par `externalBin`.
+- en tout premier, avant la section Rust : le build Vite et la construction
+  du processus RDP, dont `avash-ui` dépend (`frontendDist`, `externalBin`).
 
 > **Tout crate ajouté hors de l'espace de travail doit être branché explicitement sur
 > les deux portes obligatoires** : `check.sh` et `.github/workflows/ci.yml`.
@@ -236,9 +235,9 @@ cd e2e; npm test
 
 La chaîne joue la suite à chaque poussée (job `e2e-windows`),
 serveurs locaux compris : le sshd est le service OpenSSH Server de
-l'exécuteur, les serveurs RDP et VNC de test sont construits sur place. Seuls
-l'import PuTTY, la régression visuelle, les vraies touches et la réouverture
-des onglets se sautent sur ce chemin. Le même chemin se force partout avec
+l'exécuteur, les serveurs RDP et VNC de test sont construits sur place. L'import PuTTY, la régression visuelle, les vraies touches, la réouverture
+des onglets et quelques scénarios propres à Linux se sautent sur ce chemin
+(liste dans `e2e/README.md`). Le même chemin se force partout avec
 `E2E_EMBARQUE=1` : c'est celui de macOS en chaîne (scénarios sans serveur,
 `E2E_NO_RDP=1`, aucun pilote), et le moyen de vérifier le harnais sous Linux
 avant de pousser : le serveur embarqué ne transmet pas tout au DOM
@@ -396,6 +395,10 @@ Une vulnérabilité se signale en privé, comme le décrit [SECURITY.md](SECURIT
   signature signerait. Garde : `scripts/tests/release-construit-sans-cache.sh` ;
   la publication refuse aussi tout binaire qui contient le serveur WebDriver
   embarqué (`scripts/verifier-sans-webdriver.sh`).
+- **Linux publié construit sur ubuntu-22.04**, la base la plus ancienne
+  annoncée : un binaire lie la glibc de son image.
+  `scripts/verifier-glibc.sh` refuse toute référence forte au-delà de
+  GLIBC_2.35 (garde : `scripts/tests/release-linux-base-glibc.sh`).
 - Publication : voir `RELEASE.md` (version dans `Cargo.toml` de l'espace de
   travail, `CHANGELOG.md` section `[Non publié]` → version datée, tag `vX.Y.Z`,
   workflow Release, `latest.json` signé).

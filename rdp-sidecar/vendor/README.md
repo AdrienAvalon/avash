@@ -6,7 +6,7 @@ Une retouche mécanique s'y ajoute, sans rapport avec les défauts : les
 `#[expect(lint)]` deviennent `#[allow(lint)]`. Hors de leur espace de travail
 d'origine, les lints attendus ne sont pas activés, l'attente devient « non
 satisfaite » et bruite chaque compilation. `diff -r` avec les
-versions de crates.io ne doit signaler que les fichiers nommés dans les sections du crate.
+versions de crates.io ne doit signaler que des fichiers des modules nommés dans les sections du crate.
 
 ## `ironrdp-session` : l'affichage part en biais sur xrdp
 
@@ -52,7 +52,9 @@ avec et sans.
 
 Ce n'est pas un correctif propre à Avash : c'est un défaut d'IronRDP qui touche
 tout client parlant à xrdp. Dès qu'une version publiée le corrige, supprimer ce
-répertoire et la section `[patch.crates-io]` de `rdp-sidecar/Cargo.toml`.
+répertoire et la section `[patch.crates-io]` de `rdp-sidecar/Cargo.toml`, ainsi
+que les chemins `vendor/` de `fuzz/Cargo.toml`, `fuzz/rdp/Cargo.toml` et
+`test-rdp-server/Cargo.toml`.
 
 
 ## `ironrdp-session` : un serveur hostile fait tomber le client
@@ -482,6 +484,11 @@ avant la réponse au défi DES et avant `ClientInit` (RFB 3.3 compris, où le
 serveur impose le type). Le sidecar le pose quand l'utilisateur n'a pas
 accordé le VNC en clair et que le serveur n'est pas sur la boucle locale.
 
+**Une exigence, TLS pour un serveur épinglé.** `VncConnector::exiger_tls`
+reçoit la ligne `vnc:<hôte>:<port>` d'un serveur déjà connu sous TLS : toute
+session qui ne passerait pas par VeNCrypt est alors refusée, et l'erreur nomme
+la ligne à retirer. Un serveur épinglé n'est jamais rétrogradé.
+
 ## `ironrdp-rdpdr` : la liste de périphériques part même vide
 
 Copie de `ironrdp-rdpdr` 0.7.0 (redirection de périphériques, MS-RDPEFS), qui
@@ -551,7 +558,8 @@ complet raisonnable qui passe, et la valeur du plafond.
 ### À retirer quand l'amont corrigera
 
 Défaut d'IronRDP, pas propre à Avash : dès qu'une version publiée borne le
-réassemblage, supprimer ce répertoire et sa ligne `[patch.crates-io]`.
+réassemblage, supprimer ce répertoire et sa ligne `[patch.crates-io]` (et son
+chemin dans `fuzz/rdp/Cargo.toml`).
 
 ## `ironrdp-graphics` : une composante hostile faisait déborder la conversion de couleurs
 

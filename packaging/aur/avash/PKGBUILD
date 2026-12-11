@@ -76,7 +76,7 @@ Exec=avash-ui
 Icon=avash
 Terminal=false
 Categories=Network;RemoteAccess;
-Keywords=ssh;rdp;sftp;terminal;bureau distant;remote desktop;
+Keywords=ssh;rdp;vnc;sftp;serial;série;terminal;bureau distant;remote desktop;
 StartupWMClass=avash-ui
 EOF
   # Les métadonnées AppStream ne sont installées que si l'archive les porte.

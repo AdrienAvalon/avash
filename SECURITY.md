@@ -241,7 +241,8 @@ répondent.
 - **Du contenu hostile arrivant dans le terminal ou le presse-papiers.** Un
   collage de plusieurs lignes est montré avant d'être envoyé ; la webview
   n'exécute que le code embarqué (`default-src 'self'`, pas de contenu distant),
-  et ne dispose que des commandes déclarées dans
+  et ne dispose que des commandes enregistrées dans
+  `crates/avash-ui/src/lib.rs` (`generate_handler!`) et des permissions de
   `crates/avash-ui/capabilities/default.json`. Des composants tiers embarqués
   (voir [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) s'exécutent dans un
   worker isolé : en JavaScript pur, sans WebAssembly, sous la même politique
@@ -319,9 +320,11 @@ elle n'a qu'une lecture possible (utilisateur sans `@` ni `:`, hôte sans
 `@`) ; une entrée ambiguë n'est jamais relue, et « oublier le mot de passe »
 retire les deux formes.
 
-**Limite connue** : sous Windows, le Gestionnaire d'identification peut comparer
-les noms de cible sans tenir compte de la casse ; `Root@srv` et `root@srv` y
-partageraient alors une entrée.
+Sous Windows, le Gestionnaire d'identification compare les noms de cible sans
+tenir compte de la casse. Un compte qui n'est pas fait seulement d'ASCII sans
+majuscule y prend donc un nom cible propre (`%x` suivi de ses octets en
+hexadécimal), moins lisible mais sans collision : `Root@srv` et `root@srv`
+gardent chacun leur entrée.
 
 Les mots de passe que vous **tapez** dans un terminal entrent dans le journal
 des sessions, chiffrés (voir « Le journal des sessions » plus bas).
@@ -360,11 +363,13 @@ la cible entière, port compris.
 
 ### Écritures atomiques
 
-`~/.ssh/config`, `known_hosts`, `rdp_known_hosts` et les quatre fichiers de
-configuration sont écrits dans un temporaire créé en 0600 dans le même
-répertoire, puis renommés : une coupure ne laisse jamais un fichier vide ou
-tronqué (ce qui, pour `rdp_known_hosts`, ramènerait tous les serveurs à
-« premier contact »), et `snippets.yaml`, qui contient des commandes
+`~/.ssh/config`, les quatre fichiers de configuration et `known_hosts` quand
+une clé en est retirée sont écrits dans un temporaire créé en 0600 dans le
+même répertoire, puis renommés : une coupure ne laisse jamais un fichier vide
+ou tronqué. L'apprentissage d'une clé (`known_hosts`) ou d'une empreinte
+(`rdp_known_hosts`) ajoute, lui, une ligne en fin de fichier, d'une seule
+écriture : une réécriture complète perdrait ce qu'un autre processus vient
+d'apprendre. `snippets.yaml`, qui contient des commandes
 d'administration, n'est jamais lisible par les autres comptes, même
 brièvement.
 
@@ -1006,7 +1011,7 @@ plafond sont refusés avant toute dérivation) ; « Importer » **ajoute** les
 clés d'un export, sans jamais en remplacer une ni changer la courante. Les
 deux passent par les boîtes natives, jamais par un chemin venu de la page.
 Sans la clé, l'historique est illisible : Avash le dit (« chiffrée par une
-clé que cette machine n'a pas ») au lieu d'échouer en silence.
+clé que cet ordinateur n'a pas ») au lieu d'échouer en silence.
 
 **Sans trousseau** (Linux sans Secret Service, Flatpak, trousseau qui refuse) :
 Avash demande une **phrase de passe du journal** (12 caractères au moins,
@@ -1522,7 +1527,8 @@ rangé d'abord dans une variable puis injecté échappe à la seconde règle.
 
 ### Variables d'environnement de test
 
-Trois variables changent le comportement d'Avash pour les suites de tests. Un
+Trois variables changent le comportement d'Avash pour les suites de tests
+(les autres variables lues par un binaire publié sont listées plus bas). Un
 binaire publié les lit aussi, et ne doit jamais les voir posées. Qui peut poser
 une variable d'environnement au lancement d'Avash contrôle déjà le compte
 (précharger une bibliothèque, détourner le `PATH`) : elles sont écrites ici pour
@@ -1572,6 +1578,18 @@ Une fonctionnalité cargo ne protégerait pas mieux : qui peut poser cette
 variable peut déjà charger du code (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`),
 et la suite bout en bout Linux doit jouer le binaire publié tel quel.
 
+**Les autres variables lues par un binaire publié.** `AVASH_LANGUE` (`fr` ou
+`en`) fixe la langue de l'interface, `AVASH_SSH_DELAI` le délai de connexion
+SSH en secondes, `AVASH_JOURNAL` le niveau du journal de l'application,
+`AVASH_RDP_BIN` (chemin absolu seulement) le processus de bureau distant,
+`AVASH_RDP_LAYOUT` la disposition du clavier annoncée et `AVASH_EGFX` la
+politique du canal graphique. Quatre servent au diagnostic :
+`AVASH_RDP_TRACE` (voir plus bas), `AVASH_RDP_STANDARD_TRACE`,
+`AVASH_EGFX_TRACE` et `AVASH_RDP_JOURNAL_EGFX`. `AVASH_RDP_ENREGISTRER`
+désigne un fichier où le processus de bureau distant **écrit ce que le serveur
+affiche**, borné par `AVASH_RDP_ENREGISTRER_PLAFOND` : comme les traces, elle
+ne doit jamais rester posée dans un lanceur ou un service.
+
 ### Aucune télémétrie
 
 Avash **ne collecte et n'envoie aucune donnée d'usage**. Les seules connexions
@@ -1580,14 +1598,20 @@ vérification de mise à jour, qui lit le manifeste signé publié sur GitHub
 (`latest.json` de la dernière release) : elle part quand vous cliquez sur la
 pastille de version ou sur « Vérifier les mises à jour » des Paramètres, et
 une seule fois au lancement si vous avez reporté une mise à jour au prochain
-lancement (Windows), pour l'installer. Rien ne part en arrière-plan.
+lancement (Windows), pour l'installer. La sonde de santé des hôtes ouvre une
+connexion TCP vers chaque hôte enregistré quand vous la demandez, et à chaque
+lancement seulement si vous avez activé ce réglage, coupé par défaut. Rien
+d'autre ne part en arrière-plan.
 
 ### Les traces de diagnostic contiennent le mot de passe
 
 Le processus RDP sait raconter la séquence de connexion, pour localiser une
 connexion qui reste suspendue. Ces traces **contiennent le mot de passe en
-clair** : la requête CredSSP le transporte encodé en UTF-16, lisible tel quel
-dans la sortie. D'où deux règles :
+clair** : la requête CredSSP le transporte encodé en UTF-16, lisible tel quel.
+Elles sont écrites dans un fichier du répertoire temporaire
+(`avash-rdp-trace-<pid>-<aléa>.log`, créé en 0600, jamais à travers un lien
+symbolique), dont seul le chemin paraît sur la sortie d'erreur. D'où deux
+règles :
 
 - elles ne s'activent **pas** sur `RUST_LOG`, que beaucoup exportent
   globalement, mais sur `AVASH_RDP_TRACE`, propre à Avash : ce qui sert à
@@ -1598,9 +1622,11 @@ dans la sortie. D'où deux règles :
 Le diagnostic exportable (« Exporter un diagnostic… » dans la palette) suit
 la même ligne : il rapporte des versions, le système, la configuration en
 nombre (jamais un alias ni une adresse de `~/.ssh/config`), l'état du
-trousseau sondé sur une entrée inexistante, et les dernières lignes du
-processus de bureau distant de chaque session ouverte, seules à pouvoir
-citer l'adresse d'un serveur, ce que son en-tête dit. Il est écrit en 0600,
+trousseau sondé sur une entrée inexistante, quelques variables d'environnement
+(`AVASH_HOME`, `AVASH_LANGUE`, `AVASH_RDP_BIN`, `AVASH_RDP_TRACE`, celles du
+bureau graphique), les dernières lignes du journal de l'application et celles du processus de
+bureau distant de chaque session ouverte : ces lignes peuvent citer l'adresse
+d'un serveur, ce que son en-tête dit. Il est écrit en 0600,
 là où l'utilisateur l'a demandé, et nulle part ailleurs.
 
 ## Chaîne d'approvisionnement
@@ -1616,10 +1642,12 @@ sont couverts :
 - **sources** : une dépendance tirée d'ailleurs que le registre officiel doit
   être un choix explicite, jamais une surprise.
 
-`cargo deny check licenses bans sources` couvre les trois, sur les **deux**
+`cargo deny --locked check advisories licenses bans sources` couvre les trois,
+avis de sécurité en plus, sur les **deux**
 arbres de dépendances (espace de travail et processus RDP), dans `check.sh`
 comme dans la chaîne d'intégration continue (GitHub Actions). La politique est dans
-`deny.toml`, et chaque exception y est justifiée en clair.
+`deny.toml` et `rdp-sidecar/deny.toml`, et chaque exception y est justifiée
+en clair.
 
 **Nomenclature logicielle.** Chaque release joint un SBOM au format SPDX 2.3
 (`avash-vX.Y.Z.spdx.json`), calculé par syft sur les fichiers de verrouillage
@@ -1675,8 +1703,11 @@ comme vulnérabilités les avis RustSec *non maintenu* de la pile GTK 3 (`atk`,
 sous Linux. Ce ne sont pas des failles, et le correctif viendra avec le passage
 de Tauri à GTK 4. `cargo deny` les connaît (« unmaintained = workspace » ne
 bloque que les dépendances directes) et l'alerte reste ouverte à dessein plutôt
-que masquée. Ses autres contrôles relèvent des réglages du dépôt, pas du code.
-La branche `main` est protégée : ni poussée forcée ni suppression.
+que masquée. Les autres avis examinés et acceptés sont déclarés à Scorecard
+par `osv-scanner.toml` et `rdp-sidecar/osv-scanner.toml`, chacun avec sa
+raison. Ses autres contrôles relèvent des réglages du dépôt, pas du code.
+La branche `main` est protégée : ni poussée forcée ni suppression, et elle
+n'avance que sur un commit dont les contrôles requis de la chaîne ont réussi.
 
 **Qui peut publier une mise à jour.** La clé privée qui signe les mises à jour
 intégrées est la pièce la plus précieuse de la chaîne : toutes les
@@ -1688,7 +1719,8 @@ procédurales). Les bundles sont construits sans aucun secret, et un job
 construit à part, signe les artefacts. `signer` et `publier` tournent dans
 l'environnement GitHub `release`, protégé par une approbation manuelle que
 chacun des deux attend. Toutes les commandes cargo des chaînes sont en
-`--locked` et les outils de la chaîne en version exacte : le graphe construit
+`--locked` (sauf `cargo fuzz`, qui n'a pas l'option : son verrou est contrôlé
+avant la campagne) et les outils de la chaîne en version exacte : le graphe construit
 est celui du `Cargo.lock` commité, que décrit le SBOM attesté.
 
 **Les bundles publiés sont construits sans cache.** Le job qui construit les

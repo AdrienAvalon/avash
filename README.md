@@ -17,7 +17,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
-[![Tests](https://img.shields.io/badge/tests-3352-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-3362-informational.svg)](docs/qualite.md)
 
 <img src="docs/captures/demo.webp" alt="Démonstration : l'accueil, un terminal SSH et sa barre de sécurité, le panneau SFTP, puis un bureau Linux (XFCE) par RDP, dans Avash" width="880">
 
@@ -162,17 +162,17 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**3352 tests** à chaque commit, tous sous Linux, une large partie sous
+**3362 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 953 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Cœur Rust et intégration contre un vrai sshd | 954 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
 | Interface Tauri | 359 | commandes, magasin de sessions, clavier |
 | Processus RDP | 355 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
-| Serveurs de test | 33 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
+| Serveurs de test | 35 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Copies vendorisées d'IronRDP et vnc-rs | 674 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Interface web (Vitest) | 868 | logique pure, keysyms VNC, traductions |
+| Interface web (Vitest) | 875 | logique pure, keysyms VNC, traductions |
 | Bout en bout (WebdriverIO) | 110 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 

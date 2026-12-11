@@ -115,8 +115,10 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
   Le même processus sert aussi les bureaux **VNC** (`--vnc`, `src/vnc.rs`) :
   client `vnc-rs` (copie vendorisée dans `vendor/`, voir son README), même canal
   local, même protocole avec l'interface, même image et même cadencement sur
-  accusé de réception que le RDP. Seuls changent le dialogue avec le serveur
-  et le clavier, en keysyms (message `14`). Quand le serveur offre VeNCrypt,
+  accusé de réception que le RDP. Changent le dialogue avec le serveur, le
+  clavier, en keysyms (message `14`), et le presse-papiers : le texte local
+  (`8`) est mémorisé et ne part qu'au collage explicite (`22`). `5` et `10`
+  sont ignorés, faute d'équivalent RFB. Quand le serveur offre VeNCrypt,
   le client vendorisé rend le flux à `src/vnc_tls.rs`, qui monte TLS (le même
   rustls que le RDP) et épingle le certificat sous `vnc:<hôte>:<port>` dans
   le fichier des empreintes, avant l'authentification. Sans VeNCrypt avec
@@ -124,7 +126,10 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
   processus la refuse (`[AVASH_VNC_CLAIR]`) tant que le natif ne lui passe pas
   `--vnc-clair`, accord donné dans une boîte native
   (`crates/avash-ui/src/vnc_clair.rs`), puis l'annonce à l'interface (message
-  `26`) et au natif (ligne `VNC_CLAIR` de la sortie standard).
+  `26`) et au natif (ligne `VNC_CLAIR` de la sortie standard). Un serveur qui
+  n'offre sous VeNCrypt que du TLS anonyme, à côté d'un type RFB classique,
+  est rejoint sans VeNCrypt par une seconde connexion, soumise au même accord.
+  Un serveur déjà épinglé sous TLS n'est jamais rétrogradé.
 
 Au moment de la release, le sidecar est compilé puis embarqué dans l'AppImage
 via le mécanisme `externalBin` de Tauri, à côté de l'exécutable principal.
@@ -206,8 +211,8 @@ authentifiée.
 Ensuite, tout transite en **binaire** (`ArrayBuffer` natif, ni base64 ni
 JSON), le premier octet étant le code de message. Les définitions de référence
 sont `input_ops` dans `rdp-sidecar/src/entrees.rs`, `frame_msg` dans
-`rdp-sidecar/src/trames.rs` et le
-gestionnaire `ws.onmessage` / `send` dans `web/rdp.ts`.
+`rdp-sidecar/src/trames.rs`, l'en-tête de
+`rdp-sidecar/src/main.rs` et `decoderTrame` dans `web/trames-bureau.ts`.
 
 ### Application → sidecar
 
@@ -229,6 +234,7 @@ Entiers en little-endian.
 | `14` | Clavier VNC | `keysym:u32`, `pressé:u8` (VNC seulement ; le RDP garde le `4`) |
 | `16` | Recevoir les fichiers copiés sur le distant | signal de départ, contenu ignoré : refusé sans l'accord natif du lot (voir plus bas) |
 | `19` | Offrir des fichiers locaux au distant | JSON `[chemins absolus]` (fichiers ou dossiers) |
+| `22` | Coller (VNC seulement) | (aucune) : pousse au serveur le presse-papiers mémorisé par `8` |
 
 ### Sidecar → application
 
@@ -240,16 +246,19 @@ Entiers en little-endian.
 | `7`  | Statistiques | `fps:u16`, `débit:u32` (Kio/s), `latence:u16` (ms) |
 | `8`  | Presse-papiers (distant → local) | texte UTF-8 |
 | `13` | Écran, plusieurs rectangles | `n:u8`, puis `n` fois (`x:u16`, `y:u16`, `w:u16`, `h:u16`, pixels RGBA) |
+| `14` | Presse-papiers distant vidé | (aucune) |
 | `15` | Fichiers copiés sur le distant | JSON `{ octets, fichiers: [{ chemin, taille, dossier }] }` : la liste seulement, jamais le contenu |
 | `17` | Progression d'une réception | JSON `{ fichier, fait, total, termines, nombre }` |
 | `18` | Bilan d'une réception ou d'une offre | JSON `{ sens: "reception" \| "offre", dossier?, fichiers, octets, erreurs: [] }` |
 | `20` | Bloc de son | `format:u8`, `ts:u32`, `cadence:u32`, `canaux:u8`, `bits:u8`, puis PCM 16 bits entrelacé (un mégaoctet au plus) |
 | `21` | Volume demandé par le serveur | `gauche:u16`, `droit:u16` |
+| `23` | Reprise | (aucune) : un tour de redirection ou de reprise avec le canal graphique commence après un premier `1` ; l'onglet repasse en « connexion » jusqu'au `1` suivant |
+| `24` | Sécurité RDP standard | (aucune) : la session est chiffrée en RC4, serveur non authentifié |
 | `25` | Fin voulue par l'utilisateur | (aucune) : fermeture de session ou déconnexion côté RDP (`ErrorInfo`), fin de flux propre côté VNC ; précède la fermeture, l'interface n'affiche alors aucune erreur |
 | `26` | Session VNC non chiffrée | (aucune) : la session VNC ouverte est en clair et sort de la boucle locale ; suit le premier `1`, l'interface en marque l'onglet et la barre de sécurité |
 
 Le son passe par le canal statique RDPSND ([MS-RDPEA]) : `rdp-sidecar/src/son.rs`
-n'annonce que du PCM 16 bits (44,1 et 48 kHz, stéréo puis mono), reçoit les
+n'annonce qu'un format, du PCM 16 bits à 44,1 kHz en stéréo, reçoit les
 blocs d'ondes et les relaie tels quels ; `web/audio.ts` les joue par WebAudio
 bout à bout sur un curseur de temps, et applique le volume. Le processus ne
 touche à aucun périphérique audio. `--sans-son` (réglage de la palette) retire
@@ -647,8 +656,9 @@ Windows.
 
 Chacun a ses propres tests, exécutés par `check.sh`, le hook de pré-commit et
 la chaîne d'intégration, pour qu'une montée de version ne les défasse
-pas en silence. `rdp-sidecar/vendor/README.md` dit quoi, pourquoi, et quand
-les retirer.
+pas en silence. Le tableau ne donne qu'un défaut marquant par crate :
+`rdp-sidecar/vendor/README.md` en tient la liste complète, vnc-rs compris, et
+dit quoi, pourquoi, et quand les retirer.
 
 ## Les serveurs de conformité RDP en conteneurs
 
@@ -657,7 +667,8 @@ l'interface ; le dialogue avec un serveur RDP, où logent les défauts de
 décodage, est éprouvé par `conformite/`.
 
 `conformite/` monte des serveurs xrdp en conteneur, avec **deux bureaux**,
-XFCE et GNOME. Ils ne dessinent pas de la même façon, et cette diversité fait
+XFCE et GNOME, ainsi que trois xrdp réglés sur l'ancienne sécurité RDP et un
+sshd. Ils ne dessinent pas de la même façon, et cette diversité fait
 sortir les défauts de décodage : le cisaillement n'apparaît que lorsque le
 serveur complète ses tuiles à un multiple de quatre.
 

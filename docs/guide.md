@@ -18,9 +18,10 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 1. Vos hôtes de `~/.ssh/config` sont déjà dans la barre latérale ; **double-clic**
    pour ouvrir un terminal, `Ctrl+Maj+B` pour le panneau de fichiers.
 2. **Connexion directe** pour un serveur SSH, un bureau RDP ou VNC, ou un
-   port série qui n'y est pas encore ; cochez « enregistrer » et il y reste (un hôte SSH, au format d'OpenSSH).
-3. `Ctrl+Maj+K` pour tout le reste : hôtes, tunnels, snippets, langue, santé des
-   hôtes, enregistrements. Le mot de passe, une seule fois : il va au trousseau.
+   port série qui n'y est pas encore ; cochez « enregistrer » et un hôte SSH
+   (au format d'OpenSSH) ou un bureau y reste. Un port série ne s'enregistre pas.
+3. `Ctrl+Maj+K` pour tout le reste : hôtes, bureaux, langue, santé des hôtes,
+   enregistrements, journal, diagnostic, paramètres. Le mot de passe, une seule fois : il va au trousseau.
 
 ## Au quotidien
 

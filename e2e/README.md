@@ -108,6 +108,10 @@ fermeture). Un fichier qui veut un autre mode simulé le déclare dans
 du journal des sessions) ; le harnais relance alors le pilote avec cet
 environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
+Sous Windows, `ENV_APP` pose aussi `WEBVIEW2_USER_DATA_FOLDER` dans le bac à
+sable : le profil WebView2 (stockage local compris) ne se range pas sous le
+compte, et il est vidé avec le reste à chaque fichier de tests.
+
 ## Couverture (110 scénarios, 45 fichiers)
 
 | Fichier | Ce qui est vérifié |
@@ -164,9 +168,9 @@ un **sshd non-root** (port 2223, clé) est monté dans `onPrepare` pour `ssh.spe
 
 Sans serveur local (`E2E_NO_RDP=1` : le job macOS de la chaîne, ou une machine sans
 sshd ni serveurs de test), la configuration **exclut** les fichiers qui exigent
-un serveur local (`ssh`, `ssh-mot-de-passe`, `sftp`, `rdp`, `rdp-reconnect`, `rdp-clipboard`, `rdp-fichiers`, `rdp-audio`, `rdp-lecteur`, `vnc`, `vnc-tls`,
-`onglets-mixtes`, `enregistrer-et-connecter`, `enregistrement`, `sante`,
-`restauration`, `vue-partagee`, `serie`).
+un serveur local (`ssh`, `ssh-mot-de-passe`, `sftp`, `rdp`, `rdp-reconnect`, `rdp-clipboard`, `rdp-fichiers`, `rdp-audio`, `rdp-lecteur`, `vnc`, `vnc-tls`, `vnc-fin`,
+`onglets-mixtes`, `enregistrer-et-connecter`, `enregistrement`, `journal-commandes`,
+`journal-doc`, `sante`, `restauration`, `vue-partagee`, `serie`, `collage`, `parametres`).
 Les jobs Linux (`ci.yml`) et Windows, eux, jouent la suite
 complète avec ses serveurs.
 C'est une exclusion et non une énumération de ce qui tourne : une nouvelle
@@ -188,10 +192,15 @@ la lance lui-même dans `beforeSession`, attend `/status`, puis WebdriverIO lui
 parle en direct ; `afterSession` l'arrête. Une application par fichier de
 scénarios, comme sous Linux. Les serveurs locaux tournent là aussi : le sshd est le service OpenSSH Server du système (port 22, clé
 dans `administrators_authorized_keys`, bash de Git for Windows comme shell de
-connexion), les serveurs RDP et VNC de test sont construits sur place. Seuls
+connexion), les serveurs RDP et VNC de test sont construits sur place. Se sautent
 l'import PuTTY, la régression visuelle, les vraies touches
-(`liste-clavier.spec.js`) et la réouverture des onglets (`restauration.spec.js`)
-se sautent. Le job `e2e-windows` de la chaîne joue cette suite complète.
+(`liste-clavier.spec.js`), la réouverture des onglets (`restauration.spec.js`),
+le port série, la fin de session VNC voulue (`vnc-fin.spec.js`), le mot de
+passe SSH refusé puis corrigé (`ssh-mot-de-passe.spec.js`) et, dans
+`journal-doc.spec.js`, les shells zsh et fish et la commande tapée en avance.
+Le job `e2e-windows` de la chaîne joue tout le reste. Contre le serveur SSH
+de Windows Server 2022, la fin d'une commande brève peut arriver avant sa
+sortie (limite de son pseudo-terminal, décrite dans `SECURITY.md`).
 
 `E2E_EMBARQUE=1` force ce chemin sur toute plateforme (Linux compris, sur un
 binaire compilé avec la fonctionnalité) : c'est ainsi que le harnais se
@@ -219,10 +228,12 @@ coupe la session de pilotage embarquée (la page ne répond plus, `ECONNRESET`).
 - Le clic droit ne génère pas de `contextmenu` : le dispatcher (`helpers.openCtx`).
 - Les radios stylées ne sont pas « interactables » : cocher via `browser.execute` + event `change`.
 - **Attendre un état, jamais une durée.** Les `browser.pause` qui subsistent
-  sont les seuls cas où aucun état observable ne borne l'attente : stabilisation
+  bornent une attente qu'aucun état observable ne borne : stabilisation
   du rendu avant une capture visuelle (`visuel.spec.js`), boucle de retape du
   port série (`serie.spec.js`, on retape tant que l'écho n'est pas revenu),
-  nettoyage d'un tunnel encore ouvert (`tunnels.spec.js`). Partout ailleurs,
+  nettoyage d'un tunnel encore ouvert (`tunnels.spec.js`). Quelques pauses
+  courtes restent dans d'autres fichiers (collage, paramètres, journal) : à
+  remplacer dès qu'un état observable existe. Pour tout nouveau scénario,
   attendre un événement observable, pas une horloge : `requestAnimationFrame`
   pour un aller simple jusqu'au moteur, `sortiePty()` pour un octet vu par le
   cœur.

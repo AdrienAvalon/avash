@@ -19,9 +19,10 @@ French).
 1. Your hosts from `~/.ssh/config` are already in the sidebar; **double-click**
    to open a terminal, `Ctrl+Shift+B` for the file panel.
 2. **Direct connection** for an SSH server, an RDP or VNC desktop, or a
-   serial port that is not there yet; check “save” and it stays (an SSH host, in OpenSSH's own format).
-3. `Ctrl+Shift+K` for everything else: hosts, tunnels, snippets, language, host
-   health, recordings. The password, once: it goes to the keyring.
+   serial port that is not there yet; check “save” and an SSH host (in OpenSSH's
+   own format) or a desktop stays. A serial port is not saved.
+3. `Ctrl+Shift+K` for everything else: hosts, desktops, language, host health,
+   recordings, journal, diagnostics, settings. The password, once: it goes to the keyring.
 
 ## Day to day
 

@@ -135,8 +135,9 @@ l'interface publique suffit) ; sans lui, le rapport dit « non soumis ».
 - `check.sh` : la porte qualité exécutée avant chaque release.
 - `LICENSE` (**AGPL-3.0-or-later**), icônes multi-résolutions
   (`crates/avash-ui/icons/`).
-- `.github/workflows/release.yml` : sur un tag `v*`, construit Linux, Windows
-  et macOS, produit le manifeste `latest.json` signé, les empreintes
+- `.github/workflows/release.yml` : sur un tag `v*`, construit Linux (sur
+  ubuntu-22.04, la base la plus ancienne annoncée ; `scripts/verifier-glibc.sh`
+  refuse toute référence au-delà de GLIBC_2.35), Windows et macOS, produit le manifeste `latest.json` signé, les empreintes
   `SHA256SUMS`, le SBOM et une **attestation de provenance Sigstore**, dont le
   lot est aussi joint à la release (`avash-vX.Y.Z.intoto.jsonl`, vérifiable
   hors ligne par `gh attestation verify --bundle`), puis publie la release.
@@ -211,7 +212,7 @@ télécharge, l'installe après accord et redémarre :
    sidecar). Les cibles de fuzzing ont aussi les leurs, qui dépendent de ces
    paquets : `cargo update --manifest-path fuzz/Cargo.toml -p avash` et
    `cargo update --manifest-path fuzz/rdp/Cargo.toml -p avash-rdp`. Le job
-   « Sécurité avant publication » fuzze en `--locked` : un verrou en retard
+   « Sécurité avant publication » contrôle le verrou avant de fuzzer : un verrou en retard
    arrête la publication.
    Puis régénérer et commiter `THIRD_PARTY_LICENSES` par
    `scripts/avis-licences.py` (hors ligne, après `npm ci` dans `web/`) : ce
@@ -239,7 +240,8 @@ télécharge, l'installe après accord et redémarre :
    L'environnement `release` est protégé : `signer` et `publier` attendent
    chacun son approbation.
 
-Réglages requis du dépôt : le signalement de
+Réglages requis du dépôt : la protection de `main` (ni poussée forcée ni
+suppression, contrôles de la chaîne requis avant toute avance), le signalement de
 contenu (« Reported content », que CODE_OF_CONDUCT.md annonce) et les
 étiquettes `défaut` et `proposition` que posent les modèles d'issue (GitHub
 ignore sans rien dire une étiquette absente).

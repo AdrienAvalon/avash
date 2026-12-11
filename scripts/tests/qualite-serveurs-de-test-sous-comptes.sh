@@ -11,11 +11,12 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 qualite="docs/qualite.md"
 source_vnc="test-vnc-server/src/main.rs"
+source_relais="test-vnc-server/src/relais.rs"
 source_rdpdr="test-rdp-server/src/rdpdr/tests.rs"
 source_mire="test-rdp-server/src/main.rs"
 echecs=0
 
-for fichier in "$qualite" "$source_vnc" "$source_rdpdr" "$source_mire"; do
+for fichier in "$qualite" "$source_vnc" "$source_relais" "$source_rdpdr" "$source_mire"; do
   if [[ ! -f "$fichier" ]]; then
     echo "  ✗ $fichier introuvable : la garde ne peut plus prendre le code pour vérité" >&2
     exit 1
@@ -24,7 +25,9 @@ done
 
 # Vérité : un attribut de test par ligne, en tête de ligne, dans les deux
 # fichiers que la cellule nomme.
-reel_vnc="$(grep -cE '^[[:space:]]*#\[(tokio::)?test\]' "$source_vnc")"
+# Le serveur VNC compte aussi son relais ; un attribut peut porter des
+# arguments (`#[tokio::test(flavor = …)]`).
+reel_vnc="$(cat "$source_vnc" "$source_relais" | grep -cE '^[[:space:]]*#\[(tokio::)?test(\(.*\))?\]')"
 reel_rdpdr="$(grep -cE '^[[:space:]]*#\[(tokio::)?test\]' "$source_rdpdr")"
 reel_mire="$(grep -cE '^[[:space:]]*#\[(tokio::)?test\]' "$source_mire")"
 reel_total=$((reel_vnc + reel_rdpdr + reel_mire))
