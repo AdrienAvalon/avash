@@ -356,6 +356,19 @@ async fn poignee_de_main(
     })
 }
 
+/// Une entrée ou une demande d'image pour le serveur. Quand le moteur du
+/// client s'est déjà arrêté (le serveur vient de fermer), l'envoi n'a plus de
+/// destinataire : ce n'est pas une erreur de session. Le verdict vient par la
+/// file des événements, fin propre ou `VncEvent::Error` ; le rendre ici ferait
+/// passer une fermeture propre pour une panne dès qu'une frappe la croise.
+async fn envoyer(client: &vnc::VncClient, evenement: X11Event) -> Result<()> {
+    match client.input(evenement).await {
+        Err(vnc::VncError::ClientNotRunning) => Ok(()),
+        Err(vnc::VncError::General(m)) if m == "Channel closed" => Ok(()),
+        issue => issue.map_err(message),
+    }
+}
+
 /// VeNCrypt d'abord ; sur un serveur qui n'y propose que du TLS anonyme, une
 /// seconde connexion sans VeNCrypt quand `repli_en_clair` l'admet. Le
 /// protocole ne revient pas sur le choix de VeNCrypt : le repli passe par une
@@ -448,7 +461,7 @@ pub async fn executer(args: &Args) -> Result<()> {
     macro_rules! demander_la_suite {
         () => {
             if !en_pause && !demande_en_vol {
-                client.input(X11Event::Refresh).await.map_err(message)?;
+                envoyer(&client, X11Event::Refresh).await?;
                 demande_en_vol = true;
             }
         };
@@ -497,7 +510,7 @@ pub async fn executer(args: &Args) -> Result<()> {
                     }
                     Some(Ok(Message::Binary(b))) if b.first() == Some(&8) || b.first() == Some(&22) => {
                         if let Some(texte) = presse_papiers_vers_serveur(&mut memoire_clip, &b, partage_clip) {
-                            client.input(X11Event::CopyText(texte)).await.map_err(message)?;
+                            envoyer(&client, X11Event::CopyText(texte)).await?;
                         }
                     }
                     Some(Ok(Message::Binary(b))) => {
@@ -506,13 +519,11 @@ pub async fn executer(args: &Args) -> Result<()> {
                         // des touches comme les autres.
                         if let Some(e) = entree(&b) {
                             if let Entree::Touche { keysym, enfonce } = e {
-                                client
-                                    .input(X11Event::KeyEvent(ClientKeyEvent { keycode: keysym, down: enfonce }))
-                                    .await
-                                    .map_err(message)?;
+                                envoyer(&client, X11Event::KeyEvent(ClientKeyEvent { keycode: keysym, down: enfonce }))
+                                    .await?;
                             } else {
                                 for ev in pointeur.appliquer(&e) {
-                                    client.input(X11Event::PointerEvent(ev)).await.map_err(message)?;
+                                    envoyer(&client, X11Event::PointerEvent(ev)).await?;
                                 }
                             }
                         }
@@ -973,5 +984,79 @@ mod tests_repli_tls_anonyme {
             Err(vnc::VncError::VeNCryptSansX509 { clair_offert: true })
         ));
         assert_eq!(tache.await.unwrap(), [19]);
+    }
+}
+
+#[cfg(test)]
+mod tests_fin_de_session {
+    use super::{connecter, envoyer};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use vnc::X11Event;
+
+    /// Un serveur sans authentification qui mène la poignée de main à son
+    /// terme, puis ferme proprement.
+    async fn serveur_qui_ferme() -> String {
+        let ecoute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = ecoute.local_addr().unwrap().port().to_string();
+        tokio::spawn(async move {
+            let (mut flux, _) = ecoute.accept().await.unwrap();
+            let mut version = [0u8; 12];
+            flux.write_all(b"RFB 003.008\n").await.unwrap();
+            flux.read_exact(&mut version).await.unwrap();
+            flux.write_all(&[1, 1]).await.unwrap(); // un type : aucun
+            flux.read_u8().await.unwrap();
+            flux.write_all(&[0, 0, 0, 0]).await.unwrap(); // résultat : accepté
+            flux.read_u8().await.unwrap(); // ClientInit
+            let mut init = Vec::new();
+            init.extend_from_slice(&4u16.to_be_bytes());
+            init.extend_from_slice(&4u16.to_be_bytes());
+            // 32 bits, profondeur 24, petit-boutiste, vraies couleurs.
+            init.extend_from_slice(&[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
+            init.extend_from_slice(&1u32.to_be_bytes());
+            init.push(b't');
+            flux.write_all(&init).await.unwrap();
+            // Le client annonce son format et ses codages : on les lit, pour
+            // que la fermeture soit propre et non une réinitialisation.
+            let mut tampon = [0u8; 256];
+            while let Ok(Ok(n)) = tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                flux.read(&mut tampon),
+            )
+            .await
+            {
+                if n == 0 {
+                    break;
+                }
+            }
+            flux.shutdown().await.unwrap();
+        });
+        port
+    }
+
+    /// Une frappe qui croise la fermeture du serveur ne doit pas faire d'une
+    /// fin propre une erreur : l'envoi au moteur arrêté est sans effet, et la
+    /// file des événements se ferme sans `VncEvent::Error`.
+    #[tokio::test]
+    async fn une_entree_apres_la_fermeture_du_serveur_n_est_pas_une_erreur() {
+        let port = serveur_qui_ferme().await;
+        let args =
+            crate::args::parse_args_de(&["--vnc", "--host", "127.0.0.1", "--port", &port], "")
+                .unwrap();
+        let client = connecter(&args, false).await.unwrap().unwrap();
+        // La file des événements se ferme sans erreur : fin propre.
+        let mut evenements = client.take_events().await.unwrap();
+        let fin = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(e) = evenements.recv().await {
+                assert!(!matches!(e, vnc::VncEvent::Error(_)), "fin en erreur");
+            }
+        })
+        .await;
+        assert!(fin.is_ok(), "le moteur n'a jamais constaté la fermeture");
+        // L'envoi brut au moteur arrêté échoue : c'est ce que `envoyer` absorbe.
+        assert!(client.input(X11Event::Refresh).await.is_err());
+        envoyer(&client, X11Event::Refresh)
+            .await
+            .expect("un envoi au moteur arrêté ne doit pas être une erreur de session");
     }
 }

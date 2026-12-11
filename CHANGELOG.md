@@ -13,6 +13,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   NIST sont joignables** (`ecdh-sha2-nistp256`, `nistp384`, `nistp521`).
   Avash ne proposait pas ces échanges ; il les range désormais après
   Curve25519 et avant Diffie-Hellman, comme OpenSSH.
+- **VNC : la fermeture de session par le serveur ne s'affiche plus en
+  erreur.** Une frappe ou un mouvement de souris au moment où le serveur
+  fermait pouvait faire apparaître « Connexion VNC fermée » avec un détail
+  technique, au lieu de la fin de session ordinaire.
 - **VNC : un serveur TigerVNC en réglage par défaut est joignable.**
   Il annonce l'authentification VNC classique et VeNCrypt en TLS anonyme ;
   Avash choisissait VeNCrypt puis refusait la connexion, faute de certificat.
