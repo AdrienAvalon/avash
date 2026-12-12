@@ -2837,6 +2837,9 @@ mod tests {
 
     /// Renommer un dossier fait suivre les poignées ouvertes en dessous : elles
     /// désignent toujours ce qu'elles ont ouvert, pas ce qui prend l'ancien nom.
+    /// Sous Windows, le système refuse de renommer un dossier dont un fichier
+    /// est ouvert : le renommage échoue, et rien ne sort de la racine.
+    #[cfg(not(windows))]
     #[test]
     fn renommer_un_dossier_fait_suivre_les_poignees_ouvertes_en_dessous() {
         let d = bac("dossier-tenu");

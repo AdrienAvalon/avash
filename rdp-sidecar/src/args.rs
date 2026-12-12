@@ -814,7 +814,9 @@ mod tests_enregistrement {
 
 #[cfg(test)]
 mod tests_ligne_de_commande {
-    use super::{parse_args_de, sortie_bornee};
+    use super::parse_args_de;
+    #[cfg(unix)]
+    use super::sortie_bornee;
 
     /// Un utilisateur `--tls-herite` (un `rdp.yaml` importé suffit) ou un hôte
     /// `--sans-nla` ne vaut pas consentement : une clé consomme sa valeur, et

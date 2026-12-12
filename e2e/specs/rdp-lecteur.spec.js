@@ -77,7 +77,9 @@ describe("RDP : lecteur partagé (redirection de lecteur)", () => {
   });
   after(() => {
     if (srv) srv.kill();
-    if (dossier) rmSync(dossier, { recursive: true, force: true });
+    // Sous Windows, le processus RDP qui vient de fermer peut tenir le
+    // dossier un instant (il lui reste une seconde pour sortir) : on réessaie.
+    if (dossier) rmSync(dossier, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   });
 
   it("le dossier du formulaire est servi au distant, qui le lit et y écrit", async () => {
@@ -118,7 +120,7 @@ describe("RDP : lecteur partagé (redirection de lecteur)", () => {
     await confirmerFermeture();
     await browser.waitUntil(async () => (await $$(".rdp-container")).length === 0, { timeout: 5000 });
     lignes.length = 0;
-    rmSync(dossier, { recursive: true, force: true });
+    rmSync(dossier, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     dossier = dossierPartage();
     const sidecar = spawn(
       resolve("../rdp-sidecar/target/release/avash-rdp"),

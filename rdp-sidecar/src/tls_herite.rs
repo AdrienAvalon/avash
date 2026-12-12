@@ -30,7 +30,7 @@ pub enum Flux {
     /// rustls, la voie par défaut : TLS 1.2 et 1.3, suites AEAD seulement.
     Moderne(Box<tokio_rustls::client::TlsStream<TcpStream>>),
     /// La pile du système, sur décision explicite de l'utilisateur.
-    Herite(tokio_native_tls::TlsStream<TcpStream>),
+    Herite(Box<tokio_native_tls::TlsStream<TcpStream>>),
     /// Pas de TLS du tout : la sécurité RDP standard (RC4), sur décision
     /// explicite de l'utilisateur et seulement face à un serveur qui ne sait
     /// rien d'autre. Voir `securite_standard`.
@@ -54,7 +54,7 @@ impl AsyncRead for Flux {
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_read(cx, buf),
-            Flux::Herite(s) => Pin::new(s).poll_read(cx, buf),
+            Flux::Herite(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
             Flux::Standard(s) => Pin::new(&mut **s).poll_read(cx, buf),
         }
     }
@@ -68,7 +68,7 @@ impl AsyncWrite for Flux {
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_write(cx, buf),
-            Flux::Herite(s) => Pin::new(s).poll_write(cx, buf),
+            Flux::Herite(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
             Flux::Standard(s) => Pin::new(&mut **s).poll_write(cx, buf),
         }
     }
@@ -76,7 +76,7 @@ impl AsyncWrite for Flux {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_flush(cx),
-            Flux::Herite(s) => Pin::new(s).poll_flush(cx),
+            Flux::Herite(s) => Pin::new(s.as_mut()).poll_flush(cx),
             Flux::Standard(s) => Pin::new(&mut **s).poll_flush(cx),
         }
     }
@@ -84,7 +84,7 @@ impl AsyncWrite for Flux {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Flux::Moderne(s) => Pin::new(&mut **s).poll_shutdown(cx),
-            Flux::Herite(s) => Pin::new(s).poll_shutdown(cx),
+            Flux::Herite(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
             Flux::Standard(s) => Pin::new(&mut **s).poll_shutdown(cx),
         }
     }
@@ -128,7 +128,7 @@ pub async fn monter(tcp: TcpStream, hote: &str) -> Result<(Flux, x509_cert::Cert
         .ok_or_else(|| anyhow!("le serveur n'a présenté aucun certificat"))?;
     let der = cert.to_der().context("certificat du serveur en DER")?;
     let cert = x509_cert::Certificate::from_der(&der).context("certificat du serveur illisible")?;
-    Ok((Flux::Herite(flux), cert))
+    Ok((Flux::Herite(Box::new(flux)), cert))
 }
 
 /// Marqueur que l'interface reconnaît pour proposer le chemin hérité.

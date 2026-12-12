@@ -2220,9 +2220,14 @@ fn valeur_factice() -> String {
 async fn changer_l_adresse_d_un_hote_n_emporte_pas_son_mot_de_passe_sans_accord() {
     let _g = with_ssh_config("Host prod\n  HostName 10.0.0.5\n  User deploy\n");
     let app = app_de_test();
-    password_save("10.0.0.5".into(), None, Some("deploy".into()), valeur_factice())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.5".into(),
+        None,
+        Some("deploy".into()),
+        valeur_factice(),
+    )
+    .await
+    .unwrap();
     repointer(&app, "prod", "essai.invalid", None)
         .await
         .unwrap();
@@ -2265,9 +2270,14 @@ async fn modifier_l_adresse_d_un_hote_deplace_son_secret_apres_accord() {
 async fn changer_l_utilisateur_sur_le_meme_serveur_deplace_sans_question() {
     let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, Some("deploy".into()), valeur_factice())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.1".into(),
+        None,
+        Some("deploy".into()),
+        valeur_factice(),
+    )
+    .await
+    .unwrap();
     host_update(
         app.handle().clone(),
         "web".into(),

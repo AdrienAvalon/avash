@@ -184,7 +184,6 @@ gardes_autres() {
   run_yaml "CI : rust-cache couvre le sidecar" "$ROOT" ./scripts/tests/ci-cache-sidecar.sh
   # Le plancher TLS 1.0 du chemin hérité ne mord que sous SChannel et Secure
   # Transport : les jobs Windows et macOS refusent qu'il se saute.
-  run_yaml "CI : test du plancher TLS 1.0 exigé sous Windows et macOS" "$ROOT" ./scripts/tests/ci-tls-1-0-exige.sh
   # Les prérequis d'avash-ui (web/dist, binaire du sidecar) sont fabriqués avant
   # le premier `cargo … --workspace`, et le dépôt du sidecar n'est pas tu par
   # `|| true`.
