@@ -154,7 +154,13 @@ describe("RDP : lecteur partagé (redirection de lecteur)", () => {
         ws.close();
       }
     } finally {
+      // Sous Windows, le dossier reste verrouillé tant que le processus n'est
+      // pas sorti : le nettoyage attend sa fin, pas seulement le signal.
+      const sorti = sidecar.exitCode !== null || sidecar.signalCode !== null
+        ? Promise.resolve()
+        : new Promise((ok) => sidecar.once("exit", ok));
       sidecar.kill();
+      await Promise.race([sorti, new Promise((ok) => setTimeout(ok, 10000))]);
     }
   });
 });
