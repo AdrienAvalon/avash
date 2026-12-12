@@ -362,7 +362,7 @@ describe("osBadge", () => {
 });
 
 
-import { shortDate, shellQuote, validFileName } from "./filters";
+import { shortDate, shellQuote, commandeCd, validFileName } from "./filters";
 import { fileIconName } from "./icons";
 
 describe("fileIconName", () => {
@@ -391,6 +391,32 @@ describe("shellQuote", () => {
   it("protege espaces et apostrophes", () => {
     expect(shellQuote("/srv/mon dossier")).toBe("'/srv/mon dossier'");
     expect(shellQuote("/srv/l'ami")).toBe("'/srv/l'\\''ami'");
+  });
+});
+
+// « Aller ici dans le terminal » tape la commande dans le PTY : le shell ne
+// la reçoit pas comme une chaîne, la discipline de ligne traite chaque octet
+// de contrôle comme une touche (Ctrl+C abandonne la ligne, CR la valide). Un
+// nom de dossier choisi par un tiers ne doit donc jamais y porter de contrôle.
+describe("commandeCd", () => {
+  it("cite le chemin et valide la ligne", () => {
+    expect(commandeCd("/srv/mon dossier", false)).toBe("cd '/srv/mon dossier'\r");
+    expect(commandeCd("/srv/l'ami", false)).toBe("cd '/srv/l'\\''ami'\r");
+    expect(commandeCd("/srv/données/été", false)).toBe("cd '/srv/données/été'\r");
+  });
+
+  it("refuse tout caractère de contrôle : la commande n'est pas tapée", () => {
+    const pieges = ["/tmp/a\u0003id\r#", "/tmp/a\nb", "/tmp/a\rb", "/tmp/a\tb", "/tmp/a\u001b[2Jb", "/tmp/a\u0015b", "/tmp/a\u007fb", "/tmp/a\u0085b", "/tmp/a\u009bb", "/tmp/a\u0000b"];
+    for (const p of pieges) expect(commandeCd(p, false), JSON.stringify(p)).toBeNull();
+  });
+
+  it("sous Windows, l'apostrophe ne cite rien : un chemin à métacaractère est refusé", () => {
+    for (const p of ["/C:/tmp/x'&calc&'", "/C:/tmp/a&b", "/C:/tmp/a|b", "/C:/tmp/%PATH%", "/C:/tmp/a^b", "/C:/tmp/a;b", "/C:/tmp/$(x)", "/C:/tmp/a`b", '/C:/tmp/a"b', "/C:/tmp/a<b", "/C:/tmp/a!b"]) {
+      expect(commandeCd(p, true), p).toBeNull();
+    }
+    expect(commandeCd("/C:/Users/ada/Mes documents", true)).toBe("cd '/C:/Users/ada/Mes documents'\r");
+    // Hors Windows, ces caractères sont inertes entre apostrophes.
+    expect(commandeCd("/tmp/a&b;c|d", false)).toBe("cd '/tmp/a&b;c|d'\r");
   });
 });
 

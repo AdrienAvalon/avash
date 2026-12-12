@@ -120,6 +120,36 @@ pub fn memoriser_cle_hote(
         .map_err(|e| anyhow::anyhow!("known_hosts : {e}"))
 }
 
+/// Ajoute `ligne` telle quelle (motif, ligne hachée, marqueur) à `chemin`,
+/// sous le verrou d'écriture de `known_hosts` du cœur.
+pub fn ajouter_ligne_known_hosts(chemin: &std::path::Path, ligne: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let _ecriture = crate::Verrou::verrou(&crate::ssh::ECRITURE_KNOWN_HOSTS);
+    if let Some(parent) = chemin.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(chemin)?;
+    writeln!(f, "{}", ligne.trim_end())?;
+    Ok(())
+}
+
+/// Retire de `chemin` toute ligne qui commence par l'un des `debuts`, sous le
+/// verrou d'écriture de `known_hosts`. Sert aux tests qui posent une ligne à
+/// motif dans le `known_hosts` partagé : l'oubli ordinaire ne les retire pas.
+pub fn retirer_lignes_known_hosts(chemin: &std::path::Path, debuts: &[&str]) -> anyhow::Result<()> {
+    let _ecriture = crate::Verrou::verrou(&crate::ssh::ECRITURE_KNOWN_HOSTS);
+    let contenu = std::fs::read_to_string(chemin)?;
+    let garde: String = contenu
+        .split_inclusive('\n')
+        .filter(|l| !debuts.iter().any(|d| l.starts_with(d)))
+        .collect();
+    crate::ecrire_atomiquement(chemin, garde.as_bytes())?;
+    Ok(())
+}
+
 /// Fait de `leurre` la SEULE clé connue pour `host:port` : retire d'abord ce
 /// que `chemin` retient pour ce port, puis mémorise le leurre.
 ///

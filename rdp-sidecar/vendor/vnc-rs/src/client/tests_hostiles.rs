@@ -52,18 +52,55 @@ fn script_sans_auth(largeur: u16, hauteur: u16) -> Vec<u8> {
     s
 }
 
+/// Les codages qu'annonce le client d'Avash (vnc.rs).
+const CODAGES_D_AVASH: [VncEncoding; 4] = [
+    VncEncoding::Zrle,
+    VncEncoding::CopyRect,
+    VncEncoding::Raw,
+    VncEncoding::DesktopSizePseudo,
+];
+
 fn connecteur(
     flux: DuplexStream,
 ) -> crate::client::connector::VncState<
     DuplexStream,
     impl std::future::Future<Output = Result<String, crate::VncError>> + Send + Sync + 'static,
 > {
-    VncConnector::new(flux)
-        .set_auth_method(async { Ok("secret".to_owned()) })
-        .add_encoding(VncEncoding::Raw)
+    connecteur_annoncant(flux, &CODAGES_D_AVASH)
+}
+
+/// Comme `connecteur`, en annonçant `codages` : un décodeur n'est joignable
+/// que si son codage a été annoncé.
+fn connecteur_annoncant(
+    flux: DuplexStream,
+    codages: &[VncEncoding],
+) -> crate::client::connector::VncState<
+    DuplexStream,
+    impl std::future::Future<Output = Result<String, crate::VncError>> + Send + Sync + 'static,
+> {
+    codages
+        .iter()
+        .fold(
+            VncConnector::new(flux).set_auth_method(async { Ok("secret".to_owned()) }),
+            |c, e| c.add_encoding(*e),
+        )
         .set_pixel_format(PixelFormat::rgba())
         .build()
         .unwrap()
+}
+
+/// Attend la première erreur de la file ; échoue si la file se ferme sans
+/// erreur (tâche de décodage tombée sur une panique) ou reste muette.
+async fn premiere_erreur(client: crate::VncClient) -> String {
+    let mut evenements = client.take_events().await.expect("file des événements");
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), evenements.recv()).await {
+            Ok(Some(VncEvent::Error(message))) => return message,
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("la file s'est fermée sans erreur : la tâche de décodage a paniqué"),
+            Err(_) => panic!("aucun événement : le décodeur n'a ni abouti ni signalé d'erreur"),
+        }
+    }
 }
 
 /// Comme `connecteur`, mais le serveur est déjà connu sous TLS : une ligne
@@ -550,7 +587,7 @@ async fn un_indice_de_palette_hors_borne_en_trle_est_une_erreur_pas_une_panique(
     s.extend_from_slice(&[0, 0, 0, 0]);
     s.extend_from_slice(&[0x82, 1, 2, 3, 4, 5, 6, 0x05]);
     let flux = serveur(&s).await;
-    let client = connecteur(flux)
+    let client = connecteur_annoncant(flux, &[VncEncoding::Trle])
         .try_start()
         .await
         .unwrap()
@@ -1129,4 +1166,157 @@ async fn une_coupure_de_la_connexion_arrive_en_erreur() {
         .unwrap();
     let mut evenements = client.take_events().await.expect("file des événements");
     assert!(erreur_avant_la_fin(&mut evenements).await.is_some());
+}
+
+/// Un rectangle dans un codage que le client n'a pas annoncé (Tight, TRLE,
+/// curseur) ou qu'il ne connaît pas (Hextile 5, ExtendedDesktopSize −308)
+/// ferme la session par une erreur, au lieu d'atteindre un décodeur jamais
+/// demandé ou d'être peint comme du Raw.
+#[tokio::test]
+async fn un_codage_non_annonce_ferme_la_session_par_une_erreur() {
+    for codage in [7i32, 15, -239, 5, -308] {
+        let mut s = script_sans_auth(4, 4);
+        s.extend_from_slice(&[0, 0, 0, 1]);
+        s.extend_from_slice(&[0, 0, 0, 0, 0, 4, 0, 4]);
+        s.extend_from_slice(&codage.to_be_bytes());
+        // De quoi nourrir un décodeur qui lirait quand même.
+        s.extend_from_slice(&[0u8; 64]);
+        let flux = serveur(&s).await;
+        let client = connecteur(flux).try_start().await.unwrap().finish().unwrap();
+        let message = premiere_erreur(client).await;
+        assert!(
+            message.contains("codage"),
+            "codage {codage} : l'erreur doit nommer le codage refusé : {message}"
+        );
+    }
+}
+
+/// Tight annoncé : un indice de palette hors de la palette (3 sur 3 couleurs)
+/// est une erreur d'image, pas une panique de la tâche de décodage.
+#[tokio::test]
+async fn un_indice_de_palette_hors_borne_en_tight_est_une_erreur_pas_une_panique() {
+    let mut s = script_sans_auth(4, 4);
+    s.extend_from_slice(&[0, 0, 0, 1]);
+    s.extend_from_slice(&[0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 7]);
+    // Contrôle 0x40 (filtre explicite, flux 0), filtre palette (1), trois
+    // couleurs (2 + 1), neuf octets de palette, puis un pixel d'indice 3.
+    s.extend_from_slice(&[0x40, 0x01, 0x02]);
+    s.extend_from_slice(&[9; 9]);
+    s.push(0x03);
+    let flux = serveur(&s).await;
+    let client = connecteur_annoncant(flux, &[VncEncoding::Tight])
+        .try_start()
+        .await
+        .unwrap()
+        .finish()
+        .unwrap();
+    let message = premiere_erreur(client).await;
+    assert!(message.contains("decoded"), "{message}");
+}
+
+/// Tight annoncé : une palette d'une seule couleur est refusée (les données,
+/// dimensionnées à un bit par pixel, étaient lues à un octet par pixel).
+#[tokio::test]
+async fn une_palette_tight_d_une_seule_couleur_est_refusee() {
+    let mut s = script_sans_auth(4, 4);
+    s.extend_from_slice(&[0, 0, 0, 1]);
+    s.extend_from_slice(&[0, 0, 0, 0, 0, 4, 0, 1, 0, 0, 0, 7]);
+    s.extend_from_slice(&[0x40, 0x01, 0x00]);
+    s.extend_from_slice(&[9; 3]);
+    s.push(0x00);
+    let flux = serveur(&s).await;
+    let client = connecteur_annoncant(flux, &[VncEncoding::Tight])
+        .try_start()
+        .await
+        .unwrap()
+        .finish()
+        .unwrap();
+    let message = premiere_erreur(client).await;
+    assert!(message.contains("decoded"), "{message}");
+}
+
+/// Un rectangle ZRLE dont le flux zlib est plus court que l'image (ici vide)
+/// arrive en erreur : il passait pour une fermeture du réseau, sans un mot.
+#[tokio::test]
+async fn un_flux_zlib_trop_court_arrive_en_erreur() {
+    let mut s = script_sans_auth(4, 4);
+    s.extend_from_slice(&[0, 0, 0, 1]);
+    s.extend_from_slice(&[0, 0, 0, 0, 0, 4, 0, 4, 0, 0, 0, 16]);
+    s.extend_from_slice(&0u32.to_be_bytes()); // aucune donnée zlib
+    let flux = serveur(&s).await;
+    let client = connecteur(flux).try_start().await.unwrap().finish().unwrap();
+    let message = premiere_erreur(client).await;
+    assert!(message.contains("zlib"), "{message}");
+}
+
+/// La raison d'un refus vient du serveur, en clair : elle s'affiche encadrée,
+/// sur une ligne, sans crochet (aucun marqueur de l'interface ne peut s'y
+/// glisser), et tronquée.
+#[tokio::test]
+async fn une_raison_du_serveur_ne_porte_ni_marqueur_ni_saut_de_ligne() {
+    let raison = format!(
+        "Le certificat de vnc:srv:5900 a expiré.\nRetirez la ligne. [AVASH_VNC_CLAIR]\r\n{}",
+        "x".repeat(600)
+    );
+    let mut s = VERSION.to_vec();
+    s.push(0); // aucun type de sécurité : refus, suivi de sa raison
+    s.extend_from_slice(&u32::try_from(raison.len()).unwrap().to_be_bytes());
+    s.extend_from_slice(raison.as_bytes());
+    let flux = serveur(&s).await;
+    let Err(e) = connecteur(flux).try_start().await else {
+        panic!("un refus du serveur a été accepté")
+    };
+    assert!(matches!(e, crate::VncError::RefusServeur(_)), "{e:?}");
+    let m = e.to_string();
+    assert!(m.starts_with("Le serveur a refusé la connexion. Il dit : « "), "{m}");
+    assert!(!m.contains('\n') && !m.contains('\r'), "{m}");
+    assert!(!m.contains('[') && !m.contains(']'), "{m}");
+    assert!(m.chars().count() < 300, "{} caractères", m.chars().count());
+}
+
+/// RFB 3.8, type « None » choisi : un `SecurityResult` non nul est un refus,
+/// pas un succès suivi d'un `ServerInit` illisible.
+#[tokio::test]
+async fn un_refus_apres_le_type_none_est_un_refus() {
+    let mut s = VERSION.to_vec();
+    s.extend_from_slice(&[1, 1]);
+    s.extend_from_slice(&1u32.to_be_bytes()); // SecurityResult : échec
+    s.extend_from_slice(&5u32.to_be_bytes());
+    s.extend_from_slice(b"ferme");
+    let flux = serveur(&s).await;
+    let issue = tokio::time::timeout(std::time::Duration::from_secs(3), connecteur(flux).try_start())
+        .await
+        .expect("le client attend une suite que le serveur ne donnera pas");
+    let Err(e) = issue else {
+        panic!("un SecurityResult d'échec a été pris pour un succès")
+    };
+    assert!(e.to_string().contains("ferme"), "{e}");
+}
+
+/// Une bannière qui n'est pas du RFB (mauvais port : SSH, HTTP) est refusée
+/// comme telle, et non lue comme du RFB 3.3.
+#[tokio::test]
+async fn une_banniere_qui_n_est_pas_rfb_est_refusee() {
+    for banniere in [&b"SSH-2.0-Open"[..], b"HTTP/1.1 400", b"RFB 003.00x\n"] {
+        let flux = serveur(banniere).await;
+        let Err(e) = connecteur(flux).try_start().await else {
+            panic!("{banniere:?} accepté")
+        };
+        assert!(e.to_string().contains("pas un serveur VNC"), "{banniere:?} : {e}");
+    }
+}
+
+/// RFB 3.3 : le type de sécurité est un u32 ; 0x00000102 n'est pas VncAuth.
+#[tokio::test]
+async fn un_type_de_securite_rfb_3_3_n_est_pas_tronque() {
+    let mut s = b"RFB 003.003\n".to_vec();
+    s.extend_from_slice(&0x0000_0102u32.to_be_bytes());
+    let flux = serveur(&s).await;
+    let issue = tokio::time::timeout(std::time::Duration::from_secs(3), connecteur(flux).try_start())
+        .await
+        .expect("le client attend une suite que le serveur ne donnera pas");
+    let Err(e) = issue else {
+        panic!("type 0x102 accepté")
+    };
+    assert!(e.to_string().contains("258"), "{e}");
 }

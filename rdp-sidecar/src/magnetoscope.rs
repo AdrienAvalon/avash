@@ -113,6 +113,8 @@ impl Entete {
 /// Écrit un enregistrement au fil de la session.
 pub struct Enregistreur {
     fichier: std::fs::File,
+    /// Le fichier réellement créé : `chemin`, ou `chemin.N` s'il existait.
+    pub chemin: std::path::PathBuf,
     ecrit: u64,
     plafond: u64,
     /// Vrai une fois le plafond atteint : on le signale une seule fois.
@@ -125,22 +127,46 @@ impl Enregistreur {
         debut.extend_from_slice(MAGIE);
         debut.push(VERSION);
         entete.ecrire(&mut debut);
-        // Un enregistrement contient tout ce que le serveur a affiché (bureau,
-        // fenêtres, ce qui s'y tape). Il naît privé, comme
-        // les fichiers de configuration, plutôt que sous l'umask.
+        // Un enregistrement contient tout ce que le serveur envoie après
+        // l'activation : bureau, texte du presse-papiers distant, contenu des
+        // fichiers reçus, PDU de redirection. Il naît privé (0600, quel que
+        // soit l'umask) et NEUF : un fichier existant garderait ses droits, et
+        // un lien planté d'avance (dans /tmp) détournerait l'écriture. Si le
+        // nom est pris (tour suivant de la session, enregistrement précédent),
+        // le suivant libre est `chemin.1`, `chemin.2`…
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(0o600);
+            options.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut fichier = options
-            .open(chemin)
-            .with_context(|| format!("création de {chemin}"))?;
+        let mut cree = None;
+        for n in 0..100u32 {
+            let candidat = if n == 0 {
+                std::path::PathBuf::from(chemin)
+            } else {
+                std::path::PathBuf::from(format!("{chemin}.{n}"))
+            };
+            match options.open(&candidat) {
+                Ok(f) => {
+                    cree = Some((f, candidat));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("création de {}", candidat.display()))
+                }
+            }
+        }
+        let (mut fichier, chemin) = cree.with_context(|| {
+            format!("création de {chemin} : ce nom et ses cent suivants sont pris")
+        })?;
         fichier.write_all(&debut)?;
         Ok(Self {
             fichier,
+            chemin,
             ecrit: debut.len() as u64,
             plafond,
             sature: false,
@@ -302,7 +328,9 @@ pub fn rejouer_jusqu_a(
     tolerant: bool,
     limite: usize,
 ) -> Result<(Resume, DecodedImage)> {
-    let mut image = DecodedImage::new(PixelFormat::RgbA32, e.entete.largeur, e.entete.hauteur);
+    // L'en-tête vient d'un fichier : mêmes bornes que la résolution négociée.
+    let (largeur, hauteur) = crate::args::taille_sure(e.entete.largeur, e.entete.hauteur)?;
+    let mut image = DecodedImage::new(PixelFormat::RgbA32, largeur, hauteur);
     // Mêmes canaux, même ordre que la session réelle : drdynvc puis cliprdr.
     let mut canaux = ironrdp::svc::StaticChannelSet::new();
     // Le canal graphique en fait partie : c'est le seul chemin par lequel GNOME
@@ -530,6 +558,64 @@ mod tests {
             mode, 0o600,
             "enregistrement lisible par d'autres : {mode:o}"
         );
+    }
+
+    /// Un fichier qui existe déjà (lisible par tous) ou un lien planté
+    /// d'avance ne sont ni repris ni suivis : l'enregistrement naît à côté,
+    /// sous un nom neuf, en 0600.
+    #[test]
+    #[cfg(unix)]
+    fn un_enregistrement_ne_reprend_pas_un_fichier_existant_lisible_par_tous() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let p = chemin("existant");
+        let cible = chemin("cible-du-lien");
+        let lien = chemin("lien");
+        for f in [&p, &cible, &lien] {
+            let _ = std::fs::remove_file(f);
+            let _ = std::fs::remove_file(format!("{f}.1"));
+        }
+        std::fs::write(&p, b"ancien").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&cible, b"intact").unwrap();
+        std::os::unix::fs::symlink(&cible, &lien).unwrap();
+
+        let e = Enregistreur::nouveau(&p, &entete(), 1024).unwrap();
+        assert_eq!(e.chemin, std::path::PathBuf::from(format!("{p}.1")));
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            b"ancien",
+            "le fichier existant est repris"
+        );
+        let mode = std::fs::metadata(&e.chemin).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(e);
+
+        let e = Enregistreur::nouveau(&lien, &entete(), 1024).unwrap();
+        assert_eq!(
+            std::fs::read(&cible).unwrap(),
+            b"intact",
+            "le lien a été suivi"
+        );
+        let chemin_cree = e.chemin.clone();
+        drop(e);
+        for f in [p.clone(), format!("{p}.1"), cible, lien] {
+            let _ = std::fs::remove_file(f);
+        }
+        let _ = std::fs::remove_file(chemin_cree);
+    }
+
+    /// L'en-tête d'un enregistrement est borné au rejeu comme une résolution
+    /// négociée : 65 535 × 65 535 ferait allouer 17 Gio.
+    #[test]
+    fn un_entete_de_65535_est_refuse_au_rejeu() {
+        let mut en = entete();
+        en.largeur = u16::MAX;
+        en.hauteur = u16::MAX;
+        let e = Enregistrement {
+            entete: en,
+            pdus: Vec::new(),
+        };
+        assert!(super::rejouer_jusqu_a(&e, true, usize::MAX).is_err());
     }
 }
 

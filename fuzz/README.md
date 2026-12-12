@@ -5,8 +5,9 @@ tiers, un dépôt de dotfiles ou une autre machine) et ce que le processus RDP
 décode depuis le serveur passent ici sous un générateur guidé par la couverture
 ([cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), libFuzzer, nightly).
 Les tests de mutation déterministes (`crates/avash/src/lib.rs` pour le
-parseur SSH, `rdp-sidecar/src/magnetoscope.rs` pour les enregistrements du
-canal graphique) restent la garde rapide, jouée à chaque commit ; le
+parseur SSH, `rdp-sidecar/src/magnetoscope.rs` pour deux enregistrements de
+session xrdp du chemin graphique classique, `rdp-sidecar/tests/assemblage_hostile.rs`
+pour le canal graphique) restent la garde rapide, jouée à chaque commit ; le
 fuzzing va plus loin, plus longtemps.
 
 | Cible | Entrée | Ce qui doit tenir |
@@ -26,9 +27,10 @@ fuzzing va plus loin, plus longtemps.
 | `journal_masquage` | une sortie quelconque (lignes énormes, UTF-8 coupé, guillemets jamais fermés, blocs PEM sans fin) masquée pour les documents (`journal::doc::masquage`) | aucune panique ; autant de lignes en sortie qu'en entrée ; une ligne n'enfle pas au-delà d'un masque de 12 octets par octet d'entrée |
 | `clearcodec` | deux images ClearCodec (MS-RDPEGFX 2.2.4.1) décodées à la suite par le même décodeur : couches résiduelle, bandes et sous-codecs (brut, NSCodec, RLEX), caches de glyphes et de barres | aucune panique ; une image acceptée a exactement `largeur × hauteur × 4` octets |
 | `rlgr` | un flux RLGR (MS-RDPRFX 3.1.8.1.7.3) décodé par le décodeur rapide de la copie vendorisée et par l'original gardé comme référence (`rlgr_reference`), en RLGR1 ou RLGR3, vers une sortie jusqu'à 65 535 coefficients | même verdict et mêmes coefficients écrits ; aucune panique |
-| `vnc_serveur` | le flux entier d'un serveur VNC (version, sécurité, initialisation, mises à jour Raw, ZRLE, CopyRect, taille de bureau, presse-papiers), lu par le client `vnc-rs` vendorisé | aucune panique, aucune allocation dictée par le serveur au-delà de la borne ; une image acceptée a exactement ses pixels |
+| `vnc_serveur` | un octet qui choisit la configuration du poste (sans TLS, avec un monteur TLS « identité » pour que la négociation VeNCrypt se joue, le même en refusant le clair, le même pour un serveur épinglé), puis le flux entier d'un serveur VNC (version, sécurité, VeNCrypt, initialisation, mises à jour, presse-papiers), lu par la bibliothèque `vnc-rs` vendorisée ; un codage qu'Avash n'a pas annoncé (Tight, TRLE, curseur, Hextile…) est une erreur | aucune panique, aucune allocation dictée par le serveur au-delà de la borne ; une image acceptée a exactement ses pixels |
 | `vnc_texte_coupe` | les octets d'un presse-papiers VNC (`ServerCutText`) décodés par `vnc::presse_papiers` (UTF-8 s'ils en forment avec au moins une séquence multi-octets, ou si leur seule faute est une séquence coupée à la fin après de l'UTF-8 ; windows-1252 sinon), puis réécrits | aucune panique ; UTF-8 retenu exactement dans ces cas ; l'aller-retour dans le codage retenu redonne les mêmes octets (hors séquence coupée) ; jamais plus d'octets codés que l'UTF-8 du texte, la borne vérifiée avant codage tient |
 | `egfx_progressif` | les commandes du canal graphique (MS-RDPEGFX) telles que le processus RDP les reçoit après décompression, sur une surface créée d'office : surfaces, cache, remplissages, copies, et l'assemblage RemoteFX Progressive d'Avash (`rdp-sidecar/src/progressif.rs` : lecteur SRL, paliers, tuiles en différence), par la bibliothèque `avash_rdp` | aucune panique ; une trame publiée a exactement `largeur × hauteur × 4` octets, et un seul PDU ne publie jamais plus que le budget de 64 Mio |
+| `chemins_distants` | un chemin du lecteur partagé (`\dossier\fichier`) et un chemin relatif suivi d'un nom de fichier reçu (séparés par un octet NUL), tels que le serveur RDP les dicte (`disque::chemin_du_serveur`, `fichiers::chemin_local_annonce`) | aucune panique ; un chemin accepté est relatif et fait de composants ordinaires (ni `..`, ni racine, ni préfixe de disque, ni deux-points) |
 | `securite_standard` | ce qu'un serveur **non authentifié** envoie en sécurité RDP standard (MS-RDPBCGR §5.3, `rdp-sidecar/src/securite_standard.rs`) : son certificat et sa clé RSA (forme propriétaire et chaîne X.509), sa réponse MCS, puis les PDU d'une session chiffrée, reçus et émis par le transcodeur sous des clés fixes | aucune panique ; une clé acceptée tient entre 512 et 4096 bits ; la réponse MCS passe intacte ou pas du tout ; ce qui est rendu à IronRDP ne dépasse pas ce qui est entré |
 
 ## Lancer
@@ -49,8 +51,12 @@ Les cibles du processus RDP vivent dans un crate à part, `rdp/` (option
 graphe de dépendances, picky exigeant une préversion d'`aes-gcm` que russh
 refuse. `fuzz.sh` joue les deux crates ; graines et corpus restent ici. Les
 graines d'`egfx_progressif` sont des segments synthétiques du canal graphique
-(ClearCodec, tuiles progressives, surfaces et cache), chacun précédé des
-surfaces vivantes à cet instant.
+(ClearCodec, tuiles progressives, surfaces et cache, un `SolidFill` de 8 000
+rectangles plein cadre que le budget de calcul doit arrêter), chacun précédé
+des surfaces vivantes à cet instant. Celles de `vnc_serveur` commencent par
+l'octet qui choisit la configuration du poste ; elles portent des codages non annoncés (Tight,
+TRLE, curseur, Hextile), une négociation VeNCrypt, un serveur épinglé qui
+impose le clair et une raison de refus qui imite un marqueur.
 Celles de `securite_standard` sont générées par les tests du module (un
 certificat propriétaire de 512 bits, celui du xrdp de
 `conformite/Containerfile.standard`, une chaîne X.509 fabriquée par
