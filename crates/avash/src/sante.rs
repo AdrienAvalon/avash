@@ -3,8 +3,8 @@
 //! Une connexion TCP jusqu'au port SSH ou RDP, bornée dans le temps, puis
 //! refermée aussitôt : pas d'authentification, pas de bannière lue. C'est ce
 //! que voit un `nc -z`, ni plus ni moins, mais depuis la liste. Un hôte
-//! derrière un rebond n'est pas sondé : ce n'est pas lui qu'on joindrait en
-//! direct.
+//! derrière un rebond ou un `ProxyCommand` n'est pas sondé : ce n'est pas lui
+//! qu'on joindrait en direct.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -71,26 +71,40 @@ where
         };
     }
     // Second chronomètre : la phase de connexion a son propre budget `delai` et
-    // la latence se mesure à partir d'ici.
+    // la latence se mesure à partir d'ici. Les adresses (au plus
+    // `ADRESSES_MAX`) sont essayées de front et la première qui répond gagne :
+    // essayées l'une après l'autre, une première adresse muette (IPv6 filtrée
+    // sans réponse) prendrait tout le délai, et un hôte joignable en IPv4
+    // serait dit injoignable.
     let depart = Instant::now();
+    let mut essais = tokio::task::JoinSet::new();
+    for adresse in adresses.into_iter().take(ADRESSES_MAX) {
+        essais.spawn(async move { tokio::net::TcpStream::connect(adresse).await.map(drop) });
+    }
     let mut derniere = String::from("délai dépassé");
-    for adresse in adresses {
-        let restant = delai.saturating_sub(depart.elapsed());
-        if restant.is_zero() {
-            break;
-        }
-        match tokio::time::timeout(restant, tokio::net::TcpStream::connect(adresse)).await {
-            Ok(Ok(_flux)) => {
+    let echeance = tokio::time::Instant::now() + delai;
+    loop {
+        match tokio::time::timeout_at(echeance, essais.join_next()).await {
+            Ok(Some(Ok(Ok(())))) => {
                 return Sante::Joignable {
                     latence_ms: u64::try_from(depart.elapsed().as_millis()).unwrap_or(u64::MAX),
                 }
             }
-            Ok(Err(e)) => derniere = e.to_string(),
-            Err(_) => derniere = "délai dépassé".into(),
+            Ok(Some(Ok(Err(e)))) => derniere = e.to_string(),
+            Ok(Some(Err(e))) => derniere = e.to_string(),
+            Ok(None) => break,
+            Err(_) => {
+                "délai dépassé".clone_into(&mut derniere);
+                break;
+            }
         }
     }
+    // Les essais encore en vol sont abandonnés à la chute du `JoinSet`.
     Sante::Injoignable { raison: derniere }
 }
+
+/// Nombre d'adresses d'un même nom essayées de front.
+const ADRESSES_MAX: usize = 8;
 
 #[cfg(test)]
 mod tests {
@@ -175,6 +189,23 @@ mod tests {
             Ok(vec![adresse])
         };
         let s = sonder_avec(resolveur, delai).await;
+        assert!(matches!(s, Sante::Joignable { .. }), "{s:?}");
+    }
+
+    /// Nom à double pile dont la première adresse est muette (IPv6 filtrée
+    /// sans réponse) : la seconde, qui écoute, doit être essayée dans le délai.
+    #[tokio::test]
+    async fn une_premiere_adresse_muette_n_empeche_pas_la_seconde() {
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let vivante = ecoute.local_addr().unwrap();
+        let muette: SocketAddr = "192.0.2.1:22".parse().unwrap();
+        let s = sonder_avec(
+            async move { Ok(vec![muette, vivante]) },
+            Duration::from_millis(400),
+        )
+        .await;
         assert!(matches!(s, Sante::Joignable { .. }), "{s:?}");
     }
 

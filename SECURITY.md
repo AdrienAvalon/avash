@@ -23,6 +23,7 @@
 - [Connexions SSH](#connexions-ssh)
   - [Authentification par PAM : ce à quoi Avash répond, et ce à quoi il refuse de répondre](#authentification-par-pam--ce-à-quoi-avash-répond-et-ce-à-quoi-il-refuse-de-répondre)
   - [Vérification des clés d'hôte SSH (TOFU)](#vérification-des-clés-dhôte-ssh-tofu)
+  - [La route vers l'hôte est celle de `ssh`, ou rien](#la-route-vers-lhôte-est-celle-de-ssh-ou-rien)
   - [Ce qu'une session SSH a établi se lit à l'écran](#ce-quune-session-ssh-a-établi-se-lit-à-lécran)
   - [Protection contre l'injection dans `~/.ssh/config`](#protection-contre-linjection-dans-sshconfig)
 - [Réseau et bureaux distants](#réseau-et-bureaux-distants)
@@ -401,6 +402,15 @@ renonce alors en citant l'invite, plutôt que de tenter à l'aveugle.
 L'authentification à plusieurs facteurs n'est donc **pas encore prise en
 charge** : c'est une limite connue.
 
+Le mot de passe ne part qu'**une fois**, dans un seul tour, et à **deux
+invites masquées au plus** (le mot de passe et sa confirmation). Chaque réponse
+est une copie que russh prend en `String` ordinaire : l'effacement à la
+libération (`Zeroizing`) s'arrête à cette frontière, et un serveur qui posait
+quarante invites, ou une seconde invite masquée après le mot de passe, en
+obtenait autant de copies non effacées dans la mémoire du processus. Au-delà,
+Avash renonce en le disant. La copie interne de `authenticate_password` reste,
+elle aussi, hors de portée de l'effacement.
+
 ### Vérification des clés d'hôte SSH (TOFU)
 
 Avash vérifie la clé d'hôte SSH selon le modèle **TOFU (Trust On First Use)**,
@@ -436,12 +446,56 @@ s'y fier reviendrait à traiter une clé changée comme un premier contact, et �
 réapprendre en silence. Avash lit lui-même les clés enregistrées et tranche dans
 `juger_cle_hote`.
 
-**Les marqueurs d'OpenSSH font refuser la connexion.** La correspondance d'hôte
-de russh est une simple égalité de chaîne : une ligne `@revoked srv …` y serait
-lue comme un hôte « @revoked », et la clé marquée comme compromise serait
-réapprise. Avash refuse `@revoked` et `@cert-authority` avec un message qui dit
-pourquoi : il ne sait pas valider une autorité de certification, et faire
-semblant serait pire que refuser.
+**`known_hosts` se lit comme OpenSSH le lit** (`crates/avash/src/known_hosts.rs`,
+d'après `sshd(8)`, section « SSH_KNOWN_HOSTS FILE FORMAT »). La correspondance
+d'hôte de russh est une simple égalité de chaîne, et, telle qu'Avash le
+compile, elle ignore les lignes hachées : un hôte épinglé par un motif, sous une
+autre casse ou par `HashKnownHosts yes` (le défaut de Debian et d'Ubuntu)
+passait pour un premier contact, et toute clé présentée était apprise. Avash
+fait donc la recherche lui-même :
+
+- le nom cherché est l'hôte **en minuscules**, ou `[hôte]:port` hors du port
+  22 ; c'est aussi sous ce nom qu'une clé est apprise ;
+- une ligne vaut pour l'hôte si l'un de ses motifs le couvre (`*`, `?`, sans
+  tenir compte de la casse), si son condensat `|1|sel|hmac` est celui du nom,
+  et si aucun motif nié (`!motif`) ne l'en exclut ;
+- le fichier commun (`/etc/ssh/ssh_known_hosts`, sous Windows
+  `%PROGRAMDATA%\ssh\ssh_known_hosts`) est lu après celui de l'utilisateur :
+  une clé qu'il épingle est vérifiée de la même façon. Avash n'y écrit jamais ;
+- une ligne qui vise l'hôte mais dont la clé ne se lit pas fait refuser la
+  connexion : l'ignorer ferait d'un hôte épinglé un premier contact.
+
+**Les marqueurs d'OpenSSH sont honorés**, jokers compris :
+
+- `@revoked` refuse la **clé** qu'il porte, sur tous les hôtes que son motif
+  couvre (`@revoked * …` la refuse partout) ; une autre clé présentée par
+  l'hôte suit la vérification ordinaire, comme chez OpenSSH. Une clé révoquée
+  illisible, ou un motif haché illisible, est retenu : dans le doute, refuser ;
+- `@cert-authority` : Avash ne sait pas valider un certificat d'hôte. Un hôte
+  couvert par une autorité n'est **jamais appris** comme un premier contact :
+  son identité doit venir de l'autorité, et apprendre la clé ordinaire
+  présentée à sa place serait croire n'importe qui. Si la clé présentée est
+  déjà épinglée par une ligne ordinaire, la connexion passe.
+
+**Oublier une clé changée** : sur une clé changée, l'interface propose d'oublier
+l'ancienne clé et de réessayer. L'oubli retire, comme `ssh-keygen -R`, les
+lignes qui citent l'hôte (casse indifférente, lignes hachées comprises), jamais
+une ligne marquée. Une ligne qui ne couvre l'hôte que par un motif
+(`*.prod …`) épingle aussi d'autres hôtes : l'oubli est alors refusé en entier,
+en nommant la ligne, et la correction se fait à la main.
+
+### La route vers l'hôte est celle de `ssh`, ou rien
+
+Un hôte de `~/.ssh/config` derrière un rebond (`ProxyJump`) ou un
+`ProxyCommand` n'est pas joignable en direct : ouvrir `HostName:Port` depuis le
+poste viserait une autre machine, peut-être sur le réseau local d'un hôtel ou
+d'un Wi-Fi invité, qui apprendrait la clé au premier contact et recevrait
+l'authentification. Avash suit donc les rebonds `ProxyJump`, chaque maillon
+vérifié contre `known_hosts`, et refuse en le nommant un hôte ou un maillon
+sous `ProxyCommand`, qu'il ne sait pas exécuter. L'outil en ligne de commande
+(`avash run`) suit la même route que l'interface. Les directives écrites avant
+le premier `Host`, ou après un `Include`, valent comme chez OpenSSH : pour tous
+les hôtes, ou pour le bloc qui précède l'`Include`.
 
 ### Ce qu'une session SSH a établi se lit à l'écran
 
@@ -472,7 +526,20 @@ hôte sont validés (voir `validate_host` / `validate_config_value` dans
   nomme le point de code fautif ;
 - le nom d'hôte ne peut contenir ni espace, ni joker (`*`, `?`, `!`), qui
   s'appliqueraient à d'autres connexions. `ProxyJump` tolère l'espace entre ses
-  maillons (« bastion, relais:2200 »), jamais à l'intérieur d'un maillon.
+  maillons (« bastion, relais:2200 »), jamais à l'intérieur d'un maillon ;
+- **aucune valeur écrite ne fait rejeter le fichier par `ssh`** : une
+  apostrophe ou un guillemet ouvre, pour OpenSSH (`argv_split`), une citation
+  qui doit se refermer, sinon `ssh`, `scp`, `git` et `rsync` refusent **tout**
+  le fichier (« invalid quotes »), pour tous les hôtes. Le guillemet double est
+  refusé partout ; l'apostrophe l'est dans le nom d'hôte, `HostName` et
+  `ProxyJump`, où rien de légitime n'en porte. Dans `User` (`o'brien`) et
+  `IdentityFile` (`C:\Users\O'Brien\…`), la valeur est écrite entre guillemets
+  doubles, où l'apostrophe est littérale ; y sont refusées une barre oblique
+  inverse devant une apostrophe et, pour une valeur guillemetée, une barre
+  oblique inverse finale, qu'OpenSSH relirait autrement. Les cibles de fuzz
+  `config_ssh`, `mobaxterm_ini`, `putty_session` et `reg_query` vérifient que
+  tout hôte accepté (`valider_hote`) se rend en lignes aux guillemets
+  appariés et se relit tel quel.
 
 Les noms de dossiers sont normalisés de la même façon (segment portant un
 caractère de contrôle retiré, voir `crates/avash/src/folders.rs`).
@@ -596,6 +663,13 @@ affichées.
 La vérification a lieu **avant CredSSP/NLA**, c'est-à-dire avant que le moindre
 identifiant ne soit transmis. On épingle la clé plutôt que le certificat entier :
 une reconduction de certificat à clé inchangée ne déclenche pas de fausse alerte.
+
+Un certificat est public : l'épinglage ne vaut que si le serveur prouve qu'il
+en possède la clé privée. Avash vérifie donc la **signature de la poignée de
+main TLS** contre la clé du certificat présenté, en RDP comme en VNC sous TLS,
+et refuse la connexion si elle est fausse ; seule la chaîne de certification
+n'est pas jugée. Un binaire publié ne journalise jamais les secrets de session
+TLS : `SSLKEYLOGFILE` n'est honorée que par un binaire de développement.
 
 Si le changement est légitime (serveur réinstallé), retirer la ligne
 correspondante de `rdp_known_hosts`.
@@ -1604,7 +1678,9 @@ pastille de version ou sur « Vérifier les mises à jour » des Paramètres, et
 une seule fois au lancement si vous avez reporté une mise à jour au prochain
 lancement (Windows), pour l'installer. La sonde de santé des hôtes ouvre une
 connexion TCP vers chaque hôte enregistré quand vous la demandez, et à chaque
-lancement seulement si vous avez activé ce réglage, coupé par défaut. Rien
+lancement seulement si vous avez activé ce réglage, coupé par défaut ; un hôte
+derrière un rebond (`ProxyJump`) ou un `ProxyCommand` n'est pas sondé, ce qui
+ferait résoudre et joindre en direct une adresse qui ne l'est pas. Rien
 d'autre ne part en arrière-plan.
 
 ### Les traces de diagnostic contiennent le mot de passe

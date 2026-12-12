@@ -173,6 +173,11 @@ impl Target {
         let conf = avash::configuration_resolue().map_err(|e| format!("{e:#}"))?;
         let host = avash::resoudre_hote_dans(&conf, alias)
             .ok_or_else(|| format!("Hôte introuvable : {alias}"))?;
+        // Un ProxyCommand désigne une route qu'Avash ne prend pas : refuser,
+        // plutôt que joindre `HostName` en direct par une autre route.
+        if let Some(refus) = avash::route_refusee(&conf, alias) {
+            return Err(refus);
+        }
         let (addr, port, user) = cible_de(&host);
         // Mot de passe déjà mémorisé ? Le trousseau evite de le redemander.
         // Une absence n'est pas une erreur : l'interface fera la saisie.

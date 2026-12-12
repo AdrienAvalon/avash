@@ -1,0 +1,4 @@
+HostName=10.0.0.1
+UserName=o'brien
+PublicKeyFile=C:\Users\O'Brien\id
+Protocol=ssh

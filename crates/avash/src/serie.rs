@@ -126,13 +126,42 @@ pub fn ouvrir(chemin: &str, vitesse: u32) -> Result<SessionSerie> {
         .name("serie-ecriture".into())
         .spawn(move || {
             use std::io::Write as _;
-            while let Some(octets) = in_rx.blocking_recv() {
-                if ecriture
-                    .write_all(&octets)
-                    .and_then(|()| ecriture.flush())
-                    .is_err()
-                {
-                    break;
+            // Le fil d'écriture ne doit jamais rester bloqué : il tient un
+            // descripteur du port, donc son verrou exclusif, et un port qui ne
+            // se referme pas ne se rouvre plus. D'où :
+            // - pas de `flush`, qui attend sans délai que tout soit émis
+            //   (`tcdrain`) ; le pilote émet de lui-même ce qu'il a reçu ;
+            // - un octet par `write` : chaque appel attend que le port soit
+            //   prêt (délai du port), et un terminal prêt accepte au moins un
+            //   octet sans bloquer, alors qu'un bloc plus grand que la place
+            //   libre bloque le `write` jusqu'à ce que l'équipement lise ;
+            // - un délai dépassé n'arrête pas la session (l'équipement peut
+            //   lire plus tard) ; on repart, sauf si la session se ferme.
+            // Les débits série (115 200 bauds, 11 Kio/s) rendent négligeable le
+            // coût d'un appel par octet.
+            let fermee = |in_rx: &tokio::sync::mpsc::Receiver<Vec<u8>>| {
+                arret_ecriture.load(Ordering::Relaxed) || in_rx.is_closed()
+            };
+            'session: while let Some(octets) = in_rx.blocking_recv() {
+                let mut reste = octets.as_slice();
+                while let Some(octet) = reste.first() {
+                    match ecriture.write(std::slice::from_ref(octet)) {
+                        Ok(0) => break 'session,
+                        Ok(_) => reste = &reste[1..],
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            if fermee(&in_rx) {
+                                break 'session;
+                            }
+                        }
+                        Err(_) => break 'session,
+                    }
                 }
             }
             arret_ecriture.store(true, Ordering::Relaxed);
@@ -144,7 +173,10 @@ pub fn ouvrir(chemin: &str, vitesse: u32) -> Result<SessionSerie> {
         .spawn(move || {
             use std::io::Read as _;
             let mut tampon = [0u8; 4096];
-            while !arret.load(Ordering::Relaxed) {
+            // Le fil part aussi quand la sortie n'a plus de lecteur (onglet
+            // fermé), et le dit au fil d'écriture, qui lâche alors le port même
+            // face à un équipement qui ne lit plus.
+            while !arret.load(Ordering::Relaxed) && !out_tx.is_closed() {
                 match lecture.read(&mut tampon) {
                     Ok(0) => break,
                     Ok(n) => {
@@ -157,6 +189,7 @@ pub fn ouvrir(chemin: &str, vitesse: u32) -> Result<SessionSerie> {
                     Err(_) => break,
                 }
             }
+            arret.store(true, Ordering::Relaxed);
         })
         .context("fil de lecture série")?;
 
@@ -291,6 +324,39 @@ mod tests {
         assert!(
             fin.is_ok(),
             "la session ne s'est pas arrêtée après la fermeture du clavier"
+        );
+        drop(maitre);
+    }
+
+    /// Un équipement qui ne lit plus (le maître du pseudo-terminal ne lit
+    /// rien) et un gros collage : fermer l'onglet (lâcher `in_tx` et `out_rx`)
+    /// libère quand même le port, qui se rouvre aussitôt.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn fermer_libere_le_port_meme_si_l_ecriture_est_bloquee() {
+        let (maitre, esclave) = pty();
+        let SessionSerie { in_tx, out_rx, .. } = ouvrir(&esclave, 115_200).unwrap();
+        for _ in 0..16 {
+            in_tx.send(vec![b'x'; 64 * 1024]).await.unwrap();
+        }
+        // Laisse le fil d'écriture remplir le tampon du terminal et s'y bloquer.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(in_tx);
+        drop(out_rx);
+        let echeance = std::time::Instant::now() + Duration::from_secs(2);
+        let rouvert = loop {
+            match ouvrir(&esclave, 115_200) {
+                Ok(s) => break Ok(s),
+                Err(_) if std::time::Instant::now() < echeance => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        assert!(
+            rouvert.is_ok(),
+            "le port reste tenu après la fermeture : {:#}",
+            rouvert.err().unwrap()
         );
         drop(maitre);
     }
