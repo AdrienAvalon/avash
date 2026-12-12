@@ -110,7 +110,11 @@ environnement. Garde : `scripts/tests/e2e-trousseau-isole.mjs`.
 
 Sous Windows, `ENV_APP` pose aussi `WEBVIEW2_USER_DATA_FOLDER` dans le bac à
 sable : le profil WebView2 (stockage local compris) ne se range pas sous le
-compte, et il est vidé avec le reste à chaque fichier de tests.
+compte. Chaque fichier de tests reçoit un dossier de profil neuf
+(`<bac à sable>/webview2/profil-…`) : le moteur peut tenir les fichiers de
+l'ancien après la fin de l'application, dont la suppression est seulement
+retentée à chaque remise à zéro. Garde :
+`scripts/tests/e2e-isolation-stockage-web.mjs`.
 
 ## Couverture (110 scénarios, 45 fichiers)
 

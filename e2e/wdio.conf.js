@@ -12,7 +12,7 @@
 // Bac à sable : HOME et XDG_* temporaires, avec une config SSH de test. Serveurs
 // locaux : un serveur RDP de test et un sshd dédié (non-root, clé, port 2223).
 import { spawn, execSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, chmodSync, rmSync, copyFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, chmodSync, rmSync, copyFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 // Vérifie au démarrage que le sshd de test écoute (cf. onPrepare).
@@ -86,8 +86,9 @@ export const ENV_APP = {
   // Windows : sans cela, WebView2 range son profil (stockage local compris)
   // sous le compte, où il survit à la passe et se confond avec celui de
   // l'application installée. La variable prime sur le dossier que l'application
-  // demande.
-  WEBVIEW2_USER_DATA_FOLDER: join(sandbox, "webview2"),
+  // demande. seedSandbox la repointe sur un profil neuf à chaque fichier de
+  // scénarios.
+  WEBVIEW2_USER_DATA_FOLDER: join(sandbox, "webview2", "profil-initial"),
   // Pas de WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS : l'application retire toute
   // valeur héritée, et le serveur embarqué n'ouvre aucun port de débogage.
 };
@@ -158,6 +159,20 @@ export const CLE_CLIENTE = join(sandbox, ".ssh", "test_client");
 
 export const HOTES_SEMES = LOCAL_SERVERS ? ["db-1", "test-ssh", "web-1"] : ["db-1", "web-1"];
 
+/** Donne à l'application un profil WebView2 neuf et vide. Le moteur peut tenir
+ *  les fichiers de l'ancien profil après la fin de l'application, sans délai
+ *  borné : sa suppression n'est donc qu'un ménage, retenté à chaque remise à
+ *  zéro, et son échec ne compte pas. Le bac à sable entier part en fin de
+ *  suite. Garde : scripts/tests/e2e-isolation-stockage-web.mjs. */
+function renouvelerProfilWebview2() {
+  const profils = join(sandbox, "webview2");
+  mkdirSync(profils, { recursive: true, mode: 0o700 });
+  for (const ancien of readdirSync(profils)) {
+    try { rmSync(join(profils, ancien), { recursive: true, force: true }); } catch { /* encore tenu */ }
+  }
+  ENV_APP.WEBVIEW2_USER_DATA_FOLDER = mkdtempSync(join(profils, "profil-"));
+}
+
 export function seedSandbox() {
   const ssh = join(sandbox, ".ssh");
   mkdirSync(ssh, { recursive: true, mode: 0o700 });
@@ -193,9 +208,8 @@ export function seedSandbox() {
   rmSync(join(sandbox, ".local", "share"), { recursive: true, force: true });
   rmSync(join(sandbox, ".local", "state"), { recursive: true, force: true });
   rmSync(join(sandbox, ".cache"), { recursive: true, force: true });
-  // Windows : même remise à zéro pour le profil WebView2. Le moteur peut
-  // tenir ses fichiers un instant après la fin de l'application.
-  rmSync(join(sandbox, "webview2"), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  // Windows : même remise à zéro pour le profil WebView2.
+  renouvelerProfilWebview2();
   // Le dossier doit exister, vide : certains pilotes graphiques n'y créent
   // leur cache de shaders que si le parent est là, sans quoi chaque lancement
   // recompile les shaders et fausse les mesures du démarrage.
