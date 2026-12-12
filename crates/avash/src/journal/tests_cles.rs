@@ -598,3 +598,140 @@ fn les_lecteurs_du_fuzzing_relisent_ce_que_le_jeu_ecrit() {
     affaibli[20..24].copy_from_slice(&8u32.to_le_bytes());
     assert!(ouvrir_avk1(&affaibli, &[3; 32]).is_err());
 }
+
+/// Renouveler la clé sous phrase de passe réécrit `keys.avk` par renommage :
+/// une entrée de répertoire, qu'une coupure de courant perd tant que la
+/// racine n'est pas synchronisée, alors que les sessions suivantes
+/// s'écrivent déjà sous la clé neuve.
+#[test]
+fn un_renouvellement_sous_phrase_est_durable_dans_la_racine() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let mut jeu = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    super::format::SYNCHRONISATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|p| p != &dir);
+    cles::renouveler(&mut jeu);
+    cles::enregistrer(&jeu, &Provenance::PhraseDePasse, &dir, Some(PHRASE)).unwrap();
+    let vus = super::format::SYNCHRONISATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert!(
+        vus.iter().any(|p| p == &dir),
+        "{} non synchronisé après la réécriture de keys.avk",
+        dir.display()
+    );
+}
+
+/// La phrase saisie pour ouvrir `keys.avk` alors que le trousseau répond mais
+/// est vide fait passer le jeu dans le trousseau. Un trousseau qui l'accepte
+/// et le rend dans la foulée, mais l'oublie à la session suivante
+/// (collection de session), ne doit pas coûter le seul fichier qui gardait
+/// les clés : au lancement suivant, le jeu se rouvre encore par la phrase.
+#[test]
+fn un_trousseau_qui_oublie_au_lancement_suivant_ne_coute_pas_keys_avk() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let origine = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    assert!(matches!(
+        cles::charger_ou_creer(&dir),
+        Err(ErreurCles::ProtegeParPhrase)
+    ));
+    let mut jeu = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    cles::fusionner_phrase(&mut jeu, &dir, PHRASE).unwrap();
+    // Le trousseau garde le jeu le temps de cette session : `keys.avk` n'est
+    // plus là, rien n'est à fusionner.
+    let charge = cles::charger_ou_creer(&dir).unwrap();
+    assert!(!charge.phrase_a_fusionner);
+    assert!(!dir.join("keys.avk").exists());
+    // Session suivante : le trousseau a tout oublié.
+    crate::secrets::forget(COMPTE_TROUSSEAU).unwrap();
+    assert!(matches!(
+        cles::charger_ou_creer(&dir),
+        Err(ErreurCles::ProtegeParPhrase)
+    ));
+    let relu = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    assert_eq!(relu.courante, origine.courante);
+    assert_eq!(ids(&relu), ids(&origine));
+}
+
+/// La copie gardée après la fusion est retirée quand le trousseau a tenu le
+/// jeu sur la durée, et pas avant.
+#[test]
+fn la_copie_d_une_fusion_part_quand_le_trousseau_a_tenu_un_mois() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    let mut jeu = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    cles::fusionner_phrase(&mut jeu, &dir, PHRASE).unwrap();
+    let copie = dir.join(cles::FICHIER_FUSIONNE);
+    cles::charger_ou_creer(&dir).unwrap();
+    assert!(copie.exists(), "gardée tant que le trousseau n'a pas tenu");
+    let vieux = SystemTime::now() - std::time::Duration::from_hours(31 * 24);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&copie)
+        .unwrap()
+        .set_modified(vieux)
+        .unwrap();
+    cles::charger_ou_creer(&dir).unwrap();
+    assert!(!copie.exists(), "retirée quand le trousseau a tenu un mois");
+}
+
+/// Le Gestionnaire d'identification de Windows plafonne un secret à 2 560
+/// octets d'UTF-16, soit 1 280 caractères : le jeu entier en une entrée n'y
+/// tenait plus au-delà de douze clés, et « Renouveler la clé » était refusé.
+/// Vingt renouvellements : chaque entrée rangée reste sous le plafond, et le
+/// jeu se relit entier.
+#[test]
+fn un_jeu_de_vingt_cles_se_range_dans_le_trousseau() {
+    const PLAFOND_WINDOWS: usize = 1280;
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let mut jeu = cles::charger_ou_creer(&dir).unwrap().jeu;
+    for _ in 0..20 {
+        cles::renouveler(&mut jeu);
+        cles::enregistrer(&jeu, &Provenance::Trousseau, &dir, None).unwrap();
+    }
+    assert_eq!(jeu.cles.len(), 21);
+    // Les entrées rangées : la tête, et les parties qu'elle nomme.
+    let tete = crate::secrets::charger(COMPTE_TROUSSEAU).unwrap().unwrap();
+    let mut entrees = vec![tete.to_string()];
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&tete) {
+        if let (Some(n), Some(g)) = (v["parts"].as_u64(), v["gen"].as_str()) {
+            for k in 0..n {
+                let partie = crate::secrets::charger(&format!("{COMPTE_TROUSSEAU}.{g}.{k}"))
+                    .unwrap()
+                    .expect("partie rangée");
+                entrees.push(partie.to_string());
+            }
+        }
+    }
+    for e in &entrees {
+        assert!(
+            e.encode_utf16().count() <= PLAFOND_WINDOWS,
+            "entrée de {} caractères",
+            e.len()
+        );
+    }
+    let relu = cles::charger_ou_creer(&dir).unwrap().jeu;
+    assert_eq!(relu.courante, jeu.courante);
+    assert_eq!(ids(&relu), ids(&jeu));
+    // Un jeu redevenu petit (trousseau réécrit à la main, import ailleurs) :
+    // les parties d'avant sont retirées.
+    let petit = cles::ephemere();
+    cles::enregistrer(&petit, &Provenance::Trousseau, &dir, None).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&tete).unwrap();
+    let g = v["gen"].as_str().unwrap();
+    assert!(
+        crate::secrets::charger(&format!("{COMPTE_TROUSSEAU}.{g}.0"))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        cles::charger_ou_creer(&dir).unwrap().jeu.courante,
+        petit.courante
+    );
+}

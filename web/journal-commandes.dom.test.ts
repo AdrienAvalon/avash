@@ -69,10 +69,10 @@ describe("fenêtre du journal des commandes", () => {
     const filtre = document.getElementById("journal-filtre") as HTMLInputElement;
     filtre.value = "PROD-DB select";
     filtre.dispatchEvent(new Event("input"));
-    expect(lignes()).toHaveLength(1);
+    await vi.waitFor(() => expect(lignes()).toHaveLength(1));
     filtre.value = "introuvable";
     filtre.dispatchEvent(new Event("input"));
-    expect(lignes()).toHaveLength(0);
+    await vi.waitFor(() => expect(lignes()).toHaveLength(0));
     expect(document.querySelector("#journal-liste .empty")).not.toBeNull();
   });
 
@@ -149,14 +149,85 @@ describe("fenêtre du journal des commandes", () => {
     expect(document.querySelector("#journal-liste b")).toBeNull();
   });
 
-  it("purge selon la durée choisie", async () => {
+  it("raccourcir la durée se confirme, puis purge selon la durée choisie", async () => {
     await mod.journalOpen();
     const duree = document.getElementById("journal-duree") as HTMLSelectElement;
     expect(duree.value).toBe("90");
     duree.value = "30";
     duree.dispatchEvent(new Event("change"));
+    const modale = document.getElementById("confirm-modal")!;
+    await vi.waitFor(() => expect(modale.classList.contains("open")).toBe(true));
+    expect(document.getElementById("confirm-title")!.textContent).toContain("30");
+    expect(invoke).not.toHaveBeenCalledWith("journal_purger", expect.anything());
+    document.getElementById("confirm-ok")!.click();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("journal_purger", { jours: 30 }));
     expect(prefs.dureeJournal()).toBe(30);
-    expect(invoke).toHaveBeenCalledWith("journal_purger", { jours: 30 });
+  });
+
+  it("raccourcir la durée puis refuser ne purge rien et remet la liste", async () => {
+    await mod.journalOpen();
+    const duree = document.getElementById("journal-duree") as HTMLSelectElement;
+    duree.value = "30";
+    duree.dispatchEvent(new Event("change"));
+    const modale = document.getElementById("confirm-modal")!;
+    await vi.waitFor(() => expect(modale.classList.contains("open")).toBe(true));
+    document.getElementById("confirm-cancel")!.click();
+    await vi.waitFor(() => expect(duree.value).toBe("90"));
+    expect(prefs.dureeJournal()).toBe(90);
+    expect(invoke).not.toHaveBeenCalledWith("journal_purger", expect.anything());
+  });
+
+  it("allonger la durée ne demande rien", async () => {
+    await mod.journalOpen();
+    const duree = document.getElementById("journal-duree") as HTMLSelectElement;
+    duree.value = "180";
+    duree.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("journal_purger", { jours: 180 }));
+    expect(document.getElementById("confirm-modal")!.classList.contains("open")).toBe(false);
+  });
+
+  it("le filtre ne reformate aucune date à la frappe", async () => {
+    const beaucoup = Array.from({ length: 2_000 }, (_, i) => ({ ...ENTREES[0], t: ENTREES[0].t + i, commande: `cmd ${i}` }));
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "journal_lister" ? { entrees: beaucoup, sessions_indisponibles: false } : null));
+    // Un formateur qui compte ses dates ; la langue change pour que la
+    // fenêtre en construise un neuf.
+    const Origine = Intl.DateTimeFormat;
+    let formats = 0;
+    class Compteur extends Origine {
+      override format(d?: Date | number): string {
+        formats++;
+        return super.format(d);
+      }
+    }
+    Intl.DateTimeFormat = Compteur as typeof Intl.DateTimeFormat;
+    const i18n = await import("./i18n");
+    const avant = i18n.langue();
+    i18n.setLangue(avant === "en" ? "fr" : "en");
+    try {
+      await mod.journalOpen();
+      expect(formats).toBeGreaterThan(0);
+      formats = 0;
+      const filtre = document.getElementById("journal-filtre") as HTMLInputElement;
+      for (const mot of ["c", "cm", "cmd", "cmd 19"]) {
+        filtre.value = mot;
+        filtre.dispatchEvent(new Event("input"));
+      }
+      await vi.waitFor(() => expect(lignes().length).toBeLessThan(500));
+      expect(formats).toBe(0);
+    } finally {
+      Intl.DateTimeFormat = Origine;
+      i18n.setLangue(avant);
+    }
+  });
+
+  it("dit « 1 autre commande » au singulier, dans les deux langues", async () => {
+    const beaucoup = Array.from({ length: 501 }, (_, i) => ({ ...ENTREES[0], t: ENTREES[0].t + i, commande: `cmd ${i}` }));
+    invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "journal_lister" ? { entrees: beaucoup, sessions_indisponibles: false } : null));
+    await mod.journalOpen();
+    const texte = document.querySelector("#journal-liste .empty")!.textContent!;
+    expect(texte).toMatch(/^1 (autre commande |more command:)/);
   });
 
   it("exporte avec le décalage horaire du poste, sans chemin venu de la page", async () => {
@@ -200,7 +271,8 @@ describe("interrupteur du journal des commandes en clair", () => {
 
   it("dit le journal en clair en anglais aussi", async () => {
     const i18n = await import("./i18n");
-    i18n.setLangue("en");
+    const avant = i18n.langue();
+    i18n.setLangue(avant === "en" ? "fr" : "en");
     try {
       await mod.journalOpen();
       expect(document.getElementById("journal-etat")!.textContent).toMatch(/plain-text command log/i);
@@ -330,3 +402,31 @@ describe("capteur : journal de session toujours, journal en clair selon le régl
   });
 });
 
+
+describe("capteur : un code ne va au journal en clair qu'avec sa commande", () => {
+  // Journal coupé quand `make` part, allumé pendant qu'il tourne : son code
+  // seul, écrit dans le journal en clair, se rattacherait à la dernière
+  // commande sans code du même numéro d'onglet, celle d'un autre lancement.
+  it("un code dont la commande n'a pas été notée en clair n'y est pas écrit", async () => {
+    const { Terminal } = await import("@xterm/xterm");
+    const afficher = (term: import("@xterm/xterm").Terminal, texte: string) =>
+      new Promise<void>((r) => term.write(texte, r));
+    prefs.setJournalGlobal(false);
+    const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const s = { id: 5, alias: "web", serie: false, closed: false, etat: "live" } as unknown as Session;
+    const capteur = mod.brancherJournal(s, term)!;
+    await afficher(term, "\x1b]133;B\x07$ ");
+    for (const c of "make") {
+      capteur.frappe(c);
+      await afficher(term, c);
+    }
+    capteur.frappe("\r");
+    await afficher(term, "\r\n\x1b]133;C\x07");
+    prefs.setJournalGlobal(true);
+    await afficher(term, "erreur\r\n\x1b]133;D;2\x07");
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("journal_session_exit", { id: 5, code: 2 }));
+    expect(invoke.mock.calls.map((c) => c[0])).not.toContain("journal_noter_code");
+    capteur.dispose();
+    term.dispose();
+  });
+});

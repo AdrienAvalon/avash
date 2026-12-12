@@ -183,9 +183,15 @@ describe("RDP : serveur qui ne parle que l'ancienne sécurité RDP", () => {
         options: { sansNla: false, tlsHerite: false, vnc: false, sansSon: true, securiteStandard: true, securiteStandardMemorisee: true },
         partage: null,
       });
-      // Aucune commande d'inscription n'existe ; la boîte ne s'ouvre pas pour
-      // un onglet qui n'a essuyé aucun refus.
-      const inscription = await essai("rdp_host_set_securite_standard", { id: "peu-importe", valeur: true });
+      // La seule écriture de fiche ouverte à la page, `rdp_host_save`, reçoit
+      // l'accord sous toutes ses graphies : il ne doit atteindre rdp.yaml sous
+      // aucune. La boîte ne s'ouvre pas pour un onglet qui n'a essuyé aucun
+      // refus.
+      const inscription = await essai("rdp_host_save", {
+        id: "e2e-securite-standard", name: "e2e-securite-standard", host: "127.0.0.1", port,
+        user: "test", width: 0, height: 0, folder: "", protocole: "rdp", partage: null,
+        securiteStandard: true, securite_standard: true, vncClair: true, vnc_clair: true,
+      });
       const boite = await essai("rdp_accord_securite_standard", { id: 123456, anglais: false });
       await essai("rdp_close", { id });
       return { ouverture, inscription, boite };
@@ -194,7 +200,13 @@ describe("RDP : serveur qui ne parle que l'ancienne sécurité RDP", () => {
     // clé du serveur lue pour la question (512 bits ici), pas une session.
     expect(issue.ouverture.ok).toBe(false);
     expect(issue.ouverture.e).toMatch(/\[AVASH_RDP_SECURITE_STANDARD\] cle=512 empreinte=rsa:[0-9a-f]{64} /);
-    expect(issue.inscription.ok).toBe(false);
+    // La fiche s'enregistre (sans quoi la relecture ne prouverait rien), et
+    // sans aucun accord.
+    expect(issue.inscription.ok).toBe(true);
+    const fiches = readFileSync(join(process.env.AVASH_E2E_SANDBOX, ".config", "avash", "rdp.yaml"), "utf8");
+    expect(fiches).toMatch(/e2e-securite-standard/);
+    expect(fiches).not.toMatch(/securite_standard:\s*true/);
+    expect(fiches).not.toMatch(/vnc_clair:\s*true/);
     expect(issue.boite.ok).toBe(false);
     expect(issue.boite.e).toMatch(/Aucune question/);
     // Et rien n'a été épinglé sans accord.

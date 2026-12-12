@@ -10,6 +10,9 @@
 #   3. `antivirus` ne voit que la clé VirusTotal et ne peut que lire le dépôt ;
 #   4. `publier` attend les deux, joint le rapport à la release, l'ajoute à
 #      SHA256SUMS et aux sujets de l'attestation.
+#   4 bis. l'étape des alertes d'analyse de code, jouée avec un `gh` factice,
+#      rougit sur une alerte ouverte, sur un `gh` en échec et sur une réponse
+#      illisible : une API muette ne vaut jamais « 0 alerte » ;
 # Côté scripts (la garde ne doit pas être muette) :
 #   5. durcissement.py refuse un binaire à pile exécutable ;
 #   6. verifier-paquets.py refuse un paquet sans les binaires d'Avash ;
@@ -76,14 +79,50 @@ if ">> SHA256SUMS" not in [s for s in p["steps"] if "rapport-verification.py" in
     ko("le rapport n'est pas ajouté à SHA256SUMS")
 motifs = ("avash-*-verification.md", "avash-*-verification.json", "avash-*.openvex.json")
 attest = [s for s in p["steps"] if "attest-build-provenance" in s.get("uses", "")][0]["with"]["subject-path"]
-publie = [s for s in p["steps"] if "action-gh-release" in s.get("uses", "")][0]["with"]["files"]
+publie = "\n".join(s.get("run", "") for s in p["steps"] if "gh release create" in s.get("run", ""))
+if not publie:
+    ko("publier ne crée pas la release par `gh release create`")
 for m in motifs:
     if m not in attest.split():
         ko(f"{m} n'est pas un sujet de l'attestation")
-    if m not in publie.split():
+    if m.replace("*", "${GITHUB_REF_NAME}") not in publie:
         ko(f"{m} n'est pas joint à la release")
 sys.exit(0 if ok else 1)
 PY
+
+# 4 bis. L'étape des alertes, avec un `gh` factice : ce que rend `gh` pour les
+# alertes ouvertes, puis pour les classées (ECHEC : `gh` sort en erreur).
+tmp_alertes=$(mktemp -d)
+python3 - "$ROOT/.github/workflows/release.yml" "$tmp_alertes/etape.sh" <<'PY' || echec=1
+import sys, yaml
+etapes = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["verification"]["steps"]
+run = [e["run"] for e in etapes if e.get("id") == "alertes"]
+if not run:
+    print("  ✗ release.yml : étape des alertes d'analyse de code (id: alertes) introuvable")
+    sys.exit(1)
+open(sys.argv[2], "w", encoding="utf-8").write(run[0])
+PY
+alertes() { # <réponse open|ECHEC> <réponse dismissed|ECHEC> -> code de l'étape
+  mkdir -p "$tmp_alertes/bin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'case "$*" in *state=open*) r="$OUVERTES" ;; *) r="$CLASSEES" ;; esac' \
+    'if [ "$r" = ECHEC ]; then echo "gh: HTTP 403" >&2; exit 1; fi' \
+    'printf "%b" "$r"' > "$tmp_alertes/bin/gh"
+  chmod +x "$tmp_alertes/bin/gh"
+  : > "$tmp_alertes/sortie"
+  OUVERTES="$1" CLASSEES="$2" PATH="$tmp_alertes/bin:$PATH" RUNNER_TEMP="$tmp_alertes" \
+    GITHUB_OUTPUT="$tmp_alertes/sortie" GITHUB_REPOSITORY=essai/essai \
+    bash -e "$tmp_alertes/etape.sh" >/dev/null 2>&1
+}
+if [ -s "$tmp_alertes/etape.sh" ]; then
+  if ! alertes "" '4\n9\n'; then ko "l'étape des alertes refuse une analyse sans alerte ouverte"; fi
+  grep -qx 'classees=2' "$tmp_alertes/sortie" || ko "l'étape des alertes ne rend pas le nombre d'alertes classées"
+  if alertes '12\n' ""; then ko "l'étape des alertes accepte une alerte ouverte"; fi
+  if alertes ECHEC ""; then ko "l'étape des alertes conclut à zéro quand l'API échoue (alertes ouvertes)"; fi
+  if alertes "" ECHEC; then ko "l'étape des alertes conclut quand l'API échoue (alertes classées)"; fi
+  if alertes 'Not Found\n' ""; then ko "l'étape des alertes accepte une réponse qui n'est pas une liste de numéros"; fi
+fi
+rm -rf "$tmp_alertes"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

@@ -9,7 +9,11 @@
 //! Trois provenances, dans l'ordre où Avash les essaie :
 //!
 //! 1. le **trousseau** du système (compte [`COMPTE_TROUSSEAU`] du service
-//!    `avash`), qui garde le jeu en JSON clair : le trousseau est le coffre ;
+//!    `avash`), qui garde le jeu en JSON clair : le trousseau est le coffre.
+//!    Au-delà de [`ENTREE_MAX`] caractères (une dizaine de clés), le JSON est
+//!    coupé en parties rangées chacune sous son entrée, que la tête nomme
+//!    (voir [`ranger`]) : le Gestionnaire d'identification de Windows
+//!    plafonne un secret à 1 280 caractères ;
 //! 2. une **phrase de passe**, quand le trousseau ne répond pas (Linux sans
 //!    Secret Service, Flatpak) : le jeu est chiffré dans `keys.avk` ;
 //! 3. une clé **éphémère**, si l'utilisateur refuse la phrase : les sessions
@@ -43,6 +47,15 @@ pub const COMPTE_TROUSSEAU: &str = "journal-keyring";
 
 /// Le fichier du jeu de clés sous phrase de passe, à la racine du journal.
 pub const FICHIER_PHRASE: &str = "keys.avk";
+/// Ce que devient `keys.avk` quand son jeu passe dans le trousseau
+/// ([`fusionner_phrase`]) : gardé tant que le trousseau n'a pas tenu le jeu
+/// [`GARDE_FUSIONNE`], et rendu sous son nom si le trousseau revient vide.
+pub const FICHIER_FUSIONNE: &str = "keys.avk.fusionne";
+/// Durée pendant laquelle le trousseau doit avoir tenu un jeu venu de
+/// `keys.avk` avant que la copie [`FICHIER_FUSIONNE`] ne soit retirée : un
+/// trousseau qui garde le temps d'une session de bureau (collection de
+/// session, portefeuille provisoire) a eu le temps d'oublier.
+const GARDE_FUSIONNE: std::time::Duration = std::time::Duration::from_hours(30 * 24);
 
 const MAGIE: &[u8; 4] = b"AVK1";
 const SEL: std::ops::Range<usize> = 4..20;
@@ -224,20 +237,28 @@ pub fn charger_ou_creer(dir_journal: &Path) -> Result<Chargement, ErreurCles> {
         // trousseau reste utilisable dans tous les cas.
         phrase_a_fusionner: phrase_presente(dir_journal).unwrap_or(true),
     };
-    match crate::secrets::charger(COMPTE_TROUSSEAU) {
+    match charger_json() {
         Err(e) => Err(ErreurCles::TrousseauIndisponible(e)),
-        Ok(Some(json)) => depuis_json(&json)
-            .map(du_trousseau)
-            .map_err(ErreurCles::JeuCorrompu),
+        Ok(Some(json)) => {
+            let jeu = json
+                .and_then(|json| depuis_json(&json))
+                .map_err(ErreurCles::JeuCorrompu)?;
+            retirer_la_copie_ancienne(dir_journal);
+            Ok(du_trousseau(jeu))
+        }
         Ok(None) => {
+            // Le trousseau a oublié un jeu venu de `keys.avk` : la copie
+            // gardée reprend son nom, et le jeu se rouvre par sa phrase.
+            if let Err(e) = rendre_la_copie(dir_journal) {
+                return Err(ErreurCles::FichierInaccessible(e));
+            }
             match phrase_presente(dir_journal) {
                 Ok(false) => {}
                 Ok(true) => return Err(ErreurCles::ProtegeParPhrase),
                 Err(e) => return Err(ErreurCles::FichierInaccessible(e)),
             }
             let jeu = JeuDeCles::neuf();
-            crate::secrets::save(COMPTE_TROUSSEAU, &en_json(&jeu))
-                .map_err(ErreurCles::TrousseauIndisponible)?;
+            ranger(&jeu).map_err(ErreurCles::TrousseauIndisponible)?;
             // Relu aussitôt : un trousseau qui accepte l'écriture mais ne la
             // garde pas (collection de session, portefeuille qui se referme)
             // ferait naître une courante neuve à chaque lancement, et chaque
@@ -252,8 +273,9 @@ pub fn charger_ou_creer(dir_journal: &Path) -> Result<Chargement, ErreurCles> {
             // fenêtre (quelques millisecondes, au tout premier lancement
             // seulement), elle la rétrécit : une instance qui relit après
             // l'écriture de l'autre adopte son jeu.
-            match crate::secrets::charger(COMPTE_TROUSSEAU) {
-                Ok(Some(relu)) => depuis_json(&relu)
+            match charger_json() {
+                Ok(Some(relu)) => relu
+                    .and_then(|relu| depuis_json(&relu))
                     .map(du_trousseau)
                     .map_err(ErreurCles::JeuCorrompu),
                 Ok(None) => Err(ErreurCles::TrousseauIndisponible(anyhow!(
@@ -263,6 +285,45 @@ pub fn charger_ou_creer(dir_journal: &Path) -> Result<Chargement, ErreurCles> {
             }
         }
     }
+}
+
+/// Retire la copie d'un `keys.avk` passé dans le trousseau quand celui-ci a
+/// tenu le jeu [`GARDE_FUSIONNE`] (au mieux : une copie qui reste ne coûte
+/// rien, elle sera retirée au lancement suivant).
+fn retirer_la_copie_ancienne(dir_journal: &Path) {
+    let copie = dir_journal.join(FICHIER_FUSIONNE);
+    let ancienne = std::fs::symlink_metadata(&copie)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= GARDE_FUSIONNE);
+    if ancienne {
+        match std::fs::remove_file(&copie) {
+            Ok(()) => tracing::info!("journal : copie de keys.avk retirée, le trousseau a tenu"),
+            Err(e) => tracing::warn!("journal : retrait de {} impossible : {e}", copie.display()),
+        }
+    }
+}
+
+/// Le trousseau est vide : une copie [`FICHIER_FUSIONNE`] reprend le nom de
+/// `keys.avk` (sans écraser un `keys.avk` présent).
+fn rendre_la_copie(dir_journal: &Path) -> Result<()> {
+    let copie = dir_journal.join(FICHIER_FUSIONNE);
+    match std::fs::symlink_metadata(&copie) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(anyhow::Error::new(e).context(format!("examen de {}", copie.display())))
+        }
+        Ok(_) => {}
+    }
+    if phrase_presente(dir_journal)? {
+        return Ok(());
+    }
+    std::fs::rename(&copie, chemin_phrase(dir_journal))
+        .with_context(|| format!("retour de {} sous son nom", copie.display()))?;
+    super::format::synchroniser_repertoire(dir_journal);
+    tracing::warn!("journal : le trousseau a oublié le jeu de clés, keys.avk est rendu");
+    Ok(())
 }
 
 /// `keys.avk` existe-t-il ? Seul « introuvable » vaut non : tout ce qui porte
@@ -289,15 +350,21 @@ fn phrase_presente(dir_journal: &Path) -> Result<bool> {
 ///
 /// La courante du jeu du trousseau reste la courante. Le jeu fusionné est
 /// rangé dans le trousseau et relu pour vérification ; `keys.avk` n'est
-/// supprimé qu'ensuite, et `jeu` n'est remplacé que si le trousseau a gardé
-/// la fusion. Sert aussi à passer dans le trousseau un jeu ouvert par
-/// [`ouvrir_par_phrase`] après [`ErreurCles::ProtegeParPhrase`] : aucune clé
-/// n'est alors ajoutée, mais `keys.avk` disparaît.
+/// renommé [`FICHIER_FUSIONNE`] qu'ensuite, et `jeu` n'est remplacé que si le
+/// trousseau a gardé la fusion. Sert aussi à passer dans le trousseau un jeu
+/// ouvert par [`ouvrir_par_phrase`] après [`ErreurCles::ProtegeParPhrase`] :
+/// aucune clé n'est alors ajoutée.
+///
+/// La relecture ne prouve que ce que le trousseau garde dans ce processus :
+/// une collection de session rend le jeu aussitôt et l'oublie à la
+/// déconnexion. La copie [`FICHIER_FUSIONNE`] reste donc à côté, chiffrée
+/// par la même phrase ; [`charger_ou_creer`] la rend sous son nom si le
+/// trousseau revient vide, et la retire quand il a tenu [`GARDE_FUSIONNE`].
 ///
 /// # Errors
 /// Phrase incorrecte ou `keys.avk` illisible, clé contradictoire, trousseau
 /// qui refuse ou ne garde pas le jeu (dans ces cas `jeu` et `keys.avk` sont
-/// intacts), ou suppression de `keys.avk` impossible (le trousseau tient
+/// intacts), ou mise à l'écart de `keys.avk` impossible (le trousseau tient
 /// alors déjà le jeu fusionné, et `jeu` aussi : la fusion se rejouera sans
 /// rien ajouter).
 pub fn fusionner_phrase(jeu: &mut JeuDeCles, dir_journal: &Path, phrase: &str) -> Result<usize> {
@@ -307,8 +374,18 @@ pub fn fusionner_phrase(jeu: &mut JeuDeCles, dir_journal: &Path, phrase: &str) -
     ranger_et_verifier(&fusion)?;
     *jeu = fusion;
     let chemin = chemin_phrase(dir_journal);
-    std::fs::remove_file(&chemin)
-        .with_context(|| format!("suppression de {} après la fusion", chemin.display()))?;
+    let copie = dir_journal.join(FICHIER_FUSIONNE);
+    std::fs::rename(&chemin, &copie)
+        .with_context(|| format!("mise à l'écart de {} après la fusion", chemin.display()))?;
+    // L'âge de la copie part de la fusion, pas de la naissance de `keys.avk`.
+    if let Err(e) = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&copie)
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+    {
+        tracing::warn!("journal : date de {} non posée : {e}", copie.display());
+    }
+    super::format::synchroniser_repertoire(dir_journal);
     Ok(n)
 }
 
@@ -489,13 +566,116 @@ fn ranger_et_verifier(jeu: &JeuDeCles) -> Result<()> {
     if jeu.cle_courante().is_none() {
         bail!("jeu de clés sans clé courante");
     }
-    crate::secrets::save(COMPTE_TROUSSEAU, &en_json(jeu))?;
-    let relu = crate::secrets::charger(COMPTE_TROUSSEAU)?
-        .ok_or_else(|| anyhow!("le trousseau n'a pas gardé le jeu de clés"))?;
+    ranger(jeu)?;
+    let relu =
+        charger_json()?.ok_or_else(|| anyhow!("le trousseau n'a pas gardé le jeu de clés"))??;
     if !meme_jeu(&depuis_json(&relu)?, jeu) {
         bail!("le trousseau rend un autre jeu de clés que celui qui vient d'y être rangé");
     }
     Ok(())
+}
+
+/// Caractères au plus par entrée du trousseau : sous le plafond du
+/// Gestionnaire d'identification de Windows (2 560 octets d'UTF-16, 1 280
+/// caractères), avec de la marge. Un jeu de dix clés tient en une entrée.
+const ENTREE_MAX: usize = 1000;
+/// Parties au plus d'un jeu coupé : 640 clés, bien au-delà de l'usage.
+const PARTIES_MAX: usize = 64;
+
+/// La tête d'un jeu coupé en parties : leur nombre et leur génération, qui
+/// entre dans leur nom. Sans secret.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tete {
+    parts: usize,
+    gen: String,
+}
+
+fn lire_tete(texte: &str) -> Option<Tete> {
+    serde_json::from_str::<Tete>(texte)
+        .ok()
+        .filter(|t| (1..=PARTIES_MAX).contains(&t.parts))
+        .filter(|t| t.gen.len() == 8 && t.gen.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn compte_partie(generation: &str, k: usize) -> String {
+    format!("{COMPTE_TROUSSEAU}.{generation}.{k}")
+}
+
+/// Range le jeu dans le trousseau. Jusqu'à [`ENTREE_MAX`] caractères de JSON,
+/// une seule entrée, le JSON lui-même (le format d'origine). Au-delà, les
+/// parties d'une génération neuve d'abord, sous `journal-keyring.<gén>.<k>`,
+/// puis la tête qui les nomme (`{"parts":n,"gen":"…"}`) : une coupure au
+/// milieu laisse la tête d'avant et ses parties entières. Les parties d'une
+/// génération remplacée sont ensuite retirées, au mieux.
+fn ranger(jeu: &JeuDeCles) -> Result<()> {
+    let json = en_json(jeu);
+    let avant = crate::secrets::charger(COMPTE_TROUSSEAU)
+        .ok()
+        .flatten()
+        .and_then(|t| lire_tete(&t));
+    let mut neuve = None;
+    if json.len() <= ENTREE_MAX {
+        crate::secrets::save(COMPTE_TROUSSEAU, &json)?;
+    } else {
+        let generation = format!("{:08x}", rand::random::<u32>());
+        // Le JSON est en ASCII : toute coupure tombe entre deux caractères.
+        let parties: Vec<&str> = json
+            .as_bytes()
+            .chunks(ENTREE_MAX)
+            .map(|c| std::str::from_utf8(c).unwrap_or_default())
+            .collect();
+        if parties.len() > PARTIES_MAX {
+            bail!(
+                "jeu de clés trop grand pour le trousseau ({} clés)",
+                jeu.cles.len()
+            );
+        }
+        for (k, p) in parties.iter().enumerate() {
+            crate::secrets::save(&compte_partie(&generation, k), p)?;
+        }
+        crate::secrets::save(
+            COMPTE_TROUSSEAU,
+            &format!("{{\"parts\":{},\"gen\":\"{generation}\"}}", parties.len()),
+        )?;
+        neuve = Some(generation);
+    }
+    if let Some(t) = avant.filter(|t| neuve.as_deref() != Some(t.gen.as_str())) {
+        for k in 0..t.parts {
+            if let Err(e) = crate::secrets::forget(&compte_partie(&t.gen, k)) {
+                tracing::warn!("journal : partie {k} d'un ancien jeu de clés non retirée : {e:#}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Le JSON du jeu rangé dans le trousseau, parties recollées. `Ok(None)` :
+/// rien n'est rangé ; `Ok(Some(Err(…)))` : la tête est là mais le jeu ne se
+/// recolle pas (partie absente ou démesurée), un jeu corrompu ; `Err` : le
+/// trousseau ne répond pas.
+fn charger_json() -> Result<Option<Result<Zeroizing<String>>>> {
+    let Some(tete) = crate::secrets::charger(COMPTE_TROUSSEAU)? else {
+        return Ok(None);
+    };
+    let Some(t) = lire_tete(&tete) else {
+        return Ok(Some(Ok(tete)));
+    };
+    // Capacité réservée d'avance : aucune réallocation n'abandonne un tampon
+    // non effacé.
+    let mut json = Zeroizing::new(String::with_capacity(t.parts * ENTREE_MAX));
+    for k in 0..t.parts {
+        let Some(p) = crate::secrets::charger(&compte_partie(&t.gen, k))? else {
+            return Ok(Some(Err(anyhow!(
+                "partie {k} du jeu de clés absente du trousseau"
+            ))));
+        };
+        if p.len() > ENTREE_MAX {
+            return Ok(Some(Err(anyhow!("partie {k} du jeu de clés démesurée"))));
+        }
+        json.push_str(&p);
+    }
+    Ok(Some(Ok(json)))
 }
 
 /// Même courante, mêmes clés (identifiants et octets), dans n'importe quel
@@ -515,7 +695,12 @@ fn reecrire_fichier(jeu: &JeuDeCles, dir_journal: &Path, phrase: &str) -> Result
     super::format::creer_repertoires(dir_journal, dir_journal)?;
     // Écriture par temporaire 0600 puis renommage : une coupure au milieu
     // laisse l'ancien `keys.avk` entier, jamais un fichier tronqué.
-    crate::ecrire_atomiquement(&chemin_phrase(dir_journal), &donnees)
+    crate::ecrire_atomiquement(&chemin_phrase(dir_journal), &donnees)?;
+    // Le renommage est une entrée de répertoire : sans synchroniser la
+    // racine, une coupure de courant pourrait rendre l'ancien `keys.avk`
+    // alors que des sessions s'écrivent déjà sous la clé neuve.
+    super::format::synchroniser_repertoire(dir_journal);
+    Ok(())
 }
 
 fn chemin_phrase(dir_journal: &Path) -> PathBuf {

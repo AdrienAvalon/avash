@@ -108,7 +108,10 @@ describe("Onglets mixtes SSH + RDP", () => {
     // redemande la sienne toutes les trois secondes ; ce doit toujours être
     // celle de la zone entière.
     await browser.execute(() => { window.__tailles.demandes.length = 0; document.querySelectorAll(".tab")[0].click(); });
-    await browser.pause(1500);
+    // Au moins une demande de taille après le retour : sans elle, la boucle
+    // ci-dessous ne vérifierait rien.
+    await browser.waitUntil(async () => browser.execute(() => window.__tailles.demandes.length > 0),
+      { timeout: 8000, timeoutMsg: "aucune demande de taille après le retour au bureau" });
     expect(await zone()).toEqual(attendue);
     for (const [l, h] of await browser.execute(() => window.__tailles.demandes)) {
       expect(Math.abs(l - attendue[0])).toBeLessThan(8);

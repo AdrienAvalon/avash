@@ -32,6 +32,8 @@ const journal = vi.hoisted(() => {
   };
 });
 const outils = vi.hoisted(() => ({ setFontSize: vi.fn() }));
+const coeur = vi.hoisted(() => ({ invoke: vi.fn(() => Promise.resolve()) }));
+vi.mock("@tauri-apps/api/core", () => coeur);
 vi.mock("./rdp", () => rdp);
 vi.mock("./journal-commandes", () => journal);
 vi.mock("./terminal-outils", () => outils);
@@ -110,13 +112,49 @@ describe("fenêtre des paramètres", () => {
     expect(rdp.annoncerPartageClip).toHaveBeenCalledWith(ws);
   });
 
-  it("le journal passe par sa bascule, et la durée purge les jours dépassés", () => {
+  it("le journal passe par sa bascule, et la durée purge les jours dépassés après confirmation", async () => {
     parametres.parametresOpen();
     changer("param-journal");
     expect(journal.basculerJournal).toHaveBeenCalledTimes(1);
+    const purges = () => coeur.invoke.mock.calls.filter((c) => (c as unknown[])[0] === "journal_purger");
+    coeur.invoke.mockClear();
+    // Raccourcir (90 → 30) efface des fichiers : rien ne part avant l'accord.
     changer("param-journal-duree", "30");
+    const boite = document.getElementById("confirm-modal")!;
+    await vi.waitFor(() => expect(boite.classList.contains("open")).toBe(true));
+    expect(prefs.dureeJournal()).toBe(90);
+    expect(purges()).toHaveLength(0);
+    document.getElementById("confirm-ok")!.click();
+    await vi.waitFor(() => expect(purges()).toEqual([["journal_purger", { jours: 30 }]]));
     expect(prefs.dureeJournal()).toBe(30);
-    expect(journal.purgerJournal).toHaveBeenCalled();
+  });
+
+  it("refuser de raccourcir la durée ne purge rien et remet la liste", async () => {
+    localStorage.setItem("avash.journal.commandes.jours", "730");
+    parametres.parametresOpen();
+    coeur.invoke.mockClear();
+    changer("param-journal-duree", "30");
+    const boite = document.getElementById("confirm-modal")!;
+    await vi.waitFor(() => expect(boite.classList.contains("open")).toBe(true));
+    document.getElementById("confirm-cancel")!.click();
+    await vi.waitFor(() => expect($("param-journal-duree").value).toBe("730"));
+    expect(prefs.dureeJournal()).toBe(730);
+    expect(coeur.invoke.mock.calls.some((c) => (c as unknown[])[0] === "journal_purger")).toBe(false);
+  });
+
+  it("le mode lecteur d'écran se règle ici et vaut pour les terminaux ouverts", async () => {
+    const { state } = await import("./etat");
+    const term = { options: { screenReaderMode: false } };
+    state.sessions.set(92, { term } as never);
+    try {
+      parametres.parametresOpen();
+      expect($("param-lecteur-ecran").checked).toBe(false);
+      changer("param-lecteur-ecran");
+      expect(prefs.lecteurEcran()).toBe(true);
+      expect(term.options.screenReaderMode).toBe(true);
+    } finally {
+      state.sessions.delete(92);
+    }
   });
 
   it("la taille du texte passe par setFontSize, qui la borne et la retient", () => {

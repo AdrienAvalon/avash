@@ -1304,3 +1304,100 @@ fn update_host_garde_les_commentaires_de_fin_de_ligne() {
     assert_eq!(relu[0].hostname.as_deref(), Some("10.0.0.7"));
     assert_eq!(relu[0].proxy_jump, None, "{apres}");
 }
+
+/// Une apostrophe dans un chemin de clé ou un nom d'utilisateur (`O'Brien`)
+/// ne doit pas faire rejeter tout `~/.ssh/config` par `ssh` : la valeur est
+/// guillemetée, et se relit telle quelle.
+#[test]
+fn une_apostrophe_ne_casse_pas_la_configuration() {
+    let _h = temp_home();
+    let h = SshHost {
+        alias: "obrien".into(),
+        hostname: Some("10.0.0.8".into()),
+        user: Some("o'brien".into()),
+        identity_file: Some(r"C:\Users\O'Brien\id".into()),
+        ..Default::default()
+    };
+    append_host(&h).unwrap();
+    let ecrit = std::fs::read_to_string(ssh_config_path()).unwrap();
+    for ligne in ecrit.lines() {
+        assert!(guillemets_apparies(ligne), "{ligne:?} dans {ecrit:?}");
+    }
+    let relu = resoudre_hote_dans(&ecrit, "obrien").unwrap();
+    assert_eq!(relu.user.as_deref(), Some("o'brien"));
+    assert_eq!(relu.identity_file.as_deref(), Some(r"C:\Users\O'Brien\id"));
+}
+
+/// Là où rien de légitime n'en contient, un guillemet est refusé : alias,
+/// `HostName`, `ProxyJump`. Et une clé guillemetée qui finirait par `\`
+/// fermerait mal son guillemet (`\"`).
+#[test]
+fn un_guillemet_est_refuse_la_ou_il_casserait_la_configuration() {
+    let _h = temp_home();
+    let base = || SshHost {
+        alias: "srv".into(),
+        ..Default::default()
+    };
+    let refuses = [
+        SshHost {
+            alias: "l'hote".into(),
+            ..base()
+        },
+        SshHost {
+            alias: "a\"b".into(),
+            ..base()
+        },
+        SshHost {
+            hostname: Some("srv'x".into()),
+            ..base()
+        },
+        SshHost {
+            proxy_jump: Some("bastion,l'autre".into()),
+            ..base()
+        },
+        SshHost {
+            identity_file: Some(r"C:\Users\Alice Exemple\".into()),
+            ..base()
+        },
+        SshHost {
+            user: Some(r"a\'b".into()),
+            ..base()
+        },
+    ];
+    for h in refuses {
+        assert!(append_host(&h).is_err(), "doit refuser : {h:?}");
+    }
+    assert!(!ssh_config_path().exists(), "rien n'est écrit");
+}
+
+/// Ranger un hôte ne touche qu'à la ligne `#Folder:` : un fichier aux fins de
+/// ligne mêlées et sans saut de ligne final garde tout le reste à l'octet près.
+#[test]
+fn ranger_un_hote_ne_touche_pas_aux_autres_lignes() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let origine = "Host a\n  HostName x\n\nHost b\r\n  HostName y\r\n\nHost c\n  HostName z";
+    std::fs::write(&path, origine).unwrap();
+    set_host_folder_at(&path, "a", "prod").unwrap();
+    let apres = std::fs::read_to_string(&path).unwrap();
+    let sans_folder: String = apres
+        .split_inclusive('\n')
+        .filter(|l| !l.contains("#Folder:"))
+        .collect();
+    assert_eq!(sans_folder, origine, "{apres:?}");
+    assert!(
+        apres.contains("  HostName x\n    #Folder: prod\n"),
+        "{apres:?}"
+    );
+    // Et sur le dernier bloc, sans saut de ligne final : la ligne posée ne se
+    // colle pas à la précédente, et le retrait rend le fichier d'origine.
+    set_host_folder_at(&path, "a", "").unwrap();
+    set_host_folder_at(&path, "c", "x").unwrap();
+    let apres = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        apres.ends_with("  HostName z\n    #Folder: x\n"),
+        "{apres:?}"
+    );
+    assert_eq!(parse_config_str(&apres).len(), 3);
+}

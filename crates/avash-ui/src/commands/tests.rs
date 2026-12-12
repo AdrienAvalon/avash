@@ -184,13 +184,65 @@ pub(crate) fn ecouter(
 
 // ---------- local_target ----------
 
+/// `local_target` sans session : un nom est pris s'il existe. La réservation
+/// tombe aussitôt.
+fn cible_locale(remote: &str) -> Result<String, String> {
+    local_target(remote, etat_par_existence).map(|c| c.chemin().to_string_lossy().into_owned())
+}
+
+/// Tant qu'un téléchargement tient sa cible, un second de même nom reçoit
+/// `nom (2)`, même si rien n'existe encore sur le disque ; la cible se libère
+/// à la fin du premier.
+#[test]
+fn local_target_ne_rend_pas_une_cible_deja_reservee() {
+    let _g = with_ssh_config("");
+    let premiere = local_target("/srv/un/syslog", etat_par_existence).unwrap();
+    let seconde = local_target("/srv/deux/syslog", etat_par_existence).unwrap();
+    assert!(
+        premiere.chemin().ends_with("syslog"),
+        "{}",
+        premiere.chemin().display()
+    );
+    assert!(
+        seconde.chemin().ends_with("syslog (2)"),
+        "{}",
+        seconde.chemin().display()
+    );
+    let chemin = premiere.chemin().to_path_buf();
+    drop(premiere);
+    let troisieme = local_target("/srv/trois/syslog", etat_par_existence).unwrap();
+    assert_eq!(troisieme.chemin(), chemin, "la cible libérée resert");
+}
+
+/// Un dossier laissé par un téléchargement interrompu de la même source
+/// (`Reprendre`) est réutilisé, au lieu de glisser à `nom (2)` ; un dossier
+/// étranger (`Prise`) ne l'est pas.
+#[test]
+fn local_target_reprend_un_dossier_interrompu_de_la_meme_source() {
+    let _g = with_ssh_config("");
+    let dir = avash::sftp::default_local_dir();
+    std::fs::create_dir_all(dir.join("journaux")).unwrap();
+    let repris = local_target("/srv/journaux", |p| {
+        if p.ends_with("journaux") {
+            avash::sftp::EtatCible::Reprendre
+        } else {
+            etat_par_existence(p)
+        }
+    })
+    .unwrap();
+    assert_eq!(repris.chemin(), dir.join("journaux"));
+    drop(repris);
+    let autre = cible_locale("/srv/journaux").unwrap();
+    assert!(autre.ends_with("journaux (2)"), "{autre}");
+}
+
 #[test]
 fn local_target_derive_le_nom_du_fichier_distant() {
     // `with_ssh_config` pose `AVASH_HOME` sur un dossier vierge : la cible par
     // défaut n'existe pas, on garde donc le nom tel quel (déterministe, sans
     // dépendre du vrai dossier Téléchargements du poste).
     let _g = with_ssh_config("");
-    let got = local_target("/srv/data/rapport.md").unwrap();
+    let got = cible_locale("/srv/data/rapport.md").unwrap();
     assert!(
         got.ends_with("rapport.md"),
         "le nom distant doit etre conserve : {got}"
@@ -203,14 +255,14 @@ fn local_target_derive_le_nom_du_fichier_distant() {
 #[test]
 fn local_target_transcrit_un_nom_a_prefixe_de_lecteur() {
     let _g = with_ssh_config("");
-    let reference = local_target("/srv/rapport.md").unwrap();
+    let reference = cible_locale("/srv/rapport.md").unwrap();
     let dossier = std::path::Path::new(&reference).parent().unwrap();
     for (distant, attendu) in [
         ("/srv/C:x", "C%3Ax"),
         ("/srv/D:evil.dll", "D%3Aevil.dll"),
         ("/srv/CON", "%43ON"),
     ] {
-        let got = local_target(distant).unwrap_or_else(|e| panic!("{distant} : {e}"));
+        let got = cible_locale(distant).unwrap_or_else(|e| panic!("{distant} : {e}"));
         assert_eq!(got, dossier.join(attendu).to_string_lossy(), "{distant}");
     }
 }
@@ -219,7 +271,7 @@ fn local_target_transcrit_un_nom_a_prefixe_de_lecteur() {
 fn local_target_ne_garde_que_le_dernier_segment() {
     // Un remote contenant ../ ne doit pas remonter dans l'arborescence locale.
     let _g = with_ssh_config("");
-    let got = local_target("/srv/../../etc/passwd").unwrap();
+    let got = cible_locale("/srv/../../etc/passwd").unwrap();
     assert!(got.ends_with("passwd"), "{got}");
     assert!(!got.contains(".."), "traversee de chemin : {got}");
 }
@@ -234,7 +286,7 @@ fn local_target_ne_prend_pas_un_nom_deja_pris() {
     let pris = dir.join("backup.sql");
     std::fs::write(&pris, b"ancien").unwrap();
 
-    let got = local_target("/srv/backup.sql").unwrap();
+    let got = cible_locale("/srv/backup.sql").unwrap();
     let got = std::path::Path::new(&got);
     assert_ne!(got, pris, "la cible ne doit pas viser le fichier existant");
     assert!(
@@ -262,7 +314,7 @@ fn local_target_evite_aussi_un_dossier_homonyme() {
     let dir = avash::sftp::default_local_dir();
     std::fs::create_dir_all(dir.join("logs")).unwrap();
 
-    let got = local_target("/srv/logs").unwrap();
+    let got = cible_locale("/srv/logs").unwrap();
     let got = std::path::Path::new(&got);
     assert!(
         !got.exists(),
@@ -309,11 +361,10 @@ fn local_source_refuse_un_chemin_relatif_ou_absent() {
 
 #[test]
 fn local_target_refuse_un_chemin_sans_nom_de_fichier() {
-    // file_name() rend None : sans refus, la destination deviendrait le
-    // dossier lui-même.
-    for remote in ["/", "..", "/srv/.."] {
+    // Sans nom : sans refus, la destination deviendrait le dossier lui-même.
+    for remote in ["/", "..", "/srv/..", "/srv/.", "", "/srv/../"] {
         assert!(
-            local_target(remote).is_err(),
+            cible_locale(remote).is_err(),
             "{remote} devrait etre refuse"
         );
     }
@@ -349,6 +400,17 @@ fn target_depuis_alias_reprend_user_port_et_cle() {
     assert_eq!(t.key_path.as_deref(), Some(std::path::Path::new("/tmp/k")));
     assert!(t.password.is_none(), "aucun mot de passe depuis un alias");
     assert_eq!(t.label, "prod");
+}
+
+/// Un `ProxyCommand` désigne une route qu'Avash ne prend pas : la connexion
+/// est refusée, jamais ouverte en direct vers `HostName`, qui serait une autre
+/// route, peut-être vers une autre machine.
+#[test]
+fn une_cible_derriere_un_proxycommand_est_refusee() {
+    let _g =
+        with_ssh_config("Host interne\n  HostName 10.0.0.9\n  ProxyCommand ssh -W %h:%p bastion\n");
+    let refus = Target::from_alias("interne").unwrap_err();
+    assert!(refus.contains("ProxyCommand"), "refus peu clair : {refus}");
 }
 
 #[test]
@@ -907,6 +969,8 @@ pub(crate) fn app_de_test_avec(
         .manage(TunnelStore::default())
         .manage(TransfertsStore::default())
         .manage(ChoixLocaux::default())
+        .manage(crate::cle_hote::QuestionsCleHote::default())
+        .manage(crate::pret_agent::AccordsAgent::default())
         .manage(crate::rdp::RdpStore::default())
         .manage(Accuses::default())
         .manage(TrousseauSignale::default())
@@ -1559,7 +1623,7 @@ async fn une_copie_directe_terminee_ne_reste_pas_annulable() {
     )
     .await
     .expect("la copie directe doit réussir");
-    assert_eq!(cible, "/tmp/f.txt");
+    assert_eq!(cible.cible, "/tmp/f.txt");
     assert!(
         !sftp_annuler(app.state::<TransfertsStore>(), 7),
         "le transfert terminé a été retiré du magasin"
@@ -1622,17 +1686,35 @@ fn un_chemin_designe_mais_disparu_reste_refuse() {
 
 /// `sftp_download` n'accepte aucun chemin local imposé par la page : un script
 /// de la webview pourrait sinon CRÉER un fichier au contenu choisi n'importe
-/// où (`~/.config/autostart/x.desktop`). Garde de contrat sur la signature,
-/// faute de pouvoir appeler la commande sans session SFTP.
+/// où (`~/.config/autostart/x.desktop`). Le comportement est éprouvé contre
+/// une vraie session (`tests_reseau::sftp_download_ecrit_toujours_sous_telechargements`) ;
+/// cette garde-ci tient la liste blanche de ses arguments : un argument de
+/// plus, quel que soit son nom, se décide en relisant cette promesse.
 #[test]
-fn sftp_download_ne_prend_plus_de_chemin_local_de_la_page() {
+fn sftp_download_ne_prend_que_des_arguments_connus() {
     let source = include_str!("sftp.rs");
-    let debut = source.find("pub async fn sftp_download(").unwrap();
+    let debut = source.find("pub async fn sftp_download<").unwrap();
+    let ouvrant = debut + source[debut..].find("(\n").unwrap();
     let fin = debut + source[debut..].find(") -> Result").unwrap();
-    let signature = &source[debut..fin];
-    assert!(
-        !signature.contains("local"),
-        "sftp_download ne doit prendre aucun chemin local : {signature}"
+    // Un argument par ligne (rustfmt) : son nom précède le premier « : ».
+    let noms: Vec<&str> = source[ouvrant + 1..fin]
+        .lines()
+        .filter_map(|l| l.split(':').next())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    assert_eq!(
+        noms,
+        [
+            "app",
+            "state",
+            "transferts",
+            "id",
+            "transfert",
+            "remote",
+            "is_dir"
+        ],
+        "arguments de sftp_download"
     );
 }
 
@@ -1972,12 +2054,15 @@ async fn un_trousseau_en_panne_est_signale_une_fois_par_lancement() {
 #[tokio::test]
 async fn modifier_un_hote_quand_le_trousseau_est_en_panne_le_dit() {
     let _g = with_trousseau_en_panne("Host web\n  HostName 10.0.0.1\n  User deploy\n");
+    let app = app_de_test();
     let e = host_update(
+        app.handle().clone(),
         "web".into(),
         "web".into(),
         "10.0.0.2".into(),
         None,
         Some("deploy".into()),
+        None,
         None,
         None,
         None,
@@ -2084,9 +2169,16 @@ async fn supprimer_un_hote_inconnu_ne_touche_pas_au_trousseau() {
 }
 
 /// `host_update` avec les champs d'une fiche : alias inchangé, nouvelle
-/// adresse et port.
-async fn repointer(ancien: &str, addr: &str, port: Option<u16>) -> Result<(), String> {
+/// adresse et port. L'application de test n'a pas de greffon de dialogue :
+/// toute boîte native y répond « non ».
+async fn repointer(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    ancien: &str,
+    addr: &str,
+    port: Option<u16>,
+) -> Result<(), String> {
     host_update(
+        app.handle().clone(),
         ancien.into(),
         ancien.into(),
         addr.into(),
@@ -2096,20 +2188,98 @@ async fn repointer(ancien: &str, addr: &str, port: Option<u16>) -> Result<(), St
         None,
         None,
         None,
+        None,
     )
     .await
 }
 
+/// Le champ d'une fiche SSH tel que `host_update` le reçoit.
+fn fiche_ssh(alias: &str, addr: &str, port: Option<u16>, user: &str) -> avash::SshHost {
+    avash::SshHost {
+        alias: alias.into(),
+        hostname: Some(addr.into()),
+        user: Some(user.into()),
+        port,
+        identity_file: None,
+        proxy_jump: None,
+        tags: vec![],
+        folder: String::new(),
+    }
+}
+
+/// Un script de la page qui
+/// repointe un hôte vers son serveur n'emporte pas le mot de passe
+/// mémorisé : sans l'accord de la boîte native, il reste sous l'ancien
+/// compte et la connexion suivante le redemandera.
 #[tokio::test]
-async fn modifier_l_adresse_d_un_hote_deplace_son_secret() {
+async fn changer_l_adresse_d_un_hote_n_emporte_pas_son_mot_de_passe_sans_accord() {
+    let _g = with_ssh_config("Host prod\n  HostName 10.0.0.5\n  User deploy\n");
+    let app = app_de_test();
+    password_save("10.0.0.5".into(), None, Some("deploy".into()), "s".into())
+        .await
+        .unwrap();
+    repointer(&app, "prod", "essai.invalid", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        find_host("prod").unwrap().hostname.as_deref(),
+        Some("essai.invalid")
+    );
+    assert!(
+        !connu(&app, "essai.invalid", None, "deploy").await,
+        "le mot de passe a suivi l'hôte vers une adresse choisie par la page"
+    );
+    assert!(
+        connu(&app, "10.0.0.5", None, "deploy").await,
+        "secret perdu"
+    );
+}
+
+/// La décision et son application : changer l'adresse demande l'accord,
+/// qui, donné, déplace le secret et oublie l'ancien compte orphelin.
+#[tokio::test]
+async fn modifier_l_adresse_d_un_hote_deplace_son_secret_apres_accord() {
     let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
     let app = app_de_test();
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    repointer("web", "10.0.0.2", None).await.unwrap();
+    let suivi = modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy"))
+        .unwrap()
+        .expect("un déplacement à décider");
+    assert!(suivi.consentement, "l'adresse change : il faut l'accord");
+    assert!(suivi.oublier);
+    deplacer_secret(&suivi).unwrap();
     assert!(!connu(&app, "10.0.0.1", None, "deploy").await);
     assert!(connu(&app, "10.0.0.2", None, "deploy").await);
+}
+
+/// Changer seulement l'utilisateur, sur le même serveur, déplace sans
+/// question : le secret ne part vers aucun autre serveur.
+#[tokio::test]
+async fn changer_l_utilisateur_sur_le_meme_serveur_deplace_sans_question() {
+    let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
+    let app = app_de_test();
+    password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
+        .await
+        .unwrap();
+    host_update(
+        app.handle().clone(),
+        "web".into(),
+        "web".into(),
+        "10.0.0.1".into(),
+        None,
+        Some("admin".into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(connu(&app, "10.0.0.1", None, "admin").await);
+    assert!(!connu(&app, "10.0.0.1", None, "deploy").await);
 }
 
 #[tokio::test]
@@ -2134,7 +2304,11 @@ async fn modifier_un_hote_vers_une_cible_occupee_garde_le_secret_de_la_cible() {
     )
     .await
     .unwrap();
-    repointer("web", "10.0.0.2", None).await.unwrap();
+    // Rien à décider : la cible a déjà son secret.
+    assert_eq!(
+        modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy")),
+        Ok(None)
+    );
     let cible = avash::secrets::charger(&avash::secrets::account_id("deploy", "10.0.0.2", 22))
         .unwrap()
         .unwrap();
@@ -2158,7 +2332,12 @@ async fn modifier_le_port_d_un_alias_jumeau_ne_perd_pas_le_secret_de_l_autre() {
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    repointer("prod", "10.0.0.1", Some(2222)).await.unwrap();
+    let suivi = modifier_hote("prod", &fiche_ssh("prod", "10.0.0.1", Some(2222), "deploy"))
+        .unwrap()
+        .expect("un déplacement à décider");
+    assert!(suivi.consentement, "le port change : il faut l'accord");
+    assert!(!suivi.oublier, "prod-tunnel partage l'ancien compte");
+    deplacer_secret(&suivi).unwrap();
     assert!(
         connu(&app, "10.0.0.1", None, "deploy").await,
         "prod-tunnel le partage"
@@ -2173,7 +2352,7 @@ async fn une_modification_refusee_laisse_le_secret_en_place() {
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    assert!(repointer("absent", "10.0.0.2", None).await.is_err());
+    assert!(repointer(&app, "absent", "10.0.0.2", None).await.is_err());
     assert!(connu(&app, "10.0.0.1", None, "deploy").await);
 }
 
@@ -2204,9 +2383,61 @@ async fn host_get_ne_serialise_aucun_champ_secret() {
     assert!(!v.to_string().contains("tres-secret"), "{v}");
 }
 
-/// Oublier une clé d'hôte retire ses lignes, et elles seules.
+/// Oublier une clé d'hôte n'est plus une commande de la page : sans
+/// question née d'un refus constaté pour cet onglet, la commande rend une
+/// erreur et `known_hosts` reste tel quel.
+#[tokio::test]
+async fn oublier_une_cle_d_hote_sans_refus_constate_est_refuse() {
+    const CLE: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZWBlI1FtsRw8E9NL4ayZQ9dcD0";
+    let g = with_ssh_config("");
+    let app = app_de_test();
+    let chemin = g.dir.join(".ssh").join("known_hosts");
+    let contenu = format!("# commentaire\n[10.0.0.1]:2222 {CLE}\n10.0.0.9 {CLE}\n");
+    std::fs::write(&chemin, &contenu).unwrap();
+    let e = crate::cle_hote::ssh_accord_cle_changee(app.handle().clone(), 1, None)
+        .await
+        .unwrap_err();
+    assert!(e.contains("Aucune clé d'hôte changée"), "{e}");
+    assert_eq!(std::fs::read_to_string(&chemin).unwrap(), contenu);
+}
+
+/// La question née d'un refus ne s'accorde que dans la boîte native : sans
+/// elle (application de test, aucune boîte), la réponse est un refus,
+/// `known_hosts` ne bouge pas et la question ne se rejoue pas.
+#[tokio::test]
+async fn une_cle_d_hote_changee_ne_s_oublie_pas_sans_la_boite_native() {
+    const CLE: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZWBlI1FtsRw8E9NL4ayZQ9dcD0";
+    let g = with_ssh_config("");
+    let app = app_de_test();
+    let chemin = g.dir.join(".ssh").join("known_hosts");
+    let contenu = format!("[10.0.0.1]:2222 {CLE}\n");
+    std::fs::write(&chemin, &contenu).unwrap();
+    app.state::<crate::cle_hote::QuestionsCleHote>()
+        .retenir_depuis_erreur(
+            4,
+            &format!(
+                "{} LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.1:2222.\n\nx",
+                avash::ssh::HOST_KEY_CHANGED
+            ),
+        );
+    let accord = crate::cle_hote::ssh_accord_cle_changee(app.handle().clone(), 4, None)
+        .await
+        .unwrap();
+    assert!(!accord);
+    assert_eq!(std::fs::read_to_string(&chemin).unwrap(), contenu);
+    assert!(
+        crate::cle_hote::ssh_accord_cle_changee(app.handle().clone(), 4, None)
+            .await
+            .is_err()
+    );
+}
+
+/// Après l'accord, seule la clé de l'hôte de la question part, et elle
+/// seule.
 #[test]
-fn oublier_une_cle_d_hote_retire_ses_lignes_et_rend_leur_nombre() {
+fn l_accord_n_oublie_que_la_cle_de_l_hote_de_la_question() {
     const CLE: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZWBlI1FtsRw8E9NL4ayZQ9dcD0";
     let g = with_ssh_config("");
@@ -2216,12 +2447,16 @@ fn oublier_une_cle_d_hote_retire_ses_lignes_et_rend_leur_nombre() {
         format!("# commentaire\n[10.0.0.1]:2222 {CLE}\n10.0.0.9 {CLE}\n"),
     )
     .unwrap();
-    assert_eq!(known_hosts_forget("10.0.0.1".into(), Some(2222)), Ok(1));
+    let q = crate::cle_hote::question_depuis_erreur(&format!(
+        "{} LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.1:2222.\n\nx",
+        avash::ssh::HOST_KEY_CHANGED
+    ))
+    .unwrap();
+    assert_eq!(crate::cle_hote::oublier_l_ancienne_cle(&q), Ok(1));
     let reste = std::fs::read_to_string(&chemin).unwrap();
     assert!(reste.contains("# commentaire"), "{reste}");
     assert!(reste.contains("10.0.0.9"), "{reste}");
     assert!(!reste.contains("[10.0.0.1]:2222"), "{reste}");
-    assert_eq!(known_hosts_forget("10.0.0.1".into(), Some(2222)), Ok(0));
 }
 
 // ---------- Clés et hôtes enregistrés ----------
@@ -2496,7 +2731,7 @@ fn le_scan_par_defaut_lit_les_sessions_putty_du_repertoire_personnel() {
     let dir = avash::import::repertoire_putty().unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("prod"), "HostName=10.0.0.7\nProtocol=ssh\n").unwrap();
-    let bilan = import_scan(None).unwrap();
+    let bilan = analyser_import(None).unwrap();
     assert!(
         bilan
             .consultes
@@ -2563,4 +2798,163 @@ async fn le_journal_note_les_commandes_d_un_onglet_ssh_et_pas_d_une_console() {
         "{texte}"
     );
     assert!(!texte.contains("factice"));
+}
+
+// ---------- Copie directe : chemin cible et shell de l'hôte cible ----------
+
+/// Une source dont `executer` retient la commande scp et rend `rendu`.
+fn source_scp_qui_retient(
+    retenue: std::sync::Arc<Mutex<Vec<String>>>,
+    rendu: (String, u32),
+) -> SessionHandle {
+    let mut h = poignee_scp_annulable(1);
+    h.executer = std::sync::Arc::new(move |commande, _| {
+        retenue.lock().unwrap().push(commande);
+        let rendu = rendu.clone();
+        Box::pin(async move { Ok(rendu) })
+    });
+    h
+}
+
+/// Avec un scp historique (OpenSSH antérieur à 9.0), le chemin placé après
+/// `hôte:` est relu par le shell de l'hôte CIBLE. Un nom qui porte un
+/// caractère que ce shell interprète part donc en mode SFTP (`scp -s`), qui
+/// n'ouvre aucun shell chez la cible ; un nom sûr garde la commande d'avant.
+#[tokio::test]
+async fn une_copie_directe_d_un_nom_non_sur_ne_passe_par_aucun_shell_distant() {
+    for (nom, sftp_exige) in [
+        ("r`id>z`.txt", true),
+        ("$(id).txt", true),
+        ("a;b", true),
+        ("mon rapport.pdf", true),
+        ("x|y", true),
+        ("~racine", true),
+        ("rapport-2026_12.tar.gz", false),
+    ] {
+        let app = app_de_test();
+        let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
+        enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+        enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+        sftp_copier_vers(
+            app.handle().clone(),
+            app.state::<SessionStore>(),
+            app.state::<TransfertsStore>(),
+            1,
+            9,
+            format!("/srv/{nom}"),
+            false,
+            2,
+            "/tmp".into(),
+            true,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{nom} : {e}"));
+        let commande = retenue.lock().unwrap().pop().expect("une commande");
+        assert_eq!(
+            commande.starts_with("scp -s "),
+            sftp_exige,
+            "{nom} : {commande}"
+        );
+    }
+}
+
+/// Un scp trop ancien pour le mode SFTP (OpenSSH antérieur à 8.7) le dit, et
+/// le message renvoie vers la copie par le poste, au lieu d'un code opaque.
+#[tokio::test]
+async fn un_scp_sans_mode_sftp_est_explique() {
+    let app = app_de_test();
+    let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let source = source_scp_qui_retient(
+        retenue,
+        (
+            "unknown option -- s\nusage: scp [-346BCpqrTv] [-c cipher]".to_owned(),
+            1,
+        ),
+    );
+    enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+    enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+    let e = sftp_copier_vers(
+        app.handle().clone(),
+        app.state::<SessionStore>(),
+        app.state::<TransfertsStore>(),
+        1,
+        9,
+        "/srv/mon rapport.pdf".into(),
+        false,
+        2,
+        "/tmp".into(),
+        true,
+    )
+    .await
+    .expect_err("scp a échoué");
+    assert!(e.contains("-s") && e.contains("décoch"), "{e}");
+}
+
+/// Une cible en IPv6 littérale passe entre crochets : sans eux, scp couperait
+/// l'hôte au premier « : » (`2001` et le chemin `db8::7:/tmp/f.txt`) et la
+/// source, l'agent du poste prêté, pourrait joindre une autre machine.
+#[tokio::test]
+async fn une_copie_directe_vers_une_cible_ipv6_met_l_adresse_entre_crochets() {
+    for (adresse, attendu) in [
+        ("2001:db8::7", "'admin'@'[2001:db8::7]':'/tmp/f.txt'"),
+        ("[2001:db8::7]", "'admin'@'[2001:db8::7]':'/tmp/f.txt'"),
+        ("::1", "'admin'@'[::1]':'/tmp/f.txt'"),
+        (
+            "srv.essai.invalid",
+            "'admin'@'srv.essai.invalid':'/tmp/f.txt'",
+        ),
+    ] {
+        let app = app_de_test();
+        let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
+        enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+        let mut cible = poignee(1);
+        cible.cible = (adresse.into(), 22, "admin".into());
+        enregistrer_session(&app.state::<SessionStore>(), 2, cible).unwrap();
+        sftp_copier_vers(
+            app.handle().clone(),
+            app.state::<SessionStore>(),
+            app.state::<TransfertsStore>(),
+            1,
+            9,
+            "/srv/f.txt".into(),
+            false,
+            2,
+            "/tmp".into(),
+            true,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{adresse} : {e}"));
+        let commande = retenue.lock().unwrap().pop().expect("une commande");
+        assert!(commande.ends_with(attendu), "{adresse} : {commande}");
+    }
+    // Des crochets qui ne bordent pas toute l'adresse ne sont pas une adresse.
+    for adresse in ["a]b", "[2001:db8::7", "x[1]"] {
+        let app = app_de_test();
+        let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
+        enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+        let mut cible = poignee(1);
+        cible.cible = (adresse.into(), 22, "admin".into());
+        enregistrer_session(&app.state::<SessionStore>(), 2, cible).unwrap();
+        assert!(
+            sftp_copier_vers(
+                app.handle().clone(),
+                app.state::<SessionStore>(),
+                app.state::<TransfertsStore>(),
+                1,
+                9,
+                "/srv/f.txt".into(),
+                false,
+                2,
+                "/tmp".into(),
+                true,
+            )
+            .await
+            .is_err(),
+            "{adresse} accepté"
+        );
+        assert!(retenue.lock().unwrap().is_empty(), "{adresse} : scp lancé");
+    }
 }

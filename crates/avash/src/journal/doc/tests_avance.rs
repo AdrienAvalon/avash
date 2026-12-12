@@ -281,3 +281,24 @@ fn seule_une_ligne_tapee_et_visible_fait_une_commande_sans_releve() {
     tmux.extend(lancee("ls -la"));
     assert_eq!(session_de(tmux).sans_releve, 0);
 }
+
+/// Un `in` qui porte plusieurs lignes (collage non encadré, frappes groupées)
+/// en lance autant : chacune compte. Trois lignes, une seule relevée : deux
+/// commandes sans relevé, et non une.
+#[test]
+fn un_in_de_trois_lignes_dont_une_relevee_compte_deux_commandes_sans_releve() {
+    let invite = "\x1b]133;D;0\x07$ ";
+    let s = session_de(vec![
+        sortie(invite),
+        frappe("echo un\recho deux\recho trois\r"),
+        sortie(&format!(
+            "echo un\r\n\x1b]133;C\x07un\r\n{invite}echo deux\r\n\x1b]133;C\x07deux\r\n{invite}echo trois\r\n\x1b]133;C\x07trois\r\n{invite}"
+        )),
+        Evenement::Cmd {
+            t: 0,
+            line: "echo un".into(),
+            cwd: None,
+        },
+    ]);
+    assert_eq!(s.sans_releve, 2);
+}

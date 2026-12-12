@@ -53,8 +53,10 @@ describe("Onglets : mémoire et réouverture", () => {
     }, { timeout: 5000, timeoutMsg: "la mémoire n'a pas été effacée" });
     await browser.execute(() => window.location.reload());
     await attendreDemarrage();
-    // Rien à proposer : le bandeau reste caché après le rendu des hôtes.
-    await browser.pause(800);
+    // Rien à proposer : la mémoire relue par la page rechargée est vide (le
+    // bandeau ne se décide que sur elle), et le bandeau reste caché.
+    const memoire = await browser.execute(() => window.__TAURI_INTERNALS__.invoke("onglets_memorises"));
+    expect(memoire).toEqual([]);
     expect(await $("#restaurer").isDisplayed()).toBe(false);
   });
 });

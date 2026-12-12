@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ToucheTenues } from "./touches-tenues";
+import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { le16, rdpScancode } from "./filters";
 import { messageKeysym } from "./vnc-clavier";
 
@@ -43,5 +43,37 @@ describe("ToucheTenues : relâcher les touches restées enfoncées", () => {
     t.enfoncer("KeyA");
     t.enfoncer("MediaPlayPause"); // aucun scancode
     expect(t.relacherTout()).toEqual([[4, ...le16(0x1e), 0]]);
+  });
+});
+
+describe("KeysymsParTouche : le relâchement vise le keysym pressé", () => {
+  it("une touche relâchée après son modificateur relâche le keysym de l'appui", () => {
+    const k = new KeysymsParTouche();
+    expect(k.appui("KeyQ", 0x41)).toBe(0x41); // « A », Maj tenue
+    expect(k.relache("KeyQ", 0x61)).toBe(0x41); // « a » au relâchement
+  });
+
+  it("la répétition automatique garde le keysym du premier appui", () => {
+    const k = new KeysymsParTouche();
+    k.appui("Digit2", 0x40); // AltGr+2 = @
+    expect(k.appui("Digit2", 0xe9)).toBe(0x40);
+    expect(k.relache("Digit2", 0xe9)).toBe(0x40);
+  });
+
+  it("un relâchement sans appui rend null", () => {
+    expect(new KeysymsParTouche().relache("ControlLeft", 0xffe3)).toBeNull();
+  });
+
+  it("sans code, le keysym de l'événement sert", () => {
+    const k = new KeysymsParTouche();
+    expect(k.appui("", 0x61)).toBe(0x61);
+    expect(k.relache("", 0x61)).toBe(0x61);
+  });
+
+  it("vider oublie les touches tenues", () => {
+    const k = new KeysymsParTouche();
+    k.appui("KeyQ", 0x41);
+    k.vider();
+    expect(k.relache("KeyQ", 0x61)).toBeNull();
   });
 });

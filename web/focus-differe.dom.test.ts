@@ -22,6 +22,9 @@ beforeAll(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  // Le focus laissé par un test ne doit ni faire échouer ni faire passer le
+  // suivant (« une modale restée ouverte » focalise le champ de saisie).
+  (document.activeElement as HTMLElement | null)?.blur();
 });
 
 describe("le focus différé d'une modale refermée aussitôt", () => {

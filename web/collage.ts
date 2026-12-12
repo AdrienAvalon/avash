@@ -33,8 +33,9 @@ export function nombreLignesCollage(texte: string): number {
 export interface CollageDeps {
   /** Colle le texte : en production, toujours `term.paste()` (bracketed paste). */
   coller: (texte: string) => void;
-  /** Demande confirmation pour un collage de `n` lignes ; `true` = poursuivre. */
-  confirmer: (n: number) => Promise<boolean>;
+  /** Demande confirmation pour un collage de `n` lignes, en montrant `texte`
+   *  (celui qui partira, déjà nettoyé) ; `true` = poursuivre. */
+  confirmer: (n: number, texte: string) => Promise<boolean>;
 }
 
 /** Effectue un collage sûr : rien sur une chaîne vide, confirmation avant un
@@ -44,8 +45,30 @@ export interface CollageDeps {
 export async function effectuerCollage(brut: string, deps: CollageDeps): Promise<void> {
   const texte = sansCaracteresDeControle(brut);
   if (!texte) return;
-  if (collageAValider(texte) && !(await deps.confirmer(nombreLignesCollage(texte)))) return;
+  if (collageAValider(texte) && !(await deps.confirmer(nombreLignesCollage(texte), texte))) return;
   deps.coller(texte);
+}
+
+/** Lignes au-delà desquelles l'aperçu s'arrête (le reste est compté). */
+export const APERCU_LIGNES_MAX = 200;
+
+/** Le texte d'un collage tel que la confirmation le montre : chaque saut de
+ *  ligne marqué « ⏎ » en fin de ligne (c'est lui qui exécute), les marques de
+ *  direction rendues visibles (`<U+202E>`) pour qu'elles ne retournent pas
+ *  l'affichage. Au-delà de `APERCU_LIGNES_MAX` lignes, `reste` compte celles
+ *  qui ne sont pas montrées. */
+export function apercuCollage(texte: string): { texte: string; reste: number } {
+  const lignes = texte.split(/\r\n|\r|\n/);
+  // Un saut final ne crée pas de ligne vide de plus, mais se marque.
+  const sautFinal = lignes.length > 1 && lignes[lignes.length - 1] === "";
+  if (sautFinal) lignes.pop();
+  const montrees = lignes.slice(0, APERCU_LIGNES_MAX);
+  const rendu = montrees.map((l, i) => {
+    const visible = l.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase()}>`);
+    const suivie = i < lignes.length - 1 || sautFinal;
+    return suivie ? `${visible} ⏎` : visible;
+  });
+  return { texte: rendu.join("\n"), reste: lignes.length - montrees.length };
 }
 
 /** Retire du texte collé les caractères de contrôle C0 et C1 (et DEL), sauf la

@@ -43,5 +43,12 @@ fuzz_target!(|data: &[u8]| {
         let relu = avash::parse_config_str(&bloc);
         assert_eq!(relu.len(), 1, "bloc rendu illisible :\n{bloc}");
         assert_eq!(relu[0].alias, h.alias, "alias perdu au rendu :\n{bloc}");
+        // Ce que l'écriture accepte ne doit jamais faire rejeter le fichier par
+        // `ssh` : guillemets appariés sur chaque ligne rendue.
+        if avash::valider_hote(&h).is_ok() {
+            for ligne in bloc.lines() {
+                assert!(avash::guillemets_apparies(ligne), "guillemets : {ligne:?}");
+            }
+        }
     }
 });

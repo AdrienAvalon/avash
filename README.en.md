@@ -17,7 +17,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
-[![Tests](https://img.shields.io/badge/tests-3369-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-3375-informational.svg)](docs/qualite.md)
 
 <img src="docs/captures/en/demo.webp" alt="Demo: the home screen, an SSH terminal with its security bar, the SFTP panel, then a Linux (XFCE) desktop over RDP, inside Avash" width="880">
 
@@ -164,7 +164,7 @@ Security model and vulnerability reporting: [SECURITY.md](SECURITY.md) (reportin
 
 ## Quality
 
-**3369 tests** on every commit, all of them on Linux, a large share on
+**3375 tests** on every commit, all of them on Linux, a large share on
 Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 | Level | Tests | In a word |
@@ -174,8 +174,8 @@ Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 | RDP process | 355 | negotiation, graphics pipeline, VNC session, clipboard files, replay of session recordings, mutation fuzzing |
 | Test servers | 35 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the application's channel) and the VNC server |
 | Vendored IronRDP and vnc-rs crates | 674 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
-| Web interface (Vitest) | 881 | pure logic, VNC keysyms, translations |
-| End to end (WebdriverIO) | 111 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
+| Web interface (Vitest) | 886 | pure logic, VNC keysyms, translations |
+| End to end (WebdriverIO) | 112 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 
 
 On top of that: strict `clippy`, ESLint, `cargo audit`, `cargo deny`, CodeQL,

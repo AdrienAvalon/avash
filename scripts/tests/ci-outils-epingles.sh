@@ -9,6 +9,12 @@
 # chose pour cargo-audit, cargo-deny, tauri-driver, cargo-fuzz, cargo-llvm-cov
 # et cargo-mutants ; Dependabot ne voit aucune de ces lignes, d'où l'exigence
 # de cohérence : une montée se fait partout à la fois, à la main.
+#
+# Les compilateurs aussi : l'action rust-toolchain est épinglée par SHA, mais
+# ce SHA fixe le code de l'action, pas le compilateur qu'elle installe. Dans
+# release.yml, chaque installation de Rust nomme une version exacte (1.x.y)
+# ou une nightly datée ; partout, une nightly est datée, la même dans tous les
+# workflows, et la variable TOOLCHAIN_FUZZ que lit fuzz/fuzz.sh la reprend.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -102,6 +108,37 @@ for chemin in sorted(glob.glob(".github/workflows/*.yml")):
                 else:
                     nom, v = outil.split("@", 1)
                     versions[nom].add((v, lieu))
+
+STABLE_EXACTE = re.compile(r"^\d+\.\d+\.\d+$")
+NIGHTLY_DATEE = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
+for chemin in sorted(glob.glob(".github/workflows/*.yml")):
+    wf = yaml.safe_load(open(chemin, encoding="utf-8"))
+    nom_wf = chemin.split("/")[-1]
+    for nom_job, job in (wf.get("jobs") or {}).items():
+        lieu = f"{chemin}:{nom_job}"
+        env_job = job.get("env") or {}
+        if "TOOLCHAIN_FUZZ" in env_job:
+            v = str(env_job["TOOLCHAIN_FUZZ"])
+            if not NIGHTLY_DATEE.match(v):
+                echecs.append(f"{lieu} : TOOLCHAIN_FUZZ={v}, attendu nightly-AAAA-MM-JJ")
+            versions["nightly"].add((v, lieu))
+        if "fuzz/fuzz.sh" in yaml.safe_dump(job) or "fuzz build" in yaml.safe_dump(job):
+            if "TOOLCHAIN_FUZZ" not in env_job:
+                echecs.append(f"{lieu} : joue le fuzz sans TOOLCHAIN_FUZZ (fuzz.sh prendrait la nightly du jour)")
+        for etape in job.get("steps") or []:
+            if not str(etape.get("uses", "")).startswith("dtolnay/rust-toolchain@"):
+                continue
+            chaine = str((etape.get("with") or {}).get("toolchain", ""))
+            if "nightly" in chaine or "nightly" in str(etape.get("uses", "")).split("#")[0]:
+                if not NIGHTLY_DATEE.match(chaine):
+                    echecs.append(f"{lieu} : nightly non datée ({chaine or 'celle du jour'})")
+                else:
+                    versions["nightly"].add((chaine, lieu))
+            elif nom_wf == "release.yml":
+                if not STABLE_EXACTE.match(chaine):
+                    echecs.append(f"{lieu} : compilateur de la publication sans version exacte ({chaine or 'stable du jour'})")
+                else:
+                    versions["rustc (release.yml)"].add((chaine, lieu))
 
 for nom, occurrences in sorted(versions.items()):
     distinctes = {v for v, _ in occurrences}

@@ -44,9 +44,21 @@ jobs:
   build:
     name: "Avash : lint, tests, build"
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+
+      # Le format d'abord : il ne compile rien, et une faute rougit en une
+      # minute au lieu d'attendre le front et le processus RDP.
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: "Rust : format"
+        run: |
+          cargo fmt --all --check
+          cargo fmt --check --manifest-path rdp-sidecar/Cargo.toml
 
       # Tauri exige webkit2gtk et ses dependances systeme sur Linux.
       # putty-tools : `puttygen`, pour les tests de conversion des clés .ppk,
@@ -62,10 +74,6 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -131,10 +139,7 @@ jobs:
           cp rdp-sidecar/target/release/avash-rdp \
              crates/avash-ui/binaries/avash-rdp-x86_64-unknown-linux-gnu
 
-      # --- Rust : format et clippy avant les tests, l'echec est instantane ---
-      - name: "Rust : format"
-        run: cargo fmt --all --check
-
+      # --- Rust : clippy avant les tests (le format est vérifié en tête) ---
       - name: "Rust : clippy (avertissements = erreurs)"
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -159,10 +164,9 @@ jobs:
       # Les paquets IronRDP portés n'héritent pas le `test = false` de l'amont,
       # et verifier-portes.sh compte ce qui s'exécute réellement : des tests
       # qui ne tournent pas ne passent pas pour verts.
-      - name: "Processus RDP : format, clippy, tests"
+      - name: "Processus RDP : clippy, tests"
         working-directory: rdp-sidecar
         run: |
-          cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           ./verifier-portes.sh
@@ -188,32 +192,6 @@ jobs:
       - name: "Fuzz : verrous à jour"
         run: scripts/tests/verrous-fuzz-a-jour.sh
 
-      # Le sidecar RDP est audité aussi : il est compilé et livré dans le bundle.
-      - name: "Rust : audit des dépendances"
-        # Les avis acceptés sont dans .cargo/audit.toml, lu automatiquement par
-        # cargo-audit (aucun --ignore à tenir synchrone entre check.sh et la
-        # CI). Le sidecar s'audite depuis son dossier, sous sa propre liste
-        # (rdp-sidecar/.cargo/audit.toml) : lancé d'ici avec --file, il
-        # passerait sous celle de l'espace de travail. Outils en version
-        # exacte.
-        run: |
-          cargo install cargo-audit --version 0.22.2 --locked
-          cargo audit --deny unsound
-          (cd rdp-sidecar && cargo audit --deny unsound)
-          # Serveurs de test, fuzzing et verrous autonomes des paquets portés :
-          # rien de livré, mais aucun verrou du dépôt ne reste sans audit.
-          scripts/audit-verrous-de-test.sh
-
-      # cargo-audit ne voit que les vulnérabilités déclarées. cargo-deny ferme
-      # trois autres portes : une licence inattendue
-      # arrivant par une dépendance transitive, une dépendance en joker qui rend
-      # la construction imprévisible, une source hors du registre officiel.
-      - name: "Rust : licences, jokers et sources"
-        run: |
-          cargo install cargo-deny --version 0.20.2 --locked
-          cargo deny --locked check advisories licenses bans sources
-          cargo deny --locked --manifest-path rdp-sidecar/Cargo.toml check advisories licenses bans sources
-
       # Le fichier d'avis est livré dans chaque paquet. Le script lit les
       # textes de licence hors ligne, pour les trois cibles publiées : le
       # registre doit contenir aussi les paquets propres à Windows et macOS.
@@ -226,12 +204,86 @@ jobs:
       - name: "Rust : build release"
         run: cargo build --locked --release -p avash-ui
 
-  # Le cœur (crate avash) doit compiler ET PASSER SES TESTS sous Windows.
-  #
-  # Ce job est le garde-fou de la promesse « multi-plateforme » : une API Unix
-  # seulement ou un comportement propre à Windows est invisible depuis Linux.
-  # Les tests d'intégration montent un serveur SSH en mémoire : ils tournent
-  # aussi bien ici, et couvrent l'authentification, le PTY, SFTP et les tunnels.
+  # Les gardes du dépôt (scripts/gardes.sh) : chaîne de publication,
+  # workflows, documentation, emballage. Sans elles ici, une PR qui retire
+  # l'environnement protégé de `signer`, ajoute un cache au build de la
+  # publication ou élargit la CSP passerait verte sur tous les autres jobs.
+  # Strict : une garde qui ne peut pas tourner est un échec. gitleaks sert à
+  # la garde de sa liste d'autorisation : version et empreinte fixées, comme
+  # dans securite.yml (garde gitleaks-binaire-epingle.sh).
+  gardes:
+    name: Gardes (chaîne, workflows, documentation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - name: Outils des gardes
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  $archive" | sha256sum -c --strict -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Les avis de licence se lisent dans les paquets du front et du registre.
+      - name: Dépendances lues par les gardes
+        run: |
+          (cd web && npm ci)
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path rdp-sidecar/Cargo.toml
+      - name: Gardes
+        run: scripts/gardes.sh --strict
+
+  # Les audits des dépendances Rust dans leur propre job, sans dépendant, comme
+  # l'audit npm : la base d'avis RustSec se télécharge, une panne ou un avis
+  # paru dans la nuit ne doit pas faire sauter « build » ni « e2e », et un
+  # avis connu rougit en quelques minutes au lieu d'attendre la fin du build.
+  # Les avis acceptés sont dans .cargo/audit.toml, lu automatiquement par
+  # cargo-audit (aucun --ignore à tenir synchrone entre check.sh et la CI).
+  # Le sidecar s'audite depuis son dossier, sous sa propre liste
+  # (rdp-sidecar/.cargo/audit.toml) : lancé d'ici avec --file, il passerait
+  # sous celle de l'espace de travail. Outils en version exacte. cargo-deny
+  # ferme trois autres portes : une licence inattendue arrivant par une
+  # dépendance transitive, une dépendance en joker, une source hors du
+  # registre officiel.
+  audit-cargo:
+    name: Audit des dépendances Rust (cargo-audit, cargo-deny)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - name: Outils d'audit
+        run: |
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo install cargo-deny --version 0.20.2 --locked
+      - name: "Avis de sécurité (cargo-audit)"
+        run: |
+          cargo audit --deny unsound
+          (cd rdp-sidecar && cargo audit --deny unsound)
+          # Serveurs de test, fuzzing et verrous autonomes des paquets portés :
+          # rien de livré, mais aucun verrou du dépôt ne reste sans audit.
+          scripts/audit-verrous-de-test.sh
+      - name: "Licences, jokers et sources (cargo-deny)"
+        run: |
+          cargo deny --locked check advisories licenses bans sources
+          cargo deny --locked --manifest-path rdp-sidecar/Cargo.toml check advisories licenses bans sources
+          # Chaque avis ignoré par deny.toml correspond à un paquet réel.
+          scripts/tests/deny-ignore-sans-avis-fantome.sh
+
   # Les audits npm dans leur propre job, comme l'audit cargo : rien n'en
   # dépend, et une panne du registre ne doit pas faire sauter « build » ni
   # « e2e ». Le script réessaie ; une faille reste une erreur. Le front est le
@@ -261,13 +313,25 @@ jobs:
         working-directory: e2e
         run: npm ci && ../scripts/npm-audit.sh critical tolerer-registre
 
+  # Le cœur (crate avash) doit compiler ET PASSER SES TESTS sous Windows.
+  #
+  # Ce job est le garde-fou de la promesse « multi-plateforme » : une API Unix
+  # seulement ou un comportement propre à Windows est invisible depuis Linux.
+  # Les tests d'intégration montent un serveur SSH en mémoire : ils tournent
+  # aussi bien ici, et couvrent l'authentification, le PTY, SFTP et les tunnels.
+  # Clippy et ses lints bloquants (`unwrap_used`, `expect_used`, pédant) y
+  # passent aussi : le code sous `cfg(windows)` n'est vu par aucun clippy
+  # Linux (garde scripts/tests/ci-portes-completes.sh).
   windows-coeur:
     name: "Cœur : tests Windows"
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Le sidecar RDP est hors espace de travail : sans le nommer,
@@ -287,8 +351,10 @@ jobs:
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
         run: npm ci && npx vite build
-      - name: cargo check (crate avash)
-        run: cargo check --locked -p avash --all-targets
+      - name: cargo check et clippy (crate avash)
+        run: |
+          cargo check --locked -p avash --all-targets
+          cargo clippy --locked -p avash --all-targets -- -D warnings
       # Sous dérogation : les tests du trousseau écrivent dans
       # le vrai Gestionnaire d'identification de l'exécuteur, dont celui de la
       # migration vers la persistance locale, qui n'existe que sous Windows.
@@ -297,10 +363,11 @@ jobs:
           AVASH_TESTS_TROUSSEAU_REEL: "1"
         run: cargo test --locked -p avash --all-targets
       # Le processus RDP est lui aussi livré sous Windows.
-      - name: "Processus RDP : compilation et tests"
+      - name: "Processus RDP : compilation, clippy et tests"
         working-directory: rdp-sidecar
         run: |
           cargo check --locked --all-targets
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
       # Le code spécifique Windows d'avash-ui (session_distante(),
@@ -314,6 +381,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path crates/avash-ui/binaries | Out-Null
           New-Item -ItemType File -Force -Path crates/avash-ui/binaries/avash-rdp-x86_64-pc-windows-msvc.exe | Out-Null
           cargo check --locked -p avash-ui --all-targets
+          cargo clippy --locked -p avash-ui --all-targets -- -D warnings
           cargo test --locked -p avash-ui --lib --bin avash-ui
 
   # Scénarios bout en bout sous Windows : la vraie application sur WebView2,
@@ -422,15 +490,19 @@ jobs:
 
   # macOS : la chaîne vérifie que tout compile et que le cœur passe ses tests
   # là aussi ; le trousseau natif (keyring, dépôt Apple) et les chemins de fichiers
-  # sont les points qui divergent le plus souvent.
+  # sont les points qui divergent le plus souvent. Clippy y passe comme sous
+  # Windows : le code sous `cfg(target_os = "macos")` n'est vu nulle part
+  # ailleurs.
   macos-coeur:
     name: "macOS : tests et E2E (WKWebView)"
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Le sidecar RDP est hors espace de travail : sans le nommer,
@@ -449,14 +521,17 @@ jobs:
         run: npm ci && npx vite build
       # Sous dérogation : les tests du trousseau écrivent dans
       # le vrai Trousseau de l'exécuteur.
+      - name: clippy (crate avash)
+        run: cargo clippy --locked -p avash --all-targets -- -D warnings
       - name: cargo test (crate avash)
         env:
           AVASH_TESTS_TROUSSEAU_REEL: "1"
         run: cargo test --locked -p avash --all-targets
-      - name: "Processus RDP : compilation et tests"
+      - name: "Processus RDP : compilation, clippy et tests"
         working-directory: rdp-sidecar
         run: |
           cargo check --locked --all-targets
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           # Le scénario TLS hérité lance ce vrai processus, même sans sshd local.
           cargo build --locked --release
@@ -468,6 +543,7 @@ jobs:
           test -s crates/avash-ui/binaries/avash-rdp-aarch64-apple-darwin
           test -x crates/avash-ui/binaries/avash-rdp-aarch64-apple-darwin
           cargo check --locked -p avash-ui --all-targets
+          cargo clippy --locked -p avash-ui --all-targets -- -D warnings
           cargo test --locked -p avash-ui --lib --bin avash-ui
       # Scénarios bout en bout sur WKWebView : macOS n'a aucun pilote WebDriver,
       # l'application embarque le sien (`--features webdriver`, comme sous
@@ -495,6 +571,7 @@ jobs:
     name: E2E (app réelle, headless)
     runs-on: ubuntu-24.04
     needs: build
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -609,6 +686,7 @@ jobs:
   conformite:
     name: Conformité (xrdp en conteneur XFCE + GNOME, sshd PAM)
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

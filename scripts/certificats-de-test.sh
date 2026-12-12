@@ -3,7 +3,7 @@
 # des dates de validité fixes (du 1er janvier 2030 au 1er janvier 2040), pour
 # que rien dans ces fichiers ne dépende du moment où ils ont été produits :
 #
-# - rdp-sidecar/src/vnc_tls_cert_test.der : certificat RSA-2048 auto-signé
+# - rdp-sidecar/src/tls_epingle_cert_test.der : certificat RSA-2048 auto-signé
 #   `CN=avash-test-vnc`, lu par les tests de vnc_tls.rs ;
 # - rdp-sidecar/src/securite_standard_chaine_x509_test.bin : chaîne
 #   `X509_CERTIFICATE_CHAIN` à la forme de celle d'un serveur de terminaux
@@ -27,7 +27,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/vnc.key" \
   -subj /CN=avash-test-vnc -not_before "$DEBUT" -not_after "$FIN" \
-  -outform DER -out "$SRC/vnc_tls_cert_test.der" 2>/dev/null
+  -outform DER -out "$SRC/tls_epingle_cert_test.der" 2>/dev/null
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/ac.key" \
   -subj /CN=autorite.essai.invalid -not_before "$DEBUT" -not_after "$FIN" \

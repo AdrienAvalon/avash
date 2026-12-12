@@ -132,9 +132,11 @@ jobs:
   # `nom_d_entree_sur`, borne `ENTREES_MAX`, reprise et points de contrôle),
   # journal_commandes.rs (masquage des secrets), et dans le processus RDP,
   # hors espace de travail, disque.rs (confinement du lecteur partagé),
-  # empreintes.rs (TOFU RDP), acces_local.rs (jeton du canal local) et
-  # vnc_tls.rs (épinglage). commands/sessions.rs, qui exige l'interface Tauri
-  # compilée à chaque mutant, attend un passage mesuré.
+  # empreintes.rs (TOFU RDP), acces_local.rs (jeton du canal local),
+  # vnc_tls.rs (épinglage), securite_standard.rs, fichiers.rs et tls_herite.rs ;
+  # dans le cœur, le journal des sessions (format, clés, secrets tapés,
+  # masquage). commands/sessions.rs, qui exige l'interface Tauri compilée à
+  # chaque mutant, attend un passage mesuré.
   mutation:
     name: Mutation (cargo-mutants, ${{ matrix.titre }})
     runs-on: ubuntu-24.04
@@ -160,6 +162,15 @@ jobs:
             titre: "cœur : journal_commandes.rs"
             cible: -p avash
             filtres: -f crates/avash/src/journal_commandes.rs
+          # Le journal des sessions : format chiffré, clés, repérage des mots
+          # de passe tapés et masquage des documents.
+          - nom: journal-session
+            titre: "cœur : journal/format.rs, cles.rs, secrets_terminal.rs, doc/masquage.rs"
+            cible: -p avash
+            filtres: >-
+              -f crates/avash/src/journal/format.rs -f crates/avash/src/journal/cles.rs
+              -f crates/avash/src/journal/secrets_terminal.rs
+              -f crates/avash/src/journal/doc/masquage.rs
           # Hors espace de travail : `-d` désigne le crate, et les filtres se
           # lisent depuis sa racine.
           - nom: processus-rdp
@@ -168,6 +179,13 @@ jobs:
             filtres: >-
               -f src/disque.rs -f src/empreintes.rs
               -f src/acces_local.rs -f src/vnc_tls.rs
+          # Ce qu'un serveur RDP non authentifié atteint, et les fichiers qu'il
+          # nomme.
+          - nom: processus-rdp-serveur
+            titre: "processus RDP : securite_standard.rs, fichiers.rs, tls_herite.rs"
+            cible: -d rdp-sidecar
+            filtres: >-
+              -f src/securite_standard.rs -f src/fichiers.rs -f src/tls_herite.rs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -186,15 +204,35 @@ jobs:
       # --in-place : le mode copie emporte le dossier target entier à chaque
       # mutant. Les paramètres de la matrice passent par l'environnement,
       # jamais interpolés dans le script.
+      # Codes de cargo-mutants : 0 tout attrapé, 2 survivants, 3 délais
+      # dépassés ; ce sont des mesures, le job informe. Tout autre code (1
+      # usage, 4 tests en échec sur l'arbre non muté, 70 erreur interne) dit
+      # qu'aucune campagne n'a eu lieu, et une campagne sans mutant joué
+      # (filtre qui ne désigne plus rien) non plus : le job rougit (garde
+      # scripts/tests/ci-portes-completes.sh).
       - name: Mutants
         env:
           CIBLE: ${{ matrix.cible }}
           FILTRES: ${{ matrix.filtres }}
           TITRE: ${{ matrix.titre }}
         run: |
+          code=0
           # shellcheck disable=SC2086 # découpage voulu : options de la matrice
           cargo mutants $CIBLE --in-place --timeout 300 --cargo-arg=--locked \
-            $FILTRES -o mutants || true
+            $FILTRES -o mutants || code=$?
+          case "$code" in
+            0|2|3) ;;
+            *) echo "::error::cargo-mutants a rendu $code : aucune campagne mesurée (usage, ou tests en échec sur l'arbre non muté)."; exit 1 ;;
+          esac
+          joues=$(python3 -c '
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print(sum(1 for o in d["outcomes"] if o["scenario"] != "Baseline"))
+          ' mutants/mutants.out/outcomes.json)
+          if [ "$joues" -eq 0 ]; then
+            echo "::error::aucun mutant joué : les filtres ne désignent plus aucun code."
+            exit 1
+          fi
           {
             echo "## Mutation : $TITRE"
             echo '```'

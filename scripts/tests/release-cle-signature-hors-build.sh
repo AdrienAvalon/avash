@@ -12,8 +12,10 @@
 #   2. un job qui la reçoit ne compile rien, n'installe rien, n'utilise que les
 #      actions d'artefacts officielles, et seule l'étape qui appelle
 #      `signer sign` la reçoit ;
-#   3. ce job signe les cinq artefacts de mise à jour (AppImage, deb, rpm,
-#      setup NSIS, archive .app.tar.gz) ;
+#   3. ce job signe les trois artefacts que latest.json sert (AppImage, setup
+#      NSIS, archive .app.tar.gz), et ni deb ni rpm : une installation par
+#      paquet est mise à jour par son gestionnaire, une signature sans usage
+#      n'a pas à exister ;
 #   4. chaque `cargo tauri build` coupe createUpdaterArtifacts (sans quoi Tauri
 #      exige la clé pour construire) ;
 #   5. scripts/release.sh n'exporte pas la clé : il la passe à `signer sign`
@@ -37,7 +39,8 @@ INTERDIT = re.compile(
     r"|\bnpm\b|\bnpx\b|\byarn\b|\bpnpm\b|\bpip3?\b|\bmake\b|\brustup\b|\bapt-get\b|\bbrew\b"
 )
 ACTIONS_PERMISES = ("actions/download-artifact@", "actions/upload-artifact@")
-ARTEFACTS_MAJ = ("*.AppImage", "*.deb", "*.rpm", "*-setup.exe", "*.app.tar.gz")
+ARTEFACTS_MAJ = ("*.AppImage", "*-setup.exe", "*.app.tar.gz")
+SANS_USAGE = ("*.deb", "*.rpm")
 
 echecs = []
 
@@ -77,6 +80,9 @@ for chemin in sorted(glob.glob(".github/workflows/*.yml")):
         manquants = [a for a in ARTEFACTS_MAJ if a not in signe]
         if manquants:
             echecs.append(f"{court} : la signature ne couvre pas {', '.join(manquants)}")
+        en_trop = [a for a in SANS_USAGE if a in signe]
+        if en_trop:
+            echecs.append(f"{court} : signe {', '.join(en_trop)}, que la mise à jour intégrée ne consulte pas")
 
     for nom_job, job in (wf.get("jobs") or {}).items():
         for etape in job.get("steps") or []:

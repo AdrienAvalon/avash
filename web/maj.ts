@@ -4,9 +4,9 @@ import { check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { invoke } from "@tauri-apps/api/core";
 import { $ } from "./etat";
-import { askConfirm } from "./dialogues";
+import { askChoix, askConfirm } from "./dialogues";
 import { notify, notifyErreur } from "./notifications";
-import { t, tTexte } from "./i18n";
+import { pluriel, t, tTexte } from "./i18n";
 import { estWindows } from "./vnc-clavier";
 
 /** La mise à jour rendue par `check`, nommée ici plutôt qu'importée : la
@@ -59,11 +59,14 @@ function ecrireReport(version: string | null): void {
 async function accordAvantFermeture(version: string): Promise<boolean> {
   const n = sessions.nombre();
   if (n === 0) return true;
-  const maintenant = await askConfirm(
-    tTexte(n > 1 ? "maj-sessions-fermees-pluriel" : "maj-sessions-fermees", { n }) + "\n\n" + t("maj-sessions-question"),
+  const choix = await askChoix(
+    tTexte(pluriel(n) ? "maj-sessions-fermees-pluriel" : "maj-sessions-fermees", { n }) + "\n\n" + t("maj-sessions-question"),
     { danger: true, ok: t("maj-installer-maintenant"), annuler: t("maj-au-prochain-lancement") },
   );
-  if (!maintenant) {
+  // Échap (ou une boîte fermée sans réponse) ne reporte rien : seul le bouton
+  // « Au prochain lancement » programme l'installation.
+  if (choix === null) return false;
+  if (choix === "second") {
     ecrireReport(version);
     notify(tTexte("maj-reportee", { version }), "info");
     return false;
@@ -119,11 +122,24 @@ export async function installerLaMajReportee(): Promise<void> {
     ecrireReport(null); // déjà installée, ou retirée
     return;
   }
+  // Redemandé : l'installeur ferme Avash, qu'on vient peut-être de lancer
+  // pour une opération en cours. « Plus tard » garde le report, Échap y renonce.
+  const choix = await askChoix(
+    tTexte("maj-reportee-question", { version: update.version }) + "\n\n" + t("maj-reportee-detail"),
+    { danger: false, ok: t("maj-installer-maintenant"), annuler: t("maj-plus-tard") },
+  );
+  if (choix !== "ok") {
+    if (choix === null) ecrireReport(null);
+    return;
+  }
   notify(tTexte("maj-installation-reportee", { version: update.version }), "info");
   await installerSousWindows(update);
 }
 
 // ---------- Mise à jour ----------
+
+/** Durée de l'annonce « à jour » sur la pastille, avant le retour de la version. */
+export const A_JOUR_MS = 1800;
 
 let updateBusy = false;
 /** La version que la pastille affiche hors vérification, et la minuterie qui
@@ -180,7 +196,7 @@ async function checkForUpdates() {
         retourPastille = setTimeout(() => {
           pastille.textContent = prev;
           retourPastille = undefined;
-        }, 1800);
+        }, A_JOUR_MS);
         return;
       }
       montrer(null);
@@ -193,7 +209,7 @@ async function checkForUpdates() {
       retourPastille = setTimeout(() => {
           pastille.textContent = prev;
           retourPastille = undefined;
-        }, 1800);
+        }, A_JOUR_MS);
       return;
     }
     montrer(null);
