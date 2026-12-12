@@ -14,11 +14,17 @@
 // `#[test]`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::io::Write as _;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::io::{Read as _, Write as _};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 fn lancer(extra: &[&str], port: u16, foyer: &std::path::Path) -> Child {
+    lancer_avec(extra, port, foyer).0
+}
+
+/// Comme `lancer`, en gardant l'entrée standard (rendue) quand on veut que le
+/// parent reste présent ; la sortie d'erreur est lisible.
+fn lancer_avec(extra: &[&str], port: u16, foyer: &std::path::Path) -> (Child, ChildStdin) {
     let mut enfant = Command::new(env!("CARGO_BIN_EXE_avash-rdp"))
         .args([
             "--host",
@@ -38,14 +44,12 @@ fn lancer(extra: &[&str], port: u16, foyer: &std::path::Path) -> Child {
         .env_remove("AVASH_RDP_TRACE")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("lancement du processus RDP");
     let mut entree = enfant.stdin.take().expect("stdin de l'enfant");
     entree.write_all(b"mot-de-passe\n").unwrap();
-    // Le parent disparaît : fin de l'entrée standard.
-    drop(entree);
-    enfant
+    (enfant, entree)
 }
 
 fn attendre_la_fin(enfant: &mut Child, delai: Duration) -> Option<ExitStatus> {
@@ -71,7 +75,15 @@ fn la_fin_de_l_entree_standard_termine_le_processus() {
     let serveur_muet = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = serveur_muet.local_addr().unwrap().port();
     let d = foyer("parent");
-    let mut enfant = lancer(&[], port, &d);
+    let (mut enfant, entree) = lancer_avec(&[], port, &d);
+    // Le parent tient encore son entrée standard : le processus vit (il
+    // attend sa négociation, bornée à 25 s).
+    assert!(
+        attendre_la_fin(&mut enfant, Duration::from_secs(2)).is_none(),
+        "le processus est mort alors que son parent est là"
+    );
+    // Le parent disparaît : fin de l'entrée standard.
+    drop(entree);
     // Dix secondes : bien moins que les 25 s de la négociation bornée, bien plus
     // que le temps de voir la fin de stdin.
     let fin = attendre_la_fin(&mut enfant, Duration::from_secs(10));
@@ -79,10 +91,18 @@ fn la_fin_de_l_entree_standard_termine_le_processus() {
         let _ = enfant.kill();
         let _ = enfant.wait();
     }
+    let mut erreurs = String::new();
+    if let Some(mut e) = enfant.stderr.take() {
+        let _ = e.read_to_string(&mut erreurs);
+    }
     let _ = std::fs::remove_dir_all(&d);
+    let fin = fin.expect("le processus a survécu à la fin de son entrée standard (parent disparu)");
+    // N'importe quelle mort ne suffit pas : c'est la surveillance de l'entrée
+    // standard qui doit l'avoir terminé, par une sortie nette.
+    assert!(fin.success(), "sortie en échec : {fin:?}\n{erreurs}");
     assert!(
-        fin.is_some(),
-        "le processus a survécu à la fin de son entrée standard (parent disparu)"
+        erreurs.contains("entrée standard fermée"),
+        "le message de fin manque : {erreurs}"
     );
 }
 

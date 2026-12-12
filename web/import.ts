@@ -5,7 +5,6 @@
 // proposé décoché, avec le nom sous lequel il existe.
 
 import { invoke } from "@tauri-apps/api/core";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { escapeHtml, type Host } from "./filters";
 import { $ } from "./etat";
 import { notify, notifyErreur } from "./notifications";
@@ -127,19 +126,22 @@ function importClose() {
 }
 
 async function importChoisir() {
-  let choisi: string | string[] | null;
+  let choisi: string | null;
   try {
     // Un fichier (MobaXterm.ini, .mxtsessions) ou un dossier (sessions PuTTY) :
-    // le sélecteur natif ne propose pas les deux à la fois, on demande d'abord
-    // un fichier, et l'annulation bascule sur un dossier.
-    choisi = await openDialog({ multiple: false, directory: false, title: t("import-titre-fichier") });
-    if (!choisi) choisi = await openDialog({ multiple: false, directory: true, title: t("import-titre-dossier") });
+    // le sélecteur natif ne propose pas les deux à la fois. La boîte est
+    // ouverte par le natif, qui retient le chemin choisi : l'analyse n'en
+    // lit pas d'autre.
+    choisi = await invoke<string | null>("import_choisir", {
+      titreFichier: t("import-titre-fichier"),
+      titreDossier: t("import-titre-dossier"),
+    });
   } catch (e) {
     notifyErreur(tTexte("selecteur-indisponible", { e: String(e) }));
     return;
   }
   if (!choisi) return;
-  await analyser(Array.isArray(choisi) ? choisi[0] : choisi);
+  await analyser(choisi);
 }
 
 async function importSubmit() {

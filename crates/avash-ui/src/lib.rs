@@ -1,35 +1,48 @@
 //! Avash GUI : coquille Tauri 2. Sessions PTY multi-onglets côté Rust.
 
+mod cle_hote;
 pub mod commands;
 #[cfg(windows)]
 mod fenetre_windows;
 pub mod journal;
 pub mod journal_session;
 pub mod langue;
+mod pret_agent;
 pub mod rdp;
 mod rdp_reception;
 mod rdp_standard;
+mod suivi_secret;
 mod vnc_clair;
 
 pub use commands::*;
 
 /// Un fichier déposé sur la fenêtre est un geste de l'utilisateur que le natif
 /// voit avant la webview : c'est ici qu'il est retenu comme chemin désigné
-/// (voir `commands::choix_locaux`), pas sur la foi du front.
+/// pour un envoi (voir `commands::choix_locaux`), pas sur la foi du front.
+///
+/// Retenu ici même, avant de rendre la main : la page reçoit le même dépôt et
+/// peut appeler `sftp_upload` aussitôt. Seule l'annonce aux processus de
+/// bureau distant, qui écrit sur leur entrée standard, part en tâche.
 fn retenir_un_depot<R: tauri::Runtime>(fenetre: &tauri::Window<R>, evenement: &tauri::WindowEvent) {
     if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = evenement {
         use tauri::Manager as _;
-        let app = fenetre.app_handle().clone();
-        let chemins = paths.clone();
-        tauri::async_runtime::spawn(async move {
-            commands::designer(
-                &app.state::<commands::ChoixLocaux>(),
-                &app.state::<rdp::RdpStore>(),
-                chemins,
-            )
-            .await;
-        });
+        retenir_depot_dans(fenetre.app_handle(), paths);
     }
+}
+
+/// Le cœur de `retenir_un_depot`, sans la fenêtre.
+fn retenir_depot_dans<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    chemins: &[std::path::PathBuf],
+) {
+    use tauri::Manager as _;
+    app.state::<commands::ChoixLocaux>()
+        .retenir(chemins.iter().cloned());
+    let app = app.clone();
+    let chemins = chemins.to_vec();
+    tauri::async_runtime::spawn(async move {
+        rdp::annoncer_designations(&app.state::<rdp::RdpStore>(), &chemins).await;
+    });
 }
 
 /// Dit pourquoi l'application ne s'est pas lancée, et rend le code de sortie.
@@ -95,6 +108,8 @@ fn gerer_les_etats<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Buil
         .manage(rdp::RdpStore::default())
         .manage(commands::TransfertsStore::default())
         .manage(commands::ChoixLocaux::default())
+        .manage(cle_hote::QuestionsCleHote::default())
+        .manage(pret_agent::AccordsAgent::default())
         .manage(commands::Accuses::default())
         .manage(commands::TrousseauSignale::default())
         .manage(commands::RenduTerminal::default())
@@ -168,7 +183,28 @@ fn purger_au_chargement<R: tauri::Runtime>(
 fn greffons() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Mise à jour intégrée : une version annoncée n'est une mise à jour
+        // que plus récente ET portée par chaque signature du manifeste
+        // (voir `commands::mise_a_jour_acceptable`).
+        .plugin(
+            tauri_plugin_updater::Builder::new()
+                .default_version_comparator(|courante, release| {
+                    let signatures: Vec<&str> = match &release.data {
+                        tauri_plugin_updater::RemoteReleaseInner::Dynamic(p) => {
+                            vec![p.signature.as_str()]
+                        }
+                        tauri_plugin_updater::RemoteReleaseInner::Static { platforms } => {
+                            platforms.values().map(|p| p.signature.as_str()).collect()
+                        }
+                    };
+                    commands::mise_a_jour_acceptable(
+                        release.version > courante,
+                        &release.version.to_string(),
+                        signatures,
+                    )
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
 }
@@ -239,9 +275,46 @@ fn a_la_sortie<R: tauri::Runtime>(app: &tauri::AppHandle<R>, evenement: tauri::R
 /// préparation une fois l'application construite.
 fn crochets(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
+        .plugin(garde_de_navigation())
         .on_window_event(retenir_un_depot)
         .on_page_load(purger_au_chargement)
         .setup(preparer)
+}
+
+/// La page ne quitte jamais l'application : toute navigation de premier
+/// niveau hors des fichiers embarqués est refusée.
+///
+/// La politique de contenu interdit à la page de joindre un serveur
+/// (`connect-src`, `form-action`, `img-src`), mais elle ne borne pas la
+/// navigation : `location.href = "https://…/?d=" + …` ferait sortir des
+/// données par l'adresse et remplacerait l'interface, dans la fenêtre titrée
+/// Avash, par une page distante. Les liens s'ouvrent par `open_external`,
+/// dans le navigateur du système.
+fn garde_de_navigation<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation")
+        .on_navigation(|_, url| {
+            let permise = navigation_permise(url);
+            if !permise {
+                tracing::warn!(
+                    schema = url.scheme(),
+                    hote = url.host_str().unwrap_or(""),
+                    "navigation hors de l'application refusée"
+                );
+            }
+            permise
+        })
+        .build()
+}
+
+/// L'adresse est-elle celle des fichiers embarqués ? `tauri://localhost`
+/// (Linux, macOS), `http(s)://tauri.localhost` (Windows), et `about:blank`.
+fn navigation_permise(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost") && url.port().is_none(),
+        "about" => url.path() == "blank",
+        _ => false,
+    }
 }
 
 /// Les commandes offertes à la webview, à part de `run`, que la liste ferait
@@ -279,6 +352,7 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::sftp_remove,
         commands::sftp_rename,
         commands::host_save,
+        commands::import_choisir,
         commands::import_scan,
         commands::import_apply,
         commands::enregistrement_demarrer,
@@ -327,7 +401,8 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::host_set_folder,
         commands::password_save,
         commands::password_forget,
-        commands::known_hosts_forget,
+        cle_hote::ssh_accord_cle_changee,
+        pret_agent::ssh_accord_pret_agent,
         commands::keys_list,
         commands::key_generate,
         commands::key_deploy,
@@ -354,7 +429,6 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         rdp::rdp_accord_vnc_clair,
         rdp::rdp_host_retirer_vnc_clair,
         rdp::rdp_password_known,
-        rdp::rdp_password_move,
         rdp::rdp_password_forget,
         commands::open_sessions,
         commands::snippet_list,
@@ -416,5 +490,57 @@ mod tests_lancement {
         assert_eq!(code, 1);
         assert!(message.contains("WebView2 absente"), "{message}");
         assert_eq!(String::from_utf8(sortie).unwrap(), format!("{message}\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests_depot {
+    use tauri::Manager as _;
+
+    /// Un fichier déposé est désigné dès le retour du gestionnaire
+    /// d'événement, avant toute tâche : la page, qui reçoit le même dépôt,
+    /// peut l'envoyer aussitôt sans se le voir refuser.
+    #[tokio::test(flavor = "current_thread")]
+    async fn un_depot_est_retenu_avant_de_rendre_la_main() {
+        let app = crate::commands::tests::app_de_test();
+        let chemin = std::path::PathBuf::from("/tmp/depose-sur-la-fenetre.txt");
+        super::retenir_depot_dans(app.handle(), std::slice::from_ref(&chemin));
+        assert!(
+            app.state::<crate::commands::ChoixLocaux>().designe(&chemin),
+            "le dépôt n'est retenu qu'après une tâche"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_navigation {
+    use super::navigation_permise;
+
+    /// La page ne navigue que dans ses propres fichiers ;
+    /// une adresse distante, un fichier local ou un autre schéma sont refusés.
+    #[test]
+    fn la_page_ne_navigue_que_dans_l_application() {
+        let url = |u: &str| tauri::Url::parse(u).unwrap();
+        for permise in [
+            "tauri://localhost/",
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/",
+            "about:blank",
+        ] {
+            assert!(navigation_permise(&url(permise)), "{permise}");
+        }
+        for refusee in [
+            "https://essai.invalid/avash?c=secret",
+            "http://tauri.localhost.essai.invalid/",
+            "http://tauri.localhost:8080/",
+            "tauri://essai.invalid/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<p>x</p>",
+            "about:srcdoc",
+        ] {
+            assert!(!navigation_permise(&url(refusee)), "{refusee}");
+        }
     }
 }

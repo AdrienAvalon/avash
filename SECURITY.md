@@ -23,6 +23,7 @@
 - [Connexions SSH](#connexions-ssh)
   - [Authentification par PAM : ce à quoi Avash répond, et ce à quoi il refuse de répondre](#authentification-par-pam--ce-à-quoi-avash-répond-et-ce-à-quoi-il-refuse-de-répondre)
   - [Vérification des clés d'hôte SSH (TOFU)](#vérification-des-clés-dhôte-ssh-tofu)
+  - [La route vers l'hôte est celle de `ssh`, ou rien](#la-route-vers-lhôte-est-celle-de-ssh-ou-rien)
   - [Ce qu'une session SSH a établi se lit à l'écran](#ce-quune-session-ssh-a-établi-se-lit-à-lécran)
   - [Protection contre l'injection dans `~/.ssh/config`](#protection-contre-linjection-dans-sshconfig)
 - [Réseau et bureaux distants](#réseau-et-bureaux-distants)
@@ -128,7 +129,14 @@ répondent.
     l'authentification VNC classique (réglage par défaut de TigerVNC), est
     traité comme s'il n'annonçait pas VeNCrypt : il ne chiffre rien, et relève
     de l'exception ci-dessous. Un serveur déjà épinglé sous TLS n'est jamais
-    rétrogradé, accord ou non.
+    rétrogradé, accord ou non. Le fichier se relit avec tolérance pour une
+    retouche à la main (marque d'ordre d'octets, tabulations, casse du nom
+    d'hôte) et sans tolérance pour le reste : une ligne illisible fait refuser
+    la connexion plutôt que de compter comme « rien d'épinglé ». La raison
+    qu'un serveur donne d'un refus, lue en clair avant tout chiffrement,
+    s'affiche encadrée (« Le serveur a refusé la connexion. Il dit : … »), sur
+    une ligne, tronquée et sans crochet : elle ne peut ni passer pour un
+    message d'Avash ni porter un marqueur de l'interface.
   - **Exception assumée, sous accord explicite : le RFB classique**, sans
     VeNCrypt avec certificat, ne chiffre rien et n'a rien à épingler ; le mot
     de passe y est protégé par un DES à 56 bits qui ne résiste à personne, et
@@ -177,8 +185,10 @@ répondent.
     sans votre accord : Avash n'en demande que la liste et la montre dans une
     **boîte native** (premiers noms, noms cachés signalés, nombre, taille,
     destination), que la page ne peut pas accepter à votre place. La boîte
-    nomme le bureau d'origine, ne s'ouvre qu'une fois à la fois par onglet avec
-    un répit après « Annuler », et Entrée n'y accepte pas. Sur « Recevoir »
+    nomme le bureau d'origine, ne s'ouvre que si aucune autre boîte de
+    consentement ne l'est (une seule à la fois pour toute l'application, quel
+    que soit l'onglet), avec un répit après « Annuler » qui double à chaque
+    refus consécutif pour le même bureau, et Entrée n'y accepte pas. Sur « Recevoir »
     seulement, l'application crée un **dossier neuf** pour ce lot,
     `Téléchargements/Avash/<hôte>-<AAAAMMJJ-HHMMSS>` (dossier des
     téléchargements du système, sinon `Téléchargements` ou `Downloads` sous
@@ -219,7 +229,18 @@ répondent.
     `C:evil.dll` remplacerait tout le chemin, et `cur:x` ou `CON` viseraient un
     flux caché ou un périphérique. Un chemin de destination imposé obéit aux
     mêmes règles que le nom dérivé : absolu, et jamais un fichier déjà présent,
-    qui vaut un nom libre à côté.
+    qui vaut un nom libre à côté. Un téléchargement écrit dans un partiel
+    (`nom.avash-part`) créé en exclusif, réservé à lui seul pour sa durée, et
+    ne le promeut que sur un nom libre : deux téléchargements de même nom,
+    même lancés ensemble, reçoivent deux noms, et un fichier déjà présent
+    (le vôtre, ou un `.part` de navigateur) n'est ni tronqué ni remplacé. Une
+    carte de reprise ne vaut que pour son serveur et son chemin distant. Une
+    carte de reprise d'envoi est rangée dans les données locales d'Avash,
+    jamais dans le dossier envoyé, et une carte `*.envoi.reprise` qu'une
+    version précédente y aurait laissée n'est jamais téléversée. Deux
+    entrées d'un dossier que le disque local confond (casse sous Windows et
+    macOS, nom que NTFS refuse et qu'Avash transcrit) ne s'écrasent pas : une
+    seule arrive, les autres sont écartées et listées.
 - **L'agent SSH local, prêté à un serveur.** La copie directe d'un hôte à
   un autre (case à cocher dans « Copier vers un autre hôte… ») lance `scp`
   chez l'hôte source avec la redirection d'agent : pendant cette commande, et
@@ -227,8 +248,17 @@ répondent.
   connecter là où vos clés ouvrent. Avash refuse tout canal d'agent demandé
   par un serveur hors de ce moment, et la case est décochée par défaut : sans
   elle, les octets traversent la machine locale sans y être écrits, et aucune clé n'est
-  prêtée. Ne cochez la copie directe que pour un hôte source que vous
-  administrez.
+  prêtée. Cocher la case ne suffit pas : au premier prêt à un hôte source,
+  une **boîte native** dit ce que ce serveur pourra faire de vos clés, et seul
+  « Prêter l'agent » l'accorde, pour cet hôte (« hôte:port ») et jusqu'à la
+  fermeture d'Avash. Sans cet accord, le natif refuse la commande avant toute
+  redirection, quoi que la page demande. Ne prêtez l'agent qu'à un hôte
+  source que vous administrez. Le chemin d'arrivée ne passe par aucun shell
+  de l'hôte cible : un nom qui contient un caractère qu'un shell
+  interpréterait part en mode SFTP de scp (`scp -s`, sans shell chez la
+  cible), et un scp trop ancien pour ce mode (OpenSSH antérieur à 8.7) fait
+  refuser la copie directe plutôt que de laisser le scp historique repasser
+  le chemin au shell de la cible (CVE-2020-15778).
 - **Un autre compte sur votre machine.** Fichiers d'état, empreintes, clés
   générées et traces sont créés en 0600 dans un répertoire en 0700. Une clé
   générée et sa `.pub` (0644) naissent dans des fichiers neufs, sans jamais
@@ -401,6 +431,15 @@ renonce alors en citant l'invite, plutôt que de tenter à l'aveugle.
 L'authentification à plusieurs facteurs n'est donc **pas encore prise en
 charge** : c'est une limite connue.
 
+Le mot de passe ne part qu'**une fois**, dans un seul tour, et à **deux
+invites masquées au plus** (le mot de passe et sa confirmation). Chaque réponse
+est une copie que russh prend en `String` ordinaire : l'effacement à la
+libération (`Zeroizing`) s'arrête à cette frontière, et un serveur qui posait
+quarante invites, ou une seconde invite masquée après le mot de passe, en
+obtenait autant de copies non effacées dans la mémoire du processus. Au-delà,
+Avash renonce en le disant. La copie interne de `authenticate_password` reste,
+elle aussi, hors de portée de l'effacement.
+
 ### Vérification des clés d'hôte SSH (TOFU)
 
 Avash vérifie la clé d'hôte SSH selon le modèle **TOFU (Trust On First Use)**,
@@ -420,7 +459,17 @@ avec la distinction que fait OpenSSH (voir `check_server_key` dans
 - **clé identique** : connexion acceptée ;
 - **clé changée** : la connexion est **refusée**, avec un message explicite
   (réinstallation du serveur ou interception possible) et l'empreinte SHA-256
-  présentée. La clé n'est **jamais réapprise en silence** ;
+  présentée. La clé n'est **jamais réapprise en silence** : l'interface
+  propose d'oublier l'ancienne clé, mais la question se pose dans une **boîte
+  native** (hôte, port, empreinte présentée ; Entrée et Échap gardent
+  l'ancienne clé). Elle naît du refus que le cœur vient d'émettre pour cet
+  onglet, jamais d'un argument de la page : aucune commande de la page
+  n'efface une ligne de `known_hosts`. Sur « Oublier l'ancienne clé », seules
+  les lignes de l'hôte et du port nommés par le refus sont retirées, une
+  fois, et la connexion suivante apprend la clé présentée **comme un premier
+  contact** (mention orange de la barre d'état) : ne l'accordez que si
+  l'administrateur du serveur vous a confirmé le changement, empreinte
+  comprise ;
 - **`known_hosts` illisible, ou certificat d'hôte non validable** : refus par
   défaut (mieux vaut refuser qu'accepter à l'aveugle) ;
 - **`known_hosts` inécrivable au premier contact** (`~/.ssh` en lecture seule,
@@ -436,12 +485,56 @@ s'y fier reviendrait à traiter une clé changée comme un premier contact, et �
 réapprendre en silence. Avash lit lui-même les clés enregistrées et tranche dans
 `juger_cle_hote`.
 
-**Les marqueurs d'OpenSSH font refuser la connexion.** La correspondance d'hôte
-de russh est une simple égalité de chaîne : une ligne `@revoked srv …` y serait
-lue comme un hôte « @revoked », et la clé marquée comme compromise serait
-réapprise. Avash refuse `@revoked` et `@cert-authority` avec un message qui dit
-pourquoi : il ne sait pas valider une autorité de certification, et faire
-semblant serait pire que refuser.
+**`known_hosts` se lit comme OpenSSH le lit** (`crates/avash/src/known_hosts.rs`,
+d'après `sshd(8)`, section « SSH_KNOWN_HOSTS FILE FORMAT »). La correspondance
+d'hôte de russh est une simple égalité de chaîne, et, telle qu'Avash le
+compile, elle ignore les lignes hachées : un hôte épinglé par un motif, sous une
+autre casse ou par `HashKnownHosts yes` (le défaut de Debian et d'Ubuntu)
+passait pour un premier contact, et toute clé présentée était apprise. Avash
+fait donc la recherche lui-même :
+
+- le nom cherché est l'hôte **en minuscules**, ou `[hôte]:port` hors du port
+  22 ; c'est aussi sous ce nom qu'une clé est apprise ;
+- une ligne vaut pour l'hôte si l'un de ses motifs le couvre (`*`, `?`, sans
+  tenir compte de la casse), si son condensat `|1|sel|hmac` est celui du nom,
+  et si aucun motif nié (`!motif`) ne l'en exclut ;
+- le fichier commun (`/etc/ssh/ssh_known_hosts`, sous Windows
+  `%PROGRAMDATA%\ssh\ssh_known_hosts`) est lu après celui de l'utilisateur :
+  une clé qu'il épingle est vérifiée de la même façon. Avash n'y écrit jamais ;
+- une ligne qui vise l'hôte mais dont la clé ne se lit pas fait refuser la
+  connexion : l'ignorer ferait d'un hôte épinglé un premier contact.
+
+**Les marqueurs d'OpenSSH sont honorés**, jokers compris :
+
+- `@revoked` refuse la **clé** qu'il porte, sur tous les hôtes que son motif
+  couvre (`@revoked * …` la refuse partout) ; une autre clé présentée par
+  l'hôte suit la vérification ordinaire, comme chez OpenSSH. Une clé révoquée
+  illisible, ou un motif haché illisible, est retenu : dans le doute, refuser ;
+- `@cert-authority` : Avash ne sait pas valider un certificat d'hôte. Un hôte
+  couvert par une autorité n'est **jamais appris** comme un premier contact :
+  son identité doit venir de l'autorité, et apprendre la clé ordinaire
+  présentée à sa place serait croire n'importe qui. Si la clé présentée est
+  déjà épinglée par une ligne ordinaire, la connexion passe.
+
+**Oublier une clé changée** : sur une clé changée, l'interface propose d'oublier
+l'ancienne clé et de réessayer. L'oubli retire, comme `ssh-keygen -R`, les
+lignes qui citent l'hôte (casse indifférente, lignes hachées comprises), jamais
+une ligne marquée. Une ligne qui ne couvre l'hôte que par un motif
+(`*.prod …`) épingle aussi d'autres hôtes : l'oubli est alors refusé en entier,
+en nommant la ligne, et la correction se fait à la main.
+
+### La route vers l'hôte est celle de `ssh`, ou rien
+
+Un hôte de `~/.ssh/config` derrière un rebond (`ProxyJump`) ou un
+`ProxyCommand` n'est pas joignable en direct : ouvrir `HostName:Port` depuis le
+poste viserait une autre machine, peut-être sur le réseau local d'un hôtel ou
+d'un Wi-Fi invité, qui apprendrait la clé au premier contact et recevrait
+l'authentification. Avash suit donc les rebonds `ProxyJump`, chaque maillon
+vérifié contre `known_hosts`, et refuse en le nommant un hôte ou un maillon
+sous `ProxyCommand`, qu'il ne sait pas exécuter. L'outil en ligne de commande
+(`avash run`) suit la même route que l'interface. Les directives écrites avant
+le premier `Host`, ou après un `Include`, valent comme chez OpenSSH : pour tous
+les hôtes, ou pour le bloc qui précède l'`Include`.
 
 ### Ce qu'une session SSH a établi se lit à l'écran
 
@@ -472,7 +565,20 @@ hôte sont validés (voir `validate_host` / `validate_config_value` dans
   nomme le point de code fautif ;
 - le nom d'hôte ne peut contenir ni espace, ni joker (`*`, `?`, `!`), qui
   s'appliqueraient à d'autres connexions. `ProxyJump` tolère l'espace entre ses
-  maillons (« bastion, relais:2200 »), jamais à l'intérieur d'un maillon.
+  maillons (« bastion, relais:2200 »), jamais à l'intérieur d'un maillon ;
+- **aucune valeur écrite ne fait rejeter le fichier par `ssh`** : une
+  apostrophe ou un guillemet ouvre, pour OpenSSH (`argv_split`), une citation
+  qui doit se refermer, sinon `ssh`, `scp`, `git` et `rsync` refusent **tout**
+  le fichier (« invalid quotes »), pour tous les hôtes. Le guillemet double est
+  refusé partout ; l'apostrophe l'est dans le nom d'hôte, `HostName` et
+  `ProxyJump`, où rien de légitime n'en porte. Dans `User` (`o'brien`) et
+  `IdentityFile` (`C:\Users\O'Brien\…`), la valeur est écrite entre guillemets
+  doubles, où l'apostrophe est littérale ; y sont refusées une barre oblique
+  inverse devant une apostrophe et, pour une valeur guillemetée, une barre
+  oblique inverse finale, qu'OpenSSH relirait autrement. Les cibles de fuzz
+  `config_ssh`, `mobaxterm_ini`, `putty_session` et `reg_query` vérifient que
+  tout hôte accepté (`valider_hote`) se rend en lignes aux guillemets
+  appariés et se relit tel quel.
 
 Les noms de dossiers sont normalisés de la même façon (segment portant un
 caractère de contrôle retiré, voir `crates/avash/src/folders.rs`).
@@ -503,23 +609,49 @@ Toute allocation pilotable par un serveur a un plafond :
   16 Mio, en amont de toute allocation, refus au-delà, contre un serveur qui
   enverrait des morceaux sans jamais poser `CHANNEL_FLAG_LAST`. Le plafond de
   8 Mio du texte du presse-papiers ne borne que la transmission au front ;
-- **canal graphique (MS-RDPEGFX)** : le même plafond de résolution s'applique à
-  `CreateSurface`. Une image posée sur une surface (`WireToSurface1`) qui ne
-  tient pas dans sa surface est refusée avant décodage, puisque ClearCodec et
-  ses quatre plans NSCodec allouent à la taille annoncée. L'état des tuiles du
-  codec progressif (trente-six kilooctets par tuile) n'est gardé que pour les
-  tuiles de la surface, jusqu'à 16 384. Ce qu'un serveur peut faire allouer
-  suit donc la surface qu'il a déclarée, elle-même bornée.
+- **réassemblage d'un message de canal dynamique** (`DATA_FIRST` puis `DATA`,
+  `ironrdp-dvc` porté) : plafond de 16 Mio, refusé dès l'annonce de sa taille ;
+  **mise à jour fragmentée du chemin rapide** : plafond du `MaxRequestSize`
+  annoncé, 8 Mio. Au-delà, la session est fermée ;
+- **canal graphique (MS-RDPEGFX)** : un seul canal graphique vit à la fois
+  (une création sous un autre identifiant est refusée), si bien que les budgets
+  qui suivent valent pour le processus et non par canal. Le même plafond de
+  résolution s'applique à `CreateSurface`, au plus 64 surfaces et 512 Mio de
+  pixels de surfaces, 16 Mio de cache. Une image posée sur une surface
+  (`WireToSurface1`) qui ne tient pas dans sa surface est refusée avant
+  décodage, puisque ClearCodec et ses quatre plans NSCodec allouent à la taille
+  annoncée. L'état des tuiles du codec progressif (trente-six kilooctets par
+  tuile de 64 × 64) s'ajoute au budget des pixels : il n'est gardé que pour les
+  tuiles des surfaces vivantes, soit au plus 1,15 Gio au plafond de ce budget.
+  Le **travail** est borné aussi : un segment n'écrit pas plus de seize fois
+  l'aire des surfaces vivantes (plus 16 Mpx), sans quoi il est abandonné et la
+  session fermée ; un `SolidFill` de 65 535 rectangles plein cadre tient en
+  524 Ko et demanderait sinon des heures d'écriture dans la tâche qui sert
+  aussi l'interface ;
+- **lecteur partagé** : au plus 512 fichiers ouverts, 256 requêtes en attente
+  du disque et 64 Mio d'écritures en vol ; au-delà, la session est fermée ;
+- **VNC** : seuls les codages qu'Avash annonce (ZRLE, CopyRect, Raw,
+  taille de bureau) sont décodés ; tout autre, inconnu compris, ferme la
+  session par une erreur. Un rectangle de 16 octets ne fait donc pas allouer
+  une image plein cadre (remplissage Tight).
 
 ### Un serveur RDP est une entrée non fiable
 
 Vérifier l'identité d'un serveur ne dit rien de la justesse de ce qu'il envoie :
 il peut être malveillant, compromis ou simplement abîmé. Les décodeurs du
-processus RDP sont donc exercés par un **fuzzing par mutation à partir d'un
-enregistrement de session** (voir `rdp-sidecar/src/magnetoscope.rs`), qui
-tourne à chaque vérification : muter du trafic authentique atteint des chemins
-que des octets aléatoires n'atteignent jamais, parce que les premières
-validations rejettent tout ce qui ne ressemble pas à du RDP.
+processus RDP sont donc exercés de deux façons. À chaque vérification, un
+**fuzzing par mutation à partir d'enregistrements de session** (deux mires
+xrdp, chemin graphique classique ; voir `rdp-sidecar/src/magnetoscope.rs`) et
+une garde déterministe du canal graphique (`tests/assemblage_hostile.rs`) :
+muter du trafic authentique atteint des chemins que des octets aléatoires
+n'atteignent jamais, parce que les premières validations rejettent tout ce qui
+ne ressemble pas à du RDP. Le canal graphique (EGFX, RemoteFX Progressive,
+ClearCodec), la sécurité RDP standard, le client VNC et les chemins dictés par
+le serveur ont en plus leurs cibles de fuzzing guidé par la couverture
+(`fuzz/`). Les décodeurs dont une panique reste possible sur un flux corrompu
+(ZGFX, conversion de couleurs) sont confinés par `catch_unwind` : une image
+illisible n'arrête pas la session, et une garde refuse `panic = "abort"` dans
+le profil du processus.
 
 Les copies vendorisées de `rdp-sidecar/vendor/` corrigent ainsi, trouvés par ce
 fuzzing, une écriture hors du tampon d'image (un serveur qui annonce plus de
@@ -532,9 +664,18 @@ déni de service que la règle « aucune entrée ne fait paniquer » écarte.
 
 Le mot de passe RDP est passé au sidecar `avash-rdp` **sur son entrée standard
 (stdin)**, jamais en argument de ligne de commande (voir
-`crates/avash-ui/src/rdp.rs` et `read_password` dans `rdp-sidecar/src/args.rs`).
+`crates/avash-ui/src/rdp.rs` et `lire_mot_de_passe` dans `rdp-sidecar/src/args.rs`).
 Il n'apparaît donc **pas dans `/proc/<pid>/cmdline`** ni dans la liste des
-processus, où tout utilisateur de la machine pourrait le lire.
+processus, où tout utilisateur de la machine pourrait le lire. Le processus le
+garde dans une mémoire effacée à la libération ; les copies que tiennent les
+bibliothèques (configuration de connexion d'IronRDP, CredSSP, clé DES du VNC)
+restent hors de cette garantie.
+
+Une coupure de la connexion **pendant** l'authentification réseau (NLA) n'est
+jamais prise pour une session ouverte puis fermée : un serveur ancien coupe
+ainsi sur un mot de passe faux. Le message le dit, et rien n'est rejoué :
+présenter deux fois un mot de passe faux rapprocherait le compte de son
+verrouillage.
 
 ### Le processus RDP n'est jamais cherché en chemin relatif
 
@@ -571,7 +712,30 @@ le natif lui a annoncés), envoyer un fichier par SFTP dans le même cas,
 écraser un fichier existant à l'arrivée, accepter une réception de fichiers
 d'un bureau distant ou en choisir le dossier, ou faire ouvrir par le
 gestionnaire de fichiers un autre dossier que ceux de réception créés par
-l'application.
+l'application. Ni, sans un clic dans une boîte native que la page ne peut
+pas remplir :
+
+- oublier la clé d'hôte SSH d'un serveur (voir « Vérification des clés d'hôte
+  SSH ») ;
+- faire suivre un mot de passe mémorisé vers une autre adresse : modifier
+  l'adresse, le port ou le protocole d'un hôte ou d'un bureau laisse le secret
+  sous l'ancien compte, sauf accord dans la boîte « Reprendre le mot de passe
+  mémorisé ? », qui nomme les deux comptes. Le natif tient l'ancien compte de
+  la fiche enregistrée, jamais d'un argument de la page ; un compte qui porte
+  déjà un secret le garde. Changer seulement l'utilisateur, sur le même
+  serveur, déplace sans question ;
+- partager un dossier avec un bureau : un dossier désigné pour un envoi
+  (boîte de fichiers, dépôt sur la fenêtre) ne sert pas de dossier partagé ;
+  un dossier choisi par la boîte de dossiers ne vaut que pour le premier
+  serveur (hôte, port, utilisateur) qui s'en sert, et une fiche qu'on
+  repointe vers un autre serveur perd le sien tant qu'on ne l'a pas choisi
+  de nouveau ;
+- prêter l'agent SSH du poste (copie directe).
+
+Ces boîtes, comme celles de la sécurité RDP standard, du VNC en clair et de
+la réception de fichiers, ne s'ouvrent qu'une à la fois pour toute
+l'application, avec un répit après un refus pour la même cible : changer de
+numéro d'onglet n'en ouvre pas une seconde.
 
 Le message `RECEVOIR` n'est qu'un signal de départ : le processus RDP annonce
 chaque lot au natif sur sa sortie standard, le natif demande le consentement
@@ -596,6 +760,13 @@ affichées.
 La vérification a lieu **avant CredSSP/NLA**, c'est-à-dire avant que le moindre
 identifiant ne soit transmis. On épingle la clé plutôt que le certificat entier :
 une reconduction de certificat à clé inchangée ne déclenche pas de fausse alerte.
+
+Un certificat est public : l'épinglage ne vaut que si le serveur prouve qu'il
+en possède la clé privée. Avash vérifie donc la **signature de la poignée de
+main TLS** contre la clé du certificat présenté, en RDP comme en VNC sous TLS,
+et refuse la connexion si elle est fausse ; seule la chaîne de certification
+n'est pas jugée. Un binaire publié ne journalise jamais les secrets de session
+TLS : `SSLKEYLOGFILE` n'est honorée que par un binaire de développement.
 
 Si le changement est légitime (serveur réinstallé), retirer la ligne
 correspondante de `rdp_known_hosts`.
@@ -623,7 +794,10 @@ NLA reste préféré s'il sait le faire. L'épinglage TOFU reste actif dans tous
 cas : seule l'authentification mutuelle CredSSP du premier échange est
 abandonnée, pas la vérification de la clé du serveur.
 
-Pour rétablir l'exigence de NLA sur un bureau, retirer la ligne `sans_nla: true`
+L'accord survit à une modification de la fiche qui garde le serveur
+(renommer, ranger, changer l'utilisateur) et tombe si l'hôte, le port ou le
+protocole change ; même règle pour le TLS hérité (`tls_herite: true`). Pour
+rétablir l'exigence de NLA sur un bureau, retirer la ligne `sans_nla: true`
 qui le concerne dans `rdp.yaml` : aucun élément d'interface ne le fait.
 
 ### Sécurité RDP standard : un mode dégradé, sur décision explicite
@@ -782,13 +956,28 @@ donne au serveur un lecteur qu'il pilote entièrement : c'est lui qui nomme les
 chemins à ouvrir, lire, écrire ou supprimer. Un serveur hostile, ou compromis,
 nommerait `..\..\.ssh\id_ed25519`. Chaque chemin est donc ramené sous la
 racine partagée **avant toute ouverture** (`rdp-sidecar/src/disque.rs`) : les
-composants `.` et `..` sont refusés, le répertoire parent est résolu par le
-système, liens symboliques compris, et doit rester sous la racine, et un lien
-symbolique en dernier composant n'est pas suivi (un lien vers `/etc` déposé
-dans le dossier ne donne rien). Rien n'est partagé sans un dossier renseigné,
-et rien d'autre que ce dossier ne l'est ; le reste de la machine n'existe pas pour
-le serveur. Les accès sont ceux de l'utilisateur qui lance Avash, ni plus ni
-moins.
+composants `.` et `..`, les préfixes de disque et les flux ADS sont refusés,
+et un lien symbolique en dernier composant n'est pas suivi (un lien vers `/etc`
+déposé dans le dossier ne donne rien).
+
+Le contrôle à l'ouverture ne suffit pas : une poignée sert ensuite à énumérer,
+renommer, supprimer, et le serveur peut renommer entre-temps un dossier parent
+pour que l'ancien chemin désigne un lien vers l'extérieur. Tout accès, à
+l'ouverture comme à chaque usage d'une poignée, se fait donc **relativement au
+descripteur de la racine**, ouvert une fois pour toutes (`cap-std` :
+`openat2` avec `RESOLVE_BENEATH` sous Linux, résolution pas à pas ailleurs) :
+un chemin qui sortirait de la racine, lien compris, est refusé par le système
+au moment même de l'accès. Un dossier renommé fait suivre les poignées ouvertes
+en dessous, un nom supprimé périme les autres poignées qui le désignaient, et
+remplacer ce qu'une autre poignée tient ouvert est refusé : une poignée ne
+désigne jamais autre chose que ce qu'elle a ouvert. L'attribut « lecture
+seule » n'est appliqué qu'aux fichiers, par leur descripteur : posé sur un
+dossier, racine comprise, il est ignoré (sous Windows, il n'empêche pas d'y
+créer ; sous Unix, il interdirait toute écriture dans le dossier partagé).
+
+Rien n'est partagé sans un dossier renseigné, et rien d'autre que ce dossier ne
+l'est ; le reste de la machine n'existe pas pour le serveur. Les accès sont ceux
+de l'utilisateur qui lance Avash, ni plus ni moins.
 
 ### Le presse-papiers n'est partagé que sur décision
 
@@ -805,7 +994,15 @@ Le réglage vaut dans les **deux** sens : un bureau distant qui remplacerait en
 boucle le presse-papiers local ferait coller dans un terminal local la
 commande de l'attaquant au lieu de celle qu'on vient de copier. Refusé, le
 partage n'est ni annoncé ni réclamé au serveur : le processus RDP en est
-informé, pas seulement l'interface.
+informé, pas seulement l'interface, et une offre de fichiers déposée pendant
+que le partage est coupé ne part pas (pas même la liste des noms).
+
+Un fichier que le serveur offre sans en donner la taille est reçu sous un
+accord donné pour une taille inconnue : la taille qu'il annonce ensuite doit
+laisser au moins 1 Gio libre sur le volume du dossier de réception, sinon le
+fichier est refusé avant le premier octet. Le fichier de travail (`.part`)
+d'une réception interrompue est retiré, y compris quand le processus sort à
+la fin de son entrée standard.
 
 **Le codage du texte en VNC est deviné, pas négocié.** RFB 3.8 transporte le
 presse-papiers en Latin-1 (RFC 6143), mais la plupart des serveurs actuels y
@@ -1531,7 +1728,7 @@ rangé d'abord dans une variable puis injecté échappe à la seconde règle.
 
 ### Variables d'environnement de test
 
-Trois variables changent le comportement d'Avash pour les suites de tests
+Quatre variables changent le comportement d'Avash pour les suites de tests
 (les autres variables lues par un binaire publié sont listées plus bas). Un
 binaire publié les lit aussi, et ne doit jamais les voir posées. Qui peut poser
 une variable d'environnement au lancement d'Avash contrôle déjà le compte
@@ -1582,6 +1779,19 @@ Une fonctionnalité cargo ne protégerait pas mieux : qui peut poser cette
 variable peut déjà charger du code (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`),
 et la suite bout en bout Linux doit jouer le binaire publié tel quel.
 
+**`TAURI_WEBVIEW_AUTOMATION` : le pilotage WebDriver.** Au lancement, Avash
+retire de son environnement les variables qui ouvriraient un débogueur sur la
+webview : `WEBKIT_INSPECTOR_SERVER` et `WEBKIT_INSPECTOR_HTTP_SERVER` sous
+Linux, et sous Windows toute valeur héritée de
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (`--remote-debugging-port`, par
+exemple), remplacée par la sienne en session distante. Sous Linux,
+`TAURI_WEBVIEW_AUTOMATION=true`, que pose `tauri-driver`, garde
+`WEBKIT_INSPECTOR_SERVER` : c'est le canal par lequel la suite bout en bout
+pilote le binaire publié, et Tauri ouvre alors l'automatisation de la
+webview. Sous Windows, seul un binaire construit avec la fonctionnalité
+`webdriver` (jamais publiée) en tient compte : le binaire publié retire la
+valeur héritée quoi que dise la variable.
+
 **Les autres variables lues par un binaire publié.** `AVASH_LANGUE` (`fr` ou
 `en`) fixe la langue de l'interface, `AVASH_SSH_DELAI` le délai de connexion
 SSH en secondes, `AVASH_JOURNAL` le niveau du journal de l'application,
@@ -1590,21 +1800,27 @@ SSH en secondes, `AVASH_JOURNAL` le niveau du journal de l'application,
 politique du canal graphique. Quatre servent au diagnostic :
 `AVASH_RDP_TRACE` (voir plus bas), `AVASH_RDP_STANDARD_TRACE`,
 `AVASH_EGFX_TRACE` et `AVASH_RDP_JOURNAL_EGFX`. `AVASH_RDP_ENREGISTRER`
-désigne un fichier où le processus de bureau distant **écrit ce que le serveur
-affiche**, borné par `AVASH_RDP_ENREGISTRER_PLAFOND` : comme les traces, elle
-ne doit jamais rester posée dans un lanceur ou un service.
+désigne un fichier où le processus de bureau distant **écrit tout ce que le
+serveur envoie** après l'activation : l'affichage, mais aussi le texte du
+presse-papiers distant, le contenu des fichiers reçus et les PDU de
+redirection avec leurs identifiants. Borné par `AVASH_RDP_ENREGISTRER_PLAFOND`,
+il naît neuf et en 0600 (un fichier existant n'est pas repris, un lien n'est
+pas suivi : le nom suivant libre, `<fichier>.1`, est pris). Comme les traces,
+elle ne doit jamais rester posée dans un lanceur ou un service.
 
 ### Aucune télémétrie
 
 Avash **ne collecte et n'envoie aucune donnée d'usage**. Les seules connexions
 réseau sont celles que vous initiez (SSH, RDP, VNC, SFTP, tunnels) et la
-vérification de mise à jour, qui lit le manifeste signé publié sur GitHub
-(`latest.json` de la dernière release) : elle part quand vous cliquez sur la
+vérification de mise à jour, qui lit le manifeste publié sur GitHub
+(`latest.json` de la dernière release, dont les artefacts sont signés) : elle part quand vous cliquez sur la
 pastille de version ou sur « Vérifier les mises à jour » des Paramètres, et
 une seule fois au lancement si vous avez reporté une mise à jour au prochain
 lancement (Windows), pour l'installer. La sonde de santé des hôtes ouvre une
 connexion TCP vers chaque hôte enregistré quand vous la demandez, et à chaque
-lancement seulement si vous avez activé ce réglage, coupé par défaut. Rien
+lancement seulement si vous avez activé ce réglage, coupé par défaut ; un hôte
+derrière un rebond (`ProxyJump`) ou un `ProxyCommand` n'est pas sondé, ce qui
+ferait résoudre et joindre en direct une adresse qui ne l'est pas. Rien
 d'autre ne part en arrière-plan.
 
 ### Les traces de diagnostic contiennent le mot de passe
@@ -1626,11 +1842,14 @@ règles :
 Le diagnostic exportable (« Exporter un diagnostic… » dans la palette) suit
 la même ligne : il rapporte des versions, le système, la configuration en
 nombre (jamais un alias ni une adresse de `~/.ssh/config`), l'état du
-trousseau sondé sur une entrée inexistante, quelques variables d'environnement
-(`AVASH_HOME`, `AVASH_LANGUE`, `AVASH_RDP_BIN`, `AVASH_RDP_TRACE`, celles du
-bureau graphique), les dernières lignes du journal de l'application et celles du processus de
-bureau distant de chaque session ouverte : ces lignes peuvent citer l'adresse
-d'un serveur, ce que son en-tête dit. Il est écrit en 0600,
+trousseau sondé sur une entrée inexistante, les variables d'environnement qui
+changent son comportement (avec leur valeur : `AVASH_HOME`, `AVASH_LANGUE`,
+`AVASH_TROUSSEAU`, `TAURI_WEBVIEW_AUTOMATION`, celles du bureau graphique… ;
+par leur nom seul : toute autre `AVASH_*`, `LD_PRELOAD`, `SSLKEYLOGFILE`, les
+variables d'inspection de la webview), le canal de mise à jour, les dernières
+lignes du journal de l'application et celles du processus de bureau distant
+de chaque session ouverte : ces lignes peuvent citer l'adresse d'un serveur,
+ce que son en-tête dit. Il est écrit en 0600,
 là où l'utilisateur l'a demandé, et nulle part ailleurs.
 
 ## Chaîne d'approvisionnement
@@ -1726,6 +1945,19 @@ chacun des deux attend. Toutes les commandes cargo des chaînes sont en
 `--locked` (sauf `cargo fuzz`, qui n'a pas l'option : son verrou est contrôlé
 avant la campagne) et les outils de la chaîne en version exacte : le graphe construit
 est celui du `Cargo.lock` commité, que décrit le SBOM attesté.
+
+**Une mise à jour ne fait pas revenir en arrière.** Le manifeste
+`latest.json` n'est pas signé : seuls les artefacts le sont. Qui pourrait
+réécrire les fichiers d'une release sans détenir la clé servirait sinon un
+ancien artefact, authentiquement signé, sous un numéro de version plus haut.
+Avash n'accepte donc une version annoncée que si elle est plus récente que
+la sienne **et** que chaque signature du manifeste la porte : le commentaire
+de confiance de minisign, couvert par la signature, nomme le fichier signé
+(`Avash_0.21.3_amd64.AppImage`), et un numéro qui diffère de l'annonce fait
+refuser la mise à jour (`mise_a_jour_acceptable`, comparateur du greffon).
+Limite : l'archive macOS (`Avash.app.tar.gz`) ne porte pas de numéro dans
+son nom ; pour elle, seul le contrôle « plus récente » du manifeste
+s'applique.
 
 **Les bundles publiés sont construits sans cache.** Le job qui construit les
 binaires publiés (`build` de `release.yml`, et l'installeur d'essai

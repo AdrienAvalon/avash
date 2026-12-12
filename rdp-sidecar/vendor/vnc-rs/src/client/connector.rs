@@ -122,8 +122,15 @@ where
                                 info!("No auth needed in vnc3.8");
                                 SecurityType::write(&SecurityType::None, &mut connector.stream)
                                     .await?;
+                                // Portage avash : le SecurityResult était lu puis
+                                // ignoré, et un refus pris pour un succès.
                                 let mut ok = [0; 4];
                                 connector.stream.read_exact(&mut ok).await?;
+                                if u32::from_be_bytes(ok) != 0 {
+                                    return Err(VncError::refus_serveur(
+                                        &lire_raison(&mut connector.stream).await,
+                                    ));
+                                }
                             }
                         }
                     } else {

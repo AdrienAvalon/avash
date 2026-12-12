@@ -5,7 +5,8 @@
 //! contient en nombre, l'état du trousseau et de l'agent, les dernières lignes
 //! du processus de bureau distant de chaque session ouverte. Jamais un
 //! secret : aucun mot de passe n'est lu, aucun nom d'hôte de `~/.ssh/config`
-//! n'est copié. Les journaux du processus RDP peuvent citer l'adresse d'un
+//! n'est recopié par la collecte. Les lignes de journal jointes (celui de
+//! l'application et ceux du processus RDP) peuvent citer l'adresse d'un
 //! serveur : l'en-tête le dit, pour qu'on relise avant de partager.
 
 use std::fmt::Write as _;
@@ -93,20 +94,58 @@ pub fn terminal_webgl_permis() -> bool {
     )
 }
 
-/// Les variables rapportées. `AVASH_*` sont les nôtres (aucune ne porte de
-/// mot de passe ni de jeton) ; les autres expliquent les défauts d'affichage
-/// les plus fréquents sous Linux.
+/// Les variables rapportées avec leur valeur. Aucune ne porte de mot de
+/// passe ni de jeton ; les autres expliquent les défauts d'affichage les plus
+/// fréquents sous Linux.
 const VARIABLES: &[&str] = &[
     "AVASH_HOME",
     "AVASH_LANGUE",
     "AVASH_RDP_BIN",
     "AVASH_RDP_TRACE",
+    "AVASH_TROUSSEAU",
+    "AVASH_SSH_DELAI",
+    "AVASH_JOURNAL",
+    "AVASH_EGFX",
+    "AVASH_RDP_LAYOUT",
+    "TAURI_WEBVIEW_AUTOMATION",
     "GDK_BACKEND",
     "WEBKIT_DISABLE_DMABUF_RENDERER",
     "WEBKIT_DISABLE_COMPOSITING_MODE",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
 ];
+
+/// Les variables rapportées par leur seul nom : leur valeur est un chemin ou
+/// une ligne de commande, mais leur présence change ce que fait l'application
+/// (voir SECURITY.md, « Variables d'environnement de test »). Toute autre
+/// variable `AVASH_*` posée est rapportée de même.
+const VARIABLES_NOMMEES: &[&str] = &[
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "SSLKEYLOGFILE",
+    "WEBKIT_INSPECTOR_SERVER",
+    "WEBKIT_INSPECTOR_HTTP_SERVER",
+    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+];
+
+/// Ce que `collecter` rapporte de l'environnement `env` : les variables de
+/// `VARIABLES` avec leur valeur, puis, par leur nom seul, celles de
+/// `VARIABLES_NOMMEES` et toute autre `AVASH_*`.
+fn variables_rapportees(env: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut avec_valeur = Vec::new();
+    let mut nommees = Vec::new();
+    for (nom, valeur) in env {
+        if VARIABLES.contains(&nom.as_str()) {
+            avec_valeur.push((nom, valeur));
+        } else if VARIABLES_NOMMEES.contains(&nom.as_str()) || nom.starts_with("AVASH_") {
+            nommees.push((nom, "(posée)".to_owned()));
+        }
+    }
+    avec_valeur.sort();
+    nommees.sort();
+    avec_valeur.extend(nommees);
+    avec_valeur
+}
 
 /// Rassemble les faits. `version` et `webview` viennent de Tauri (l'appelant
 /// les a) ; `sessions_rdp` du magasin RDP. Le reste se lit ici, sans jamais
@@ -133,10 +172,12 @@ pub fn collecter(
             Err(e) => format!("ne répond pas : {e}"),
         },
         agent: agent(),
-        variables: VARIABLES
-            .iter()
-            .filter_map(|v| std::env::var(v).ok().map(|val| ((*v).to_owned(), val)))
-            .collect(),
+        variables: variables_rapportees(std::env::vars_os().map(|(n, v)| {
+            (
+                n.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })),
         sessions_rdp,
         rendu_terminal: rendu_terminal
             .unwrap_or_else(|| "inconnu (aucun terminal ouvert depuis le lancement)".to_owned()),
@@ -207,13 +248,14 @@ fn session_graphique_unix() -> String {
 }
 
 fn emballage() -> String {
-    if std::env::var_os("FLATPAK_ID").is_some() {
-        "Flatpak".to_owned()
+    let forme = if std::env::var_os("FLATPAK_ID").is_some() {
+        "Flatpak"
     } else if std::env::var_os("APPIMAGE").is_some() {
-        "AppImage".to_owned()
+        "AppImage"
     } else {
-        "binaire installé ou portable".to_owned()
-    }
+        "binaire installé ou portable"
+    };
+    format!("{forme} (mises à jour : {})", super::canal_de_mise_a_jour())
 }
 
 fn config_ssh() -> String {
@@ -343,8 +385,9 @@ pub fn composer(f: &Faits) -> String {
     let _ = writeln!(t, "# Diagnostic Avash {}", f.version);
     let _ = writeln!(
         t,
-        "Généré par « Exporter un diagnostic ». Aucun mot de passe ni nom d'hôte de\n\
-         ~/.ssh/config n'y figure ; les journaux du processus de bureau distant\n\
+        "Généré par « Exporter un diagnostic ». Aucun mot de passe n'y figure, et\n\
+         aucun nom d'hôte de ~/.ssh/config n'est recopié par la collecte ; les\n\
+         lignes de journal jointes (application et processus de bureau distant)\n\
          peuvent citer l'adresse d'un serveur : relire avant de partager.\n"
     );
     let _ = writeln!(t, "## Application");
@@ -454,7 +497,9 @@ pub(crate) fn ecrire_diagnostic<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod tests_diagnostic {
-    use super::{collecter, composer, diagnostic_noter_rendu, ecrire_diagnostic, Faits};
+    use super::{
+        collecter, composer, diagnostic_noter_rendu, ecrire_diagnostic, variables_rapportees, Faits,
+    };
     use crate::commands::tests::{app_de_test, with_ssh_config};
     use tauri::Manager as _;
 
@@ -535,6 +580,69 @@ mod tests_diagnostic {
         ] {
             assert!(t.contains(attendu), "manque « {attendu} » dans :\n{t}");
         }
+    }
+
+    /// L'en-tête ne promet pas
+    /// l'absence de nom d'hôte alors que le journal joint en cite : il dit
+    /// que les lignes de journal jointes peuvent en contenir.
+    #[test]
+    fn l_en_tete_previent_que_le_journal_joint_peut_citer_un_hote() {
+        let mut f = faits();
+        f.journal = "WARN TCP_NODELAY refusé sur bastion.essai.invalid:22".into();
+        let t = composer(&f);
+        let en_tete: String = t.lines().take(6).collect::<Vec<_>>().join(" ");
+        assert!(en_tete.contains("lignes de journal jointes"), "{en_tete}");
+        assert!(en_tete.contains("application"), "{en_tete}");
+        assert!(
+            !en_tete.contains("Aucun mot de passe ni nom d'hôte"),
+            "{en_tete}"
+        );
+    }
+
+    /// Les variables qui changent
+    /// le plus le comportement d'un binaire publié sont rapportées : le
+    /// trousseau de test et le pilotage avec leur valeur, les chemins par
+    /// leur nom seul, toute autre `AVASH_*` aussi.
+    #[test]
+    fn les_variables_qui_comptent_sont_rapportees() {
+        let env = [
+            ("AVASH_TROUSSEAU", "memoire"),
+            ("TAURI_WEBVIEW_AUTOMATION", "true"),
+            ("AVASH_RDP_ENREGISTRER", "/home/u/capture.bin"),
+            ("AVASH_E2E_DOSSIER_DOC", "/home/u/docs"),
+            ("LD_PRELOAD", "/tmp/x.so"),
+            ("HOME", "/home/u"),
+            ("PATH", "/usr/bin"),
+        ]
+        .map(|(n, v)| (n.to_owned(), v.to_owned()));
+        let v = variables_rapportees(env);
+        let rendu: Vec<String> = v.iter().map(|(n, v)| format!("{n}={v}")).collect();
+        assert!(
+            rendu.contains(&"AVASH_TROUSSEAU=memoire".to_owned()),
+            "{rendu:?}"
+        );
+        assert!(
+            rendu.contains(&"TAURI_WEBVIEW_AUTOMATION=true".to_owned()),
+            "{rendu:?}"
+        );
+        assert!(
+            rendu.contains(&"AVASH_RDP_ENREGISTRER=(posée)".to_owned()),
+            "{rendu:?}"
+        );
+        assert!(
+            rendu.contains(&"AVASH_E2E_DOSSIER_DOC=(posée)".to_owned()),
+            "{rendu:?}"
+        );
+        assert!(
+            rendu.contains(&"LD_PRELOAD=(posée)".to_owned()),
+            "{rendu:?}"
+        );
+        assert!(
+            !rendu
+                .iter()
+                .any(|r| r.contains("/home/u") || r.starts_with("PATH")),
+            "{rendu:?}"
+        );
     }
 
     /// Sans session ouverte, le diagnostic le dit au lieu de laisser un titre vide.

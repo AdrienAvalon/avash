@@ -193,7 +193,7 @@ impl Processor {
             update_pdu.data
         };
 
-        let processed_complete_data = self.complete_data.process_data(payload, update_pdu.fragmentation);
+        let processed_complete_data = self.complete_data.process_data(payload, update_pdu.fragmentation)?;
 
         let update_code = update_pdu.update_code;
 
@@ -703,6 +703,13 @@ impl ProcessorBuilder {
     }
 }
 
+/// Taille maximale d'une mise à jour reconstituée à partir de fragments : le
+/// `MaxRequestSize` que le client annonce (8 Mio, `connection_activation.rs`).
+///
+/// Correctif local d'Avash : sans borne, un fragment `First` suivi de `Next`
+/// sans fin faisait grossir le tampon au débit du lien jusqu'à l'OOM.
+const CUMUL_FRAGMENTS_MAX: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, PartialEq)]
 struct CompleteData {
     fragmented_data: Option<Vec<u8>>,
@@ -713,8 +720,8 @@ impl CompleteData {
         Self { fragmented_data: None }
     }
 
-    fn process_data(&mut self, data: &[u8], fragmentation: Fragmentation) -> Option<Vec<u8>> {
-        match fragmentation {
+    fn process_data(&mut self, data: &[u8], fragmentation: Fragmentation) -> SessionResult<Option<Vec<u8>>> {
+        Ok(match fragmentation {
             Fragmentation::Single => {
                 self.check_data_is_empty();
 
@@ -722,22 +729,35 @@ impl CompleteData {
             }
             Fragmentation::First => {
                 self.check_data_is_empty();
+                self.refuser_au_dela(0, data.len())?;
 
                 self.fragmented_data = Some(data.to_vec());
 
                 None
             }
             Fragmentation::Next => {
-                self.append_data(data);
+                self.append_data(data)?;
 
                 None
             }
             Fragmentation::Last => {
-                self.append_data(data);
+                self.append_data(data)?;
 
                 self.fragmented_data.take()
             }
+        })
+    }
+
+    /// Refuse un cumul qui dépasserait `CUMUL_FRAGMENTS_MAX`, tampon relâché.
+    fn refuser_au_dela(&mut self, deja: usize, ajout: usize) -> SessionResult<()> {
+        if deja.saturating_add(ajout) > CUMUL_FRAGMENTS_MAX {
+            self.fragmented_data = None;
+            return Err(reason_err!(
+                "Fast-Path",
+                "mise à jour fragmentée au-delà de {CUMUL_FRAGMENTS_MAX} octets, refusée"
+            ));
         }
+        Ok(())
     }
 
     fn check_data_is_empty(&mut self) {
@@ -747,12 +767,17 @@ impl CompleteData {
         }
     }
 
-    fn append_data(&mut self, data: &[u8]) {
+    fn append_data(&mut self, data: &[u8]) -> SessionResult<()> {
+        let deja = self.fragmented_data.as_ref().map(Vec::len);
+        if let Some(deja) = deja {
+            self.refuser_au_dela(deja, data.len())?;
+        }
         if let Some(fragmented_data) = self.fragmented_data.as_mut() {
             fragmented_data.extend_from_slice(data);
         } else {
             warn!("Got unexpected Next fragmentation PDU without prior First fragmentation PDU");
         }
+        Ok(())
     }
 }
 
@@ -929,5 +954,48 @@ mod tests_rle_remplissage {
             rouges(&image).iter().all(|&r| r > 0xF0),
             "tous les pixels doivent être rouges, aucun pixel de remplissage"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_fragments {
+    use super::{CompleteData, CUMUL_FRAGMENTS_MAX};
+    use ironrdp_pdu::fast_path::Fragmentation;
+
+    /// Un `First` puis des `Next` sans fin : refusé avant de dépasser le
+    /// `MaxRequestSize` annoncé de plus d'un fragment, et le tampon relâché.
+    #[test]
+    fn des_fragments_sans_fin_sont_refuses() {
+        let mut c = CompleteData::new();
+        let fragment = vec![0u8; 32 * 1024];
+        assert_eq!(c.process_data(&fragment, Fragmentation::First).unwrap(), None);
+        let mut refuse = false;
+        for _ in 0..(9 * 1024 / 32) {
+            match c.process_data(&fragment, Fragmentation::Next) {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("rien n'a été annoncé comme dernier fragment"),
+                Err(_) => {
+                    refuse = true;
+                    break;
+                }
+            }
+            let tenu = c.fragmented_data.as_ref().map_or(0, Vec::len);
+            assert!(tenu <= CUMUL_FRAGMENTS_MAX, "{tenu} octets retenus");
+        }
+        assert!(refuse, "9 Mio de fragments acceptés");
+        assert_eq!(c.fragmented_data, None, "tampon relâché après le refus");
+    }
+
+    /// Une mise à jour fragmentée légitime, même proche de la borne, passe.
+    #[test]
+    fn une_mise_a_jour_fragmentee_sous_la_borne_passe() {
+        let mut c = CompleteData::new();
+        let fragment = vec![1u8; 1024 * 1024];
+        assert_eq!(c.process_data(&fragment, Fragmentation::First).unwrap(), None);
+        for _ in 0..6 {
+            assert_eq!(c.process_data(&fragment, Fragmentation::Next).unwrap(), None);
+        }
+        let complet = c.process_data(&fragment, Fragmentation::Last).unwrap();
+        assert_eq!(complet.map(|v| v.len()), Some(CUMUL_FRAGMENTS_MAX));
     }
 }
