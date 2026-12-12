@@ -2,8 +2,9 @@
 // Journal des sessions : le voyant
 // de l'onglet piloté par `journal-etat` (dont le premier part avant la
 // réponse de `pty_open`), la section des Paramètres, et la phrase de passe
-// proposée au lancement sans trousseau, saisie deux fois et de 12 caractères
-// au moins.
+// du journal : demandée au lancement quand un fichier de clés l'attend,
+// rappelée sans boîte à la première session éphémère sinon, saisie deux fois
+// et de 12 caractères au moins quand elle est neuve.
 import { humanSize } from "./filters";
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import indexHtml from "./index.html?raw";
@@ -216,8 +217,9 @@ describe("voyant de l'onglet", () => {
     js.poserVoyant(48, autre);
     annoncer({ id: 48, etat: "alerte", detail: "écriture du journal refusée, Avash réessaie : disque plein" });
     expect(avis.notify).toHaveBeenCalledTimes(3);
-    // Les états qui ne sont pas des alertes ne notifient rien.
-    annoncer({ id: 48, etat: "ephemere", detail: "trousseau indisponible" });
+    // Un retour à l'état actif ne notifie rien ; l'éphémère a son propre
+    // rappel (« phrase de passe au lancement »).
+    annoncer({ id: 48, etat: "actif", detail: null });
     expect(avis.notify).toHaveBeenCalledTimes(3);
   });
 
@@ -423,21 +425,92 @@ describe("tailles et motifs", () => {
 });
 
 describe("phrase de passe au lancement", () => {
-  it("sans trousseau ni keys.avk : saisie deux fois, puis posée", async () => {
-    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" }, journal_phrase_definir: undefined });
-    dialogues.reponses = ["phrase de passe neuve", "phrase de passe neuve"];
+  it("sans trousseau ni keys.avk : aucune boîte au lancement, l'accueil reste libre", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" } });
     await js.proposerPhraseJournal();
-    expect(tauri.invoke).toHaveBeenCalledWith("journal_phrase_definir", { phrase: "phrase de passe neuve" });
-    expect(dialogues.askPassword.mock.calls[0][0]).toContain("clé éphémère");
-    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("celles déjà ouvertes restent éphémères"), "succes");
+    expect(dialogues.askPassword).not.toHaveBeenCalled();
+    expect(avis.notify).not.toHaveBeenCalled();
+    // Les Paramètres la proposent.
+    await js.rendreJournalSession();
+    expect($("param-jsess-phrase").hidden).toBe(false);
   });
 
-  it("annulée, les sessions restent éphémères et l'utilisateur le sait", async () => {
+  it("sans boîte au lancement, la première session éphémère le dit, une seule fois", async () => {
     repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" } });
+    await js.proposerPhraseJournal();
+    const a = onglet();
+    js.poserVoyant(61, a);
+    annoncer({ id: 61, etat: "ephemere", detail: null });
+    expect(avis.notify).toHaveBeenCalledTimes(1);
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("clé éphémère"), "attention");
+    expect(avis.notify.mock.calls[0][0]).toContain("Paramètres › Journal des sessions");
+    expect(dialogues.askPassword).not.toHaveBeenCalled();
+    // Ni l'onglet suivant, ni une nouvelle annonce du même onglet.
+    const b = onglet();
+    annoncer({ id: 62, etat: "ephemere", detail: null });
+    js.poserVoyant(62, b);
+    annoncer({ id: 61, etat: "ephemere", detail: null });
+    expect(avis.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("le rappel attend que l'onglet ait posé son voyant", () => {
+    annoncer({ id: 63, etat: "ephemere", detail: null });
+    expect(avis.notify).not.toHaveBeenCalled();
+    js.poserVoyant(63, onglet());
+    expect(avis.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("pas de rappel après une phrase déclinée au lancement, ni sous clé durable", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "ouvrir" } });
     dialogues.reponses = [null];
     await js.proposerPhraseJournal();
-    expect(tauri.invoke).not.toHaveBeenCalledWith("journal_phrase_definir", expect.anything());
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("restent éphémères"), "info");
+    js.poserVoyant(64, onglet());
+    annoncer({ id: 64, etat: "ephemere", detail: null });
+    expect(avis.notify).toHaveBeenCalledTimes(1);
+    session.clear();
+    vi.clearAllMocks();
+    js.poserVoyant(65, onglet());
+    annoncer({ id: 65, etat: "actif", detail: null });
+    expect(avis.notify).not.toHaveBeenCalled();
+  });
+
+  it("sans stockage de session, le rappel ne revient pas à chaque onglet", () => {
+    const lire = vi.spyOn(sessionStorage, "getItem").mockImplementation(() => {
+      throw new Error("stockage refusé");
+    });
+    try {
+      for (const id of [66, 67]) {
+        js.poserVoyant(id, onglet());
+        annoncer({ id, etat: "ephemere", detail: null });
+      }
+      expect(avis.notify).toHaveBeenCalledTimes(1);
+    } finally {
+      lire.mockRestore();
+    }
+  });
+
+  it("le rappel existe en anglais", () => {
+    expect(i18n.EN["jsess-ephemere-rappel"]).toContain("Settings › Session log");
+  });
+
+  it("par les Paramètres, sans trousseau ni keys.avk : saisie deux fois, puis posée", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" }, journal_phrase_definir: undefined });
+    dialogues.reponses = ["phrase de passe neuve", "phrase de passe neuve"];
+    await js.rendreJournalSession();
+    $("param-jsess-phrase").click();
+    await vi.waitFor(() => expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("celles déjà ouvertes restent éphémères"), "succes"));
+    expect(tauri.invoke).toHaveBeenCalledWith("journal_phrase_definir", { phrase: "phrase de passe neuve" });
+    expect(dialogues.askPassword.mock.calls[0][0]).toContain("clé éphémère");
+  });
+
+  it("par les Paramètres, annulée : les sessions restent éphémères et l'utilisateur le sait", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" } });
+    dialogues.reponses = [null];
+    await js.rendreJournalSession();
+    $("param-jsess-phrase").click();
+    await vi.waitFor(() => expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("restent éphémères"), "info"));
+    expect(tauri.invoke).not.toHaveBeenCalledWith("journal_phrase_definir", expect.anything());
   });
 
   it("keys.avk présent : une seule saisie, et une phrase refusée rouvre la boîte avec l'erreur", async () => {
@@ -461,7 +534,7 @@ describe("phrase de passe au lancement", () => {
   });
 
   it("une seule fois par lancement : un rechargement de la page ne la repropose pas", async () => {
-    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "creer" } });
+    repondre({ journal_reglages: { ...REGLAGES, provenance: "ephemere", phrase: "ouvrir" } });
     dialogues.reponses = [null];
     await js.proposerPhraseJournal();
     expect(dialogues.askPassword).toHaveBeenCalledTimes(1);

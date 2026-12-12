@@ -170,6 +170,38 @@ function notifierAlerte(id: number): void {
   notify(tTexte("jsess-alerte-notif", { onglet, cause }).trim(), "erreur");
 }
 
+/** Retenu le temps de la webview (`sessionStorage`) : un rechargement de la
+ *  page (F5, retour d'une mise en veille) ne repose pas la question à qui
+ *  l'a déjà déclinée, et ne répète pas le rappel. Le lancement suivant, si. */
+const CLE_PROPOSEE = "avash.journal-sessions.phrase-proposee";
+
+/** Sans stockage, la page le retient elle-même : le rappel d'une session
+ *  éphémère ne doit pas revenir à chaque onglet. */
+let proposeeSansStockage = false;
+
+/** Vrai si la phrase a déjà été proposée ou rappelée depuis le lancement ;
+ *  sinon le retient et rend faux. Sans stockage, un rechargement de la page
+ *  la repropose (au pire une fois de trop). */
+function dejaProposee(): boolean {
+  try {
+    if (sessionStorage.getItem(CLE_PROPOSEE)) return true;
+    sessionStorage.setItem(CLE_PROPOSEE, "1");
+  } catch {
+    if (proposeeSansStockage) return true;
+    proposeeSansStockage = true;
+  }
+  return false;
+}
+
+/** La première session enregistrée sous la clé éphémère le dit, sans boîte :
+ *  au lancement, rien n'a été demandé à qui n'a ni trousseau ni fichier de
+ *  clés (`proposerPhraseJournal`). Une fois par lancement, et pas après une
+ *  phrase déjà proposée. Attend le voyant, comme `notifierAlerte`. */
+function rappelerEphemere(id: number): void {
+  if (etats.get(id)?.etat !== "ephemere" || !voyants.has(id)) return;
+  if (!dejaProposee()) notify(t("jsess-ephemere-rappel"), "attention");
+}
+
 /** Retient l'état annoncé et l'applique au voyant de l'onglet, s'il existe. */
 export function recevoirEtat(a: Annonce): void {
   if (fermes.has(a.id)) return;
@@ -177,6 +209,7 @@ export function recevoirEtat(a: Annonce): void {
   const el = voyants.get(a.id);
   if (el) appliquer(el, a);
   notifierAlerte(a.id);
+  rappelerEphemere(a.id);
 }
 
 /** Pose le voyant dans l'onglet `id`, avec l'état déjà reçu s'il y en a un. */
@@ -187,6 +220,7 @@ export function poserVoyant(id: number, tab: HTMLElement): void {
   voyants.set(id, el);
   appliquer(el, etats.get(id));
   notifierAlerte(id);
+  rappelerEphemere(id);
 }
 
 /** L'onglet est fermé : on oublie son voyant et son état. */
@@ -297,27 +331,12 @@ async function annoncerBascule(): Promise<void> {
   else notify(t("jsess-phrase-posee"), "succes");
 }
 
-/** Retenu le temps de la webview (`sessionStorage`) : un rechargement de la
- *  page (F5, retour d'une mise en veille) ne repose pas la question à qui
- *  l'a déjà déclinée. Le lancement suivant, si. */
-const CLE_PROPOSEE = "avash.journal-sessions.phrase-proposee";
-
-/** Vrai si la phrase a déjà été proposée depuis le lancement ; sinon le
- *  retient et rend faux. Sans stockage, on propose (au pire une fois de trop). */
-function dejaProposee(): boolean {
-  try {
-    if (sessionStorage.getItem(CLE_PROPOSEE)) return true;
-    sessionStorage.setItem(CLE_PROPOSEE, "1");
-  } catch {
-    /* stockage indisponible : on propose */
-  }
-  return false;
-}
-
-/** Au lancement : si le cœur attend une phrase de passe (trousseau absent, ou
- *  `keys.avk` à fusionner), la proposer, une fois par lancement. Jamais
+/** Au lancement : si le cœur attend la phrase d'un `keys.avk` qui existe (à
+ *  ouvrir, ou à fusionner), la proposer, une fois par lancement. Jamais
  *  imposée : l'annuler laisse les sessions éphémères, et les Paramètres la
- *  reproposent. */
+ *  reproposent. Sans trousseau ni `keys.avk` (`creer`), rien au lancement :
+ *  la boîte couvrirait l'accueil avant toute connexion ; la première session
+ *  éphémère le dit (`rappelerEphemere`) et les Paramètres posent la phrase. */
 export async function proposerPhraseJournal(): Promise<void> {
   let r: Reglages | null;
   try {
@@ -325,7 +344,7 @@ export async function proposerPhraseJournal(): Promise<void> {
   } catch {
     return;
   }
-  if (r?.phrase && !dejaProposee()) await demanderPhrase(r.phrase);
+  if (r?.phrase && r.phrase !== "creer" && !dejaProposee()) await demanderPhrase(r.phrase);
 }
 
 // ---------- Section des Paramètres ----------

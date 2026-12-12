@@ -7,6 +7,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Modifié
+
+- **Journal des sessions : plus de boîte de phrase de passe au premier
+  lancement sans trousseau.** Quand le trousseau du système manque et
+  qu'aucune phrase n'a encore été définie, l'accueil s'ouvre sans rien
+  demander. La première session enregistrée signale par un avis qu'elle est
+  sous clé éphémère, et la phrase se définit dans Paramètres › Journal des
+  sessions. Une phrase déjà définie reste demandée au lancement.
+
 ## [0.21.3] - 2026-12-11
 
 ### Corrigé
