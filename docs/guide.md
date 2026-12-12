@@ -31,7 +31,7 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 | `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Fermer (confirmation si la session est ouverte), suivant, aller à un onglet |
 | `Ctrl+Maj+C` · `Ctrl+Maj+V` | Copier, coller dans un terminal ; sous Windows, `Ctrl+C` (avec une sélection) et `Ctrl+V` aussi, comme dans Windows Terminal |
 | `Ctrl+Maj+B` | Panneau de fichiers (SFTP) |
-| `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte |
+| `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte ; le volet cliqué devient l'onglet actif (trait d'accent) |
 | `↑` `↓` `Entrée` `Maj+F10` | La barre latérale entière au clavier |
 
 Hors d'un terminal, `Ctrl+K` et `Ctrl+B` suffisent ; dans un terminal, ils
@@ -57,7 +57,8 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   et coupé par défaut) : la ligne
   telle qu'elle était à l'écran quand elle est partie, donc jamais un mot de
   passe tapé à une invite ; secrets écrits dans une commande masqués,
-  recherche, export, conservation réglable (90 jours par défaut). Les
+  recherche, export, conservation réglable (90 jours par défaut ; la
+  raccourcir efface les jours plus anciens, après confirmation). Les
   marqueurs OSC 133 du shell distant, quand il les envoie, ajoutent le code
   de retour.
 - **Journal des sessions**, toujours actif, sans interrupteur : chaque session

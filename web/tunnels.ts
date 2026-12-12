@@ -69,11 +69,46 @@ async function tunnelsRefresh() {
     (alias) => before.get(alias) !== tunnels.byHost.get(alias),
   );
   if (changes.length > 0) rafraichirLignes(changes.map((alias) => `ssh:${alias}`));
-  if (tunnelsModal().classList.contains("open")) renderTunnels();
+  if (tunnelsModal().classList.contains("open")) rendreSiChange();
+}
+
+/** Ce qui décide de la forme de la liste : tout sauf les compteurs de trafic,
+ *  qui changent à chaque tic d'un tunnel actif. */
+function empreinteListe(): string {
+  return JSON.stringify([
+    langue(),
+    tunnels.focusAlias,
+    tunnels.defs,
+    tunnels.defs.map((d) => {
+      const st = tunnels.status.get(d.id);
+      return st ? [st.alive, st.last_error] : null;
+    }),
+    [...tunnels.busy],
+    [...tunnels.erreurs],
+  ]);
+}
+let dernierRendu: string | null = null;
+
+/** Le tic de rafraîchissement : la liste n'est recréée que si sa forme a
+ *  changé ; sinon seuls les compteurs de trafic s'écrivent en place. Recréer
+ *  les lignes à chaque tic remplaçait le bouton sous le pointeur entre
+ *  l'appui et le relâchement : le clic était perdu sans un mot. */
+function rendreSiChange() {
+  if (empreinteListe() !== dernierRendu) {
+    renderTunnels();
+    return;
+  }
+  for (const d of tunnels.defs) {
+    const st = tunnels.status.get(d.id);
+    if (!st?.alive) continue;
+    const stats = $("tunnel-list").querySelector<HTMLElement>(`[data-id="${CSS.escape(d.id)}"] .tstats`);
+    if (stats) stats.textContent = tunnelTraffic(st, langue());
+  }
 }
 
 export function renderTunnels() {
   const list = $("tunnel-list");
+  dernierRendu = empreinteListe();
   // Ce redessin (toutes les 1,5 s, et après un clic) recrée chaque ligne et
   // détruirait le bouton focalisé au clavier ; le filet de dialogues.ts ne
   // mémorise que le focus HORS .modal-backdrop. On note donc la ligne (data-id)

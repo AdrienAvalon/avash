@@ -3,7 +3,7 @@
 // « Reconnecter » renverrait le même : l'écran de connexion fermée propose de
 // saisir d'autres identifiants.
 import { tTexte } from "./i18n";
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, onTestFinished as onTermine, vi } from "vitest";
 import indexHtml from "./index.html?raw";
 
 // On enregistre l'ordre des commandes IPC : c'est lui, et non le contenu, qui
@@ -111,13 +111,36 @@ describe("bureau fermé : saisir d'autres identifiants", () => {
     expect(commandes).not.toContain("rdp_password_save");
   });
 
-  it("« mémoriser » remplace le secret au trousseau et ne le garde pas dans l'onglet", async () => {
+  it("« mémoriser » remplace le secret au trousseau une fois la session ouverte, et ne le garde pas dans l'onglet", async () => {
+    // [1] « connecté » redimensionne le canevas : jsdom n'a pas de contexte 2D.
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {}, putImageData() {} } as never);
+    onTermine(() => getContext.mockRestore());
     askPassword.mockResolvedValue({ user: "alice", password: MDP, remember: true });
     const bouton = await bureauFerme({ host: "10.0.0.1", port: 3389, user: "alice", password: "" });
     bouton.click();
     await vi.waitFor(() => expect(ouvertures()).toHaveLength(2));
-    expect(invoke).toHaveBeenCalledWith("rdp_password_save", { host: "10.0.0.1", port: 3389, user: "alice", password: MDP, protocole: "rdp" });
-    expect(ouvertures()[1]).toMatchObject({ user: "alice", password: "" });
+    // Pas avant que le bureau ait accepté : un mot de passe refusé ne doit
+    // pas rejoindre le trousseau.
+    expect(invoke).not.toHaveBeenCalledWith("rdp_password_save", expect.anything());
+    expect(ouvertures()[1]).toMatchObject({ user: "alice", password: MDP });
+    const ws = FauxWebSocket.derniere!;
+    ws.onmessage!({ data: new Uint8Array([1, 0, 5, 32, 3]).buffer });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("rdp_password_save", { host: "10.0.0.1", port: 3389, user: "alice", password: MDP, protocole: "rdp" }));
+    const { rdpSessions } = await import("./rdp");
+    await vi.waitFor(() => expect([...rdpSessions.values()].at(-1)!.target!.password).toBe(""));
+  });
+
+  it("« mémoriser » ne garde pas un mot de passe que le bureau refuse", async () => {
+    askPassword.mockResolvedValue({ user: "alice", password: MDP, remember: true });
+    const bouton = await bureauFerme({ host: "10.0.0.1", port: 3389, user: "alice", password: "" });
+    bouton.click();
+    await vi.waitFor(() => expect(ouvertures()).toHaveLength(2));
+    const ws = FauxWebSocket.derniere!;
+    ws.readyState = 3;
+    ws.onclose!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(invoke).not.toHaveBeenCalledWith("rdp_password_save", expect.anything());
   });
 
   it("annuler garde l'onglet fermé en place, sans nouvelle connexion", async () => {

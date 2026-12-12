@@ -267,6 +267,24 @@ describe("palette", () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
 
+  it("la_palette_ouverte_dit_aria_expanded_true_puis_false_a_la_fermeture", () => {
+    const input = document.getElementById("palette-input") as HTMLInputElement;
+    ouvrir();
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+  });
+
+  it("aucun_resultat_retire_aria_activedescendant", () => {
+    ouvrir();
+    const input = document.getElementById("palette-input") as HTMLInputElement;
+    expect(input.getAttribute("aria-activedescendant")).toBe("palette-item-0");
+    saisir("zzz-aucun-hote-de-ce-nom");
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+
   it("la_palette_propose_de_ne_plus_demander_avant_de_fermer_un_onglet", () => {
     ouvrir();
     saisir("demander");

@@ -484,6 +484,12 @@
     .side-actions #manual-btn { grid-column: 1 / -1; }
     .side-actions .manual-btn:not(#manual-btn) { justify-content: center; padding: 6px 0; }
 
+    /* Annonces aux lecteurs d'écran : présentes, invisibles. */
+    #annonces {
+      position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap;
+    }
+
     .side-actions .manual-btn:not(#manual-btn) > span:not(.ic) {
       position: absolute; width: 1px; height: 1px; overflow: hidden;
       clip-path: inset(50%); white-space: nowrap;
@@ -657,6 +663,12 @@
     #terminal.partage { display: flex; }
     #terminal.partage > .volet { flex: 1 1 0; position: relative; min-width: 0; }
     #terminal.partage > .volet + .volet { border-left: 1px solid var(--border); }
+
+    /* Le volet actif, celui qui a le clavier, porte un trait d'accent en haut. */
+    #terminal.partage > .volet.actif::before {
+      content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+      background: var(--accent); z-index: 2; pointer-events: none;
+    }
     .xterm-container { display: block; border-radius: 6px; }
     .rdp-container { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
 
@@ -862,6 +874,13 @@
     .toast .titre  { font-weight: 600; display: block; margin-bottom: 2px; }
     .toast .fermer { color: var(--text-dim); font-size: 11px; margin-top: 4px; display: block; }
     .confirm-msg { white-space: pre-line; color: var(--text-dim); line-height: 1.5; margin: 2px 0; }
+
+    /* Aperçu d'un collage : le texte qui partira, borné et défilant. */
+    .confirm-apercu {
+      max-height: 40vh; overflow: auto; margin: 8px 0 2px; padding: 8px 10px;
+      white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px;
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text);
+    }
 
     .btn-mini {
       flex: 1; padding: 6px 0; border-radius: 7px; border: 1px solid var(--border-soft);
@@ -1408,7 +1427,8 @@
         <button class="tabbar-btn tb-icon" id="side-toggle" type="button" title="Réduire/afficher la barre latérale (Ctrl+.)" data-i18n-title="reduire-afficher-la-barre-laterale-ctrl" aria-label="Réduire/afficher la barre latérale (Ctrl+.)" data-i18n-aria="reduire-afficher-la-barre-laterale-ctrl">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
-        <div class="tabs" id="tabs"><span class="no-session" data-i18n="aucune-session">Aucune session</span></div>
+        <div id="annonces" role="status" aria-live="polite"></div>
+        <div class="tabs" id="tabs" role="tablist" aria-label="Sessions" data-i18n-aria="sessions"><span class="no-session" data-i18n="aucune-session">Aucune session</span></div>
         <button class="tabbar-btn" id="sftp-toggle" type="button" title="Fichiers distants (SFTP) : Ctrl+B, ou Ctrl+Maj+B depuis un terminal" data-i18n-title="fichiers-distants-sftp-ctrl-b" disabled aria-label="Fichiers distants (SFTP)" data-i18n-aria="fichiers-distants-sftp">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
           <span data-i18n="fichiers">Fichiers</span>
@@ -1494,7 +1514,7 @@
             <button class="btn-mini" id="sftp-mkdir-btn" type="button" data-icon="plus" data-i18n="dossier-2">Dossier</button>
           </div>
           <div class="sftp-transferts" id="sftp-transferts" role="list" aria-label="Transferts" data-i18n-aria="sftp-transferts"></div>
-          <div class="sftp-status" id="sftp-status" data-i18n="sftp-deposer-ou-telecharger">Glissez des fichiers ici, ou cliquez sur un fichier pour le télécharger.</div>
+          <div class="sftp-status" id="sftp-status" role="status" aria-live="polite" data-i18n="sftp-deposer-ou-telecharger">Glissez des fichiers ici, ou cliquez sur un fichier pour le télécharger.</div>
         </aside>
         <div class="modal-backdrop" id="sftp-copier-modal">
           <div class="modal" role="dialog" aria-modal="true" aria-labelledby="sftp-copier-title">
@@ -1711,6 +1731,8 @@
                 <option value="50000" data-i18n="historique-50000">50 000 lignes</option>
               </select>
             </label>
+            <label class="check"><input type="checkbox" id="param-lecteur-ecran" aria-describedby="param-lecteur-ecran-aide" /><span data-i18n="param-lecteur-ecran">Prise en charge des lecteurs d'écran dans les terminaux</span></label>
+            <p class="field-hint" id="param-lecteur-ecran-aide" data-i18n="param-lecteur-ecran-aide">Les terminaux exposent leur texte aux lecteurs d'écran (NVDA, Orca, VoiceOver). L'affichage est un peu plus lent.</p>
             <label class="check"><input type="checkbox" id="param-ctrl" aria-describedby="param-ctrl-aide" /><span data-i18n="param-ctrl">Ctrl+C et Ctrl+V copient et collent, comme dans Windows Terminal</span></label>
             <p class="field-hint" id="param-ctrl-aide" data-i18n="param-ctrl-aide">Ctrl+C copie quand du texte est sélectionné, et sinon interrompt la commande ; Ctrl+V colle (dans vim, Ctrl+Q fait la sélection en bloc). Ctrl+Maj+C et Ctrl+Maj+V marchent dans tous les cas.</p>
           </fieldset>
@@ -2111,6 +2133,7 @@
       <div class="modal" id="confirm-box" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <h2 id="confirm-title">—</h2>
         <p class="confirm-msg" id="confirm-message"></p>
+        <pre class="confirm-apercu" id="confirm-apercu" tabindex="0" hidden></pre>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="confirm-cancel" data-i18n="annuler">Annuler</button>
           <button type="button" class="btn-primary" id="confirm-ok" data-i18n="confirmer">Confirmer</button>
@@ -2137,7 +2160,7 @@
         <label><span data-i18n="chemin-de-la-cle-privee">Chemin de la clé privée <span class="field-hint" data-i18n="optionnel">(facultatif)</span></span>
           <input id="e-key" placeholder="~/.ssh/id_ed25519" />
         </label>
-        <label><span data-i18n="rebond-proxyjump">Rebond ProxyJump <span class="field-hint" data-i18n="optionnel-bastion-s-ex">(facultatif) : bastion(s), ex. <code>jump</code><span data-i18n="ou"> ou </span><code>user@bastion:22</code></span></span>
+        <label><span data-i18n="rebond-proxyjump">Rebond ProxyJump <span class="field-hint" data-i18n="optionnel-bastion-s-ex">(facultatif) : un ou plusieurs bastions, ex. <code>jump</code><span data-i18n="ou"> ou </span><code>user@bastion:22</code></span></span>
           <input id="e-jump" placeholder="bastion, deploy@10.0.0.1:2222" data-i18n-placeholder="bastion-deploy-10-0-0-1-2222" />
         </label>
         <label><span data-i18n="tags">Étiquettes <span class="field-hint" data-i18n="optionnel-separes-par-des-virgules">(facultatif), séparés par des virgules</span></span>

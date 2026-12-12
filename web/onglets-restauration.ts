@@ -7,13 +7,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { $, state } from "./etat";
-import { tTexte } from "./i18n";
+import { pluriel, tTexte } from "./i18n";
 import { askPassword } from "./dialogues";
 import { cibleIdentifiants } from "./filters";
 import type { ManualTarget } from "./connexion-directe";
 import { rdpSessions } from "./rdp";
 import { orderedTabs } from "./raccourcis";
-import { existeEncore, listeAMemoriser, nombreARestaurer, type ConnexionDirecte, type OngletMemorise, type OngletOuvert } from "./onglets-memoire";
+import { DIRECTES_MAX, existeEncore, listeAMemoriser, nombreARestaurer, type ConnexionDirecte, type OngletMemorise, type OngletOuvert } from "./onglets-memoire";
 
 /** Les écritures, l'une après l'autre : deux `majMemoireOnglets` non attendus
  *  pourraient se croiser, et la liste la plus ancienne écraser la plus récente. */
@@ -27,6 +27,32 @@ function memoriser(liste: OngletMemorise[]): Promise<void> {
 
 async function memorises(): Promise<OngletMemorise[]> {
   return invoke<OngletMemorise[]>("onglets_memorises").catch(() => []);
+}
+
+/** Les entrées d'une restauration pas encore rouvertes. La réouverture attend
+ *  chaque connexion (mot de passe, délai réseau) : sans elles, la mémoire
+ *  réécrite au premier onglet rouvert oublierait les suivantes si Avash se
+ *  fermait entre-temps. */
+let restantes: OngletMemorise[] = [];
+
+/** Les onglets ouverts, puis ceux qui restent à rouvrir (sans doublon, et
+ *  toujours au plus `DIRECTES_MAX` connexions directes). */
+function avecRestantes(liste: OngletMemorise[]): OngletMemorise[] {
+  if (restantes.length === 0) return liste;
+  const cle = (o: OngletMemorise) => JSON.stringify(o);
+  const vus = new Set(liste.map(cle));
+  let directes = liste.filter((o) => o.kind === "directe").length;
+  const out = [...liste];
+  for (const o of restantes) {
+    if (vus.has(cle(o))) continue;
+    if (o.kind === "directe") {
+      if (directes >= DIRECTES_MAX) continue;
+      directes++;
+    }
+    vus.add(cle(o));
+    out.push(o);
+  }
+  return out;
 }
 
 /** À chaque ouverture ou fermeture d'onglet : la mémoire suit l'état réel. */
@@ -46,11 +72,11 @@ export function majMemoireOnglets(): void {
       : undefined;
     return { kind: "rdp", hostId: b?.hostId, directe };
   });
-  void memoriser(listeAMemoriser(
+  void memoriser(avecRestantes(listeAMemoriser(
     ouverts,
     new Set(state.hosts.map((h) => h.alias)),
     new Set(state.rdpHosts.map((h) => h.id)),
-  ));
+  )));
 }
 
 /**
@@ -70,14 +96,23 @@ export async function proposerRestauration(rouvrir: (o: OngletMemorise) => Promi
     bandeau.hidden = true;
     return;
   }
-  $("restaurer-texte").textContent = tTexte(n > 1 ? "restaurer-texte-pluriel" : "restaurer-texte", { n });
+  $("restaurer-texte").textContent = tTexte(pluriel(n) ? "restaurer-texte-pluriel" : "restaurer-texte", { n });
   bandeau.hidden = false;
   const fermer = () => { bandeau.hidden = true; };
   $("restaurer-ok").onclick = () => {
     fermer();
+    const aRouvrir = liste.filter((o) => existeEncore(o, aliasConnus, bureauxConnus));
+    restantes = [...aRouvrir];
     void (async () => {
-      for (const o of liste) {
-        if (existeEncore(o, aliasConnus, bureauxConnus)) await rouvrir(o);
+      try {
+        for (const o of aRouvrir) {
+          // Retirée une fois rouverte : pendant l'attente, elle est encore à
+          // retenir (un onglet ouvert et sa restante se confondent).
+          await rouvrir(o).catch(() => {});
+          restantes = restantes.slice(1);
+        }
+      } finally {
+        restantes = [];
       }
     })();
   };

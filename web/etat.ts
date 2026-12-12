@@ -22,6 +22,19 @@ try {
 
 export function rememberOs(label: string, os: OsInfo) {
   osByHost.set(label, os);
+  enregistrerOs();
+}
+
+/** Un hôte renommé (ou supprimé, `nouveau` nul) : son logo le suit. */
+export function deplacerOs(ancien: string, nouveau: string | null) {
+  const os = osByHost.get(ancien);
+  if (os === undefined || nouveau === ancien) return;
+  osByHost.delete(ancien);
+  if (nouveau !== null) osByHost.set(nouveau, os);
+  enregistrerOs();
+}
+
+function enregistrerOs() {
   try {
     localStorage.setItem(OS_CACHE_KEY, JSON.stringify(Object.fromEntries(osByHost)));
   } catch { /* stockage indisponible : le logo vivra le temps de la session */ }

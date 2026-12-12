@@ -76,9 +76,11 @@ describe("boutons qui disent l'action", () => {
   it("la boîte de saisie prend le libellé demandé, puis revient à « OK »", () => {
     void dialogues.askText("Nouveau dossier", "Nom", "", i18n.t("creer"));
     expect($id("ask-submit").textContent).toBe("Create");
+    // Une demande attend la réponse à la précédente : on répond d'abord.
+    $id("ask-cancel").click();
     void dialogues.askText("Repère", "Titre", "");
     expect($id("ask-submit").textContent).toBe("OK");
-    $id("ask-modal").classList.remove("open");
+    $id("ask-cancel").click();
   });
 
   it("supprimer un hôte se confirme par « Supprimer », pas « Confirmer »", async () => {

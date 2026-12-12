@@ -11,9 +11,9 @@ import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, FileCollage, LECTUR
 import { LecteurAudio } from "./audio";
 import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
-import { langue, tTexte } from "./i18n";
+import { pluriel, langue, tTexte } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
-import { ToucheTenues } from "./touches-tenues";
+import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { $, type RdpHostT, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { majMemoireOnglets } from "./onglets-restauration";
@@ -32,7 +32,9 @@ import { t } from "./i18n";
 // ---------- RDP (bureau distant, via le sidecar avash-rdp) ----------
 
 
-type RdpTarget = { host: string; port: number | null; user: string; password: string; width?: number; height?: number; hostId?: string; name?: string; sansNla?: boolean; tlsHerite?: boolean; vnc?: boolean; partage?: string };
+/** `memoriser` : le mot de passe saisi va au trousseau, mais seulement une fois
+ *  la session ouverte (voir `memoriserApresConnexion`). */
+type RdpTarget = { host: string; port: number | null; user: string; password: string; width?: number; height?: number; hostId?: string; name?: string; sansNla?: boolean; tlsHerite?: boolean; vnc?: boolean; partage?: string; memoriser?: boolean };
 
 /** Le protocole d'un bureau enregistré, tel que le cœur le nomme. */
 const protocoleDe = (h: RdpHostT): "rdp" | "vnc" => (h.protocole === "vnc" ? "vnc" : "rdp");
@@ -55,9 +57,11 @@ const RDP_ACK = new Uint8Array([6]); // accusé de rendu (cadencement adaptatif)
 // les moments où il part). Message [8].
 let lastClipText = "";
 
-async function pushLocalClipboard(force = false): Promise<void> {
+async function pushLocalClipboard(force = false, id: number | null = state.active): Promise<void> {
+  // `id` : le bureau du geste (vue partagée : pas forcément l'actif au moment
+  // où l'événement du canevas part) ; à défaut, l'onglet actif.
   if (!partageClipboard()) return;
-  if (state.active === null || !rdpSessions.has(state.active)) return;
+  if (id === null || !rdpSessions.has(id)) return;
   let text: string;
   try {
     text = (await avecReessais(() => clipReadText())) ?? "";
@@ -67,7 +71,7 @@ async function pushLocalClipboard(force = false): Promise<void> {
   if (!text) return;
   if (!force && text === lastClipText) return; // au switch d'onglet, on renvoie quand même
   lastClipText = text;
-  const s = rdpSessions.get(state.active);
+  const s = rdpSessions.get(id);
   if (s?.ws && s.ws.readyState === WebSocket.OPEN) {
     envoyerTextePoste(s.ws, text);
     s.texteDistant = text;
@@ -291,7 +295,7 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
   if (!s) return;
   if (b.sens === "offre") {
     if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-offre-impossible", { e: b.erreurs.join(" · ") }));
-    else notify(tTexte(b.fichiers > 1 ? "rdp-fichiers-offerts-pluriel" : "rdp-fichiers-offerts", { n: b.fichiers, taille: humanSize(b.octets, langue()) }), "succes");
+    else notify(tTexte(pluriel(b.fichiers) ? "rdp-fichiers-offerts-pluriel" : "rdp-fichiers-offerts", { n: b.fichiers, taille: humanSize(b.octets, langue()) }), "succes");
     return;
   }
   s.reception = false;
@@ -299,7 +303,7 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
   if (s.badge) { s.badge.hidden = true; s.badge.classList.remove("en-cours"); }
   if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-erreurs", { e: b.erreurs.join(" · ") }));
   const ouvrir = await askConfirm(
-    `${tTexte(b.fichiers > 1 ? "rdp-fichiers-recus-titre-pluriel" : "rdp-fichiers-recus-titre", { n: b.fichiers })}\n\n${tTexte("rdp-fichiers-recus-detail", { taille: humanSize(b.octets, langue()), dossier: b.dossier ?? "" })}`,
+    `${tTexte(pluriel(b.fichiers) ? "rdp-fichiers-recus-titre-pluriel" : "rdp-fichiers-recus-titre", { n: b.fichiers })}\n\n${tTexte("rdp-fichiers-recus-detail", { taille: humanSize(b.octets, langue()), dossier: b.dossier ?? "" })}`,
     { ok: t("rdp-ouvrir-dossier"), danger: false },
   );
   if (ouvrir && b.dossier) await invoke("rdp_ouvrir_dossier", { chemin: b.dossier }).catch((e) => notifyErreur(String(e)));
@@ -450,6 +454,8 @@ export async function openRdp(cible: RdpTarget) {
   canvas.width = rdpW;
   canvas.height = rdpH;
   canvas.tabIndex = 0;
+  // Nom accessible : un canevas focalisable sans nom est lu « graphique ».
+  canvas.setAttribute("aria-label", tTexte("bureau-distant-nomme", { nom: libelle }));
   // Indicateur de qualité en direct (fps / débit / latence). Clic pour masquer.
   const hud = document.createElement("div");
   hud.className = "rdp-hud";
@@ -499,11 +505,13 @@ export async function openRdp(cible: RdpTarget) {
       ? (jeton) => messageKeysym(Number(jeton), false)
       : (jeton) => { const sc = rdpScancode(jeton); return sc ? [4, ...le16(sc), 0] : null; },
   );
+  const keysymsVnc = new KeysymsParTouche();
   const boutonsTenus = new Set<number>();
   let moveX = 0, moveY = 0; // dernière position souris connue (relâchement d'un bouton au blur)
   // Relâche tout ce qui est tenu (touches puis boutons souris) et vide le suivi.
   const relacherTenues = () => {
     for (const m of tenues.relacherTout()) send(m);
+    keysymsVnc.vider();
     // Un glissé commencé sur le canvas et relâché ailleurs (barre d'onglets,
     // panneau SFTP, hors de la fenêtre) ne produit jamais de mouseup ici : le
     // bouton resterait enfoncé côté distant. Message [2] bouton, relâché.
@@ -553,7 +561,7 @@ export async function openRdp(cible: RdpTarget) {
     // Un clic dans le bureau = geste réel : on annonce le presse-papiers du poste
     // (le seul chemin qui le fait en RDP). Forcé pour couvrir un second bureau
     // dont le sidecar n'a pas encore reçu ce texte. Cf. `pousseAuGeste`.
-    if (pousseAuGeste(cible.vnc === true, "mousedown")) void pushLocalClipboard(true);
+    if (pousseAuGeste(cible.vnc === true, "mousedown")) void pushLocalClipboard(true, id);
   });
   canvas.addEventListener("mouseup", (e) => { const [x, y] = pos(e); boutonsTenus.delete(e.button); send([2, e.button, 0, ...le16(x), ...le16(y)]); });
   // Clic droit : uniquement pour le bureau distant. On empêche le menu du
@@ -562,16 +570,23 @@ export async function openRdp(cible: RdpTarget) {
   canvas.addEventListener("wheel", (e) => { e.preventDefault(); const d = e.deltaY > 0 ? -120 : 120; send([3, ...le16(d & 0xffff), 0, 0, 0, 0]); });
   // Traitement VNC réel d'une touche (keysym, suivi des tenues, envoi). Passé au
   // filtre Ctrl/AltGr pour qu'il puisse différer ou abandonner un keydown.
+  // Le relâchement vise le keysym envoyé à l'appui de la même touche
+  // physique, pas celui de l'événement (voir `KeysymsParTouche`).
   const emettreVnc = (e: { key: string; code: string }, enfonce: boolean) => {
-    const ks = keysymDe(e);
-    if (ks === null) return;
-    const jeton = String(ks);
-    if (enfonce) tenues.enfoncer(jeton);
+    const ksEvenement = keysymDe(e);
+    if (enfonce) {
+      if (ksEvenement === null) return;
+      const ks = keysymsVnc.appui(e.code, ksEvenement);
+      tenues.enfoncer(String(ks));
+      send(messageKeysym(ks, true));
+      return;
+    }
+    const ks = keysymsVnc.relache(e.code, ksEvenement);
     // Un keyup sans keydown dans cette session (le relâchement de Ctrl après
     // un Ctrl+Tab atterrit sur le nouveau canvas) ne doit rien envoyer : le
     // serveur VNC recevrait un release fantôme d'une touche jamais pressée.
-    else if (!tenues.relacher(jeton)) return;
-    send(messageKeysym(ks, enfonce));
+    if (ks === null || !tenues.relacher(String(ks))) return;
+    send(messageKeysym(ks, false));
   };
   // Sous Windows, AltGr est émulé par un Ctrl gauche synthétique suivi d'Alt
   // droite : sans ce filtre, « @ # { } | \ ~ € » arriveraient comme
@@ -644,7 +659,7 @@ export async function openRdp(cible: RdpTarget) {
   canvas.addEventListener("focus", () => {
     invaliderRect(); // l'onglet vient (peut-être) de devenir visible : rect à relire
     void currentLocks().then((l) => { if (l !== null) send([10, l]); });
-    if (pousseAuGeste(cible.vnc === true, "focus")) void pushLocalClipboard(true);
+    if (pousseAuGeste(cible.vnc === true, "focus")) void pushLocalClipboard(true, id);
   });
 
   // Redimensionnement NATIF du bureau distant : quand la zone Avash change, on
@@ -753,7 +768,11 @@ export async function openRdp(cible: RdpTarget) {
       // Annonce initiale du presse-papiers seulement en VNC (le sidecar le retient
       // jusqu'au collage explicite). En RDP, rien à la connexion : l'annoncer sans
       // geste ferait fuir le presse-papiers vers un serveur qu'on vient d'ouvrir.
-      if (pousseAuGeste(cible.vnc === true, "connexion")) window.setTimeout(() => void pushLocalClipboard(), 600);
+      // Au bureau qui vient de se connecter, s'il est toujours l'actif, et à
+      // aucun autre.
+      if (pousseAuGeste(cible.vnc === true, "connexion")) {
+        window.setTimeout(() => { if (state.active === id) void pushLocalClipboard(false, id); }, 600);
+      }
     };
     ws.onmessage = (ev) => {
       if (!rdpSessions.has(id)) return;
@@ -805,6 +824,7 @@ export async function openRdp(cible: RdpTarget) {
           // Onglet « live », incrustation retirée, pastille de l'hôte allumée
           // en place, titre : `poserEtat`.
           poserEtat(id, "live");
+          memoriserApresConnexion(id);
           // Un tour de connexion qui aboutit annule une fin annoncée au tour
           // précédent (reprise après une fin sans image).
           { const s = rdpSessions.get(id); if (s) s.finVolontaire = false; }
@@ -864,7 +884,7 @@ export async function openRdp(cible: RdpTarget) {
         }
         case "erreur":
           poserEtat(id, "closed");
-          notifyErreur(`RDP : ${tr.texte}`);
+          notifyErreur(`${cible.vnc ? "VNC" : "RDP"} : ${tr.texte}`);
           break;
         case "son":
         case "volume": {
@@ -964,7 +984,7 @@ export async function openRdp(cible: RdpTarget) {
     // Le serveur a coupé pendant la poignée TLS : il n'a aucune suite moderne
     // en commun avec rustls (suites TLS anciennes seulement). La pile du
     // système sait lui parler, mais c'est à l'utilisateur d'en décider.
-    if (String(e).includes("[AVASH_RDP_TLS_HERITE]") && (await proposerTlsHerite(cible, String(e)))) {
+    if (String(e).includes("[AVASH_RDP_TLS_HERITE]") && (await proposerTlsHerite(cible, String(e), () => rdpSessions.has(id)))) {
       closeRdp(id);
       await openRdp({ ...cible, tlsHerite: true });
       return;
@@ -1001,7 +1021,7 @@ export async function openRdp(cible: RdpTarget) {
     // Le serveur ne sait pas faire d'authentification réseau. Ce n'est pas
     // forcément une attaque (un xrdp dont le module PAM n'est pas configuré
     // est dans ce cas), mais ce n'est pas à nous d'en décider en silence.
-    if (String(e).includes("[AVASH_RDP_SANS_NLA]") && (await proposerSansNla(cible, String(e)))) {
+    if (String(e).includes("[AVASH_RDP_SANS_NLA]") && (await proposerSansNla(cible, String(e), () => rdpSessions.has(id)))) {
       closeRdp(id);
       await openRdp({ ...cible, sansNla: true });
       return;
@@ -1041,7 +1061,7 @@ function raisonSansNla(raison: string): string {
  *  exactement le compromis du TOFU, et il faut le dire tel quel plutôt que
  *  d'agiter un avertissement vague.
  */
-async function proposerSansNla(cible: RdpTarget, erreur: string): Promise<boolean> {
+async function proposerSansNla(cible: RdpTarget, erreur: string, encoreVoulu: () => boolean): Promise<boolean> {
   // Le processus RDP distingue deux cas : le serveur refuse NLA d'emblée, ou il
   // l'annonce sans mener l'échange à terme. On reprend SA phrase plutôt que
   // d'en inventer une générique qui serait fausse dans l'un des deux cas.
@@ -1051,9 +1071,10 @@ async function proposerSansNla(cible: RdpTarget, erreur: string): Promise<boolea
   const raison = raisonSansNla(nettoyerPourTerminal(erreur.replace(/^.*\[AVASH_RDP_SANS_NLA\]\s*/s, "")));
   const ok = await askConfirm(
     `${cible.name ?? cible.host} — ${raison}\n\n` + t("rdp-sans-nla-explication"),
-    { ok: t("rdp-se-connecter-sans-nla") },
+    { ok: t("rdp-se-connecter-sans-nla"), encoreVoulu },
   );
-  if (!ok) return false;
+  // Un onglet fermé pendant la question : aucun accord ne s'inscrit pour lui.
+  if (!ok || !encoreVoulu()) return false;
   sansNlaAccepte.add(`${cible.host}:${cible.port ?? 3389}`);
   // Un bureau enregistré retient le choix ; une connexion directe ne vaut que
   // pour cette session.
@@ -1117,13 +1138,13 @@ function marquerVncClair(id: number, tab: HTMLElement) {
  *  authentifiée) : le risque est donc celui du serveur lui-même, et il faut le
  *  nommer plutôt que d'agiter un avertissement vague.
  */
-async function proposerTlsHerite(cible: RdpTarget, erreur: string): Promise<boolean> {
+async function proposerTlsHerite(cible: RdpTarget, erreur: string, encoreVoulu: () => boolean): Promise<boolean> {
   const raison = nettoyerPourTerminal(erreur.replace(/^.*\[AVASH_RDP_TLS_HERITE\]\s*/s, "")); // cf. proposerSansNla
   const ok = await askConfirm(
     `${cible.name ?? cible.host} — ${raison}\n\n` + t("rdp-tls-herite-explication"),
-    { ok: t("rdp-se-connecter-tls-herite") },
+    { ok: t("rdp-se-connecter-tls-herite"), encoreVoulu },
   );
-  if (!ok) return false;
+  if (!ok || !encoreVoulu()) return false; // cf. proposerSansNla
   tlsHeriteAccepte.add(`${cible.host}:${cible.port ?? 3389}`);
   if (cible.hostId) {
     await invoke("rdp_host_set_tls_herite", { id: cible.hostId, valeur: true }).catch(() => {});
@@ -1383,18 +1404,31 @@ export async function autresIdentifiants(cible: RdpTarget): Promise<RdpTarget | 
   );
   if (!rep) return null;
   const user = cible.vnc ? cible.user : (rep.user ?? cible.user);
-  let password = rep.password;
-  if (rep.remember && password) {
-    const memorise = await invoke("rdp_password_save", { host: cible.host, port: cible.port, user, password, protocole })
-      .then(() => true, (e) => {
-        notifyErreur(tTexte("memorisation-impossible", { e: String(e) }));
-        return false;
-      });
-    // Comme dans `connectRdpSaved` : une fois au trousseau, `rdp_open` le
-    // relit côté natif et il ne séjourne plus dans la cible de l'onglet.
-    if (memorise) password = "";
-  }
-  return { ...cible, user, password };
+  // Comme dans `connectRdpSaved` : mémorisé une fois la session ouverte.
+  return { ...cible, user, password: rep.password, memoriser: rep.remember && !!rep.password };
+}
+
+/** Le mot de passe saisi avec « mémoriser » rejoint le trousseau quand le
+ *  bureau accepte la session (premier [1]), jamais avant : un mot de passe
+ *  refusé, mémorisé, serait renvoyé d'office à chaque connexion et
+ *  « Reconnecter » (de quoi verrouiller un compte de domaine). Une fois au
+ *  trousseau, il quitte la cible de l'onglet : `rdp_open` le relit côté natif. */
+function memoriserApresConnexion(id: number): void {
+  const s = rdpSessions.get(id);
+  const c = s?.target;
+  if (!s || !c?.memoriser || !c.password) return;
+  s.target = { ...c, memoriser: false };
+  invoke("rdp_password_save", { host: c.host, port: c.port, user: c.user, password: c.password, protocole: c.vnc ? "vnc" : "rdp" })
+    .then(
+      () => {
+        const cible = rdpSessions.get(id)?.target;
+        if (cible) cible.password = "";
+        void loadHosts();
+      },
+      // L'échec se dit : sans message, le mot de passe serait redemandé
+      // « sans raison » à la connexion suivante.
+      (e) => notifyErreur(tTexte("memorisation-impossible", { e: String(e) })),
+    );
 }
 
 /** Reconnecte un bureau fermé : un onglet neuf vers la même cible. */
@@ -1522,25 +1556,15 @@ export async function connectRdpSaved(h: RdpHostT) {
   const protocole = protocoleDe(h);
   const connu = await invoke<boolean>("rdp_password_known", { host: h.host, port: h.port, user: h.user, protocole }).catch(() => false);
   let pw = "";
+  let memoriser = false;
   if (!connu) {
     // Port toujours dit : c'est ici que l'utilisateur vérifie à qui part son
     // mot de passe.
     const rep = await askPassword(cibleIdentifiants(h, protocole));
     if (!rep) return;
     pw = rep.password;
-    if (rep.remember && pw) {
-      // L'échec se dit : la connexion aboutit avec le mot de passe en mémoire,
-      // et sans message il serait redemandé « sans raison » à la suivante.
-      const memorise = await invoke("rdp_password_save", { host: h.host, port: h.port, user: h.user, password: pw, protocole })
-        .then(() => true, (e) => {
-          notifyErreur(tTexte("memorisation-impossible", { e: String(e) }));
-          return false;
-        });
-      // Une fois au trousseau, le secret n'a plus aucune raison de continuer sa
-      // route : `rdp_open` le relira côté natif. Il séjournerait sinon dans
-      // `rdpSessions[id].target.password` toute la vie de l'onglet.
-      if (memorise) pw = "";
-    }
+    // Mémorisé une fois la session ouverte (`memoriserApresConnexion`).
+    memoriser = rep.remember && !!pw;
   }
   await openRdp({
     host: h.host, port: h.port, user: h.user, password: pw,
@@ -1550,6 +1574,7 @@ export async function connectRdpSaved(h: RdpHostT) {
     tlsHerite: h.tls_herite === true,
     vnc: protocole === "vnc",
     partage: h.partage,
+    memoriser,
   });
 }
 
@@ -1617,6 +1642,8 @@ function openEditRdp(h: RdpHostT) {
 
 export function closeEditRdp() {
   $("rdp-edit-modal").classList.remove("open");
+  // Comme la boîte de mot de passe : le secret ne reste pas dans le DOM caché.
+  ($("re-password") as HTMLInputElement).value = "";
 }
 
 /** Le formulaire suit le protocole choisi : port par défaut, avertissement VNC. */

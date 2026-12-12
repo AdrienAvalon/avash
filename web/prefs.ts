@@ -148,6 +148,24 @@ export function exceptionJournal(alias: string): boolean | null {
   return Object.hasOwn(e, alias) ? e[alias] : null;
 }
 
+/** L'hôte `ancien` est renommé en `nouveau` (ou supprimé, `nouveau` nul) :
+ *  son exception le suit, ou disparaît. Sans quoi un hôte exclu du journal y
+ *  reviendrait en le renommant, et un nouvel hôte du même nom hériterait de
+ *  l'exclusion d'un autre. */
+export function deplacerExceptionJournal(ancien: string, nouveau: string | null): void {
+  const e = exceptionsJournal();
+  if (nouveau !== null && nouveau !== ancien) {
+    if (Object.hasOwn(e, ancien)) e[nouveau] = e[ancien];
+    else delete e[nouveau];
+  }
+  if (nouveau !== ancien) delete e[ancien];
+  try {
+    localStorage.setItem(JOURNAL_HOTES_KEY, JSON.stringify(e));
+  } catch {
+    /* stockage indisponible : le choix vaut pour la session */
+  }
+}
+
 /** Inverse le journal pour cette connexion. Une exception qui revient au
  *  réglage général disparaît : elle suivra ses changements. */
 export function basculerJournalPour(alias: string): void {
@@ -168,6 +186,19 @@ export function dureeJournal(): number {
     return Number.isInteger(n) && n >= 1 && n <= 3650 ? n : JOURNAL_JOURS_DEFAUT;
   } catch {
     return JOURNAL_JOURS_DEFAUT;
+  }
+}
+
+/** La durée choisie par l'utilisateur, ou `null` si elle ne peut pas être
+ *  relue (jamais réglée, stockage de la page perdu ou refusé). La purge s'en
+ *  sert : une préférence perdue ne doit pas faire appliquer la durée par
+ *  défaut, peut-être plus courte que celle choisie. */
+export function dureeJournalChoisie(): number | null {
+  try {
+    const n = Number.parseInt(localStorage.getItem(JOURNAL_JOURS_KEY) ?? "", 10);
+    return Number.isInteger(n) && n >= 1 && n <= 3650 ? n : null;
+  } catch {
+    return null;
   }
 }
 
@@ -236,6 +267,26 @@ export function setTailleTexte(px: number): void {
  *  Le réglage vit dans la fenêtre Paramètres, quatre valeurs, 10 000 par
  *  défaut (Windows Terminal en garde 9 001, VTE 10 000). Une valeur hors
  *  liste dans le stockage retombe sur le défaut. */
+const LECTEUR_ECRAN_KEY = "avash.terminal.lecteur-ecran";
+
+/** Les terminaux exposent leur texte aux lecteurs d'écran (`screenReaderMode`
+ *  d'xterm). Coupé par défaut : l'arbre d'accessibilité ralentit le rendu. */
+export function lecteurEcran(): boolean {
+  try {
+    return localStorage.getItem(LECTEUR_ECRAN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setLecteurEcran(actif: boolean): void {
+  try {
+    localStorage.setItem(LECTEUR_ECRAN_KEY, actif ? "1" : "0");
+  } catch {
+    /* stockage indisponible : le réglage vaut pour la session en cours */
+  }
+}
+
 const HISTORIQUE_KEY = "avash.terminal.historique";
 export const HISTORIQUE_CHOIX = [1000, 5000, 10000, 50000] as const;
 export const HISTORIQUE_DEFAUT = 10000;

@@ -2,11 +2,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { $, RdpHostT } from "./etat";
-import { loadHosts, openDoom, openManualSession, openSerie } from "./main";
+import { closeSession, loadHosts, openDoom, openManualSession, openSerie } from "./main";
 import { choisirDossierPartage, openRdp } from "./rdp";
 import { askPassword } from "./dialogues";
 import { cibleIdentifiants, EchecOuverture, isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
-import { langue, t, tTexte } from "./i18n";
+import { langue, pluriel, t, tTexte } from "./i18n";
 import { defautCibleDirecte } from "./onglets-memoire";
 
 type PortSerie = { chemin: string; description: string };
@@ -55,7 +55,7 @@ async function listerPortsSerie(): Promise<void> {
   }
   $("m-serie-hint").textContent = ports.length === 0
     ? t("serie-aucun-port")
-    : tTexte(ports.length > 1 ? "serie-ports-trouves-pluriel" : "serie-ports-trouves", { n: ports.length });
+    : tTexte(pluriel(ports.length) ? "serie-ports-trouves-pluriel" : "serie-ports-trouves", { n: ports.length });
 }
 
 /** Le protocole choisi dans le formulaire. */
@@ -95,6 +95,21 @@ function manualSyncProto() {
   // le demande à la connexion.
   ($("m-port") as HTMLInputElement).placeholder = proto === "rdp" ? "3389" : proto === "vnc" ? "5900" : "22";
   ($("m-password") as HTMLInputElement).placeholder = "";
+}
+
+/** Connexion SSH en vol : l'onglet qu'elle a ouvert, dès qu'il existe. */
+let connexionEnVol: { onglet: number | null } | null = null;
+
+/** Échap et « Annuler » : pendant une connexion SSH, ils l'annulent (l'onglet
+ *  se ferme, le cœur répond `[AVASH_ANNULE]`) et la boîte reste ouverte, saisie
+ *  intacte. Fermer la boîte en laissant la connexion courir faisait
+ *  disparaître son échec sans un mot. Hors connexion, ils ferment la boîte. */
+function annulerOuFermer() {
+  if (connexionEnVol) {
+    if (connexionEnVol.onglet !== null) closeSession(connexionEnVol.onglet);
+    return;
+  }
+  manualClose();
 }
 
 function manualClose() {
@@ -181,8 +196,23 @@ export function manualReadForm(): ManualTarget {
   };
 }
 
+/** Une soumission à la fois : le volet bureau lit le trousseau et peut
+ *  ouvrir une boîte avant de griser son bouton ; deux Entrée rapprochées
+ *  lançaient deux parcours (deux boîtes, deux onglets). */
+let soumissionEnCours = false;
+
 export async function manualSubmit(ev: Event) {
   ev.preventDefault();
+  if (soumissionEnCours) return;
+  soumissionEnCours = true;
+  try {
+    await soumettre();
+  } finally {
+    soumissionEnCours = false;
+  }
+}
+
+async function soumettre() {
   const submit = $("m-submit") as HTMLButtonElement;
   const proto = protocoleChoisi();
   if (proto === "serie") {
@@ -257,12 +287,7 @@ export async function manualSubmit(ev: Event) {
           partage: partage || null,
         });
       }
-      // « Mémoriser le mot de passe » vaut aussi sans « Enregistrer la
-      // connexion ».
-      if (memoriser && password) {
-        await invoke("rdp_password_save", { host: addr, port: rport, user, password, protocole: proto });
-      }
-      if (enregistrer || memoriser) await loadHosts();
+      if (enregistrer) await loadHosts();
     } catch (e) {
       manualError().textContent = e instanceof Error ? e.message : String(e);
       manualError().hidden = false;
@@ -272,9 +297,11 @@ export async function manualSubmit(ev: Event) {
       submit.textContent = libelleRdp;
     }
     manualClose();
+    // « Mémoriser le mot de passe » vaut aussi sans « Enregistrer la
+    // connexion » ; il rejoint le trousseau une fois la session ouverte.
     await openRdp({
       host: addr, port: rport, user, password, vnc, partage: partage || undefined,
-      hostId: enregistre?.id, name: enregistre?.name,
+      hostId: enregistre?.id, name: enregistre?.name, memoriser: memoriser && !!password,
     });
     return;
   }
@@ -305,6 +332,9 @@ export async function manualSubmit(ev: Event) {
   }
   submit.disabled = true;
   submit.textContent = t("cd-connexion-en-cours");
+  const enVol = { onglet: null as number | null };
+  connexionEnVol = enVol;
+  const surOnglet = (id: number) => { enVol.onglet = id; };
   // Retenu hors du bloc : l'onglet doit porter ce nom-là, pas
   // « utilisateur@adresse ».
   let alias: string | undefined;
@@ -341,7 +371,8 @@ export async function manualSubmit(ev: Event) {
       // on ne réécrit pas l'hôte, mais on garde son nom pour l'onglet.
       alias = aliasSaisi;
     }
-    await openManualSession(target, alias);
+    await openManualSession(target, alias, surOnglet);
+    connexionEnVol = null;
     manualClose();
   } catch (e) {
     // Le cœur préfixe certains messages d'un marqueur destiné à l'interface
@@ -349,6 +380,8 @@ export async function manualSubmit(ev: Event) {
     // Une clé d'hôte changée propose de l'oublier, comme le chemin par alias ;
     // tout marqueur restant est retiré avant affichage.
     const msg = e instanceof Error ? e.message : String(e);
+    // Annulée par Échap ou « Annuler » : la boîte reste telle quelle.
+    if (msg.includes("[AVASH_ANNULE]")) return;
     if (isHostKeyChanged(msg)) {
       // `nettoyerPourTerminal` en plus : le message peut porter du texte du serveur, dont des retours à la ligne en
       // nombre qui repousseraient le reste du formulaire hors de l'écran.
@@ -366,7 +399,8 @@ export async function manualSubmit(ev: Event) {
       try {
         // Un seul nouvel essai, sans ré-enregistrer l'hôte : l'alias existe déjà
         // (host_save au-dessus a réussi), le réécrire échouerait.
-        await openManualSession(target, alias);
+        await openManualSession(target, alias, surOnglet);
+        connexionEnVol = null;
         manualClose();
       } catch (fe) {
         manualError().textContent = nettoyerMarqueurs(fe instanceof Error ? fe.message : String(fe));
@@ -381,6 +415,7 @@ export async function manualSubmit(ev: Event) {
       manualError().hidden = false;
     }
   } finally {
+    if (connexionEnVol === enVol) connexionEnVol = null;
     submit.disabled = false;
     submit.textContent = t("se-connecter");
   }
@@ -388,7 +423,7 @@ export async function manualSubmit(ev: Event) {
 
 // Cablage du formulaire de connexion directe.
 $("manual-btn").addEventListener("click", manualOpen);
-$("m-cancel").addEventListener("click", manualClose);
+$("m-cancel").addEventListener("click", annulerOuFermer);
 $("manual-form").addEventListener("submit", manualSubmit);
 $("m-save").addEventListener("change", manualSyncSaveRow);
 // Pre-remplir le nom avec l'adresse : c'est presque toujours ce qu'on veut.
@@ -404,6 +439,6 @@ $("m-rdp-save").addEventListener("change", manualSyncProto);
 $("m-rdp-partage-choisir").addEventListener("click", () => void choisirDossierPartage($("m-rdp-partage") as HTMLInputElement));
 // Fermeture à Échap seulement (pas au clic dehors : évite de perdre la saisie).
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && manualModal().classList.contains("open")) manualClose();
+  if (e.key === "Escape" && manualModal().classList.contains("open")) annulerOuFermer();
 });
 manualSyncAuthRows();

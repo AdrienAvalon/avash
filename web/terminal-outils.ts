@@ -65,11 +65,22 @@ $("term-search-close").addEventListener("click", closeTermSearch);
 const ctxMenu = () => $("term-context");
 function hideContext() { ctxMenu().classList.remove("open"); }
 
+/** La session du menu ouvert : celle du terminal cliqué, pas forcément
+ *  l'actif (vue partagée), pour que « Coller » vise le terminal sous le
+ *  pointeur. */
+let sessionDuMenu: number | null = null;
+function sessionSous(cible: EventTarget | null): Session | undefined {
+  if (!(cible instanceof Node)) return undefined;
+  for (const s of state.sessions.values()) if (s.term.element?.contains(cible)) return s;
+  return undefined;
+}
+
 $("terminal").addEventListener("contextmenu", (e) => {
   e.preventDefault();
-  if (state.active === null) return;
+  const s = sessionSous(e.target) ?? (state.active !== null ? state.sessions.get(state.active) : undefined);
+  if (!s && state.active === null) return;
+  sessionDuMenu = s?.id ?? null;
   const m = ctxMenu();
-  const s = state.sessions.get(state.active);
   const hasSel = !!s?.term.getSelection();
   // Griser « copier » sans sélection. aria-disabled double la classe (invisible
   // au lecteur d'écran) pour qu'Orca/NVDA annoncent l'entrée grisée après
@@ -100,7 +111,7 @@ window.addEventListener("click", hideContext);
 window.addEventListener("blur", hideContext);
 ctxMenu().addEventListener("click", (e) => {
   const act = (e.target as HTMLElement).closest("[data-act]")?.getAttribute("data-act");
-  const s = state.active !== null ? state.sessions.get(state.active) : undefined;
+  const s = sessionDuMenu !== null ? state.sessions.get(sessionDuMenu) : undefined;
   if (!s) return;
   if (act === "copy") {
     const sel = s.term.getSelection();

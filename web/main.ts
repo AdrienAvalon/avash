@@ -10,7 +10,7 @@ import { majMemoireOnglets, proposerRestauration, rouvrirConnexionDirecte } from
 import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus, vuePartagee } from "./vue-partagee";
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
-import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal } from "./prefs";
+import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal, lecteurEcran } from "./prefs";
 import { filterHosts, relanceMotDePasse, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
@@ -21,7 +21,9 @@ import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseCharg
 import { MENUS_CONTEXTUELS, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { type ManualTarget } from "./connexion-directe";
 import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers } from "./rdp";
-import { askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
+import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
+import { activerLien, texteAffiche } from "./lien-terminal";
+import { annoncer, brancherOngletsAria } from "./onglets-aria";
 import { fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
 import { notify, notifyErreur } from "./notifications";
 import { openFolderMenu } from "./dossiers";
@@ -36,12 +38,13 @@ import "./fleches-boutons";
 // rien que le cœur utilise. Sans ces lignes, ils ne sont jamais chargés.
 import "./maj";
 import { enregistrementsOpen } from "./enregistrements";
-import { basculerJournal, brancherJournal, journalOpen, majReperesJournal, purgerJournal } from "./journal-commandes";
+import { basculerJournal, brancherJournal, journalOpen, majReperesJournal } from "./journal-commandes";
+import { purgerJournalAuDemarrage } from "./conservation-journal";
 // Écoute `journal-etat` dès le chargement : le premier état d'un onglet
 // part avant la réponse de `pty_open`.
 import { oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
 import "./panneaux";
-import { appliquerLangue, langue, setLangue, t, tTexte } from "./i18n";
+import { pluriel, appliquerLangue, langue, setLangue, t, tTexte } from "./i18n";
 import { texteFinSession } from "./fin-session";
 import { creerEcrivainOrdonne } from "./ecriture-ordonnee";
 import { expliquerEchec, phraseEchec } from "./erreurs-connexion";
@@ -232,7 +235,7 @@ function sshHostElement(h: Host, ctx: ContexteLignes): HTMLElement {
     const vifs = tunnels.byHost.get(h.alias) ?? 0;
     tun.hidden = vifs === 0;
     tun.textContent = String(vifs);
-    tun.title = vifs > 0 ? tTexte(vifs > 1 ? "hote-tunnels-ouverts-pluriel" : "hote-tunnels-ouverts", { n: vifs }) : "";
+    tun.title = vifs > 0 ? tTexte(pluriel(vifs) ? "hote-tunnels-ouverts-pluriel" : "hote-tunnels-ouverts", { n: vifs }) : "";
     dot.className = classesPastille(c.etats.get(h.alias), cle, c.maintenant);
     dot.title = titreSante(cle, c.maintenant);
     // L'alias peut être tronqué et les tags ne tiennent pas dans la ligne : les
@@ -498,7 +501,7 @@ export function renderHosts() {
     const note = document.createElement("div");
     note.className = "host-empty";
     note.innerHTML =
-      `<p class="sub">${t(state.rdpHosts.length > 1 ? "hotes-bureaux-masques" : "hotes-bureau-masque", { n: state.rdpHosts.length })}</p>`;
+      `<p class="sub">${t(pluriel(state.rdpHosts.length) ? "hotes-bureaux-masques" : "hotes-bureau-masque", { n: state.rdpHosts.length })}</p>`;
     list.appendChild(note);
   }
   list.scrollTop = defilement;
@@ -615,6 +618,9 @@ async function newSessionShell(label: string) {
     cursorWidth: 2,
     // Réglable dans Paramètres.
     scrollback: historiqueTerminal(),
+    // Arbre d'accessibilité d'xterm, sur réglage (Paramètres) : sans lui, un
+    // lecteur d'écran ne lit rien du terminal.
+    screenReaderMode: lecteurEcran(),
     macOptionIsMeta: true,
     allowProposedApi: true,
     // Marge intérieure : du texte collé au bord se lit mal.
@@ -623,11 +629,26 @@ async function newSessionShell(label: string) {
     minimumContrastRatio: 1.5,
     // Hyperliens OSC 8 (`ls --hyperlink`, gcc, systemd) : xterm les active
     // d'office, par un confirm() natif en anglais puis window.open, hors de la
-    // liste blanche de Rust. Même porte que les liens repérés dans le texte.
+    // liste blanche de Rust. Même porte que les liens repérés dans le texte,
+    // mais la destination se montre : au survol (infobulle), et dans une
+    // confirmation quand le texte cliqué n'est pas l'adresse (lien-terminal.ts).
     linkHandler: {
-      activate: (_e, uri) => {
-        invoke("open_external", { url: uri }).catch(() => {});
+      activate: (_e, uri, range) => {
+        void activerLien(uri, texteAffiche(term, range), {
+          confirmer: (adresse) =>
+            askConfirm(t("lien-ouvrir-question") + "\n\n" + t("lien-ouvrir-detail"), {
+              ok: t("lien-ouvrir"),
+              danger: false,
+              apercu: adresse,
+            }),
+          ouvrir: (adresse) => { invoke("open_external", { url: adresse }).catch(() => {}); },
+        });
       },
+      hover: (_e, uri) => {
+        const c = term.element?.parentElement;
+        if (c) c.title = libelleSur(uri);
+      },
+      leave: () => term.element?.parentElement?.removeAttribute("title"),
       allowNonHttpProtocols: false,
     },
   });
@@ -800,6 +821,11 @@ async function newSessionShell(label: string) {
       if (data === "\r" && s.reconnect) void s.reconnect();
       return;
     }
+    // Pendant la connexion, la session n'est pas encore inscrite côté cœur :
+    // `pty_write` serait refusé (« Session inconnue ») à chaque frappe. Rien ne
+    // part avant que le shell existe ; les identifiants se demandent dans une
+    // boîte, jamais dans le terminal.
+    if (s.etat === "connecting") return;
     s.capteur?.frappe(data);
     s.ecrire(data);
   });
@@ -819,7 +845,7 @@ async function newSessionShell(label: string) {
   const s: Session = { id, alias: label, term, fit, tab, search, serialiser, closed: false, etat: "connecting", reconnect: null, sftpPath: "",
     ecrire: creerEcrivainOrdonne(
       (data, secret) => invoke("pty_write", secret ? { id, data, secret: true } : { id, data }),
-      (e) => term.write(`\r\n⚠️ write: ${nettoyerPourTerminal(String(e))}\r\n`),
+      (e) => term.write(`\r\n⚠️ ${nettoyerPourTerminal(tTexte("ecriture-impossible", { e: String(e) }))}\r\n`),
     ) };
   s.capteur = brancherJournal(s, term);
   state.sessions.set(id, s);
@@ -1013,6 +1039,8 @@ async function connectByAlias(s: Session, h: Host) {
           markClosed(s, tTexte("cle-hote-oubli-impossible", { e: String(fe) }));
           return;
         }
+        // Onglet fermé pendant la question : rien ne se réessaie pour lui.
+        if (!state.sessions.has(id)) return;
         if (!ok) {
           markClosed(s, t("connexion-annulee-cle-changee"));
           return;
@@ -1070,6 +1098,8 @@ function markClosed(s: Session, raison: string, suite: readonly string[] = [], e
   // bout le lit là, faute de texte dans un terminal rendu par WebGL.
   s.tab.title = why;
   s.term.write(texteFinSession(raison, suite, echec));
+  // Dit aussi hors du terminal, que le lecteur d'écran ne lit pas forcément.
+  annoncer(`${s.tab.querySelector(".label")?.textContent ?? ""} — ${[why, ...suite.map(nettoyerPourTerminal)].join(" ")}`);
 }
 
 /**
@@ -1093,11 +1123,14 @@ function fermerSurEchec(s: Session, brut: string) {
 ///
 /// Il nomme l'onglet et rattache la session à sa ligne de la barre latérale
 /// (voyant, menu).
-export async function openManualSession(cible: ManualTarget, alias?: string) {
+/** `surOnglet` reçoit l'id de l'onglet dès sa création : la connexion directe
+ *  peut ainsi l'annuler (Échap) pendant qu'il se connecte. */
+export async function openManualSession(cible: ManualTarget, alias?: string, surOnglet?: (id: number) => void) {
   await ensureFontLoaded();
   // Sans alias, « utilisateur@adresse », et le port quand ce n'est pas le 22 :
   // deux connexions directes à la même machine se distinguent.
   const { id, term, session } = await newSessionShell(alias?.trim() || libelleOnglet({ user: cible.user, host: cible.addr, port: cible.port }, "ssh"));
+  surOnglet?.(id);
   warnIfDeaf(term);
   try {
     await connectManual(session, cible);
@@ -1602,7 +1635,8 @@ function renderPalette() {
       .filter((h) => !q || h.name.toLowerCase().includes(q) || h.host.toLowerCase().includes(q))
       .map((h) => ({
         nom: h.name,
-        detail: `${h.user}@${h.host}:${h.port}`,
+        // Comme la barre latérale : pas de « @ » orphelin pour un VNC sans utilisateur.
+        detail: `${h.protocole === "vnc" ? "VNC · " : ""}${h.user ? `${h.user}@` : ""}${h.host}:${h.port}`,
         icone: "monitor",
         ouvrir: () => void connectRdpSaved(h),
       })),
@@ -1700,6 +1734,8 @@ window.addEventListener("resize", () => {
 // En dernier, une fois tout branché : langue, icônes, thème, contrôles de
 // fenêtre, puis la liste des hôtes et la police du terminal.
 
+// Rôles d'onglet, sélection et clavier de la barre d'onglets (onglets-aria.ts).
+brancherOngletsAria($("tabs"));
 appliquerLangue();
 hydrateIcons();
 $("theme-toggle").addEventListener("click", cycleTheme);
@@ -1710,8 +1746,9 @@ applyTheme();
 void setupWindowControls();
 
 restaurerSante();
-// Les jours du journal des commandes au-delà de la durée de conservation.
-purgerJournal();
+// Les jours du journal des commandes au-delà de la durée de conservation,
+// seulement si la durée choisie se relit (voir conservation-journal.ts).
+purgerJournalAuDemarrage();
 // Sans trousseau, le journal des sessions tourne sous une clé éphémère : la
 // phrase de passe est proposée tout de suite, jamais imposée.
 void proposerPhraseJournal();

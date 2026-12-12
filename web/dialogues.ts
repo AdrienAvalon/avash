@@ -2,11 +2,11 @@
 
 import type { Terminal } from "@xterm/xterm";
 import { getVersion } from "@tauri-apps/api/app";
-import { effectuerCollage } from "./collage";
+import { apercuCollage, effectuerCollage } from "./collage";
 import { avecReessais } from "./collage-rdp";
 import { readText as lirePressePapiers, writeText as ecrirePressePapiers } from "@tauri-apps/plugin-clipboard-manager";
 import { $ } from "./etat";
-import { t, tTexte } from "./i18n";
+import { pluriel, t, tTexte } from "./i18n";
 
 // Focus différé de 30 ms, le temps que la modale s'affiche, et annulé si elle
 // se referme avant : sinon le focus partirait vers un champ déjà caché, et le
@@ -31,7 +31,52 @@ function annulerFocus(modale: string) {
 
 let askResolve: ((v: string | null) => void) | null = null;
 
-export function askText(title: string, label: string, initial: string, ok?: string): Promise<string | null> {
+/** Demandes de saisie et de confirmation en attente de leur tour.
+ *
+ *  Chaque boîte est unique. Une seconde demande qui réécrirait la première
+ *  changerait la question sous le clic de l'utilisateur : une confirmation
+ *  venue d'un événement réseau (« se connecter sans NLA », clé d'hôte
+ *  changée) prendrait la réponse donnée à « Fermer l'onglet ? ». Les demandes
+ *  suivantes attendent donc la réponse à celle qui est affichée, comme
+ *  `askPassword`. Une demande dont `encoreVoulu` rend faux quand vient son
+ *  tour est close sans ouvrir la boîte (réponse négative). */
+type Demande = { ouvrir: () => void; encoreVoulu: () => boolean; renoncer: () => void };
+const fileAsk: Demande[] = [];
+const fileConfirm: Demande[] = [];
+function demander(file: Demande[], occupee: () => boolean, d: Demande) {
+  if (occupee() || file.length > 0) file.push(d);
+  else if (d.encoreVoulu()) d.ouvrir();
+  else d.renoncer();
+}
+function suivante(file: Demande[]) {
+  for (let d = file.shift(); d; d = file.shift()) {
+    if (d.encoreVoulu()) {
+      d.ouvrir();
+      return;
+    }
+    d.renoncer();
+  }
+}
+
+export function askText(
+  title: string,
+  label: string,
+  initial: string,
+  ok?: string,
+  encoreVoulu: () => boolean = () => true,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    demander(fileAsk, () => askResolve !== null, {
+      encoreVoulu,
+      renoncer: () => resolve(null),
+      ouvrir: () => {
+        askResolve = resolve;
+        ouvrirAsk(title, label, initial, ok);
+      },
+    });
+  });
+}
+function ouvrirAsk(title: string, label: string, initial: string, ok?: string) {
   $("ask-title").textContent = title;
   $("ask-label").textContent = label;
   // Le bouton dit l'action (« Créer », « Renommer ») plutôt que « OK » ;
@@ -48,11 +93,6 @@ export function askText(title: string, label: string, initial: string, ok?: stri
     const dot = initial.lastIndexOf(".");
     input.setSelectionRange(0, dot > 0 ? dot : initial.length);
   });
-  // Une demande déjà en attente doit être close, sinon son résolveur est
-  // écrasé et sa promesse n'est jamais tenue : l'appelant resterait bloqué
-  // (un onglet figé sur « Connexion en cours… »).
-  askResolve?.(null);
-  return new Promise((resolve) => { askResolve = resolve; });
 }
 function askClose(v: string | null) {
   annulerFocus("ask");
@@ -60,6 +100,7 @@ function askClose(v: string | null) {
   const r = askResolve;
   askResolve = null;
   r?.(v);
+  suivante(fileAsk);
 }
 $("ask-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -99,11 +140,17 @@ window.addEventListener("keydown", (e) => {
 export function collerDansTerminal(term: Pick<Terminal, "paste" | "focus">, texte: string): Promise<void> {
   return effectuerCollage(texte, {
     coller: (t) => term.paste(t),
-    confirmer: (n) =>
-      askConfirm(
-        tTexte(n > 1 ? "collage-question-pluriel" : "collage-question", { n }) + "\n\n" + t("collage-avertissement"),
-        { ok: t("coller"), danger: true },
-      ),
+    confirmer: (n, texte) => {
+      // Le texte qui partira est montré, pas seulement son nombre de lignes :
+      // c'est la seule façon de voir un presse-papiers piégé.
+      const apercu = apercuCollage(texte);
+      const reste = apercu.reste === 0 ? "" :
+        "\n" + tTexte(pluriel(apercu.reste) ? "collage-apercu-reste-pluriel" : "collage-apercu-reste", { n: apercu.reste });
+      return askConfirm(
+        tTexte(pluriel(n) ? "collage-question-pluriel" : "collage-question", { n }) + "\n\n" + t("collage-avertissement"),
+        { ok: t("coller"), danger: true, apercu: apercu.texte + reste },
+      );
+    },
   }).finally(() => term.focus());
 }
 
@@ -158,13 +205,53 @@ export function intercepterCollageNatif(el: HTMLElement, term: Pick<Terminal, "p
   );
 }
 
-let confirmResolve: ((v: boolean) => void) | null = null;
-export function askConfirm(text: string, opts: { ok?: string; danger?: boolean; annuler?: string } = {}): Promise<boolean> {
-  const [title, ...rest] = text.split("\n\n");
+/** La réponse à une confirmation : le bouton principal, le second bouton, ou
+ *  aucun des deux (Échap, Entrée sans bouton focalisé, demande abandonnée). */
+export type ReponseConfirmation = "ok" | "second" | null;
+let confirmResolve: ((v: ReponseConfirmation) => void) | null = null;
+export type OptionsConfirmation = {
+  ok?: string;
+  danger?: boolean;
+  annuler?: string;
+  /** Texte montré tel quel sous le message, dans un bloc défilant (aperçu
+   *  d'un collage). */
+  apercu?: string;
+  /** Titre donné à part : le texte entier devient alors le message, sans
+   *  découpe sur « \n\n ». À préférer dès que le texte cite un nom venu
+   *  d'ailleurs (fichier distant), qui pourrait sinon fournir le titre. */
+  titre?: string;
+  /** Relu quand vient le tour de la demande : faux (onglet fermé entre-temps),
+   *  la boîte ne s'ouvre pas et la réponse est le refus. */
+  encoreVoulu?: () => boolean;
+};
+export function askConfirm(text: string, opts: OptionsConfirmation = {}): Promise<boolean> {
+  return askChoix(text, opts).then((r) => r === "ok");
+}
+
+/** Comme `askConfirm`, quand le second bouton est une vraie réponse (« Au
+ *  prochain lancement ») qu'il faut distinguer d'un renoncement (Échap). */
+export function askChoix(text: string, opts: OptionsConfirmation = {}): Promise<ReponseConfirmation> {
+  return new Promise((resolve) => {
+    demander(fileConfirm, () => confirmResolve !== null, {
+      encoreVoulu: opts.encoreVoulu ?? (() => true),
+      renoncer: () => resolve(null),
+      ouvrir: () => {
+        confirmResolve = resolve;
+        ouvrirConfirm(text, opts);
+      },
+    });
+  });
+}
+function ouvrirConfirm(text: string, opts: OptionsConfirmation) {
+  const [title, ...rest] = opts.titre !== undefined ? [opts.titre, text] : text.split("\n\n");
   $("confirm-title").textContent = title;
   const msg = $("confirm-message");
   msg.textContent = rest.join("\n\n");
   msg.hidden = rest.length === 0;
+  const apercu = $("confirm-apercu");
+  apercu.textContent = opts.apercu ?? "";
+  apercu.hidden = opts.apercu === undefined;
+  apercu.scrollTop = 0;
   const okBtn = $("confirm-ok") as HTMLButtonElement;
   // Le libellé par défaut passe par t("confirmer") : écrit en dur, il
   // écraserait la traduction posée par data-i18n.
@@ -176,23 +263,26 @@ export function askConfirm(text: string, opts: { ok?: string; danger?: boolean; 
   // Rouge par défaut : la plupart des confirmations gardent une action destructive.
   const dangereux = opts.danger !== false;
   okBtn.classList.toggle("btn-danger", dangereux);
-  $("confirm-modal").classList.add("open");
+  const modale = $("confirm-modal");
+  // La question précédente vient d'être close et ses boutons peuvent garder le
+  // focus : Entrée, d'ici au focus différé, ne doit pas valider la nouvelle.
+  if (modale.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+  modale.classList.add("open");
   // Une confirmation destructive ne pré-focalise pas son bouton rouge : Entrée
   // par réflexe, ou restée enfoncée depuis l'action précédente, supprimerait un
   // hôte de ~/.ssh/config avant qu'on ait lu la phrase d'avertissement.
   focaliserApres("confirm", () => (dangereux ? ($("confirm-cancel") as HTMLButtonElement) : okBtn).focus());
-  confirmResolve?.(false); // cf. askText : ne jamais abandonner une promesse
-  return new Promise((resolve) => { confirmResolve = resolve; });
 }
-function confirmClose(v: boolean) {
+function confirmClose(v: ReponseConfirmation) {
   annulerFocus("confirm");
   $("confirm-modal").classList.remove("open");
   const r = confirmResolve;
   confirmResolve = null;
   r?.(v);
+  suivante(fileConfirm);
 }
-$("confirm-ok").addEventListener("click", () => confirmClose(true));
-$("confirm-cancel").addEventListener("click", () => confirmClose(false));
+$("confirm-ok").addEventListener("click", () => confirmClose("ok"));
+$("confirm-cancel").addEventListener("click", () => confirmClose("second"));
 window.addEventListener("keydown", (e) => {
   if (!$("confirm-modal").classList.contains("open")) return;
   if (e.key !== "Escape" && e.key !== "Enter") return;
@@ -200,9 +290,16 @@ window.addEventListener("keydown", (e) => {
   // fermerait aussi la fenêtre du dessous (Tunnels, Snippets).
   e.stopImmediatePropagation();
   e.preventDefault();
+  // Une répétition de touche n'est pas une réponse : Entrée restée enfoncée
+  // après la question précédente ne répond pas à la suivante.
+  if (e.repeat) return;
   // Entrée suit le bouton focalisé au lieu de valider d'office : sur une
-  // confirmation destructive, le focus est sur « Annuler ».
-  confirmClose(e.key === "Enter" && document.activeElement === $("confirm-ok"));
+  // confirmation destructive, le focus est sur « Annuler ». Échap ne choisit
+  // aucun des deux boutons.
+  const focalise = document.activeElement;
+  confirmClose(
+    e.key !== "Enter" ? null : focalise === $("confirm-ok") ? "ok" : focalise === $("confirm-cancel") ? "second" : null,
+  );
 });
 
 

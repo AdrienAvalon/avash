@@ -5,11 +5,11 @@
 // proposé décoché, avec le nom sous lequel il existe.
 
 import { invoke } from "@tauri-apps/api/core";
-import { escapeHtml, type Host } from "./filters";
+import { type Host } from "./filters";
 import { $ } from "./etat";
 import { notify, notifyErreur } from "./notifications";
 import { loadHosts } from "./main";
-import { t, tTexte } from "./i18n";
+import { pluriel, t, tTexte } from "./i18n";
 
 type Candidat = {
   source: "putty" | "mobaxterm";
@@ -51,39 +51,74 @@ function rendre(bilan: Bilan) {
     l.innerHTML = `<div class="empty">${t("import-aucune-session")}</div>`;
   }
   candidats.forEach((c, i) => {
-    const row = document.createElement("div");
-    row.className = "import-row" + (c.doublon ? " doublon" : "");
-    row.dataset.alias = c.host.alias;
     const port = c.host.port ?? 22;
     const cible = `${c.host.user ? c.host.user + "@" : ""}${c.host.hostname ?? "?"}:${port}`;
-    const dossier = c.host.folder ? ` · ${t("import-dossier")} ${escapeHtml(c.host.folder)}` : "";
-    const cle = c.host.identity_file ? ` · ${t("import-cle")} ${escapeHtml(c.host.identity_file)}` : "";
-    const remarques = c.remarques.map((r) => `<div class="import-remarque">${escapeHtml(r)}</div>`).join("");
-    row.innerHTML = `
-      <input type="checkbox" id="import-c-${i}" ${c.doublon ? "" : "checked"} aria-label="${escapeHtml(t("importer"))} ${escapeHtml(c.nom_origine)}" />
-      <label class="import-alias" for="import-c-${i}"><input type="text" value="${escapeHtml(c.host.alias)}" aria-label="Alias" spellcheck="false" /><span class="import-source">${c.source === "putty" ? "PuTTY" : "MobaXterm"}</span></label>
-      <div class="import-detail">${escapeHtml(c.nom_origine)} → ${escapeHtml(cible)}${dossier}${cle}</div>
-      ${c.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: c.doublon })}</div>` : ""}${remarques}`;
+    const dossier = c.host.folder ? ` · ${t("import-dossier")} ${c.host.folder}` : "";
+    const cle = c.host.identity_file ? ` · ${t("import-cle")} ${c.host.identity_file}` : "";
+    const row = ligneImport({
+      id: `import-c-${i}`, doublon: c.doublon, nomOrigine: c.nom_origine, nom: c.host.alias, libelleNom: t("alias"),
+      source: c.source === "putty" ? "PuTTY" : "MobaXterm", detail: `${c.nom_origine} → ${cible}${dossier}${cle}`,
+      remarques: c.remarques,
+    });
+    row.dataset.alias = c.host.alias;
     l.appendChild(row);
   });
   bureaux.forEach((b, i) => {
-    const row = document.createElement("div");
-    row.className = "import-row" + (b.doublon ? " doublon" : "");
-    row.dataset.bureau = b.name;
     const cible = `${b.user ? b.user + "@" : ""}${b.host}:${b.port}`;
-    const dossier = b.folder ? ` · ${t("import-dossier")} ${escapeHtml(b.folder)}` : "";
-    row.innerHTML = `
-      <input type="checkbox" id="import-b-${i}" ${b.doublon ? "" : "checked"} aria-label="${escapeHtml(t("importer"))} ${escapeHtml(b.nom_origine)}" />
-      <label class="import-alias" for="import-b-${i}"><input type="text" value="${escapeHtml(b.name)}" aria-label="${escapeHtml(t("nom"))}" spellcheck="false" /><span class="import-source">RDP · ${b.source === "putty" ? "PuTTY" : "MobaXterm"}</span></label>
-      <div class="import-detail">${escapeHtml(b.nom_origine)} → ${escapeHtml(cible)}${dossier}</div>
-      ${b.doublon ? `<div class="import-remarque">${t("import-doublon", { alias: b.doublon })}</div>` : ""}`;
+    const dossier = b.folder ? ` · ${t("import-dossier")} ${b.folder}` : "";
+    const row = ligneImport({
+      id: `import-b-${i}`, doublon: b.doublon, nomOrigine: b.nom_origine, nom: b.name, libelleNom: t("nom"),
+      source: `RDP · ${b.source === "putty" ? "PuTTY" : "MobaXterm"}`, detail: `${b.nom_origine} → ${cible}${dossier}`,
+      remarques: [],
+    });
+    row.dataset.bureau = b.name;
     l.appendChild(row);
   });
   const bilanEl = $("import-bilan");
   const parties: string[] = [];
-  if (bilan.ignorees > 0) parties.push(tTexte(bilan.ignorees > 1 ? "import-ignorees" : "import-ignoree", { n: bilan.ignorees }));
+  if (bilan.ignorees > 0) parties.push(tTexte(pluriel(bilan.ignorees) ? "import-ignorees" : "import-ignoree", { n: bilan.ignorees }));
   bilanEl.textContent = parties.join(" ");
   majBouton();
+}
+
+/** Une ligne de la liste, construite par `textContent` : tous ces textes
+ *  viennent d'un fichier écrit par un autre outil (sessions PuTTY, un
+ *  `MobaXterm.ini` reçu), et aucun ne doit devenir du balisage. */
+function ligneImport(o: {
+  id: string; doublon: string | null; nomOrigine: string; nom: string; libelleNom: string;
+  source: string; detail: string; remarques: string[];
+}): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "import-row" + (o.doublon ? " doublon" : "");
+  const coche = document.createElement("input");
+  coche.type = "checkbox";
+  coche.id = o.id;
+  coche.checked = !o.doublon;
+  coche.setAttribute("aria-label", `${t("importer")} ${o.nomOrigine}`);
+  const label = document.createElement("label");
+  label.className = "import-alias";
+  label.htmlFor = o.id;
+  const saisie = document.createElement("input");
+  saisie.type = "text";
+  saisie.value = o.nom;
+  saisie.setAttribute("aria-label", o.libelleNom);
+  saisie.spellcheck = false;
+  const source = document.createElement("span");
+  source.className = "import-source";
+  source.textContent = o.source;
+  label.append(saisie, source);
+  const detail = document.createElement("div");
+  detail.className = "import-detail";
+  detail.textContent = o.detail;
+  row.append(coche, label, detail);
+  const remarques = o.doublon ? [tTexte("import-doublon", { alias: o.doublon }), ...o.remarques] : o.remarques;
+  for (const r of remarques) {
+    const el = document.createElement("div");
+    el.className = "import-remarque";
+    el.textContent = r;
+    row.appendChild(el);
+  }
+  return row;
 }
 
 function selection(): { hosts: { host: Candidat["host"]; ppk: string | null }[]; bureaux: Omit<Bureau, "doublon">[] } {
@@ -152,11 +187,17 @@ async function importSubmit() {
   try {
     const bilan = await invoke<BilanApply>("import_apply", { hosts: sel.hosts, bureaux: sel.bureaux });
     importClose();
-    const parties = [tTexte(bilan.hotes > 1 ? "import-hotes-importes" : "import-hote-importe", { n: bilan.hotes })];
-    if (bilan.bureaux > 0) parties.push(tTexte(bilan.bureaux > 1 ? "import-bureaux-importes" : "import-bureau-importe", { n: bilan.bureaux }));
-    if (bilan.cles_converties > 0) parties.push(tTexte(bilan.cles_converties > 1 ? "import-cles-converties-pluriel" : "import-cles-converties", { n: bilan.cles_converties }));
+    const parties = [tTexte(pluriel(bilan.hotes) ? "import-hotes-importes" : "import-hote-importe", { n: bilan.hotes })];
+    if (bilan.bureaux > 0) parties.push(tTexte(pluriel(bilan.bureaux) ? "import-bureaux-importes" : "import-bureau-importe", { n: bilan.bureaux }));
+    if (bilan.cles_converties > 0) parties.push(tTexte(pluriel(bilan.cles_converties) ? "import-cles-converties-pluriel" : "import-cles-converties", { n: bilan.cles_converties }));
     notify(parties.join(" "), bilan.avertissements.length ? "info" : "succes");
-    for (const a of bilan.avertissements) notifyErreur(a);
+    // Groupés : un import de centaines de sessions empilerait sinon autant de
+    // bandeaux, annoncés un à un.
+    const av = bilan.avertissements;
+    if (av.length > 0) {
+      const reste = av.length - 3;
+      notifyErreur(av.slice(0, 3).join(" · ") + (reste > 0 ? " · " + tTexte(pluriel(reste) ? "import-avertissements-reste-pluriel" : "import-avertissements-reste", { n: reste }) : ""));
+    }
     await loadHosts();
   } catch (e) {
     notifyErreur(tTexte("import-interrompu", { e: String(e) }));
