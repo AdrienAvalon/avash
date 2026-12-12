@@ -187,7 +187,6 @@ dependencies = [
  "futures-util",
  "image",
  "ironrdp",
- "ironrdp-tls",
  "ironrdp-tokio",
  "libc",
  "md-5 0.11.0",
@@ -1637,18 +1636,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ironrdp-tls"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63dcf5982519d8bd18eb102ffbba1933d25744f3e0f2c59f794b4b7fe0ef0f84"
-dependencies = [
- "rustls-native-certs",
- "tokio",
- "tokio-rustls",
- "x509-cert 0.3.1",
-]
-
-[[package]]
 name = "ironrdp-tokio"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2682,18 +2669,6 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "rustls-native-certs"
-version = "0.8.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
-dependencies = [
- "openssl-probe",
- "rustls-pki-types",
- "schannel",
- "security-framework",
 ]
 
 [[package]]
