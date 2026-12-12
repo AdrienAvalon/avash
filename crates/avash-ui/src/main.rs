@@ -25,9 +25,15 @@ fn main() {
     // TAURI_WEBVIEW_AUTOMATION=true, que Tauri lit lui-même pour ouvrir
     // l'automatisation de la webview. Les deux durcissements ci-dessous en
     // dépendent : le canal par lequel le pilote natif commande l'application
-    // est une variable d'environnement qu'ils retireraient sinon.
+    // est une variable d'environnement qu'ils retireraient sinon. Sous
+    // Windows, la suite passe par le serveur WebDriver embarqué (fonctionnalité
+    // `webdriver`, jamais publiée) : le binaire publié n'y lève donc pas son
+    // durcissement, quoi que dise la variable (voir `automatisation_lue`).
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let automatisation = std::env::var_os("TAURI_WEBVIEW_AUTOMATION").is_some_and(|v| v == "true");
+    let automatisation = automatisation_lue(
+        std::env::var_os("TAURI_WEBVIEW_AUTOMATION").as_deref(),
+        cfg!(target_os = "linux") || cfg!(feature = "webdriver"),
+    );
 
     // AppImage : la bibliothèque Wayland du système d'abord (voir
     // `relance_avec_wayland_du_systeme`). Avant tout le reste : si elle a lieu,
@@ -233,6 +239,17 @@ fn couper_dmabuf(
     !deja_pose && nvidia && par_x11
 }
 
+/// Le pilotage `WebDriver` est-il demandé, et ce binaire en tient-il compte ?
+/// `lue` : sous Linux, la suite bout en bout pilote le binaire publié par
+/// `WebKitWebDriver`, qui passe par cette variable ; sous Windows, seul un
+/// binaire construit avec la fonctionnalité `webdriver` l'écoute.
+///
+/// Pur : aucun accès à l'environnement, testable sur toute plateforme.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn automatisation_lue(valeur: Option<&std::ffi::OsStr>, lue: bool) -> bool {
+    lue && valeur.is_some_and(|v| v == "true")
+}
+
 /// Faut-il retirer `WEBKIT_INSPECTOR_SERVER` de l'environnement ? Oui dès
 /// qu'une valeur est héritée, sauf sous pilotage `WebDriver`, où cette variable
 /// est le canal par lequel `WebKitWebDriver` commande l'application.
@@ -297,10 +314,32 @@ fn action_webview2(herite: bool, distante: bool, automatisation: bool) -> Action
 #[cfg(test)]
 mod tests {
     use super::{
-        action_webview2, couper_dmabuf, retirer_inspecteur_http_webkit, retirer_inspecteur_webkit,
-        wayland_du_systeme, ActionWebview2,
+        action_webview2, automatisation_lue, couper_dmabuf, retirer_inspecteur_http_webkit,
+        retirer_inspecteur_webkit, wayland_du_systeme, ActionWebview2,
     };
     use std::path::Path;
+
+    /// Un binaire publié Windows (sans
+    /// la fonctionnalité `webdriver`) ignore `TAURI_WEBVIEW_AUTOMATION` : une
+    /// variable de test restée dans un lanceur n'y lève pas le retrait de
+    /// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
+    #[test]
+    fn la_variable_de_pilotage_n_est_lue_que_la_ou_elle_sert() {
+        let vrai = Some(std::ffi::OsStr::new("true"));
+        assert!(automatisation_lue(vrai, true));
+        assert!(!automatisation_lue(vrai, false), "lue sans y être autorisé");
+        assert!(!automatisation_lue(Some(std::ffi::OsStr::new("1")), true));
+        assert!(!automatisation_lue(None, true));
+        // Le binaire publié Windows ne la lit pas.
+        let lue_windows_publie = cfg!(feature = "webdriver");
+        if !cfg!(feature = "webdriver") {
+            assert!(!automatisation_lue(vrai, lue_windows_publie));
+            assert_eq!(
+                action_webview2(true, false, automatisation_lue(vrai, lue_windows_publie)),
+                ActionWebview2::Retirer
+            );
+        }
+    }
 
     #[test]
     fn l_appimage_precharge_la_bibliotheque_wayland_du_systeme() {

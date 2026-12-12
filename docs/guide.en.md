@@ -96,8 +96,10 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   open, direct connections included (host, port and user, never the password,
   asked again on reopening); offered, never imposed.
 - **A diagnostic to attach to an issue**: “Export a diagnostic…” in the palette
-  writes versions, system, configuration as counts and remote desktop logs;
-  never a password or a host name.
+  writes versions, system, configuration as counts and the last log lines
+  (application, remote desktops); never a password, nor an alias or address
+  copied from `~/.ssh/config`. Log lines may name a server address: read the
+  file before publishing it.
 
 ## Security in practice
 
@@ -112,7 +114,12 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   the way `ssh` reads it: hashed lines, patterns (`*.example.com`), any case,
   `@revoked` and `@cert-authority` markers, and the shared
   `/etc/ssh/ssh_known_hosts` file. A host behind a `ProxyCommand` is refused
-  rather than reached directly. Same rule for the RDP server,
+  rather than reached directly. Forgetting the old key is decided in a system
+  dialog that shows the fingerprint presented; the next connection then
+  learns it as a first contact. The other decisions that expose a secret
+  (reusing a saved password when an entry's address changes, lending the SSH
+  agent for a direct copy) are also made in a system dialog. Same rule for
+  the RDP server,
   **before** CredSSP sends any credential. NLA is required: falling back to
   plain TLS is only offered after NLA fails and only happens with your
   explicit consent, remembered for that desktop if it is saved (for the

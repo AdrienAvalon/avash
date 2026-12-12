@@ -546,6 +546,11 @@ $("sftp-copier-form").addEventListener("submit", (e) => {
   const libelle = cible.tab.querySelector(".label")?.textContent ?? String(idCible);
   sftpFermerCopie();
   ajouterTransfert("copie", `${visee.entry.name} → ${libelle}`, cible, async (transfert) => {
+    // Le prêt de l'agent du poste à l'hôte source s'accorde dans une boîte
+    // native : sans cet accord, le natif refuse la copie directe.
+    if (direct && !(await invoke<boolean>("ssh_accord_pret_agent", { id: s.id, anglais: langue() === "en" }))) {
+      throw new Error(t("sftp-pret-agent-refuse"));
+    }
     await invoke<string>("sftp_copier_vers", { id: s.id, transfert, remote, isDir: visee.entry.is_dir, idCible, remoteDirCible: dossier, direct });
     return direct ? t("sftp-copie-directe-faite") : tTexte("sftp-copie-faite", { cible: libelle });
   }, direct);

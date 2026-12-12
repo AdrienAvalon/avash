@@ -4,9 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { $, RdpHostT } from "./etat";
 import { loadHosts, openDoom, openManualSession, openSerie } from "./main";
 import { choisirDossierPartage, openRdp } from "./rdp";
-import { askConfirm, askPassword } from "./dialogues";
-import { cibleIdentifiants, isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
-import { t, tTexte } from "./i18n";
+import { askPassword } from "./dialogues";
+import { cibleIdentifiants, EchecOuverture, isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
+import { langue, t, tTexte } from "./i18n";
 import { defautCibleDirecte } from "./onglets-memoire";
 
 type PortSerie = { chemin: string; description: string };
@@ -351,16 +351,19 @@ export async function manualSubmit(ev: Event) {
     const msg = e instanceof Error ? e.message : String(e);
     if (isHostKeyChanged(msg)) {
       // `nettoyerPourTerminal` en plus : le message peut porter du texte du serveur, dont des retours à la ligne en
-      // nombre qui repousseraient les boutons de la boîte hors de l'écran.
+      // nombre qui repousseraient le reste du formulaire hors de l'écran.
       const clean = nettoyerPourTerminal(nettoyerMarqueurs(msg));
-      const ok = await askConfirm(`${clean}\n\n${t("cle-hote-oublier-question")}`);
+      // La question se pose dans une boîte NATIVE, retenue pour l'onglet de
+      // la tentative : la page la demande, n'y répond pas.
+      const onglet = e instanceof EchecOuverture ? e.onglet : null;
+      const ok = onglet !== null
+        && (await invoke<boolean>("ssh_accord_cle_changee", { id: onglet, anglais: langue() === "en" }).catch(() => false));
       if (!ok) {
         manualError().textContent = clean;
         manualError().hidden = false;
         return;
       }
       try {
-        await invoke("known_hosts_forget", { addr: target.addr, port: target.port });
         // Un seul nouvel essai, sans ré-enregistrer l'hôte : l'alias existe déjà
         // (host_save au-dessus a réussi), le réécrire échouerait.
         await openManualSession(target, alias);

@@ -918,6 +918,8 @@ pub(crate) fn app_de_test_avec(
         .manage(TunnelStore::default())
         .manage(TransfertsStore::default())
         .manage(ChoixLocaux::default())
+        .manage(crate::cle_hote::QuestionsCleHote::default())
+        .manage(crate::pret_agent::AccordsAgent::default())
         .manage(crate::rdp::RdpStore::default())
         .manage(Accuses::default())
         .manage(TrousseauSignale::default())
@@ -1983,12 +1985,15 @@ async fn un_trousseau_en_panne_est_signale_une_fois_par_lancement() {
 #[tokio::test]
 async fn modifier_un_hote_quand_le_trousseau_est_en_panne_le_dit() {
     let _g = with_trousseau_en_panne("Host web\n  HostName 10.0.0.1\n  User deploy\n");
+    let app = app_de_test();
     let e = host_update(
+        app.handle().clone(),
         "web".into(),
         "web".into(),
         "10.0.0.2".into(),
         None,
         Some("deploy".into()),
+        None,
         None,
         None,
         None,
@@ -2095,9 +2100,16 @@ async fn supprimer_un_hote_inconnu_ne_touche_pas_au_trousseau() {
 }
 
 /// `host_update` avec les champs d'une fiche : alias inchangé, nouvelle
-/// adresse et port.
-async fn repointer(ancien: &str, addr: &str, port: Option<u16>) -> Result<(), String> {
+/// adresse et port. L'application de test n'a pas de greffon de dialogue :
+/// toute boîte native y répond « non ».
+async fn repointer(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    ancien: &str,
+    addr: &str,
+    port: Option<u16>,
+) -> Result<(), String> {
     host_update(
+        app.handle().clone(),
         ancien.into(),
         ancien.into(),
         addr.into(),
@@ -2107,20 +2119,98 @@ async fn repointer(ancien: &str, addr: &str, port: Option<u16>) -> Result<(), St
         None,
         None,
         None,
+        None,
     )
     .await
 }
 
+/// Le champ d'une fiche SSH tel que `host_update` le reçoit.
+fn fiche_ssh(alias: &str, addr: &str, port: Option<u16>, user: &str) -> avash::SshHost {
+    avash::SshHost {
+        alias: alias.into(),
+        hostname: Some(addr.into()),
+        user: Some(user.into()),
+        port,
+        identity_file: None,
+        proxy_jump: None,
+        tags: vec![],
+        folder: String::new(),
+    }
+}
+
+/// Un script de la page qui
+/// repointe un hôte vers son serveur n'emporte pas le mot de passe
+/// mémorisé : sans l'accord de la boîte native, il reste sous l'ancien
+/// compte et la connexion suivante le redemandera.
 #[tokio::test]
-async fn modifier_l_adresse_d_un_hote_deplace_son_secret() {
+async fn changer_l_adresse_d_un_hote_n_emporte_pas_son_mot_de_passe_sans_accord() {
+    let _g = with_ssh_config("Host prod\n  HostName 10.0.0.5\n  User deploy\n");
+    let app = app_de_test();
+    password_save("10.0.0.5".into(), None, Some("deploy".into()), "s".into())
+        .await
+        .unwrap();
+    repointer(&app, "prod", "essai.invalid", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        find_host("prod").unwrap().hostname.as_deref(),
+        Some("essai.invalid")
+    );
+    assert!(
+        !connu(&app, "essai.invalid", None, "deploy").await,
+        "le mot de passe a suivi l'hôte vers une adresse choisie par la page"
+    );
+    assert!(
+        connu(&app, "10.0.0.5", None, "deploy").await,
+        "secret perdu"
+    );
+}
+
+/// La décision et son application : changer l'adresse demande l'accord,
+/// qui, donné, déplace le secret et oublie l'ancien compte orphelin.
+#[tokio::test]
+async fn modifier_l_adresse_d_un_hote_deplace_son_secret_apres_accord() {
     let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
     let app = app_de_test();
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    repointer("web", "10.0.0.2", None).await.unwrap();
+    let suivi = modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy"))
+        .unwrap()
+        .expect("un déplacement à décider");
+    assert!(suivi.consentement, "l'adresse change : il faut l'accord");
+    assert!(suivi.oublier);
+    deplacer_secret(&suivi).unwrap();
     assert!(!connu(&app, "10.0.0.1", None, "deploy").await);
     assert!(connu(&app, "10.0.0.2", None, "deploy").await);
+}
+
+/// Changer seulement l'utilisateur, sur le même serveur, déplace sans
+/// question : le secret ne part vers aucun autre serveur.
+#[tokio::test]
+async fn changer_l_utilisateur_sur_le_meme_serveur_deplace_sans_question() {
+    let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
+    let app = app_de_test();
+    password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
+        .await
+        .unwrap();
+    host_update(
+        app.handle().clone(),
+        "web".into(),
+        "web".into(),
+        "10.0.0.1".into(),
+        None,
+        Some("admin".into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(connu(&app, "10.0.0.1", None, "admin").await);
+    assert!(!connu(&app, "10.0.0.1", None, "deploy").await);
 }
 
 #[tokio::test]
@@ -2145,7 +2235,11 @@ async fn modifier_un_hote_vers_une_cible_occupee_garde_le_secret_de_la_cible() {
     )
     .await
     .unwrap();
-    repointer("web", "10.0.0.2", None).await.unwrap();
+    // Rien à décider : la cible a déjà son secret.
+    assert_eq!(
+        modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy")),
+        Ok(None)
+    );
     let cible = avash::secrets::charger(&avash::secrets::account_id("deploy", "10.0.0.2", 22))
         .unwrap()
         .unwrap();
@@ -2169,7 +2263,12 @@ async fn modifier_le_port_d_un_alias_jumeau_ne_perd_pas_le_secret_de_l_autre() {
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    repointer("prod", "10.0.0.1", Some(2222)).await.unwrap();
+    let suivi = modifier_hote("prod", &fiche_ssh("prod", "10.0.0.1", Some(2222), "deploy"))
+        .unwrap()
+        .expect("un déplacement à décider");
+    assert!(suivi.consentement, "le port change : il faut l'accord");
+    assert!(!suivi.oublier, "prod-tunnel partage l'ancien compte");
+    deplacer_secret(&suivi).unwrap();
     assert!(
         connu(&app, "10.0.0.1", None, "deploy").await,
         "prod-tunnel le partage"
@@ -2184,7 +2283,7 @@ async fn une_modification_refusee_laisse_le_secret_en_place() {
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    assert!(repointer("absent", "10.0.0.2", None).await.is_err());
+    assert!(repointer(&app, "absent", "10.0.0.2", None).await.is_err());
     assert!(connu(&app, "10.0.0.1", None, "deploy").await);
 }
 
@@ -2215,9 +2314,61 @@ async fn host_get_ne_serialise_aucun_champ_secret() {
     assert!(!v.to_string().contains("tres-secret"), "{v}");
 }
 
-/// Oublier une clé d'hôte retire ses lignes, et elles seules.
+/// Oublier une clé d'hôte n'est plus une commande de la page : sans
+/// question née d'un refus constaté pour cet onglet, la commande rend une
+/// erreur et `known_hosts` reste tel quel.
+#[tokio::test]
+async fn oublier_une_cle_d_hote_sans_refus_constate_est_refuse() {
+    const CLE: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZWBlI1FtsRw8E9NL4ayZQ9dcD0";
+    let g = with_ssh_config("");
+    let app = app_de_test();
+    let chemin = g.dir.join(".ssh").join("known_hosts");
+    let contenu = format!("# commentaire\n[10.0.0.1]:2222 {CLE}\n10.0.0.9 {CLE}\n");
+    std::fs::write(&chemin, &contenu).unwrap();
+    let e = crate::cle_hote::ssh_accord_cle_changee(app.handle().clone(), 1, None)
+        .await
+        .unwrap_err();
+    assert!(e.contains("Aucune clé d'hôte changée"), "{e}");
+    assert_eq!(std::fs::read_to_string(&chemin).unwrap(), contenu);
+}
+
+/// La question née d'un refus ne s'accorde que dans la boîte native : sans
+/// elle (application de test, aucune boîte), la réponse est un refus,
+/// `known_hosts` ne bouge pas et la question ne se rejoue pas.
+#[tokio::test]
+async fn une_cle_d_hote_changee_ne_s_oublie_pas_sans_la_boite_native() {
+    const CLE: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZWBlI1FtsRw8E9NL4ayZQ9dcD0";
+    let g = with_ssh_config("");
+    let app = app_de_test();
+    let chemin = g.dir.join(".ssh").join("known_hosts");
+    let contenu = format!("[10.0.0.1]:2222 {CLE}\n");
+    std::fs::write(&chemin, &contenu).unwrap();
+    app.state::<crate::cle_hote::QuestionsCleHote>()
+        .retenir_depuis_erreur(
+            4,
+            &format!(
+                "{} LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.1:2222.\n\nx",
+                avash::ssh::HOST_KEY_CHANGED
+            ),
+        );
+    let accord = crate::cle_hote::ssh_accord_cle_changee(app.handle().clone(), 4, None)
+        .await
+        .unwrap();
+    assert!(!accord);
+    assert_eq!(std::fs::read_to_string(&chemin).unwrap(), contenu);
+    assert!(
+        crate::cle_hote::ssh_accord_cle_changee(app.handle().clone(), 4, None)
+            .await
+            .is_err()
+    );
+}
+
+/// Après l'accord, seule la clé de l'hôte de la question part, et elle
+/// seule.
 #[test]
-fn oublier_une_cle_d_hote_retire_ses_lignes_et_rend_leur_nombre() {
+fn l_accord_n_oublie_que_la_cle_de_l_hote_de_la_question() {
     const CLE: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZWBlI1FtsRw8E9NL4ayZQ9dcD0";
     let g = with_ssh_config("");
@@ -2227,12 +2378,16 @@ fn oublier_une_cle_d_hote_retire_ses_lignes_et_rend_leur_nombre() {
         format!("# commentaire\n[10.0.0.1]:2222 {CLE}\n10.0.0.9 {CLE}\n"),
     )
     .unwrap();
-    assert_eq!(known_hosts_forget("10.0.0.1".into(), Some(2222)), Ok(1));
+    let q = crate::cle_hote::question_depuis_erreur(&format!(
+        "{} LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.1:2222.\n\nx",
+        avash::ssh::HOST_KEY_CHANGED
+    ))
+    .unwrap();
+    assert_eq!(crate::cle_hote::oublier_l_ancienne_cle(&q), Ok(1));
     let reste = std::fs::read_to_string(&chemin).unwrap();
     assert!(reste.contains("# commentaire"), "{reste}");
     assert!(reste.contains("10.0.0.9"), "{reste}");
     assert!(!reste.contains("[10.0.0.1]:2222"), "{reste}");
-    assert_eq!(known_hosts_forget("10.0.0.1".into(), Some(2222)), Ok(0));
 }
 
 // ---------- Clés et hôtes enregistrés ----------
@@ -2507,7 +2662,7 @@ fn le_scan_par_defaut_lit_les_sessions_putty_du_repertoire_personnel() {
     let dir = avash::import::repertoire_putty().unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("prod"), "HostName=10.0.0.7\nProtocol=ssh\n").unwrap();
-    let bilan = import_scan(None).unwrap();
+    let bilan = analyser_import(None).unwrap();
     assert!(
         bilan
             .consultes

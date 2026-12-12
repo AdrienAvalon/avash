@@ -101,8 +101,10 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   utilisateur, jamais le mot de passe, redemandé à la réouverture) ; proposé,
   jamais imposé.
 - **Un diagnostic à joindre à un ticket** : « Exporter un diagnostic… » dans
-  la palette écrit versions, système, configuration en nombre et journaux des
-  bureaux distants ; jamais un mot de passe ni un nom d'hôte.
+  la palette écrit versions, système, configuration en nombre et dernières
+  lignes des journaux (application, bureaux distants) ; jamais un mot de
+  passe, ni un alias ou une adresse recopiés de `~/.ssh/config`. Les lignes de
+  journal peuvent citer l'adresse d'un serveur : relisez avant de publier.
 
 ## Sécurité en pratique
 
@@ -117,7 +119,12 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   `ssh` le lit : lignes hachées, motifs (`*.exemple.fr`), casse indifférente,
   marqueurs `@revoked` et `@cert-authority`, et fichier commun
   `/etc/ssh/ssh_known_hosts`. Un hôte derrière un `ProxyCommand` est refusé
-  plutôt que joint en direct. Même règle pour le serveur RDP,
+  plutôt que joint en direct. Oublier l'ancienne clé se décide dans une boîte
+  du système, qui montre l'empreinte présentée ; la connexion suivante
+  l'apprend alors comme un premier contact. Les autres décisions qui exposent
+  un secret (reprendre un mot de passe mémorisé quand l'adresse d'une fiche
+  change, prêter l'agent SSH pour une copie directe) se prennent aussi dans
+  une boîte du système. Même règle pour le serveur RDP,
   **avant** que CredSSP ne transmette le moindre identifiant. NLA est exigé :
   le repli vers TLS seul n'est proposé qu'après l'échec de NLA et n'a lieu que
   sur votre accord explicite, retenu pour ce bureau s'il est enregistré (pour

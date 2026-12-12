@@ -26,7 +26,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn() }));
 // askPassword ouvre une vraie modale qui, sous jsdom, ne se résout jamais
 // seule : on la mocke. Les autres exports de ./dialogues doivent rester définis
 // car main.ts et ses dépendances les importent au chargement du module.

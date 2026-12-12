@@ -107,6 +107,15 @@ export function isHostKeyChanged(errorMessage: string): boolean {
   return errorMessage.includes("[AVASH_HOST_KEY_CHANGED]");
 }
 
+/** L'échec d'une ouverture, avec le numéro de l'onglet qui l'a tentée : la
+ *  question d'une clé d'hôte changée est retenue côté natif pour cet onglet
+ *  (`ssh_accord_cle_changee`), même une fois l'onglet refermé. */
+export class EchecOuverture extends Error {
+  constructor(message: string, readonly onglet: number) {
+    super(message);
+  }
+}
+
 /** L'echec de connexion tient-il seulement a un mot de passe manquant ? */
 export function isPasswordRequired(errorMessage: string): boolean {
   return errorMessage.includes(PASSWORD_REQUIRED);
