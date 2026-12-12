@@ -133,6 +133,10 @@ vnc-rs = { path = "vendor/vnc-rs" }
 # (dechunkify) : sans borne, un serveur hostile ferait grossir le tampon
 # jusqu'à l'OOM du sidecar. Voir vendor/README.md.
 ironrdp-svc = { path = "vendor/ironrdp-svc" }
+# Porté pour borner le réassemblage d'un message de canal dynamique
+# (DATA_FIRST) : sans borne, son champ Length ferait grossir le tampon jusqu'à
+# 4 Gio par canal. Voir vendor/README.md.
+ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
 
 [target.'cfg(windows)'.dependencies]
 # Espace libre du volume partagé (redirection de lecteur).

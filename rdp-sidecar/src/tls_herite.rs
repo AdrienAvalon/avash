@@ -244,10 +244,23 @@ mod tests {
         assert!(coupure_de_la_pile_systeme(&erreur), "{erreur:?}");
     }
 
+    /// Un test qui ne peut pas se jouer sur cette pile TLS le dit, et échoue
+    /// si la chaîne exige qu'il se joue (`AVASH_EXIGER_TLS_1_0`, à poser par
+    /// les jobs dont la pile sert encore TLS 1.0) : un test vert sans rien
+    /// avoir éprouvé ne prouve rien.
+    fn test_non_joue(raison: &str) {
+        assert!(
+            std::env::var_os("AVASH_EXIGER_TLS_1_0").is_none(),
+            "{raison}, alors que AVASH_EXIGER_TLS_1_0 est posée : test non joué"
+        );
+        eprintln!("TEST NON JOUÉ : {raison}");
+    }
+
     /// Le consentement aux suites héritées ne vaut pas pour TLS 1.0. Sous
     /// Linux, l'OpenSSL embarqué refuse déjà TLS 1.0 des deux côtés : la sonde
     /// le constate et le test s'arrête là en le disant. Il mord sous Windows
-    /// (SChannel) et macOS (Secure Transport).
+    /// (SChannel) et macOS (Secure Transport), où la chaîne pose
+    /// `AVASH_EXIGER_TLS_1_0` pour qu'un saut ne passe pas pour une réussite.
     #[test]
     fn le_chemin_herite_refuse_un_serveur_limite_a_tls_1_0() {
         // rcgen initialise aws-lc et native-tls l'OpenSSL embarqué, deux
@@ -270,7 +283,7 @@ mod tests {
             cle.cert.pem().as_bytes(),
             cle.signing_key.serialize_pem().as_bytes(),
         ) else {
-            eprintln!("pile TLS du système ne sait pas importer ce format d'identité : test sans objet ici");
+            test_non_joue("la pile TLS du système ne sait pas importer ce format d'identité");
             return;
         };
         let Ok(accepteur) = native_tls::TlsAcceptor::builder(identite)
@@ -278,7 +291,7 @@ mod tests {
             .max_protocol_version(Some(native_tls::Protocol::Tlsv10))
             .build()
         else {
-            eprintln!("pile TLS du système sans TLS 1.0 côté serveur : test sans objet ici");
+            test_non_joue("la pile TLS du système ne sert pas TLS 1.0");
             return;
         };
         let accepteur = tokio_native_tls::TlsAcceptor::from(accepteur);
@@ -302,8 +315,8 @@ mod tests {
         );
         let tcp = TcpStream::connect(adresse).await.unwrap();
         if sonde.connect("127.0.0.1", tcp).await.is_err() {
-            eprintln!("la pile TLS du système refuse elle-même TLS 1.0 : test sans objet ici");
             serveur.abort();
+            test_non_joue("la pile TLS du système refuse elle-même TLS 1.0");
             return;
         }
         let tcp = TcpStream::connect(adresse).await.unwrap();

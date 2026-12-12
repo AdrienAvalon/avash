@@ -1,6 +1,6 @@
 # Correctifs portés sur IronRDP et vnc-rs
 
-Sept crates sont copiés ici (six d'IronRDP, plus vnc-rs), chacun avec quelques changements ciblés, décrits section par section.
+Huit crates sont copiés ici (sept d'IronRDP, plus vnc-rs), chacun avec quelques changements ciblés, décrits section par section.
 
 Une retouche mécanique s'y ajoute, sans rapport avec les défauts : les
 `#[expect(lint)]` deviennent `#[allow(lint)]`. Hors de leur espace de travail
@@ -85,6 +85,24 @@ Corrigé en deux endroits, la garde elle-même et le rejet en amont dans le
 traitement des mises à jour, parce que la largeur est parfois calculée avant
 d'atteindre la garde.
 
+### Des fragments de chemin rapide sans fin
+
+Dans `src/fast_path.rs` (`CompleteData`). Une mise à jour de chemin rapide
+peut arriver en fragments (`First`, `Next`…, `Last`) : chaque `Next`
+s'ajoutait au tampon sans borne tant qu'aucun `Last` n'arrivait, et la mémoire
+croissait au débit du lien. Le cumul est désormais refusé au-delà de
+`CUMUL_FRAGMENTS_MAX`, le `MaxRequestSize` de 8 Mio qu'Avash annonce
+(`ironrdp-connector`, `connection_activation.rs`), par une erreur de session
+nommée, tampon relâché. Tests `tests_fragments`.
+
+### Une trame du canal graphique rognée à droite partait en biais
+
+Dans `src/image.rs`, `peindre_rgba` (ajout d'Avash, qui reporte une trame du
+canal graphique dans l'image). Une trame qui déborde à droite est rognée ; la
+largeur rognée servait aussi de pas de lecture dans la source, rangée à la
+largeur d'origine, et l'image glissait dès la deuxième ligne. Le pas de la
+source reste celui d'origine (test `une_trame_rognee_a_droite_garde_ses_lignes_alignees`).
+
 ## Deux paniques de plus sur le chemin graphique
 
 Le fuzzing par mutation montre qu'un flux corrompu peut arrêter le processus
@@ -133,6 +151,11 @@ Exemple de charge :
 
     RedirFlags = 0x0001c016
     LoadBalanceInfo (25 o) = "Cookie: msts=1234567890\r\n"
+
+La reconnaissance du type, `charge_de_redirection`, ne rend la charge qu'au-delà
+de ces huit octets : un PDU de type 0x0A plus court est un PDU illisible,
+ignoré, et non une découpe hors bornes qui ferait paniquer la session (test
+`une_redirection_tronquee_ne_panique_pas`).
 
 Avash suit la demande : reconnexion avec le jeton de routage, puis échange
 RDSTLS avec les identifiants à usage unique, seul mécanisme que ces
@@ -365,7 +388,8 @@ l'historique, un jeton Match de distance 1, puis un long préfixe de longueur,
 n = 34) faisait écrire à `read_with_offset` ~2³⁵ octets (32 Gio) dans le tampon
 de sortie. Le `catch_unwind` du sidecar (`egfx.rs`) ne protège pas : la
 croissance du `Vec` finit en échec d'allocation (abort) ou en OOM-kill, pas en
-panique, et emporte **toutes** les sessions RDP du sidecar. Le compresseur du
+panique, et emporte le processus RDP, donc la session (un processus par
+session), et peut peser sur tout le poste. Le compresseur du
 même dossier plafonne pourtant à `MAX_MATCH_LENGTH = 65535`, et FreeRDP refuse
 au-delà de son `OutputBuffer[65536]` par segment.
 
@@ -560,6 +584,39 @@ complet raisonnable qui passe, et la valeur du plafond.
 Défaut d'IronRDP, pas propre à Avash : dès qu'une version publiée borne le
 réassemblage, supprimer ce répertoire et sa ligne `[patch.crates-io]` (et son
 chemin dans `fuzz/rdp/Cargo.toml`).
+
+## `ironrdp-dvc` : le réassemblage d'un message de canal dynamique était illimité
+
+Copie d'`ironrdp-dvc` 0.8.0 avec **un seul changement**, dans
+`src/complete_data.rs`. `diff -r` avec la version de crates.io ne doit signaler
+que ce fichier, la retouche mécanique des `#[expect]` (`src/lib.rs`,
+`src/pdu.rs`), le manifeste (`test = false` retiré du `[lib]`) et un
+`rustfmt.toml` au style d'IronRDP.
+
+### Le défaut
+
+Un message de canal dynamique trop long pour un PDU arrive en un `DATA_FIRST`,
+dont le champ `Length` (un `u32`) annonce la taille totale, puis en `DATA`
+successifs. `CompleteData` ajoutait chaque `DATA` au tampon tant que le cumul
+restait sous ce `Length`, sans autre borne : un serveur annonçait 4 Gio puis
+envoyait des `DATA` sans fin, et la mémoire du processus suivait. Le plafond de
+16 Mio d'`ironrdp-svc` ne borne qu'un PDU du canal statique `drdynvc`, pas le
+message dynamique reconstitué au-dessus. Le canal d'affichage
+(`Microsoft::Windows::RDS::DisplayControl`) est toujours ouvert : aucun accord
+n'est nécessaire pour l'atteindre.
+
+### Le correctif
+
+`process_data_first_pdu` refuse un `Length` au-delà de `MESSAGE_MAX` (16 Mio,
+comme le canal statique) avant d'accumuler quoi que ce soit, tampon vidé, par
+une erreur de champ invalide qui ferme la session. Deux tests
+(`tests_reassemblage`) : un `DATA_FIRST` de 1 Gio refusé sans accumuler les
+`DATA` qui suivent, un message fragmenté ordinaire reconstitué.
+
+### À retirer quand l'amont corrigera
+
+Dès qu'une version publiée borne ce réassemblage, supprimer ce répertoire, sa
+ligne `[patch.crates-io]` et son chemin dans `fuzz/rdp/Cargo.toml`.
 
 ## `ironrdp-graphics` : une composante hostile faisait déborder la conversion de couleurs
 

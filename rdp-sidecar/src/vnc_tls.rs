@@ -84,6 +84,15 @@ pub(crate) fn monteur(hote: &str, port: u16) -> vnc::TlsUpgrader<MaybeTls> {
     })
 }
 
+/// La clé d'un serveur VNC dans `rdp_known_hosts` : `vnc:<hôte>:<port>`.
+///
+/// Une seule construction, pour l'écriture de l'épingle comme pour sa lecture
+/// (`vnc::exige_tls_pour`) : si les deux divergeaient, un serveur épinglé ne
+/// serait plus retrouvé et redeviendrait joignable en clair, en silence.
+pub(crate) fn cle_vnc(hote: &str, port: u16) -> String {
+    format!("vnc:{hote}:{port}")
+}
+
 /// Monte TLS sur `tcp`, puis applique le TOFU sur la clé publique du serveur.
 async fn monter(
     tcp: TcpStream,
@@ -104,7 +113,7 @@ async fn monter(
         }
     };
     let presentee = empreinte(&server_public_key(&cert)?);
-    let cle = format!("vnc:{hote}:{port}");
+    let cle = cle_vnc(hote, port);
     // Un fichier de confiance illisible (droits, ou UTF-8 invalide) est un refus
     // explicite, pas un « premier contact » : voir `empreinte_memorisee`.
     let memorisee =
@@ -253,7 +262,48 @@ mod tests {
     /// sur la même adresse ne partagent pas leur empreinte.
     #[test]
     fn la_cle_d_epinglage_distingue_le_vnc() {
-        assert_eq!(format!("vnc:{}:{}", "h", 5901), "vnc:h:5901");
-        assert_ne!(format!("vnc:{}:{}", "h", 3389), format!("{}:{}", "h", 3389));
+        assert_eq!(cle_vnc("h", 5901), "vnc:h:5901");
+        assert_ne!(cle_vnc("h", 3389), format!("{}:{}", "h", 3389));
+    }
+
+    /// Le lien entre l'épingle écrite par le montage TLS et l'exigence de TLS
+    /// des connexions suivantes : sans épingle, rien n'est exigé ; après un
+    /// premier contact VeNCrypt, TLS l'est ; un fichier de confiance illisible
+    /// est un refus, jamais un « rien d'épinglé ».
+    #[test]
+    fn une_epingle_vnc_ecrite_exige_tls_ensuite() {
+        let bac = crate::empreintes::BacAvashHome::poser("vnc-exige-tls");
+        runtime().block_on(async {
+            let ecoute = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+            let port = ecoute.local_addr().unwrap().port();
+            let a = crate::args::parse_args_de(
+                &[
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port.to_string(),
+                    "-u",
+                    "essai",
+                    "--vnc",
+                ],
+                "",
+            )
+            .unwrap();
+            assert!(!crate::vnc::exige_tls_pour(&a).unwrap(), "rien d'épinglé");
+
+            let serveur = accueillir(&ecoute, serveur_tls());
+            let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            monter(tcp, "127.0.0.1", port)
+                .await
+                .expect("premier contact");
+            serveur.await.unwrap();
+            assert!(
+                crate::vnc::exige_tls_pour(&a).unwrap(),
+                "épinglé : TLS exigé"
+            );
+
+            std::fs::write(bac.fichier_de_confiance(), [0xff, 0xfe, 0x00]).unwrap();
+            assert!(crate::vnc::exige_tls_pour(&a).is_err(), "illisible : refus");
+        });
     }
 }
