@@ -127,10 +127,10 @@ modules:
     sources:
       - type: git
         url: https://github.com/AdrienAvalon/avash.git
-        tag: v0.21.2
+        tag: v0.21.3
         # Le commit du tag, posé à la publication (RELEASE.md, section 8) ;
         # entre guillemets, sinon YAML peut le lire comme un nombre.
-        commit: "35c21de96fe940f2347780f47f3a703895339e42"
+        commit: "56c1ca87e6a5a9ee7eaada2a97fc06b3b3439fb8"
       - cargo-sources.json
       - cargo-sources-rdp.json
       - node-sources.json
