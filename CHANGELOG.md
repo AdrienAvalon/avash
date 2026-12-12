@@ -16,6 +16,16 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   sous clé éphémère, et la phrase se définit dans Paramètres › Journal des
   sessions. Une phrase déjà définie reste demandée au lancement.
 
+### Sécurité
+
+- **SFTP : « Aller ici dans le terminal » ne tape plus un nom de dossier
+  piégé.** L'action tapait `cd` suivi du chemin dans le terminal. Un dossier
+  dont le nom porte un caractère de contrôle (Ctrl+C, retour chariot), créé
+  par un autre utilisateur du serveur, faisait exécuter la suite du nom comme
+  une commande. Un tel chemin n'est plus tapé, et le panneau le signale ;
+  vers un hôte Windows, un chemin à métacaractère du shell est refusé de
+  même.
+
 ## [0.21.3] - 2026-12-11
 
 ### Corrigé

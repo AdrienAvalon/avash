@@ -535,6 +535,25 @@ export function shellQuote(path: string): string {
   return "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
+/** Caractères de contrôle C0, DEL et C1. Tapés dans un terminal, ce sont des
+ *  touches (Ctrl+C, Entrée, Échap…), pas du texte. */
+const CONTROLES = /[\u0000-\u001f\u007f-\u009f]/;
+/** Ce qu'un shell Windows (cmd.exe, PowerShell) interprète même derrière une
+ *  apostrophe, qui n'y cite rien ou pas de la même façon. */
+const META_WINDOWS = /[&|<>^%!"'`$();]/;
+
+/** La ligne que « Aller ici dans le terminal » tape dans le PTY, ou `null`
+ *  si le chemin ne peut pas y être tapé sans risque. Le chemin vient du
+ *  serveur : un nom de dossier créé par un tiers peut porter un Ctrl+C suivi
+ *  d'une commande et d'un retour chariot, que la discipline de ligne
+ *  exécuterait comme des frappes, apostrophes ou non. `windows` : le système
+ *  distant est Windows, où l'apostrophe ne protège pas. */
+export function commandeCd(chemin: string, windows: boolean): string | null {
+  if (CONTROLES.test(chemin)) return null;
+  if (windows && META_WINDOWS.test(chemin)) return null;
+  return `cd ${shellQuote(chemin)}\r`;
+}
+
 /** Refuse les noms qui sortiraient du dossier ou seraient invalides. */
 export function validFileName(name: string): boolean {
   return name.length > 0 && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\0");

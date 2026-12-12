@@ -5,8 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { messageSftp } from "./erreurs-connexion";
 import { ic, fileIconName } from "./icons";
-import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, shellQuote, validFileName, type SftpEntry } from "./filters";
-import { $, type Session, state, ciblesDeCopie } from "./etat";
+import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, commandeCd, validFileName, type SftpEntry } from "./filters";
+import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
 import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
@@ -655,7 +655,12 @@ $("sftp-context").addEventListener("click", (e) => {
   else if (act === "copy-to" && entry) sftpOuvrirCopie(entry, path);
   else if (act === "cd") {
     const target = entry?.is_dir ? full : path;
-    s.ecrire(`cd ${shellQuote(target)}\r`);
+    const ligne = commandeCd(target, osByHost.get(s.alias)?.id === "windows");
+    if (ligne === null) {
+      sftpStatus(t("sftp-cd-refuse"), "err");
+      return;
+    }
+    s.ecrire(ligne);
     s.term.focus();
   } else if (act === "copy") {
     // Le rejet de writeText (WebKitGTK : permission, contexte) se signale,
