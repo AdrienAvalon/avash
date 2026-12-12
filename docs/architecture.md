@@ -52,9 +52,15 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     `@cert-authority`), que russh n'applique pas ;
   - `sftp.rs` : client SFTP : téléchargement **en bandes parallèles**, envoi
     séquentiel pipeliné (les bandes montantes perdent en réseau local),
-    dossiers entiers, reprise par carte (`.part.reprise` : bandes complètes ;
-    `.envoi.reprise` : dernier point de contrôle vidé), annulation
-    coopérative, relais d'un serveur à un autre sans écrire sur la machine locale ;
+    dossiers entiers, partiel `.avash-part` exclusif et réservé, promu sans
+    remplacer, reprise par carte (`.avash-part.reprise` : bandes complètes,
+    serveur et chemin distant ; carte d'envoi : dernier point de contrôle
+    vidé, rangée dans les données locales d'Avash, `reprises-envoi/`, sous une
+    empreinte du serveur et des deux chemins, jamais dans l'arbre envoyé ;
+    marqueur `.avash-part` à côté d'un dossier en cours), règle de noms
+    du disque qui reçoit (`RegleDisque` : NTFS, APFS, sensible à la casse,
+    relais), annulation coopérative, relais d'un serveur à un autre sans
+    écrire sur la machine locale ;
   - `tunnel.rs` : tunnels SSH ;
   - `snippet.rs` : snippets ;
   - `journal_commandes.rs` : journal des commandes passées en SSH : masquage

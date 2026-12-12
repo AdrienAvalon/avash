@@ -229,7 +229,18 @@ répondent.
     `C:evil.dll` remplacerait tout le chemin, et `cur:x` ou `CON` viseraient un
     flux caché ou un périphérique. Un chemin de destination imposé obéit aux
     mêmes règles que le nom dérivé : absolu, et jamais un fichier déjà présent,
-    qui vaut un nom libre à côté.
+    qui vaut un nom libre à côté. Un téléchargement écrit dans un partiel
+    (`nom.avash-part`) créé en exclusif, réservé à lui seul pour sa durée, et
+    ne le promeut que sur un nom libre : deux téléchargements de même nom,
+    même lancés ensemble, reçoivent deux noms, et un fichier déjà présent
+    (le vôtre, ou un `.part` de navigateur) n'est ni tronqué ni remplacé. Une
+    carte de reprise ne vaut que pour son serveur et son chemin distant. Une
+    carte de reprise d'envoi est rangée dans les données locales d'Avash,
+    jamais dans le dossier envoyé, et une carte `*.envoi.reprise` qu'une
+    version précédente y aurait laissée n'est jamais téléversée. Deux
+    entrées d'un dossier que le disque local confond (casse sous Windows et
+    macOS, nom que NTFS refuse et qu'Avash transcrit) ne s'écrasent pas : une
+    seule arrive, les autres sont écartées et listées.
 - **L'agent SSH local, prêté à un serveur.** La copie directe d'un hôte à
   un autre (case à cocher dans « Copier vers un autre hôte… ») lance `scp`
   chez l'hôte source avec la redirection d'agent : pendant cette commande, et
@@ -242,7 +253,12 @@ répondent.
   « Prêter l'agent » l'accorde, pour cet hôte (« hôte:port ») et jusqu'à la
   fermeture d'Avash. Sans cet accord, le natif refuse la commande avant toute
   redirection, quoi que la page demande. Ne prêtez l'agent qu'à un hôte
-  source que vous administrez.
+  source que vous administrez. Le chemin d'arrivée ne passe par aucun shell
+  de l'hôte cible : un nom qui contient un caractère qu'un shell
+  interpréterait part en mode SFTP de scp (`scp -s`, sans shell chez la
+  cible), et un scp trop ancien pour ce mode (OpenSSH antérieur à 8.7) fait
+  refuser la copie directe plutôt que de laisser le scp historique repasser
+  le chemin au shell de la cible (CVE-2020-15778).
 - **Un autre compte sur votre machine.** Fichiers d'état, empreintes, clés
   générées et traces sont créés en 0600 dans un répertoire en 0700. Une clé
   générée et sa `.pub` (0644) naissent dans des fichiers neufs, sans jamais

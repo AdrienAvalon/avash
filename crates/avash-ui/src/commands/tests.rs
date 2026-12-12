@@ -184,13 +184,65 @@ pub(crate) fn ecouter(
 
 // ---------- local_target ----------
 
+/// `local_target` sans session : un nom est pris s'il existe. La réservation
+/// tombe aussitôt.
+fn cible_locale(remote: &str) -> Result<String, String> {
+    local_target(remote, etat_par_existence).map(|c| c.chemin().to_string_lossy().into_owned())
+}
+
+/// Tant qu'un téléchargement tient sa cible, un second de même nom reçoit
+/// `nom (2)`, même si rien n'existe encore sur le disque ; la cible se libère
+/// à la fin du premier.
+#[test]
+fn local_target_ne_rend_pas_une_cible_deja_reservee() {
+    let _g = with_ssh_config("");
+    let premiere = local_target("/srv/un/syslog", etat_par_existence).unwrap();
+    let seconde = local_target("/srv/deux/syslog", etat_par_existence).unwrap();
+    assert!(
+        premiere.chemin().ends_with("syslog"),
+        "{}",
+        premiere.chemin().display()
+    );
+    assert!(
+        seconde.chemin().ends_with("syslog (2)"),
+        "{}",
+        seconde.chemin().display()
+    );
+    let chemin = premiere.chemin().to_path_buf();
+    drop(premiere);
+    let troisieme = local_target("/srv/trois/syslog", etat_par_existence).unwrap();
+    assert_eq!(troisieme.chemin(), chemin, "la cible libérée resert");
+}
+
+/// Un dossier laissé par un téléchargement interrompu de la même source
+/// (`Reprendre`) est réutilisé, au lieu de glisser à `nom (2)` ; un dossier
+/// étranger (`Prise`) ne l'est pas.
+#[test]
+fn local_target_reprend_un_dossier_interrompu_de_la_meme_source() {
+    let _g = with_ssh_config("");
+    let dir = avash::sftp::default_local_dir();
+    std::fs::create_dir_all(dir.join("journaux")).unwrap();
+    let repris = local_target("/srv/journaux", |p| {
+        if p.ends_with("journaux") {
+            avash::sftp::EtatCible::Reprendre
+        } else {
+            etat_par_existence(p)
+        }
+    })
+    .unwrap();
+    assert_eq!(repris.chemin(), dir.join("journaux"));
+    drop(repris);
+    let autre = cible_locale("/srv/journaux").unwrap();
+    assert!(autre.ends_with("journaux (2)"), "{autre}");
+}
+
 #[test]
 fn local_target_derive_le_nom_du_fichier_distant() {
     // `with_ssh_config` pose `AVASH_HOME` sur un dossier vierge : la cible par
     // défaut n'existe pas, on garde donc le nom tel quel (déterministe, sans
     // dépendre du vrai dossier Téléchargements du poste).
     let _g = with_ssh_config("");
-    let got = local_target("/srv/data/rapport.md").unwrap();
+    let got = cible_locale("/srv/data/rapport.md").unwrap();
     assert!(
         got.ends_with("rapport.md"),
         "le nom distant doit etre conserve : {got}"
@@ -203,14 +255,14 @@ fn local_target_derive_le_nom_du_fichier_distant() {
 #[test]
 fn local_target_transcrit_un_nom_a_prefixe_de_lecteur() {
     let _g = with_ssh_config("");
-    let reference = local_target("/srv/rapport.md").unwrap();
+    let reference = cible_locale("/srv/rapport.md").unwrap();
     let dossier = std::path::Path::new(&reference).parent().unwrap();
     for (distant, attendu) in [
         ("/srv/C:x", "C%3Ax"),
         ("/srv/D:evil.dll", "D%3Aevil.dll"),
         ("/srv/CON", "%43ON"),
     ] {
-        let got = local_target(distant).unwrap_or_else(|e| panic!("{distant} : {e}"));
+        let got = cible_locale(distant).unwrap_or_else(|e| panic!("{distant} : {e}"));
         assert_eq!(got, dossier.join(attendu).to_string_lossy(), "{distant}");
     }
 }
@@ -219,7 +271,7 @@ fn local_target_transcrit_un_nom_a_prefixe_de_lecteur() {
 fn local_target_ne_garde_que_le_dernier_segment() {
     // Un remote contenant ../ ne doit pas remonter dans l'arborescence locale.
     let _g = with_ssh_config("");
-    let got = local_target("/srv/../../etc/passwd").unwrap();
+    let got = cible_locale("/srv/../../etc/passwd").unwrap();
     assert!(got.ends_with("passwd"), "{got}");
     assert!(!got.contains(".."), "traversee de chemin : {got}");
 }
@@ -234,7 +286,7 @@ fn local_target_ne_prend_pas_un_nom_deja_pris() {
     let pris = dir.join("backup.sql");
     std::fs::write(&pris, b"ancien").unwrap();
 
-    let got = local_target("/srv/backup.sql").unwrap();
+    let got = cible_locale("/srv/backup.sql").unwrap();
     let got = std::path::Path::new(&got);
     assert_ne!(got, pris, "la cible ne doit pas viser le fichier existant");
     assert!(
@@ -262,7 +314,7 @@ fn local_target_evite_aussi_un_dossier_homonyme() {
     let dir = avash::sftp::default_local_dir();
     std::fs::create_dir_all(dir.join("logs")).unwrap();
 
-    let got = local_target("/srv/logs").unwrap();
+    let got = cible_locale("/srv/logs").unwrap();
     let got = std::path::Path::new(&got);
     assert!(
         !got.exists(),
@@ -309,11 +361,10 @@ fn local_source_refuse_un_chemin_relatif_ou_absent() {
 
 #[test]
 fn local_target_refuse_un_chemin_sans_nom_de_fichier() {
-    // file_name() rend None : sans refus, la destination deviendrait le
-    // dossier lui-même.
-    for remote in ["/", "..", "/srv/.."] {
+    // Sans nom : sans refus, la destination deviendrait le dossier lui-même.
+    for remote in ["/", "..", "/srv/..", "/srv/.", "", "/srv/../"] {
         assert!(
-            local_target(remote).is_err(),
+            cible_locale(remote).is_err(),
             "{remote} devrait etre refuse"
         );
     }
@@ -1572,7 +1623,7 @@ async fn une_copie_directe_terminee_ne_reste_pas_annulable() {
     )
     .await
     .expect("la copie directe doit réussir");
-    assert_eq!(cible, "/tmp/f.txt");
+    assert_eq!(cible.cible, "/tmp/f.txt");
     assert!(
         !sftp_annuler(app.state::<TransfertsStore>(), 7),
         "le transfert terminé a été retiré du magasin"
@@ -1635,17 +1686,35 @@ fn un_chemin_designe_mais_disparu_reste_refuse() {
 
 /// `sftp_download` n'accepte aucun chemin local imposé par la page : un script
 /// de la webview pourrait sinon CRÉER un fichier au contenu choisi n'importe
-/// où (`~/.config/autostart/x.desktop`). Garde de contrat sur la signature,
-/// faute de pouvoir appeler la commande sans session SFTP.
+/// où (`~/.config/autostart/x.desktop`). Le comportement est éprouvé contre
+/// une vraie session (`tests_reseau::sftp_download_ecrit_toujours_sous_telechargements`) ;
+/// cette garde-ci tient la liste blanche de ses arguments : un argument de
+/// plus, quel que soit son nom, se décide en relisant cette promesse.
 #[test]
-fn sftp_download_ne_prend_plus_de_chemin_local_de_la_page() {
+fn sftp_download_ne_prend_que_des_arguments_connus() {
     let source = include_str!("sftp.rs");
-    let debut = source.find("pub async fn sftp_download(").unwrap();
+    let debut = source.find("pub async fn sftp_download<").unwrap();
+    let ouvrant = debut + source[debut..].find("(\n").unwrap();
     let fin = debut + source[debut..].find(") -> Result").unwrap();
-    let signature = &source[debut..fin];
-    assert!(
-        !signature.contains("local"),
-        "sftp_download ne doit prendre aucun chemin local : {signature}"
+    // Un argument par ligne (rustfmt) : son nom précède le premier « : ».
+    let noms: Vec<&str> = source[ouvrant + 1..fin]
+        .lines()
+        .filter_map(|l| l.split(':').next())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    assert_eq!(
+        noms,
+        [
+            "app",
+            "state",
+            "transferts",
+            "id",
+            "transfert",
+            "remote",
+            "is_dir"
+        ],
+        "arguments de sftp_download"
     );
 }
 
@@ -2729,4 +2798,163 @@ async fn le_journal_note_les_commandes_d_un_onglet_ssh_et_pas_d_une_console() {
         "{texte}"
     );
     assert!(!texte.contains("factice"));
+}
+
+// ---------- Copie directe : chemin cible et shell de l'hôte cible ----------
+
+/// Une source dont `executer` retient la commande scp et rend `rendu`.
+fn source_scp_qui_retient(
+    retenue: std::sync::Arc<Mutex<Vec<String>>>,
+    rendu: (String, u32),
+) -> SessionHandle {
+    let mut h = poignee_scp_annulable(1);
+    h.executer = std::sync::Arc::new(move |commande, _| {
+        retenue.lock().unwrap().push(commande);
+        let rendu = rendu.clone();
+        Box::pin(async move { Ok(rendu) })
+    });
+    h
+}
+
+/// Avec un scp historique (OpenSSH antérieur à 9.0), le chemin placé après
+/// `hôte:` est relu par le shell de l'hôte CIBLE. Un nom qui porte un
+/// caractère que ce shell interprète part donc en mode SFTP (`scp -s`), qui
+/// n'ouvre aucun shell chez la cible ; un nom sûr garde la commande d'avant.
+#[tokio::test]
+async fn une_copie_directe_d_un_nom_non_sur_ne_passe_par_aucun_shell_distant() {
+    for (nom, sftp_exige) in [
+        ("r`id>z`.txt", true),
+        ("$(id).txt", true),
+        ("a;b", true),
+        ("mon rapport.pdf", true),
+        ("x|y", true),
+        ("~racine", true),
+        ("rapport-2026_12.tar.gz", false),
+    ] {
+        let app = app_de_test();
+        let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
+        enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+        enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+        sftp_copier_vers(
+            app.handle().clone(),
+            app.state::<SessionStore>(),
+            app.state::<TransfertsStore>(),
+            1,
+            9,
+            format!("/srv/{nom}"),
+            false,
+            2,
+            "/tmp".into(),
+            true,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{nom} : {e}"));
+        let commande = retenue.lock().unwrap().pop().expect("une commande");
+        assert_eq!(
+            commande.starts_with("scp -s "),
+            sftp_exige,
+            "{nom} : {commande}"
+        );
+    }
+}
+
+/// Un scp trop ancien pour le mode SFTP (OpenSSH antérieur à 8.7) le dit, et
+/// le message renvoie vers la copie par le poste, au lieu d'un code opaque.
+#[tokio::test]
+async fn un_scp_sans_mode_sftp_est_explique() {
+    let app = app_de_test();
+    let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let source = source_scp_qui_retient(
+        retenue,
+        (
+            "unknown option -- s\nusage: scp [-346BCpqrTv] [-c cipher]".to_owned(),
+            1,
+        ),
+    );
+    enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+    enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+    let e = sftp_copier_vers(
+        app.handle().clone(),
+        app.state::<SessionStore>(),
+        app.state::<TransfertsStore>(),
+        1,
+        9,
+        "/srv/mon rapport.pdf".into(),
+        false,
+        2,
+        "/tmp".into(),
+        true,
+    )
+    .await
+    .expect_err("scp a échoué");
+    assert!(e.contains("-s") && e.contains("décoch"), "{e}");
+}
+
+/// Une cible en IPv6 littérale passe entre crochets : sans eux, scp couperait
+/// l'hôte au premier « : » (`2001` et le chemin `db8::7:/tmp/f.txt`) et la
+/// source, l'agent du poste prêté, pourrait joindre une autre machine.
+#[tokio::test]
+async fn une_copie_directe_vers_une_cible_ipv6_met_l_adresse_entre_crochets() {
+    for (adresse, attendu) in [
+        ("2001:db8::7", "'admin'@'[2001:db8::7]':'/tmp/f.txt'"),
+        ("[2001:db8::7]", "'admin'@'[2001:db8::7]':'/tmp/f.txt'"),
+        ("::1", "'admin'@'[::1]':'/tmp/f.txt'"),
+        (
+            "srv.essai.invalid",
+            "'admin'@'srv.essai.invalid':'/tmp/f.txt'",
+        ),
+    ] {
+        let app = app_de_test();
+        let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
+        enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+        let mut cible = poignee(1);
+        cible.cible = (adresse.into(), 22, "admin".into());
+        enregistrer_session(&app.state::<SessionStore>(), 2, cible).unwrap();
+        sftp_copier_vers(
+            app.handle().clone(),
+            app.state::<SessionStore>(),
+            app.state::<TransfertsStore>(),
+            1,
+            9,
+            "/srv/f.txt".into(),
+            false,
+            2,
+            "/tmp".into(),
+            true,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{adresse} : {e}"));
+        let commande = retenue.lock().unwrap().pop().expect("une commande");
+        assert!(commande.ends_with(attendu), "{adresse} : {commande}");
+    }
+    // Des crochets qui ne bordent pas toute l'adresse ne sont pas une adresse.
+    for adresse in ["a]b", "[2001:db8::7", "x[1]"] {
+        let app = app_de_test();
+        let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
+        enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+        let mut cible = poignee(1);
+        cible.cible = (adresse.into(), 22, "admin".into());
+        enregistrer_session(&app.state::<SessionStore>(), 2, cible).unwrap();
+        assert!(
+            sftp_copier_vers(
+                app.handle().clone(),
+                app.state::<SessionStore>(),
+                app.state::<TransfertsStore>(),
+                1,
+                9,
+                "/srv/f.txt".into(),
+                false,
+                2,
+                "/tmp".into(),
+                true,
+            )
+            .await
+            .is_err(),
+            "{adresse} accepté"
+        );
+        assert!(retenue.lock().unwrap().is_empty(), "{adresse} : scp lancé");
+    }
 }

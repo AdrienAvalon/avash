@@ -1225,6 +1225,20 @@ pub fn parent_de(chemin: &str) -> &str {
     chemin.rsplit_once('/').map_or("", |(a, _)| a)
 }
 
+/// La taille qu'annoncent `READDIR` et `STAT` pour un fichier de `/fs` : la
+/// vraie, sauf pour un nom qui contient « sans-taille » (aucune, comme
+/// `/proc` ou un serveur qui n'envoie pas l'attribut) ou « enorme »
+/// (`u64::MAX`, ce qu'un serveur hostile peut annoncer).
+fn taille_annoncee(chemin: &str, vraie: usize) -> Option<u64> {
+    if chemin.contains("sans-taille") {
+        None
+    } else if chemin.contains("enorme") {
+        Some(u64::MAX)
+    } else {
+        Some(vraie as u64)
+    }
+}
+
 /// Un fichier sous un dossier `lent` fait attendre chaque lecture et chaque
 /// écriture : le serveur traitant une requête après l'autre, le client a le
 /// temps d'en mettre d'autres en vol, que l'observation SFTP compte. Cinq
@@ -1280,6 +1294,11 @@ impl russh_sftp::server::Handler for TestSftpSession {
                 let existe = fs_lire(&filename).is_some();
                 if !existe && !pflags.contains(OpenFlags::CREATE) {
                     return Err(StatusCode::NoSuchFile);
+                }
+                // `O_EXCL`, comme OpenSSH : une création exclusive échoue sur
+                // un fichier déjà là.
+                if existe && pflags.contains(OpenFlags::CREATE | OpenFlags::EXCLUDE) {
+                    return Err(StatusCode::Failure);
                 }
                 if !existe || pflags.contains(OpenFlags::TRUNCATE) {
                     fs_poser(&filename, b"");
@@ -1431,6 +1450,9 @@ impl russh_sftp::server::Handler for TestSftpSession {
         handle: russh_sftp::protocol::SftpHandle,
     ) -> impl Future<Output = Result<Status, Self::Error>> + Send {
         let handle = nom_de_poignee(&handle);
+        // Un dossier refermé se relit en entier à sa prochaine ouverture,
+        // comme chez un vrai serveur (les poignées portent le chemin).
+        self.dossiers_lus.remove(&handle);
         async move {
             if let Some(chemin) = handle.strip_prefix("fs:") {
                 FS_DESCRIPTEURS
@@ -1616,7 +1638,7 @@ impl russh_sftp::server::Handler for TestSftpSession {
                             filename: c.rsplit('/').next().unwrap_or(c).to_owned(),
                             longname: String::new(),
                             attrs: FileAttributes {
-                                size: Some(contenu.len() as u64),
+                                size: taille_annoncee(c, contenu.len()),
                                 permissions: Some(0o100_644),
                                 // La même date que `stat` : un client qui la
                                 // prend ici valide la même carte de reprise.
@@ -1724,7 +1746,7 @@ impl russh_sftp::server::Handler for TestSftpSession {
                     return Ok(russh_sftp::protocol::Attrs {
                         id,
                         attrs: FileAttributes {
-                            size: Some(c.len() as u64),
+                            size: taille_annoncee(&path, c.len()),
                             permissions: Some(0o100_644),
                             mtime: Some(1_700_000_000),
                             ..Default::default()
