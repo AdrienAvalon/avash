@@ -6,8 +6,8 @@
 //! Le flux est un `MaybeTls`, en clair jusqu'à l'accord, chiffré ensuite, du
 //! même type avant et après pour que le client n'en sache rien. La CHAÎNE du
 //! certificat n'est pas jugée par une autorité (comme pour le RDP), mais la
-//! signature de la poignée de main l'est, sans quoi l'épinglage serait
-//! contournable, et le certificat est épinglé : sa clé publique est mémorisée
+//! signature de la poignée de main l'est (`tls_epingle`), sans quoi l'épinglage
+//! serait contournable, et le certificat est épinglé : sa clé publique est mémorisée
 //! au premier contact sous `vnc:<hôte>:<port>` dans le fichier des
 //! empreintes, et un changement refuse la connexion avant que le mot de passe
 //! ne parte.
@@ -20,7 +20,6 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio_rustls::rustls;
 
 /// Le flux du client VNC : TCP en clair, ou TLS par-dessus une fois VeNCrypt
 /// négocié. Un seul type, pour que le client porté garde le sien.
@@ -92,31 +91,17 @@ async fn monter(
     port: u16,
 ) -> anyhow::Result<tokio_rustls::client::TlsStream<TcpStream>> {
     use anyhow::Context as _;
-    let mut config = rustls::client::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(
-            std::sync::Arc::new(VerifieSignatureSansChaine::nouveau()),
-        )
-        .with_no_client_auth();
-    config.resumption = rustls::client::Resumption::disabled();
-    // Le nom du serveur ne sert qu'au SNI : une adresse IP passe aussi.
-    let nom = rustls::pki_types::ServerName::try_from(hote.to_owned())
-        .or_else(|_| rustls::pki_types::ServerName::try_from("vnc.invalid".to_owned()))
-        .context("nom de serveur TLS")?;
-    let flux = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
-        .connect(nom, tcp)
-        .await
-        .context("passage TLS (VeNCrypt)")?;
-    let der = flux
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|c| c.first())
-        .context("le serveur VeNCrypt n'a présenté aucun certificat")?
-        .to_vec();
-    let cert = {
-        use x509_cert::der::Decode as _;
-        x509_cert::Certificate::from_der(&der).context("certificat du serveur VNC illisible")?
+    // La signature de la poignée de main est vérifiée, la chaîne ne l'est pas
+    // (voir `tls_epingle`) : le VNC n'a pas de liaison de canal comme CredSSP,
+    // un certificat rejoué livrerait le mot de passe.
+    let (flux, cert) = match crate::tls_epingle::monter(tcp, hote).await {
+        Ok(monte) => monte,
+        Err(e) => {
+            if let Some(dit) = crate::tls_epingle::explication(&e) {
+                anyhow::bail!("{dit}");
+            }
+            return Err(anyhow::Error::new(e).context("passage TLS (VeNCrypt)"));
+        }
     };
     let presentee = empreinte(&server_public_key(&cert)?);
     let cle = format!("vnc:{hote}:{port}");
@@ -138,65 +123,13 @@ async fn monter(
     Ok(flux)
 }
 
-/// La CHAÎNE du certificat n'est pas jugée par une autorité : la confiance
-/// vient de l'épinglage TOFU fait après la poignée de main. Mais la SIGNATURE
-/// de `CertificateVerify` est vérifiée : elle seule prouve que le pair possède
-/// la clé privée. Sans elle, un interposeur rejouerait le certificat public
-/// d'un serveur connu et recevrait le mot de passe VNC (le VNC n'a pas de
-/// liaison de canal comme CredSSP).
-#[derive(Debug)]
-struct VerifieSignatureSansChaine {
-    algos: rustls::crypto::WebPkiSupportedAlgorithms,
-}
-
-impl VerifieSignatureSansChaine {
-    fn nouveau() -> Self {
-        Self {
-            algos: rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        }
-    }
-}
-
-impl rustls::client::danger::ServerCertVerifier for VerifieSignatureSansChaine {
-    fn verify_server_cert(
-        &self,
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &[rustls::pki_types::CertificateDer<'_>],
-        _: &rustls::pki_types::ServerName<'_>,
-        _: &[u8],
-        _: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        // La chaîne n'est pas jugée ici : c'est l'épinglage sur la clé publique
-        // (juger_certificat, après la poignée de main) qui décide de la confiance.
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algos)
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algos)
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.algos.supported_schemes()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::io::AsyncReadExt as _;
     use tokio::net::TcpListener;
+    use tokio_rustls::rustls;
 
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -322,45 +255,5 @@ mod tests {
     fn la_cle_d_epinglage_distingue_le_vnc() {
         assert_eq!(format!("vnc:{}:{}", "h", 5901), "vnc:h:5901");
         assert_ne!(format!("vnc:{}:{}", "h", 3389), format!("{}:{}", "h", 3389));
-    }
-
-    /// Certificat RSA-2048 auto-signé jetable (DER), produit par
-    /// `scripts/certificats-de-test.sh`. Sert à prouver que le vérificateur rejette une signature qui ne
-    /// correspond pas à sa clé publique.
-    const CERT_TEST_DER: &[u8] = include_bytes!("vnc_tls_cert_test.der");
-
-    /// L'épinglage porte sur la clé publique : sans vérification de la
-    /// signature de `CertificateVerify`, un interposeur rejouerait le
-    /// certificat public d'un serveur connu. Une signature bidon sur le
-    /// certificat de test DOIT être rejetée.
-    #[test]
-    fn une_signature_de_poignee_de_main_invalide_est_rejetee() {
-        use rustls::client::danger::ServerCertVerifier as _;
-        use rustls::internal::msgs::codec::{Codec as _, Reader};
-        let verif = VerifieSignatureSansChaine::nouveau();
-        let cert = rustls::pki_types::CertificateDer::from(CERT_TEST_DER);
-        // Signature RSA-PSS-SHA256 de 256 octets nuls : structurellement
-        // plausible, cryptographiquement fausse pour ce certificat. Construite
-        // par sa forme filaire (schéma u16 = 0x0804, longueur u16 = 256, puis
-        // la signature), le constructeur direct étant privé à rustls.
-        let mut filaire = vec![0x08u8, 0x04, 0x01, 0x00];
-        filaire.extend(std::iter::repeat_n(0u8, 256));
-        let bidon =
-            rustls::DigitallySignedStruct::read(&mut Reader::init(&filaire)).expect("DSS filaire");
-        assert!(
-            verif
-                .verify_tls13_signature(b"transcript", &cert, &bidon)
-                .is_err(),
-            "une signature TLS 1.3 invalide doit être refusée"
-        );
-        assert!(
-            verif
-                .verify_tls12_signature(b"transcript", &cert, &bidon)
-                .is_err(),
-            "une signature TLS 1.2 invalide doit être refusée"
-        );
-        // Et le vérificateur annonce bien des schémas (sinon rustls n'appelle
-        // jamais verify_tls*_signature, et la vérification serait morte).
-        assert!(!verif.supported_verify_schemes().is_empty());
     }
 }

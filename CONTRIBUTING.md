@@ -538,8 +538,9 @@ codec, la référence est FreeRDP (`libfreerdp/codec/`), pas IronRDP.
 ### Lire le flux RDP en clair
 
 RDP est chiffré dès la négociation : `tcpdump` et `tshark` ne montrent que du
-TLS. La pile TLS du processus honore `SSLKEYLOGFILE` : avec les clés, `tshark`
-nomme chaque PDU :
+TLS. Construit en profil de développement (`cd rdp-sidecar && cargo build
+--locked`), le processus honore `SSLKEYLOGFILE` ; un binaire publié l'ignore.
+Avec les clés, `tshark` nomme chaque PDU :
 
 ```bash
 scripts/tracer-rdp.sh 127.0.0.1 3390 essai 'essai-mot-de-passe' 15 --sans-nla

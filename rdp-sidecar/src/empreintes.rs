@@ -24,9 +24,11 @@ pub enum VerdictCert {
 
 /// Compare l'empreinte présentée à celle mémorisée pour cet hôte.
 ///
-/// Même modèle que le `known_hosts` de SSH. Sans cela, `ironrdp_tls::upgrade`
-/// accepte **n'importe quel** certificat (il installe `NoCertificateVerification`)
-/// et l'on enchaîne sur CredSSP/NLA, livrant les identifiants à qui se présente.
+/// Même modèle que le `known_hosts` de SSH. La chaîne du certificat n'est
+/// jugée par aucune autorité (`tls_epingle`) : sans ce verdict, **n'importe
+/// quel** certificat passerait, et l'on enchaînerait sur CredSSP/NLA, livrant
+/// les identifiants à qui se présente. Le verdict ne vaut que parce que la
+/// poignée de main a prouvé la possession de la clé privée.
 #[must_use]
 pub fn juger_certificat(memorisee: Option<&str>, presentee: &str) -> VerdictCert {
     match memorisee {
@@ -205,8 +207,8 @@ mod tests_certificat {
         assert_eq!(juger_certificat(Some("aa"), "aa"), VerdictCert::Connu);
     }
 
-    /// Sans ce verdict, `ironrdp_tls::upgrade` accepterait n'importe quel
-    /// certificat, puis CredSSP livrerait les identifiants.
+    /// Sans ce verdict, n'importe quel certificat serait accepté, puis
+    /// CredSSP livrerait les identifiants.
     #[test]
     fn une_empreinte_differente_est_un_changement() {
         assert_eq!(

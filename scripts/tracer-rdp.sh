@@ -3,7 +3,9 @@
 #
 # RDP est chiffré dès la négociation : tcpdump et tshark ne montrent que du TLS,
 # ce qui les rend inutiles pour comprendre un dialogue. Mais la pile TLS du
-# processus RDP honore `SSLKEYLOGFILE`. Avec les clés, tshark nomme chaque PDU :
+# processus RDP honore `SSLKEYLOGFILE` quand il est construit en profil de
+# développement (jamais dans un binaire publié). Avec les clés, tshark nomme
+# chaque PDU :
 #
 #   T.125  erectDomainRequest / attachUserConfirm / channelJoinConfirm 1003
 #   RDP    ServerData Encryption: None
@@ -30,8 +32,8 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ $# -ge 4 ] || { echo "usage : $0 <hôte> <port> <user> <mdp> [secondes]" >&2; exit 2; }
 HOTE="$1"; PORT="$2"; USER_="$3"; MDP="$4"; DUREE="${5:-20}"
 shift 5 2>/dev/null || shift $#   # ce qui reste part au processus RDP
-RDP="rdp-sidecar/target/release/avash-rdp"
-[ -x "$RDP" ] || { echo "construisez d'abord le processus RDP" >&2; exit 2; }
+RDP="rdp-sidecar/target/debug/avash-rdp"
+[ -x "$RDP" ] || { echo "construisez d'abord le processus RDP en profil de développement : (cd rdp-sidecar && cargo build --locked)" >&2; exit 2; }
 
 TRAVAIL="$(mktemp -d)"; chmod 700 "$TRAVAIL"
 nettoyer() { sudo pkill -f "tcpdump -i any -w $TRAVAIL" 2>/dev/null || true; rm -rf "$TRAVAIL"; }

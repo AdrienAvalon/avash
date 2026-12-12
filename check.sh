@@ -84,6 +84,9 @@ run "tests"              "$SIDECAR" cargo test --locked
 # tests. Le script compte ceux qui s'exécutent : les manifestes vendorisés
 # portent « test = false », et un `cargo test` réussirait sans rien lancer.
 run "correctifs portés"  "$SIDECAR" ./verifier-portes.sh
+# L'épinglage d'un bureau ne vaut que si la poignée de main TLS prouve la
+# possession de la clé : un seul montage TLS, qui vérifie la signature.
+run "TLS des bureaux : signature vérifiée" "$ROOT" ./scripts/tests/rdp-tls-signature-verifiee.sh
 run "format"             "$SIDECAR" cargo fmt --check
 run "clippy"             "$SIDECAR" cargo clippy --locked --all-targets -- -D warnings
 

@@ -28,7 +28,7 @@ use tokio::net::TcpStream;
 /// bien plus lourd que l'autre variante, et clippy le fait remarquer.
 pub enum Flux {
     /// rustls, la voie par défaut : TLS 1.2 et 1.3, suites AEAD seulement.
-    Moderne(Box<ironrdp_tls::TlsStream<TcpStream>>),
+    Moderne(Box<tokio_rustls::client::TlsStream<TcpStream>>),
     /// La pile du système, sur décision explicite de l'utilisateur.
     Herite(tokio_native_tls::TlsStream<TcpStream>),
     /// Pas de TLS du tout : la sécurité RDP standard (RC4), sur décision
