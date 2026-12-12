@@ -166,6 +166,17 @@ pub fn list_keys() -> Result<Vec<KeyEntry>> {
     Ok(out)
 }
 
+/// Noms de fichiers qu'OpenSSH lit dans `~/.ssh` : une clé ne les prend pas.
+const NOMS_RESERVES: [&str; 7] = [
+    "config",
+    "known_hosts",
+    "known_hosts.old",
+    "authorized_keys",
+    "authorized_keys2",
+    "environment",
+    "rc",
+];
+
 /// Génère une paire ed25519 dans `~/.ssh/<name>` + `<name>.pub`.
 ///
 /// Refuse d'écraser une clé existante : perdre une clé privée, c'est perdre
@@ -181,6 +192,18 @@ pub fn generate(name: &str, comment: &str) -> Result<KeyEntry> {
     // Prédicat partagé avec `sftp`, déjà durci pour Windows.
     if !crate::sftp::nom_d_entree_sur(name) {
         return Err(anyhow!("Nom de clé invalide : {name}"));
+    }
+    // Sur un profil neuf, une clé nommée comme un fichier qu'OpenSSH lit dans
+    // `~/.ssh` prendrait sa place : `config` deviendrait une clé privée que
+    // `ssh` refuse de lire, `known_hosts` recevrait les clés d'hôte apprises.
+    // Un nom en `.pub` se confondrait avec la moitié publique d'une autre clé.
+    if NOMS_RESERVES.iter().any(|r| name.eq_ignore_ascii_case(r))
+        || name.to_ascii_lowercase().ends_with(".pub")
+    {
+        return Err(anyhow!(
+            "« {name} » est le nom d'un fichier qu'OpenSSH lit dans ~/.ssh : choisissez \
+             un autre nom de clé."
+        ));
     }
     let dir = ssh_dir()?;
     let private = dir.join(name);
@@ -332,13 +355,19 @@ pub fn deploy_command(public_line: &str) -> Result<String> {
     // (sftp) et `shellQuote` (web). `grep -qxF '…'` et `printf '%s\n' '…'`
     // reçoivent la même chaîne réassemblée, donc l'idempotence tient.
     let citee = line.replace('\'', "'\\''");
+    // Comme `ssh-copy-id`, la dernière ligne est complétée d'un saut de ligne
+    // s'il lui manque : sinon la clé se colle au commentaire de la précédente
+    // et sshd ne la voit pas. `AVASH_AJOUTEE` ne part qu'après un second
+    // `grep` qui retrouve la ligne entière.
     Ok(format!(
         "set -e; \
          mkdir -p ~/.ssh && chmod 700 ~/.ssh; \
          touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys; \
          grep -qxF '{citee}' ~/.ssh/authorized_keys \
            && echo AVASH_DEJA_PRESENTE \
-           || {{ printf '%s\\n' '{citee}' >> ~/.ssh/authorized_keys && echo AVASH_AJOUTEE; }}"
+           || {{ if [ -n \"$(tail -c 1 ~/.ssh/authorized_keys)\" ]; then echo >> ~/.ssh/authorized_keys; fi; \
+                 printf '%s\\n' '{citee}' >> ~/.ssh/authorized_keys \
+                 && grep -qxF '{citee}' ~/.ssh/authorized_keys && echo AVASH_AJOUTEE; }}"
     ))
 }
 
@@ -917,5 +946,60 @@ mod tests {
             "la ligne doit être posée verbatim, apostrophe comprise : {ak:?}"
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Un `authorized_keys` distant sans saut de ligne final (édité à la main,
+    /// `echo -n`) : la clé ajoutée ne doit pas se coller au commentaire de la
+    /// dernière, et « installée » n'est dit que si la ligne est bien là.
+    #[cfg(unix)]
+    #[test]
+    fn deploy_command_complete_un_authorized_keys_sans_saut_de_ligne_final() {
+        let pub_line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINOEOL avash@test";
+        let cmd = deploy_command(pub_line).unwrap();
+        let home = std::env::temp_dir().join(format!(
+            "avash-deploy-eol-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/authorized_keys"), "ssh-rsa AAAA ancien").unwrap();
+        let sortie = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(interpret_deploy(&String::from_utf8_lossy(&sortie.stdout))
+            .unwrap()
+            .contains("installée"));
+        let ak = std::fs::read_to_string(home.join(".ssh/authorized_keys")).unwrap();
+        let lignes: Vec<&str> = ak.lines().collect();
+        assert_eq!(lignes, ["ssh-rsa AAAA ancien", pub_line], "{ak:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Sur un profil neuf, une clé nommée comme un fichier qu'OpenSSH lit
+    /// (`config`, `known_hosts`, `authorized_keys`…) prendrait sa place.
+    #[test]
+    fn generate_refuse_les_noms_de_fichiers_d_openssh() {
+        let _h = temp_home();
+        for nom in [
+            "config",
+            "Config",
+            "known_hosts",
+            "known_hosts.old",
+            "authorized_keys",
+            "authorized_keys2",
+            "environment",
+            "rc",
+            "id_ed25519.pub",
+        ] {
+            assert!(
+                generate(nom, "test").is_err(),
+                "devrait être refusé : {nom}"
+            );
+        }
+        assert!(!ssh_dir().unwrap().join("config").exists());
     }
 }

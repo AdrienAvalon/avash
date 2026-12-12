@@ -113,7 +113,11 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   connecter, et le mot de passe RDP part par l'entrée standard du processus RDP,
   invisible dans la liste des processus.
 - Clés d'hôte SSH vérifiées (TOFU), connexion refusée si la clé change, **y
-  compris quand seul l'algorithme diffère**. Même règle pour le serveur RDP,
+  compris quand seul l'algorithme diffère**. `~/.ssh/known_hosts` se lit comme
+  `ssh` le lit : lignes hachées, motifs (`*.exemple.fr`), casse indifférente,
+  marqueurs `@revoked` et `@cert-authority`, et fichier commun
+  `/etc/ssh/ssh_known_hosts`. Un hôte derrière un `ProxyCommand` est refusé
+  plutôt que joint en direct. Même règle pour le serveur RDP,
   **avant** que CredSSP ne transmette le moindre identifiant. NLA est exigé :
   le repli vers TLS seul n'est proposé qu'après l'échec de NLA et n'a lieu que
   sur votre accord explicite, retenu pour ce bureau s'il est enregistré (pour

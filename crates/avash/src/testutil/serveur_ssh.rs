@@ -304,7 +304,7 @@ impl russh::server::Handler for TestSshSession {
         }
         // « pam-seul » n'accepte QUE cette méthode, comme un serveur dont
         // PasswordAuthentication est désactivé.
-        if user != "pam-seul" && user != "pam-double" && user != "pam-otp" {
+        if !matches!(user, "pam-seul" | "pam-double" | "pam-otp" | "pam-multiple") {
             return Ok(Auth::reject());
         }
         let Some(mut r) = response else {
@@ -317,6 +317,11 @@ impl russh::server::Handler for TestSshSession {
                     ("Password: ".into(), false),
                     ("Password again: ".into(), false),
                 ],
+                // Plus d'invites masquées qu'un mot de passe n'en justifie :
+                // autant de copies du mot de passe que le serveur le voudrait.
+                "pam-multiple" => (0..40)
+                    .map(|i| (format!("Secret {i} : ").into(), false))
+                    .collect(),
                 _ => vec![("Password: ".into(), false)],
             };
             return Ok(Auth::Partial {
