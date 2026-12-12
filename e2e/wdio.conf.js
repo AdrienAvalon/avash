@@ -359,6 +359,12 @@ function lancerTauriDriver(env = ENV_APP) {
     stdio: [null, process.stdout, process.stderr],
     env,
   });
+  // Pilote introuvable (pas sur le PATH) : le dire, plutôt qu'une exception
+  // non gérée du lanceur.
+  tauriDriver.once("error", (e) => {
+    console.error(`e2e : tauri-driver ne se lance pas (${e.code ?? e}) ; est-il installé et sur le PATH ?`);
+    process.exit(1);
+  });
 }
 
 async function pilotePret() {
@@ -460,6 +466,10 @@ export const config = {
     seedSandbox(); // crée ~/.ssh + config (référence la clé cliente)
     if (LOCAL_SERVERS) {
       sshd = startSshd(); // génère cette clé dans ~/.ssh, démarre le sshd
+      // Le lanceur peut mourir avant onComplete (pilote introuvable, panne) :
+      // le sshd ne doit pas lui survivre, sans quoi il tient le port 2223 et
+      // refuse la clé du passage suivant.
+      if (sshd) process.once("exit", () => { try { sshd.kill(); } catch { /* déjà parti */ } });
       // Un sshd orphelin d'un passage précédent peut tenir le port 2223 : le
       // nôtre meurt alors sur le bind et l'orphelin refuse la nouvelle clé.
       // sshd n'écrit son fichier PID qu'après un bind réussi : son absence
