@@ -4,10 +4,10 @@
 import { describe, it, expect } from "vitest";
 import {
   aLancer, appliquerProgression, boutonAnnulerVisible, conclure, detailTransfert, effacableAuClic,
-  nouveauTransfert, pourcentage, PARALLELE, PARALLELE_TOTAL, type Transfert,
+  cleElements, messageCopie, nouveauTransfert, pourcentage, PARALLELE, PARALLELE_TOTAL, type Transfert,
 } from "./sftp-transferts";
 import { humanSize } from "./filters";
-import { langue, t } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 
 function transfert(id: number, champs: Partial<Transfert> = {}): Transfert {
   return { ...nouveauTransfert(id, "download", `f${id}`, null, () => Promise.resolve("ok")), ...champs };
@@ -172,5 +172,27 @@ describe("file des transferts : ce que la ligne affiche", () => {
         expect(boutonAnnulerVisible(etat, "copie", direct) && effacableAuClic(etat)).toBe(false);
       }
     }
+  });
+});
+
+describe("copie d'hôte à hôte : message de fin", () => {
+  it("une copie sans écart dit seulement où elle est allée", () => {
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [] }, false, "srv")).toBe(tTexte("sftp-copie-faite", { cible: "srv" }));
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [] }, true, "srv")).toBe(tTexte("sftp-copie-directe-faite"));
+  });
+
+  it("une copie de dossier qui a écarté des entrées les compte et nomme les cinq premières", () => {
+    const ecartes = ["a\\b", "c\\d", "e.avash-part", "f\\g", "h\\i", "j\\k", "l\\m"];
+    const m = messageCopie({ cible: "/tmp/d", ecartes }, false, "srv");
+    expect(m.startsWith(tTexte("sftp-copie-faite", { cible: "srv" }))).toBe(true);
+    expect(m).toContain(tTexte("sftp-copie-ecartes", { n: 7, noms: "a\\b, c\\d, e.avash-part, f\\g, h\\i, …" }));
+    expect(m).not.toContain("j\\k");
+  });
+});
+
+describe("nombre d'éléments d'un dossier : accord", () => {
+  it("le français met 0 et 1 au singulier, l'anglais seulement 1", () => {
+    expect([0, 1, 2, 12].map((n) => cleElements(n, "fr"))).toEqual(["sftp-element", "sftp-element", "sftp-elements", "sftp-elements"]);
+    expect([0, 1, 2].map((n) => cleElements(n, "en"))).toEqual(["sftp-elements", "sftp-element", "sftp-elements"]);
   });
 });

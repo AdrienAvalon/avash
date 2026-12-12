@@ -6,7 +6,7 @@
 
 import { humanSize } from "./filters";
 import { messageSftp } from "./erreurs-connexion";
-import { langue, t, tTexte } from "./i18n";
+import { langue, t, tTexte, type Langue } from "./i18n";
 
 export type EtatTransfert = "attente" | "en-cours" | "fini" | "erreur" | "annule";
 export type SorteTransfert = "download" | "upload" | "copie";
@@ -144,6 +144,44 @@ export function detailTransfert(x: Transfert): string {
   if (x.etat === "fini") return t("sftp-transfert-fini");
   if (x.etat === "annule") return t("sftp-transfert-annule");
   return x.message;
+}
+
+/** Un nom distant tel qu'on peut le montrer. Le nom vient du serveur : un
+ *  caractère de contrôle y devient visible (`\x0A`), et une marque de sens
+ *  d'écriture (U+202E…) est retirée, pour que `facture‮fdp.exe` ne se lise
+ *  pas `factureexe.pdf` et qu'un saut de ligne ne découpe pas une boîte de
+ *  confirmation. Pour l'affichage seulement : le nom envoyé au cœur reste le
+ *  vrai. */
+export function nomAffichable(nom: string): string {
+  return nom
+    .replace(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, "")
+    // eslint-disable-next-line no-control-regex -- on cherche justement les contrôles
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+}
+
+/** La clé du nombre d'éléments d'un dossier, accordée selon la langue : en
+ *  français, 0 et 1 sont au singulier (« 0 élément ») ; en anglais, seul 1
+ *  l'est (« 0 items », « 1 item »). */
+export function cleElements(n: number, l: Langue = langue()): "sftp-element" | "sftp-elements" {
+  const pluriel = l === "fr" ? n >= 2 : n !== 1;
+  return pluriel ? "sftp-elements" : "sftp-element";
+}
+
+/** Ce que le cœur rend d'une copie d'hôte à hôte : le chemin créé chez la
+ *  cible et les entrées d'un dossier qu'il n'a pas copiées. */
+export type CopieFaite = { cible: string; ecartes: string[] };
+
+/** Noms montrés au plus dans un message, les suivants résumés par « … ». */
+const NOMS_MONTRES = 5;
+
+/** Le message d'une copie réussie, dans la langue courante. Une copie de
+ *  dossier qui a écarté des entrées le dit, avec les premiers noms, pour que
+ *  rien ne manque en silence. */
+export function messageCopie(r: CopieFaite, direct: boolean, libelleCible: string): string {
+  const base = direct ? tTexte("sftp-copie-directe-faite") : tTexte("sftp-copie-faite", { cible: libelleCible });
+  if (r.ecartes.length === 0) return base;
+  const noms = r.ecartes.slice(0, NOMS_MONTRES).join(", ") + (r.ecartes.length > NOMS_MONTRES ? ", …" : "");
+  return `${base} ; ${tTexte("sftp-copie-ecartes", { n: r.ecartes.length, noms })}`;
 }
 
 /** Le bouton « Annuler » n'a de sens que si l'annulation peut aboutir.

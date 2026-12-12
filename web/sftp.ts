@@ -11,8 +11,9 @@ import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
 import {
-  aLancer, appliquerProgression, boutonAnnulerVisible, conclure, detailTransfert, effacableAuClic,
-  nouveauTransfert, pourcentage, type Progression, type SorteTransfert, type Transfert as TransfertDe,
+  aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic,
+  messageCopie, nomAffichable, nouveauTransfert, pourcentage, type CopieFaite, type Progression, type SorteTransfert,
+  type Transfert as TransfertDe,
 } from "./sftp-transferts";
 
 // ===== SFTP =====
@@ -74,12 +75,12 @@ function terminer(x: Transfert): void {
   // La liste du panneau reflète ce qui vient d'arriver ou de partir.
   if (sftpSession() === x.session && (x.kind === "upload" || x.kind === "copie") && x.etat === "fini") void sftpNavigate(x.session.sftpPath || ".");
   if (x.etat === "fini") {
-    sftpStatus(`✅ ${x.nom} : ${x.message}`, "ok");
+    sftpStatus(`✅ ${nomAffichable(x.nom)} : ${x.message}`, "ok");
     window.setTimeout(() => { if (x.etat === "fini") retirerTransfert(x); }, 8000);
   } else if (x.etat === "annule") {
-    sftpStatus(`${x.nom} : ${t("sftp-transfert-annule")}`, "");
+    sftpStatus(`${nomAffichable(x.nom)} : ${t("sftp-transfert-annule")}`, "");
   } else {
-    sftpStatus(`⚠️ ${x.nom} : ${x.message}`, "err");
+    sftpStatus(`⚠️ ${nomAffichable(x.nom)} : ${x.message}`, "err");
   }
   planifier();
 }
@@ -107,7 +108,7 @@ function creerLigne(x: Transfert): Ligne {
   el.setAttribute("role", "listitem");
   el.innerHTML = `<span class="nm"></span><button type="button" class="btn-mini" hidden></button><span class="det"></span><span class="barre"><span></span></span>`;
   const fleche = x.kind === "download" ? "⬇︎" : x.kind === "upload" ? "⬆︎" : "⇄";
-  el.querySelector(".nm")!.textContent = `${fleche} ${x.nom}`;
+  el.querySelector(".nm")!.textContent = `${fleche} ${nomAffichable(x.nom)}`;
   const bouton = el.querySelector("button") as HTMLButtonElement;
   bouton.addEventListener("click", (ev) => {
     // Le clic ne remonte pas à la ligne : une ligne en attente, passée
@@ -185,7 +186,7 @@ export async function annulerTransfert(x: Transfert): Promise<void> {
   let ok: boolean;
   try { ok = await invoke<boolean>("sftp_annuler", { transfert: x.id }); }
   catch { ok = false; }
-  if (!ok) sftpStatus(tTexte("sftp-annulation-impossible", { nom: x.nom }), "err");
+  if (!ok) sftpStatus(tTexte("sftp-annulation-impossible", { nom: nomAffichable(x.nom) }), "err");
 }
 
 /** Un événement de progression du cœur, rapporté à sa ligne et à elle seule. */
@@ -266,16 +267,18 @@ async function sftpNavigate(path: string) {
       // annoncé par son nom, pour que le clavier atteigne dossiers et fichiers.
       el.tabIndex = -1;
       el.setAttribute("role", "button");
-      el.setAttribute("aria-label", e.name);
+      // Le nom vient du serveur : montré neutralisé (`nomAffichable`).
+      const nom = nomAffichable(e.name);
+      el.setAttribute("aria-label", nom);
       el.firstChild!.appendChild(icone(fileIconName(e.name, e.is_dir)));
-      el.querySelector(".nm")!.textContent = e.name;
+      el.querySelector(".nm")!.textContent = nom;
       const date = shortDate(e.modified, maintenant, lang);
       const taille = e.is_dir ? "" : humanSize(e.size, lang);
       el.querySelector(".sz")!.textContent = e.is_dir ? date : taille;
       // Les gestes clavier sont rappelés dans l'infobulle, seul endroit où les découvrir.
       el.title = (e.is_dir
-        ? tTexte("sftp-titre-dossier", { nom: e.name, date: date || "?" })
-        : tTexte("sftp-titre-fichier", { nom: e.name, taille, date: date || "?" }))
+        ? tTexte("sftp-titre-dossier", { nom, date: date || "?" })
+        : tTexte("sftp-titre-fichier", { nom, taille, date: date || "?" }))
         + gestes;
       lot.appendChild(el);
     });
@@ -291,7 +294,7 @@ async function sftpNavigate(path: string) {
     if (premier) premier.tabIndex = 0;
     navClavier.focalisable = premier;
     navClavier.surlignee = null;
-    sftpStatus(tTexte(entries.length > 1 ? "sftp-elements" : "sftp-element", { n: entries.length }));
+    sftpStatus(tTexte(cleElements(entries.length), { n: entries.length }));
   } catch (e) {
     // Même garde anti-course que le succès (plus haut) : un listage périmé qui
     // rejette ne doit pas vider la liste courante ni y afficher son erreur.
@@ -517,7 +520,7 @@ function sftpOuvrirCopie(entry: SftpEntry, path: string): void {
   ($("sc-dossier") as HTMLInputElement).value = "";
   ($("sc-direct") as HTMLInputElement).checked = false;
   $("sc-error").hidden = true;
-  $("sftp-copier-quoi").textContent = tTexte("sftp-copier-quoi", { quoi: entry.name, source: s.tab.querySelector(".label")?.textContent ?? "" });
+  $("sftp-copier-quoi").textContent = tTexte("sftp-copier-quoi", { quoi: nomAffichable(entry.name), source: s.tab.querySelector(".label")?.textContent ?? "" });
   $("sftp-copier-modal").classList.add("open");
   setTimeout(() => select.focus(), 30);
 }
@@ -551,8 +554,8 @@ $("sftp-copier-form").addEventListener("submit", (e) => {
     if (direct && !(await invoke<boolean>("ssh_accord_pret_agent", { id: s.id, anglais: langue() === "en" }))) {
       throw new Error(t("sftp-pret-agent-refuse"));
     }
-    await invoke<string>("sftp_copier_vers", { id: s.id, transfert, remote, isDir: visee.entry.is_dir, idCible, remoteDirCible: dossier, direct });
-    return direct ? t("sftp-copie-directe-faite") : tTexte("sftp-copie-faite", { cible: libelle });
+    const faite = await invoke<CopieFaite>("sftp_copier_vers", { id: s.id, transfert, remote, isDir: visee.entry.is_dir, idCible, remoteDirCible: dossier, direct });
+    return messageCopie(faite, direct, libelle);
   }, direct);
 });
 window.addEventListener("keydown", (e) => {
@@ -592,7 +595,8 @@ async function sftpMkdir(dir: string) {
   }
   try {
     await invoke("sftp_mkdir", { id: s.id, path: remoteJoin(dir, name) });
-    void sftpNavigate(dir);
+    // L'onglet a pu changer pendant l'appel : on ne recharge que le sien.
+    if (sftpSession() === s) void sftpNavigate(dir);
   } catch (e) {
     sftpStatus(`⚠️ ${messageSftp(String(e))}`, "err");
   }
@@ -609,7 +613,7 @@ async function sftpRename(entry: SftpEntry, dir: string) {
   }
   try {
     await invoke("sftp_rename", { id: s.id, from: remoteJoin(dir, entry.name), to: remoteJoin(dir, name) });
-    void sftpNavigate(dir);
+    if (sftpSession() === s) void sftpNavigate(dir);
   } catch (e) {
     sftpStatus(`⚠️ ${messageSftp(String(e))}`, "err");
   }
@@ -618,11 +622,12 @@ async function sftpRename(entry: SftpEntry, dir: string) {
 async function sftpDelete(entry: SftpEntry, dir: string) {
   const s = sftpSession();
   if (!s) return;
-  const what = entry.is_dir ? tTexte("sftp-le-dossier-vide", { nom: entry.name }) : `« ${entry.name} »`;
+  const nom = nomAffichable(entry.name);
+  const what = entry.is_dir ? tTexte("sftp-le-dossier-vide", { nom }) : `« ${nom} »`;
   if (!(await askConfirm(tTexte("sftp-supprimer-question", { quoi: what }), { ok: t("supprimer") }))) return;
   try {
     await invoke("sftp_remove", { id: s.id, path: remoteJoin(dir, entry.name), isDir: entry.is_dir });
-    void sftpNavigate(dir);
+    if (sftpSession() === s) void sftpNavigate(dir);
   } catch (e) {
     sftpStatus(`⚠️ ${messageSftp(String(e))}`, "err");
   }

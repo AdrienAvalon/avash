@@ -66,7 +66,8 @@ statique, audit des dépendances, fuzzing, mutation).
   un serveur a un plafond.
 - **Écritures sûres.** Un seul chemin d'écriture des fichiers de
   configuration, atomique, en 0600, qui respecte les liens symboliques ; le
-  téléchargement SFTP ne remplace le fichier local qu'une fois complet.
+  téléchargement SFTP passe par un partiel exclusif et ne remplace jamais un
+  fichier local.
 - **Binaire du processus RDP résolu par chemin absolu**, jamais depuis le
   répertoire courant.
 - **Fuzzing guidé** (`cargo-fuzz`, nightly) de chaque parseur : config SSH,
