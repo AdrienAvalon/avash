@@ -19,7 +19,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 
 /** Le corps de index.html, sans le script module (jsdom ne l'exécute pas).
  *  Les balises sont retirées par le DOM d'un `<template>`, qui n'exécute

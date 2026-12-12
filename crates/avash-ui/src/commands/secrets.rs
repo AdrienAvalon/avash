@@ -152,12 +152,9 @@ pub async fn password_save(
     .await
 }
 
-/// Oublie la clé d'hôte mémorisée (`known_hosts`) après un changement légitime.
-/// Le prochain contact réapprend la nouvelle clé (TOFU).
-#[tauri::command(async)]
-pub fn known_hosts_forget(addr: String, port: Option<u16>) -> Result<usize, String> {
-    avash::ssh::forget_host_key(addr.trim(), port.unwrap_or(22)).map_err(|e| format!("{e:#}"))
-}
+// Oublier une clé d'hôte n'est pas une commande de la page : la question
+// naît d'un refus constaté et se pose dans une boîte native
+// (`cle_hote::ssh_accord_cle_changee`).
 
 /// Oublie un mot de passe mémorisé.
 #[tauri::command]
@@ -250,11 +247,14 @@ pub fn host_get(alias: String) -> Result<SshHost, String> {
     find_host(&alias)
 }
 
-/// Modifie un hôte enregistré. Si l'alias change, le mot de passe mémorisé
-/// est déplacé vers le nouvel identifiant.
+/// Modifie un hôte enregistré. Si l'identifiant de trousseau change, le mot
+/// de passe mémorisé est déplacé vers le nouveau ; si c'est l'adresse ou le
+/// port qui change, seulement après l'accord donné dans une boîte native
+/// (voir `suivi_secret`).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn host_update(
+pub async fn host_update<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     old_alias: String,
     alias: String,
     addr: String,
@@ -264,6 +264,7 @@ pub async fn host_update(
     proxy_jump: Option<String>,
     tags: Option<String>,
     folder: Option<String>,
+    anglais: Option<bool>,
 ) -> Result<(), String> {
     let host = SshHost {
         alias: alias.trim().to_string(),
@@ -284,38 +285,78 @@ pub async fn host_update(
             .collect(),
         folder: avash::folders::normalize(&folder.unwrap_or_default()),
     };
-    bloquant(move || modifier_hote(old_alias.trim(), &host)).await
+    let Some(suivi) = bloquant(move || modifier_hote(old_alias.trim(), &host)).await? else {
+        return Ok(());
+    };
+    if suivi.consentement
+        && !crate::suivi_secret::consentir(
+            &app,
+            &suivi.ancien,
+            &suivi.nouveau,
+            anglais == Some(true),
+        )
+        .await
+    {
+        // Refusé : le secret reste sous l'ancien compte, la connexion
+        // suivante redemandera le mot de passe.
+        return Ok(());
+    }
+    bloquant(move || deplacer_secret(&suivi)).await
 }
 
-fn modifier_hote(old_alias: &str, host: &SshHost) -> Result<(), String> {
-    // Identifiant du trousseau AVANT modification : il dérive de user@addr:port,
-    // pas de l'alias : changer l'adresse ou l'utilisateur doit déplacer le
-    // secret, sinon il resterait orphelin sous l'ancien identifiant.
-    let ancien = avash::configuration_resolue()
+/// Le déplacement du mot de passe mémorisé qu'appelle une modification
+/// d'hôte : de quel compte vers lequel, s'il faut oublier l'ancien, et si une
+/// boîte native doit d'abord l'accorder.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Suivi {
+    pub(crate) ancien: String,
+    pub(crate) nouveau: String,
+    pub(crate) oublier: bool,
+    /// L'adresse ou le port change : le secret partirait vers un autre
+    /// serveur.
+    pub(crate) consentement: bool,
+}
+
+/// Adresse, port et utilisateur effectifs d'un alias, résolus comme
+/// `Target::from_alias`.
+fn cible_resolue(conf: &str, alias: &str) -> Option<(String, u16, String)> {
+    avash::resoudre_hote_dans(conf, alias).map(|h| super::cible_de(&h))
+}
+
+/// Modifie l'hôte, puis dit si et comment le mot de passe mémorisé doit
+/// suivre. Ne déplace rien : c'est `deplacer_secret`, après l'accord s'il en
+/// faut un.
+pub(crate) fn modifier_hote(old_alias: &str, host: &SshHost) -> Result<Option<Suivi>, String> {
+    // Cible AVANT modification : l'identifiant du trousseau dérive de
+    // user@addr:port, pas de l'alias. Changer l'adresse ou l'utilisateur doit
+    // déplacer le secret, sinon il resterait orphelin sous l'ancien
+    // identifiant.
+    let avant = avash::configuration_resolue()
         .ok()
-        .and_then(|conf| Target::identifiant(&conf, old_alias));
+        .and_then(|conf| cible_resolue(&conf, old_alias));
 
     avash::update_host(old_alias, host).map_err(|e| format!("{e:#}"))?;
 
-    // Après le succès seulement : on déplace le secret vers le nouvel identifiant.
-    let Some(ancien) = ancien else {
-        return Ok(());
+    let Some((ancienne_adresse, ancien_port, ancien_user)) = avant else {
+        return Ok(None);
     };
     let conf = avash::configuration_resolue().unwrap_or_default();
-    let Some(nouveau) = Target::identifiant(&conf, host.alias.trim()) else {
-        return Ok(());
+    let Some((adresse, port, user)) = cible_resolue(&conf, host.alias.trim()) else {
+        return Ok(None);
     };
+    let ancien = avash::secrets::account_id(&ancien_user, &ancienne_adresse, ancien_port);
+    let nouveau = avash::secrets::account_id(&user, &adresse, port);
     if nouveau == ancien {
-        return Ok(());
+        return Ok(None);
     }
     // Un trousseau en panne n'est pas confondu avec « rien à déplacer ».
     // L'hôte est modifié ; on dit que le secret n'a pas suivi.
-    let pas_deplace = |e: &dyn std::fmt::Display| {
-        format!("Hôte modifié, mais le mot de passe mémorisé n'a pas pu être déplacé : {e:#}")
-    };
-    let Some(secret) = avash::secrets::charger(&ancien).map_err(|e| pas_deplace(&e))? else {
-        return Ok(());
-    };
+    let present = avash::secrets::charger(&ancien)
+        .map_err(|e| pas_deplace(&e))?
+        .is_some();
+    if !present {
+        return Ok(None);
+    }
     // La cible peut DÉJÀ porter un mot de passe : repointer un hôte vers un
     // serveur où un autre hôte a mémorisé le sien ne doit pas l'écraser (le
     // secret est indexé par user@hôte:port, il appartient à la cible). Et
@@ -328,16 +369,33 @@ fn modifier_hote(old_alias: &str, host: &SshHost) -> Result<(), String> {
     let hotes = avash::parse_config_str(&conf);
     let partage_ancien = identifiant_encore_utilise(&conf, &hotes, host.alias.trim(), &ancien);
     let (copier, oublier) = plan_deplacement(partage_ancien, nouveau_occupe);
-    if copier {
-        // L'oubli n'a lieu qu'après une écriture réussie : un trousseau
-        // verrouillé ou un D-Bus absent ne doit pas faire perdre le mot de
-        // passe.
-        avash::secrets::save(&nouveau, &secret)
-            .map_err(|e| format!("Le mot de passe mémorisé n'a pas pu être déplacé : {e:#}"))?;
-        if oublier {
-            if let Err(e) = avash::secrets::forget(&ancien) {
-                tracing::warn!("ancien secret non oublié après déplacement : {e:#}");
-            }
+    if !copier {
+        return Ok(None);
+    }
+    Ok(Some(Suivi {
+        ancien,
+        nouveau,
+        oublier,
+        consentement: ancienne_adresse != adresse || ancien_port != port,
+    }))
+}
+
+fn pas_deplace(e: &dyn std::fmt::Display) -> String {
+    format!("Hôte modifié, mais le mot de passe mémorisé n'a pas pu être déplacé : {e:#}")
+}
+
+/// Copie le secret vers le nouveau compte, puis oublie l'ancien si le plan
+/// le dit. L'oubli n'a lieu qu'après une écriture réussie : un trousseau
+/// verrouillé ou un D-Bus absent ne doit pas faire perdre le mot de passe.
+pub(crate) fn deplacer_secret(suivi: &Suivi) -> Result<(), String> {
+    let Some(secret) = avash::secrets::charger(&suivi.ancien).map_err(|e| pas_deplace(&e))? else {
+        return Ok(());
+    };
+    avash::secrets::save(&suivi.nouveau, &secret)
+        .map_err(|e| format!("Le mot de passe mémorisé n'a pas pu être déplacé : {e:#}"))?;
+    if suivi.oublier {
+        if let Err(e) = avash::secrets::forget(&suivi.ancien) {
+            tracing::warn!("ancien secret non oublié après déplacement : {e:#}");
         }
     }
     Ok(())

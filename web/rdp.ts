@@ -1577,7 +1577,10 @@ $("rdp-context").addEventListener("click", async (e) => {
       .catch((err) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(err) })));
   } else if (act === "delete") {
     if (!(await askConfirm(tTexte("rdp-supprimer-question", { nom: h.name }), { ok: t("supprimer") }))) return;
-    await invoke("rdp_host_delete", { id: h.id }).catch((err) => notifyErreur(tTexte("suppression-impossible", { e: String(err) })));
+    // Bureau supprimé mais mot de passe resté au trousseau : le natif le dit.
+    await invoke<string | null>("rdp_host_delete", { id: h.id })
+      .then((avertissement) => { if (avertissement) notifyErreur(avertissement); })
+      .catch((err) => notifyErreur(tTexte("suppression-impossible", { e: String(err) })));
     await loadHosts();
   }
 });
@@ -1679,7 +1682,17 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
   }
   submit.disabled = true;
   try {
-    await invoke("rdp_host_save", { id: val("re-id"), name, host, port, user, width: 0, height: 0, folder: ($("rdp-edit-form") as HTMLFormElement).dataset.folder ?? null, protocole, partage: protocole === "vnc" ? null : (val("re-partage") || null) });
+    // Si le compte du trousseau change (hôte, port, utilisateur, protocole),
+    // le natif fait suivre le mot de passe mémorisé lui-même, à partir de la
+    // fiche qu'il tient ; vers un autre serveur, seulement après l'accord
+    // donné dans une boîte native. Un mot de passe saisi ici le remplace.
+    const enregistre = await invoke<{ avertissement?: string | null }>("rdp_host_save", {
+      id: val("re-id"), name, host, port, user, width: 0, height: 0,
+      folder: ($("rdp-edit-form") as HTMLFormElement).dataset.folder ?? null, protocole,
+      partage: protocole === "vnc" ? null : (val("re-partage") || null),
+      reprendreMotDePasse: !pw, anglais: langue() === "en",
+    });
+    if (enregistre?.avertissement) notifyErreur(enregistre.avertissement);
     // Accord de sécurité RDP standard décoché : il se retire, après la fiche
     // (qui le garde tant que le serveur et le compte ne changent pas).
     if (!$("re-securite-standard-row").hidden && !($("re-securite-standard") as HTMLInputElement).checked) {
@@ -1691,9 +1704,6 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
       await invoke("rdp_host_retirer_vnc_clair", { id: val("re-id") })
         .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
     }
-    // Le compte du trousseau dépend de host/port/user et du protocole : si
-    // l'un change, on migre (ou remplace) le mot de passe mémorisé vers le
-    // nouveau compte.
     const oldHost = f.dataset.oldHost ?? host;
     const oldPort = Number(f.dataset.oldPort ?? String(port));
     const oldUser = f.dataset.oldUser ?? user;
@@ -1710,12 +1720,6 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
         await invoke("rdp_password_forget", { host: oldHost, port: oldPort, user: oldUser, protocole: oldProtocole })
           .catch((ex) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(ex) })));
       }
-    } else if (accountChanged) {
-      // Migration confiée au cœur : le secret n'a aucune raison de faire
-      // l'aller-retour par l'interface pour changer de clé de trousseau. En cas
-      // d'échec le mot de passe reste sous l'ancien compte, et on le dit.
-      await invoke("rdp_password_move", { oldHost, oldPort, oldUser, host, port, user, oldProtocole, protocole })
-        .catch((ex) => notifyErreur(tTexte("rdp-mdp-non-deplace", { e: String(ex) })));
     }
     closeEditRdp();
     await loadHosts();

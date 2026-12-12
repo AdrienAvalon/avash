@@ -185,8 +185,10 @@ répondent.
     sans votre accord : Avash n'en demande que la liste et la montre dans une
     **boîte native** (premiers noms, noms cachés signalés, nombre, taille,
     destination), que la page ne peut pas accepter à votre place. La boîte
-    nomme le bureau d'origine, ne s'ouvre qu'une fois à la fois par onglet avec
-    un répit après « Annuler », et Entrée n'y accepte pas. Sur « Recevoir »
+    nomme le bureau d'origine, ne s'ouvre que si aucune autre boîte de
+    consentement ne l'est (une seule à la fois pour toute l'application, quel
+    que soit l'onglet), avec un répit après « Annuler » qui double à chaque
+    refus consécutif pour le même bureau, et Entrée n'y accepte pas. Sur « Recevoir »
     seulement, l'application crée un **dossier neuf** pour ce lot,
     `Téléchargements/Avash/<hôte>-<AAAAMMJJ-HHMMSS>` (dossier des
     téléchargements du système, sinon `Téléchargements` ou `Downloads` sous
@@ -235,8 +237,12 @@ répondent.
   connecter là où vos clés ouvrent. Avash refuse tout canal d'agent demandé
   par un serveur hors de ce moment, et la case est décochée par défaut : sans
   elle, les octets traversent la machine locale sans y être écrits, et aucune clé n'est
-  prêtée. Ne cochez la copie directe que pour un hôte source que vous
-  administrez.
+  prêtée. Cocher la case ne suffit pas : au premier prêt à un hôte source,
+  une **boîte native** dit ce que ce serveur pourra faire de vos clés, et seul
+  « Prêter l'agent » l'accorde, pour cet hôte (« hôte:port ») et jusqu'à la
+  fermeture d'Avash. Sans cet accord, le natif refuse la commande avant toute
+  redirection, quoi que la page demande. Ne prêtez l'agent qu'à un hôte
+  source que vous administrez.
 - **Un autre compte sur votre machine.** Fichiers d'état, empreintes, clés
   générées et traces sont créés en 0600 dans un répertoire en 0700. Une clé
   générée et sa `.pub` (0644) naissent dans des fichiers neufs, sans jamais
@@ -437,7 +443,17 @@ avec la distinction que fait OpenSSH (voir `check_server_key` dans
 - **clé identique** : connexion acceptée ;
 - **clé changée** : la connexion est **refusée**, avec un message explicite
   (réinstallation du serveur ou interception possible) et l'empreinte SHA-256
-  présentée. La clé n'est **jamais réapprise en silence** ;
+  présentée. La clé n'est **jamais réapprise en silence** : l'interface
+  propose d'oublier l'ancienne clé, mais la question se pose dans une **boîte
+  native** (hôte, port, empreinte présentée ; Entrée et Échap gardent
+  l'ancienne clé). Elle naît du refus que le cœur vient d'émettre pour cet
+  onglet, jamais d'un argument de la page : aucune commande de la page
+  n'efface une ligne de `known_hosts`. Sur « Oublier l'ancienne clé », seules
+  les lignes de l'hôte et du port nommés par le refus sont retirées, une
+  fois, et la connexion suivante apprend la clé présentée **comme un premier
+  contact** (mention orange de la barre d'état) : ne l'accordez que si
+  l'administrateur du serveur vous a confirmé le changement, empreinte
+  comprise ;
 - **`known_hosts` illisible, ou certificat d'hôte non validable** : refus par
   défaut (mieux vaut refuser qu'accepter à l'aveugle) ;
 - **`known_hosts` inécrivable au premier contact** (`~/.ssh` en lecture seule,
@@ -680,7 +696,30 @@ le natif lui a annoncés), envoyer un fichier par SFTP dans le même cas,
 écraser un fichier existant à l'arrivée, accepter une réception de fichiers
 d'un bureau distant ou en choisir le dossier, ou faire ouvrir par le
 gestionnaire de fichiers un autre dossier que ceux de réception créés par
-l'application.
+l'application. Ni, sans un clic dans une boîte native que la page ne peut
+pas remplir :
+
+- oublier la clé d'hôte SSH d'un serveur (voir « Vérification des clés d'hôte
+  SSH ») ;
+- faire suivre un mot de passe mémorisé vers une autre adresse : modifier
+  l'adresse, le port ou le protocole d'un hôte ou d'un bureau laisse le secret
+  sous l'ancien compte, sauf accord dans la boîte « Reprendre le mot de passe
+  mémorisé ? », qui nomme les deux comptes. Le natif tient l'ancien compte de
+  la fiche enregistrée, jamais d'un argument de la page ; un compte qui porte
+  déjà un secret le garde. Changer seulement l'utilisateur, sur le même
+  serveur, déplace sans question ;
+- partager un dossier avec un bureau : un dossier désigné pour un envoi
+  (boîte de fichiers, dépôt sur la fenêtre) ne sert pas de dossier partagé ;
+  un dossier choisi par la boîte de dossiers ne vaut que pour le premier
+  serveur (hôte, port, utilisateur) qui s'en sert, et une fiche qu'on
+  repointe vers un autre serveur perd le sien tant qu'on ne l'a pas choisi
+  de nouveau ;
+- prêter l'agent SSH du poste (copie directe).
+
+Ces boîtes, comme celles de la sécurité RDP standard, du VNC en clair et de
+la réception de fichiers, ne s'ouvrent qu'une à la fois pour toute
+l'application, avec un répit après un refus pour la même cible : changer de
+numéro d'onglet n'en ouvre pas une seconde.
 
 Le message `RECEVOIR` n'est qu'un signal de départ : le processus RDP annonce
 chaque lot au natif sur sa sortie standard, le natif demande le consentement
@@ -739,7 +778,10 @@ NLA reste préféré s'il sait le faire. L'épinglage TOFU reste actif dans tous
 cas : seule l'authentification mutuelle CredSSP du premier échange est
 abandonnée, pas la vérification de la clé du serveur.
 
-Pour rétablir l'exigence de NLA sur un bureau, retirer la ligne `sans_nla: true`
+L'accord survit à une modification de la fiche qui garde le serveur
+(renommer, ranger, changer l'utilisateur) et tombe si l'hôte, le port ou le
+protocole change ; même règle pour le TLS hérité (`tls_herite: true`). Pour
+rétablir l'exigence de NLA sur un bureau, retirer la ligne `sans_nla: true`
 qui le concerne dans `rdp.yaml` : aucun élément d'interface ne le fait.
 
 ### Sécurité RDP standard : un mode dégradé, sur décision explicite
@@ -1670,7 +1712,7 @@ rangé d'abord dans une variable puis injecté échappe à la seconde règle.
 
 ### Variables d'environnement de test
 
-Trois variables changent le comportement d'Avash pour les suites de tests
+Quatre variables changent le comportement d'Avash pour les suites de tests
 (les autres variables lues par un binaire publié sont listées plus bas). Un
 binaire publié les lit aussi, et ne doit jamais les voir posées. Qui peut poser
 une variable d'environnement au lancement d'Avash contrôle déjà le compte
@@ -1721,6 +1763,19 @@ Une fonctionnalité cargo ne protégerait pas mieux : qui peut poser cette
 variable peut déjà charger du code (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`),
 et la suite bout en bout Linux doit jouer le binaire publié tel quel.
 
+**`TAURI_WEBVIEW_AUTOMATION` : le pilotage WebDriver.** Au lancement, Avash
+retire de son environnement les variables qui ouvriraient un débogueur sur la
+webview : `WEBKIT_INSPECTOR_SERVER` et `WEBKIT_INSPECTOR_HTTP_SERVER` sous
+Linux, et sous Windows toute valeur héritée de
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (`--remote-debugging-port`, par
+exemple), remplacée par la sienne en session distante. Sous Linux,
+`TAURI_WEBVIEW_AUTOMATION=true`, que pose `tauri-driver`, garde
+`WEBKIT_INSPECTOR_SERVER` : c'est le canal par lequel la suite bout en bout
+pilote le binaire publié, et Tauri ouvre alors l'automatisation de la
+webview. Sous Windows, seul un binaire construit avec la fonctionnalité
+`webdriver` (jamais publiée) en tient compte : le binaire publié retire la
+valeur héritée quoi que dise la variable.
+
 **Les autres variables lues par un binaire publié.** `AVASH_LANGUE` (`fr` ou
 `en`) fixe la langue de l'interface, `AVASH_SSH_DELAI` le délai de connexion
 SSH en secondes, `AVASH_JOURNAL` le niveau du journal de l'application,
@@ -1741,8 +1796,8 @@ elle ne doit jamais rester posée dans un lanceur ou un service.
 
 Avash **ne collecte et n'envoie aucune donnée d'usage**. Les seules connexions
 réseau sont celles que vous initiez (SSH, RDP, VNC, SFTP, tunnels) et la
-vérification de mise à jour, qui lit le manifeste signé publié sur GitHub
-(`latest.json` de la dernière release) : elle part quand vous cliquez sur la
+vérification de mise à jour, qui lit le manifeste publié sur GitHub
+(`latest.json` de la dernière release, dont les artefacts sont signés) : elle part quand vous cliquez sur la
 pastille de version ou sur « Vérifier les mises à jour » des Paramètres, et
 une seule fois au lancement si vous avez reporté une mise à jour au prochain
 lancement (Windows), pour l'installer. La sonde de santé des hôtes ouvre une
@@ -1771,11 +1826,14 @@ règles :
 Le diagnostic exportable (« Exporter un diagnostic… » dans la palette) suit
 la même ligne : il rapporte des versions, le système, la configuration en
 nombre (jamais un alias ni une adresse de `~/.ssh/config`), l'état du
-trousseau sondé sur une entrée inexistante, quelques variables d'environnement
-(`AVASH_HOME`, `AVASH_LANGUE`, `AVASH_RDP_BIN`, `AVASH_RDP_TRACE`, celles du
-bureau graphique), les dernières lignes du journal de l'application et celles du processus de
-bureau distant de chaque session ouverte : ces lignes peuvent citer l'adresse
-d'un serveur, ce que son en-tête dit. Il est écrit en 0600,
+trousseau sondé sur une entrée inexistante, les variables d'environnement qui
+changent son comportement (avec leur valeur : `AVASH_HOME`, `AVASH_LANGUE`,
+`AVASH_TROUSSEAU`, `TAURI_WEBVIEW_AUTOMATION`, celles du bureau graphique… ;
+par leur nom seul : toute autre `AVASH_*`, `LD_PRELOAD`, `SSLKEYLOGFILE`, les
+variables d'inspection de la webview), le canal de mise à jour, les dernières
+lignes du journal de l'application et celles du processus de bureau distant
+de chaque session ouverte : ces lignes peuvent citer l'adresse d'un serveur,
+ce que son en-tête dit. Il est écrit en 0600,
 là où l'utilisateur l'a demandé, et nulle part ailleurs.
 
 ## Chaîne d'approvisionnement
@@ -1871,6 +1929,19 @@ chacun des deux attend. Toutes les commandes cargo des chaînes sont en
 `--locked` (sauf `cargo fuzz`, qui n'a pas l'option : son verrou est contrôlé
 avant la campagne) et les outils de la chaîne en version exacte : le graphe construit
 est celui du `Cargo.lock` commité, que décrit le SBOM attesté.
+
+**Une mise à jour ne fait pas revenir en arrière.** Le manifeste
+`latest.json` n'est pas signé : seuls les artefacts le sont. Qui pourrait
+réécrire les fichiers d'une release sans détenir la clé servirait sinon un
+ancien artefact, authentiquement signé, sous un numéro de version plus haut.
+Avash n'accepte donc une version annoncée que si elle est plus récente que
+la sienne **et** que chaque signature du manifeste la porte : le commentaire
+de confiance de minisign, couvert par la signature, nomme le fichier signé
+(`Avash_0.21.3_amd64.AppImage`), et un numéro qui diffère de l'annonce fait
+refuser la mise à jour (`mise_a_jour_acceptable`, comparateur du greffon).
+Limite : l'archive macOS (`Avash.app.tar.gz`) ne porte pas de numéro dans
+son nom ; pour elle, seul le contrôle « plus récente » du manifeste
+s'applique.
 
 **Les bundles publiés sont construits sans cache.** Le job qui construit les
 binaires publiés (`build` de `release.yml`, et l'installeur d'essai

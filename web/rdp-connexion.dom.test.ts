@@ -32,7 +32,6 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => presse);
-vi.mock("@tauri-apps/plugin-dialog", () => dialogue);
 vi.mock("./main", () => principal);
 vi.mock("./dialogues", () => dialogues);
 vi.mock("./notifications", () => avis);

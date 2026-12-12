@@ -85,13 +85,83 @@ fn lectures_par_defaut() -> (Vec<avash::import::Lecture>, Vec<String>) {
     (lectures, consultes)
 }
 
+/// Ouvre la boîte de sélection native de l'import : un fichier
+/// (`MobaXterm.ini`, `.mxtsessions`), sinon, si elle est annulée, un dossier
+/// (sessions `PuTTY`). Le chemin choisi est retenu pour `import_scan`, et pour
+/// lui seul. Rend `None` si les deux boîtes sont annulées.
+#[tauri::command]
+pub async fn import_choisir(
+    app: tauri::AppHandle,
+    choix: tauri::State<'_, super::ChoixLocaux>,
+    titre_fichier: String,
+    titre_dossier: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt as _;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title(titre_fichier)
+        .pick_file(move |c| {
+            let _ = tx.send(c);
+        });
+    let mut choisi = rx
+        .await
+        .map_err(|_| "La boîte de sélection s'est fermée sans répondre.".to_owned())?;
+    if choisi.is_none() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title(titre_dossier)
+            .pick_folder(move |c| {
+                let _ = tx.send(c);
+            });
+        choisi = rx
+            .await
+            .map_err(|_| "La boîte de sélection s'est fermée sans répondre.".to_owned())?;
+    }
+    let Some(chemin) = choisi.and_then(|f| f.into_path().ok()) else {
+        return Ok(None);
+    };
+    choix.retenir_import(chemin.clone());
+    Ok(Some(chemin.to_string_lossy().into_owned()))
+}
+
 /// Analyse les sessions importables.
 ///
 /// Sans `chemin`, les emplacements habituels ; avec, un répertoire de
 /// sessions `PuTTY` ou un fichier `MobaXterm.ini` / `.mxtsessions` désigné par
-/// l'utilisateur. Rien n'est écrit.
-#[tauri::command(async)]
-pub fn import_scan(chemin: Option<String>) -> Result<BilanImport, String> {
+/// l'utilisateur dans la boîte de l'import (`import_choisir`) : un chemin que
+/// la page nommerait elle-même est refusé. Les clés `PuTTY` que l'analyse
+/// rend sont retenues : `import_apply` n'en convertit pas d'autres. Rien n'est
+/// écrit.
+#[tauri::command]
+pub async fn import_scan(
+    choix: tauri::State<'_, super::ChoixLocaux>,
+    chemin: Option<String>,
+) -> Result<BilanImport, String> {
+    let chemin = chemin
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
+    if let Some(c) = &chemin {
+        if !choix.import_designe(std::path::Path::new(c)) {
+            return Err(format!(
+                "« {c} » n'a pas été choisi par la boîte de sélection de l'import."
+            ));
+        }
+    }
+    let bilan = super::bloquant(move || analyser_import(chemin)).await?;
+    choix.retenir_cles_ppk(
+        bilan
+            .candidats
+            .iter()
+            .filter_map(|c| c.ppk.as_deref())
+            .map(std::path::PathBuf::from),
+    );
+    Ok(bilan)
+}
+
+/// L'analyse de `import_scan`, sans la garde du chemin.
+pub(crate) fn analyser_import(chemin: Option<String>) -> Result<BilanImport, String> {
     let (lectures, consultes) = match chemin.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         None => lectures_par_defaut(),
         Some(c) => {
@@ -183,12 +253,45 @@ pub fn import_scan(chemin: Option<String>) -> Result<BilanImport, String> {
 ///
 /// Hors du fil principal : la boucle
 /// lance `puttygen` et l'attend, clé après clé.
+///
+/// Une clé `PuTTY` n'est convertie que si la dernière analyse l'a rendue :
+/// la page ne fait pas convertir par `puttygen` un chemin de son choix.
 #[tauri::command]
 pub async fn import_apply(
+    choix: tauri::State<'_, super::ChoixLocaux>,
     hosts: Vec<HoteAImporter>,
     bureaux: Vec<avash::import::BureauImporte>,
 ) -> Result<BilanApply, String> {
-    super::bloquant(move || appliquer_import(hosts, bureaux)).await
+    let (hosts, refusees) = cles_issues_de_l_analyse(&choix, hosts);
+    let mut bilan = super::bloquant(move || appliquer_import(hosts, bureaux)).await?;
+    bilan.avertissements.extend(
+        refusees
+            .into_iter()
+            .map(|alias| format!("{alias} : clé PuTTY non reprise (non rendue par l'analyse)")),
+    );
+    Ok(bilan)
+}
+
+/// Retire des hôtes à importer toute clé `PuTTY` que l'analyse n'a pas
+/// rendue ; rend les hôtes et l'alias de ceux dont la clé a été retirée.
+fn cles_issues_de_l_analyse(
+    choix: &super::ChoixLocaux,
+    hosts: Vec<HoteAImporter>,
+) -> (Vec<HoteAImporter>, Vec<String>) {
+    let mut refusees = Vec::new();
+    let hosts = hosts
+        .into_iter()
+        .map(|mut h| {
+            if let Some(p) = h.ppk.as_deref().filter(|p| !p.trim().is_empty()) {
+                if !choix.cle_ppk_vue(std::path::Path::new(p)) {
+                    refusees.push(h.host.alias.clone());
+                    h.ppk = None;
+                }
+            }
+            h
+        })
+        .collect();
+    (hosts, refusees)
 }
 
 fn appliquer_import(
@@ -269,7 +372,7 @@ fn appliquer_import(
 
 #[cfg(test)]
 mod tests_import {
-    use super::{appliquer_import as import_apply, import_scan, HoteAImporter};
+    use super::{analyser_import as import_scan, appliquer_import as import_apply, HoteAImporter};
     use crate::commands::tests::with_ssh_config;
 
     /// Un répertoire `PuTTY` désigné est lu, les alias sont libres, et un hôte
@@ -702,5 +805,45 @@ mod tests_import {
     fn un_chemin_illisible_est_une_erreur_claire() {
         let e = import_scan(Some("/nulle/part/MobaXterm.ini".into())).unwrap_err();
         assert!(e.contains("Lecture de"), "{e}");
+    }
+
+    /// La page ne choisit ni le
+    /// fichier analysé ni la clé que `puttygen` convertit : un chemin que la
+    /// boîte de l'import n'a pas rendu est refusé, une clé que l'analyse n'a
+    /// pas rendue est retirée.
+    #[tokio::test]
+    async fn l_import_ne_lit_et_ne_convertit_que_ce_que_le_natif_a_vu() {
+        use tauri::Manager as _;
+        let _g = with_ssh_config("");
+        let app = crate::commands::tests::app_de_test();
+        let choix = app.state::<crate::commands::ChoixLocaux>();
+        let e = super::import_scan(choix.clone(), Some("/home/u/Documents".into()))
+            .await
+            .unwrap_err();
+        assert!(e.contains("boîte de sélection"), "{e}");
+        let hote = |alias: &str, ppk: &str| HoteAImporter {
+            host: avash::SshHost {
+                alias: alias.into(),
+                hostname: Some("10.0.0.7".into()),
+                user: None,
+                port: None,
+                identity_file: None,
+                proxy_jump: None,
+                tags: vec![],
+                folder: String::new(),
+            },
+            ppk: Some(ppk.into()),
+        };
+        choix.retenir_cles_ppk([std::path::PathBuf::from("/vue/cle.ppk")]);
+        let (hotes, refusees) = super::cles_issues_de_l_analyse(
+            &choix,
+            vec![
+                hote("a", "/vue/cle.ppk"),
+                hote("b", "/home/u/.ssh/id_ed25519"),
+            ],
+        );
+        assert_eq!(refusees, vec!["b".to_owned()]);
+        assert_eq!(hotes[0].ppk.as_deref(), Some("/vue/cle.ppk"));
+        assert_eq!(hotes[1].ppk, None);
     }
 }

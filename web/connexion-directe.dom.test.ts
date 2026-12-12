@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 // « Connexion directe » face à une clé d'hôte changée : comme le chemin par
-// alias, elle propose d'oublier l'ancienne clé puis fait un seul nouvel essai,
-// et aucun marqueur interne `[AVASH_…]` n'apparaît dans le message affiché.
+// alias, elle demande la boîte native (`ssh_accord_cle_changee`) pour
+// l'onglet de la tentative, puis fait un seul nouvel essai, et aucun marqueur
+// interne `[AVASH_…]` n'apparaît dans le message affiché. La page ne choisit
+// ni l'hôte ni le port de l'oubli.
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { t } from "./i18n";
+import { EchecOuverture } from "./filters";
 
 // Valeur de test, hors littéral « password: "…" » (faux positif des détecteurs de secrets).
 const MDP = ["mdp", "de", "test"].join("-");
@@ -84,29 +87,28 @@ describe("connexion directe : clé d'hôte changée", () => {
     monterDom();
   });
 
-  it("propose d'oublier l'ancienne clé, l'oublie et relance une fois", async () => {
+  it("demande la boîte native pour l'onglet de la tentative, puis relance une fois", async () => {
     const { manualSubmit } = await import("./connexion-directe");
-    // Premier essai refusé (clé changée), second essai accepté après oubli.
-    openManualSession.mockRejectedValueOnce(new Error(HOST_KEY_CHANGED)).mockResolvedValueOnce(undefined);
-    askConfirm.mockResolvedValue(true);
-    invoke.mockResolvedValue(1);
+    // Premier essai refusé (clé changée, onglet 7), second essai accepté après l'accord natif.
+    openManualSession.mockRejectedValueOnce(new EchecOuverture(HOST_KEY_CHANGED, 7)).mockResolvedValueOnce(undefined);
+    invoke.mockResolvedValue(true);
 
     await soumettre(manualSubmit);
 
-    expect(askConfirm).toHaveBeenCalledTimes(1);
-    // Le marqueur ne doit pas apparaître dans la question posée.
-    expect(askConfirm.mock.calls[0][0]).not.toContain("[AVASH_");
-    expect(invoke).toHaveBeenCalledWith("known_hosts_forget", { addr: "10.0.0.7", port: null });
+    // Aucune boîte de la page : la question est native.
+    expect(askConfirm).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("ssh_accord_cle_changee", { id: 7, anglais: expect.any(Boolean) });
+    expect(invoke).not.toHaveBeenCalledWith("known_hosts_forget", expect.anything());
     // Un seul nouvel essai : deux appels au total (échec + reprise).
     expect(openManualSession).toHaveBeenCalledTimes(2);
     // Pas de ré-enregistrement de l'hôte (case décochée) : aucun host_save.
     expect(invoke).not.toHaveBeenCalledWith("host_save", expect.anything());
   });
 
-  it("refus de l'oubli : message propre, sans marqueur, pas d'oubli ni de reprise", async () => {
+  it("refus dans la boîte native : message propre, sans marqueur, pas de reprise", async () => {
     const { manualSubmit } = await import("./connexion-directe");
-    openManualSession.mockRejectedValueOnce(new Error(HOST_KEY_CHANGED));
-    askConfirm.mockResolvedValue(false);
+    openManualSession.mockRejectedValueOnce(new EchecOuverture(HOST_KEY_CHANGED, 7));
+    invoke.mockResolvedValue(false);
 
     await soumettre(manualSubmit);
 
@@ -114,8 +116,18 @@ describe("connexion directe : clé d'hôte changée", () => {
     expect(erreur.hidden).toBe(false);
     expect(erreur.textContent).not.toContain("[AVASH_");
     expect(erreur.textContent).toContain("LA CLÉ D'HÔTE A CHANGÉ");
-    expect(invoke).not.toHaveBeenCalledWith("known_hosts_forget", expect.anything());
     expect(openManualSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("sans numéro d'onglet, rien n'est demandé ni repris", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockRejectedValueOnce(new Error(HOST_KEY_CHANGED));
+
+    await soumettre(manualSubmit);
+
+    expect(invoke).not.toHaveBeenCalledWith("ssh_accord_cle_changee", expect.anything());
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+    expect((document.getElementById("m-error") as HTMLElement).hidden).toBe(false);
   });
 });
 

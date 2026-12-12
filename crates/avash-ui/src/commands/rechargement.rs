@@ -92,10 +92,21 @@ pub fn purger_la_page<R: tauri::Runtime>(app: &AppHandle<R>) -> Purge {
         }
         rdp.journaux.verrou().clear();
         rdp.journaux_finis.verrou().clear();
-        // Les lots en attente de consentement et les boîtes de l'ancienne
-        // page : un onglet neuf du même numéro ne doit pas en hériter.
+        // Les lots en attente de consentement, les questions de sécurité
+        // faible et les accords frais de l'ancienne page : un onglet neuf du
+        // même numéro ne doit pas en hériter, ni une ouverture de la page
+        // neuve consommer un accord qu'elle n'a pas demandé. L'état des
+        // boîtes, lui, reste : il est tenu par cible et non par onglet, une
+        // boîte encore ouverte se libère d'elle-même, et vider les refus
+        // récents rendrait le répit à qui recharge la page.
         rdp.sorties.verrou().clear();
-        rdp.boites.verrou().clear();
+        rdp.questions_standard.verrou().clear();
+        rdp.accords_standard.verrou().clear();
+        rdp.questions_vnc_clair.verrou().clear();
+        rdp.accords_vnc_clair.verrou().clear();
+    }
+    if let Some(questions) = app.try_state::<crate::cle_hote::QuestionsCleHote>() {
+        questions.vider();
     }
 
     if purge != Purge::default() {
@@ -210,24 +221,74 @@ mod tests {
         assert!(drapeau.load(std::sync::atomic::Ordering::Relaxed));
     }
 
-    /// Un rechargement oublie les lots en attente de consentement et les
-    /// boîtes de l'ancienne page : un onglet neuf du même numéro hériterait
-    /// d'un lot qu'il n'a jamais montré.
+    /// Un rechargement oublie les lots en attente de consentement : un
+    /// onglet neuf du même numéro hériterait d'un lot qu'il n'a jamais
+    /// montré. Le refus récent d'une boîte, lui, survit : recharger la page
+    /// ne rend pas le répit.
     #[tokio::test]
     async fn un_rechargement_oublie_les_lots_en_attente() {
         let app = app_de_test();
         let rdp = app.state::<crate::rdp::RdpStore>();
         rdp.sorties.verrou().insert(4, std::sync::Arc::default());
-        rdp.boites
-            .verrou()
-            .insert(4, crate::rdp::EtatBoite::default());
+        let maintenant = std::time::Instant::now();
+        let mut garde = crate::rdp::reserver_boite(&rdp, "srv:3389", maintenant).unwrap();
+        garde.refusee();
+        drop(garde);
         purger_la_page(app.handle());
         assert!(
             rdp.sorties.verrou().is_empty(),
             "lot de l'ancienne page gardé"
         );
-        assert!(rdp.boites.verrou().is_empty());
+        assert!(
+            crate::rdp::reserver_boite(&rdp, "srv:3389", std::time::Instant::now()).is_err(),
+            "le rechargement a rendu le répit"
+        );
         assert!(rdp.journaux_finis.verrou().is_empty());
+    }
+
+    /// Les questions de sécurité faible et les accords frais de l'ancienne
+    /// page ne survivent pas au rechargement : la page neuve renumérote ses
+    /// onglets, et l'onglet 2 neuf n'a rien demandé.
+    #[tokio::test]
+    async fn un_rechargement_oublie_questions_et_accords() {
+        use crate::{rdp_standard, vnc_clair};
+        let app = app_de_test();
+        let rdp = app.state::<crate::rdp::RdpStore>();
+        let q =
+            rdp_standard::question_depuis_erreur("[AVASH_RDP_SECURITE_STANDARD] x", "h", 3389, "u")
+                .unwrap();
+        rdp.questions_standard.verrou().insert(2, q);
+        rdp.accords_standard.verrou().insert(
+            "h:3389".into(),
+            rdp_standard::Accord {
+                utilisateur: "u".into(),
+                toujours: false,
+                donne: std::time::Instant::now(),
+                empreinte: None,
+            },
+        );
+        let qv =
+            vnc_clair::question_depuis_erreur(&format!("{} x", vnc_clair::MARQUEUR), "h", 5900)
+                .unwrap();
+        rdp.questions_vnc_clair.verrou().insert(3, qv);
+        rdp.accords_vnc_clair.verrou().insert(
+            "h:5900".into(),
+            vnc_clair::Accord {
+                toujours: false,
+                donne: std::time::Instant::now(),
+            },
+        );
+        let cles = app.state::<crate::cle_hote::QuestionsCleHote>();
+        cles.retenir_depuis_erreur(
+            5,
+            "[AVASH_HOST_KEY_CHANGED] LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.7:22.\n\nx",
+        );
+        purger_la_page(app.handle());
+        assert!(rdp.questions_standard.verrou().is_empty());
+        assert!(rdp.accords_standard.verrou().is_empty());
+        assert!(rdp.questions_vnc_clair.verrou().is_empty());
+        assert!(rdp.accords_vnc_clair.verrou().is_empty());
+        assert!(cles.question(5).is_none(), "question de clé d'hôte gardée");
     }
 
     /// Le processus d'un bureau de l'ancienne page ne reste pas dans

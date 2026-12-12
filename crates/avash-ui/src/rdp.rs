@@ -36,9 +36,9 @@ pub struct RdpStore {
     /// Les dossiers de réception que l'application a créés pour un lot
     /// accordé : les seuls que `rdp_ouvrir_dossier` ouvre.
     pub(crate) dossiers_recus: Mutex<Vec<std::path::PathBuf>>,
-    /// La boîte de consentement de chaque onglet : ouverte, ou refusée il y
-    /// a peu (voir `reserver_boite`).
-    pub(crate) boites: Mutex<HashMap<u64, EtatBoite>>,
+    /// Les boîtes de consentement natives de toute l'application : celle qui
+    /// est ouverte, et les refus récents par cible (voir `reserver_boite`).
+    pub(crate) boites: Mutex<EtatBoites>,
     /// La question de sécurité RDP standard en attente pour un onglet : posée
     /// par l'échec de son `rdp_open` sur le marqueur du processus RDP, jamais
     /// par la page (voir `rdp_standard`).
@@ -54,28 +54,44 @@ pub struct RdpStore {
     pub(crate) accords_vnc_clair: Mutex<HashMap<String, vnc_clair::Accord>>,
 }
 
-/// L'état de la boîte de consentement d'un onglet.
+/// L'état des boîtes de consentement natives de l'application.
+///
+/// Tenu pour toute l'application et par cible, jamais par onglet : le numéro
+/// d'onglet est un entier que la page choisit, et un script qui en changerait
+/// ouvrirait autant de boîtes qu'il veut.
 #[derive(Default)]
-pub(crate) struct EtatBoite {
+pub(crate) struct EtatBoites {
+    /// Une boîte de consentement est ouverte, quelle que soit sa question.
     ouverte: bool,
-    refus: Option<std::time::Instant>,
+    /// Par cible (« réception », « hôte:port »…) : l'instant du dernier refus
+    /// et le nombre de refus consécutifs.
+    refus: HashMap<String, (std::time::Instant, u32)>,
 }
 
-/// Répit après un « Annuler » avant qu'une nouvelle boîte puisse s'ouvrir
-/// pour le même onglet.
-const REPIT_APRES_REFUS: std::time::Duration = std::time::Duration::from_secs(3);
+/// Répit après un premier « Annuler » avant qu'une nouvelle boîte puisse
+/// s'ouvrir pour la même cible. Il double à chaque refus consécutif.
+pub(crate) const REPIT_APRES_REFUS: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// La boîte de consentement d'un onglet, tenue ouverte : libérée à la
+/// Le répit ne dépasse pas cette durée, quel que soit le nombre de refus.
+const REPIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Le répit après `refus` refus consécutifs pour une même cible.
+fn repit(refus: u32) -> std::time::Duration {
+    let facteur = 1u32 << refus.saturating_sub(1).min(5);
+    (REPIT_APRES_REFUS * facteur).min(REPIT_MAX)
+}
+
+/// La boîte de consentement de l'application, tenue ouverte : libérée à la
 /// sortie de portée, avec le répit si l'utilisateur a refusé.
 pub(crate) struct GardeBoite<'a> {
     state: &'a RdpStore,
-    id: u64,
+    cible: String,
     refusee: bool,
 }
 
 impl GardeBoite<'_> {
     /// L'utilisateur a refusé : le répit commencera à la libération.
-    fn refusee(&mut self) {
+    pub(crate) fn refusee(&mut self) {
         self.refusee = true;
     }
 }
@@ -83,36 +99,44 @@ impl GardeBoite<'_> {
 impl Drop for GardeBoite<'_> {
     fn drop(&mut self) {
         let mut boites = self.state.boites.verrou();
-        let e = boites.entry(self.id).or_default();
-        e.ouverte = false;
+        boites.ouverte = false;
         if self.refusee {
-            e.refus = Some(std::time::Instant::now());
+            let n = boites.refus.get(&self.cible).map_or(0, |(_, n)| *n);
+            boites.refus.insert(
+                std::mem::take(&mut self.cible),
+                (std::time::Instant::now(), n.saturating_add(1)),
+            );
+        } else {
+            boites.refus.remove(&self.cible);
         }
     }
 }
 
-/// Réserve la boîte de consentement de l'onglet `id` à l'instant `maintenant`.
+/// Réserve la boîte de consentement de l'application pour la cible `cible`
+/// à l'instant `maintenant`.
 ///
-/// Un script de la page pourrait rappeler `rdp_recevoir_fichiers` en boucle
-/// et empiler les boîtes natives jusqu'au clic las. Une seule boîte à la fois par onglet, et
-/// `REPIT_APRES_REFUS` après un « Annuler ».
-fn reserver_boite(
-    state: &RdpStore,
-    id: u64,
+/// Un script de la page pourrait rappeler une commande de consentement en
+/// boucle et empiler les boîtes natives jusqu'au clic las. Une seule boîte à
+/// la fois pour toute l'application, et un répit après un « Annuler » pour la
+/// même cible, qui double à chaque refus consécutif (`repit`).
+pub(crate) fn reserver_boite<'a>(
+    state: &'a RdpStore,
+    cible: &str,
     maintenant: std::time::Instant,
-) -> Result<GardeBoite<'_>, String> {
+) -> Result<GardeBoite<'a>, String> {
     let mut boites = state.boites.verrou();
-    let e = boites.entry(id).or_default();
-    if e.ouverte {
-        return Err("Une confirmation est déjà ouverte pour ce bureau.".to_owned());
+    if boites.ouverte {
+        return Err("Une confirmation est déjà ouverte : répondez-y d'abord.".to_owned());
     }
-    if e.refus.is_some_and(|r| maintenant < r + REPIT_APRES_REFUS) {
-        return Err("Réception refusée à l'instant : attendez quelques secondes.".to_owned());
+    if let Some((quand, n)) = boites.refus.get(cible) {
+        if maintenant < *quand + repit(*n) {
+            return Err("Refusé à l'instant : attendez quelques secondes.".to_owned());
+        }
     }
-    e.ouverte = true;
+    boites.ouverte = true;
     Ok(GardeBoite {
         state,
-        id,
+        cible: cible.to_owned(),
         refusee: false,
     })
 }
@@ -267,14 +291,18 @@ fn mot_de_passe_transmissible(password: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Le dossier partagé demandé est-il un choix de l'utilisateur ?
+/// Le dossier partagé demandé est-il un choix de l'utilisateur pour ce
+/// bureau ?
 ///
 /// Le dossier servi au bureau distant (lecture, écriture, suppression) ne peut
 /// pas être une chaîne libre de la page : un script de la webview partagerait
-/// tout `~`. Deux sources font foi : la boîte de sélection native
-/// (`choisir_fichiers_locaux` en mode dossier, retenue dans `ChoixLocaux`),
-/// et le dossier déjà enregistré dans `rdp.yaml` pour ce même bureau
-/// (adresse, port et utilisateur), qui avait lui-même été désigné ainsi.
+/// tout `~`. Deux sources font foi : la boîte de sélection native de
+/// dossiers (`choisir_fichiers_locaux` en mode dossier, retenue dans
+/// `ChoixLocaux` comme dossier partagé, et liée au premier serveur qui s'en
+/// sert), et le dossier déjà enregistré dans `rdp.yaml` pour ce même bureau
+/// (adresse, port et utilisateur), qui avait lui-même été désigné ainsi. Un
+/// fichier ou dossier désigné pour un envoi (boîte de fichiers, dépôt) ne
+/// vaut pas dossier partagé.
 fn partage_designe(
     choix: &crate::commands::ChoixLocaux,
     enregistres: &[RdpHost],
@@ -283,13 +311,10 @@ fn partage_designe(
     user: &str,
     partage: &str,
 ) -> bool {
-    choix.designe(std::path::Path::new(partage))
-        || enregistres.iter().any(|h| {
-            h.host == host
-                && h.port == port
-                && h.user == user
-                && h.partage.as_deref() == Some(partage)
-        })
+    enregistres
+        .iter()
+        .any(|h| fiche_de(h, host, port, user) && h.partage.as_deref() == Some(partage))
+        || choix.partage_pour(std::path::Path::new(partage), (host, port, user))
 }
 
 /// Lance le sidecar et renvoie le WebSocket (port + jeton) qu'il annonce.
@@ -478,7 +503,15 @@ pub(crate) async fn ouvrir_avec<R: tauri::Runtime>(
     // Vérifié sous le verrou des enfants, au moment même d'inscrire le
     // journal et l'état de sortie (voir `suivre_diagnostic`).
     if !suivre_diagnostic(&state, id, pid, stderr)
-        || !suivre_sortie(&state, id, pid, &d.host, suite, a_inscrire)
+        || !suivre_sortie(
+            &state,
+            id,
+            pid,
+            &d.host,
+            suite,
+            a_inscrire,
+            emetteur_accords(app, id),
+        )
     {
         return Err(CONNEXION_ANNULEE.into());
     }
@@ -901,6 +934,7 @@ fn suivre_sortie(
     hote: &str,
     mut lignes: SuiteSortie,
     a_inscrire: AInscrire,
+    emetteur: Emetteur,
 ) -> bool {
     let sortie = std::sync::Arc::new(Mutex::new(rdp_reception::Sortie {
         hote: hote.to_owned(),
@@ -930,11 +964,7 @@ fn suivre_sortie(
                         inscrire_securite_standard(&hote, port, &utilisateur, true)
                     })
                     .await;
-                    if !matches!(issue, Ok(Ok(_))) {
-                        eprintln!(
-                            "avash : accord de sécurité RDP standard non inscrit dans la fiche"
-                        );
-                    }
+                    signaler_si_non_inscrit(&emetteur, "sécurité RDP standard", issue);
                 }
             } else if l == vnc_clair::SESSION_OUVERTE {
                 // La session VNC est ouverte en clair, hors boucle locale :
@@ -944,9 +974,7 @@ fn suivre_sortie(
                     let issue =
                         tokio::task::spawn_blocking(move || inscrire_vnc_clair(&hote, port, true))
                             .await;
-                    if !matches!(issue, Ok(Ok(_))) {
-                        eprintln!("avash : accord au VNC en clair non inscrit dans la fiche");
-                    }
+                    signaler_si_non_inscrit(&emetteur, "VNC en clair", issue);
                 }
             } else if l == "FICHIERS_CADUC" {
                 // Le distant a changé son presse-papiers : plus rien à
@@ -956,6 +984,46 @@ fn suivre_sortie(
         }
     });
     true
+}
+
+/// Ce qui prévient la page qu'un accord « toujours » n'a pas pu s'inscrire.
+pub(crate) type Emetteur = Box<dyn Fn(String) + Send + Sync>;
+
+/// L'émetteur de l'onglet `id` : l'événement `rdp-accord-non-inscrit`.
+fn emetteur_accords<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u64) -> Emetteur {
+    let app = app.clone();
+    Box::new(move |message| {
+        crate::commands::emettre(
+            &app,
+            "rdp-accord-non-inscrit",
+            serde_json::json!({ "id": id, "message": message }),
+        );
+    })
+}
+
+/// Un accord « toujours » qui ne s'est pas inscrit dans la fiche (fichier en
+/// lecture seule, disque plein, fiche renommée entre-temps) se dit : au
+/// journal de l'application, avec sa cause, et à la page, qui l'affiche. Sans
+/// cela la question reviendrait à la connexion suivante sans explication.
+/// Rend le message, s'il y en a un.
+fn signaler_si_non_inscrit(
+    emetteur: &Emetteur,
+    quoi: &str,
+    issue: Result<Result<usize, String>, tokio::task::JoinError>,
+) -> Option<String> {
+    let cause = match issue {
+        Ok(Ok(n)) if n > 0 => return None,
+        Ok(Ok(_)) => "aucune fiche ne correspond plus à ce bureau".to_owned(),
+        Ok(Err(e)) => e,
+        Err(e) => format!("tâche interrompue : {e}"),
+    };
+    tracing::warn!("accord « {quoi} » non inscrit dans la fiche : {cause}");
+    let message = format!(
+        "L'accord « toujours » ({quoi}) n'a pas pu être retenu dans la fiche du bureau : \
+         {cause}. La question reviendra à la prochaine connexion."
+    );
+    emetteur(message.clone());
+    Some(message)
 }
 
 /// Le lot en attente de l'onglet `id` et l'hôte de sa session.
@@ -1041,7 +1109,11 @@ pub async fn rdp_recevoir_fichiers<R: tauri::Runtime>(
     use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
     let state = app.state::<RdpStore>();
     let (lot, hote) = lot_en_attente(&state, id).ok_or("Aucun fichier distant à recevoir.")?;
-    let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
+    let mut garde = reserver_boite(
+        &state,
+        &format!("réception {hote}"),
+        std::time::Instant::now(),
+    )?;
     let base = crate::commands::bloquant(rdp_reception::base_reception).await?;
     let (titre, texte, oui, non) =
         rdp_reception::texte_consentement(&lot, &hote, &base.join("Avash"), anglais == Some(true));
@@ -1230,7 +1302,6 @@ pub fn rdp_close(state: tauri::State<'_, RdpStore>, id: u64) -> Result<(), Strin
     state.journaux_finis.verrou().remove(&id);
     state.sorties.verrou().remove(&id);
     state.questions_standard.verrou().remove(&id);
-    state.questions_vnc_clair.verrou().remove(&id);
     state.questions_vnc_clair.verrou().remove(&id);
     Ok(())
 }
@@ -1499,14 +1570,31 @@ fn dossier_partage(partage: Option<String>) -> Result<Option<String>, String> {
     Ok(partage)
 }
 
-/// Cree (`id` absent) ou modifie une connexion RDP enregistree.
+/// Ce que `rdp_host_save` rend au front : la fiche enregistrée, et ce qui
+/// n'a pas suivi (le mot de passe mémorisé, trousseau en panne).
+#[derive(Debug, serde::Serialize)]
+pub struct FicheEnregistree {
+    #[serde(flatten)]
+    pub fiche: RdpHost,
+    /// Le bureau est enregistré, mais ceci n'a pas pu se faire.
+    pub avertissement: Option<String>,
+}
+
+/// Crée (`id` absent) ou modifie une connexion RDP enregistrée.
 ///
 /// `protocole` : « rdp » (défaut) ou « vnc ».
+///
+/// Si le compte du trousseau change (hôte, port, utilisateur ou protocole),
+/// le mot de passe mémorisé suit la fiche, sauf `reprendre_mot_de_passe:
+/// false` (l'utilisateur vient d'en saisir un). S'il partirait vers un autre
+/// serveur (hôte, port ou protocole changés), seulement après l'accord donné
+/// dans une boîte native : la page ne choisit ni l'ancien compte ni le
+/// nouveau, le natif les tient de la fiche enregistrée et de celle-ci.
 // Une commande Tauri reflète les champs de la fiche, un par argument.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command(async)]
-pub fn rdp_host_save(
-    choix: tauri::State<'_, crate::commands::ChoixLocaux>,
+#[tauri::command]
+pub async fn rdp_host_save<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     id: Option<String>,
     name: String,
     host: String,
@@ -1517,7 +1605,54 @@ pub fn rdp_host_save(
     folder: Option<String>,
     protocole: Option<String>,
     partage: Option<String>,
-) -> Result<RdpHost, String> {
+    reprendre_mot_de_passe: Option<bool>,
+    anglais: Option<bool>,
+) -> Result<FicheEnregistree, String> {
+    use tauri::Manager as _;
+    let (fiche, ancienne) = enregistrer_fiche(
+        &app.state::<crate::commands::ChoixLocaux>(),
+        id,
+        name,
+        host,
+        port,
+        user,
+        width,
+        height,
+        folder,
+        protocole,
+        partage,
+    )?;
+    let avertissement = match ancienne {
+        Some(ancienne) if reprendre_mot_de_passe != Some(false) => {
+            suivre_mot_de_passe(&app, &ancienne, &fiche, anglais == Some(true))
+                .await
+                .err()
+        }
+        _ => None,
+    };
+    Ok(FicheEnregistree {
+        fiche,
+        avertissement,
+    })
+}
+
+/// L'enregistrement de la fiche, sans le trousseau. Rend la fiche
+/// enregistrée et celle qu'elle remplace, s'il y en avait une.
+// Les champs de la fiche, un par argument, comme la commande.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enregistrer_fiche(
+    choix: &crate::commands::ChoixLocaux,
+    id: Option<String>,
+    name: String,
+    host: String,
+    port: u16,
+    user: String,
+    width: u16,
+    height: u16,
+    folder: Option<String>,
+    protocole: Option<String>,
+    partage: Option<String>,
+) -> Result<(RdpHost, Option<RdpHost>), String> {
     let mut h = RdpHost::new(&name, &host, port, &user, width, height)
         .en(rdphost::Protocole::depuis(protocole.as_deref()));
     if let Some(id) = id.filter(|i| !i.is_empty()) {
@@ -1527,39 +1662,118 @@ pub fn rdp_host_save(
     // Le dossier partagé est vérifié à l'enregistrement, pas seulement à la
     // connexion : une faute de frappe se voit tout de suite, dans la fiche.
     h.partage = dossier_partage(partage)?;
+    let ancienne = rdphost::load_hosts_brut_from(&rdphost::hosts_path())
+        .ok()
+        .and_then(|tous| tous.into_iter().find(|x| x.id == h.id));
     // L'accord pour la sécurité RDP standard porte sur un serveur et un
     // compte : il survit à une modification qui n'y touche pas (renommer,
     // ranger, partager un dossier) et tombe dès que l'hôte, le port ou
     // l'utilisateur change. Il ne se DONNE jamais ici : la fiche ne reçoit
     // aucun argument pour cela, seule la boîte native l'inscrit.
-    h.securite_standard = rdphost::load_hosts_brut_from(&rdphost::hosts_path())
-        .ok()
-        .and_then(|tous| tous.into_iter().find(|x| x.id == h.id))
-        .is_some_and(|x| x.securite_standard && fiche_de(&x, &h.host, h.port, &h.user));
+    h.securite_standard = ancienne
+        .as_ref()
+        .is_some_and(|x| x.securite_standard && fiche_de(x, &h.host, h.port, &h.user));
     // Même règle pour l'accord au VNC en clair : il porte sur un serveur, et
     // tombe si l'hôte, le port ou le protocole change.
     h.vnc_clair = matches!(h.protocole, rdphost::Protocole::Vnc)
-        && rdphost::load_hosts_brut_from(&rdphost::hosts_path())
-            .ok()
-            .and_then(|tous| tous.into_iter().find(|x| x.id == h.id))
-            .is_some_and(|x| x.vnc_clair && fiche_vnc_de(&x, &h.host, h.port));
+        && ancienne
+            .as_ref()
+            .is_some_and(|x| x.vnc_clair && fiche_vnc_de(x, &h.host, h.port));
+    // « Sans NLA » et « TLS hérité » portent sur ce que le serveur sait
+    // faire : ils survivent à une modification qui garde le serveur (même
+    // hôte, même port, même protocole) et tombent sinon.
+    if let Some(x) = ancienne.as_ref().filter(|x| meme_serveur(x, &h)) {
+        h.sans_nla = x.sans_nla;
+        h.tls_herite = x.tls_herite;
+    }
     // Le dossier servi au bureau distant vient de la boîte de sélection
-    // native, ou reste celui que la fiche portait déjà : une chaîne libre de
-    // la page partagerait `~` entier avec le serveur d'un script hostile.
+    // native (désigné pour un partage, et pour ce serveur s'il a déjà servi),
+    // ou reste celui que la fiche portait déjà pour ce même serveur et ce
+    // même compte : une chaîne libre de la page partagerait `~` entier avec
+    // le serveur d'un script hostile, et un dossier ne suit pas une fiche
+    // qu'on repointe vers un autre serveur sans être choisi de nouveau.
     if let Some(p) = &h.partage {
-        let deja = rdphost::load_hosts_brut_from(&rdphost::hosts_path())
-            .ok()
-            .and_then(|tous| tous.into_iter().find(|x| x.id == h.id))
-            .and_then(|x| x.partage);
-        if !choix.designe(std::path::Path::new(p)) && deja.as_deref() != Some(p.as_str()) {
+        let deja = ancienne
+            .as_ref()
+            .filter(|x| fiche_de(x, &h.host, h.port, &h.user))
+            .and_then(|x| x.partage.as_deref());
+        if deja != Some(p.as_str())
+            && !choix.partage_pour(std::path::Path::new(p), (&h.host, h.port, &h.user))
+        {
             return Err(format!(
-                "Le dossier à partager « {p} » n'a pas été choisi par la boîte de sélection : \
-                 utilisez le bouton « Choisir… »."
+                "Le dossier à partager « {p} » n'a pas été choisi par la boîte de sélection \
+                 pour ce bureau : utilisez le bouton « Choisir… »."
             ));
         }
     }
     rdphost::upsert_host_in(&rdphost::hosts_path(), h.clone()).map_err(|e| e.to_string())?;
-    Ok(h)
+    Ok((h, ancienne))
+}
+
+/// Deux fiches visent-elles le même serveur (hôte, port, protocole) ?
+fn meme_serveur(a: &RdpHost, b: &RdpHost) -> bool {
+    a.protocole == b.protocole && a.host == b.host && a.port == b.port
+}
+
+/// Le compte d'une fiche tel que la boîte le montre.
+fn libelle_compte(h: &RdpHost) -> String {
+    let proto = match h.protocole {
+        rdphost::Protocole::Rdp => "RDP",
+        rdphost::Protocole::Vnc => "VNC",
+    };
+    if h.user.is_empty() {
+        format!("{proto} {}:{}", h.host, h.port)
+    } else {
+        format!("{proto} {}@{}:{}", h.user, h.host, h.port)
+    }
+}
+
+/// Fait suivre le mot de passe mémorisé de `ancienne` vers `fiche`, qui la
+/// remplace. Rien si le compte ne change pas, s'il n'y a rien à déplacer, ou
+/// si le nouveau compte porte déjà un secret (il appartient à ce serveur).
+/// Vers un autre serveur, seulement après l'accord de la boîte native.
+async fn suivre_mot_de_passe<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    ancienne: &RdpHost,
+    fiche: &RdpHost,
+    anglais: bool,
+) -> Result<(), String> {
+    let (ancien, nouveau) = (ancienne.compte_trousseau(), fiche.compte_trousseau());
+    if ancien == nouveau {
+        return Ok(());
+    }
+    let (a, n) = (ancien.clone(), nouveau.clone());
+    let a_deplacer = crate::commands::bloquant(move || {
+        let present = avash::secrets::charger(&a)
+            .map_err(|e| mot_de_passe_non_deplace(&e))?
+            .is_some();
+        let occupe = avash::secrets::charger(&n)
+            .map_err(|e| mot_de_passe_non_deplace(&e))?
+            .is_some();
+        Ok(present && !occupe)
+    })
+    .await?;
+    if !a_deplacer {
+        return Ok(());
+    }
+    if !meme_serveur(ancienne, fiche)
+        && !crate::suivi_secret::consentir(
+            app,
+            &libelle_compte(ancienne),
+            &libelle_compte(fiche),
+            anglais,
+        )
+        .await
+    {
+        // Refusé : le secret reste sous l'ancien compte, la connexion
+        // suivante redemandera le mot de passe.
+        return Ok(());
+    }
+    crate::commands::bloquant(move || deplacer_mot_de_passe(&ancien, &nouveau)).await
+}
+
+fn mot_de_passe_non_deplace(e: &dyn std::fmt::Display) -> String {
+    format!("Bureau enregistré, mais le mot de passe mémorisé n'a pas pu être déplacé : {e:#}")
 }
 
 /// Range un bureau RDP dans un dossier (déplacement).
@@ -1583,13 +1797,15 @@ pub fn rdp_host_set_folder(id: String, folder: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Supprime une connexion enregistree et oublie son mot de passe.
+/// Supprime une connexion enregistrée et oublie son mot de passe. Rend un
+/// avertissement si le bureau est supprimé mais que son mot de passe n'a pas
+/// pu être oublié.
 #[tauri::command]
-pub async fn rdp_host_delete(id: String) -> Result<(), String> {
+pub async fn rdp_host_delete(id: String) -> Result<Option<String>, String> {
     crate::commands::bloquant(move || supprimer_bureau(&id)).await
 }
 
-fn supprimer_bureau(id: &str) -> Result<(), String> {
+fn supprimer_bureau(id: &str) -> Result<Option<String>, String> {
     // Compte du trousseau AVANT suppression : après, le bureau n'existe plus et
     // on ne saurait plus lequel oublier.
     let compte = rdphost::load_hosts().ok().and_then(|hosts| {
@@ -1606,10 +1822,18 @@ fn supprimer_bureau(id: &str) -> Result<(), String> {
         rdphost::remove_host_in(&rdphost::hosts_path(), id).map_err(|e| e.to_string())?;
     if let Some(compte) = compte {
         if !compte_encore_utilise(&restants, id, &compte) {
-            let _ = avash::secrets::forget(&compte);
+            // Le bureau est supprimé ; un trousseau qui refuse l'oubli laisse
+            // le secret en place, ce que l'utilisateur doit savoir : un bureau
+            // recréé vers la même cible le retrouverait.
+            if let Err(e) = avash::secrets::forget(&compte) {
+                tracing::warn!("secret non oublié après suppression d'un bureau : {e:#}");
+                return Ok(Some(format!(
+                    "Bureau supprimé, mais son mot de passe mémorisé n'a pas pu être oublié : {e:#}"
+                )));
+            }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Le compte du trousseau d'un bureau, d'après le protocole que le front
@@ -1658,37 +1882,29 @@ pub async fn rdp_password_known<R: tauri::Runtime>(
     )
 }
 
-/// Déplace le secret d'un compte vers un autre lors d'une modification de bureau.
+/// Déplace le secret d'un compte vers un autre lors d'une modification de
+/// bureau (`rdp_host_save`, qui tient les deux comptes de la fiche). Pas une
+/// commande : la page ne choisit ni l'un ni l'autre.
 ///
-/// Le secret ne quitte pas le processus natif : aucune relecture par
-/// l'interface pour changer de clé.
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn rdp_password_move(
-    old_host: String,
-    old_port: u16,
-    old_user: String,
-    host: String,
-    port: u16,
-    user: String,
-    old_protocole: Option<String>,
-    protocole: Option<String>,
-) -> Result<(), String> {
-    let ancien = compte(old_protocole.as_deref(), &old_user, &old_host, old_port);
-    let nouveau = compte(protocole.as_deref(), &user, &host, port);
-    crate::commands::bloquant(move || deplacer_mot_de_passe(&ancien, &nouveau)).await
-}
-
+/// Le secret ne quitte pas le processus natif. Un nouveau compte déjà pourvu
+/// garde le sien (il appartient à ce serveur) ; un trousseau en panne le dit
+/// au lieu de passer pour « rien à déplacer ».
 fn deplacer_mot_de_passe(ancien: &str, nouveau: &str) -> Result<(), String> {
-    let Some(secret) = avash::secrets::load(ancien).map(zeroize::Zeroizing::new) else {
+    let Some(secret) = avash::secrets::charger(ancien).map_err(|e| mot_de_passe_non_deplace(&e))?
+    else {
         return Ok(()); // rien à déplacer
     };
-    avash::secrets::save(nouveau, &secret).map_err(|e| format!("{e:#}"))?;
+    if avash::secrets::charger(nouveau)
+        .map_err(|e| mot_de_passe_non_deplace(&e))?
+        .is_some()
+    {
+        return Ok(());
+    }
+    avash::secrets::save(nouveau, &secret).map_err(|e| mot_de_passe_non_deplace(&e))?;
     // L'oubli n'a lieu qu'après une écriture réussie (l'inverse perdrait le
     // secret si le trousseau refusait la nouvelle entrée) et seulement si aucun
     // autre bureau ne partage encore l'ancien compte. Le bureau édité a déjà été
-    // enregistré avec le nouveau compte (rdp_host_save précède cet appel), donc
-    // il ne compte plus pour l'ancien.
+    // enregistré avec le nouveau compte, donc il ne compte plus pour l'ancien.
     let partage =
         rdphost::load_hosts().is_ok_and(|hosts| compte_encore_utilise(&hosts, "", ancien));
     if partage {
@@ -1917,7 +2133,11 @@ pub async fn rdp_accord_vnc_clair<R: tauri::Runtime>(
         .get(&id)
         .cloned()
         .ok_or("Aucune question de VNC en clair n'est en attente pour ce bureau.")?;
-    let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
+    let mut garde = reserver_boite(
+        &state,
+        &format!("vnc {}", q.cle()),
+        std::time::Instant::now(),
+    )?;
     let fiche = lire_bureaux_bruts()
         .await
         .into_iter()
@@ -1996,11 +2216,18 @@ async fn accord_standard_pour(
 /// fermeture de la fenêtre (sous GTK, la fermeture arrive comme « Cancel » et
 /// le greffon la traduit par le libellé du troisième bouton). Ni l'un ni
 /// l'autre ne doit consentir : seul le bouton du milieu le fait, par un clic.
-async fn montrer_boite<R: tauri::Runtime>(
+///
+/// Sans le greffon de dialogue (application de test), aucune boîte ne
+/// s'ouvre et la réponse est un refus.
+pub(crate) async fn montrer_boite<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     boite: &rdp_standard::Boite,
 ) -> tauri_plugin_dialog::MessageDialogResult {
+    use tauri::Manager as _;
     use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+    if app.try_state::<tauri_plugin_dialog::Dialog<R>>().is_none() {
+        return tauri_plugin_dialog::MessageDialogResult::Cancel;
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(boite.texte())
@@ -2080,7 +2307,11 @@ pub async fn rdp_accord_securite_standard<R: tauri::Runtime>(
         .ok_or("Aucune question de sécurité RDP standard n'est en attente pour ce bureau.")?;
     // Pas de boîte sans la clé sur laquelle l'accord portera.
     rdp_standard::posable(&q)?;
-    let mut garde = reserver_boite(&state, id, std::time::Instant::now())?;
+    let mut garde = reserver_boite(
+        &state,
+        &format!("standard {}@{}", q.utilisateur, q.cle()),
+        std::time::Instant::now(),
+    )?;
     let fiche = lire_bureaux_bruts()
         .await
         .into_iter()
@@ -2503,10 +2734,9 @@ mod tests_placement_attributs {
 #[cfg(unix)]
 mod tests_sidecar_factice {
     use super::{
-        accorder, lot_en_attente, ouvrir_avec, prendre_lot, rdp_close, rdp_diagnostic,
-        rdp_host_delete, rdp_host_save, rdp_ouvrir_dossier, rdp_password_forget,
-        rdp_password_known, rdp_password_move, rdp_password_save, Demande, Options, RdpStore,
-        CONNEXION_ANNULEE,
+        accorder, enregistrer_fiche, lot_en_attente, ouvrir_avec, prendre_lot, rdp_close,
+        rdp_diagnostic, rdp_host_delete, rdp_ouvrir_dossier, rdp_password_forget,
+        rdp_password_known, rdp_password_save, Demande, Options, RdpStore, CONNEXION_ANNULEE,
     };
     use crate::commands::tests::{app_de_test, with_ssh_config};
     use crate::commands::ChoixLocaux;
@@ -2732,7 +2962,8 @@ mod tests_sidecar_factice {
         let app = app_de_test();
         let partage = f.dir.join("partage");
         std::fs::create_dir_all(&partage).unwrap();
-        app.state::<ChoixLocaux>().retenir([partage.clone()]);
+        app.state::<ChoixLocaux>()
+            .retenir_partages([partage.clone()]);
         let mut d = f.demande(1, "p");
         d.options = Options {
             sans_nla: true,
@@ -3000,12 +3231,38 @@ mod tests_sidecar_factice {
             "h",
             tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout)),
             super::AInscrire::default(),
+            Box::new(|_| {}),
         ));
         assert!(
             state.journaux.lock().unwrap().is_empty() && state.sorties.lock().unwrap().is_empty(),
             "journal inscrit pour un onglet fermé"
         );
         let _ = enfant.start_kill();
+    }
+
+    /// Un accord « toujours »
+    /// qui ne s'inscrit pas se dit à la page, avec sa cause ; inscrit, rien.
+    #[tokio::test]
+    async fn un_accord_non_inscrit_se_dit_a_la_page() {
+        let recus = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let r = recus.clone();
+        let emetteur: super::Emetteur = Box::new(move |m| r.lock().unwrap().push(m));
+        assert_eq!(
+            super::signaler_si_non_inscrit(&emetteur, "x", Ok(Ok(1))),
+            None
+        );
+        let m = super::signaler_si_non_inscrit(
+            &emetteur,
+            "sécurité RDP standard",
+            Ok(Err("rdp.yaml : lecture seule".into())),
+        )
+        .unwrap();
+        assert!(
+            m.contains("lecture seule") && m.contains("sécurité RDP standard"),
+            "{m}"
+        );
+        assert!(super::signaler_si_non_inscrit(&emetteur, "VNC en clair", Ok(Ok(0))).is_some());
+        assert_eq!(recus.lock().unwrap().len(), 2);
     }
 
     /// Un enfant lâché
@@ -3111,8 +3368,8 @@ mod tests_sidecar_factice {
         let _g = with_ssh_config("");
         let app = app_de_test();
         let enregistrer = |id: &str, hote: &str, utilisateur: &str| {
-            rdp_host_save(
-                app.state::<ChoixLocaux>(),
+            enregistrer_fiche(
+                &app.state::<ChoixLocaux>(),
                 Some(id.into()),
                 id.into(),
                 hote.into(),
@@ -3173,8 +3430,8 @@ mod tests_sidecar_factice {
         let _g = with_ssh_config("");
         let app = app_de_test();
         let enregistrer = |nom: &str, hote: &str, port: u16, utilisateur: &str| {
-            rdp_host_save(
-                app.state::<ChoixLocaux>(),
+            enregistrer_fiche(
+                &app.state::<ChoixLocaux>(),
                 Some("b1".into()),
                 nom.into(),
                 hote.into(),
@@ -3233,8 +3490,8 @@ mod tests_sidecar_factice {
         let app = app_de_test();
         let state = app.state::<RdpStore>();
         let enregistrer = |id: &str, utilisateur: &str| {
-            rdp_host_save(
-                app.state::<ChoixLocaux>(),
+            enregistrer_fiche(
+                &app.state::<ChoixLocaux>(),
                 Some(id.into()),
                 id.into(),
                 "srv-1".into(),
@@ -3385,8 +3642,8 @@ mod tests_sidecar_factice {
         let scenario = |texte: &str| std::fs::write(f.dir.join("scenario.sh"), texte).unwrap();
         let app = app_de_test();
         let state = app.state::<RdpStore>();
-        rdp_host_save(
-            app.state::<ChoixLocaux>(),
+        enregistrer_fiche(
+            &app.state::<ChoixLocaux>(),
             Some("b1".into()),
             "b".into(),
             f.hote.clone(),
@@ -3468,8 +3725,8 @@ mod tests_sidecar_factice {
         let _g = with_ssh_config("");
         let f = Factice::nouveau(ANNONCE_PUIS_ATTENTE);
         let app = app_de_test();
-        rdp_host_save(
-            app.state::<ChoixLocaux>(),
+        enregistrer_fiche(
+            &app.state::<ChoixLocaux>(),
             Some("b1".into()),
             "b".into(),
             f.hote.clone(),
@@ -3522,8 +3779,8 @@ mod tests_sidecar_factice {
 
     /// Enregistre une fiche VNC `id` vers `hote:port`.
     fn fiche_vnc(app: &tauri::App<tauri::test::MockRuntime>, id: &str, hote: &str, port: u16) {
-        rdp_host_save(
-            app.state::<ChoixLocaux>(),
+        enregistrer_fiche(
+            &app.state::<ChoixLocaux>(),
             Some(id.into()),
             id.into(),
             hote.into(),
@@ -3737,8 +3994,8 @@ mod tests_sidecar_factice {
         fiche_vnc(&app, "v3", &f.hote, 5901);
         fiche_vnc(&app, "v4", "un-autre-hote", 5900);
         // Une fiche RDP vers le même hôte et le même port n'est pas concernée.
-        rdp_host_save(
-            app.state::<ChoixLocaux>(),
+        enregistrer_fiche(
+            &app.state::<ChoixLocaux>(),
             Some("r1".into()),
             "r1".into(),
             f.hote.clone(),
@@ -3791,8 +4048,8 @@ mod tests_sidecar_factice {
         // Renommer la fiche garde l'accord ; changer de port le fait tomber ;
         // repasser la fiche en RDP aussi.
         let enregistrer = |id: &str, nom: &str, port: u16, protocole: &str| {
-            rdp_host_save(
-                app.state::<ChoixLocaux>(),
+            enregistrer_fiche(
+                &app.state::<ChoixLocaux>(),
                 Some(id.into()),
                 nom.into(),
                 f.hote.clone(),
@@ -3837,8 +4094,8 @@ mod tests_sidecar_factice {
         std::fs::create_dir_all(&choisi).unwrap();
         std::fs::create_dir_all(&autre).unwrap();
         let enregistrer = |partage: &PathBuf| {
-            rdp_host_save(
-                app.state::<ChoixLocaux>(),
+            enregistrer_fiche(
+                &app.state::<ChoixLocaux>(),
                 Some("b1".into()),
                 "b".into(),
                 "srv".into(),
@@ -3853,13 +4110,14 @@ mod tests_sidecar_factice {
         };
         let e = enregistrer(&choisi).unwrap_err();
         assert!(e.contains("boîte de sélection"), "{e}");
-        app.state::<ChoixLocaux>().retenir([choisi.clone()]);
+        app.state::<ChoixLocaux>()
+            .retenir_partages([choisi.clone()]);
         enregistrer(&choisi).unwrap();
         // Une autre application (état neuf) : le dossier inchangé passe, un
         // autre dossier jamais désigné non.
         let neuve = app_de_test();
-        rdp_host_save(
-            neuve.state::<ChoixLocaux>(),
+        enregistrer_fiche(
+            &neuve.state::<ChoixLocaux>(),
             Some("b1".into()),
             "b".into(),
             "srv".into(),
@@ -3872,8 +4130,8 @@ mod tests_sidecar_factice {
             Some(choisi.display().to_string()),
         )
         .unwrap();
-        assert!(rdp_host_save(
-            neuve.state::<ChoixLocaux>(),
+        assert!(enregistrer_fiche(
+            &neuve.state::<ChoixLocaux>(),
             Some("b1".into()),
             "b".into(),
             "srv".into(),
@@ -3948,8 +4206,8 @@ mod tests_sidecar_factice {
     }
 
     fn fiche(app: &tauri::App<tauri::test::MockRuntime>, id: &str, host: &str) {
-        rdp_host_save(
-            app.state::<ChoixLocaux>(),
+        enregistrer_fiche(
+            &app.state::<ChoixLocaux>(),
             Some(id.into()),
             id.into(),
             host.into(),
@@ -3975,8 +4233,9 @@ mod tests_sidecar_factice {
         .await
     }
 
-    /// Déplacer le secret d'un bureau modifié : copié vers le nouveau compte,
-    /// l'ancien n'est oublié que si plus aucun bureau ne le partage.
+    /// Déplacer le secret d'un bureau modifié (après l'accord de la boîte
+    /// native) : copié vers le nouveau compte, l'ancien n'est oublié que si
+    /// plus aucun bureau ne le partage.
     #[tokio::test]
     async fn deplacer_le_mot_de_passe_d_un_bureau_n_oublie_l_ancien_que_s_il_est_orphelin() {
         let _g = with_ssh_config("");
@@ -3986,21 +4245,14 @@ mod tests_sidecar_factice {
         rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
             .await
             .unwrap();
-        // Le front enregistre la fiche modifiée, puis déplace le secret.
         fiche(&app, "a", "srv2");
         let deplacer = |de: &str, vers: &str| {
-            rdp_password_move(
-                de.into(),
-                3389,
-                "admin".into(),
-                vers.into(),
-                3389,
-                "admin".into(),
-                None,
-                None,
+            super::deplacer_mot_de_passe(
+                &super::compte(None, "admin", de, 3389),
+                &super::compte(None, "admin", vers, 3389),
             )
         };
-        deplacer("srv", "srv2").await.unwrap();
+        deplacer("srv", "srv2").unwrap();
         assert!(connu(&app, "srv2").await);
         assert!(
             connu(&app, "srv").await,
@@ -4012,9 +4264,297 @@ mod tests_sidecar_factice {
             .await
             .unwrap();
         fiche(&app, "c", "srv4");
-        deplacer("srv3", "srv4").await.unwrap();
+        deplacer("srv3", "srv4").unwrap();
         assert!(connu(&app, "srv4").await);
         assert!(!connu(&app, "srv3").await);
+    }
+
+    /// `rdp_host_save` d'une fiche existante, avec les champs donnés.
+    async fn resauver(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        id: &str,
+        host: &str,
+        user: &str,
+        reprendre: Option<bool>,
+    ) -> super::FicheEnregistree {
+        super::rdp_host_save(
+            app.handle().clone(),
+            Some(id.into()),
+            id.into(),
+            host.into(),
+            3389,
+            user.into(),
+            800,
+            600,
+            None,
+            None,
+            None,
+            reprendre,
+            None,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Un script de la page qui
+    /// repointe un bureau vers son serveur n'emporte pas le mot de passe
+    /// mémorisé : le natif tient les deux comptes, et vers un autre serveur
+    /// il faut l'accord de la boîte native (aucune dans l'application de
+    /// test : refus). Le secret reste sous l'ancien compte.
+    #[tokio::test]
+    async fn le_mot_de_passe_ne_suit_pas_vers_un_autre_hote_sans_accord() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        fiche(&app, "a", "srv");
+        rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
+            .await
+            .unwrap();
+        let r = resauver(&app, "a", "essai.invalid", "admin", None).await;
+        assert_eq!(r.fiche.host, "essai.invalid");
+        assert_eq!(r.avertissement, None);
+        assert!(
+            !connu(&app, "essai.invalid").await,
+            "le mot de passe a suivi vers un serveur choisi par la page"
+        );
+        assert!(connu(&app, "srv").await, "secret perdu");
+    }
+
+    /// Même serveur, autre utilisateur : le secret suit sans question ; et
+    /// `reprendre_mot_de_passe: false` (mot de passe saisi) n'y touche pas.
+    #[tokio::test]
+    async fn changer_d_utilisateur_sur_le_meme_bureau_deplace_sans_question() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let compte = |u: &str| super::compte(None, u, "srv", 3389);
+        fiche(&app, "a", "srv");
+        rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
+            .await
+            .unwrap();
+        resauver(&app, "a", "srv", "root", None).await;
+        assert!(avash::secrets::charger(&compte("root")).unwrap().is_some());
+        assert!(avash::secrets::charger(&compte("admin")).unwrap().is_none());
+        resauver(&app, "a", "srv", "autre", Some(false)).await;
+        assert!(avash::secrets::charger(&compte("autre")).unwrap().is_none());
+        assert!(avash::secrets::charger(&compte("root")).unwrap().is_some());
+    }
+
+    /// Un nouveau compte qui
+    /// porte déjà un mot de passe le garde : il appartient à ce serveur.
+    #[test]
+    fn deplacer_vers_un_compte_deja_pourvu_ne_l_ecrase_pas() {
+        let _g = with_ssh_config("");
+        let (a, b) = (
+            super::compte(None, "adm", "srv1", 3389),
+            super::compte(None, "adm", "srv2", 3389),
+        );
+        avash::secrets::save(&a, "P1").unwrap();
+        avash::secrets::save(&b, "P2").unwrap();
+        super::deplacer_mot_de_passe(&a, &b).unwrap();
+        assert_eq!(avash::secrets::charger(&b).unwrap().unwrap().as_str(), "P2");
+        assert_eq!(avash::secrets::charger(&a).unwrap().unwrap().as_str(), "P1");
+    }
+
+    /// Un trousseau en panne
+    /// n'est pas confondu avec « rien à déplacer » : le déplacement le dit, et
+    /// `rdp_host_save` rend la fiche avec un avertissement.
+    #[tokio::test]
+    async fn deplacer_sous_trousseau_en_panne_le_dit() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        fiche(&app, "a", "srv");
+        crate::commands::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+        let e = super::deplacer_mot_de_passe(
+            &super::compte(None, "adm", "srv1", 3389),
+            &super::compte(None, "adm", "srv2", 3389),
+        )
+        .unwrap_err();
+        assert!(e.contains("n'a pas pu être déplacé"), "{e}");
+        let r = resauver(&app, "a", "srv", "root", None).await;
+        assert_eq!(r.fiche.user, "root");
+        assert!(
+            r.avertissement
+                .is_some_and(|a| a.contains("n'a pas pu être déplacé")),
+            "panne passée sous silence"
+        );
+    }
+
+    /// Supprimer un bureau
+    /// quand le trousseau refuse l'oubli le dit, au lieu de laisser le secret
+    /// en place en silence.
+    #[tokio::test]
+    async fn supprimer_un_bureau_sous_trousseau_en_panne_le_signale() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        fiche(&app, "a", "srv");
+        crate::commands::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
+        let avertissement = rdp_host_delete("a".into()).await.unwrap();
+        assert!(
+            avertissement.is_some_and(|a| a.contains("n'a pas pu être oublié")),
+            "oubli du secret échoué en silence"
+        );
+        assert_eq!(avash::rdphost::load_hosts().unwrap(), Vec::new());
+    }
+
+    /// Renommer un bureau garde
+    /// « sans NLA » et « TLS hérité » ; changer d'hôte les retire.
+    #[test]
+    fn renommer_un_bureau_garde_sans_nla_et_tls_herite_et_changer_d_hote_les_retire() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let enregistrer = |hote: &str, nom: &str| {
+            enregistrer_fiche(
+                &app.state::<ChoixLocaux>(),
+                Some("b1".into()),
+                nom.into(),
+                hote.into(),
+                3389,
+                "admin".into(),
+                800,
+                600,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let lire = || {
+            avash::rdphost::load_hosts_brut_from(&avash::rdphost::hosts_path())
+                .unwrap()
+                .into_iter()
+                .find(|h| h.id == "b1")
+                .unwrap()
+        };
+        enregistrer("srv", "b");
+        super::rdp_host_set_sans_nla("b1".into(), true).unwrap();
+        super::rdp_host_set_tls_herite("b1".into(), true).unwrap();
+        enregistrer("srv", "renommé");
+        let h = lire();
+        assert!(h.sans_nla && h.tls_herite, "accords perdus au renommage");
+        enregistrer("autre", "renommé");
+        let h = lire();
+        assert!(
+            !h.sans_nla && !h.tls_herite,
+            "accords gardés vers un autre serveur"
+        );
+    }
+
+    /// Le dossier partagé ne suit pas une fiche qu'on repointe vers un autre
+    /// serveur : sur une application neuve (aucune désignation), il faut le
+    /// choisir de nouveau, et l'ouverture vers cet autre serveur le refuse.
+    #[tokio::test]
+    async fn le_dossier_partage_ne_suit_pas_une_fiche_qui_change_de_serveur() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let dossier = avash::repertoire_personnel().unwrap().join("partage");
+        std::fs::create_dir_all(&dossier).unwrap();
+        app.state::<ChoixLocaux>()
+            .retenir_partages([dossier.clone()]);
+        let enregistrer = |app: &tauri::App<tauri::test::MockRuntime>, hote: &str, user: &str| {
+            enregistrer_fiche(
+                &app.state::<ChoixLocaux>(),
+                Some("b1".into()),
+                "b".into(),
+                hote.into(),
+                3389,
+                user.into(),
+                800,
+                600,
+                None,
+                None,
+                Some(dossier.display().to_string()),
+            )
+        };
+        enregistrer(&app, "srv", "admin").unwrap();
+        let neuve = app_de_test();
+        // Même serveur : inchangé, accepté.
+        enregistrer(&neuve, "srv", "admin").unwrap();
+        let e = enregistrer(&neuve, "essai.invalid", "x").unwrap_err();
+        assert!(e.contains("boîte de sélection"), "{e}");
+        let f = Factice::nouveau(ANNONCE_PUIS_ATTENTE);
+        let mut d = f.demande(1, "p");
+        d.host = "essai.invalid".into();
+        d.partage = Some(dossier.display().to_string());
+        let e = ouvrir_avec(neuve.handle(), Some(Factice::bin()), d)
+            .await
+            .err()
+            .unwrap();
+        assert!(e.contains("boîte de sélection"), "{e}");
+        assert!(f.lire("argv").is_none(), "le processus RDP a été lancé");
+    }
+
+    /// Une désignation porte son
+    /// objet : un dossier déposé sur la fenêtre (envoi) ne sert pas de
+    /// lecteur redirigé ; un dossier choisi pour un partage ne vaut que pour
+    /// le premier serveur qui s'en sert.
+    #[test]
+    fn une_designation_vaut_pour_son_objet_et_son_premier_serveur() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let choix = app.state::<ChoixLocaux>();
+        let dossier = avash::repertoire_personnel().unwrap().join("projets");
+        std::fs::create_dir_all(&dossier).unwrap();
+        let p = dossier.display().to_string();
+        choix.retenir([dossier.clone()]);
+        assert!(!super::partage_designe(
+            &choix,
+            &[],
+            "essai.invalid",
+            3389,
+            "x",
+            &p
+        ));
+        assert!(enregistrer_fiche(
+            &choix,
+            Some("b1".into()),
+            "b".into(),
+            "srv".into(),
+            3389,
+            "admin".into(),
+            800,
+            600,
+            None,
+            None,
+            Some(p.clone()),
+        )
+        .is_err());
+        choix.retenir_partages([dossier.clone()]);
+        assert!(super::partage_designe(
+            &choix,
+            &[],
+            "srv",
+            3389,
+            "admin",
+            &p
+        ));
+        assert!(super::partage_designe(
+            &choix,
+            &[],
+            "srv",
+            3389,
+            "admin",
+            &p
+        ));
+        assert!(
+            !super::partage_designe(&choix, &[], "essai.invalid", 3389, "admin", &p),
+            "le dossier choisi pour un bureau sert à un autre"
+        );
+        // Le choisir de nouveau le délie.
+        choix.retenir_partages([dossier.clone()]);
+        assert!(super::partage_designe(
+            &choix,
+            &[],
+            "essai.invalid",
+            3389,
+            "admin",
+            &p
+        ));
+        // Choisi pour un partage, il ne vaut pas envoi.
+        assert!(choix.designe(&dossier), "désigné plus haut comme envoi");
+        let autre = avash::repertoire_personnel()
+            .unwrap()
+            .join("seulement-partage");
+        choix.retenir_partages([autre.clone()]);
+        assert!(!choix.designe(&autre));
     }
 
     /// Supprimer un bureau n'oublie son secret que s'il est le dernier à s'en
@@ -4085,30 +4625,50 @@ mod tests_sidecar_factice {
     }
 
     /// Un script de la page ne peut pas empiler les boîtes natives en
-    /// rappelant `rdp_recevoir_fichiers` en boucle. Une seule boîte à la fois par onglet,
-    /// et quelques secondes de répit après « Annuler ».
+    /// rappelant une commande de consentement en boucle, ni en changeant de
+    /// numéro d'onglet : une seule boîte à la fois pour toute l'application,
+    /// et un répit après « Annuler » pour la même cible, qui double à chaque
+    /// refus consécutif.
     #[tokio::test]
     async fn une_seule_boite_de_consentement_a_la_fois_et_un_repit_apres_refus() {
         let app = app_de_test();
         let state = app.state::<RdpStore>();
         let t0 = std::time::Instant::now();
-        let mut garde = super::reserver_boite(&state, 1, t0).expect("première boîte");
+        let mut garde = super::reserver_boite(&state, "srv:3389", t0).expect("première boîte");
         assert!(
-            super::reserver_boite(&state, 1, t0).is_err(),
-            "deux boîtes pour un onglet"
+            super::reserver_boite(&state, "srv:3389", t0).is_err(),
+            "deux boîtes pour une cible"
         );
         assert!(
-            super::reserver_boite(&state, 2, t0).is_ok(),
-            "un autre onglet n'attend pas"
+            super::reserver_boite(&state, "autre:3389", t0).is_err(),
+            "deux boîtes ouvertes à la fois"
         );
         garde.refusee();
         drop(garde);
+        let apres = std::time::Instant::now();
         assert!(
-            super::reserver_boite(&state, 1, std::time::Instant::now()).is_err(),
+            super::reserver_boite(&state, "srv:3389", apres).is_err(),
             "pas de répit après « Annuler »"
         );
-        let plus_tard = std::time::Instant::now() + super::REPIT_APRES_REFUS;
-        assert!(super::reserver_boite(&state, 1, plus_tard).is_ok());
+        // Une autre cible n'attend pas le répit de la première.
+        drop(super::reserver_boite(&state, "autre:3389", apres).expect("autre cible"));
+        let plus_tard = apres + super::REPIT_APRES_REFUS;
+        let mut garde = super::reserver_boite(&state, "srv:3389", plus_tard).expect("répit écoulé");
+        // Second refus consécutif : le répit double.
+        garde.refusee();
+        drop(garde);
+        let apres = std::time::Instant::now();
+        assert!(
+            super::reserver_boite(&state, "srv:3389", apres + super::REPIT_APRES_REFUS).is_err()
+        );
+        drop(
+            super::reserver_boite(&state, "srv:3389", apres + super::REPIT_APRES_REFUS * 2)
+                .expect("répit doublé écoulé"),
+        );
+        // Une réponse qui n'est pas un refus remet le compte à zéro.
+        drop(super::reserver_boite(&state, "srv:3389", std::time::Instant::now()).unwrap());
+        assert_eq!(super::repit(1), super::REPIT_APRES_REFUS);
+        assert_eq!(super::repit(40), super::REPIT_MAX);
     }
 
     /// La page voit les frappes du canevas ; Entrée ne doit pas accepter.

@@ -81,13 +81,23 @@ pub fn tunnel_def_save(
     Ok(def)
 }
 
-/// Supprime une définition ; ferme d'abord le tunnel s'il tourne.
+/// Supprime une définition ; ferme d'abord le tunnel s'il tourne. Une
+/// ouverture en vol est annulée comme par `tunnel_stop` : sans cela, elle
+/// installerait un tunnel dont la définition n'existe plus, écoute locale
+/// ouverte et aucune ligne pour l'arrêter.
 #[tauri::command]
 pub async fn tunnel_def_delete(
     tunnels: tauri::State<'_, TunnelStore>,
     id: String,
 ) -> Result<(), String> {
-    let running = tunnels.inner.verrou().remove(&id);
+    let running = {
+        let mut inner = tunnels.inner.verrou();
+        let t = inner.remove(&id);
+        if tunnels.en_cours.verrou().contains_key(&id) {
+            tunnels.annules.verrou().insert(id.clone());
+        }
+        t
+    };
     if let Some(t) = running {
         t.close().await;
     }
@@ -261,4 +271,27 @@ pub fn tunnel_status(tunnels: tauri::State<'_, TunnelStore>) -> Vec<TunnelStatus
             snapshot: t.snapshot(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests_suppression {
+    use super::{tunnel_def_delete, OuvertureEnCours, TunnelStore};
+    use crate::commands::tests::{app_de_test, with_ssh_config};
+    use tauri::Manager as _;
+
+    /// Supprimer une définition
+    /// pendant l'ouverture de son tunnel annule celle-ci : `tunnel_start`
+    /// fermera ce qu'il ouvre au lieu de l'installer sans définition.
+    #[tokio::test]
+    async fn une_definition_supprimee_pendant_l_ouverture_n_installe_rien() {
+        let _g = with_ssh_config("");
+        let app = app_de_test();
+        let store = app.state::<TunnelStore>();
+        let mut ouverture = OuvertureEnCours::inscrire(&store, "t1");
+        let _ = tunnel_def_delete(app.state::<TunnelStore>(), "t1".into()).await;
+        assert!(
+            ouverture.clore(),
+            "l'ouverture en vol installera un tunnel sans définition"
+        );
+    }
 }

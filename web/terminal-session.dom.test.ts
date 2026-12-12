@@ -105,7 +105,6 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }) }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn() }));
 vi.mock("./dialogues", () => ({ ...dialogues, MODALES_AU_DESSUS: ["confirm-modal", "ask-modal", "pass-modal"] }));
 vi.mock("./xterm-charge", () => ({
   chargerXterm: () => Promise.resolve({
@@ -320,16 +319,79 @@ describe("connexion", () => {
     const refus = ["[AVASH_HOST_KEY_CHANGED] la clé a changé", "[AVASH_PASSWORD_REQUIRED]", "[AVASH_PASSWORD_REQUIRED] refusé", "[AVASH_PASSWORD_REQUIRED] refusé", "[AVASH_PASSWORD_REQUIRED] refusé"];
     invoke.mockImplementation((cmd: string) => {
       if (cmd === "pty_open") { const r = refus.shift(); return r ? Promise.reject(new Error(r)) : Promise.resolve(); }
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
       return Promise.resolve(reponsesParDefaut(cmd));
     });
     dialogues.askPassword.mockResolvedValue({ password: "secret", remember: false });
     await main.openSession(hote("srv-1"));
-    expect(appels("known_hosts_forget")).toHaveLength(1);
+    expect(appels("ssh_accord_cle_changee")).toHaveLength(1);
     expect(appels("pty_open")).toHaveLength(5);
     expect(dialogues.askPassword).toHaveBeenCalledTimes(3);
     const { s } = derniere();
     expect(s.closed).toBe(true);
     expect(s.tab.title).toMatch(/trois/i);
+  });
+
+  it("une_cle_d_hote_changee_se_tranche_dans_la_boite_native_pour_cet_onglet", async () => {
+    // La page demande la boîte native pour SON onglet ; elle ne nomme ni
+    // l'hôte ni le port, et ne pose aucune question elle-même.
+    const refus = ["[AVASH_HOST_KEY_CHANGED] LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.7:22."];
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") { const r = refus.shift(); return r ? Promise.reject(new Error(r)) : Promise.resolve(); }
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s } = derniere();
+    expect(appels("ssh_accord_cle_changee")).toEqual([["ssh_accord_cle_changee", { id: s.id, anglais: false }]]);
+    expect(dialogues.askConfirm).not.toHaveBeenCalled();
+    expect(appels("known_hosts_forget")).toHaveLength(0);
+    expect(appels("pty_open")).toHaveLength(2);
+    expect(s.closed).toBe(false);
+  });
+
+  it("refuser_une_cle_d_hote_changee_ferme_l_onglet_sans_nouvel_essai", async () => {
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] la clé a changé"));
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(false);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s } = derniere();
+    expect(appels("pty_open")).toHaveLength(1);
+    expect(s.closed).toBe(true);
+    expect(s.tab.title).toBe("Connexion annulée : clé d'hôte changée.");
+  });
+
+  it("une_cle_encore_changee_apres_l_accord_ne_repose_pas_la_question", async () => {
+    // Un serveur dont la clé change encore après l'oubli s'arrête là : une
+    // seule question par ouverture.
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] la clé a changé encore"));
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s } = derniere();
+    expect(appels("ssh_accord_cle_changee")).toHaveLength(1);
+    expect(appels("pty_open")).toHaveLength(2);
+    expect(s.closed).toBe(true);
+  });
+
+  it("le_message_de_cle_changee_arrive_nettoye", async () => {
+    // Marqueurs internes et caractères de contrôle retirés avant d'atteindre
+    // le terminal et le titre de l'onglet.
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] clé\x1b[2J changée [AVASH_PASSWORD_REQUIRED]"));
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s, term } = derniere();
+    const ecrit = term.ecrits.map((e) => e.data).join("");
+    expect(ecrit).not.toContain("[AVASH_");
+    expect(ecrit).not.toContain("\x1b[2J");
+    expect(s.tab.title).not.toContain("[AVASH_");
   });
 
   it("un_mot_de_passe_refuse_est_redemande_en_disant_le_refus_trois_fois_au_plus", async () => {
