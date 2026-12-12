@@ -4140,11 +4140,13 @@ fn arbre_local(racine: &std::path::Path) -> Vec<String> {
             if p.is_dir() {
                 pile.push(p);
             } else {
+                // Séparateur `/` sur toutes les plateformes : les assertions
+                // comparent des chemins relatifs écrits une fois.
                 vus.push(
                     p.strip_prefix(racine)
                         .unwrap()
                         .to_string_lossy()
-                        .into_owned(),
+                        .replace('\\', "/"),
                 );
             }
         }

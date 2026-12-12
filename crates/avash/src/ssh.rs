@@ -380,7 +380,12 @@ pub const ABANDON_TCP: std::time::Duration = std::time::Duration::from_secs(90);
 /// Linux, `TCP_MAXRT` sous Windows (où l'abandon par défaut, cinq
 /// retransmissions, est déjà de l'ordre de la demi-minute : l'option l'aligne
 /// sur Linux plutôt qu'elle ne le raccourcit). Ailleurs, rien : macOS n'offre
-/// pas d'équivalent public par socket.
+/// pas d'équivalent public par socket : la fonction n'y échoue jamais, d'où
+/// l'exception de clippy sur cette seule plateforme.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "android", windows)),
+    allow(clippy::unnecessary_wraps)
+)]
 fn borner_les_acquittements(socket: &tokio::net::TcpStream) -> std::io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

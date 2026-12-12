@@ -1293,7 +1293,7 @@ fn retirer_l_echo_de_la_commande(rendu: &mut Rendu, commande: &str, fenetre: Opt
     let repeint = commence_par_un_repeint(fenetre.unwrap_or_default());
     if rendu.lignes.first().is_some_and(|l| {
         let l = l.trim();
-        l == commande || (repeint && l.ends_with(commande))
+        l == commande || (repeint && l.ends_with(commande)) || echo_repeint(l, commande)
     }) {
         let mut l = rendu.lignes.remove(0);
         l.zeroize();
@@ -1301,6 +1301,39 @@ fn retirer_l_echo_de_la_commande(rendu: &mut Rendu, commande: &str, fenetre: Opt
             rendu.couleurs.remove(0);
         }
     }
+}
+
+/// La ligne est-elle l'écho de `commande` repeint frappe par frappe, comme le
+/// fait `PSReadLine` : des débuts non vides de la commande, collés, puis la
+/// commande entière ? Une vraie sortie n'a pas cette forme : il lui faudrait
+/// ne contenir que des débuts de la commande.
+fn echo_repeint(ligne: &str, commande: &str) -> bool {
+    let Some(avant) = ligne.strip_suffix(commande) else {
+        return false;
+    };
+    if avant.is_empty() {
+        return false;
+    }
+    // `possible[i]` : les `i` premiers octets de `avant` se découpent en
+    // débuts de la commande. Bornée par la longueur de la ligne rendue.
+    let mut possible = vec![false; avant.len() + 1];
+    possible[0] = true;
+    for i in 0..avant.len() {
+        if !possible[i] || !avant.is_char_boundary(i) {
+            continue;
+        }
+        let reste = &avant[i..];
+        for (fin, _) in commande
+            .char_indices()
+            .skip(1)
+            .chain([(commande.len(), ' ')])
+        {
+            if fin <= reste.len() && reste.as_bytes()[..fin] == commande.as_bytes()[..fin] {
+                possible[i + fin] = true;
+            }
+        }
+    }
+    possible[avant.len()]
 }
 
 /// Octets examinés au début d'une fenêtre pour y trouver un repeint.
@@ -1731,8 +1764,8 @@ fn cmd_qui_suit(evenements: &[Evenement], i: usize) -> bool {
 struct Rendu {
     /// Les lignes affichées (voir le module).
     lignes: Vec<String>,
-    /// Le style de chaque caractère de chaque ligne ; vide si aucun n'a de
-    /// style.
+    /// Le style de chaque caractère de chaque ligne (vecteur vide pour une
+    /// ligne sans style) ; vide si aucune n'a de style.
     couleurs: Vec<Vec<Style>>,
     /// Une application plein écran a tourné : sa sortie n'est pas rendue.
     plein_ecran: bool,
@@ -1787,7 +1820,8 @@ fn rendre_sortie(evenements: &[Evenement]) -> Rendu {
 
 /// Les lignes d'une sortie brute et le style de chacun de leurs caractères,
 /// comme une étape les rend (sans marqueur OSC 133) : pour la cible
-/// cargo-fuzz `journal_couleurs`.
+/// cargo-fuzz `journal_couleurs`. Une ligne sans style a un vecteur vide
+/// (voir `Ecran::saut`), une ligne stylée un style par caractère.
 #[doc(hidden)]
 #[must_use]
 pub fn lignes_stylees(sortie: &str) -> (Vec<String>, Vec<Vec<Style>>) {

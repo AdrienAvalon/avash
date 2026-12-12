@@ -9,12 +9,17 @@
 //! aucun caractère de contrôle (ESC compris) dans le HTML ; seules des
 //! balises `<span style="…">` aux valeurs du rendu (`color:#rrggbb`,
 //! `font-weight:bold`) et leurs `</span>`, équilibrées ; balises retirées et
-//! entités décodées, le texte est exactement celui de la ligne rendue.
+//! entités décodées, le texte est exactement celui de la ligne rendue, ses
+//! caractères interdits (`bandeau::interdit` : contrôles bidirectionnels,
+//! non-caractères) devenus `?`.
+//! Un vecteur de styles par ligne : vide pour une ligne sans style, sinon un
+//! style par caractère dont au moins un n'est pas ordinaire.
 //! Puis le réalignement des styles sur un texte réécrit (un masque `••••` au
 //! milieu) : autant de styles que de caractères, et aucun sur le masque.
 #![no_main]
 
-use avash::journal::doc::couleurs::{ligne_html, realigner, sortie_html, Style};
+use avash::journal::doc::bandeau::interdit;
+use avash::journal::doc::couleurs::{a_du_style, ligne_html, realigner, sortie_html, Style};
 use avash::journal::doc::modele::lignes_stylees;
 use libfuzzer_sys::fuzz_target;
 
@@ -63,14 +68,31 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(lignes.len(), html.len());
     for (l, h) in lignes.iter().zip(&html) {
         assert!(!h.chars().any(char::is_control), "contrôle dans {h:?}");
-        assert_eq!(&texte(h), l, "texte perdu ou ajouté : {h:?}");
+        // Un contrôle bidirectionnel ou un non-caractère sort en `?`, comme
+        // partout ailleurs dans le document (`bandeau::interdit`).
+        let attendu: String = l
+            .chars()
+            .map(|c| if interdit(c) { '?' } else { c })
+            .collect();
+        assert_eq!(texte(h), attendu, "texte perdu ou ajouté : {h:?}");
     }
     let (lignes, styles) = lignes_stylees(&sortie);
+    assert_eq!(lignes.len(), styles.len(), "un vecteur de styles par ligne");
     for (l, s) in lignes.iter().zip(&styles) {
-        assert_eq!(l.chars().count(), s.len(), "un style par caractère : {l:?}");
+        // Une ligne sans style n'en porte aucun (vecteur vide) ; une ligne
+        // stylée en porte un par caractère.
+        if !s.is_empty() {
+            assert!(a_du_style(s), "styles tous ordinaires gardés : {l:?}");
+            assert_eq!(l.chars().count(), s.len(), "un style par caractère : {l:?}");
+        }
         // Un masque au milieu de la ligne.
         let n = l.chars().count();
-        let milieu: String = l.chars().take(n / 2).chain("••••".chars()).chain(l.chars().skip(n / 2 + n / 4)).collect();
+        let milieu: String = l
+            .chars()
+            .take(n / 2)
+            .chain("••••".chars())
+            .chain(l.chars().skip(n / 2 + n / 4))
+            .collect();
         let r = realigner(l, s, &milieu);
         assert_eq!(r.len(), milieu.chars().count());
         let debut = n / 2;

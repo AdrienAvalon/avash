@@ -47,6 +47,26 @@ fn les_styles_suivent_les_reecritures_de_la_ligne() {
     assert_eq!(styles[0].len(), 2);
 }
 
+/// Un vecteur de styles par ligne : vide pour une ligne sans style (des
+/// séquences mal formées n'en donnent aucun), un style par caractère sinon.
+#[test]
+fn une_ligne_sans_style_n_a_aucun_style_une_ligne_stylee_un_par_caractere() {
+    let (lignes, styles) = lignes_stylees(
+        "fin\x1b[38;5;\x1b[38;2;999;1;2m\x1b[48;5;1mfond\x1b[38:5:2mcolon\r\nab\x1b[32mcd\r\n",
+    );
+    assert_eq!(lignes, ["finfondcolon", "abcd"]);
+    assert_eq!(styles.len(), lignes.len());
+    assert!(styles[0].is_empty(), "{:?}", styles[0]);
+    assert_eq!(styles[1].len(), 4);
+    assert_eq!(styles[1][2].couleur, Some(Couleur::Palette(2)));
+    // Rendu et réalignement acceptent la ligne sans style.
+    assert_eq!(ligne_html(&lignes[0], &styles[0]), "finfondcolon");
+    assert_eq!(
+        realigner(&lignes[0], &styles[0], "fin••••colon"),
+        [Style::default(); 12]
+    );
+}
+
 #[test]
 fn la_palette_est_celle_de_xterm() {
     assert_eq!(rgb(Couleur::Palette(1)), (0xcd, 0, 0));
@@ -103,7 +123,8 @@ fn realigner_garde_les_bords_et_ne_colore_jamais_un_masque() {
 #[test]
 fn un_controle_bidirectionnel_ne_passe_pas_dans_un_bloc_pre() {
     for bidi in [
-        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200F}',
+        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200F}', '\u{200E}',
+        '\u{061C}',
     ] {
         let html = ligne_html(&format!("ok{bidi}x"), &[ROUGE, ROUGE, ROUGE, ROUGE]);
         assert!(!html.contains(bidi), "{bidi:?} : {html}");

@@ -520,8 +520,8 @@ pub fn putty_sessions_dans(dir: &Path) -> Lecture {
         match parse_putty_session(&nom, &contenu) {
             // Un champ repris dans `~/.ssh/config` qui n'a pas pu être décodé
             // (U+FFFD du décodage permissif) donnerait un hôte, un compte ou
-            // une clé faux : la session est comptée, pas importée, comme un
-            // nom mal décodé du registre (`parse_reg_query`).
+            // une clé faux : la session est comptée, pas importée, comme une
+            // session mal décodée du registre (`parse_reg_query`).
             Some(s) if session_mal_decodee(&s) => lecture.ignorees += 1,
             Some(s) => lecture.sessions.push(s),
             None if nom != "Default Settings" => lecture.ignorees += 1,
@@ -568,10 +568,11 @@ pub fn parse_reg_query(sortie: &str) -> Lecture {
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
             match session_putty_depuis(&nom, paires.into_iter()) {
-                // Filet : si le décodage ANSI d'un nom a échoué (octet non
-                // convertible dans la page courante), ignorer la session
-                // plutôt qu'écrire un alias mojibaké dans ~/.ssh/config.
-                Some(s) if s.host.alias.contains('\u{fffd}') => lecture.ignorees += 1,
+                // Filet : si le décodage d'un nom (page ANSI) ou d'une valeur
+                // (page OEM) a échoué, ignorer la session plutôt qu'écrire un
+                // alias, un hôte, un compte ou une clé mojibakés dans
+                // ~/.ssh/config (même règle que `putty_sessions_dans`).
+                Some(s) if session_mal_decodee(&s) => lecture.ignorees += 1,
                 Some(s) => lecture.sessions.push(s),
                 None if nom != "Default Settings" => lecture.ignorees += 1,
                 None => {}
@@ -1123,6 +1124,24 @@ mod tests {
             assert!(l.sessions.is_empty(), "{l:?}");
             assert_eq!(l.ignorees, 1, "{l:?}");
         }
+    }
+
+    /// Une valeur de registre que le décodage n'a pas su lire (U+FFFD) donnerait
+    /// un hôte, un compte ou une clé faux : la session est comptée, pas reprise,
+    /// comme pour `~/.putty/sessions` et `MobaXterm.ini`.
+    #[test]
+    fn une_valeur_de_registre_mal_decodee_ecarte_la_session() {
+        let cle = "HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\";
+        let sortie = format!(
+            "{cle}hote\r\n    HostName    REG_SZ    essai\u{fffd}.invalid\r\n\r\n\
+             {cle}compte\r\n    HostName    REG_SZ    127.0.0.1\r\n    UserName    REG_SZ    al\u{fffd}ce\r\n\r\n\
+             {cle}cle\r\n    HostName    REG_SZ    127.0.0.1\r\n    PublicKeyFile    REG_SZ    C:\\Users\\\u{fffd}\\cle.ppk\r\n\r\n\
+             {cle}saine\r\n    HostName    REG_SZ    127.0.0.1\r\n    UserName    REG_SZ    alice\r\n"
+        );
+        let l = parse_reg_query(&sortie);
+        let noms: Vec<_> = l.sessions.iter().map(|s| s.host.alias.as_str()).collect();
+        assert_eq!(noms, ["saine"], "{l:?}");
+        assert_eq!(l.ignorees, 3, "{l:?}");
     }
 
     /// `reg query` imprime dans la page OEM de la console et `mungestr` échappe les

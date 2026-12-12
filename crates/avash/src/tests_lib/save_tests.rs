@@ -1328,6 +1328,49 @@ fn une_apostrophe_ne_casse_pas_la_configuration() {
     assert_eq!(relu.identity_file.as_deref(), Some(r"C:\Users\O'Brien\id"));
 }
 
+/// `ssh` écarte une ligne de commentaire avant d'en lire les guillemets : un
+/// dossier à apostrophe (`#Folder: Equipe/O'Brien`) ne fait pas rejeter le
+/// fichier. Hors commentaire, un guillemet non refermé reste repéré.
+#[test]
+fn une_ligne_de_commentaire_n_a_pas_de_guillemets_a_apparier() {
+    for ligne in [
+        "    #Folder: Equipe/O'Brien",
+        "#Tags: l'equipe",
+        "\t# \"ouvert",
+        "#",
+    ] {
+        assert!(guillemets_apparies(ligne), "{ligne:?}");
+    }
+    for ligne in [
+        "    User o'brien",
+        "    HostName \"essai.invalid",
+        "Host a#'b",
+    ] {
+        assert!(!guillemets_apparies(ligne), "{ligne:?}");
+    }
+}
+
+/// Un hôte rangé dans un dossier à apostrophe s'écrit, se relit avec son
+/// dossier, et chaque ligne écrite reste acceptée par `ssh`.
+#[test]
+fn un_dossier_a_apostrophe_ne_casse_pas_la_configuration() {
+    let _h = temp_home();
+    let h = SshHost {
+        alias: "obrien".into(),
+        hostname: Some("127.0.0.1".into()),
+        folder: "Equipe/O'Brien".into(),
+        ..Default::default()
+    };
+    append_host(&h).unwrap();
+    let ecrit = std::fs::read_to_string(ssh_config_path()).unwrap();
+    for ligne in ecrit.lines() {
+        assert!(guillemets_apparies(ligne), "{ligne:?} dans {ecrit:?}");
+    }
+    let relu = parse_config_str(&ecrit);
+    assert_eq!(relu.len(), 1, "{ecrit:?}");
+    assert_eq!(relu[0].folder, "Equipe/O'Brien");
+}
+
 /// Là où rien de légitime n'en contient, un guillemet est refusé : alias,
 /// `HostName`, `ProxyJump`. Et une clé guillemetée qui finirait par `\`
 /// fermerait mal son guillemet (`\"`).

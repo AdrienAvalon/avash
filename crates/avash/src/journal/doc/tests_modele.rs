@@ -2474,6 +2474,33 @@ fn sans_marqueur_une_sortie_qui_finit_par_le_nom_de_la_commande_reste() {
     );
 }
 
+/// PowerShell (`PSReadLine`) repeint la ligne à chaque frappe : l'écho revient
+/// fait de débuts de la commande collés, puis de la commande entière
+/// (`echo maison-17echo maison-1797echo maison-179709`). Cet écho part, même
+/// sans repeint de `ConPTY` en tête de fenêtre ; une vraie sortie qui ne
+/// finit par la commande qu'après un autre texte reste.
+#[test]
+fn l_echo_repeint_frappe_par_frappe_est_retire() {
+    let commande = "echo maison-179709";
+    let echo = "echo maison-17echo maison-1797echo maison-179709";
+    let mut evts = vec![invite()];
+    taper(&mut evts, 10, commande);
+    evts.push(sortie(11, &format!("{echo}\r\nmaison-179709\r\n")));
+    evts.push(cmd(12, commande, None));
+    evts.push(code(13, 0));
+    evts.push(invite());
+    assert_eq!(etapes(&session(evts)).etapes[0].sortie, ["maison-179709"]);
+    // Un texte étranger avant la commande : ce n'est pas un écho.
+    let vraie = "bonjour echo maison-179709";
+    let mut evts = vec![invite()];
+    taper(&mut evts, 10, commande);
+    evts.push(sortie(11, &format!("{vraie}\r\n")));
+    evts.push(cmd(12, commande, None));
+    evts.push(code(13, 0));
+    evts.push(invite());
+    assert_eq!(etapes(&session(evts)).etapes[0].sortie, [vraie]);
+}
+
 /// Une sortie distante qui place le curseur loin à chaque ligne
 /// (`CSI 4096 G`, 9 octets) ne fait pas allouer 4 096 caractères par ligne :
 /// ce qui est rendu reste proportionnel à ce qui a été reçu.

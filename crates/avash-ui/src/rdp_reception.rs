@@ -169,6 +169,8 @@ fn a_nous_seul(_m: &std::fs::Metadata) -> bool {
 }
 
 /// Le propriétaire et le mode d'un dossier, tels que [`ancetres_surs`] les juge.
+/// Hors Unix, seuls les tests s'en servent.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Droits {
     pub(crate) uid: u32,
@@ -179,6 +181,7 @@ pub(crate) struct Droits {
 /// à `moi` ou à root, et, s'ils sont inscriptibles par le groupe ou les
 /// autres, protégés par le bit collant ? Un dossier illisible fait refuser.
 /// `lire` est injectée pour que les tests simulent d'autres propriétaires.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn ancetres_surs(
     chemin: &Path,
     moi: u32,

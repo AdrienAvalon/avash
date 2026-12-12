@@ -583,7 +583,9 @@ hôte sont validés (voir `validate_host` / `validate_config_value` dans
   oblique inverse finale, qu'OpenSSH relirait autrement. Les cibles de fuzz
   `config_ssh`, `mobaxterm_ini`, `putty_session` et `reg_query` vérifient que
   tout hôte accepté (`valider_hote`) se rend en lignes aux guillemets
-  appariés et se relit tel quel.
+  appariés et se relit tel quel. Les lignes de commentaire (`#Folder:`,
+  `#Tags:`), que `ssh` écarte avant d'en lire les guillemets, peuvent porter
+  une apostrophe (dossier `Equipe/O'Brien`).
 
 Les noms de dossiers sont normalisés de la même façon (segment portant un
 caractère de contrôle retiré, voir `crates/avash/src/folders.rs`).

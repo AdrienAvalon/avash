@@ -1995,8 +1995,15 @@ pub fn valider_hote(host: &SshHost) -> anyhow::Result<()> {
 /// d'`argv_split` d'OpenSSH (`misc.c`) : `\` protège `\`, `'` et `"`, et toute
 /// citation ouverte se referme. Sinon `ssh` rejette TOUT le fichier
 /// (« invalid quotes »). Invariant des cibles de fuzz et des tests d'écriture.
+///
+/// Une ligne dont le premier mot commence par `#` est un commentaire : `ssh`
+/// l'écarte avant d'en découper les arguments (`process_config_line_depth`),
+/// ses guillemets ne comptent pas (`#Folder: Equipe/O'Brien`).
 #[must_use]
 pub fn guillemets_apparies(ligne: &str) -> bool {
+    if ligne.trim_start_matches([' ', '\t']).starts_with('#') {
+        return true;
+    }
     let mut guillemet: Option<char> = None;
     let mut car = ligne.chars().peekable();
     while let Some(c) = car.next() {
