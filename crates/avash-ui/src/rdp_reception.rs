@@ -34,6 +34,10 @@ pub(crate) struct Lot {
     #[serde(default)]
     pub(crate) caches: u64,
     pub(crate) octets: u64,
+    /// Fichiers (hors dossiers) dont le distant n'a pas dit la taille, sur
+    /// toute la liste : ils ne comptent pas dans `octets`.
+    #[serde(default)]
+    pub(crate) tailles_inconnues: u64,
     pub(crate) fichiers: Vec<ElementLot>,
 }
 
@@ -341,6 +345,26 @@ fn taille_lisible(octets: u64, anglais: bool) -> String {
     }
 }
 
+/// La taille du lot telle que la boîte la dit. Un fichier dont le distant
+/// n'a pas donné la taille ne compte pas dans `octets` : la boîte ne dit pas
+/// « 0 o » pour lui, mais « taille inconnue » ou « au moins ».
+fn taille_annoncee(lot: &Lot, anglais: bool) -> String {
+    let n = lot.tailles_inconnues;
+    match (n, lot.octets, anglais) {
+        (0, octets, _) => taille_lisible(octets, anglais),
+        (_, 0, false) => "taille inconnue".to_owned(),
+        (_, 0, true) => "unknown size".to_owned(),
+        (_, octets, false) => format!(
+            "au moins {} ({n} taille(s) inconnue(s))",
+            taille_lisible(octets, false)
+        ),
+        (_, octets, true) => format!(
+            "at least {} ({n} unknown size(s))",
+            taille_lisible(octets, true)
+        ),
+    }
+}
+
 /// Le titre, le texte et les deux boutons de la boîte de consentement.
 ///
 /// La boîte nomme le bureau d'où viennent les fichiers (`hote`, neutralisé
@@ -369,7 +393,7 @@ pub(crate) fn texte_consentement(
     }
     let montres = u64::try_from(lot.fichiers.len().min(NOMS_MONTRES)).unwrap_or(u64::MAX);
     let autres = lot.nombre.saturating_sub(montres);
-    let taille = taille_lisible(lot.octets, anglais);
+    let taille = taille_annoncee(lot, anglais);
     let dest = affichable(&destination.display().to_string());
     if anglais {
         if autres > 0 {
@@ -742,7 +766,10 @@ mod tests {
         )
         .expect("fixture commune absente");
         let l = lot_depuis_ligne(texte.trim_end_matches(['\r', '\n'])).expect("ligne illisible");
-        assert_eq!((l.numero, l.nombre, l.caches, l.octets), (42, 5, 1, 15));
+        assert_eq!(
+            (l.numero, l.nombre, l.caches, l.octets, l.tailles_inconnues),
+            (42, 6, 1, 15, 1)
+        );
         assert_eq!(l.empreinte.len(), 64);
         let noms: Vec<&str> = l.fichiers.iter().map(|e| e.chemin.as_str()).collect();
         assert!(noms.contains(&"guillemets \"x\".txt"), "{noms:?}");
@@ -781,6 +808,7 @@ mod tests {
             nombre: 40,
             caches: 2,
             octets: 3 * 1024 * 1024 / 2,
+            tailles_inconnues: 0,
             fichiers,
         };
         let (titre, texte, oui, _) = texte_consentement(
@@ -808,8 +836,53 @@ mod tests {
         );
         assert!(texte.contains("2 élément(s) aux noms cachés"), "{texte}");
         assert_eq!(oui, "Recevoir");
+        assert!(!texte.contains("inconnue"), "{texte}");
         assert_eq!(affichable("a\nb"), "a\u{FFFD}b");
         assert_eq!(taille_lisible(512, true), "512 B");
+    }
+
+    /// Des fichiers dont le distant ne dit pas la taille ne s'affichent pas
+    /// « 0 o » : la boîte dit que leur taille est inconnue, dans les deux
+    /// langues.
+    #[test]
+    fn la_boite_dit_qu_une_taille_est_inconnue_au_lieu_de_zero() {
+        let element = |chemin: &str, taille| super::ElementLot {
+            chemin: chemin.to_owned(),
+            taille,
+            dossier: false,
+        };
+        let tout_inconnu = Lot {
+            numero: 1,
+            empreinte: String::new(),
+            nombre: 2,
+            caches: 0,
+            octets: 0,
+            tailles_inconnues: 2,
+            fichiers: vec![element("a.bin", 0), element("b.bin", 0)],
+        };
+        let dest = PathBuf::from("/home/a/Avash");
+        let (_, fr, _, _) = texte_consentement(&tout_inconnu, "h", &dest, false);
+        assert!(fr.contains("2 élément(s), taille inconnue :"), "{fr}");
+        assert!(!fr.contains("0 o"), "{fr}");
+        let (_, en, _, _) = texte_consentement(&tout_inconnu, "h", &dest, true);
+        assert!(en.contains("2 item(s), unknown size:"), "{en}");
+        let en_partie = Lot {
+            nombre: 3,
+            octets: 2048,
+            tailles_inconnues: 1,
+            fichiers: vec![element("a.bin", 0), element("c.bin", 2048)],
+            ..tout_inconnu
+        };
+        let (_, fr, _, _) = texte_consentement(&en_partie, "h", &dest, false);
+        assert!(
+            fr.contains("3 élément(s), au moins 2,0 Kio (1 taille(s) inconnue(s)) :"),
+            "{fr}"
+        );
+        let (_, en, _, _) = texte_consentement(&en_partie, "h", &dest, true);
+        assert!(
+            en.contains("3 item(s), at least 2.0 KiB (1 unknown size(s)):"),
+            "{en}"
+        );
     }
 
     /// Un dossier qui casserait le protocole ligne à ligne, ou relatif, ne
@@ -823,6 +896,7 @@ mod tests {
             nombre: 1,
             caches: 0,
             octets: 1,
+            tailles_inconnues: 0,
             fichiers: Vec::new(),
         };
         let absolu = std::env::temp_dir().join("Avash").join("h-1");

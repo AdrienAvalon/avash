@@ -19,7 +19,7 @@ if [ "${1:-}" = "--simuler" ]; then options=(--simuler); shift; fi
 [ $# -gt 0 ] || set -- workspace sidecar serveurs
 
 portes_sidecar=()
-for p in ironrdp-session ironrdp-connector ironrdp-pdu ironrdp-graphics ironrdp-rdpdr ironrdp-svc vnc-rs; do
+for p in ironrdp-session ironrdp-connector ironrdp-pdu ironrdp-graphics ironrdp-rdpdr ironrdp-svc ironrdp-dvc vnc-rs; do
   portes_sidecar+=("rdp-sidecar/vendor/$p" "test --no-run")
 done
 

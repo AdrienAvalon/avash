@@ -72,6 +72,76 @@ fn carte_d_envoi_ancienne(chemin: &Path) -> bool {
         .is_some_and(|n| n.to_string_lossy().ends_with(SUFFIXE_CARTE_ENVOI_ANCIENNE))
 }
 
+/// Âge au-delà duquel une carte de reprise d'envoi (`reprises-envoi/`) est
+/// retirée : celle d'un envoi abandonné ne servirait plus.
+const GARDE_CARTES_D_ENVOI: std::time::Duration = std::time::Duration::from_hours(30 * 24);
+
+/// Le nom d'une carte de `reprises-envoi/` (`<sha256>.json`), ou de son
+/// temporaire d'écriture laissé par un arrêt brutal (`<sha256>.json.tmp-…`).
+fn nom_de_carte_d_envoi(nom: &str) -> bool {
+    let (empreinte, reste) = nom.split_at_checked(64).unwrap_or(("", ""));
+    empreinte.bytes().all(|o| o.is_ascii_hexdigit())
+        && !empreinte.is_empty()
+        && (reste == ".json" || reste.starts_with(".json.tmp-"))
+}
+
+/// Retire de `dossier` les cartes de reprise d'envoi dont la dernière
+/// écriture date de plus de `garde`, sauf `sauf` (celle de l'envoi qui
+/// commence). Rien d'autre n'est touché : ni un autre fichier, ni un lien, ni
+/// un dossier. Rend le nombre de cartes retirées ; une erreur de lecture vaut
+/// « rien à retirer ».
+fn purger_cartes_d_envoi(
+    dossier: &Path,
+    garde: std::time::Duration,
+    maintenant: std::time::SystemTime,
+    sauf: Option<&Path>,
+) -> usize {
+    let Ok(entrees) = std::fs::read_dir(dossier) else {
+        return 0;
+    };
+    let mut retirees = 0;
+    for entree in entrees.flatten() {
+        let chemin = entree.path();
+        if sauf == Some(chemin.as_path())
+            || !nom_de_carte_d_envoi(&entree.file_name().to_string_lossy())
+        {
+            continue;
+        }
+        // `DirEntry::metadata` ne suit pas les liens.
+        let ancienne = entree.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .ok()
+                    .and_then(|t| maintenant.duration_since(t).ok())
+                    .is_some_and(|age| age > garde)
+        });
+        if ancienne && std::fs::remove_file(&chemin).is_ok() {
+            retirees += 1;
+        }
+    }
+    retirees
+}
+
+/// Au départ d'un envoi dont la carte est `carte` : les cartes d'envois
+/// abandonnés ne s'accumulent pas, celles de plus de `GARDE_CARTES_D_ENVOI`
+/// sont retirées de leur dossier (hors des fils du runtime).
+async fn purger_les_vieilles_cartes(carte: Option<PathBuf>) {
+    let Some(carte) = carte else {
+        return;
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        carte.parent().map(|dossier| {
+            purger_cartes_d_envoi(
+                dossier,
+                GARDE_CARTES_D_ENVOI,
+                std::time::SystemTime::now(),
+                Some(&carte),
+            )
+        })
+    })
+    .await;
+}
+
 /// La taille et la date d'un fichier à envoyer, refusé s'il est une carte de
 /// reprise laissée par une version précédente.
 async fn source_d_envoi(local: &Path) -> Result<(u64, Option<u64>)> {
@@ -1804,6 +1874,7 @@ impl SftpHandle {
 
         let (total, mtime) = source_d_envoi(local).await?;
         let carte = self.carte_d_envoi(local, remote);
+        purger_les_vieilles_cartes(carte.clone()).await;
         // Reprise éventuelle et refus d'un écrasement silencieux (voir
         // `plan_envoi`) : `deja` est l'octet où l'envoi doit reprendre.
         let deja = self
@@ -2775,6 +2846,53 @@ mod tests_bandes {
             ..r.clone()
         };
         assert!(!ancienne.vise("/a/backup.sql"));
+    }
+
+    /// La purge des cartes d'envoi ne retire que des cartes (et leurs
+    /// temporaires) plus vieilles que la garde : ni la carte de l'envoi en
+    /// cours, ni un autre fichier, ni un lien, ni un dossier.
+    #[test]
+    fn la_purge_des_cartes_d_envoi_ne_retire_que_les_vieilles_cartes() {
+        use super::purger_cartes_d_envoi;
+        use std::time::{Duration, SystemTime};
+        let d = std::env::temp_dir().join(format!("avash-purge-cartes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let carte = |c: &str| format!("{}.json", c.repeat(64));
+        let vieille = d.join(carte("a"));
+        let temporaire = d.join(format!("{}.tmp-1f", carte("b")));
+        let en_cours = d.join(carte("c"));
+        let recente = d.join(carte("d"));
+        let etranger = d.join("notes.json");
+        for f in [&vieille, &temporaire, &en_cours, &recente, &etranger] {
+            std::fs::write(f, b"{}").unwrap();
+        }
+        std::fs::create_dir(d.join(carte("e"))).unwrap();
+        let maintenant = SystemTime::now() + Duration::from_hours(40 * 24);
+        // `recente` est écrite après le « maintenant » simulé moins la garde.
+        let garde = Duration::from_hours(30 * 24);
+        std::fs::File::options()
+            .write(true)
+            .open(&recente)
+            .unwrap()
+            .set_modified(maintenant - Duration::from_hours(1))
+            .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&etranger, d.join(carte("f"))).unwrap();
+        assert_eq!(
+            purger_cartes_d_envoi(&d, garde, maintenant, Some(&en_cours)),
+            2
+        );
+        assert!(!vieille.exists() && !temporaire.exists());
+        assert!(en_cours.exists() && recente.exists() && etranger.exists());
+        assert!(d.join(carte("e")).is_dir());
+        #[cfg(unix)]
+        assert!(d.join(carte("f")).symlink_metadata().is_ok());
+        assert_eq!(
+            purger_cartes_d_envoi(&d.join("absent"), garde, maintenant, None),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Un serveur hostile qui nomme une entrée « ../évasion » ferait écrire

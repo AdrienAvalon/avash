@@ -578,22 +578,27 @@ export function snippetPreview(command: string, max = 60): string {
   return oneLine.length > max ? oneLine.slice(0, max - 1) + "…" : oneLine;
 }
 
+/** Un nom de variable entre doubles accolades : lettres (accents compris),
+ *  chiffres, `_` et `-`, espaces autour ignorés. Tout autre `{{…}}` (gabarit
+ *  Go de `docker --format '{{.Names}}'`, Jinja) n'est pas une variable et
+ *  reste littéral. Même règle que `est_un_nom` du cœur (`snippet.rs`). */
+const VARIABLE = /\{\{\s*([\p{Alphabetic}\p{N}_-]+)\s*\}\}/gu;
+
 /** Variables {{nom}} d'une commande, sans doublon, dans l'ordre, miroir du
  *  Rust pour un apercu instantane cote formulaire. */
 export function snippetVars(command: string): string[] {
   const out: string[] = [];
-  const re = /\{\{\s*([^}]*?)\s*\}\}/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(command)) !== null) {
-    const name = m[1].trim();
-    if (name && !out.includes(name)) out.push(name);
+  for (const m of command.matchAll(VARIABLE)) {
+    if (!out.includes(m[1])) out.push(m[1]);
   }
   return out;
 }
 
-/** Substitue {{nom}} par sa valeur ; variable absente → chaine vide. */
+/** Substitue {{nom}} par sa valeur ; variable absente → chaine vide ; un
+ *  `{{…}}` qui n'est pas un nom reste tel quel. */
 export function renderSnippet(command: string, vars: Record<string, string>): string {
-  return command.replace(/\{\{\s*([^}]*?)\s*\}\}/g, (_, name) => vars[name.trim()] ?? "");
+  // `hasOwn` : une variable nommée `constructor` ne lit pas le prototype.
+  return command.replace(VARIABLE, (_, name: string) => (Object.hasOwn(vars, name) ? vars[name] : ""));
 }
 
 /** Verdict d'un envoi de snippet multi-cibles. */

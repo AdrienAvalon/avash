@@ -140,12 +140,19 @@ pub(crate) fn ligne_lot(distants: &Distants) -> String {
         .iter()
         .filter(|d| chemin_relatif(d).split('/').any(|c| c.starts_with('.')))
         .count();
+    // Les fichiers dont le distant ne dit pas la taille : ils ne comptent
+    // pas dans `octets`, et la boîte dit « taille inconnue » plutôt que 0 o.
+    let tailles_inconnues = liste
+        .iter()
+        .filter(|d| !est_dossier(d) && d.file_size.is_none())
+        .count();
     let json = serde_json::json!({
         "lot": lot,
         "empreinte": distants.empreinte,
         "nombre": nombre,
         "caches": caches,
         "octets": octets_annonces(liste),
+        "tailles_inconnues": tailles_inconnues,
         "fichiers": premiers,
     });
     format!("FICHIERS {json}")
@@ -2491,6 +2498,8 @@ mod tests_bornes_reception {
             fichier("sep\u{2028}ligne.txt", 3),
             fichier(&"n".repeat(260), 4),
             fichier(".bashrc", 5),
+            // Sans `file_size` : la boîte native dit « taille inconnue ».
+            FileDescriptor::new("sans-taille.bin").with_attributes(ClipboardFileAttributes::NORMAL),
         ];
         let distants = super::Distants {
             empreinte: super::empreinte_liste(&liste),
@@ -2499,6 +2508,10 @@ mod tests_bornes_reception {
             lot: 42,
         };
         let ligne = super::ligne_lot(&distants);
+        assert!(
+            ligne.contains("\"tailles_inconnues\":1"),
+            "un fichier sans taille doit être compté : {ligne}"
+        );
         let chemin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../crates/avash-ui/tests/fixtures/lot-fichiers-hostile.txt");
         if std::env::var_os("AVASH_REGENERER_FIXTURES").is_some() {

@@ -182,6 +182,9 @@ gardes_autres() {
   # rust-cache ne cache par défaut que `./target` : chaque job qui bâtit le
   # sidecar ou les serveurs de test les déclare dans `workspaces`.
   run_yaml "CI : rust-cache couvre le sidecar" "$ROOT" ./scripts/tests/ci-cache-sidecar.sh
+  # Le plancher TLS 1.0 du chemin hérité ne mord que sous SChannel et Secure
+  # Transport : les jobs Windows et macOS refusent qu'il se saute.
+  run_yaml "CI : test du plancher TLS 1.0 exigé sous Windows et macOS" "$ROOT" ./scripts/tests/ci-tls-1-0-exige.sh
   # Les prérequis d'avash-ui (web/dist, binaire du sidecar) sont fabriqués avant
   # le premier `cargo … --workspace`, et le dépôt du sidecar n'est pas tu par
   # `|| true`.
@@ -207,6 +210,9 @@ gardes_autres() {
   # Un test porté en échec doit rester visible : la porte imprime la sortie de
   # cargo au lieu de mourir dans le tube qui compte les tests.
   run "porté : un échec de test reste visible" "$ROOT" ./scripts/tests/porte-sidecar-echec-visible.sh
+  # Chaque paquet porté est nommé dans les listes écrites à la main
+  # (verifier-portes.sh, balayer-cibles.sh, THIRD_PARTY_NOTICES.md).
+  run "porté : chaque paquet nommé dans chaque liste" "$ROOT" ./scripts/tests/paquets-portes-enumeres.sh
   # Les captures du README viennent de conteneurs neutres : ni le compte, ni le
   # trousseau, ni l'heure de la machine qui les lance.
   run "captures : environnement neutre" "$ROOT" ./scripts/tests/captures-environnement-neutre.sh

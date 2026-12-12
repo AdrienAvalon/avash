@@ -56,7 +56,8 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     remplacer, reprise par carte (`.avash-part.reprise` : bandes complètes,
     serveur et chemin distant ; carte d'envoi : dernier point de contrôle
     vidé, rangée dans les données locales d'Avash, `reprises-envoi/`, sous une
-    empreinte du serveur et des deux chemins, jamais dans l'arbre envoyé ;
+    empreinte du serveur et des deux chemins, jamais dans l'arbre envoyé,
+    retirée par l'envoi suivant après trente jours sans écriture ;
     marqueur `.avash-part` à côté d'un dossier en cours), règle de noms
     du disque qui reçoit (`RegleDisque` : NTFS, APFS, sensible à la casse,
     relais), annulation coopérative, relais d'un serveur à un autre sans
@@ -655,7 +656,7 @@ tapée, est compté et dit en tête des documents.
 
 ## Correctifs des copies vendorisées d'IronRDP et de vnc-rs
 
-`rdp-sidecar/vendor/` contient six crates d'IronRDP vendorisés (plus le client
+`rdp-sidecar/vendor/` contient sept crates d'IronRDP vendorisés (plus la bibliothèque
 vnc-rs), chacun avec des changements ciblés. Chacun corrige un défaut
 qui touche tout client IronRDP face à xrdp, à GNOME Remote Desktop ou à
 Windows.
@@ -667,7 +668,8 @@ Windows.
 | `ironrdp-pdu` | ClearCodec lit deux champs dans l'ordre inverse de la spécification ; le RLEX à une seule couleur est lu sans son octet compacté | aucun bureau Windows ne s'affiche par le canal graphique ; les coins unis de la barre des tâches sont refusés |
 | `ironrdp-graphics` | le sous-codec NSCodec de ClearCodec est un bras vide, sans erreur | les icônes de la barre des tâches sont des carrés noirs, mis en cache puis retamponnés |
 | `ironrdp-rdpdr` | à la confirmation d'un serveur récent, aucune liste de périphériques ne part sans carte à puce | un serveur récent (rdpdr 1.13) n'annonce jamais l'ouverture de session, et le lecteur partagé n'apparaît pas |
-| `ironrdp-svc` | le réassemblage des morceaux d'un canal statique ignore la longueur annoncée et n'a aucune borne | un serveur peut faire grossir la mémoire du client sans limite |
+| `ironrdp-svc` | le réassemblage des morceaux d'un canal statique ignore la longueur annoncée et n'a aucune borne | un serveur peut faire grossir la mémoire du processus RDP sans limite |
+| `ironrdp-dvc` | le réassemblage d'un message de canal dynamique n'a aucune borne | un serveur peut faire grossir la mémoire du processus RDP sans limite |
 
 Chacun a ses propres tests, exécutés par `check.sh`, le hook de pré-commit et
 la chaîne d'intégration, pour qu'une montée de version ne les défasse

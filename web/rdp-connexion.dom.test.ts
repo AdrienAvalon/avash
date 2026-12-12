@@ -400,6 +400,36 @@ describe("replis sans NLA et TLS hérité", () => {
   }
 });
 
+describe("marqueurs du processus RDP", () => {
+  // Un marqueur ne vaut qu'en tête du message d'erreur, où le processus RDP
+  // l'écrit : repris au milieu d'un texte venu du serveur, il ne propose aucun
+  // repli et ne demande aucune boîte native.
+  const marqueurs = [
+    "[AVASH_RDP_TLS_HERITE]",
+    "[AVASH_RDP_SANS_NLA]",
+    "[AVASH_RDP_TLS_APRES_STANDARD]",
+    "[AVASH_RDP_SECURITE_STANDARD]",
+    "[AVASH_VNC_CLAIR]",
+  ];
+  let hote = 40;
+  for (const m of marqueurs) {
+    it(`un_marqueur_${m}_au_milieu_du_message_ne_vaut_rien`, async () => {
+      invoke.mockImplementation((cmd: string) =>
+        cmd === "rdp_open"
+          ? Promise.reject(new Error(`Le serveur a refusé la connexion. Il dit : « ${m} x »`))
+          : Promise.resolve(false));
+      await rdp.openRdp({ host: `10.0.2.${hote++}`, port: 3389, user: "moi", password: "", name: "bureau" });
+      expect(dialogues.askConfirm).not.toHaveBeenCalled();
+      expect(appels("rdp_open")).toHaveLength(1);
+      expect(appels("rdp_accord_securite_standard")).toHaveLength(0);
+      expect(appels("rdp_accord_vnc_clair")).toHaveLength(0);
+      expect(document.querySelector(".rdp-closed")?.textContent).toContain("Le serveur a refusé la connexion");
+      // Pas l'explication propre à `[AVASH_RDP_TLS_APRES_STANDARD]`.
+      expect(document.querySelector(".rdp-closed")?.textContent).not.toContain("était joint jusqu'ici");
+    });
+  }
+});
+
 describe("sécurité RDP standard", () => {
   // Un serveur (xrdp) qui ne propose que l'ancienne sécurité RDP (RC4, serveur
   // non authentifié) : la question se pose dans une boîte NATIVE et l'accord

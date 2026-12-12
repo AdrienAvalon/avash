@@ -37,10 +37,10 @@ impl Question {
 }
 
 /// L'échec d'une ouverture pose-t-il la question ? Oui si le processus de
-/// bureau distant l'a marqué ainsi. Sa phrase n'est pas reprise : la boîte dit
-/// tout elle-même, dans la langue de l'interface.
+/// bureau distant l'a marqué ainsi, en tête de son message. Sa phrase n'est
+/// pas reprise : la boîte dit tout elle-même, dans la langue de l'interface.
 pub(crate) fn question_depuis_erreur(erreur: &str, hote: &str, port: u16) -> Option<Question> {
-    erreur.contains(MARQUEUR).then(|| Question {
+    crate::rdp_standard::apres_marqueur_en_tete(erreur, MARQUEUR).map(|_| Question {
         hote: hote.to_owned(),
         port,
     })
@@ -193,6 +193,9 @@ mod tests {
     fn la_question_ne_nait_que_du_marqueur() {
         assert!(question_depuis_erreur("Error: Mot de passe VNC refusé.", "h", 1).is_none());
         assert!(question_depuis_erreur("[AVASH_RDP_SECURITE_STANDARD] x", "h", 1).is_none());
+        assert!(
+            question_depuis_erreur(&format!("Le serveur dit : {MARQUEUR} x"), "h", 1).is_none()
+        );
         assert_eq!(question().cle(), "10.0.0.7:5900");
     }
 

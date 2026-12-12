@@ -398,6 +398,15 @@ export function canvasVide(canvas: HTMLCanvasElement): boolean {
   }
 }
 
+/** L'échec `e` porte-t-il le marqueur `marqueur` du processus RDP ? Seulement
+ *  en tête du message (après un éventuel « Error: »), là où le processus
+ *  l'écrit : le même texte repris au milieu d'une raison venue du serveur ne
+ *  propose aucun repli. Même règle que le côté natif
+ *  (`rdp_standard::apres_marqueur_en_tete`). */
+function marqueEnTete(e: unknown, marqueur: string): boolean {
+  return String(e).trimStart().replace(/^Error:\s*/, "").startsWith(marqueur);
+}
+
 export async function openRdp(cible: RdpTarget) {
   suivreFenetre();
   const id = state.nextId++;
@@ -979,12 +988,12 @@ export async function openRdp(cible: RdpTarget) {
   } catch (e) {
     // Fermeture volontaire pendant la connexion : le back le signale par un
     // marqueur. Rien à afficher, l'onglet n'existe déjà plus.
-    if (String(e).includes("[AVASH_RDP_ANNULE]")) return;
+    if (marqueEnTete(e, "[AVASH_RDP_ANNULE]")) return;
     if (!rdpSessions.has(id)) return;
     // Le serveur a coupé pendant la poignée TLS : il n'a aucune suite moderne
     // en commun avec rustls (suites TLS anciennes seulement). La pile du
     // système sait lui parler, mais c'est à l'utilisateur d'en décider.
-    if (String(e).includes("[AVASH_RDP_TLS_HERITE]") && (await proposerTlsHerite(cible, String(e), () => rdpSessions.has(id)))) {
+    if (marqueEnTete(e, "[AVASH_RDP_TLS_HERITE]") && (await proposerTlsHerite(cible, String(e), () => rdpSessions.has(id)))) {
       closeRdp(id);
       await openRdp({ ...cible, tlsHerite: true });
       return;
@@ -993,7 +1002,7 @@ export async function openRdp(cible: RdpTarget) {
     // configuration a changé. Le processus RDP refuse (l'épingle ne se
     // remplace pas seule) ; on le dit dans la langue de l'interface, avec la
     // marche à suivre, plutôt que par sa phrase française.
-    if (String(e).includes("[AVASH_RDP_TLS_APRES_STANDARD]")) {
+    if (marqueEnTete(e, "[AVASH_RDP_TLS_APRES_STANDARD]")) {
       poserEtat(id, "closed");
       void showRdpClosed(id, String(e), tTexte("rdp-tls-apres-standard", { cle: `${cible.host}:${cible.port ?? 3389}` }));
       focusRdp(id);
@@ -1004,7 +1013,7 @@ export async function openRdp(cible: RdpTarget) {
     // se pose dans une boîte NATIVE, que la page peut demander mais à laquelle
     // elle ne peut pas répondre, et l'accord reste côté natif. On rouvre
     // simplement : `rdp_open` trouvera l'accord, ou refusera de nouveau.
-    if (String(e).includes("[AVASH_RDP_SECURITE_STANDARD]")
+    if (marqueEnTete(e, "[AVASH_RDP_SECURITE_STANDARD]")
       && (await invoke<boolean>("rdp_accord_securite_standard", { id, anglais: langue() === "en" }).catch(() => false))) {
       closeRdp(id);
       await openRdp(cible);
@@ -1012,7 +1021,7 @@ export async function openRdp(cible: RdpTarget) {
     }
     // Le serveur VNC n'offre pas de chiffrement, hors boucle locale : même
     // parcours, même boîte native, et l'accord reste côté natif.
-    if (String(e).includes("[AVASH_VNC_CLAIR]")
+    if (marqueEnTete(e, "[AVASH_VNC_CLAIR]")
       && (await invoke<boolean>("rdp_accord_vnc_clair", { id, anglais: langue() === "en" }).catch(() => false))) {
       closeRdp(id);
       await openRdp(cible);
@@ -1021,7 +1030,7 @@ export async function openRdp(cible: RdpTarget) {
     // Le serveur ne sait pas faire d'authentification réseau. Ce n'est pas
     // forcément une attaque (un xrdp dont le module PAM n'est pas configuré
     // est dans ce cas), mais ce n'est pas à nous d'en décider en silence.
-    if (String(e).includes("[AVASH_RDP_SANS_NLA]") && (await proposerSansNla(cible, String(e), () => rdpSessions.has(id)))) {
+    if (marqueEnTete(e, "[AVASH_RDP_SANS_NLA]") && (await proposerSansNla(cible, String(e), () => rdpSessions.has(id)))) {
       closeRdp(id);
       await openRdp({ ...cible, sansNla: true });
       return;

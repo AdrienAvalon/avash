@@ -3640,6 +3640,51 @@ async fn un_envoi_unitaire_lit_encore_les_attributs_pour_refuser_l_ecrasement() 
     sftp.close().await.unwrap();
 }
 
+/// Les cartes de reprise d'envois abandonnés ne s'accumulent pas dans les
+/// données locales : un envoi retire celles de plus de trente jours, garde
+/// les récentes et ne touche à rien d'autre dans le dossier.
+#[tokio::test]
+async fn un_envoi_retire_les_cartes_d_envoi_de_plus_de_trente_jours() {
+    let local = dossier_temp("purge-cartes").join("a.txt");
+    std::fs::write(&local, b"alpha").unwrap();
+    let sftp = sftp_de_test().await;
+    let carte = sftp
+        .carte_d_envoi(&local, "/fs/purge-cartes/a.txt")
+        .unwrap();
+    let dossier = carte.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dossier).unwrap();
+    // Des noms qu'aucune autre carte ne prend (empreintes hors d'atteinte).
+    let vieille = dossier.join(format!("{}.json", "0a".repeat(32)));
+    let recente = dossier.join(format!("{}.json", "0b".repeat(32)));
+    let etranger = dossier.join("0c-etranger.txt");
+    for f in [&vieille, &recente, &etranger] {
+        std::fs::write(f, b"{}").unwrap();
+    }
+    let il_y_a_31_jours = std::time::SystemTime::now() - std::time::Duration::from_hours(31 * 24);
+    for f in [&vieille, &etranger] {
+        std::fs::File::options()
+            .write(true)
+            .open(f)
+            .unwrap()
+            .set_modified(il_y_a_31_jours)
+            .unwrap();
+    }
+    sftp.upload_reprise(&local, "/fs/purge-cartes/a.txt", true, None, |_, _| {})
+        .await
+        .unwrap();
+    assert!(!vieille.exists(), "la carte de plus de trente jours reste");
+    assert!(recente.exists(), "une carte récente a été retirée");
+    assert!(
+        etranger.exists(),
+        "un fichier qui n'est pas une carte a été retiré"
+    );
+    for f in [&recente, &etranger] {
+        let _ = std::fs::remove_file(f);
+    }
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
 /// Quatre gros fichiers d'un dossier, huit bandes chacun, demanderaient 8 Mio
 /// d'un coup : le serveur répondant dans l'ordre au débit du lien, la dernière
 /// réponse dépasserait le délai de russh-sftp sur un lien lent. Les lectures

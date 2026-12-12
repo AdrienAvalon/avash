@@ -556,8 +556,9 @@ async fn accords_pour(
 }
 
 /// Retient, pour la boîte native, la question que pose l'échec `e` de cette
-/// ouverture. Le marqueur du VNC en clair ne vaut que pour une ouverture
-/// VNC : la raison d'un échec RDP peut porter du texte venu du serveur.
+/// ouverture. Chaque marqueur ne vaut que pour son protocole (la raison d'un
+/// échec peut porter du texte venu du serveur), et seulement en tête du
+/// message (voir `question_depuis_erreur`).
 fn retenir_question(
     state: &RdpStore,
     protocole: rdphost::Protocole,
@@ -565,12 +566,16 @@ fn retenir_question(
     (hote, port, utilisateur): (&str, u16, &str),
     e: &str,
 ) {
-    if let Some(q) = rdp_standard::question_depuis_erreur(e, hote, port, utilisateur) {
-        state.questions_standard.verrou().insert(id, q);
-    }
-    if matches!(protocole, rdphost::Protocole::Vnc) {
-        if let Some(q) = vnc_clair::question_depuis_erreur(e, hote, port) {
-            state.questions_vnc_clair.verrou().insert(id, q);
+    match protocole {
+        rdphost::Protocole::Rdp => {
+            if let Some(q) = rdp_standard::question_depuis_erreur(e, hote, port, utilisateur) {
+                state.questions_standard.verrou().insert(id, q);
+            }
+        }
+        rdphost::Protocole::Vnc => {
+            if let Some(q) = vnc_clair::question_depuis_erreur(e, hote, port) {
+                state.questions_vnc_clair.verrou().insert(id, q);
+            }
         }
     }
 }
@@ -827,7 +832,15 @@ fn message_arret(diag: &str) -> String {
     // Une erreur du processus commence par « Error: » et peut tenir sur
     // plusieurs lignes (un certificat qui change en fait cinq, empreintes
     // comprises) : on la rend entière, pas seulement sa dernière ligne.
-    if let Some(debut) = diag.rfind("Error: ") {
+    // Seul un « Error: » en début de ligne ouvre le bloc : celui qu'un texte
+    // du serveur porterait au milieu d'une ligne n'en fait pas commencer un,
+    // et un marqueur qui le suivrait ne se retrouve pas en tête du message.
+    let debut = diag
+        .match_indices("Error: ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || diag[..i].ends_with('\n'))
+        .last();
+    if let Some(debut) = debut {
         let bloc = diag[debut + "Error: ".len()..].trim();
         if !bloc.is_empty() {
             return bloc.to_owned();
@@ -1288,15 +1301,52 @@ fn retenir_dossier_recu(state: &RdpStore, dossier: std::path::PathBuf) {
     g.push(dossier);
 }
 
+/// Délai laissé au processus RDP pour sortir de lui-même une fois son entrée
+/// standard fermée, avant d'être tué.
+const DELAI_SORTIE_PROPRE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Arrête un processus RDP dont l'onglet se ferme : son entrée standard est
+/// fermée, ce qui le fait sortir de lui-même après avoir retiré ses fichiers
+/// temporaires (`.part`) ; passé `DELAI_SORTIE_PROPRE`, il est tué. Sans
+/// entrée standard à fermer, il est tué aussitôt.
+///
+/// L'attente se fait sur un fil à part : `rdp_close` rend la main tout de
+/// suite, et un processus qui ne sort pas ne bloque rien.
+fn arreter(mut enfant: Child, entree: Option<tokio::process::ChildStdin>) {
+    let Some(entree) = entree else {
+        let _ = enfant.start_kill();
+        return;
+    };
+    drop(entree);
+    let lance = std::thread::Builder::new()
+        .name("avash-rdp-arret".into())
+        .spawn(move || {
+            let fin = std::time::Instant::now() + DELAI_SORTIE_PROPRE;
+            while std::time::Instant::now() < fin {
+                if !matches!(enfant.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = enfant.start_kill();
+        });
+    // Fil refusé par le système : la fermeture, et l'enfant qu'elle tient,
+    // sont libérées ici ; `kill_on_drop` le tue.
+    drop(lance);
+}
+
 #[tauri::command]
 pub fn rdp_close(state: tauri::State<'_, RdpStore>, id: u64) -> Result<(), String> {
-    if let Some(mut child) = state.inner.verrou().remove(&id) {
-        let _ = child.start_kill();
+    if let Some(child) = state.inner.verrou().remove(&id) {
         // Commande synchrone : un « try » sur le verrou tokio suffit, l'entrée
-        // standard n'est tenue que le temps d'une annonce.
-        if let Ok(mut stdins) = state.stdins.try_lock() {
-            stdins.remove(&id);
-        }
+        // standard n'est tenue que le temps d'une annonce. Prise, elle part
+        // avec le processus, tué sans délai.
+        let entree = state
+            .stdins
+            .try_lock()
+            .ok()
+            .and_then(|mut stdins| stdins.remove(&id));
+        arreter(child, entree);
     }
     state.journaux.verrou().remove(&id);
     state.journaux_finis.verrou().remove(&id);
@@ -2590,7 +2640,10 @@ mod tests_code_de_sortie {
 
 #[cfg(test)]
 mod tests_annonce {
-    use super::{analyser_annonce, message_arret};
+    use super::{
+        analyser_annonce, message_arret, rdphost, retenir_question, RdpStore,
+        SECURITE_STANDARD_SEULE,
+    };
 
     #[test]
     fn une_annonce_valide_donne_port_et_jeton() {
@@ -2638,6 +2691,55 @@ mod tests_annonce {
             message_arret("connexion…\nError: Le certificat a changé.\n\nEmpreinte : abc\nRetirez la ligne.\n"),
             "Le certificat a changé.\n\nEmpreinte : abc\nRetirez la ligne."
         );
+    }
+
+    /// Un texte venu du serveur, repris au milieu d'une ligne d'erreur, ne
+    /// fait pas commencer le bloc : seul un `Error: ` en début de ligne,
+    /// celui qu'écrit le processus RDP, en ouvre un. Un marqueur glissé par
+    /// le serveur ne se retrouve donc jamais en tête du message.
+    #[test]
+    fn un_error_au_milieu_d_une_ligne_n_ouvre_pas_de_bloc() {
+        let m = message_arret(&format!(
+            "Error: Le serveur dit : « Error: {SECURITE_STANDARD_SEULE} cle=2048 x »"
+        ));
+        assert!(
+            m.starts_with("Le serveur dit"),
+            "bloc ouvert au milieu d'une ligne : {m}"
+        );
+    }
+
+    /// Le marqueur de la sécurité RDP standard ne pose de question que pour
+    /// une ouverture RDP, et seulement en tête du message ; celui du VNC en
+    /// clair, que pour une ouverture VNC.
+    #[test]
+    fn un_marqueur_ne_vaut_que_pour_son_protocole_et_en_tete() {
+        let state = RdpStore::default();
+        let cible = ("h", 3389, "u");
+        let standard = format!("{SECURITE_STANDARD_SEULE} cle=2048 Ce serveur…");
+        retenir_question(&state, rdphost::Protocole::Vnc, 1, cible, &standard);
+        assert!(
+            state.questions_standard.lock().unwrap().is_empty(),
+            "marqueur RDP retenu pour une ouverture VNC"
+        );
+        let clair = format!(
+            "{} Ce serveur VNC ne chiffre rien.",
+            crate::vnc_clair::MARQUEUR
+        );
+        retenir_question(&state, rdphost::Protocole::Rdp, 2, cible, &clair);
+        assert!(state.questions_vnc_clair.lock().unwrap().is_empty());
+        let au_milieu = format!("Le serveur dit : {standard}");
+        retenir_question(&state, rdphost::Protocole::Rdp, 3, cible, &au_milieu);
+        assert!(
+            state.questions_standard.lock().unwrap().is_empty(),
+            "marqueur retenu au milieu du message"
+        );
+        retenir_question(&state, rdphost::Protocole::Rdp, 4, cible, &standard);
+        assert!(state.questions_standard.lock().unwrap().contains_key(&4));
+        let clair_au_milieu = format!("Le serveur dit : {clair}");
+        retenir_question(&state, rdphost::Protocole::Vnc, 5, cible, &clair_au_milieu);
+        assert!(state.questions_vnc_clair.lock().unwrap().is_empty());
+        retenir_question(&state, rdphost::Protocole::Vnc, 6, cible, &clair);
+        assert!(state.questions_vnc_clair.lock().unwrap().contains_key(&6));
     }
 }
 
@@ -3127,6 +3229,35 @@ mod tests_sidecar_factice {
         );
         rdp_close(app.state::<RdpStore>(), 1).unwrap();
         assert!(mort_sous_deux_secondes(second).await);
+    }
+
+    /// Fermer l'onglet ferme d'abord l'entrée standard du processus RDP et
+    /// lui laisse le temps de sortir : il retire alors ses fichiers de
+    /// travail (`.part`) au lieu de les laisser sur le disque sous un
+    /// `kill`. Un processus qui n'en tient pas compte (ici `sleep`) est tué
+    /// passé le délai.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn fermer_l_onglet_laisse_le_processus_sortir_proprement() {
+        let f = Factice::nouveau(
+            "IFS= read -r mdp\necho '5000 j'\n\
+             while IFS= read -r ligne; do :; done\n\
+             : > \"$D/sortie-propre\"\nexit 0\n",
+        );
+        let app = app_de_test();
+        ouvrir_avec(app.handle(), Some(Factice::bin()), f.demande(1, "p"))
+            .await
+            .unwrap();
+        let pid = app.state::<RdpStore>().inner.lock().unwrap()[&1]
+            .id()
+            .unwrap();
+        rdp_close(app.state::<RdpStore>(), 1).unwrap();
+        assert!(vide(&app), "l'onglet fermé garde un état");
+        assert!(mort_sous_deux_secondes(pid).await, "le sidecar survit");
+        assert!(
+            f.lire("sortie-propre").is_some(),
+            "le sidecar a été tué sans voir la fin de son entrée standard"
+        );
     }
 
     /// Une seconde session ouverte sous le même onglet ne reprend pas le
@@ -4771,6 +4902,7 @@ mod tests_sidecar_factice {
             nombre: 1,
             caches: 0,
             octets: 1,
+            tailles_inconnues: 0,
             fichiers: Vec::new(),
         };
         assert!(super::accorder_ou_retirer(&state, 9, &lot, &d)

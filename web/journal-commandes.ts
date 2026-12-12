@@ -10,8 +10,8 @@ import { langue, t, tTexte } from "./i18n";
 import { CapteurCommandes } from "./journal-capteur";
 import { enFile, suivre } from "./journal-en-vol";
 import { notify, notifyErreur } from "./notifications";
-import { askConfirm } from "./dialogues";
-import { dureeJournal, journalActifPour, journalGlobal, setDureeJournal, setJournalGlobal } from "./prefs";
+import { changerDureeJournal } from "./conservation-journal";
+import { dureeJournal, journalActifPour, journalGlobal, setJournalGlobal } from "./prefs";
 
 /** `annulee` : une demande plus récente a remplacé celle-ci (le cœur arrête
  *  la lecture qu'elle remplace) ; la réponse est ignorée. */
@@ -312,34 +312,8 @@ $("journal-filtre").addEventListener("input", () => {
 });
 $("journal-close").addEventListener("click", journalClose);
 $("journal-bascule").addEventListener("click", basculerJournal);
-/** Le libellé d'une durée tel que la liste le montre, sinon « N jours ». */
-function libelleDuree(liste: HTMLSelectElement, jours: number): string {
-  const o = [...liste.options].find((x) => x.value === String(jours));
-  return o?.textContent ?? tTexte("journal-duree-jours", { n: String(jours) });
-}
-
-/** Une durée plus courte efface aussitôt des jours entiers : elle se
- *  confirme, comme dans les Paramètres. Refusée, la liste revient à la durée
- *  en vigueur. Allonger ne demande rien. */
-async function changerDuree(liste: HTMLSelectElement): Promise<void> {
-  const nouvelle = Number(liste.value);
-  const actuelle = dureeJournal();
-  if (nouvelle < actuelle) {
-    const question = tTexte("journal-conservation-question", {
-      nouvelle: libelleDuree(liste, nouvelle),
-      actuelle: libelleDuree(liste, actuelle),
-    });
-    if (!(await askConfirm(question, { ok: t("journal-conservation-ok"), danger: true }))) {
-      liste.value = String(actuelle);
-      return;
-    }
-  }
-  setDureeJournal(nouvelle);
-  // La durée choisie, pas celle relue ensuite.
-  invoke("journal_purger", { jours: nouvelle }).catch(() => {});
-}
-
-$("journal-duree").addEventListener("change", () => void changerDuree($("journal-duree") as HTMLSelectElement));
+// Même parcours que dans les Paramètres : raccourcir se confirme, puis purge.
+$("journal-duree").addEventListener("change", () => void changerDureeJournal($("journal-duree") as HTMLSelectElement));
 $("journal-dossier").addEventListener("click", () => {
   invoke<string>("journal_ouvrir_dossier").catch((e) => notifyErreur(tTexte("journal-dossier-impossible", { e: String(e) })));
 });

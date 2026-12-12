@@ -158,6 +158,11 @@ describe("fenêtre du journal des commandes", () => {
     const modale = document.getElementById("confirm-modal")!;
     await vi.waitFor(() => expect(modale.classList.contains("open")).toBe(true));
     expect(document.getElementById("confirm-title")!.textContent).toContain("30");
+    // La même question que dans les Paramètres (`changerDureeJournal`).
+    const i18n = await import("./i18n");
+    expect(document.getElementById("confirm-title")!.textContent).toBe(
+      i18n.tTexte("journal-duree-raccourcir-question", { apres: i18n.t("journal-duree-30j") }),
+    );
     expect(invoke).not.toHaveBeenCalledWith("journal_purger", expect.anything());
     document.getElementById("confirm-ok")!.click();
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("journal_purger", { jours: 30 }));
@@ -182,8 +187,10 @@ describe("fenêtre du journal des commandes", () => {
     const duree = document.getElementById("journal-duree") as HTMLSelectElement;
     duree.value = "180";
     duree.dispatchEvent(new Event("change"));
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("journal_purger", { jours: 180 }));
+    // Allonger n'efface rien : la durée est retenue, sans question ni purge.
+    await vi.waitFor(() => expect(prefs.dureeJournal()).toBe(180));
     expect(document.getElementById("confirm-modal")!.classList.contains("open")).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("journal_purger", expect.anything());
   });
 
   it("le filtre ne reformate aucune date à la frappe", async () => {

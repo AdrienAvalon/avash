@@ -236,7 +236,8 @@ répondent.
     (le vôtre, ou un `.part` de navigateur) n'est ni tronqué ni remplacé. Une
     carte de reprise ne vaut que pour son serveur et son chemin distant. Une
     carte de reprise d'envoi est rangée dans les données locales d'Avash,
-    jamais dans le dossier envoyé, et une carte `*.envoi.reprise` qu'une
+    jamais dans le dossier envoyé, et retirée au bout de trente jours sans
+    écriture (un envoi abandonné ne la laisse pas indéfiniment), et une carte `*.envoi.reprise` qu'une
     version précédente y aurait laissée n'est jamais téléversée. Deux
     entrées d'un dossier que le disque local confond (casse sous Windows et
     macOS, nom que NTFS refuse et qu'Avash transcrit) ne s'écrasent pas : une
@@ -838,7 +839,9 @@ de consentement le dit dans ces termes :
 #### Ce qu'Avash fait pour que ce mode ne serve que là où il est inévitable
 
 - *refus par défaut, et une question à laquelle la page ne peut pas répondre.*
-  Le processus RDP remonte un marqueur (`[AVASH_RDP_SECURITE_STANDARD]`) ; la
+  Le processus RDP remonte un marqueur (`[AVASH_RDP_SECURITE_STANDARD]`),
+  reconnu seulement en tête de son message d'erreur et pour une ouverture
+  RDP (un texte du serveur qui le reprendrait ne pose aucune question) ; la
   question se pose dans une **boîte native**, côté Rust, comme le
   consentement à recevoir des fichiers. La page peut demander la boîte, pas
   y répondre : ni l'hôte, ni le texte, ni la réponse ne viennent d'elle, et
@@ -1002,11 +1005,14 @@ informé, pas seulement l'interface, et une offre de fichiers déposée pendant
 que le partage est coupé ne part pas (pas même la liste des noms).
 
 Un fichier que le serveur offre sans en donner la taille est reçu sous un
-accord donné pour une taille inconnue : la taille qu'il annonce ensuite doit
-laisser au moins 1 Gio libre sur le volume du dossier de réception, sinon le
-fichier est refusé avant le premier octet. Le fichier de travail (`.part`)
-d'une réception interrompue est retiré, y compris quand le processus sort à
-la fin de son entrée standard.
+accord donné pour une taille inconnue, que la boîte de consentement dit telle
+(« taille inconnue », ou « au moins » la somme des tailles connues) plutôt
+que 0 o : la taille qu'il annonce ensuite doit laisser au moins 1 Gio libre
+sur le volume du dossier de réception, sinon le fichier est refusé avant le
+premier octet. Le fichier de travail (`.part`) d'une réception interrompue
+est retiré, y compris quand le processus sort à la fin de son entrée
+standard : fermer l'onglet ferme cette entrée et laisse une seconde au
+processus pour sortir de lui-même, avant de le tuer.
 
 **Le codage du texte en VNC est deviné, pas négocié.** RFB 3.8 transporte le
 presse-papiers en Latin-1 (RFC 6143), mais la plupart des serveurs actuels y

@@ -59,15 +59,24 @@ pub(crate) fn sur_une_ligne(texte: &str, max: usize) -> String {
     propre
 }
 
+/// Ce qui suit `marqueur` quand il ouvre le message d'erreur (après un
+/// éventuel « Error: »), ou `None`. Un marqueur au milieu du message vient
+/// d'un texte repris, du serveur par exemple : il ne vaut rien.
+pub(crate) fn apres_marqueur_en_tete<'a>(erreur: &'a str, marqueur: &str) -> Option<&'a str> {
+    let tete = erreur.trim_start();
+    let tete = tete.strip_prefix("Error:").map_or(tete, str::trim_start);
+    tete.strip_prefix(marqueur)
+}
+
 /// L'échec d'une ouverture pose-t-il la question ? Oui si le processus RDP
-/// l'a marqué ainsi.
+/// l'a marqué ainsi, en tête de son message.
 pub(crate) fn question_depuis_erreur(
     erreur: &str,
     hote: &str,
     port: u16,
     utilisateur: &str,
 ) -> Option<Question> {
-    let (_, suite) = erreur.split_once(MARQUEUR)?;
+    let suite = apres_marqueur_en_tete(erreur, MARQUEUR)?;
     // Juste après le marqueur, le processus RDP donne ce qu'il a lu de la clé
     // du serveur : `cle=<bits>` et `empreinte=rsa:<hex>`. Le reste est sa
     // phrase. Des jetons absents ou mal formés ne valent rien, sans plus.
@@ -401,6 +410,15 @@ mod tests {
     fn la_question_ne_nait_que_du_marqueur_et_sa_raison_est_nettoyee() {
         assert!(question_depuis_erreur("Error: mot de passe refusé", "h", 1, "u").is_none());
         assert!(question_depuis_erreur("[AVASH_RDP_SANS_NLA] pas de NLA", "h", 1, "u").is_none());
+        // Un marqueur qui n'ouvre pas le message vient d'un texte repris (du
+        // serveur) : il ne pose pas la question.
+        assert!(question_depuis_erreur(
+            &format!("Le serveur dit : {MARQUEUR} cle=2048 x"),
+            "h",
+            1,
+            "u"
+        )
+        .is_none());
         let q = question();
         assert_eq!(q.cle(), "10.0.0.7:3389");
         assert!(q.raison.contains("adduser xrdp ssl-cert"));

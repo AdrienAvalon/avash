@@ -362,9 +362,13 @@ jobs:
         env:
           AVASH_TESTS_TROUSSEAU_REEL: "1"
         run: cargo test --locked -p avash --all-targets
-      # Le processus RDP est lui aussi livré sous Windows.
+      # Le processus RDP est lui aussi livré sous Windows. Le plancher TLS du
+      # chemin hérité s'y éprouve contre SChannel : un saut du test échoue
+      # (`AVASH_EXIGER_TLS_1_0`) au lieu de passer pour une réussite.
       - name: "Processus RDP : compilation, clippy et tests"
         working-directory: rdp-sidecar
+        env:
+          AVASH_EXIGER_TLS_1_0: "1"
         run: |
           cargo check --locked --all-targets
           cargo clippy --locked --all-targets -- -D warnings
@@ -527,8 +531,12 @@ jobs:
         env:
           AVASH_TESTS_TROUSSEAU_REEL: "1"
         run: cargo test --locked -p avash --all-targets
+      # Le plancher TLS du chemin hérité s'éprouve ici contre Secure Transport :
+      # un saut du test échoue (`AVASH_EXIGER_TLS_1_0`).
       - name: "Processus RDP : compilation, clippy et tests"
         working-directory: rdp-sidecar
+        env:
+          AVASH_EXIGER_TLS_1_0: "1"
         run: |
           cargo check --locked --all-targets
           cargo clippy --locked --all-targets -- -D warnings

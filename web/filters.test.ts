@@ -440,6 +440,17 @@ describe("snippetVars / renderSnippet", () => {
     expect(renderSnippet("ssh {{user}}@{{host}}", { user: "root", host: "srv" })).toBe("ssh root@srv");
     expect(renderSnippet("a {{x}} b", {})).toBe("a  b");
   });
+  it("un gabarit qui n'est pas une variable reste littéral, comme dans le cœur", () => {
+    // Même vecteur que `un_gabarit_qui_n_est_pas_une_variable_reste_litteral`
+    // (crates/avash/src/snippet.rs).
+    const commande = "docker ps --format '{{.Names}}' {{ json .State }} {{hote}}";
+    expect(snippetVars(commande)).toEqual(["hote"]);
+    expect(renderSnippet(commande, { hote: "srv" }))
+      .toBe("docker ps --format '{{.Names}}' {{ json .State }} srv");
+    expect(snippetVars("{{ nœud-1_é }} {{}} {{a b}}")).toEqual(["nœud-1_é"]);
+    expect(renderSnippet("{{{x}}}", { x: "v" })).toBe("{v}");
+    expect(renderSnippet("a{{constructor}}b", {})).toBe("ab");
+  });
 });
 
 describe("snippetPreview", () => {
