@@ -1002,12 +1002,17 @@ pub(crate) async fn connect(
                 }
             })?
     } else {
-        match ironrdp_tls::upgrade(initial, &a.host).await {
+        match crate::tls_epingle::monter(initial, &a.host).await {
             Ok((flux, cert)) => (crate::tls_herite::Flux::Moderne(Box::new(flux)), cert),
             Err(e) if est_coupure(&chaine_des_causes(&e)) => {
                 anyhow::bail!("{}", crate::tls_herite::message_coupure(false));
             }
-            Err(e) => return Err(anyhow::Error::new(e).context("passage TLS")),
+            Err(e) => {
+                if let Some(dit) = crate::tls_epingle::explication(&e) {
+                    anyhow::bail!("{dit}");
+                }
+                return Err(anyhow::Error::new(e).context("passage TLS"));
+            }
         }
     };
     let pubkey = server_public_key(&cert)?;

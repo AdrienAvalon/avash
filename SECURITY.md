@@ -597,6 +597,13 @@ La vérification a lieu **avant CredSSP/NLA**, c'est-à-dire avant que le moindr
 identifiant ne soit transmis. On épingle la clé plutôt que le certificat entier :
 une reconduction de certificat à clé inchangée ne déclenche pas de fausse alerte.
 
+Un certificat est public : l'épinglage ne vaut que si le serveur prouve qu'il
+en possède la clé privée. Avash vérifie donc la **signature de la poignée de
+main TLS** contre la clé du certificat présenté, en RDP comme en VNC sous TLS,
+et refuse la connexion si elle est fausse ; seule la chaîne de certification
+n'est pas jugée. Un binaire publié ne journalise jamais les secrets de session
+TLS : `SSLKEYLOGFILE` n'est honorée que par un binaire de développement.
+
 Si le changement est légitime (serveur réinstallé), retirer la ligne
 correspondante de `rdp_known_hosts`.
 

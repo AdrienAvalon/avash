@@ -25,6 +25,20 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   une commande. Un tel chemin n'est plus tapé, et le panneau le signale ;
   vers un hôte Windows, un chemin à métacaractère du shell est refusé de
   même.
+- **RDP : la poignée de main TLS prouve désormais que le serveur possède la
+  clé de son certificat.** Sur le chemin TLS par défaut, la signature de la
+  poignée de main n'était pas vérifiée. Quelqu'un placé sur le réseau pouvait
+  présenter le certificat d'un serveur déjà connu sans en avoir la clé :
+  l'épinglage le reconnaissait, et la session passait par lui (écran,
+  frappes, presse-papiers, lecteur partagé ; mot de passe compris sur un
+  bureau sans NLA). La signature est maintenant vérifiée avant l'épinglage,
+  comme elle l'était déjà en VNC sous TLS ; une signature fausse refuse la
+  connexion. Le chemin TLS hérité n'était pas concerné. Mise à jour
+  recommandée à tous ceux qui ouvrent des bureaux RDP.
+- **RDP : la variable `SSLKEYLOGFILE` n'est plus honorée par les binaires
+  publiés.** Posée dans l'environnement, elle faisait écrire les secrets des
+  sessions TLS dans un fichier. Seul un binaire de développement l'honore
+  encore, pour le diagnostic.
 
 ## [0.21.3] - 2026-12-11
 
