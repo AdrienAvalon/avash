@@ -24,6 +24,7 @@ vi.mock("./dialogues", () => ({ askConfirm: vi.fn() }));
 /** Formulaires minimaux : seulement les champs lus par les deux modules. */
 function monterDom() {
   document.body.innerHTML = `
+    <div id="keys-modal" class="open"></div>
     <button id="keys-btn"></button>
     <button id="k-close"></button>
     <form id="keygen-form"></form>

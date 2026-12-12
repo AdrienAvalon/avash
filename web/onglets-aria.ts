@@ -1,0 +1,79 @@
+// Accessibilité de la barre d'onglets et annonces aux lecteurs d'écran.
+//
+// Les onglets (terminal, bureau, série) sont créés et activés depuis plusieurs
+// modules, qui posent la classe `active`. Plutôt que d'instrumenter chacun, on
+// observe la barre : chaque onglet reçoit `role="tab"`, `aria-selected` suit
+// la classe, et seul l'onglet actif est dans l'ordre de tabulation (tabindex
+// glissant). Au clavier : flèches gauche et droite, Début et Fin d'un onglet
+// à l'autre, Entrée ou Espace pour l'activer, Suppr pour le fermer. La croix
+// est nommée pour le lecteur d'écran.
+
+import { t } from "./i18n";
+
+function majOnglet(tab: HTMLElement): void {
+  const actif = tab.classList.contains("active");
+  if (tab.getAttribute("role") !== "tab") tab.setAttribute("role", "tab");
+  if (tab.getAttribute("aria-selected") !== String(actif)) tab.setAttribute("aria-selected", String(actif));
+  const index = actif ? "0" : "-1";
+  if (tab.getAttribute("tabindex") !== index) tab.setAttribute("tabindex", index);
+  const croix = tab.querySelector<HTMLElement>(".close");
+  if (croix && croix.getAttribute("role") !== "button") {
+    croix.setAttribute("role", "button");
+    // `data-i18n-aria` : `appliquerLangue` le retraduit.
+    croix.dataset.i18nAria = "fermer-l-onglet-maj";
+    croix.setAttribute("aria-label", t("fermer-l-onglet-maj"));
+  }
+}
+
+/** Remet rôles et états de tous les onglets de `barre`. */
+function majOngletsAria(barre: HTMLElement): void {
+  for (const tab of barre.querySelectorAll<HTMLElement>(":scope > .tab")) majOnglet(tab);
+}
+
+/** Pose les rôles, observe la barre et branche son clavier. */
+export function brancherOngletsAria(barre: HTMLElement): void {
+  barre.setAttribute("role", "tablist");
+  majOngletsAria(barre);
+  new MutationObserver(() => majOngletsAria(barre)).observe(barre, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+  barre.addEventListener("keydown", (e) => {
+    const tab = (e.target as HTMLElement).closest<HTMLElement>(".tab");
+    if (!tab || tab.parentElement !== barre) return;
+    const tous = [...barre.querySelectorAll<HTMLElement>(":scope > .tab")];
+    const i = tous.indexOf(tab);
+    let cible: HTMLElement | undefined;
+    if (e.key === "ArrowRight") cible = tous[(i + 1) % tous.length];
+    else if (e.key === "ArrowLeft") cible = tous[(i - 1 + tous.length) % tous.length];
+    else if (e.key === "Home") cible = tous[0];
+    else if (e.key === "End") cible = tous.at(-1);
+    else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      tab.click();
+      return;
+    } else if (e.key === "Delete") {
+      e.preventDefault();
+      tab.querySelector<HTMLElement>(".close")?.click();
+      return;
+    }
+    if (!cible) return;
+    e.preventDefault();
+    for (const x of tous) x.setAttribute("tabindex", x === cible ? "0" : "-1");
+    cible.focus();
+  });
+}
+
+/** Annonce `texte` aux lecteurs d'écran (zone `#annonces`, polie), sans rien
+ *  montrer : la fin d'une session, la cause d'un échec. Le même texte remis
+ *  deux fois de suite est réannoncé. */
+export function annoncer(texte: string): void {
+  const zone = document.getElementById("annonces");
+  if (!zone) return;
+  zone.textContent = "";
+  // Une microtâche plus tard : vider puis remplir dans le même tour ne
+  // produirait aucun changement pour le lecteur d'écran.
+  queueMicrotask(() => { zone.textContent = texte; });
+}

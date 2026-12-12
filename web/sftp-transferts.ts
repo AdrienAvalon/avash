@@ -6,7 +6,7 @@
 
 import { humanSize } from "./filters";
 import { messageSftp } from "./erreurs-connexion";
-import { langue, t, tTexte, type Langue } from "./i18n";
+import { langue, pluriel, t, tTexte, type Langue } from "./i18n";
 
 export type EtatTransfert = "attente" | "en-cours" | "fini" | "erreur" | "annule";
 export type SorteTransfert = "download" | "upload" | "copie";
@@ -181,7 +181,7 @@ export function messageCopie(r: CopieFaite, direct: boolean, libelleCible: strin
   const base = direct ? tTexte("sftp-copie-directe-faite") : tTexte("sftp-copie-faite", { cible: libelleCible });
   if (r.ecartes.length === 0) return base;
   const noms = r.ecartes.slice(0, NOMS_MONTRES).join(", ") + (r.ecartes.length > NOMS_MONTRES ? ", …" : "");
-  return `${base} ; ${tTexte("sftp-copie-ecartes", { n: r.ecartes.length, noms })}`;
+  return `${base} ; ${tTexte(pluriel(r.ecartes.length) ? "sftp-copie-ecartes" : "sftp-copie-ecarte", { n: r.ecartes.length, noms })}`;
 }
 
 /** Le bouton « Annuler » n'a de sens que si l'annulation peut aboutir.

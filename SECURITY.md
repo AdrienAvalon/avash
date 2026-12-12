@@ -269,7 +269,9 @@ répondent.
   un jeton d'une seule vie et un contrôle d'origine ; le mot de passe RDP passe
   par l'entrée standard, jamais par la ligne de commande visible de tous.
 - **Du contenu hostile arrivant dans le terminal ou le presse-papiers.** Un
-  collage de plusieurs lignes est montré avant d'être envoyé ; la webview
+  collage de plusieurs lignes est montré avant d'être envoyé ; un lien du
+  terminal (OSC 8) dont le texte n'est pas l'adresse montre sa destination et
+  demande avant de l'ouvrir ; la webview
   n'exécute que le code embarqué (`default-src 'self'`, pas de contenu distant),
   et ne dispose que des commandes enregistrées dans
   `crates/avash-ui/src/lib.rs` (`generate_handler!`) et des permissions de
@@ -324,7 +326,9 @@ générée depuis le journal des sessions inclut les mots de passe en clair si l
 case « Inclure les mots de passe » est cochée (elle l'est par défaut, et une
 boîte native le fait confirmer à chaque génération ; voir « Les documents tirés
 du journal »). Ceux qu'Avash mémorise sont confiés au **trousseau du
-système** via le crate `keyring` (voir `crates/avash/src/secrets.rs`) :
+système** via le crate `keyring` (voir `crates/avash/src/secrets.rs`), et
+seulement une fois la connexion acceptée par le serveur (SSH comme bureau
+distant) : un mot de passe refusé n'est jamais mémorisé :
 
 - Secret Service (KWallet / GNOME Keyring) sous Linux ;
 - Gestionnaire d'identification sous Windows ;
@@ -1138,7 +1142,9 @@ Windows : ces fichiers prennent les droits hérités du profil de l'utilisateur
 sans ACL propre à Avash. Les jours au-delà de la durée de conservation
 (90 jours par défaut, réglable de 30 jours à 2 ans dans la fenêtre du journal)
 sont effacés au démarrage ; seuls les fichiers qui portent un nom de jour sont
-touchés. L'export passe par la boîte « Enregistrer sous » native, jamais par un
+touchés. Cette purge ne part que si la durée choisie se relit : un stockage de
+la page perdu ou refusé n'applique pas la durée par défaut à sa place.
+Raccourcir la durée se confirme d'abord, en disant ce qui va être effacé. L'export passe par la boîte « Enregistrer sous » native, jamais par un
 chemin venu de la page. Les caractères de contrôle sont retirés avant
 l'écriture, et la fenêtre affiche les commandes en texte : une commande relue
 ne peut jouer ni séquence de terminal ni HTML.

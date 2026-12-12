@@ -32,7 +32,7 @@ French).
 | `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Close (asks first if the session is live), next, go to a tab |
 | `Ctrl+Shift+C` · `Ctrl+Shift+V` | Copy, paste in a terminal; on Windows, `Ctrl+C` (with a selection) and `Ctrl+V` too, as in Windows Terminal |
 | `Ctrl+Shift+B` | File panel (SFTP) |
-| `Ctrl+Shift+E` | Split view: two tabs side by side |
+| `Ctrl+Shift+E` | Split view: two tabs side by side; the pane you click becomes the active tab (accent line) |
 | `↑` `↓` `Enter` `Shift+F10` | The whole sidebar from the keyboard |
 
 Outside a terminal, `Ctrl+K` and `Ctrl+B` are enough; inside one, they stay
@@ -57,7 +57,7 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   default): the line as it was on
   screen when it was sent, so never a password typed at a prompt; secrets
   written in a command masked, search, export, adjustable retention (90 days
-  by default). The remote shell's OSC 133 marks, when it sends them, add the
+  by default; shortening it deletes the older days, after confirmation). The remote shell's OSC 133 marks, when it sends them, add the
   exit code.
 - **Session log**, always on, with no switch: every SSH and serial session is
   recorded on your computer, output, keystrokes (typed passwords included), commands and exit codes,

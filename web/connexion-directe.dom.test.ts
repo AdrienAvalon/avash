@@ -17,6 +17,7 @@ const askConfirm = vi.hoisted(() => vi.fn());
 const openDoom = vi.hoisted(() => vi.fn());
 const askPassword = vi.hoisted(() => vi.fn());
 const openRdp = vi.hoisted(() => vi.fn());
+const closeSession = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 // Les modules testés câblent des écouteurs sur ./main et ./rdp à l'import ;
@@ -24,6 +25,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("./main", () => ({
   loadHosts: vi.fn(),
   openManualSession,
+  closeSession,
   openDoom,
   openSerie: vi.fn(),
 }));
@@ -193,7 +195,7 @@ describe("connexion directe : enregistrement puis connexion échouée", () => {
     const appelsSave1 = invoke.mock.calls.filter((c) => c[0] === "host_save");
     expect(appelsSave1).toHaveLength(1);
     // L'alias saisi est passé à la session : l'onglet porte « prod ».
-    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), "prod");
+    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), "prod", expect.any(Function));
 
     // Second submit (mot de passe corrigé) : plus de host_save, la connexion passe.
     await manualSubmit(new Event("submit"));
@@ -202,7 +204,7 @@ describe("connexion directe : enregistrement puis connexion échouée", () => {
     expect(openManualSession).toHaveBeenCalledTimes(2);
     // L'onglet du nouvel essai garde « prod » : l'hôte est enregistré sous ce
     // nom même si la case a été décochée entre-temps.
-    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), "prod");
+    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), "prod", expect.any(Function));
   });
 });
 
@@ -427,8 +429,9 @@ describe("connexion directe : identifiants manquants demandés", () => {
     await manualSubmit(new Event("submit"));
     expect(askPassword.mock.calls[0][0]).toBe("10.0.0.9:3390");
     expect(askPassword.mock.calls[0][3]).toEqual({ utilisateur: "avec" });
-    expect(invoke).toHaveBeenCalledWith("rdp_password_save", { host: "10.0.0.9", port: 3390, user: "alice", password: MDP, protocole: "rdp" });
-    expect(openRdp.mock.calls[0][0]).toMatchObject({ user: "alice", password: MDP });
+    // Mémorisé par l'onglet une fois la session ouverte, pas avant.
+    expect(invoke).not.toHaveBeenCalledWith("rdp_password_save", expect.anything());
+    expect(openRdp.mock.calls[0][0]).toMatchObject({ user: "alice", password: MDP, memoriser: true });
   });
 
   it("RDP, demande annulée : aucune connexion ni enregistrement", async () => {
@@ -499,5 +502,70 @@ describe("connexion directe : identifiants manquants demandés", () => {
     await manualSubmit(new Event("submit"));
     expect(askPassword).not.toHaveBeenCalled();
     expect(openRdp.mock.calls[0][0]).toMatchObject({ host: "10.0.0.9", port: 5900, vnc: true });
+  });
+});
+
+describe("connexion directe : Échap pendant la connexion", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    openManualSession.mockReset();
+    closeSession.mockReset();
+    monterDom();
+    document.getElementById("manual-modal")!.classList.add("open");
+  });
+
+  /** Une connexion qui attend le serveur, annulée par la fermeture de son onglet. */
+  function connexionEnAttente() {
+    openManualSession.mockImplementation((_cible: unknown, _alias: unknown, surOnglet?: (id: number) => void) =>
+      new Promise((_r, rejeter) => {
+        surOnglet?.(7);
+        closeSession.mockImplementation(() => rejeter(new Error("[AVASH_ANNULE] Connexion annulée.")));
+      }));
+  }
+
+  it("Échap annule la connexion en cours et rend le formulaire, saisie intacte", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    connexionEnAttente();
+    const envoi = soumettre(manualSubmit);
+    await vi.waitFor(() => expect(openManualSession).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(closeSession).toHaveBeenCalledWith(7);
+    await envoi;
+    expect(document.getElementById("manual-modal")!.classList.contains("open")).toBe(true);
+    expect((document.getElementById("m-addr") as HTMLInputElement).value).toBe("10.0.0.7");
+    expect(document.getElementById("m-error")!.hidden).toBe(true);
+    expect((document.getElementById("m-submit") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("hors connexion, Échap ferme la boîte", async () => {
+    await import("./connexion-directe");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(document.getElementById("manual-modal")!.classList.contains("open")).toBe(false);
+  });
+});
+
+describe("connexion directe : une soumission à la fois", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    askPassword.mockReset();
+    openRdp.mockReset();
+    monterDom();
+  });
+
+  it("deux Entrée rapprochées en RDP ne lancent qu'un parcours", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    (document.querySelector('input[name="proto"][value="rdp"]') as HTMLInputElement).checked = true;
+    (document.getElementById("m-addr") as HTMLInputElement).value = "10.0.0.9";
+    let repondre: (v: unknown) => void = () => {};
+    askPassword.mockImplementation(() => new Promise((r) => (repondre = r)));
+    invoke.mockResolvedValue(false);
+    const a = manualSubmit(new Event("submit"));
+    const b = manualSubmit(new Event("submit"));
+    await vi.waitFor(() => expect(askPassword).toHaveBeenCalledTimes(1));
+    await b;
+    repondre({ user: "alice", password: MDP, remember: false });
+    await a;
+    expect(askPassword).toHaveBeenCalledTimes(1);
+    expect(openRdp).toHaveBeenCalledTimes(1);
   });
 });
