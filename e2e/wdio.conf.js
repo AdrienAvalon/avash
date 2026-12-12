@@ -505,31 +505,9 @@ export const config = {
         }),
       { timeout: 30000, timeoutMsg: "l'application n'a jamais fini de démarrer" },
     );
-    // Sans trousseau, le front propose la phrase de passe du journal au
-    // lancement, dans une boîte qui couvre la page : la suite la décline. On
-    // demande au cœur s'il attend une phrase plutôt que de guetter la boîte.
-    const phrase = await browser.execute(() =>
-      window.__TAURI_INTERNALS__
-        .invoke("journal_reglages")
-        .then((r) => r?.phrase ?? null, () => null),
-    );
-    if (phrase) {
-      await $("#pass-modal.open").waitForDisplayed({ timeout: 15000 });
-      await $("#pass-cancel").click();
-      await $("#pass-modal").waitForDisplayed({ reverse: true, timeout: 5000 });
-      // Le refus laisse un avis qui couvre des boutons : le harnais le retire.
-      await browser.waitUntil(
-        () =>
-          browser.execute(() => {
-            const avis = [...document.querySelectorAll("#toasts .toast")].find((t) =>
-              t.textContent.includes("Journal des sessions"),
-            );
-            avis?.remove();
-            return !!avis;
-          }),
-        { timeout: 5000, timeoutMsg: "l'avis du refus de la phrase du journal n'est jamais venu" },
-      );
-    }
+    // Sans trousseau ni fichier de clés, rien ne couvre l'accueil : la phrase
+    // de passe du journal n'est plus demandée au lancement, le bac à sable
+    // neuf n'ayant aucun `keys.avk` à ouvrir (voir parametres.spec.js).
   },
   onComplete: () => {
     if (tauriDriver) tauriDriver.kill();

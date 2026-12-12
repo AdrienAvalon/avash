@@ -4,7 +4,7 @@
 // L'option est active d'office sous Windows seulement : ici on l'active par
 // la fenêtre, ce qui exerce aussi la case. Sous Windows, elle l'est déjà, et
 // le scénario la laisse cochée.
-import { doubleCliquerHote, ecouterSortiePty, attendreSessionLive, openCtx, resultatDeEcho, attendreShellCalme, sortieSansSequences, ecrirePressePapiers, lirePressePapiers, taperDansLeTerminal } from "./helpers.js";
+import { doubleCliquerHote, ecouterSortiePty, attendreSessionLive, openCtx, resultatDeEcho, attendreShellCalme, sortieSansSequences, ecrirePressePapiers, lirePressePapiers, taperDansLeTerminal, fermerOngletActif } from "./helpers.js";
 import { EMBARQUE } from "../wdio.conf.js";
 
 const JETON = "pobiruxe";
@@ -17,12 +17,11 @@ const reglagesDuJournal = () => browser.execute(() => window.__TAURI_INTERNALS__
 /** Vrai quand ce scénario a posé la phrase du journal des sessions. */
 let phrasePosee = false;
 
-/** Sans trousseau (Linux de la chaîne, ou AVASH_TROUSSEAU=panne), les
- *  sessions s'enregistrent sous une clé éphémère, et la boîte du lancement a
- *  été déclinée par le harnais (wdio.conf.js). La phrase se pose alors par le
- *  bouton de la section « Journal des sessions », saisie deux fois. Avec un
- *  trousseau, rien à poser. La session SSH qui suit sert à vérifier le
- *  voyant, sans rouvrir de connexion. */
+/** Sans trousseau (AVASH_TROUSSEAU=panne), les sessions s'enregistrent sous
+ *  une clé éphémère, et rien n'est demandé au lancement. La phrase se pose
+ *  par le bouton de la section « Journal des sessions », saisie deux fois.
+ *  Avec un trousseau, rien à poser. La session SSH qui suit sert à vérifier
+ *  le voyant, sans rouvrir de connexion. */
 async function poserLaPhraseDuJournalSiBesoin() {
   const avant = await reglagesDuJournal();
   if (avant.provenance !== "ephemere" || avant.phrase !== "creer") return;
@@ -42,6 +41,28 @@ async function poserLaPhraseDuJournalSiBesoin() {
 }
 
 describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
+  it("sans trousseau, l'accueil s'ouvre sans boîte, et la première session dit qu'elle est éphémère", async () => {
+    // Le harnais a attendu la fin du démarrage : le cœur attend une phrase
+    // neuve, et aucune boîte ne couvre l'accueil.
+    const avant = await reglagesDuJournal();
+    expect(avant.provenance).toBe("ephemere");
+    expect(avant.phrase).toBe("creer");
+    expect(await $("#pass-modal.open").isExisting()).toBe(false);
+    await doubleCliquerHote("test-ssh");
+    await attendreSessionLive();
+    await browser.waitUntil(
+      () => browser.execute(() => document.querySelector(".tab.active .jsess-voyant")?.classList.contains("ephemere") === true),
+      { timeout: 5000, timeoutMsg: "le voyant de l'onglet ouvert sans phrase n'est pas « éphémère »" },
+    );
+    // L'avis le dit et renvoie aux Paramètres, sans boîte.
+    await browser.waitUntil(
+      () => browser.execute(() => [...document.querySelectorAll("#toasts .toast")].some((t) => t.textContent.includes("clé éphémère") && t.textContent.includes("Paramètres › Journal des sessions"))),
+      { timeout: 5000, timeoutMsg: "la première session éphémère n'a pas été signalée" },
+    );
+    expect(await $("#pass-modal.open").isExisting()).toBe(false);
+    await fermerOngletActif({ vivant: true });
+  });
+
   it("la roue crantée ouvre les paramètres, et la case active Ctrl+C / Ctrl+V", async () => {
     await $("#parametres-btn").click();
     await $("#parametres-modal").waitForDisplayed({ timeout: 5000 });

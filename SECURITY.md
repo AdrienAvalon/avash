@@ -1014,12 +1014,16 @@ Sans la clé, l'historique est illisible : Avash le dit (« chiffrée par une
 clé que cet ordinateur n'a pas ») au lieu d'échouer en silence.
 
 **Sans trousseau** (Linux sans Secret Service, Flatpak, trousseau qui refuse) :
-Avash demande une **phrase de passe du journal** (12 caractères au moins,
+Avash propose une **phrase de passe du journal** (12 caractères au moins,
 saisie deux fois) et range le jeu dans `keys.avk`, au même format, en 0600 ;
-la phrase reste en mémoire le temps du lancement. Un jeu né sous phrase
+la phrase reste en mémoire le temps du lancement. Tant qu'aucune phrase
+n'existe, rien n'est demandé au lancement : elle se définit dans
+Paramètres › Journal des sessions, et la première session enregistrée le
+rappelle par un avis. Aux lancements suivants, Avash demande la phrase de
+`keys.avk` à l'ouverture. Un jeu né sous phrase
 pendant une panne du trousseau se fusionne au retour de celui-ci
 (« Récupérer les sessions sous phrase de passe »), puis `keys.avk` est
-retiré. Si vous refusez la phrase, les sessions s'enregistrent sous une
+retiré. Sans phrase, définie ou saisie, les sessions s'enregistrent sous une
 **clé éphémère**, chiffrées, mais illisibles dès la fermeture d'Avash, dans
 un répertoire à part (`<config>/avash/journal-ephemere/`), et l'onglet le
 signale. **Le mode éphémère n'a ni index, ni intégrité au-delà de chaque
