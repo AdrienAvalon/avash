@@ -27,9 +27,11 @@ done
 
 step() { printf '\n\033[1;36m▸ %s\033[0m\n' "$1"; }
 
-# 1) Qualité avant tout : on ne release pas du code non validé.
-step "Validation complète (check.sh)"
-"$ROOT/check.sh"
+# 1) Qualité avant tout : on ne release pas du code non validé. --strict : un
+#    contrôle sauté faute d'outil (cargo-audit, cargo-deny, PyYAML, gitleaks)
+#    arrête la publication au lieu de passer pour vert.
+step "Validation complète (check.sh --strict)"
+"$ROOT/check.sh" --strict
 
 # 1.5) Sidecar RDP (projet séparé, hors workspace) : construit et déposé sous
 #      le nom attendu par Tauri (externalBin) pour être embarqué à côté de l'exe.
@@ -76,7 +78,7 @@ if [ -n "$CLE_MAJ" ] && [ -f "$CLE_MAJ" ]; then
   while IFS= read -r -d '' f; do
     cargo tauri signer sign -f "$CLE_MAJ" "$f" >/dev/null
     echo "  signé : $(basename "$f")"
-  done < <(find "$ROOT/target/release/bundle" -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*-setup.exe' \) -print0)
+  done < <(find "$ROOT/target/release/bundle" -type f \( -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.app.tar.gz' \) -print0)
 else
   echo "  ⚠ clé de signature absente (AVASH_UPDATER_KEY) : artefacts non signés" >&2
 fi

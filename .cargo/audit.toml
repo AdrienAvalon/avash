@@ -15,7 +15,7 @@
 [advisories]
 ignore = [
     # RUSTSEC-2023-0071 (attaque Marvin sur `rsa`) n'est pas accepté ici :
-    # russh 0.65 tire `rsa` 0.10.0, qui le corrige. Un signalement de cet avis
+    # russh 0.66 tire `rsa` 0.10.0, qui le corrige. Un signalement de cet avis
     # désigne une version de `rsa` à corriger, pas une exception à ajouter.
     # RUSTSEC-2024-0429 : glib, itérateurs VariantStrIter non sûrs. Dépendance
     # TRANSITIVE de la pile GTK de Tauri (avash-ui), pas de notre code ; on ne

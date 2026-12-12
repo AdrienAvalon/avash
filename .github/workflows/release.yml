@@ -4,9 +4,13 @@ name: Release
 # Chaque plateforme construit d'abord le processus RDP (rdp-sidecar, hors
 # workspace) puis le place dans binaries/ sous le nom attendu par Tauri
 # (externalBin ajoute automatiquement le triplet de la cible).
+#
+# Versions finales seulement (vX.Y.Z) : une pré-version (`v0.22.0-rc.1`) ne
+# déclenche rien. Sa release serait marquée « latest », et le manifeste de mise
+# à jour, lu sous releases/latest, la proposerait à toutes les installations.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch: # permet un essai manuel sans créer de tag
 
 # Par défaut, lecture seule ; seul le job qui publie reçoit les droits d'écrire
@@ -16,7 +20,15 @@ on:
 # compile ni n'installe rien ; les jobs de construction n'ont aucun secret.
 # `signer` et `publier` passent par l'environnement `release`, qui porte les
 # deux secrets et exige l'approbation de l'environnement. Commandes cargo en
-# --locked, outils en version exacte, checkouts sans jeton persistant.
+# --locked, outils et compilateurs en version exacte, checkouts sans jeton
+# persistant.
+#
+# Les artefacts d'une exécution sont modifiables par tout job de cette
+# exécution ; les sorties de job ne le sont pas. Chaque job qui produit un
+# fichier consommé plus loin en publie donc l'empreinte SHA-256 par une sortie
+# de job, et `signer` comme `publier` refusent tout fichier reçu qui n'y
+# figure pas, avant toute autre étape (garde
+# scripts/tests/release-empreintes-transmises.sh).
 permissions:
   contents: read
 
@@ -41,6 +53,14 @@ jobs:
             nom: macos
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.nom }}
+    # Construction à froid (sans cache) : vingt à quarante minutes.
+    timeout-minutes: 120
+    # Une sortie par plateforme : chaque jambe de la matrice ne pose que la
+    # sienne.
+    outputs:
+      empreintes-linux: ${{ steps.empreintes.outputs.linux }}
+      empreintes-windows: ${{ steps.empreintes.outputs.windows }}
+      empreintes-macos: ${{ steps.empreintes.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -72,7 +92,13 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
+      # Compilateur en version exacte : deux exécutions du même tag partent
+      # du même rustc, et une régression de la `stable` du jour n'atteint pas
+      # le binaire signé sans être passée par la CI (garde
+      # scripts/tests/ci-outils-epingles.sh).
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.100.1
 
       - name: Front (le binaire embarque web/dist)
         working-directory: web
@@ -176,6 +202,14 @@ jobs:
             exit 1
           fi
           scripts/archiver-app-macos.sh "$1"
+          # Le nom porte la version, comme les autres paquets, avant l'envoi
+          # et donc avant la signature : le greffon de mise à jour ne lie la
+          # version annoncée à la signature que par le nom du fichier signé
+          # (commentaire de confiance de minisign). Il extrait l'archive quel
+          # que soit son nom (tauri-plugin-updater 2.14.1, install_inner :
+          # octets reçus, premier composant `Avash.app/` retiré).
+          version=$(python3 -c 'import json; print(json.load(open("crates/avash-ui/tauri.conf.json", encoding="utf-8"))["version"])')
+          mv "$1.tar.gz" "target/release/bundle/macos/Avash_${version}_aarch64.app.tar.gz"
 
       # Aucun binaire Windows livré ne dépend du runtime Visual C++
       # redistribuable, absent d'un Windows neuf, où aucune connexion RDP
@@ -214,6 +248,34 @@ jobs:
           "@ | Set-Content "$dossier/LISEZ-MOI.txt"
           Compress-Archive -Path $dossier -DestinationPath "portable/avash-$version-windows-x64.zip"
 
+      # Empreintes de ce qui part en artefact, calculées par le job qui l'a
+      # produit et transmises par sa sortie : `signer` et `publier` refusent
+      # un fichier qui n'y figure pas. Mêmes motifs que l'envoi ci-dessous.
+      # macOS n'a pas toujours sha256sum : shasum en repli.
+      - name: Empreintes des paquets
+        id: empreintes
+        shell: bash
+        env:
+          NOM: ${{ matrix.nom }}
+        run: |
+          empreinte() {
+            if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+          }
+          liste=""
+          for f in target/release/bundle/appimage/*.AppImage target/release/bundle/deb/*.deb \
+                   target/release/bundle/rpm/*.rpm target/release/bundle/nsis/*.exe \
+                   target/release/bundle/dmg/*.dmg target/release/bundle/macos/*.app.tar.gz \
+                   portable/*.zip; do
+            [ -f "$f" ] || continue
+            liste="$liste$(empreinte "$f")  ${f##*/}"$'\n'
+          done
+          if [ -z "$liste" ]; then
+            echo "::error::aucun paquet produit : rien à transmettre."
+            exit 1
+          fi
+          printf '%s' "$liste"
+          { echo "$NOM<<FIN_DES_EMPREINTES"; printf '%s' "$liste"; echo FIN_DES_EMPREINTES; } >> "$GITHUB_OUTPUT"
+
       # Pas de .sig ici : ils viennent du job `signer`.
       - name: Publier les artefacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -228,21 +290,46 @@ jobs:
             target/release/bundle/macos/*.app.tar.gz
             portable/*.zip
           if-no-files-found: warn
+          retention-days: 7
 
   # La publication attend la chaîne de sécurité : le tag déclenche Release
   # indépendamment du workflow Sécurité (qui suit la poussée sur main). On
-  # rejoue donc ici, avant de publier, les deux contrôles rapides : les
-  # secrets dans l'historique et une campagne de fuzz sur TOUTES les cibles
-  # (fuzz.sh ne s'arrête pas à la première qui plante). CodeQL, long et déjà
-  # planifié, reste au workflow Sécurité.
+  # rejoue donc ici, avant de signer et de publier, les contrôles rapides : les
+  # gardes de la chaîne de publication elle-même, l'accord du tag avec les
+  # versions déclarées et avec `main`, les secrets dans l'historique et une
+  # campagne de fuzz sur TOUTES les cibles (fuzz.sh ne s'arrête pas à la
+  # première qui plante). CodeQL, long et déjà planifié, reste au workflow
+  # Sécurité ; son verdict est lu par le job `verification`.
   securite:
-    name: Sécurité avant publication (gitleaks, fuzz)
+    name: Sécurité avant publication (gardes, gitleaks, fuzz)
     runs-on: ubuntu-24.04
-    # 45 : la cible egfx_progressif compile IronRDP et tokio sous nightly.
+    # 45 : la cible egfx_progressif compile IronRDP et tokio sous nightly, et
+    # les vingt-deux campagnes de 30 s en prennent onze.
     timeout-minutes: 45
+    env:
+      # Lue par fuzz/fuzz.sh ; la même que l'étape rust-toolchain ci-dessous.
+      TOOLCHAIN_FUZZ: nightly-2026-12-01
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
+      # Les gardes qui tiennent cette chaîne (clé hors du build, environnement
+      # protégé, construction sans cache, empreintes transmises, moindre
+      # privilège, outils épinglés) sont rejouées sur le commit du tag : une
+      # modification de release.yml qui les affaiblit arrête la publication
+      # avant toute signature. Strict : une garde qui ne peut pas tourner est
+      # un échec.
+      - name: Gardes de la chaîne de publication
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+          scripts/gardes.sh --strict --chaine
+      # Le tag désigne un commit de `main` dont les emplacements de version
+      # disent tous le numéro du tag : sinon les bundles porteraient une autre
+      # version que celle que latest.json annonce, et chaque installation se
+      # verrait proposer une mise à jour introuvable.
+      - name: Tag accordé aux versions et à main
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: scripts/verifier-tag.sh "$GITHUB_REF_NAME" origin/main
       - name: Secrets dans l'historique (gitleaks)
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
@@ -250,9 +337,12 @@ jobs:
           # Version du binaire téléchargé, visible et relue ; la même que
           # securite.yml.
           GITLEAKS_VERSION: "8.30.1"
+      # Nightly datée, la même que securite.yml (garde ci-outils-epingles.sh) :
+      # la nightly du jour peut casser la compilation des cibles le jour où un
+      # correctif doit sortir.
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # nightly
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-01
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
@@ -285,11 +375,55 @@ jobs:
     permissions:
       contents: read
       security-events: read # compter les alertes d'analyse de code ouvertes
+    outputs:
+      empreintes: ${{ steps.empreintes.outputs.empreintes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: artefacts, pattern: "avash-*" }
+      # Les paquets relus sont ceux que les jobs de construction ont produits.
+      - name: Empreintes transmises par les jobs producteurs
+        env:
+          DOSSIERS: artefacts
+          EMPREINTES_LINUX: ${{ needs.build.outputs.empreintes-linux }}
+          EMPREINTES_WINDOWS: ${{ needs.build.outputs.empreintes-windows }}
+          EMPREINTES_MACOS: ${{ needs.build.outputs.empreintes-macos }}
+        run: |
+          read -ra dossiers <<< "$DOSSIERS"
+          attendues="$RUNNER_TEMP/empreintes-attendues"
+          : > "$attendues"
+          for v in $(compgen -A variable EMPREINTES_); do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v est vide : le job qui a produit ces fichiers n'a pas transmis leurs empreintes."
+              exit 1
+            fi
+            printf '%s\n' "${!v}" | sed '/^$/d' >> "$attendues"
+          done
+          if [ ! -s "$attendues" ] || grep -qvE '^[0-9a-f]{64}  [^/]+$' "$attendues"; then
+            echo "::error::liste d'empreintes vide ou mal formée."
+            exit 1
+          fi
+          doublons=$(cut -c67- "$attendues" | sort | uniq -d)
+          if [ -n "$doublons" ]; then
+            echo "::error::noms de fichiers en double dans les empreintes : $doublons"
+            exit 1
+          fi
+          n=0
+          while IFS= read -r -d '' f; do
+            ligne="$(sha256sum "$f" | cut -d' ' -f1)  ${f##*/}"
+            if ! grep -qxF -- "$ligne" "$attendues"; then
+              echo "::error::$f ne correspond à aucune empreinte transmise par le job qui l'a produit : fichier substitué ou inattendu."
+              exit 1
+            fi
+            n=$((n + 1))
+          done < <(find "${dossiers[@]}" -type f -print0)
+          annonces=$(wc -l < "$attendues")
+          if [ "$n" -ne "$annonces" ]; then
+            echo "::error::$n fichier(s) reçu(s), $annonces annoncé(s) : il en manque."
+            exit 1
+          fi
+          echo "$n fichier(s) conforme(s) aux empreintes de leurs jobs producteurs."
       - name: Outils d'extraction
         run: |
           sudo apt-get update
@@ -300,6 +434,8 @@ jobs:
           find artefacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.app.tar.gz' \) -print0 \
             | xargs -0 python3 scripts/verifier-paquets.py --json verification/paquets.json
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.100.1
       # Les mêmes outils, aux mêmes versions, que ci.yml.
       - name: Avis de sécurité des dépendances (cargo-audit, cargo-deny)
         run: |
@@ -319,18 +455,32 @@ jobs:
         run: npm ci && ../scripts/npm-audit.sh high
       # Les alertes de CodeQL seulement, page après page : les autres outils
       # qui déposent des résultats au même endroit (Scorecard) jugent la tenue
-      # du dépôt, pas le code publié.
+      # du dépôt, pas le code publié. Une lecture en échec (droit retiré,
+      # analyse désactivée, 404, 5xx, limite de débit) arrête la publication :
+      # une réponse absente ne vaut jamais « 0 alerte » (garde
+      # scripts/tests/release-rapport-verification.sh, qui joue cette étape
+      # avec un `gh` factice).
       - name: Alertes d'analyse de code ouvertes (CodeQL)
         id: alertes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          compter() {
-            gh api --paginate "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?tool_name=CodeQL&state=$1&per_page=100" --jq '.[].number' > "$RUNNER_TEMP/alertes-$1"
-            wc -l < "$RUNNER_TEMP/alertes-$1" | tr -d ' '
+          compter() { # <état> -> pose `nombre`, ou arrête l'étape
+            local f="$RUNNER_TEMP/alertes-$1"
+            if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?tool_name=CodeQL&state=$1&per_page=100" --jq '.[].number' > "$f"; then
+              echo "::error::lecture des alertes d'analyse de code ($1) impossible : pas de verdict sans réponse de l'API."
+              exit 1
+            fi
+            if grep -qvE '^[0-9]+$' "$f"; then
+              echo "::error::réponse inattendue de l'API d'analyse de code ($1)."
+              exit 1
+            fi
+            nombre=$(grep -c . "$f" || true)
           }
-          ouvertes=$(compter open)
-          classees=$(compter dismissed)
+          compter open
+          ouvertes=$nombre
+          compter dismissed
+          classees=$nombre
           echo "Alertes ouvertes : $ouvertes ; classées après examen : $classees"
           if [ "$ouvertes" != 0 ]; then
             echo "::error::$ouvertes alerte(s) d'analyse de code ouverte(s) : à corriger ou à classer avant de publier."
@@ -349,6 +499,12 @@ jobs:
             {nom: "Avis de sécurité des dépendances npm", resultat: "réussi", detail: "aucun avis de gravité haute ou critique"},
             {nom: "Analyse de code (CodeQL)", resultat: "réussi", detail: ("aucune alerte ouverte à la publication ; " + $classees + " classée(s) après examen (code de test, faux positifs, choix documentés)")}
           ]' > verification/controles.json
+      - name: Empreintes du relevé
+        id: empreintes
+        run: |
+          liste=$(cd verification && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |')
+          printf '%s\n' "$liste"
+          { echo "empreintes<<FIN_DES_EMPREINTES"; printf '%s\n' "$liste"; echo FIN_DES_EMPREINTES; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification
@@ -370,11 +526,54 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      empreintes: ${{ steps.empreintes.outputs.empreintes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: artefacts, pattern: "avash-*" }
+      - name: Empreintes transmises par les jobs producteurs
+        env:
+          DOSSIERS: artefacts
+          EMPREINTES_LINUX: ${{ needs.build.outputs.empreintes-linux }}
+          EMPREINTES_WINDOWS: ${{ needs.build.outputs.empreintes-windows }}
+          EMPREINTES_MACOS: ${{ needs.build.outputs.empreintes-macos }}
+        run: |
+          read -ra dossiers <<< "$DOSSIERS"
+          attendues="$RUNNER_TEMP/empreintes-attendues"
+          : > "$attendues"
+          for v in $(compgen -A variable EMPREINTES_); do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v est vide : le job qui a produit ces fichiers n'a pas transmis leurs empreintes."
+              exit 1
+            fi
+            printf '%s\n' "${!v}" | sed '/^$/d' >> "$attendues"
+          done
+          if [ ! -s "$attendues" ] || grep -qvE '^[0-9a-f]{64}  [^/]+$' "$attendues"; then
+            echo "::error::liste d'empreintes vide ou mal formée."
+            exit 1
+          fi
+          doublons=$(cut -c67- "$attendues" | sort | uniq -d)
+          if [ -n "$doublons" ]; then
+            echo "::error::noms de fichiers en double dans les empreintes : $doublons"
+            exit 1
+          fi
+          n=0
+          while IFS= read -r -d '' f; do
+            ligne="$(sha256sum "$f" | cut -d' ' -f1)  ${f##*/}"
+            if ! grep -qxF -- "$ligne" "$attendues"; then
+              echo "::error::$f ne correspond à aucune empreinte transmise par le job qui l'a produit : fichier substitué ou inattendu."
+              exit 1
+            fi
+            n=$((n + 1))
+          done < <(find "${dossiers[@]}" -type f -print0)
+          annonces=$(wc -l < "$attendues")
+          if [ "$n" -ne "$annonces" ]; then
+            echo "::error::$n fichier(s) reçu(s), $annonces annoncé(s) : il en manque."
+            exit 1
+          fi
+          echo "$n fichier(s) conforme(s) aux empreintes de leurs jobs producteurs."
       - name: Soumettre les paquets
         env:
           VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
@@ -382,6 +581,12 @@ jobs:
           mkdir antivirus
           find artefacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.app.tar.gz' \) -print0 \
             | xargs -0 python3 scripts/virustotal.py --json antivirus/antivirus.json
+      - name: Empreintes du verdict
+        id: empreintes
+        run: |
+          liste=$(cd antivirus && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |')
+          printf '%s\n' "$liste"
+          { echo "empreintes<<FIN_DES_EMPREINTES"; printf '%s\n' "$liste"; echo FIN_DES_EMPREINTES; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: antivirus
@@ -389,22 +594,79 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Nomenclature logicielle (SBOM) au format SPDX : la liste exacte des
+  # bibliothèques embarquées, lue dans les fichiers de verrouillage de
+  # l'espace de travail, du processus RDP et du front. Les arbres qui ne
+  # sont pas livrés (serveurs de test, fuzzing, suite bout en bout) en sont
+  # exclus. Ce que Cargo.lock ne distingue pas, le SBOM ne le distingue pas
+  # non plus : les dépendances de développement des crates livrées y
+  # figurent. L'action télécharge l'outil syft à l'exécution : elle tourne
+  # ici, sans aucun droit d'écriture ni d'attestation, et non dans `publier`,
+  # qui ne reçoit que le fichier et son empreinte.
+  nomenclature:
+    name: Nomenclature logicielle (SBOM, sans droit)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      empreintes: ${{ steps.empreintes.outputs.empreintes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+      - run: mkdir nomenclature
+      - name: Nomenclature logicielle (SBOM)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: source
+          format: spdx-json
+          output-file: nomenclature/avash-${{ github.ref_name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          config: source/.syft.yaml
+      - name: Empreintes de la nomenclature
+        id: empreintes
+        run: |
+          liste=$(cd nomenclature && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |')
+          printf '%s\n' "$liste"
+          { echo "empreintes<<FIN_DES_EMPREINTES"; printf '%s\n' "$liste"; echo FIN_DES_EMPREINTES; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nomenclature
+          path: nomenclature/
+          retention-days: 7
+          if-no-files-found: error
+
   # L'outil qui signera, construit à part et sans aucun secret : le job
   # `signer` reçoit ce binaire tout fait et ne compile rien. Construit dans
   # `signer` même, un build.rs de l'arbre de tauri-cli aurait pu laisser un
   # processus tourner à côté de la clé ; l'exécuteur de `signer` est neuf.
-  # Version exacte, la même que
-  # celle qui construit les bundles.
+  # Version exacte, la même que celle qui construit les bundles. Son
+  # empreinte part par la sortie du job : `signer` n'exécute le binaire reçu
+  # qu'après l'avoir comparé à elle.
   outil-signature:
     name: Outil de signature (tauri-cli, sans secret)
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions: {}
+    outputs:
+      empreintes: ${{ steps.empreintes.outputs.empreintes }}
     steps:
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.100.1
       - name: tauri-cli
         run: cargo install tauri-cli --version 2.11.4 --locked --root "$RUNNER_TEMP/outil"
+      - name: Empreinte de l'outil
+        id: empreintes
+        run: |
+          liste=$(cd "$RUNNER_TEMP/outil/bin" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |')
+          printf '%s\n' "$liste"
+          { echo "empreintes<<FIN_DES_EMPREINTES"; printf '%s\n' "$liste"; echo FIN_DES_EMPREINTES; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: outil-signature
@@ -414,21 +676,26 @@ jobs:
 
   # Seul job qui voit la clé de la mise à jour intégrée. Il ne compile rien,
   # n'installe rien, n'exécute aucune action tierce : il télécharge les bundles
-  # et l'outil, signe, et rend les signatures (garde
-  # scripts/tests/release-cle-signature-hors-build.sh). Il passe par
-  # l'environnement `release`, qui porte les deux secrets et exige
-  # l'approbation de l'environnement, et attend la sécurité : on
-  # n'approuve que ce qui a déjà passé gitleaks et le fuzz. Chaque signature
-  # nomme son fichier (commentaire de confiance de minisign), comme celles de
+  # et l'outil, vérifie leurs empreintes contre celles que leurs jobs
+  # producteurs ont transmises, signe, et rend les signatures (gardes
+  # scripts/tests/release-cle-signature-hors-build.sh et
+  # release-empreintes-transmises.sh). Il passe par l'environnement `release`,
+  # qui porte les deux secrets et exige l'approbation de l'environnement, et
+  # attend la sécurité et la vérification des paquets : on n'approuve que ce
+  # qui a déjà passé gitleaks, le fuzz et la relecture des paquets, et aucune
+  # signature n'existe pour une construction refusée. Chaque signature nomme
+  # son fichier (commentaire de confiance de minisign), comme celles de
   # tauri-cli.
   signer:
     name: Signature des mises à jour
-    needs: [build, securite, outil-signature]
+    needs: [build, securite, verification, outil-signature]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
     permissions: {}
+    outputs:
+      empreintes: ${{ steps.empreintes.outputs.empreintes }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -438,9 +705,57 @@ jobs:
         with:
           name: outil-signature
           path: outil
-      # Les cinq fichiers que la mise à jour intégrée télécharge : un de plus
-      # ou de moins signale un build incomplet. Le mot de passe est toujours
-      # posé, fût-il vide : absent, tauri-cli le demanderait à un terminal qui
+      # Avant toute exécution : le binaire qui recevra la clé est celui que
+      # le job outil-signature a construit, les fichiers à signer ceux des
+      # jobs de construction.
+      - name: Empreintes transmises par les jobs producteurs
+        env:
+          DOSSIERS: artefacts outil
+          EMPREINTES_LINUX: ${{ needs.build.outputs.empreintes-linux }}
+          EMPREINTES_WINDOWS: ${{ needs.build.outputs.empreintes-windows }}
+          EMPREINTES_MACOS: ${{ needs.build.outputs.empreintes-macos }}
+          EMPREINTES_OUTIL: ${{ needs.outil-signature.outputs.empreintes }}
+        run: |
+          read -ra dossiers <<< "$DOSSIERS"
+          attendues="$RUNNER_TEMP/empreintes-attendues"
+          : > "$attendues"
+          for v in $(compgen -A variable EMPREINTES_); do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v est vide : le job qui a produit ces fichiers n'a pas transmis leurs empreintes."
+              exit 1
+            fi
+            printf '%s\n' "${!v}" | sed '/^$/d' >> "$attendues"
+          done
+          if [ ! -s "$attendues" ] || grep -qvE '^[0-9a-f]{64}  [^/]+$' "$attendues"; then
+            echo "::error::liste d'empreintes vide ou mal formée."
+            exit 1
+          fi
+          doublons=$(cut -c67- "$attendues" | sort | uniq -d)
+          if [ -n "$doublons" ]; then
+            echo "::error::noms de fichiers en double dans les empreintes : $doublons"
+            exit 1
+          fi
+          n=0
+          while IFS= read -r -d '' f; do
+            ligne="$(sha256sum "$f" | cut -d' ' -f1)  ${f##*/}"
+            if ! grep -qxF -- "$ligne" "$attendues"; then
+              echo "::error::$f ne correspond à aucune empreinte transmise par le job qui l'a produit : fichier substitué ou inattendu."
+              exit 1
+            fi
+            n=$((n + 1))
+          done < <(find "${dossiers[@]}" -type f -print0)
+          annonces=$(wc -l < "$attendues")
+          if [ "$n" -ne "$annonces" ]; then
+            echo "::error::$n fichier(s) reçu(s), $annonces annoncé(s) : il en manque."
+            exit 1
+          fi
+          echo "$n fichier(s) conforme(s) aux empreintes de leurs jobs producteurs."
+      # Les trois fichiers que la mise à jour intégrée télécharge (latest.json
+      # ne sert que l'AppImage, le setup NSIS et l'archive macOS ; une
+      # installation .deb ou .rpm est mise à jour par son gestionnaire de
+      # paquets, voir crates/avash-ui/src/commands/maj.rs) : un de plus ou de
+      # moins signale un build incomplet. Le mot de passe est toujours posé,
+      # fût-il vide : absent, tauri-cli le demanderait à un terminal qui
       # n'existe pas (vérifié avec tauri-cli 2.11.4).
       - name: Signer les artefacts de mise à jour
         env:
@@ -454,21 +769,31 @@ jobs:
             outil/cargo-tauri signer sign "$f" >/dev/null
             cp "$f.sig" signatures/
             n=$((n + 1))
-          done < <(find artefacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*-setup.exe' -o -name '*.app.tar.gz' \) -print0)
+          done < <(find artefacts -type f \( -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.app.tar.gz' \) -print0)
           ls -l signatures
-          if [ "$n" -ne 5 ]; then
-            echo "::error::$n artefacts de mise à jour signés, 5 attendus (AppImage, deb, rpm, setup NSIS, .app.tar.gz)."
+          if [ "$n" -ne 3 ]; then
+            echo "::error::$n artefacts de mise à jour signés, 3 attendus (AppImage, setup NSIS, .app.tar.gz)."
             exit 1
           fi
+      - name: Empreintes des signatures
+        id: empreintes
+        run: |
+          liste=$(cd signatures && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |')
+          printf '%s\n' "$liste"
+          { echo "empreintes<<FIN_DES_EMPREINTES"; printf '%s\n' "$liste"; echo FIN_DES_EMPREINTES; } >> "$GITHUB_OUTPUT"
+      # Trois jours : le temps d'approuver `publier`. Rien n'est signé pour une
+      # construction que `verification` a refusée.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: avash-signatures
+          name: signatures
           path: signatures/*.sig
+          retention-days: 3
           if-no-files-found: error
 
   publier:
-    needs: [build, securite, verification, antivirus, signer]
+    needs: [build, securite, verification, antivirus, nomenclature, signer]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # L'événement autant que la référence : `workflow_dispatch` sert à ESSAYER
     # un build sans créer de tag, mais le bouton « Run workflow » laisse
     # choisir n'importe quelle référence, tag compris. Sur la seule condition
@@ -480,77 +805,145 @@ jobs:
     # GitHub, garde
     # scripts/tests/release-environnement-protege.sh).
     environment: release
+    # Le job le plus privilégié n'exécute que des actions `actions/*`, `gh`
+    # (préinstallé) et les scripts du dépôt au commit du tag : aucun outil
+    # téléchargé à l'exécution (garde scripts/tests/workflows-moindre-privilege.sh).
     permissions:
       contents: write     # créer la release et y joindre les binaires
       id-token: write     # jeton OIDC : prouve à Sigstore que la signature vient de ce workflow
       attestations: write # enregistrer l'attestation de provenance
     steps:
-      # Les bundles et les signatures, pas l'outil de signature.
+      # Les bundles, leurs signatures, et ce que les jobs de vérification, de
+      # l'antivirus et de la nomenclature ont écrit ; pas l'outil de signature.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: artefacts, pattern: "avash-*" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: signatures, path: signatures }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: verification, path: verification }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: antivirus, path: antivirus }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: nomenclature, path: nomenclature }
+      # Avant toute autre étape : chaque fichier reçu est celui que son job
+      # producteur a décrit.
+      - name: Empreintes transmises par les jobs producteurs
+        env:
+          DOSSIERS: artefacts signatures verification antivirus nomenclature
+          EMPREINTES_LINUX: ${{ needs.build.outputs.empreintes-linux }}
+          EMPREINTES_WINDOWS: ${{ needs.build.outputs.empreintes-windows }}
+          EMPREINTES_MACOS: ${{ needs.build.outputs.empreintes-macos }}
+          EMPREINTES_SIGNATURES: ${{ needs.signer.outputs.empreintes }}
+          EMPREINTES_VERIFICATION: ${{ needs.verification.outputs.empreintes }}
+          EMPREINTES_ANTIVIRUS: ${{ needs.antivirus.outputs.empreintes }}
+          EMPREINTES_NOMENCLATURE: ${{ needs.nomenclature.outputs.empreintes }}
+        run: |
+          read -ra dossiers <<< "$DOSSIERS"
+          attendues="$RUNNER_TEMP/empreintes-attendues"
+          : > "$attendues"
+          for v in $(compgen -A variable EMPREINTES_); do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v est vide : le job qui a produit ces fichiers n'a pas transmis leurs empreintes."
+              exit 1
+            fi
+            printf '%s\n' "${!v}" | sed '/^$/d' >> "$attendues"
+          done
+          if [ ! -s "$attendues" ] || grep -qvE '^[0-9a-f]{64}  [^/]+$' "$attendues"; then
+            echo "::error::liste d'empreintes vide ou mal formée."
+            exit 1
+          fi
+          doublons=$(cut -c67- "$attendues" | sort | uniq -d)
+          if [ -n "$doublons" ]; then
+            echo "::error::noms de fichiers en double dans les empreintes : $doublons"
+            exit 1
+          fi
+          n=0
+          while IFS= read -r -d '' f; do
+            ligne="$(sha256sum "$f" | cut -d' ' -f1)  ${f##*/}"
+            if ! grep -qxF -- "$ligne" "$attendues"; then
+              echo "::error::$f ne correspond à aucune empreinte transmise par le job qui l'a produit : fichier substitué ou inattendu."
+              exit 1
+            fi
+            n=$((n + 1))
+          done < <(find "${dossiers[@]}" -type f -print0)
+          annonces=$(wc -l < "$attendues")
+          if [ "$n" -ne "$annonces" ]; then
+            echo "::error::$n fichier(s) reçu(s), $annonces annoncé(s) : il en manque."
+            exit 1
+          fi
+          echo "$n fichier(s) conforme(s) aux empreintes de leurs jobs producteurs."
+
+      # Chaque ligne porte le seul nom du fichier, pas son chemin dans la
+      # chaîne (`artefacts/avash-linux/target/…`) : `sha256sum --ignore-missing -c SHA256SUMS`
+      # depuis le dossier de téléchargement, comme le README le promet, ne
+      # trouverait sinon aucun fichier.
+      - name: Empreintes SHA256
+        run: |
+          : > SHA256SUMS
+          find artefacts nomenclature -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.spdx.json' \) -print0 \
+            | while IFS= read -r -d '' f; do
+                (cd "$(dirname "$f")" && sha256sum "$(basename "$f")")
+              done >> SHA256SUMS
+          cat SHA256SUMS
+
+      # Les sources servent aux scripts du rapport et aux notes de la release,
+      # lues dans le CHANGELOG.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+
       # Manifeste interrogé par l'application (plugin updater de Tauri). Sans ce
       # fichier, l'endpoint renvoie 404 et « vérifier les mises à jour » échoue.
+      # Les adresses portent le nom des fichiers réellement construits, jamais
+      # un nom reconstruit d'après le tag, et ce nom doit porter la version du
+      # tag (archive macOS comprise) : un tag posé sur un
+      # commit d'une autre version arrête ici la publication au lieu d'annoncer
+      # à toutes les installations une mise à jour introuvable (garde
+      # scripts/tests/manifeste-maj.sh). Seuls l'AppImage, le setup NSIS et
+      # l'archive macOS y figurent : les autres paquets sont mis à jour par
+      # leur gestionnaire (crates/avash-ui/src/commands/maj.rs).
       - name: Manifeste de mise à jour (latest.json)
         run: |
           version="${GITHUB_REF_NAME#v}"
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
-          sig() { find artefacts -name "$1" -print -quit | xargs -r cat; }
-          present() { [ -n "$(find artefacts -name "$1" -print -quit)" ]; }
-          # Sans signature, le manifeste serait vide et la mise à jour échouerait
-          # sans rien dire. On préfère faire échouer la publication, visiblement.
-          if [ -z "$(sig '*.AppImage.sig')" ] && [ -z "$(sig '*-setup.exe.sig')" ]; then
-            echo "::error::Aucune signature trouvée. Le job signer a-t-il tourné, et" \
-                 "les secrets TAURI_SIGNING_* sont-ils définis dans l'environnement" \
-                 "release ? Sans eux, la mise à jour intégrée ne peut pas vérifier" \
-                 "ce qu'elle télécharge."
-            exit 1
-          fi
-          # Une installation deb/rpm interroge linux-x86_64-deb /
-          # linux-x86_64-rpm ; sans ces entrées elle se rabattrait sur
-          # l'AppImage et échouerait après l'avoir téléchargée (« invalid
-          # updater format »). On publie donc les cibles natives. Les
-          # signatures viennent du job `signer` : chacun des
-          # cinq artefacts de mise à jour présent doit avoir la sienne, sinon
-          # mieux vaut échouer que proposer une mise à jour impossible à vérifier.
-          for motif in '*.AppImage' '*.deb' '*.rpm' '*-setup.exe' '*.app.tar.gz'; do
-            if present "$motif" && [ -z "$(sig "$motif.sig")" ]; then
-              echo "::error::$motif est présent sans sa signature ($motif.sig)." \
-                   "Le job signer l'a-t-il manqué ? Publication interrompue."
-              exit 1
+          unique() { # <motif> -> nom du seul fichier construit qui y répond
+            local trouves
+            trouves=$(find artefacts -type f -name "$1")
+            if [ "$(printf '%s' "$trouves" | grep -c .)" -ne 1 ]; then
+              echo "::error::un seul fichier « $1 » attendu, trouvé : ${trouves:-aucun}" >&2
+              return 1
             fi
-          done
-          python3 - "$version" "$base" "$(sig '*.AppImage.sig')" "$(sig '*-setup.exe.sig')" "$(sig '*.app.tar.gz.sig')" "$(sig '*.deb.sig')" "$(sig '*.rpm.sig')" <<'PY' > latest.json
+            basename "$trouves"
+          }
+          signature() { # <nom> -> contenu de sa signature, ou échec
+            if [ ! -s "signatures/$1.sig" ]; then
+              echo "::error::$1 est présent sans sa signature ($1.sig). Le job signer l'a-t-il manqué ? Publication interrompue." >&2
+              return 1
+            fi
+            cat "signatures/$1.sig"
+          }
+          appimage=$(unique '*.AppImage')
+          setup=$(unique '*-setup.exe')
+          macos=$(unique '*.app.tar.gz')
+          sig_appimage=$(signature "$appimage")
+          sig_setup=$(signature "$setup")
+          sig_macos=$(signature "$macos")
+          python3 - "$version" "$base" "$appimage" "$sig_appimage" "$setup" "$sig_setup" "$macos" "$sig_macos" <<'PY' > latest.json
           import json, sys, datetime
-          version, base, sig_linux, sig_win, sig_mac, sig_deb, sig_rpm = sys.argv[1:8]
+          version, base = sys.argv[1:3]
+          entrees = {
+              "linux-x86_64": (sys.argv[3], sys.argv[4], True),
+              "windows-x86_64": (sys.argv[5], sys.argv[6], True),
+              "darwin-aarch64": (sys.argv[7], sys.argv[8], True),
+          }
           plateformes = {}
-          if sig_linux:
-              plateformes["linux-x86_64"] = {
-                  "signature": sig_linux,
-                  "url": f"{base}/Avash_{version}_amd64.AppImage",
-              }
-          # Cibles natives du gestionnaire de paquets : une installation deb/rpm les
-          # préfère au repli linux-x86_64 (dpkg -i / rpm -U remplacent proprement
-          # le paquet installé, là où l'AppImage désynchroniserait le gestionnaire).
-          if sig_deb:
-              plateformes["linux-x86_64-deb"] = {
-                  "signature": sig_deb,
-                  "url": f"{base}/Avash_{version}_amd64.deb",
-              }
-          if sig_rpm:
-              plateformes["linux-x86_64-rpm"] = {
-                  "signature": sig_rpm,
-                  "url": f"{base}/Avash-{version}-1.x86_64.rpm",
-              }
-          if sig_win:
-              plateformes["windows-x86_64"] = {
-                  "signature": sig_win,
-                  "url": f"{base}/Avash_{version}_x64-setup.exe",
-              }
-          if sig_mac:
-              plateformes["darwin-aarch64"] = {
-                  "signature": sig_mac,
-                  "url": f"{base}/Avash.app.tar.gz",
-              }
+          for plateforme, (nom, signature, numerote) in entrees.items():
+              if not nom or not signature:
+                  sys.exit(f"::error::{plateforme} : fichier ou signature manquant")
+              if numerote and f"_{version}_" not in nom:
+                  sys.exit(f"::error::{nom} ne porte pas la version {version} du tag : les versions déclarées dans le dépôt ne sont pas celles du tag")
+              plateformes[plateforme] = {"signature": signature, "url": f"{base}/{nom}"}
           json.dump({
               "version": version,
               "notes": f"Avash {version} : voir le journal des modifications.",
@@ -560,54 +953,12 @@ jobs:
           PY
           cat latest.json
 
-      # Les sources servent deux fois : la nomenclature logicielle est
-      # calculée dessus, et les notes de la release sont lues dans le CHANGELOG.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: source
-          persist-credentials: false
-
-      # Nomenclature logicielle (SBOM) au format SPDX : la liste exacte des
-      # bibliothèques embarquées, lue dans les fichiers de verrouillage de
-      # l'espace de travail, du processus RDP et du front. Les arbres qui ne
-      # sont pas livrés (serveurs de test, fuzzing, suite bout en bout) en sont
-      # exclus. Ce que Cargo.lock ne distingue pas, le SBOM ne le distingue pas
-      # non plus : les dépendances de développement des crates livrées y
-      # figurent.
-      - name: Nomenclature logicielle (SBOM)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          path: source
-          format: spdx-json
-          output-file: avash-${{ github.ref_name }}.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-          config: source/.syft.yaml
-
-      # Chaque ligne porte le seul nom du fichier, pas son chemin dans la
-      # chaîne (`artefacts/avash-linux/target/…`) : `sha256sum --ignore-missing -c SHA256SUMS`
-      # depuis le dossier de téléchargement, comme le README le promet, ne
-      # trouverait sinon aucun fichier.
-      - name: Empreintes SHA256
-        run: |
-          : > SHA256SUMS
-          find artefacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.app.tar.gz' \) -print0 \
-            | while IFS= read -r -d '' f; do
-                (cd "$(dirname "$f")" && sha256sum "$(basename "$f")")
-              done >> SHA256SUMS
-          sha256sum avash-*.spdx.json >> SHA256SUMS
-          cat SHA256SUMS
-
       # Rapport de vérification : ce que les jobs `verification`, `antivirus`
       # et `securite` ont constaté sur CES fichiers, en un document à lire
       # (.md), le même pour un outil (.json) et les avis acceptés au format
       # OpenVEX. Le générateur refuse un paquet dont l'empreinte n'est pas
       # celle de SHA256SUMS. Les trois fichiers rejoignent SHA256SUMS et les
       # sujets de l'attestation : le rapport se vérifie comme un binaire.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: verification, path: verification }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: antivirus, path: antivirus }
       - name: Rapport de vérification
         run: |
           cibles=$(grep -c '^\[\[bin\]\]' source/fuzz/Cargo.toml source/fuzz/rdp/Cargo.toml | awk -F: '{n += $2} END {print n}')
@@ -684,7 +1035,7 @@ jobs:
             artefacts/**/*.zip
             artefacts/**/*.dmg
             artefacts/**/*.app.tar.gz
-          sbom-path: avash-${{ github.ref_name }}.spdx.json
+          sbom-path: nomenclature/avash-${{ github.ref_name }}.spdx.json
 
       # Les notes de la release sont la section du CHANGELOG de cette version,
       # telle quelle : c'est ce que voient les visiteurs de la page des
@@ -713,30 +1064,42 @@ jobs:
           } > notes-release.md
           cat notes-release.md
 
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          name: Avash ${{ github.ref_name }}
-          body_path: notes-release.md
-          # Un seul motif pour les signatures : `*.app.tar.gz.sig` en plus de
-          # `*.sig` ferait téléverser deux fois Avash.app.tar.gz.sig, et la
-          # seconde copie, en « écrasement », tomberait sur un fichier que la
-          # première vient de remplacer (« Not Found »). Ce commentaire est
-          # au-dessus de `files:` et non dedans : dans un bloc `|`, une ligne
-          # `#` fait partie de la valeur.
-          files: |
-            artefacts/**/*.AppImage
-            artefacts/**/*.deb
-            artefacts/**/*.rpm
-            artefacts/**/*.exe
-            artefacts/**/*.zip
-            artefacts/**/*.dmg
-            artefacts/**/*.app.tar.gz
-            artefacts/**/*.sig
-            artefacts/**/*.intoto.jsonl
-            latest.json
-            SHA256SUMS
-            avash-*.spdx.json
-            avash-*-verification.md
-            avash-*-verification.json
-            avash-*.openvex.json
-          generate_release_notes: true
+      # Publiée par `gh`, préinstallé sur l'exécuteur : aucune action tierce
+      # dans le job qui peut écrire la release et attester. `gh` crée la
+      # release en brouillon, joint les fichiers, puis la publie ;
+      # `--verify-tag` refuse un tag absent du dépôt. Une version plus ancienne
+      # que la dernière publiée (correctif d'une branche de maintenance) ne
+      # devient pas « latest » : le manifeste de mise à jour et le site lisent
+      # releases/latest. Une lecture en échec de la dernière release arrête la
+      # publication plutôt que de deviner.
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if derniere=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/derniere.err"); then
+            :
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/derniere.err"; then
+            derniere=""
+          else
+            cat "$RUNNER_TEMP/derniere.err" >&2
+            echo "::error::dernière release illisible : impossible de dire si celle-ci devient « latest »."
+            exit 1
+          fi
+          latest=true
+          if [ -n "$derniere" ] && [ "$(printf '%s\n' "${derniere#v}" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            latest=false
+          fi
+          fichiers=()
+          while IFS= read -r -d '' f; do
+            fichiers+=("$f")
+          done < <(find artefacts signatures nomenclature -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.sig' -o -name '*.intoto.jsonl' -o -name '*.spdx.json' \) -print0)
+          fichiers+=(latest.json SHA256SUMS
+            "avash-${GITHUB_REF_NAME}-verification.md"
+            "avash-${GITHUB_REF_NAME}-verification.json"
+            "avash-${GITHUB_REF_NAME}.openvex.json")
+          printf '  %s\n' "${fichiers[@]}"
+          gh release create "$GITHUB_REF_NAME" "${fichiers[@]}" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Avash $GITHUB_REF_NAME" --notes-file notes-release.md \
+            --generate-notes --latest="$latest"

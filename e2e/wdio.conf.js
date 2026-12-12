@@ -199,9 +199,14 @@ export function seedSandbox() {
   writeFileSync(join(putty, "console%20serie"), "Protocol=serial\nSerialLine=/dev/ttyUSB0\n");
 
   // État applicatif (dossiers, bureaux RDP, snippets, tunnels) : on le supprime
-  // pour que chaque fichier de tests reparte du même point. Le dossier .ssh est
-  // conservé : il porte la clé cliente du sshd, générée une seule fois.
+  // pour que chaque fichier de tests reparte du même point. Du dossier .ssh, on
+  // ne garde que la configuration semée et la clé cliente du sshd (générée une
+  // seule fois) : `known_hosts` et les clés créées par un scénario passeraient
+  // sinon au fichier suivant, et un premier contact ne le serait plus.
   rmSync(join(sandbox, ".config", "avash"), { recursive: true, force: true });
+  for (const n of readdirSync(ssh)) {
+    if (n !== "config" && !n.startsWith("test_client")) rmSync(join(ssh, n), { recursive: true, force: true });
+  }
   // Le stockage web vit sous les répertoires XDG de données, de cache et
   // d'état (cf. ENV_APP) : sans les effacer, avash.sante ou avash.langue
   // passeraient d'un fichier de scénarios au suivant.
@@ -276,22 +281,43 @@ export function preparerSshdWindows(clePublique) {
   const autorisees = join(programData, "ssh", "administrators_authorized_keys");
   // Un premier démarrage crée C:\ProgramData\ssh (clés d'hôte, sshd_config).
   powershell("Start-Service sshd");
-  // Sauvegarde AVANT toute écriture : le fichier peut porter plusieurs clés
-  // d'admin légitimes. On n'AJOUTE que la ligne de la clé de test ; onComplete
-  // restaure l'état d'origine (ou retire le fichier qu'on a créé).
   cheminAutorisees = autorisees;
-  if (existsSync(autorisees)) {
-    sauvegardeAutorisees = `${autorisees}.avash-e2e.bak`;
-    copyFileSync(autorisees, sauvegardeAutorisees);
-    appendFileSync(autorisees, `${copierCle(clePublique)}\n`);
-  } else {
-    sauvegardeAutorisees = null;
-    writeFileSync(autorisees, `${copierCle(clePublique)}\n`);
-  }
+  sauvegardeAutorisees = ecrireCleDeTest(autorisees, copierCle(clePublique));
   sshdWindowsARestaurer = true;
+  // Une suite interrompue (Ctrl+C, processus tué proprement) restaure aussi :
+  // sans quoi la clé de test resterait autorisée sur le port 22.
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => { restaurerSshdWindows(); process.exit(130); });
+  }
+  process.once("exit", restaurerSshdWindows);
   powershell(`icacls '${autorisees}' ${ACL_SSHD_ADMIN}`);
   powershell("Restart-Service sshd");
   return null;
+}
+
+// Marque des lignes ajoutées par la suite dans administrators_authorized_keys :
+// tout ce qui suit la clé est un commentaire pour OpenSSH.
+const MARQUE_E2E = "avash-e2e";
+
+// Ajoute la clé de test à `autorisees`, marquée, et rend le chemin de la
+// sauvegarde de l'état d'origine (null si le fichier n'existait pas).
+// Une sauvegarde déjà présente vient d'une suite interrompue : elle est
+// l'état d'origine, on la restaure d'abord au lieu de l'écraser par le
+// fichier pollué. Toute ligne marquée qui resterait est retirée avant
+// l'ajout. Exportée pour scripts/tests/sshd-windows-garde.mjs.
+export function ecrireCleDeTest(autorisees, ligneCle) {
+  const sauvegarde = `${autorisees}.avash-e2e.bak`;
+  if (existsSync(sauvegarde)) copyFileSync(sauvegarde, autorisees);
+  const ligne = `${ligneCle.trim()} ${MARQUE_E2E}\n`;
+  if (!existsSync(autorisees)) {
+    writeFileSync(autorisees, ligne);
+    return null;
+  }
+  const propres = readFileSync(autorisees, "utf8").split(/\r?\n/)
+    .filter((l) => l !== "" && !l.trimEnd().endsWith(` ${MARQUE_E2E}`));
+  writeFileSync(sauvegarde, propres.length ? `${propres.join("\n")}\n` : "");
+  writeFileSync(autorisees, (propres.length ? `${propres.join("\n")}\n` : "") + ligne);
+  return sauvegarde;
 }
 
 // Rend au sshd système l'état d'avant la suite (fichier de clés d'admin et ACL),
@@ -517,7 +543,14 @@ export const config = {
     // Le bac à sable porte des clés privées de test : on le supprime, sauf
     // E2E_GARDER_SANDBOX (inspection après échec) ou bac fourni par l'appelant.
     if (!process.env.E2E_GARDER_SANDBOX && !SANDBOX_FOURNI) {
-      rmSync(sandbox, { recursive: true, force: true });
+      // Un processus du moteur web peut encore écrire dans le bac à sable un
+      // instant après la fin de l'application : on réessaie, puis on le dit
+      // sans faire échouer une suite dont tous les scénarios ont passé.
+      try {
+        rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      } catch (e) {
+        console.warn(`bac à sable non supprimé (${e.code ?? e}) : ${sandbox} porte des clés de test, à effacer`);
+      }
     }
   },
 };

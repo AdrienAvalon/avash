@@ -29,12 +29,11 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.node22
 command: avash-ui
 finish-args:
-  # Fenêtre GTK : Wayland d'abord, X11 sinon, rendu accéléré pour le bureau
-  # distant.
+  # Fenêtre GTK : Wayland d'abord, X11 sinon. Le rendu accéléré (`dri`) est
+  # compris dans `--device=all`, plus bas.
   - --share=ipc
   - --socket=fallback-x11
   - --socket=wayland
-  - --device=dri
   # Le son du bureau distant (RDP) est joué par la webview, donc par
   # WebKitGTK puis GStreamer (web/audio.ts, new AudioContext) : sans le
   # serveur audio de l'hôte, la liste des sorties GStreamer est vide et la

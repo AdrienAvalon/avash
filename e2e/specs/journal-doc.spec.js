@@ -572,6 +572,11 @@ async function genererDocuments(profils) {
 
 /** Vide le dossier des documents, ouvre un onglet sur le sshd de la suite
  *  et y lance le shell `shell` préparé (marqueurs OSC 133). */
+// Vrai dès qu'un fish de cette exécution n'a pas annoncé son invite : un fish
+// 3 ne l'annonce jamais, et chaque scénario perdrait sinon quinze secondes à
+// l'attendre.
+let fishSansInviteAnnoncee = false;
+
 async function ouvrirLeShell(shell, s) {
   for (const n of readdirSync(DOCUMENTS)) rmSync(join(DOCUMENTS, n), { recursive: true, force: true });
   await ecouterSortiePty();
@@ -590,10 +595,12 @@ async function ouvrirLeShell(shell, s) {
     // pouvant durer plus que le calme mesuré. Un fish plus ancien n'en écrit
     // pas : le calme suffit alors.
     if (shell === "fish") {
-      await browser.waitUntil(
-        () => browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;B"), avantLancer),
-        { timeout: 15000 },
-      ).catch(() => {});
+      if (!fishSansInviteAnnoncee) {
+        await browser.waitUntil(
+          () => browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;B"), avantLancer),
+          { timeout: 15000 },
+        ).catch(() => { fishSansInviteAnnoncee = true; });
+      }
       await attendreShellCalme();
     }
     try {
@@ -642,7 +649,11 @@ async function lignesEtAttendre(lignes) {
   }
 }
 
-describe("Générer un document : matrice des shells", () => {
+describe("Générer un document : matrice des shells", function () {
+  // Une dizaine de lignes à au moins 0,8 s de calme chacune, deux générations
+  // de documents et le démarrage du shell : le délai par défaut (60 s) ne
+  // laisse aucune marge à un exécuteur chargé.
+  this.timeout(180000);
   afterEach(fermerLesFenetres);
 
   for (const [shell, s] of Object.entries(SHELLS)) {
@@ -724,9 +735,13 @@ describe("Générer un document : matrice des shells", () => {
       // La faute reprise sort du compte rendu quand le shell dit son code
       // (OSC 133 : bash et zsh tels que préparés ici, fish 4) ; un fish plus
       // ancien ne le dit pas, et rien ne prouve alors qu'elle a échoué.
-      const codeDeLaFaute = /```sh\nehco [^\n]*\n```\n/.test(ferme.procedure)
-        && ferme.procedure.includes("code de retour 127");
-      if (codeDeLaFaute) expect(compteRendu).not.toContain(`ehco ${juste}`);
+      // La condition vient de la sortie brute du terminal, pas du document
+      // testé : si le shell a dit 127, la procédure doit le reprendre et le
+      // compte rendu écarter la faute.
+      if (brutDeLaFaute.includes("\x1b]133;D;127")) {
+        expect(ferme.procedure).toContain("code de retour 127");
+        expect(compteRendu).not.toContain(`ehco ${juste}`);
+      }
       if (!compteRendu.includes(`echo ${juste}`)) {
         // L'échec porte ses pièces : attentes et sortie brute depuis la faute.
         throw new Error(`${shell} : « echo ${juste} » absente du compte rendu\nattentes (ms) : ${JSON.stringify(attentes)}\nsortie brute depuis la faute : ${JSON.stringify(brutDeLaFaute)}\n${compteRendu}`);

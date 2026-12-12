@@ -1,9 +1,11 @@
 # Binaire Windows d'essai, à la demande.
 #
-# Pour éprouver un correctif sous Windows sans publier de version : mêmes
-# étapes que le job Windows du workflow Release, mais rien n'est publié (ni
-# release, ni manifeste de mise à jour) : l'installeur est un simple
-# artefact, gardé trois jours.
+# Pour éprouver un correctif sous Windows sans publier de version : la
+# construction du job Windows du workflow Release (front, processus RDP,
+# bundle sans clé, garde WebDriver), sans le durcissement, le contrôle du
+# runtime Visual C++ ni l'archive portable, et rien n'est publié (ni release,
+# ni manifeste de mise à jour) : l'installeur est un simple artefact, gardé
+# trois jours.
 #
 # Aucune clé de signature ici : le build exécute vite, chaque build.rs et
 # chaque macro procédurale. Il construit comme la release :
@@ -24,6 +26,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

@@ -23,12 +23,21 @@ et proposer des changements, ainsi que les règles du dépôt.
   # Debian / Ubuntu
   sudo apt-get install -y build-essential pkg-config curl libdbus-1-dev \
     libwebkit2gtk-4.1-dev libgtk-3-dev \
-    libayatana-appindicator3-dev librsvg2-dev patchelf
+    libayatana-appindicator3-dev librsvg2-dev patchelf \
+    python3-yaml putty-tools
   ```
 
   Sur d'autres distributions, installez les paquets équivalents
   (compilateur C, `pkg-config`, `dbus`, `webkit2gtk-4.1`, `gtk3`,
-  `libayatana-appindicator`, `librsvg`, `patchelf`).
+  `libayatana-appindicator`, `librsvg`, `patchelf`, PyYAML, `puttygen`).
+  PyYAML sert aux gardes qui lisent les workflows (`scripts/gardes.sh`), et
+  `puttygen` aux tests de conversion des clés `.ppk`.
+- **Windows** : Rust avec la chaîne MSVC (outils de génération de Visual
+  Studio, charge « Développement Desktop en C++ »), Node.js 22, et WebView2
+  (présent d'origine sur Windows 10 à jour et Windows 11). La porte `check.sh`
+  est un script bash : la lancer depuis Git Bash.
+- **macOS** : les outils en ligne de commande de Xcode
+  (`xcode-select --install`), Rust et Node.js 22.
 
 ## Disposition du dépôt
 
@@ -54,25 +63,33 @@ et proposer des changements, ainsi que les règles du dépôt.
 git clone https://github.com/AdrienAvalon/avash.git avash
 cd avash
 
-# Dépendances du front
-cd web && npm ci && cd ..
+# Dépendances du front, puis le front lui-même : `avash-ui` embarque
+# web/dist (frontendDist de tauri.conf.json), que git ne suit pas
+cd web && npm ci && npm run build && cd ..
 ```
 
-Le binaire release d'`avash-ui` embarque le front (`web/dist`) : le front doit
-donc être construit avant le build Rust final. Le script de validation et la CI
+Le binaire d'`avash-ui` embarque le front (`web/dist`) et le processus RDP
+(section suivante) : **les deux doivent exister avant toute compilation
+d'`avash-ui`**, `cargo check` compris, et `web/dist` se reconstruit après
+chaque changement du front (`npm --prefix web run build`). `check.sh` et la CI
 s'en chargent dans le bon ordre.
 
 ## Lancer en développement
 
-Le front se construit avec Vite, et l'application native avec Tauri :
+Le front se construit avec Vite, et l'application native avec Tauri. Avant
+`cargo tauri dev`, `web/dist` doit exister (section précédente) et le
+processus RDP être déposé (ci-dessous) :
 
 ```bash
-# Front seul (rechargement à chaud), utile pour l'itération UI
-cd web && npm run dev
-
 # Application native complète (nécessite tauri-cli)
 cargo install tauri-cli --version 2.11.4 --locked   # une fois (version exacte de la chaîne)
+npm --prefix web run build                           # après chaque changement du front
 cd crates/avash-ui && cargo tauri dev
+
+# Front seul (rechargement à chaud), pour la mise en page : la page est servie
+# hors de l'application, sans `invoke` ; l'application native ne suit pas ce
+# serveur
+cd web && npm run dev
 ```
 
 Le **sidecar RDP** (`avash-rdp`) est un projet séparé, hors de l'espace de travail Cargo
@@ -105,7 +122,14 @@ La porte qualité complète est le script `check.sh` à la racine :
 ```bash
 ./check.sh            # tout : compilation, tests, format, clippy, audit, front, build release
 ./check.sh --quick    # idem, sans le build release final (boucle de dev plus rapide)
+./check.sh --strict   # un contrôle sauté faute d'outil devient un échec
+scripts/gardes.sh     # les gardes seules (sources, workflows, docs), en secondes
 ```
+
+Un contrôle qui ne peut pas tourner faute d'outil (`cargo-audit`,
+`cargo-deny`, PyYAML, `gitleaks`) s'affiche en jaune et le verdict final le
+nomme : `check.sh` ne dit alors pas « Tout est vert » et n'écrit pas le témoin
+du hook. `scripts/release.sh` lance `check.sh --strict`.
 
 `check.sh` enchaîne :
 
@@ -119,17 +143,20 @@ La porte qualité complète est le script `check.sh` à la racine :
 - pour les **copies vendorisées d'IronRDP et de vnc-rs** (`rdp-sidecar/vendor`) : leurs
   tests propres, sans quoi un correctif pourrait être défait en silence lors
   d'une montée de version ;
-- `cargo audit` sur **les deux** `Cargo.lock` (si `cargo-audit` est installé),
-  et `cargo deny` sur les deux également : licences, dépendances en joker,
-  sources hors du registre officiel, trois portes qu'`audit` ne regarde pas ;
+- `cargo audit` sur **les deux** `Cargo.lock`, et `cargo deny` sur les deux
+  également : licences, dépendances en joker, sources hors du registre
+  officiel, trois portes qu'`audit` ne regarde pas (sans l'outil, le contrôle
+  est dit sauté) ;
 - la garde `scripts/guard.sh` (front **et** sources Rust) ; puis pour le
   front : ESLint typé, stylelint sur le
   CSS d'`index.html`, knip (fichiers jamais importés, exports jamais lus,
   dépendances jamais utilisées, que ni `tsc` ni ESLint ne voient),
   `tsc --noEmit`,
   Vitest, `npm audit` sur le front et sur la suite bout en bout ;
-- les gardes de documentation, d'audit et d'IPC (`scripts/tests/`), que la
-  chaîne GitHub ne joue pas toutes ;
+- les gardes de `scripts/gardes.sh` (`scripts/tests/`) : chaîne de
+  publication, workflows, documentation, audit, IPC, emballage. Le job
+  `gardes` de la CI les joue toutes en `--strict`, et le job `securite` de la
+  publication rejoue celles de la chaîne (`--chaine`) avant toute signature ;
 - en tout premier, avant la section Rust : le build Vite et la construction
   du processus RDP, dont `avash-ui` dépend (`frontendDist`, `externalBin`).
 
@@ -143,7 +170,10 @@ La porte qualité complète est le script `check.sh` à la racine :
 
 Le hook `pre-commit` reprend l'essentiel : garde, format, clippy, tests Rust,
 tests du processus RDP, et les vérifications rapides du front (`tsc`, ESLint,
-stylelint, knip, Vitest). Il ne rejoue rien si `check.sh` vient d'être vert sur
+stylelint, knip, Vitest). Il refuse un commit quand l'index diffère de l'arbre
+ou qu'un fichier non suivi (hors `.gitignore`) reste hors du commit : il
+vérifierait un autre arbre que celui commité. Il ne rejoue rien si `check.sh`
+vient d'être vert sur
 l'arbre exactement tel qu'il va être commité : `check.sh` laisse un témoin
 (`.git/avash-temoin-check`, empreinte de `scripts/temoin-arbre.sh`) que le hook
 compare à l'arbre ; le moindre octet changé depuis, et tout est rejoué. La
@@ -164,8 +194,7 @@ Il se contourne ponctuellement avec `git commit --no-verify`.
 ### Valider avant de proposer
 
 - Lancez `./check.sh` **en entier** avant de pousser : le hook n'en joue
-  qu'une partie, et la chaîne GitHub ne joue pas ses gardes de documentation,
-  d'audit ni d'IPC.
+  qu'une partie.
 - Le hook refuse un commit dont le code Rust n'est pas formaté (`cargo fmt
   --check`) : lancez `cargo fmt -p <crate>` avant de commiter. Pas de
   `cargo fmt` dans `vendor/` : les copies vendorisées se reformatent fichier par
@@ -199,7 +228,9 @@ Les tests de bout en bout pilotent la **vraie application compilée** via
 `tauri-driver` et WebdriverIO. Ils vivent dans `e2e/` :
 
 ```bash
-# Recompiler l'app d'abord : le binaire release embarque le front
+# Reconstruire le front puis l'app : le binaire release embarque web/dist,
+# et sans la première ligne la suite testerait l'ancien front
+npm --prefix web run build
 cargo build --release -p avash-ui
 # Les serveurs de test (RDP, VNC), hors espace de travail
 cargo build --release --manifest-path test-rdp-server/Cargo.toml
@@ -246,7 +277,7 @@ s'en accommodent. La fonctionnalité `webdriver` n'entre jamais dans un binaire
 publié.
 
 Voir `e2e/README.md` pour les prérequis (`tauri-driver`, `webkit2gtk-driver`)
-et le détail des 111 scénarios.
+et le détail des 112 scénarios.
 
 ### Fuzzing (nightly, optionnel)
 

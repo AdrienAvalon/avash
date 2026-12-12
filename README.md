@@ -17,7 +17,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
-[![Tests](https://img.shields.io/badge/tests-3374-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-3375-informational.svg)](docs/qualite.md)
 
 <img src="docs/captures/demo.webp" alt="Démonstration : l'accueil, un terminal SSH et sa barre de sécurité, le panneau SFTP, puis un bureau Linux (XFCE) par RDP, dans Avash" width="880">
 
@@ -162,7 +162,7 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**3374 tests** à chaque commit, tous sous Linux, une large partie sous
+**3375 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
@@ -173,7 +173,7 @@ Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 | Serveurs de test | 35 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Copies vendorisées d'IronRDP et vnc-rs | 674 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
 | Interface web (Vitest) | 886 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 111 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Bout en bout (WebdriverIO) | 112 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,

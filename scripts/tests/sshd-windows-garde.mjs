@@ -42,3 +42,32 @@ test("preparerSshdWindows refuse de modifier le sshd système hors CI", async ()
     if (E2E_SSHD_SYSTEME !== undefined) process.env.E2E_SSHD_SYSTEME = E2E_SSHD_SYSTEME;
   }
 });
+
+test("la clé de test ne s'accumule pas d'une suite interrompue à l'autre", async () => {
+  const { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
+  const { ecrireCleDeTest } = await import("../../e2e/wdio.conf.js");
+  const d = mkdtempSync(join(tmpdir(), "avash-autorisees-"));
+  try {
+    const autorisees = join(d, "administrators_authorized_keys");
+    const admin = "ssh-ed25519 AAAAadmin admin@poste";
+    writeFileSync(autorisees, `${admin}\n`);
+    // Première suite : sauvegarde de l'origine, clé marquée ajoutée.
+    const sauvegarde = ecrireCleDeTest(autorisees, "ssh-ed25519 AAAAtest essai");
+    assert.equal(readFileSync(sauvegarde, "utf8"), `${admin}\n`);
+    assert.match(readFileSync(autorisees, "utf8"), /AAAAtest essai avash-e2e/);
+    // Interrompue : la sauvegarde reste, le fichier garde la clé. La suite
+    // suivante ne doit ni écraser la sauvegarde ni empiler une seconde clé.
+    ecrireCleDeTest(autorisees, "ssh-ed25519 AAAAneuve essai");
+    assert.equal(readFileSync(sauvegarde, "utf8"), `${admin}\n`, "la sauvegarde d'origine a été écrasée par le fichier pollué");
+    const lignes = readFileSync(autorisees, "utf8").trim().split("\n");
+    assert.deepEqual(lignes, [admin, "ssh-ed25519 AAAAneuve essai avash-e2e"]);
+    // Une ligne marquée orpheline, sans sauvegarde, est retirée aussi.
+    rmSync(sauvegarde);
+    writeFileSync(autorisees, `${admin}\nssh-ed25519 AAAAvieille x avash-e2e\n`);
+    ecrireCleDeTest(autorisees, "ssh-ed25519 AAAAtest essai");
+    assert.ok(!readFileSync(autorisees, "utf8").includes("AAAAvieille"));
+    assert.ok(existsSync(sauvegarde));
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});

@@ -9,14 +9,16 @@
 # configuration du dépôt :
 #   1. une valeur exactement égale au jeton factice reste autorisée ;
 #   2. une clé plus longue qui ne fait que contenir ce motif est signalée.
-# Sans gitleaks sur la machine, le contrôle se déclare sans objet (la chaîne
-# Sécurité, elle, l'a toujours).
+# Sans gitleaks sur la machine, le contrôle sort en 77 : check.sh et
+# scripts/gardes.sh le comptent sauté, jamais vert, et en font un échec sous
+# --strict. Le job `gardes` de ci.yml installe gitleaks (version et empreinte
+# fixées) pour le jouer.
 set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if ! command -v gitleaks >/dev/null 2>&1; then
-  echo "• gitleaks-allowlist : gitleaks absent de cette machine, contrôle sans objet"
-  exit 0
+  echo "gitleaks absent"
+  exit 77
 fi
 
 CONFIG="$PWD/.gitleaks.toml"

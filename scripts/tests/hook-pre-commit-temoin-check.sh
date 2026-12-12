@@ -10,8 +10,12 @@
 #
 # Ce contrôle rejoue le préambule du vrai hook (tout ce qui précède la première
 # vérification) dans un dépôt jetable, avec le vrai script d'empreinte, et
-# vérifie les trois cas : témoin à jour (aucune vérification atteinte, code 0),
-# témoin périmé (vérifications atteintes), témoin absent (idem).
+# vérifie les cas : témoin à jour (aucune vérification atteinte, code 0),
+# témoin périmé (vérifications atteintes), témoin absent (idem), et témoin à
+# jour avec un fichier non suivi resté hors du commit (refus : check.sh a
+# validé un arbre qui contenait ce fichier, le commit ne le contient pas).
+# check.sh écrit son témoin par des chemins absolus : lancé d'un autre dossier
+# (scripts/release.sh l'appelle par "$ROOT/check.sh"), il l'écrit quand même.
 set -euo pipefail
 RACINE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOK="$RACINE/scripts/hooks/pre-commit"
@@ -56,6 +60,10 @@ scenario() { # <dossier> <mode : a-jour | perime | absent>
         bash scripts/temoin-arbre.sh > "$(git rev-parse --git-path avash-temoin-check)"
         ;;
       a-jour) bash scripts/temoin-arbre.sh > .git/avash-temoin-check ;;
+      non-suivi)
+        printf 'module neuf\n' > nouveau.ts
+        bash scripts/temoin-arbre.sh > .git/avash-temoin-check
+        ;;
       perime)
         bash scripts/temoin-arbre.sh > .git/avash-temoin-check
         printf 'ENCORE\n' > sentinelle.txt
@@ -83,6 +91,11 @@ d="$bac/worktree"; mkdir -p "$d"; scenario "$d" worktree
 [ "$(champ "$d" code)" = 0 ]      || echecs+=("worktree : le hook refuse le commit (code $(champ "$d" code)) alors que le témoin du worktree est à jour.")
 [ "$(champ "$d" atteint)" = non ] || echecs+=("worktree : le hook ne trouve pas le témoin (.git y est un fichier) et rejoue toute la porte.")
 
+d="$bac/non-suivi"; mkdir -p "$d"; scenario "$d" non-suivi
+if [ "$(champ "$d" code)" = 0 ] && [ "$(champ "$d" atteint)" = non ]; then
+  echecs+=("fichier non suivi : le hook accepte le témoin alors que le commit ne contient pas un fichier que check.sh a validé.")
+fi
+
 d="$bac/perime"; mkdir -p "$d"; scenario "$d" perime
 [ "$(champ "$d" atteint)" = oui ] || echecs+=("témoin périmé : l'arbre a changé depuis check.sh et le hook ne rejoue pas les vérifications (faux vert).")
 
@@ -90,6 +103,9 @@ d="$bac/absent"; mkdir -p "$d"; scenario "$d" absent
 [ "$(champ "$d" atteint)" = oui ] || echecs+=("témoin absent : le hook ne rejoue pas les vérifications.")
 
 grep -q 'git-path avash-temoin-check' "$RACINE/check.sh" || echecs+=("check.sh n'écrit pas le témoin .git/avash-temoin-check quand il est vert.")
+grep -qF '"$ROOT/scripts/temoin-arbre.sh" > "$(git -C "$ROOT" rev-parse --path-format=absolute --git-path avash-temoin-check)"' "$RACINE/check.sh" \
+  || echecs+=("check.sh écrit son témoin par un chemin relatif au dossier courant : lancé d'ailleurs, il l'écrit vide.")
+grep -q 'temoin-arbre.sh.*|| true' "$RACINE/check.sh" && echecs+=("check.sh tait l'échec de l'écriture du témoin.")
 
 if [ "${#echecs[@]}" -ne 0 ]; then
   printf '  ✗ %s\n' "${echecs[@]}" >&2

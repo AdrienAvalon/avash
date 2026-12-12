@@ -3,6 +3,8 @@
 // : un fichier qui crée un dossier ou déplace un hôte fausse les suivants.
 // Ce scénario est le garde-fou de cette propriété.
 
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { HOTES_SEMES } from "../wdio.conf.js";
 
 describe("Isolation entre fichiers de tests", () => {
@@ -25,5 +27,13 @@ describe("Isolation entre fichiers de tests", () => {
     // Et les hôtes semés : `test-ssh` n'existe que si le sshd local tourne.
     // L'attendu est dérivé du semage plutôt que réénoncé ici.
     expect(hotes.sort()).toEqual([...HOTES_SEMES].sort());
+  });
+
+  it("le dossier .ssh ne garde que la configuration semée et la clé du sshd", () => {
+    // Ni known_hosts ni clé laissés par un fichier précédent : un premier
+    // contact doit en être un dans chaque fichier.
+    const restes = readdirSync(join(process.env.AVASH_E2E_SANDBOX, ".ssh"))
+      .filter((n) => n !== "config" && !n.startsWith("test_client"));
+    expect(restes).toEqual([]);
   });
 });

@@ -38,6 +38,26 @@ for spec in visuel serie tunnels; do
   fi
 done
 
+# --- Le code tient la règle : aucune pause fixe juste avant une assertion
+# négative (dans les trois lignes qui suivent `browser.pause(`).
+python3 - "$specs" <<'PY' || echecs=1
+import pathlib, re, sys
+NEGATIVE = re.compile(r"\.toBe\((0|false)\)|\.not\.|toHaveLength\(0\)")
+fautes = []
+for f in sorted(pathlib.Path(sys.argv[1]).glob("*.js")):
+    lignes = f.read_text(encoding="utf-8").splitlines()
+    for i, l in enumerate(lignes):
+        if "browser.pause(" in l and not l.strip().startswith("//"):
+            for suite in lignes[i + 1:i + 4]:
+                if NEGATIVE.search(suite):
+                    fautes.append(f"{f.name}:{i + 1} : pause fixe devant « {suite.strip()} »")
+                    break
+if fautes:
+    for x in fautes:
+        print(f"  ✗ {x}", file=sys.stderr)
+    sys.exit(1)
+PY
+
 # --- Le README ne doit plus prétendre qu'elles ont toutes disparu -----------
 if grep -qiE 'browser\.pause.*(ont tous disparu|tous disparu|ont disparu|plus aucun)' "$readme"; then
   echo "  ✗ $readme prétend encore que les browser.pause ont tous disparu" >&2

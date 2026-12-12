@@ -14,7 +14,7 @@ pour la mise à jour intégrée.
 | Windows | `Avash_<version>_x64-setup.exe` (NSIS) | lancer l'installeur | WebView2 (préinstallé Win10 récent / Win11) |
 | Windows | `avash-<version>-windows-x64.zip` | décompresser et lancer, sans installation | WebView2 ; garder `avash-rdp.exe` à côté d'`avash.exe` |
 | macOS | `Avash_<version>_aarch64.dmg` | ouvrir l'image, glisser dans Applications | WebView natif de macOS (WKWebView, présent d'origine) |
-| macOS | `Avash.app.tar.gz` (archive de mise à jour) | consommée par le plugin updater, pas installée à la main | idem (Apple Silicon) |
+| macOS | `Avash_<version>_aarch64.app.tar.gz` (archive de mise à jour) | consommée par le plugin updater, pas installée à la main | idem (Apple Silicon) |
 
 > L'AppImage embarque WebKitGTK et ses dépendances : c'est le seul artefact
 > qui ne demande aucune bibliothèque du système à l'exécution.
@@ -27,7 +27,8 @@ pour la mise à jour intégrée.
 
 ```
 cargo install tauri-cli --version 2.11.4 --locked   # une fois (version exacte de la chaîne)
-# Linux : rien d'autre (Tauri télécharge appimagetool au premier build)
+# Linux : rien d'autre (Tauri télécharge linuxdeploy et ses greffons au premier
+#   build de l'AppImage, sans empreinte que ce dépôt contrôle : voir SECURITY.md)
 # Windows : Rust (MSVC), Node.js, et WebView2 SDK géré par Tauri
 ```
 
@@ -40,10 +41,12 @@ Un seul point d'entrée, qui **valide puis construit** :
 ./scripts/release.sh --sign-gpg <KEYID>   # + signature GPG de SHA256SUMS (facultatif, local)
 ```
 
-- `check.sh` est exécuté d'abord : format, clippy strict (debug **et** release),
-  tous les tests (les compteurs à jour sont dans `README.md`), `cargo audit` et
-  `cargo deny` sur les deux arbres de dépendances, lint, typage, tests et audit
-  du front. On ne publie pas du code non validé.
+- `check.sh --strict` est exécuté d'abord : format, clippy strict (debug **et**
+  release), tous les tests (les compteurs à jour sont dans `README.md`),
+  `cargo audit` et `cargo deny` sur les deux arbres de dépendances, les gardes
+  du dépôt, lint, typage, tests et audit du front. En `--strict`, un contrôle
+  sauté faute d'outil (`cargo-audit`, `cargo-deny`, PyYAML, `gitleaks`) arrête
+  la construction : on ne publie pas du code non validé.
 - Le **sidecar RDP** (`avash-rdp`, projet séparé hors espace de travail) est construit
   et déposé dans `crates/avash-ui/binaries/avash-rdp-<triple>` ; Tauri l'embarque
   via `externalBin` **à côté de l'exe** dans l'AppImage (le RDP marche donc dans
@@ -135,7 +138,9 @@ l'interface publique suffit) ; sans lui, le rapport dit « non soumis ».
 - `check.sh` : la porte qualité exécutée avant chaque release.
 - `LICENSE` (**AGPL-3.0-or-later**), icônes multi-résolutions
   (`crates/avash-ui/icons/`).
-- `.github/workflows/release.yml` : sur un tag `v*`, construit Linux (sur
+- `.github/workflows/release.yml` : sur un tag de version finale `vX.Y.Z`
+  (une pré-version `v1.2.0-rc.1` ne déclenche rien : sa release deviendrait
+  « latest » et serait proposée à toutes les installations), construit Linux (sur
   ubuntu-22.04, la base la plus ancienne annoncée ; `scripts/verifier-glibc.sh`
   refuse toute référence au-delà de GLIBC_2.35), Windows et macOS, produit le manifeste `latest.json` signé, les empreintes
   `SHA256SUMS`, le SBOM et une **attestation de provenance Sigstore**, dont le
@@ -146,7 +151,12 @@ l'interface publique suffit) ; sans lui, le rapport dit « non soumis ».
   de code ouverte ; la release reçoit le **rapport de vérification**
   (`avash-vX.Y.Z-verification.md` et `.json`) et les avis acceptés au format
   OpenVEX (`avash-vX.Y.Z.openvex.json`), attestés eux aussi
-  (SECURITY.md, « Chaîne d'approvisionnement »).
+  (SECURITY.md, « Chaîne d'approvisionnement »). Chaque job qui produit un
+  fichier en transmet l'empreinte par sa sortie de job ; `signer` et
+  `publier` refusent tout fichier reçu qui n'y correspond pas. La release est
+  créée par `gh release create` ; une version plus ancienne que la dernière
+  publiée (correctif d'une branche de maintenance) n'est pas marquée
+  « latest ».
 
 À fournir par l'éditeur : le **certificat Authenticode** (Windows) et, pour
 signer `SHA256SUMS` lors d'une construction locale, une **clé GPG**
@@ -204,8 +214,8 @@ télécharge, l'installe après accord et redémarre :
    tag posé.
    Enfin, régénérer puis **commiter** les deux `Cargo.lock` : sinon les builds
    `--frozen` du PKGBUILD (AUR) et du manifeste Flathub échouent sur « the lock
-   file needs to be updated but --frozen was passed » (la CI, en `cargo build`
-   simple, les régénère sans le dire, ce qui masque le trou). Deux verrous
+   file needs to be updated but --frozen was passed » (la CI, dont
+   chaque commande cargo porte `--locked`, rougit alors, comme `check.sh`). Deux verrous
    distincts, le sidecar étant hors espace de travail :
    `cargo update -w -p avash -p avash-ui` (verrou de l'espace de travail) et
    `cargo update --manifest-path rdp-sidecar/Cargo.toml -p avash-rdp` (celui du
@@ -232,11 +242,18 @@ télécharge, l'installe après accord et redémarre :
    pour lui, sans référence interne ni récit.
 3. `NO_STRIP=1 ./scripts/release.sh` : valide, construit, et **régénère la
    distribution locale**, celle que l'on essaie avant de publier.
-4. Poser le tag et le pousser : `git tag -a vX.Y.Z -m "…" && git push <remote> vX.Y.Z`.
-   Le workflow fait le reste : les trois plateformes (Linux, Windows, macOS) sont
-   construites **sans aucun secret**, le job `signer` (environnement GitHub
-   `release`) signe les cinq artefacts de mise à jour sans rien compiler, puis
-   `publier` écrit le manifeste, les empreintes, l'attestation et la release.
+4. Poser le tag sur un commit de `main` et le pousser :
+   `git tag -a vX.Y.Z -m "…" && git push <remote> vX.Y.Z`.
+   Le workflow fait le reste : le job `securite` rejoue les gardes de la
+   chaîne et refuse un tag dont le commit n'est pas dans `main` ou dont les
+   emplacements de version, ou le métainfo, ne disent pas `X.Y.Z`
+   (`scripts/verifier-tag.sh`) ; les trois plateformes (Linux, Windows, macOS)
+   sont construites **sans aucun secret**, le job `signer` (environnement
+   GitHub `release`) vérifie les empreintes reçues puis signe les trois
+   artefacts de mise à jour (AppImage, setup NSIS, archive macOS) sans rien
+   compiler, et `publier` écrit le manifeste, les empreintes, l'attestation et
+   la release. Les paquets `.deb` et `.rpm` ne sont pas signés pour la mise à
+   jour intégrée : leur gestionnaire de paquets les met à jour.
    L'environnement `release` est protégé : `signer` et `publier` attendent
    chacun son approbation.
 

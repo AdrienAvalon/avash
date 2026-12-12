@@ -19,7 +19,14 @@ if (-not $dumpbin) { throw "dumpbin introuvable : les outils MSVC sont-ils insta
 $echecs = 0
 foreach ($b in $Binaires) {
   if (-not (Test-Path $b)) { throw "binaire absent : $b" }
-  $dependances = & $dumpbin /nologo /dependents $b | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' }
+  $sortie = & $dumpbin /nologo /dependents $b
+  if ($LASTEXITCODE -ne 0) { throw "dumpbin a échoué sur $b (code $LASTEXITCODE)" }
+  $dependances = @($sortie | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' })
+  # Un exécutable Windows importe toujours au moins KERNEL32.dll : aucune DLL
+  # lue est une lecture ratée (sortie de dumpbin changée), pas un succès.
+  if (-not ($dependances | Where-Object { $_ -match '^kernel32\.dll$' })) {
+    throw "aucun import de KERNEL32.dll lu dans $b : sortie de dumpbin inattendue, contrôle impossible"
+  }
   $redistribuable = $dependances | Where-Object { $_ -match '^(vcruntime|msvcp)\d' }
   if ($redistribuable) {
     Write-Output "✗ $b dépend du runtime Visual C++ redistribuable : $($redistribuable -join ', ')"

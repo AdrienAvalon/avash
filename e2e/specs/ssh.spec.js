@@ -17,7 +17,7 @@ describe("SSH : connexion réelle (sshd local)", () => {
   // Le rendu DOM (Linux) met sa police dans des <style> que la CSP refuse ;
   // styles-xterm.ts les relaie, sans quoi le terminal prend la police
   // proportionnelle de l'interface. Sous WebGL (Windows), rien à lire ici.
-  it("le terminal garde sa police à chasse fixe", async () => {
+  it("le terminal garde sa police à chasse fixe", async function () {
     const etat = await browser.execute(() => {
       const lignes = document.querySelector("#terminal .xterm-rows");
       if (!lignes || getComputedStyle(lignes).display === "none") return null;
@@ -34,7 +34,9 @@ describe("SSH : connexion réelle (sshd local)", () => {
       };
       return { famille: cs.fontFamily, etroit: mesure("iiiiiiiiii"), large: mesure("WWWWWWWWWW") };
     });
-    if (etat === null) return; // rendu WebGL : pas de lignes DOM visibles
+    // Rendu WebGL : pas de lignes DOM à mesurer. Le scénario se dit sauté, pas
+    // réussi.
+    if (etat === null) this.skip();
     expect(etat.famille).toContain("Avash Mono");
     expect(Math.abs(etat.etroit - etat.large)).toBeLessThan(1);
   });
@@ -44,7 +46,7 @@ describe("SSH : connexion réelle (sshd local)", () => {
   // contient et on relit sa couleur calculée. Le mot arrive par l'événement
   // de sortie du terminal : le taper passerait par les guillemets et barres
   // obliques du clavier simulé, peu fiables d'un pilote à l'autre.
-  it("le terminal affiche les couleurs 24 bits", async () => {
+  it("le terminal affiche les couleurs 24 bits", async function () {
     await browser.waitUntil(() => browser.execute(() => typeof window.__idPty === "number"),
       { timeout: 10000, timeoutMsg: "aucune sortie du terminal n'a été vue" });
     const ecrire = () => browser.execute(() => window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
@@ -59,7 +61,8 @@ describe("SSH : connexion réelle (sshd local)", () => {
         .filter((s) => s.textContent.includes("COULVRAIE"))
         .map((s) => getComputedStyle(s).color);
     });
-    if ((await lire()) === null) return; // rendu WebGL : pas de lignes DOM visibles
+    // Rendu WebGL : pas de lignes DOM à relire ; sauté, pas réussi.
+    if ((await lire()) === null) this.skip();
     // Réécrit à chaque essai : un shell qui efface l'écran en s'installant
     // (fish, une invite riche) emporterait un mot écrit une seule fois.
     await browser.waitUntil(async () => {

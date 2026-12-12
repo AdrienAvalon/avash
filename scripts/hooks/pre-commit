@@ -21,6 +21,18 @@ if ! git diff --quiet; then
   echo "  contourne par 'git commit --no-verify' en t'appuyant sur ./check.sh." >&2
   exit 1
 fi
+# Même raison pour un fichier non suivi (hors .gitignore) : les vérifications
+# le voient dans l'arbre (un module importé compile), le commit ne le contient
+# pas. `git add -u` n'ajoute pas les fichiers nouveaux.
+non_suivis="$(git ls-files --others --exclude-standard | head -5)"
+if [ -n "$non_suivis" ]; then
+  echo "✗ pre-commit : des fichiers non suivis sont dans l'arbre et pas dans le" >&2
+  echo "  commit ; le hook verifierait un arbre qui n'est pas celui commite :" >&2
+  sed 's/^/    /' <<<"$non_suivis" >&2
+  echo "  Ajoute-les ('git add <fichier>'), ignore-les (.gitignore), ou deplace-les," >&2
+  echo "  puis recommence ; ou 'git commit --no-verify' en t'appuyant sur ./check.sh." >&2
+  exit 1
+fi
 
 # Quand check.sh vient d'être vert sur cet arbre exactement (témoin écrit par
 # lui, empreinte de scripts/temoin-arbre.sh : HEAD, différences suivies,

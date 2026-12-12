@@ -12,6 +12,10 @@ import { envSidecarIsole } from "./sidecar-isole.js";
 const PORT = 33894;
 const MSG_CONNECTE = 1;
 const MSG_SON = 20;
+// Délai mesuré, dans le premier scénario, entre la connexion et le premier
+// bloc audio : le scénario sans son attend trois fois ce délai, mesuré sur la
+// même machine et sous la même charge, au lieu d'une durée fixe.
+let delaiPremierBloc = null;
 
 /** Lance le sidecar sur le serveur de test et rend son WebSocket connecté. */
 async function connecter(argsSup) {
@@ -56,6 +60,8 @@ describe("RDP : son du bureau distant", () => {
     const { sidecar, ws, blocs } = await connecter([]);
     try {
       const debut = Date.now();
+      await browser.waitUntil(() => blocs.length >= 1, { timeout: 10000, timeoutMsg: "aucun bloc audio en 10 s" });
+      delaiPremierBloc = Date.now() - debut;
       await browser.waitUntil(() => blocs.length >= 25, { timeout: 10000, timeoutMsg: "moins de 25 blocs audio en 10 s" });
       const duree = (Date.now() - debut) / 1000;
       let echantillons = 0;
@@ -80,10 +86,15 @@ describe("RDP : son du bureau distant", () => {
     }
   });
 
-  it("avec --sans-son, aucun bloc ne vient", async () => {
+  it("avec --sans-son, aucun bloc ne vient", async function () {
+    // Sans la mesure du scénario précédent, l'absence ne prouverait rien.
+    if (delaiPremierBloc === null) this.skip();
     const { sidecar, ws, blocs } = await connecter(["--sans-son"]);
     try {
-      await browser.pause(1500);
+      const debut = Date.now();
+      const attente = Math.max(1500, 3 * delaiPremierBloc);
+      await browser.waitUntil(() => Date.now() - debut >= attente || blocs.length > 0,
+        { timeout: attente + 5000, interval: 100 });
       expect(blocs.length).toBe(0);
     } finally {
       ws.close();
