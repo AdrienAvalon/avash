@@ -2693,6 +2693,7 @@ mod tests {
     }
 
     /// Tous les noms d'une énumération, jusqu'à la fin ou au premier refus.
+    #[cfg(not(windows))]
     fn tous_les_noms(l: &mut Lecteur, file_id: u32) -> Vec<String> {
         let mut noms = Vec::new();
         let mut initial = true;

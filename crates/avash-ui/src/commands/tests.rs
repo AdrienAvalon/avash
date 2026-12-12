@@ -1692,7 +1692,8 @@ fn un_chemin_designe_mais_disparu_reste_refuse() {
 /// plus, quel que soit son nom, se décide en relisant cette promesse.
 #[test]
 fn sftp_download_ne_prend_que_des_arguments_connus() {
-    let source = include_str!("sftp.rs");
+    // Une copie Windows peut porter des fins de ligne CRLF.
+    let source = include_str!("sftp.rs").replace("\r\n", "\n");
     let debut = source.find("pub async fn sftp_download<").unwrap();
     let ouvrant = debut + source[debut..].find("(\n").unwrap();
     let fin = debut + source[debut..].find(") -> Result").unwrap();

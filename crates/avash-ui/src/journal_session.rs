@@ -389,12 +389,14 @@ impl JournalVivant {
 
     /// Clôture sans index, pour les tests unitaires du découpage.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn clore_pour_test(self) {
         assert!(self.clore("closed").is_some(), "clôture refusée");
     }
 
     /// Clôture sans index, qui rend ce que l'écrivain a jeté (tests).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn clore_et_compter_pour_test(self) -> u64 {
         self.clore_et_compter("closed").expect("clôture refusée").2
     }
@@ -481,6 +483,7 @@ impl Disque {
 
 /// Un onglet sur un écrivain choisi par le test.
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) fn onglet_de_test(ecrivain: Ecrivain) -> JournalOnglet {
     Arc::new(Mutex::new(Some(JournalVivant::nouveau(
         ecrivain,
@@ -1233,6 +1236,7 @@ impl JournalSessions {
 
     /// Horloge de la purge choisie (tests).
     #[cfg(test)]
+    #[cfg(unix)]
     #[must_use]
     pub(crate) fn avec_horloge(mut self, horloge: Horloge) -> Self {
         self.horloge = horloge;
@@ -1242,6 +1246,7 @@ impl JournalSessions {
     /// Les sessions suivantes s'écrivent dans ce que rend `fabrique`, et non
     /// dans un fichier (tests du disque plein).
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn injecter_sortie(&self, fabrique: FabriqueDeSortie) {
         *self.sortie_injectee.verrou() = Some(fabrique);
     }

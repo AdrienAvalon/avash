@@ -223,7 +223,9 @@ fn verifier_ancetres(chemin: &Path) -> Result<(), String> {
     })
 }
 
+// Même signature que la version Unix, que l'appelant traite pareil.
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn verifier_ancetres(_chemin: &Path) -> Result<(), String> {
     Ok(())
 }
@@ -464,6 +466,7 @@ mod tests {
     use std::path::PathBuf;
 
     /// Variable qui fait jouer au test suivant son rôle d'enfant.
+    #[cfg(target_os = "linux")]
     const ENFANT: &str = "AVASH_TEST_ENFANT_RECEPTION";
 
     /// Sous Linux, `dirs::download_dir()` rend le répertoire personnel quand
