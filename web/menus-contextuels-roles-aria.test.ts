@@ -1,16 +1,15 @@
 // Les menus contextuels s'utilisent au clavier après Maj+F10 : sans rôles ARIA,
 // un lecteur d'écran lirait leurs entrées comme du texte (WCAG 4.1.2 « Nom,
 // rôle, valeur »). Ce test lit le balisage brut de index.html et verrouille
-// role="menu"/"menuitem"/"separator" sur les cinq menus ; le grisage de
-// « Copier » (terminal-outils) porte aussi aria-disabled, pas seulement la
-// classe .disabled invisible au lecteur.
+// role="menu"/"menuitem"/"separator" sur les cinq menus. Le grisage de
+// « Copier » (aria-disabled) se vérifie sur le vrai menu, dans
+// menu-terminal-dans-fenetre.dom.test.ts.
 //
 // On analyse le texte brut de index.html (comme verifier-maj-atteignable-clavier
 // et focus-interrupteur-segmente) : on veut geler le balisage source, pas un DOM
 // reconstruit par jsdom.
 import { describe, it, expect } from "vitest";
 import indexHtml from "./index.html?raw";
-import terminalOutils from "./terminal-outils.ts?raw";
 
 /** Toutes les balises ouvrantes dont l'attribut class commence par `prefixe`. */
 function balises(prefixe: string): string[] {
@@ -39,9 +38,6 @@ describe("Les menus contextuels portent les rôles ARIA d'un menu", () => {
     for (const s of seps) expect(s, s).toMatch(/\brole="separator"/);
   });
 
-  it("le grisage de « Copier » pose aria-disabled, pas seulement la classe", () => {
-    // .ctx-item.disabled est invisible à un lecteur d'écran (opacity + classe) ;
-    // sans aria-disabled synchronisé, l'entrée grisée serait annoncée active.
-    expect(terminalOutils).toMatch(/setAttribute\(\s*["']aria-disabled["']/);
-  });
+  // Le grisage de « Copier » (aria-disabled) se vérifie sur le vrai menu, dans
+  // menu-terminal-dans-fenetre.dom.test.ts.
 });

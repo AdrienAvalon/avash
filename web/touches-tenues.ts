@@ -41,3 +41,40 @@ export class ToucheTenues {
     return msgs;
   }
 }
+
+/** VNC : le keysym envoyé à l'appui de chaque touche physique (`code`).
+ *
+ *  Le keysym se calcule depuis `e.key`, qui dépend des modificateurs à
+ *  l'instant de l'événement : la même touche donne « A » à l'appui (Maj
+ *  tenue) et « a » au relâchement si Maj a été lâchée entre-temps. Le
+ *  relâchement doit viser le keysym pressé, sans quoi la touche reste
+ *  enfoncée côté serveur. On retient donc, par touche physique, ce qui a
+ *  été envoyé (comme noVNC). Sans `code` (certains claviers virtuels), on
+ *  s'en remet au keysym de l'événement. */
+export class KeysymsParTouche {
+  private readonly parCode = new Map<string, number>();
+
+  /** Keysym à envoyer pour l'appui : celui de l'appui en cours si la touche
+   *  est déjà tenue (répétition automatique). */
+  appui(code: string, keysym: number): number {
+    if (!code) return keysym;
+    const deja = this.parCode.get(code);
+    if (deja !== undefined) return deja;
+    this.parCode.set(code, keysym);
+    return keysym;
+  }
+
+  /** Keysym à relâcher : celui envoyé à l'appui de la même touche physique,
+   *  ou `null` si elle n'a pas été pressée dans cette session. */
+  relache(code: string, keysym: number | null): number | null {
+    if (!code) return keysym;
+    const k = this.parCode.get(code);
+    this.parCode.delete(code);
+    return k ?? null;
+  }
+
+  /** Tout a été relâché (perte du focus) : plus rien n'est tenu. */
+  vider(): void {
+    this.parCode.clear();
+  }
+}

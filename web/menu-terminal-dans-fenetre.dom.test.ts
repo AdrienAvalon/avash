@@ -23,7 +23,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 
 /** Le corps de index.html, sans le script module (jsdom ne l'exécute pas). */
 function corpsIndex(): string {
@@ -104,5 +103,24 @@ describe("menu contextuel du terminal maintenu dans la fenêtre", () => {
     invoke.mockClear();
     (menu.querySelector('[data-act="export-cast"]') as HTMLElement).click();
     expect(invoke).not.toHaveBeenCalledWith("journal_exporter_asciicast", expect.anything());
+  });
+
+  // « Copier » grisé se dit au lecteur d'écran (aria-disabled), et seulement
+  // quand il n'y a rien à copier.
+  it("copier_est_aria_disabled_sans_selection_et_actif_avec", () => {
+    const element = document.createElement("div");
+    document.getElementById("terminal")!.appendChild(element);
+    let selection = "";
+    state.sessions.clear();
+    state.sessions.set(1, { id: 1, term: { element, getSelection: () => selection }, tab: document.createElement("div") } as never);
+    state.active = 1;
+    const copier = document.querySelector<HTMLElement>('#term-context [data-act="copy"]')!;
+    element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    expect(copier.getAttribute("aria-disabled")).toBe("true");
+    selection = "ls -l";
+    element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    expect(copier.getAttribute("aria-disabled")).toBe("false");
+    state.sessions.clear();
+    element.remove();
   });
 });

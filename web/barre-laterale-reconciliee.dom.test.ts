@@ -30,7 +30,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save, open: vi.fn() }));
 
 /** Le corps de index.html, sans le script module (jsdom ne l'exécute pas). */
 function corpsIndex(): string {
@@ -265,6 +264,24 @@ describe("palette", () => {
     expect(apres[1].getAttribute("aria-selected")).toBe("true");
     expect(apres[0].getAttribute("aria-selected")).toBe("false");
     expect(input.getAttribute("aria-activedescendant")).toBe("palette-item-1");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+
+  it("la_palette_ouverte_dit_aria_expanded_true_puis_false_a_la_fermeture", () => {
+    const input = document.getElementById("palette-input") as HTMLInputElement;
+    ouvrir();
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+  });
+
+  it("aucun_resultat_retire_aria_activedescendant", () => {
+    ouvrir();
+    const input = document.getElementById("palette-input") as HTMLInputElement;
+    expect(input.getAttribute("aria-activedescendant")).toBe("palette-item-0");
+    saisir("zzz-aucun-hote-de-ce-nom");
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
 

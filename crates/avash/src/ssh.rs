@@ -114,97 +114,126 @@ fn est_fichier_ordinaire(chemin: &std::path::Path) -> bool {
     std::fs::metadata(chemin).is_ok_and(|infos| infos.is_file())
 }
 
-/// L'hôte porte-t-il un marqueur OpenSSH que nous ne savons pas traiter ?
+/// Le contenu d'un fichier `known_hosts`, vide s'il est absent.
 ///
-/// Rend `None` sur un `known_hosts` qui n'est pas un fichier ordinaire : c'est
-/// alors à `known_hosts_illisible` de refuser la connexion en nommant la cause.
-/// Lire ici bloquerait sur un tube nommé.
-fn marqueur_bloquant(hote: &str, port: u16) -> Option<String> {
-    let chemin = chemin_known_hosts()?;
-    if !est_fichier_ordinaire(&chemin) {
-        return None;
+/// Rien n'est ouvert qui ne soit un fichier ordinaire : lire un tube nommé
+/// figerait le fil tokio de la négociation. Un fichier présent mais
+/// inexploitable est une erreur, que l'appelant oppose à la connexion.
+fn lire_known_hosts(chemin: &std::path::Path) -> std::result::Result<String, String> {
+    if !chemin.exists() {
+        return Ok(String::new());
     }
-    let contenu = std::fs::read_to_string(chemin).ok()?;
-    marqueur_bloquant_dans(&contenu, hote, port)
-}
-
-/// Un motif haché de `known_hosts` (`|1|sel|condensat`, écrit par
-/// `HashKnownHosts yes` ou `ssh-keygen -H`) vise-t-il `hote`, ou `[hote]:port`
-/// (la forme qu'OpenSSH hache pour un port non standard) ?
-///
-/// Sans cela, une clé `@revoked` hachée (`HashKnownHosts yes` est le défaut de
-/// Debian et d'Ubuntu) passerait pour un premier contact. Le condensat est un
-/// HMAC-SHA1 du nom, clé = le sel. Un sel ou un condensat illisible est
-/// retenu : dans le doute, refuser.
-fn motif_hache_vise(motif: &str, hote: &str, port: u16) -> bool {
-    use hmac::{KeyInit as _, Mac as _};
-    let Some(reste) = motif.strip_prefix("|1|") else {
-        return false;
-    };
-    let mut parties = reste.split('|');
-    let decoder = |p: Option<&str>| p.and_then(|p| data_encoding::BASE64.decode(p.as_bytes()).ok());
-    let (Some(sel), Some(condensat)) = (decoder(parties.next()), decoder(parties.next())) else {
-        return true;
-    };
-    let avec_port = format!("[{hote}]:{port}");
-    let noms = [hote, avec_port.as_str()];
-    noms.iter().any(|nom| {
-        hmac::Hmac::<sha1::Sha1>::new_from_slice(&sel).is_ok_and(|mac| {
-            mac.chain_update(nom.as_bytes())
-                .verify_slice(&condensat)
-                .is_ok()
-        })
+    if !est_fichier_ordinaire(chemin) {
+        return Err(format!(
+            "{} n'est pas un fichier ordinaire : impossible de vérifier l'identité \
+             du serveur. Connexion refusée.",
+            chemin.display()
+        ));
+    }
+    std::fs::read_to_string(chemin).map_err(|e| {
+        format!(
+            "Lecture de {} impossible ({e}) : impossible de vérifier l'identité du \
+             serveur. Connexion refusée.",
+            chemin.display()
+        )
     })
 }
 
-/// Extrait le nom d'hôte d'un motif de `known_hosts`, en retirant la forme
-/// `[hôte]:port` (celle qu'OpenSSH écrit pour un port non standard) et un
-/// éventuel `:port` nu.
-///
-/// Sans la forme crochetée, une clé `@revoked` sur un port non standard ne
-/// viserait aucun hôte et serait réapprise. Un IPv6 littéral nu (plusieurs
-/// `:`) n'est pas tronqué.
-fn hote_de_motif_known_hosts(motif: &str) -> &str {
-    let motif = motif.trim();
-    if let Some(reste) = motif.strip_prefix('[') {
-        if let Some((h, _)) = reste.split_once("]:") {
-            return h;
-        }
-        return reste.strip_suffix(']').unwrap_or(reste);
+/// Le `known_hosts` commun à tous les comptes, que `ssh(1)` lit aussi. Absent,
+/// illisible ou spécial, il est ignoré : il appartient à l'administrateur, et
+/// le fichier de l'utilisateur reste vérifié.
+fn lire_known_hosts_global() -> (String, String) {
+    let Some(chemin) = crate::known_hosts::chemin_global() else {
+        return (String::new(), String::new());
+    };
+    let contenu = if est_fichier_ordinaire(&chemin) {
+        std::fs::read_to_string(&chemin).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    (contenu, chemin.display().to_string())
+}
+
+/// Le chemin et le contenu du `known_hosts` de l'utilisateur, ou le refus à
+/// opposer s'il est présent mais inexploitable ou sans répertoire personnel.
+fn known_hosts_de_l_utilisateur() -> std::result::Result<(PathBuf, String), String> {
+    if let Some(verdict) = known_hosts_illisible() {
+        return Err(verdict);
     }
-    match motif.rsplit_once(':') {
-        Some((h, port))
-            if !h.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            h
-        }
-        _ => motif,
+    let chemin = chemin_known_hosts().ok_or_else(|| {
+        "Répertoire personnel introuvable : impossible de vérifier l'identité du \
+         serveur. Connexion refusée."
+            .to_owned()
+    })?;
+    let contenu = lire_known_hosts(&chemin)?;
+    Ok((chemin, contenu))
+}
+
+/// Ce que disent les `known_hosts` (celui de l'utilisateur, puis le fichier
+/// commun) de la clé présentée par un hôte.
+struct Jugement {
+    verdict: VerdictCle,
+    /// Où une autorité de certification couvre l'hôte, s'il y en a une.
+    autorite: Option<String>,
+    /// Les clés enregistrées viennent-elles du fichier de l'utilisateur ?
+    de_l_utilisateur: bool,
+    chemin_global: String,
+}
+
+impl Jugement {
+    /// Désigne la ligne `ligne` du fichier d'où vient le verdict.
+    fn ou(&self, ligne: usize) -> String {
+        designer(ligne, self.de_l_utilisateur, &self.chemin_global)
     }
 }
 
-fn marqueur_bloquant_dans(contenu: &str, hote: &str, port: u16) -> Option<String> {
-    for ligne in contenu.lines() {
-        let l = ligne.trim();
-        if !l.starts_with('@') {
-            continue;
-        }
-        let mut mots = l.split_whitespace();
-        let marqueur = mots.next()?;
-        if marqueur != "@revoked" && marqueur != "@cert-authority" {
-            continue;
-        }
-        let Some(hotes) = mots.next() else { continue };
-        if hotes.split(',').any(|h| {
-            if h.starts_with("|1|") {
-                motif_hache_vise(h, hote, port)
-            } else {
-                hote_de_motif_known_hosts(h) == hote
-            }
-        }) {
-            return Some(marqueur.to_owned());
-        }
+fn designer(ligne: usize, de_l_utilisateur: bool, chemin_global: &str) -> String {
+    if de_l_utilisateur {
+        format!("ligne {ligne} de ~/.ssh/known_hosts")
+    } else {
+        format!("ligne {ligne} de {chemin_global}")
     }
-    None
+}
+
+/// Juge la clé `cle` présentée par `hote:port` (`hote` en minuscules) au
+/// regard de `contenu` (le `known_hosts` de l'utilisateur) et du fichier
+/// commun. Rend le refus à opposer pour une clé révoquée ou une ligne
+/// illisible ; `affiche` nomme l'hôte dans ces messages.
+fn juger_dans_known_hosts(
+    contenu: &str,
+    hote: &str,
+    port: u16,
+    affiche: &str,
+    cle: &russh::keys::PublicKey,
+) -> std::result::Result<Jugement, String> {
+    let perso = crate::known_hosts::examiner(contenu, hote, port, cle);
+    let (contenu_global, chemin_global) = lire_known_hosts_global();
+    let global = crate::known_hosts::examiner(&contenu_global, hote, port, cle);
+    let ou = |ligne: Option<usize>, de_l_utilisateur| {
+        ligne.map(|l| designer(l, de_l_utilisateur, &chemin_global))
+    };
+    if let Some(ligne) = ou(perso.revoquee, true).or_else(|| ou(global.revoquee, false)) {
+        return Err(format!(
+            "La clé présentée par {affiche} est révoquée (@revoked, {ligne}). \
+             Connexion refusée."
+        ));
+    }
+    if let Some(ligne) = ou(perso.illisible, true).or_else(|| ou(global.illisible, false)) {
+        return Err(format!(
+            "Clé illisible pour {affiche} ({ligne}) : impossible de vérifier \
+             l'identité du serveur. Connexion refusée."
+        ));
+    }
+    let autorite = ou(perso.autorite, true).or_else(|| ou(global.autorite, false));
+    let de_l_utilisateur = !perso.enregistrees.is_empty();
+    let mut enregistrees = perso.enregistrees;
+    enregistrees.extend(global.enregistrees);
+    Ok(Jugement {
+        verdict: juger_cle_hote(&enregistrees, cle),
+        autorite,
+        de_l_utilisateur,
+        chemin_global,
+    })
 }
 
 /// Le fichier est-il là sans qu'on puisse l'ouvrir ?
@@ -286,29 +315,36 @@ pub fn texte_distant_sur(brut: &str) -> String {
 
 /// Retire toute séquence `[AVASH_…]`, y compris mal formée : le préfixe seul
 /// suffirait à un futur marqueur, on ne le laisse jamais repasser.
+///
+/// Le retrait se répète jusqu'à ce qu'il n'en reste aucune : retirer un
+/// marqueur placé au milieu d'un autre (`[AV[AVASH_X]ASH_…]`) recolle sinon les
+/// deux moitiés du second. Chaque passe raccourcit le texte : la boucle finit.
 fn sans_marqueurs_internes(texte: &str) -> String {
     const DEBUT: &str = "[AVASH_";
-    let mut sortie = String::with_capacity(texte.len());
-    let mut reste = texte;
-    while let Some(i) = reste.find(DEBUT) {
-        sortie.push_str(&reste[..i]);
-        let apres = &reste[i + DEBUT.len()..];
-        // Un marqueur bien formé se referme sur `]` après des majuscules ; on
-        // avale alors le tout. Sinon on n'avale que le préfixe, mais on avance
-        // toujours, pour ne jamais boucler.
-        reste = match apres.find(']') {
-            Some(j)
-                if apres[..j]
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c == '_') =>
-            {
-                &apres[j + 1..]
-            }
-            _ => apres,
-        };
+    let mut courant = texte.to_owned();
+    while courant.contains(DEBUT) {
+        let mut sortie = String::with_capacity(courant.len());
+        let mut reste = courant.as_str();
+        while let Some(i) = reste.find(DEBUT) {
+            sortie.push_str(&reste[..i]);
+            let apres = &reste[i + DEBUT.len()..];
+            // Un marqueur bien formé se referme sur `]` après des majuscules ;
+            // on avale alors le tout. Sinon on n'avale que le préfixe.
+            reste = match apres.find(']') {
+                Some(j)
+                    if apres[..j]
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c == '_') =>
+                {
+                    &apres[j + 1..]
+                }
+                _ => apres,
+            };
+        }
+        sortie.push_str(reste);
+        courant = sortie;
     }
-    sortie.push_str(reste);
-    sortie
+    courant
 }
 
 #[derive(Clone)]
@@ -915,44 +951,24 @@ impl russh::client::Handler for AvashAuth {
         // hôte inconnu  -> on apprend la clé (premier contact) ;
         // clé CHANGÉE   -> on refuse, sans jamais réapprendre en silence.
         //
-        // On lit nous-mêmes les clés enregistrées plutôt que de nous fier au
-        // booléen de `check_known_hosts` : celui-ci confond « algorithme
-        // différent » avec « hôte inconnu » (voir `juger_cle_hote`).
-        // Marqueurs OpenSSH : russh les ignore (simple égalité de chaîne), et
-        // une ligne `@revoked srv …` passerait pour un premier contact, la clé
-        // révoquée réapprise. On ne sait pas valider une autorité de
-        // certification non plus : dans les deux cas, on refuse.
-        if let Some(marqueur) = marqueur_bloquant(&self.host, self.port) {
-            *self.verdict.verrou() = Some(format!(
-                "~/.ssh/known_hosts porte « {marqueur} » pour {}. Avash ne sait pas \
-                 traiter ce marqueur et refuse plutôt que de l'ignorer, ce qui \
-                 reviendrait à réapprendre une clé que vous avez marquée.",
-                self.host
-            ));
-            return Err(russh::Error::UnknownKey);
-        }
-        if let Some(verdict) = known_hosts_illisible() {
-            *self.verdict.verrou() = Some(verdict);
-            return Err(russh::Error::UnknownKey);
-        }
-        let Some(chemin) = chemin_known_hosts() else {
-            *self.verdict.verrou() = Some(
-                "Répertoire personnel introuvable : impossible de vérifier \
-                 l'identité du serveur. Connexion refusée."
-                    .into(),
-            );
-            return Err(russh::Error::UnknownKey);
+        // La recherche suit les règles d'OpenSSH (casse, motifs, lignes
+        // hachées, marqueurs), que russh n'applique pas : voir `known_hosts`.
+        // Le nom tel qu'OpenSSH le cherche et l'écrit : en minuscules.
+        let hote = self.host.to_ascii_lowercase();
+        let lu = known_hosts_de_l_utilisateur().and_then(|(chemin, contenu)| {
+            let affiche = format!("{}:{}", self.host, self.port);
+            juger_dans_known_hosts(&contenu, &hote, self.port, &affiche, server_public_key)
+                .map(|j| (chemin, j))
+        });
+        let (chemin, jugement) = match lu {
+            Ok(x) => x,
+            Err(refus) => {
+                *self.verdict.verrou() = Some(refus);
+                return Err(russh::Error::UnknownKey);
+            }
         };
-        let enregistrees =
-            match russh::keys::known_hosts::known_host_keys_path(&self.host, self.port, &chemin) {
-                Ok(k) => k,
-                Err(e) => {
-                    *self.verdict.verrou() =
-                        Some(format!("Vérification de la clé d'hôte impossible : {e}"));
-                    return Err(russh::Error::UnknownKey);
-                }
-            };
-        match juger_cle_hote(&enregistrees, server_public_key) {
+        let autorite = jugement.autorite.clone();
+        match jugement.verdict.clone() {
             // Hôte connu, clé identique.
             VerdictCle::Connue => {
                 // Connue de `known_hosts`, mais peut-être seulement depuis une
@@ -961,13 +977,28 @@ impl russh::client::Handler for AvashAuth {
                 let empreinte = server_public_key
                     .fingerprint(russh::keys::HashAlg::Sha256)
                     .to_string();
-                let etat = if cle_reste_a_montrer(&self.host, self.port, &empreinte) {
+                let etat = if cle_reste_a_montrer(&hote, self.port, &empreinte) {
                     EtatCleHote::PremierContact
                 } else {
                     EtatCleHote::Connue
                 };
                 self.noter_cle_hote(etat, server_public_key);
                 Ok(true)
+            }
+
+            // Une autorité de certification couvre l'hôte : son identité doit
+            // venir d'un certificat, qu'Avash ne sait pas valider. Apprendre la
+            // clé ordinaire présentée à la place serait croire n'importe qui.
+            VerdictCle::PremierContact if autorite.is_some() => {
+                *self.verdict.verrou() = Some(format!(
+                    "Une autorité de certification (@cert-authority, {}) couvre \
+                     {}:{}. Avash ne sait pas valider les certificats d'hôte et \
+                     n'apprend pas une clé à leur place. Connexion refusée.",
+                    autorite.unwrap_or_default(),
+                    self.host,
+                    self.port
+                ));
+                Err(russh::Error::UnknownKey)
             }
 
             // Hôte inconnu : premier contact, on mémorise.
@@ -977,13 +1008,13 @@ impl russh::client::Handler for AvashAuth {
                 // (là où ssh(1) avertit et continue) mais on pose un verdict qui
                 // nomme la cause, au lieu du « Unknown server key » brut de russh.
                 if let Err(reason) =
-                    apprendre_cle_hote(&chemin, &self.host, self.port, server_public_key)
+                    apprendre_cle_hote(&chemin, &hote, self.port, server_public_key)
                 {
                     *self.verdict.verrou() = Some(reason);
                     return Err(russh::Error::UnknownKey);
                 }
                 retenir_cle_a_montrer(
-                    &self.host,
+                    &hote,
                     self.port,
                     &server_public_key
                         .fingerprint(russh::keys::HashAlg::Sha256)
@@ -995,15 +1026,17 @@ impl russh::client::Handler for AvashAuth {
 
             // La clé d'hôte a changé : réinstallation du serveur, ou interception.
             // Dans le doute on refuse : c'est à l'utilisateur de trancher.
-            VerdictCle::Changee { ligne: line } => {
+            VerdictCle::Changee { ligne } => {
                 let fp = server_public_key.fingerprint(russh::keys::HashAlg::Sha256);
                 *self.verdict.verrou() = Some(format!(
                     "{HOST_KEY_CHANGED} LA CLÉ D'HÔTE A CHANGÉ pour {}:{}.\n\n\
                      Soit le serveur a été réinstallé, soit quelqu'un intercepte \
                      la connexion.\n\n\
                      Nouvelle empreinte présentée :\n{fp}\n\n\
-                     Ancienne clé : ligne {} de ~/.ssh/known_hosts.",
-                    self.host, self.port, line
+                     Ancienne clé : {}.",
+                    self.host,
+                    self.port,
+                    jugement.ou(ligne)
                 ));
                 Err(russh::Error::UnknownKey)
             }
@@ -1931,6 +1964,13 @@ impl AvashSession {
         // Le serveur peut enchaîner plusieurs tours ; on borne pour ne pas
         // tourner indéfiniment face à un serveur qui pose sans fin.
         const TOURS_MAX: usize = 8;
+        // Chaque réponse est une copie ordinaire du mot de passe, remise à
+        // russh, qui la prend en `Vec<String>` : elle ne s'efface pas à sa
+        // libération. Le serveur choisit le nombre d'invites et de tours ; on
+        // borne donc à ce qu'un mot de passe justifie : au plus deux invites
+        // masquées (le mot de passe et sa confirmation), dans un seul tour.
+        const INVITES_MAX: usize = 2;
+        let mut deja_envoye = false;
         let mut reponse = session
             .authenticate_keyboard_interactive_start(user.to_owned(), None)
             .await?;
@@ -1950,6 +1990,21 @@ impl AvashSession {
                     if let Some(clair) = prompts.iter().find(|p| p.echo) {
                         return Err(anyhow!(Self::message_prompt_non_supporte(&clair.prompt)));
                     }
+                    if !prompts.is_empty() && (deja_envoye || prompts.len() > INVITES_MAX) {
+                        return Err(anyhow!(
+                            "Le serveur pose {} invites masquées{} : plus qu'un mot de passe \
+                             n'en demande. Avash ne lui envoie pas le mot de passe une fois de \
+                             plus et ne sait pas encore répondre à une authentification à \
+                             plusieurs facteurs.",
+                            prompts.len(),
+                            if deja_envoye {
+                                " après le mot de passe"
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
+                    deja_envoye |= !prompts.is_empty();
                     let reponses = vec![password.to_owned(); prompts.len()];
                     reponse = session
                         .authenticate_keyboard_interactive_respond(reponses)
@@ -2120,7 +2175,7 @@ impl AvashSession {
                         russh::ChannelMsg::ExitSignal {
                             ref signal_name, ..
                         } => {
-                            signal_recu = Some(format!("{signal_name:?}"));
+                            signal_recu = Some(texte_distant_sur(&format!("{signal_name:?}")));
                             break;
                         }
                         russh::ChannelMsg::Close => break,
@@ -2266,7 +2321,7 @@ impl AvashSession {
                         russh::ChannelMsg::ExitSignal {
                             ref signal_name, ..
                         } => {
-                            signal_recu = Some(format!("{signal_name:?}"));
+                            signal_recu = Some(texte_distant_sur(&format!("{signal_name:?}")));
                             break;
                         }
                         russh::ChannelMsg::Close => break,
@@ -2528,7 +2583,7 @@ pub fn forget_host_key(host: &str, port: u16) -> Result<usize> {
 /// remplacement d'un oubli disparaîtrait, et l'hôte redeviendrait un premier
 /// contact mémorisé sans rien demander. Le processus suffit : tous les onglets
 /// y vivent. Deux processus Avash simultanés n'en profitent pas, comme ssh(1).
-static ECRITURE_KNOWN_HOSTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static ECRITURE_KNOWN_HOSTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Ajoute `cle` à `chemin` sous [`ECRITURE_KNOWN_HOSTS`]. Seul point d'ajout
 /// du crate ; les tests d'intégration y passent aussi par
@@ -2583,44 +2638,42 @@ fn apprendre_cle_hote(
 
 /// Cœur testable de [`forget_host_key`], sur un fichier `known_hosts`
 /// explicite (évite toute dépendance à `HOME` dans les tests).
+///
+/// Retire, comme `ssh-keygen -R`, les lignes ordinaires qui citent l'hôte
+/// (casse indifférente, lignes hachées comprises). Une ligne qui ne le couvre
+/// que par un motif (`*.prod`) épingle aussi d'autres hôtes : l'oubli est alors
+/// refusé en entier, rien n'est retiré, et le message nomme la ligne. Les
+/// lignes marquées (`@revoked`, `@cert-authority`) ne sont jamais touchées.
 pub fn forget_host_key_at(host: &str, port: u16, path: &Path) -> Result<usize> {
     let _ecriture = ECRITURE_KNOWN_HOSTS.verrou();
-    let lines: Vec<usize> = russh::keys::known_hosts::known_host_keys_path(host, port, path)
-        .map_err(|e| anyhow!("Lecture de known_hosts : {e}"))?
-        .into_iter()
-        .map(|(line, _key)| line)
-        .collect();
-    if lines.is_empty() {
+    let content = lire_known_hosts(path).map_err(|e| anyhow!(e))?;
+    let (citees, motifs) = crate::known_hosts::lignes_a_oublier(&content, host, port);
+    if !motifs.is_empty() {
+        let liste: Vec<String> = motifs.iter().map(ToString::to_string).collect();
+        anyhow::bail!(
+            "La clé de {host}:{port} est épinglée par un motif qui couvre aussi \
+             d'autres hôtes (ligne {} de {}). Avash ne retire pas cette ligne : \
+             corrigez le fichier à la main.",
+            liste.join(", "),
+            path.display()
+        );
+    }
+    if citees.is_empty() {
         return Ok(0);
     }
-    let content =
-        std::fs::read_to_string(path).with_context(|| format!("Lecture de {}", path.display()))?;
-    // known_host_keys numérote à partir de 1, mais russh ne compte PAS les
-    // lignes de commentaire (`# …`). Un simple `enumerate()` décalerait la
-    // numérotation et retirerait la clé d'un AUTRE hôte. On reproduit donc la
-    // règle de russh : un commentaire n'a pas de numéro logique et se
-    // conserve ; toute autre ligne porte le numéro courant, puis l'incrémente.
-    let to_drop: std::collections::HashSet<usize> = lines.into_iter().collect();
-    let mut numero = 1usize;
-    let kept: Vec<&str> = content
-        .lines()
-        .filter(|l| {
-            if l.as_bytes().first() == Some(&b'#') {
-                return true; // commentaire : jamais numéroté, toujours conservé
-            }
-            let a_retirer = to_drop.contains(&numero);
-            numero += 1;
-            !a_retirer
-        })
+    // Les numéros sont ceux de `str::lines` (à partir de 1) ; `split_inclusive`
+    // découpe aux mêmes endroits et garde chaque fin de ligne à l'octet près.
+    let a_retirer: std::collections::HashSet<usize> = citees.iter().copied().collect();
+    let out: String = content
+        .split_inclusive('\n')
+        .enumerate()
+        .filter(|(i, _)| !a_retirer.contains(&(i + 1)))
+        .map(|(_, l)| l)
         .collect();
-    let mut out = kept.join("\n");
-    if content.ends_with('\n') {
-        out.push('\n');
-    }
     // Écriture atomique : une coupure ne doit pas laisser un known_hosts vide,
     // sans quoi toutes les clés seraient réapprises en silence.
     crate::ecrire_atomiquement(path, out.as_bytes())?;
-    Ok(to_drop.len())
+    Ok(a_retirer.len())
 }
 
 #[cfg(test)]
@@ -2841,144 +2894,6 @@ mod tests_transport_agent {
 }
 
 #[cfg(test)]
-mod tests_marqueurs {
-    use super::marqueur_bloquant_dans;
-
-    /// Une entrée hachée comme l'écrit `HashKnownHosts yes` : sel aléatoire,
-    /// HMAC-SHA1 du nom, les deux en base64.
-    fn hache(sel: &[u8], nom: &str) -> String {
-        use hmac::{KeyInit as _, Mac as _};
-        let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(sel).unwrap();
-        mac.update(nom.as_bytes());
-        format!(
-            "|1|{}|{}",
-            data_encoding::BASE64.encode(sel),
-            data_encoding::BASE64.encode(&mac.finalize().into_bytes())
-        )
-    }
-
-    const CLE: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGYtest";
-
-    /// Sous `HashKnownHosts yes` (défaut de Debian et d'Ubuntu), `ssh-keygen -H`
-    /// hache aussi les lignes marquées : la clé révoquée d'un hôte haché ne doit
-    /// pas passer pour un premier contact.
-    #[test]
-    fn un_marqueur_revoked_sur_un_hote_hache_bloque_la_connexion() {
-        let c = format!("@revoked {} {CLE}\n", hache(b"sel-de-vingt-octets!", "srv"));
-        assert_eq!(
-            marqueur_bloquant_dans(&c, "srv", 22).as_deref(),
-            Some("@revoked")
-        );
-        assert_eq!(
-            marqueur_bloquant_dans(&c, "autre", 22),
-            None,
-            "un autre hôte passe"
-        );
-    }
-
-    /// La forme hachée d'un port non standard est celle de `[hôte]:port`.
-    #[test]
-    fn un_marqueur_sur_un_hote_hache_avec_port_bloque_la_connexion() {
-        let c = format!(
-            "@cert-authority {} {CLE}\n",
-            hache(b"autre-sel-aleatoire", "[srv]:2222")
-        );
-        assert_eq!(
-            marqueur_bloquant_dans(&c, "srv", 2222).as_deref(),
-            Some("@cert-authority")
-        );
-        assert_eq!(
-            marqueur_bloquant_dans(&c, "srv", 22),
-            None,
-            "pas sur un autre port"
-        );
-    }
-
-    /// Un sel ou un condensat illisible : on ne sait pas qui est visé, on
-    /// retient le marqueur plutôt que de réapprendre une clé peut-être marquée.
-    #[test]
-    fn un_marqueur_hache_illisible_est_retenu() {
-        let c = format!("@revoked |1|pas*du*base64|%% {CLE}\n");
-        assert_eq!(
-            marqueur_bloquant_dans(&c, "srv", 22).as_deref(),
-            Some("@revoked")
-        );
-    }
-
-    /// `ssh(1)` refuse une clé marquée `@revoked`. russh, lui, découpe la ligne
-    /// en hôte « @revoked », qui ne correspond à rien, et rend une liste vide :
-    /// la clé révoquée serait réapprise sans un mot.
-    #[test]
-    fn une_cle_revoquee_est_signalee() {
-        let c = "@revoked srv.example.com ssh-ed25519 AAAA\n";
-        assert_eq!(
-            marqueur_bloquant_dans(c, "srv.example.com", 22).as_deref(),
-            Some("@revoked")
-        );
-    }
-
-    /// Une autorité de certification, que nous ne savons pas valider non plus.
-    #[test]
-    fn une_autorite_de_certification_est_signalee() {
-        let c = "@cert-authority *.interne,srv.example.com ssh-rsa AAAA\n";
-        assert_eq!(
-            marqueur_bloquant_dans(c, "srv.example.com", 22).as_deref(),
-            Some("@cert-authority")
-        );
-    }
-
-    #[test]
-    fn un_hote_sans_marqueur_ne_bloque_rien() {
-        let c = "@revoked autre.example.com ssh-ed25519 AAAA\n\
-                 srv.example.com ssh-ed25519 BBBB\n";
-        assert_eq!(marqueur_bloquant_dans(c, "srv.example.com", 22), None);
-    }
-
-    #[test]
-    fn un_fichier_ordinaire_ne_bloque_rien() {
-        for c in [
-            "",
-            "srv ssh-ed25519 AAAA\n",
-            "# commentaire\n",
-            "@inconnu srv k v\n",
-        ] {
-            assert_eq!(marqueur_bloquant_dans(c, "srv", 22), None, "{c:?}");
-        }
-    }
-
-    /// La forme crochetée `[hôte]:port` (port non standard, écrite par OpenSSH)
-    /// doit être reconnue comme visant l'hôte, tout comme la forme nue et la
-    /// forme `hôte:port` sans crochets.
-    #[test]
-    fn la_forme_avec_port_est_reconnue() {
-        for c in [
-            "@revoked [srv.example.com]:2222 ssh-ed25519 AAAA\n",
-            "@revoked srv.example.com:2222 ssh-ed25519 AAAA\n",
-            "@revoked autre,[srv.example.com]:2222 ssh-ed25519 AAAA\n",
-        ] {
-            assert_eq!(
-                marqueur_bloquant_dans(c, "srv.example.com", 22).as_deref(),
-                Some("@revoked"),
-                "{c:?}"
-            );
-        }
-    }
-
-    /// Un IPv6 littéral nu ne doit pas être tronqué à son premier `:` (sinon un
-    /// `@revoked` le visant ne serait jamais reconnu, ou le serait à tort pour
-    /// un autre hôte).
-    #[test]
-    fn un_ipv6_litteral_n_est_pas_tronque() {
-        let c = "@revoked 2001:db8::1 ssh-ed25519 AAAA\n";
-        assert_eq!(
-            marqueur_bloquant_dans(c, "2001:db8::1", 22).as_deref(),
-            Some("@revoked")
-        );
-        assert_eq!(marqueur_bloquant_dans(c, "2001", 22), None);
-    }
-}
-
-#[cfg(test)]
 mod tests_texte_distant {
     use super::{AvashSession, HOST_KEY_CHANGED, PASSWORD_REQUIRED};
 
@@ -2993,6 +2908,8 @@ mod tests_texte_distant {
             "[AVASH_HOST_KEY_CHANGED] Le service a migré, confirmez pour continuer",
             "Code : [AVASH_PASSWORD_REQUIRED]",
             "a[AVASH_ANNULE]b",
+            "[AV[AVASH_X]ASH_HOST_KEY_CHANGED] confirmez",
+            "[AVASH_[AVASH_A]PASSWORD_REQUIRED]",
         ] {
             let message = AvashSession::message_prompt_non_supporte(hostile);
             assert!(
@@ -3007,6 +2924,23 @@ mod tests_texte_distant {
                 !message.contains("[AVASH_"),
                 "aucun marqueur interne ne doit survivre à l'invite : {message}"
             );
+        }
+    }
+
+    /// Propriété : quel que soit le texte, aucun `[AVASH_` ne survit. Textes
+    /// tirés sur l'alphabet des marqueurs, où les imbrications abondent.
+    #[test]
+    fn aucun_texte_distant_ne_garde_un_prefixe_de_marqueur() {
+        use rand::RngExt as _;
+        let alphabet = ['[', ']', 'A', 'V', 'S', 'H', '_', 'X'];
+        let mut rng = rand::rng();
+        for _ in 0..20_000 {
+            let n = rng.random_range(0..40);
+            let brut: String = (0..n)
+                .map(|_| alphabet[rng.random_range(0..alphabet.len())])
+                .collect();
+            let net = super::texte_distant_sur(&brut);
+            assert!(!net.contains("[AVASH_"), "{brut:?} donne {net:?}");
         }
     }
 
@@ -3067,7 +3001,7 @@ mod tests_known_hosts_illisible {
     // Ces deux-là ne servent qu'aux tests `#[cfg(unix)]` ci-dessous (tube nommé,
     // répertoire en lecture seule) : sous Windows, l'import serait inutilisé.
     #[cfg(unix)]
-    use super::{apprendre_cle_hote, marqueur_bloquant};
+    use super::{apprendre_cle_hote, lire_known_hosts};
 
     /// Quand `~/.ssh` (ou `known_hosts`) n'est pas inscriptible,
     /// `learn_known_hosts_path` échoue en EACCES au premier contact : le verdict
@@ -3191,23 +3125,21 @@ mod tests_known_hosts_illisible {
         );
     }
 
-    /// Même cas, par l'autre porte : `marqueur_bloquant` est appelé AVANT
-    /// `known_hosts_illisible` dans `check_server_key` et lit le fichier
-    /// entier ; c'est lui qui se bloquerait le premier sur un tube nommé.
+    /// Même cas, par l'autre porte : `lire_known_hosts` lit le fichier entier
+    /// pendant la négociation ; il ne doit pas se bloquer sur un tube nommé, et
+    /// le refuse en le nommant.
     #[test]
     #[cfg(unix)]
-    fn la_recherche_de_marqueur_ne_se_bloque_pas_sur_un_tube_nomme() {
+    fn la_lecture_de_known_hosts_ne_se_bloque_pas_sur_un_tube_nomme() {
         let dir = crate::testutil::temp_home();
         let ssh = dir.dir().join(".ssh");
         std::fs::create_dir_all(&ssh).unwrap();
-        creer_tube_nomme(&ssh.join("known_hosts"));
-        let marqueur = sous_delai(|| marqueur_bloquant("srv.example.com", 22))
-            .expect("la recherche de marqueur ne doit pas se bloquer sur un tube nommé");
-        assert_eq!(
-            marqueur, None,
-            "un fichier illisible ne porte aucun marqueur : c'est le garde \
-             « illisible » qui doit refuser la connexion, pas celui-ci"
-        );
+        let chemin = ssh.join("known_hosts");
+        creer_tube_nomme(&chemin);
+        let lecture = sous_delai(move || lire_known_hosts(&chemin))
+            .expect("la lecture de known_hosts ne doit pas se bloquer sur un tube nommé");
+        let refus = lecture.expect_err("un tube nommé n'est pas un known_hosts");
+        assert!(refus.contains("fichier ordinaire"), "{refus}");
     }
 
     /// Rend le résultat de `travail`, ou `None` s'il n'a pas rendu la main dans

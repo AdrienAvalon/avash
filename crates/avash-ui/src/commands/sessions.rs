@@ -173,6 +173,11 @@ impl Target {
         let conf = avash::configuration_resolue().map_err(|e| format!("{e:#}"))?;
         let host = avash::resoudre_hote_dans(&conf, alias)
             .ok_or_else(|| format!("Hôte introuvable : {alias}"))?;
+        // Un ProxyCommand désigne une route qu'Avash ne prend pas : refuser,
+        // plutôt que joindre `HostName` en direct par une autre route.
+        if let Some(refus) = avash::route_refusee(&conf, alias) {
+            return Err(refus);
+        }
         let (addr, port, user) = cible_de(&host);
         // Mot de passe déjà mémorisé ? Le trousseau evite de le redemander.
         // Une absence n'est pas une erreur : l'interface fera la saisie.
@@ -785,11 +790,23 @@ pub(crate) fn ouvreur_sftp(session: &SessionPartagee) -> OuvreurSftp {
 /// remet à faux en sortant, et deux commandes concurrentes se couperaient
 /// l'agent. La fermeture de l'onglet n'attend pas ce verrou (voir
 /// `fermer_onglet_apres_pump`).
-pub(crate) fn executeur(session: &SessionPartagee) -> Executeur {
+///
+/// `accord` : les accords de prêt de l'agent et la clé de l'hôte de cette
+/// session. Sans accord donné pour lui dans la boîte native
+/// (`pret_agent::ssh_accord_pret_agent`), la commande est refusée avant
+/// toute redirection, quoi que la page ait demandé.
+pub(crate) fn executeur(
+    session: &SessionPartagee,
+    accord: Option<(crate::pret_agent::AccordsAgent, String)>,
+) -> Executeur {
     let session = session.clone();
     std::sync::Arc::new(move |commande: String, annulation| {
         let session = session.clone();
+        let accorde = accord.as_ref().is_some_and(|(a, cle)| a.accorde(cle));
         Box::pin(async move {
+            if !accorde {
+                return Err(crate::pret_agent::REFUS.to_owned());
+            }
             let garde = session.lock().await;
             garde
                 .run_avec_agent(&commande, annulation.as_ref())
@@ -1047,8 +1064,15 @@ async fn open_on_target<R: tauri::Runtime>(
     cols: u32,
     rows: u32,
 ) -> Result<String, String> {
+    use tauri::Manager as _;
     state.en_cours.verrou().insert(id);
     let page = page_courante(state);
+    // La question d'une clé d'hôte changée ne vaut que pour la tentative qui
+    // l'a posée (voir `cle_hote`).
+    let questions = app.try_state::<crate::cle_hote::QuestionsCleHote>();
+    if let Some(q) = &questions {
+        q.oublier(id);
+    }
     let (session, pty) = match etablir(&target, cols, rows).await {
         Ok(v) => v,
         Err(e) => {
@@ -1056,6 +1080,12 @@ async fn open_on_target<R: tauri::Runtime>(
             // vidés par la purge et décrivent désormais la nouvelle page.
             if page_courante(state) != page {
                 return Err(e);
+            }
+            // Clé d'hôte changée : la question se retient ici, côté natif,
+            // avec l'hôte que le cœur a nommé. La page ne pourra que demander
+            // qu'elle soit posée (`ssh_accord_cle_changee`).
+            if let Some(q) = &questions {
+                q.retenir_depuis_erreur(id, &e);
             }
             // Une sortie en erreur oublie l'annulation éventuelle : le front
             // renumérote ses onglets à chaque rechargement, et l'onglet qui
@@ -1128,7 +1158,11 @@ async fn open_on_target<R: tauri::Runtime>(
             resize,
             sftp: Mutex::new(None),
             ouvrir_sftp: ouvreur_sftp(&session),
-            executer: executeur(&session),
+            executer: executeur(
+                &session,
+                app.try_state::<crate::pret_agent::AccordsAgent>()
+                    .map(|a| (a.inner().clone(), crate::pret_agent::cle(&cible.0, cible.1))),
+            ),
             label: label.clone(),
             cible,
             enregistreur: enregistreur.clone(),

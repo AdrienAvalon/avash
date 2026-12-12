@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { type Host } from "./filters";
-import { $, state } from "./etat";
+import { $, deplacerOs, state } from "./etat";
 import { MODALES_AU_DESSUS, askConfirm } from "./dialogues";
 import { closeEditRdp } from "./rdp";
 import { closeMoveModal, openMoveModal } from "./dossiers";
@@ -10,8 +10,8 @@ import { loadHosts, openSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
 import { snippetsClose, snippetsModal } from "./snippets";
 import { tunnelsClose, tunnelsOpen } from "./tunnels";
-import { t, tTexte } from "./i18n";
-import { basculerJournalPour, journalActifPour } from "./prefs";
+import { langue, t, tTexte } from "./i18n";
+import { basculerJournalPour, deplacerExceptionJournal, journalActifPour } from "./prefs";
 import { majReperesJournal } from "./journal-commandes";
 import { rangerSeparateurs } from "./separateurs-menu";
 
@@ -152,6 +152,8 @@ $("host-context").addEventListener("click", async (e) => {
     if (!ok) return;
     try {
       await invoke("host_delete", { alias });
+      deplacerExceptionJournal(alias, null);
+      deplacerOs(alias, null);
       await loadHosts();
     } catch (err) {
       notifyErreur(tTexte("suppression-impossible", { e: String(err) }));
@@ -231,7 +233,14 @@ $("edit-form").addEventListener("submit", async (e) => {
       proxyJump: val("e-jump") || null,
       tags: val("e-tags") || null,
       folder: ($("edit-form") as HTMLFormElement).dataset.folder ?? null,
+      // Si l'adresse change, le natif demande dans une boîte native, dans
+      // cette langue, si le mot de passe mémorisé doit suivre.
+      anglais: langue() === "en",
     });
+    // Les réglages rangés par alias suivent l'hôte renommé.
+    deplacerExceptionJournal(val("e-old"), val("e-alias"));
+    deplacerOs(val("e-old"), val("e-alias"));
+    majReperesJournal();
     closeEditHost();
     await loadHosts();
   } catch (ex) {

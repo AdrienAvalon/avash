@@ -24,7 +24,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn() }));
 
 /** Le corps de index.html, sans le script module (jsdom ne l'exécute pas). */
 function corpsIndex(): string {
@@ -121,5 +120,31 @@ describe("flux d'envoi : les champs de variables font la commande envoyée", () 
 
     expect(invoke).toHaveBeenCalledWith("snippet_send", { sessionIds: [5], command: "systemctl restart nginx", run: true });
     expect($("send-modal").classList.contains("open")).toBe(false);
+  });
+});
+
+describe("flux d'envoi : une seule commande par envoi", () => {
+  it("deux soumissions avant la réponse n'envoient la commande qu'une fois", async () => {
+    const sn: Snippet = { id: "s2", name: "Redémarrer", command: "systemctl restart nginx", run: true, category: "" };
+    let repondre: (n: number) => void = () => {};
+    invoke.mockReset();
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snippet_list") return Promise.resolve([sn]);
+      if (cmd === "open_sessions") return Promise.resolve([{ id: 5, label: "root@srv" }]);
+      if (cmd === "snippet_send") return new Promise<number>((r) => (repondre = r));
+      return Promise.resolve([]);
+    });
+    $("snippets-btn").click();
+    await attendre();
+    ($("snippet-list").querySelector('[data-act="send"]') as HTMLButtonElement).click();
+    await attendre();
+    $("send-form").dispatchEvent(new Event("submit", { cancelable: true }));
+    $("send-form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await attendre();
+    expect(invoke.mock.calls.filter((c) => c[0] === "snippet_send")).toHaveLength(1);
+    expect(($("send-submit") as HTMLButtonElement).disabled).toBe(true);
+    repondre(1);
+    await attendre();
+    expect(($("send-submit") as HTMLButtonElement).disabled).toBe(false);
   });
 });

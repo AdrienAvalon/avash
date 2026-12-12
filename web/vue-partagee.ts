@@ -5,12 +5,15 @@
 // reçoivent chacun le conteneur d'un onglet ; les autres restent cachés à la
 // racine. L'onglet actif (`state.active`) est celui des deux qui a le clavier :
 // cliquer un onglet qui n'est dans aucun volet le met à la place de l'actif,
-// fermer l'un des deux met fin au partage. Rien ici ne connaît le protocole :
+// fermer l'un des deux met fin au partage. Donner le focus à un volet (clic,
+// Tab) le rend actif : le clavier et les actions qui lisent `state.active`
+// (menu, collage, Ctrl+W, barre de sécurité, presse-papiers d'un bureau) visent
+// toujours la même session. Rien ici ne connaît le protocole :
 // un terminal SSH et un bureau RDP se partagent l'écran de la même façon.
 
 import { $, state } from "./etat";
 import { marquerVisibilite, rdpSessions } from "./rdp";
-import { orderedTabs } from "./raccourcis";
+import { focusTab, orderedTabs } from "./raccourcis";
 import { setTitlebar } from "./titre";
 
 export type Onglet = { kind: "ssh" | "rdp"; id: number };
@@ -80,6 +83,13 @@ export function surFocus(o: Onglet, precedent: Onglet | null): void {
   else volets = { ...volets, gauche: o };
 }
 
+/** Le volet `nom` reçoit le focus ou un appui : son onglet devient l'actif. */
+function activerVolet(nom: "gauche" | "droit"): void {
+  const o = volets?.[nom];
+  if (!o || meme(o, actif())) return;
+  focusTab(o);
+}
+
 /** Un onglet se ferme : s'il tenait un volet, le partage s'arrête. */
 export function surFermeture(o: Onglet): void {
   if (volets && (meme(volets.gauche, o) || meme(volets.droit, o))) {
@@ -93,6 +103,15 @@ export function surFermeture(o: Onglet): void {
   }
 }
 
+/** Un conteneur ne doit vivre que dans un volet qui existe encore : tout
+ *  revient à la racine avant de replacer. */
+function ramenerALaRacine(zone: HTMLElement): void {
+  for (const v of Array.from(zone.querySelectorAll<HTMLElement>(":scope > .volet"))) {
+    while (v.firstChild) zone.appendChild(v.firstChild);
+    v.remove();
+  }
+}
+
 /**
  * Applique la vue au DOM : volets créés ou retirés, conteneurs déplacés, les
  * affichés montrés, les autres cachés, puis les terminaux réajustés et les
@@ -101,21 +120,39 @@ export function surFermeture(o: Onglet): void {
 export function appliquerVue(): void {
   const zone = $("terminal");
   const affiches = ongletsAffiches();
-  // Tout revient à la racine avant de replacer : un conteneur ne doit vivre
-  // que dans un volet qui existe encore.
-  for (const v of Array.from(zone.querySelectorAll<HTMLElement>(":scope > .volet"))) {
-    while (v.firstChild) zone.appendChild(v.firstChild);
-    v.remove();
-  }
   zone.classList.toggle("partage", volets !== null);
   if (volets) {
-    for (const [nom, o] of [["gauche", volets.gauche], ["droit", volets.droit]] as const) {
-      const volet = document.createElement("div");
-      volet.className = `volet ${nom}`;
-      const c = conteneur(o);
-      if (c) volet.appendChild(c);
-      zone.appendChild(volet);
+    // Les volets existants sont gardés s'ils tiennent déjà les bons
+    // conteneurs : rendre un volet actif d'un clic ne déplace rien sous le
+    // pointeur (un nœud déplacé perd son focus et le clic en cours).
+    const garder = (["gauche", "droit"] as const).every((nom) => {
+      const v = zone.querySelector<HTMLElement>(`:scope > .volet.${nom}`);
+      const c = conteneur(volets![nom]);
+      return !!v && !!c && v.childElementCount === 1 && v.firstElementChild === c;
+    });
+    if (!garder) {
+      ramenerALaRacine(zone);
+      for (const [nom, o] of [["gauche", volets.gauche], ["droit", volets.droit]] as const) {
+        const volet = document.createElement("div");
+        volet.className = `volet ${nom}`;
+        volet.dataset.volet = nom;
+        const c = conteneur(o);
+        if (c) volet.appendChild(c);
+        // Le volet qui reçoit le focus ou un appui devient l'actif. `mousedown`
+        // en capture passe avant le canevas d'un bureau et avant le menu du
+        // clic droit, qui lisent l'actif.
+        volet.addEventListener("focusin", () => activerVolet(nom));
+        volet.addEventListener("mousedown", () => activerVolet(nom), true);
+        zone.appendChild(volet);
+      }
     }
+    const a = actif();
+    for (const v of Array.from(zone.querySelectorAll<HTMLElement>(":scope > .volet"))) {
+      const nom = v.dataset.volet as "gauche" | "droit";
+      v.classList.toggle("actif", meme(volets[nom], a));
+    }
+  } else {
+    ramenerALaRacine(zone);
   }
   state.sessions.forEach((s, id) => {
     const visible = affiches.some((x) => x.kind === "ssh" && x.id === id);

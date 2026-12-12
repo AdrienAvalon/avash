@@ -24,6 +24,8 @@ function monterDom(): void {
   document.getElementById("app-version")!.textContent = "v1.2.3";
 }
 
+let maj: typeof import("./maj");
+
 describe("Paramètres : vérifier les mises à jour", () => {
   beforeEach(async () => {
     check.mockReset();
@@ -32,7 +34,7 @@ describe("Paramètres : vérifier les mises à jour", () => {
     notifyErreur.mockReset();
     monterDom();
     vi.resetModules();
-    await import("./maj");
+    maj = await import("./maj");
   });
 
   it("la fenêtre porte un bouton nommé et une zone d'état annoncée", () => {
@@ -62,15 +64,20 @@ describe("Paramètres : vérifier les mises à jour", () => {
   it("une seconde vérification pendant « à jour » rend quand même la version à la pastille", async () => {
     // Le libellé provisoire « à jour » ne doit pas être pris pour la version
     // par la vérification suivante.
-    check.mockResolvedValue(null);
-    const pastille = document.getElementById("app-version")!;
-    pastille.click();
-    await vi.waitFor(() => expect(pastille.textContent).toBe("maj-a-jour"));
-    pastille.click();
-    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
-    // Les deux minuteries de retour (1,8 s) passées, la pastille dit la version.
-    await new Promise((r) => setTimeout(r, 2300));
-    expect(pastille.textContent).toBe("v1.2.3");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      check.mockResolvedValue(null);
+      const pastille = document.getElementById("app-version")!;
+      pastille.click();
+      await vi.waitFor(() => expect(pastille.textContent).toBe("maj-a-jour"));
+      pastille.click();
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      // Les deux minuteries de retour passées, la pastille dit la version.
+      await vi.advanceTimersByTimeAsync(maj.A_JOUR_MS + 1);
+      expect(pastille.textContent).toBe("v1.2.3");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("le bouton des Paramètres est désactivé le temps d'une vérification", async () => {

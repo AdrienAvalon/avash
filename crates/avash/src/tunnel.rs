@@ -263,6 +263,10 @@ pub const DELAI_NEGOCIATION_SOCKS: std::time::Duration = std::time::Duration::fr
 /// tunnel s'arrête (`close`, ou sa destruction), la tâche d'écoute est
 /// interrompue, le `JoinSet` tombe avec elle et interrompt tous ses relais,
 /// qui lâchent leur socket et leur part de la session.
+///
+/// Au plus [`RELAIS_MAX`] connexions sont relayées à la fois : au-delà, les
+/// suivantes attendent dans la file du système qu'une place se libère, au
+/// lieu d'épuiser les descripteurs du processus.
 async fn accept_loop(
     listener: TcpListener,
     session: Arc<AvashSession>,
@@ -270,32 +274,60 @@ async fn accept_loop(
     counters: Arc<ForwardCounters>,
     last_error: DerniereErreur,
 ) {
+    let places = Arc::new(tokio::sync::Semaphore::new(RELAIS_MAX));
     let mut relais = tokio::task::JoinSet::new();
     loop {
         let accepte = tokio::select! {
-            a = listener.accept() => a,
+            a = async {
+                let place = places.clone().acquire_owned().await;
+                (place, accepter_avec_reprise(|| listener.accept(), &last_error).await)
+            } => a,
             // Les relais finis sont ramassés au fil de l'eau : un tunnel
             // ouvert des jours n'accumule pas leurs issues.
             Some(_) = relais.join_next(), if !relais.is_empty() => continue,
         };
-        let (stream, peer) = match accepte {
-            Ok(x) => x,
-            Err(e) => {
-                *last_error.verrou() = Some((
-                    std::time::Instant::now(),
-                    format!("Écoute interrompue : {e}"),
-                ));
-                break;
-            }
+        let (Ok(place), (stream, peer)) = accepte else {
+            break; // sémaphore fermé : jamais, il n'est fermé nulle part
         };
         let session = session.clone();
         let def = def.clone();
         let counters = counters.clone();
         let last_error = last_error.clone();
         relais.spawn(async move {
+            let _place = place;
             let issue = relay_one(stream, peer, &session, &def, &counters).await;
             noter_issue(&mut last_error.verrou(), issue, std::time::Instant::now());
         });
+    }
+}
+
+/// Nombre de connexions relayées à la fois par un tunnel d'écoute.
+const RELAIS_MAX: usize = 256;
+
+/// Attend une connexion de `accepter`, en reprenant après une erreur.
+///
+/// Les erreurs d'`accept` d'une socket d'écoute sont passagères (`EMFILE`,
+/// `ENFILE`, `ECONNABORTED`, `ENOBUFS`) : sortir de la boucle tuerait le
+/// tunnel et tous ses relais pour une connexion ratée. L'erreur est notée,
+/// puis l'écoute reprend après une pause qui croît jusqu'à une seconde.
+async fn accepter_avec_reprise<F, Fut, T>(mut accepter: F, last_error: &DerniereErreur) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<T>>,
+{
+    let mut pause = std::time::Duration::from_millis(50);
+    loop {
+        match accepter().await {
+            Ok(x) => return x,
+            Err(e) => {
+                *last_error.verrou() = Some((
+                    std::time::Instant::now(),
+                    format!("Connexion locale refusée : {e}"),
+                ));
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(std::time::Duration::from_secs(1));
+            }
+        }
     }
 }
 
@@ -730,5 +762,36 @@ mod tests {
             .await
             .unwrap();
         assert!(task.await.unwrap().is_err());
+    }
+
+    /// Une erreur passagère d'`accept` (descripteurs épuisés) ne tue pas le
+    /// tunnel : elle est notée, et l'écoute reprend jusqu'à la connexion
+    /// suivante.
+    #[tokio::test]
+    async fn une_erreur_passagere_d_accept_ne_tue_pas_l_ecoute() {
+        let erreur: DerniereErreur = Arc::new(std::sync::Mutex::new(None));
+        let mut essais = 0;
+        let accepte = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            accepter_avec_reprise(
+                || {
+                    essais += 1;
+                    let n = essais;
+                    async move {
+                        if n <= 3 {
+                            Err(std::io::Error::from_raw_os_error(24)) // EMFILE
+                        } else {
+                            Ok(n)
+                        }
+                    }
+                },
+                &erreur,
+            ),
+        )
+        .await
+        .expect("l'écoute doit reprendre après l'erreur");
+        assert_eq!(accepte, 4);
+        let note = erreur.verrou().clone().map_or_default(|(_, m)| m);
+        assert!(note.contains("Connexion locale refusée"), "{note}");
     }
 }

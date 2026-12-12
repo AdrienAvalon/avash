@@ -957,7 +957,7 @@ async fn un_telechargement_qui_echoue_ne_touche_pas_le_fichier_local() {
         b"PRECIEUX",
         "le fichier local a été touché alors que le transfert a échoué"
     );
-    let partiel = local.with_extension("bin.part");
+    let partiel = local.with_extension("bin.avash-part");
     assert!(
         !partiel.exists(),
         "un .part orphelin est resté : {}",
@@ -998,7 +998,7 @@ async fn un_renommage_final_impossible_pointe_le_part_complet() {
         "l'erreur ne dit pas où est le fichier complet : {msg}"
     );
     // Le `.part` porte le transfert complet et n'a pas été supprimé.
-    let partiel = std::path::PathBuf::from(format!("{}.part", local.display()));
+    let partiel = std::path::PathBuf::from(format!("{}.avash-part", local.display()));
     assert_eq!(
         std::fs::read(&partiel).unwrap(),
         b"CONTENU-FICHIER-TEST",
@@ -1267,7 +1267,7 @@ async fn un_fichier_plus_court_que_promis_ne_passe_pas_pour_un_succes() {
         "la cible ne doit pas exister : {}",
         local.display()
     );
-    let partiel = local.with_extension("bin.part");
+    let partiel = local.with_extension("bin.avash-part");
     assert!(!partiel.exists(), "un .part orphelin est resté");
 
     sftp.close().await.unwrap();
@@ -1305,7 +1305,7 @@ async fn un_petit_fichier_tronque_ne_passe_pas_pour_un_succes() {
         "la cible ne doit pas exister : {}",
         local.display()
     );
-    let partiel = local.with_extension("bin.part");
+    let partiel = local.with_extension("bin.avash-part");
     assert!(!partiel.exists(), "un .part orphelin est resté");
 
     sftp.close().await.unwrap();
@@ -1335,7 +1335,7 @@ async fn un_petit_fichier_qui_a_grossi_reste_un_succes() {
         (0..40u8).collect::<Vec<u8>>(),
         "la cible porte les octets servis, pas le préfixe annoncé"
     );
-    let partiel = local.with_extension("bin.part");
+    let partiel = local.with_extension("bin.avash-part");
     assert!(!partiel.exists(), "un .part orphelin est resté");
 
     let _ = std::fs::remove_file(&local);
@@ -1404,6 +1404,25 @@ async fn plusieurs_invites_masquees_sont_toutes_honorees() {
     assert!(avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
         .is_ok());
+}
+
+/// Le serveur choisit le nombre d'invites : au-delà de ce qu'un mot de passe
+/// justifie (lui et sa confirmation), Avash renonce plutôt que d'en semer
+/// autant de copies, qu'il ne peut pas effacer une fois remises à russh.
+#[tokio::test]
+async fn des_invites_masquees_en_nombre_ne_recoivent_pas_le_mot_de_passe() {
+    let port = spawn_test_sshd().await;
+    let _home = virtual_home();
+    let auth = avash::ssh::ClientAuth {
+        user: "pam-multiple".into(),
+        key_path: None,
+        password: Some(avash::secrets::Zeroizing::new("le-bon".into())),
+    };
+    let issue = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await;
+    let Err(e) = issue else {
+        panic!("quarante invites masquées ne doivent pas recevoir le mot de passe")
+    };
+    assert!(e.to_string().contains("invites"), "{e}");
 }
 
 /// Une invite EN CLAIR n'est pas un mot de passe (code à usage unique,
@@ -1690,6 +1709,97 @@ async fn forget_host_key_ne_touche_pas_a_un_autre_hote_apres_un_commentaire() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// Une ligne de `known_hosts` hachée comme l'écrit `HashKnownHosts yes` :
+/// sel, HMAC-SHA1 du nom, les deux en base64.
+fn ligne_hachee(nom: &str, cle: &russh::keys::PublicKey) -> String {
+    use hmac::{KeyInit as _, Mac as _};
+    let sel: [u8; 20] = rand::random();
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&sel).unwrap();
+    mac.update(nom.as_bytes());
+    format!(
+        "|1|{}|{} {}",
+        data_encoding::BASE64.encode(&sel),
+        data_encoding::BASE64.encode(&mac.finalize().into_bytes()),
+        cle.to_openssh().unwrap()
+    )
+}
+
+/// Se connecte à `localhost:port` après avoir posé `ligne` dans le
+/// `known_hosts` partagé, puis retire cette ligne et ce que la connexion a pu
+/// apprendre pour ce port, pour ne pas fausser un test qui reprendrait le port.
+async fn connecter_localhost_avec_ligne(
+    port: u16,
+    ligne: &str,
+) -> anyhow::Result<avash::ssh::AvashSession> {
+    let auth = test_auth();
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    avash::testutil::ajouter_ligne_known_hosts(&known_hosts, ligne).unwrap();
+    let issue = avash::ssh::AvashSession::connect("localhost", port, &auth).await;
+    let appris = format!("[localhost]:{port} ");
+    avash::testutil::retirer_lignes_known_hosts(&known_hosts, &[ligne, &appris]).unwrap();
+    issue
+}
+
+/// OpenSSH abaisse le nom d'hôte avant de chercher et d'écrire : une clé
+/// épinglée sous une autre casse vise le même hôte, et une autre clé présentée
+/// est un changement, pas un premier contact.
+#[tokio::test]
+async fn une_cle_epinglee_sous_une_autre_casse_est_verifiee() {
+    let port = spawn_test_sshd().await;
+    let leurre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let ligne = format!(
+        "[LocalHost]:{port} {}",
+        leurre.public_key().to_openssh().unwrap()
+    );
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
+    let e = issue
+        .err()
+        .expect("une autre clé que celle épinglée doit être refusée");
+    assert!(format!("{e:#}").contains("CLÉ D'HÔTE A CHANGÉ"), "{e:#}");
+}
+
+/// Une ligne à motif (`*.prod.exemple.fr`, distribuée par une équipe) épingle
+/// la clé de tous les hôtes qu'elle couvre, comme chez `ssh(1)`.
+#[tokio::test]
+async fn une_cle_epinglee_par_un_motif_est_verifiee() {
+    let port = spawn_test_sshd().await;
+    let leurre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let ligne = format!(
+        "[local*]:{port} {}",
+        leurre.public_key().to_openssh().unwrap()
+    );
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
+    let e = issue
+        .err()
+        .expect("une autre clé que celle du motif doit être refusée");
+    assert!(format!("{e:#}").contains("CLÉ D'HÔTE A CHANGÉ"), "{e:#}");
+}
+
+/// `HashKnownHosts yes` (défaut de Debian et d'Ubuntu) : une entrée hachée
+/// épingle la clé comme une entrée en clair, dans les deux sens.
+#[tokio::test]
+async fn une_entree_hachee_est_verifiee_dans_les_deux_sens() {
+    let port = spawn_test_sshd().await;
+    let leurre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let nom = format!("[localhost]:{port}");
+    let issue =
+        connecter_localhost_avec_ligne(port, &ligne_hachee(&nom, leurre.public_key())).await;
+    let e = issue
+        .err()
+        .expect("une clé changée face à une entrée hachée doit être refusée");
+    assert!(format!("{e:#}").contains("CLÉ D'HÔTE A CHANGÉ"), "{e:#}");
+
+    let session = connecter_localhost_avec_ligne(port, &ligne_hachee(&nom, CLE_HOTE.public_key()))
+        .await
+        .expect("la vraie clé, hachée, est reconnue");
+    assert_eq!(
+        session.securite().cle_hote,
+        Some(avash::ssh::EtatCleHote::Connue),
+        "reconnue, pas apprise une seconde fois"
+    );
+    session.disconnect().await.unwrap();
+}
+
 // ---------- Transferts : dossiers, reprise, bandes montantes, annulation, relais ----------
 
 /// Un dossier temporaire à ce test, vide.
@@ -1800,8 +1910,8 @@ async fn un_telechargement_annule_reprend_et_rend_le_fichier_entier() {
         .await;
     let e = issue.expect_err("l'annulation doit se voir");
     assert!(e.to_string().contains(avash::sftp::ANNULE), "{e:#}");
-    let partiel = local.with_file_name("gros.bin.part");
-    let carte = local.with_file_name("gros.bin.part.reprise");
+    let partiel = local.with_file_name("gros.bin.avash-part");
+    let carte = local.with_file_name("gros.bin.avash-part.reprise");
     // La carte n'existe que si une bande a fini avant l'annulation, ce que
     // huit bandes menées de front ne garantissent pas ; le .part, lui, reste.
     assert!(partiel.exists(), "le .part reste pour la reprise");
@@ -1834,8 +1944,8 @@ async fn la_reprise_ne_relit_pas_les_bandes_que_la_carte_dit_faites() {
     fs_poser("/fs/reprise2/gros.bin", &gros);
     let sftp = sftp_de_test().await;
     let local = dossier_temp("reprise2").join("gros.bin");
-    let partiel = local.with_file_name("gros.bin.part");
-    let carte = local.with_file_name("gros.bin.part.reprise");
+    let partiel = local.with_file_name("gros.bin.avash-part");
+    let carte = local.with_file_name("gros.bin.avash-part.reprise");
     // Huit bandes de 256 Kio : la première et la dernière sont « faites ».
     let bande = 256 * 1024u64;
     let faites = vec![(0, bande), (7 * bande, 8 * bande)];
@@ -1845,11 +1955,15 @@ async fn la_reprise_ne_relit_pas_les_bandes_que_la_carte_dit_faites() {
         part[d..f].copy_from_slice(&gros[d..f]);
     }
     std::fs::write(&partiel, &part).unwrap();
-    // Même taille et même date que le serveur de test : la carte vaut.
+    // Même taille et même date que le serveur de test, même source : la
+    // carte vaut.
     std::fs::write(
         &carte,
-        serde_json::json!({ "taille": gros.len(), "mtime": 1_700_000_000u64, "faites": faites })
-            .to_string(),
+        serde_json::json!({
+            "taille": gros.len(), "mtime": 1_700_000_000u64, "faites": faites,
+            "source": "/fs/reprise2/gros.bin",
+        })
+        .to_string(),
     )
     .unwrap();
 
@@ -1894,8 +2008,8 @@ async fn une_carte_de_reprise_survit_a_un_part_tronque() {
     fs_poser("/fs/reprise3/gros.bin", &gros);
     let sftp = sftp_de_test().await;
     let local = dossier_temp("reprise3").join("gros.bin");
-    let partiel = local.with_file_name("gros.bin.part");
-    let carte = local.with_file_name("gros.bin.part.reprise");
+    let partiel = local.with_file_name("gros.bin.avash-part");
+    let carte = local.with_file_name("gros.bin.avash-part.reprise");
     // Huit bandes de 256 Kio : la carte prétend la première faite, mais le
     // `.part` s'arrête au milieu de cette bande (crash entre la donnée non
     // durable et la carte durable).
@@ -1905,8 +2019,11 @@ async fn une_carte_de_reprise_survit_a_un_part_tronque() {
     std::fs::write(&partiel, &gros[..tronque]).unwrap();
     std::fs::write(
         &carte,
-        serde_json::json!({ "taille": gros.len(), "mtime": 1_700_000_000u64, "faites": faites })
-            .to_string(),
+        serde_json::json!({
+            "taille": gros.len(), "mtime": 1_700_000_000u64, "faites": faites,
+            "source": "/fs/reprise3/gros.bin",
+        })
+        .to_string(),
     )
     .unwrap();
 
@@ -1957,8 +2074,12 @@ async fn un_envoi_annule_reprend_sans_renvoyer_les_bandes_faites() {
         )
         .await;
     assert!(issue.is_err());
-    let carte = local.with_file_name("gros.bin.envoi.reprise");
+    let carte = sftp.carte_d_envoi(&local, "/fs/envoi/gros.bin").unwrap();
     assert!(carte.exists(), "la carte d'envoi reste");
+    assert!(
+        !local.with_file_name("gros.bin.envoi.reprise").exists(),
+        "aucune carte à côté du fichier envoyé"
+    );
     let mut premiere = None;
     fs_oublier_octets_ecrits("/fs/envoi/gros.bin");
     let n = sftp
@@ -2092,7 +2213,10 @@ async fn une_reprise_d_envoi_impossible_dit_que_le_distant_a_raccourci() {
         )
         .await;
     assert!(issue.is_err());
-    assert!(local.with_file_name("gros.bin.envoi.reprise").exists());
+    assert!(sftp
+        .carte_d_envoi(&local, "/fs/raccourci/gros.bin")
+        .unwrap()
+        .exists());
     // Le serveur réécrit le fichier, plus court que ce que la carte promet.
     fs_poser("/fs/raccourci/gros.bin", &gros[..1024 * 1024]);
 
@@ -2272,7 +2396,7 @@ async fn le_relais_annule_ne_laisse_pas_de_fichier_tronque() {
         apres.map_or(0, |c| c.len())
     );
     assert!(
-        fs_lire("/fs/relaispart/deja.bin.part").is_none(),
+        fs_lire("/fs/relaispart/deja.bin.avash-part").is_none(),
         "un relais annulé ne doit pas laisser de partiel chez la cible"
     );
 
@@ -2291,7 +2415,7 @@ async fn le_relais_annule_ne_laisse_pas_de_fichier_tronque() {
     assert_eq!(n as usize, gros.len());
     assert_eq!(fs_lire("/fs/relaispart/deja.bin").unwrap(), gros);
     assert!(
-        fs_lire("/fs/relaispart/deja.bin.part").is_none(),
+        fs_lire("/fs/relaispart/deja.bin.avash-part").is_none(),
         "le partiel disparaît quand le relais aboutit"
     );
     source.close().await.unwrap();
@@ -2335,7 +2459,7 @@ async fn le_relais_promeut_son_partiel_meme_quand_le_serveur_refuse_le_renommage
     assert_eq!(n as usize, gros.len());
     assert_eq!(fs_lire("/fs/relaisrenom/deja.bin").unwrap(), gros);
     assert!(
-        fs_lire("/fs/relaisrenom/deja.bin.part").is_none(),
+        fs_lire("/fs/relaisrenom/deja.bin.avash-part").is_none(),
         "le partiel disparaît quand le relais aboutit"
     );
     source.close().await.unwrap();
@@ -2369,7 +2493,7 @@ async fn le_relais_promeut_par_renommage_direct_quand_le_serveur_le_permet() {
     assert_eq!(n as usize, gros.len());
     assert_eq!(fs_lire("/fs/posix/deja.bin").unwrap(), gros);
     assert!(
-        fs_lire("/fs/posix/deja.bin.part").is_none(),
+        fs_lire("/fs/posix/deja.bin.avash-part").is_none(),
         "le partiel disparaît quand le relais aboutit"
     );
     let supprimes = FS_SUPPRESSIONS.lock().await.clone();
@@ -2382,7 +2506,7 @@ async fn le_relais_promeut_par_renommage_direct_quand_le_serveur_le_permet() {
 }
 
 /// `refuser_ecrasement` protège aussi le partiel chez la cible : copier
-/// « rapport.pdf » ne doit pas tronquer un « rapport.pdf.part » présent, qui
+/// « rapport.pdf » ne doit pas tronquer un « rapport.pdf.avash-part » présent, qui
 /// peut porter les seuls octets complets d'une promotion échouée.
 #[tokio::test]
 async fn le_relais_qui_refuse_d_ecraser_epargne_aussi_un_partiel_deja_present() {
@@ -2390,7 +2514,7 @@ async fn le_relais_qui_refuse_d_ecraser_epargne_aussi_un_partiel_deja_present() 
     // Le partiel d'une copie précédente dont la promotion a échoué : ces octets
     // sont la seule copie complète du fichier.
     fs_poser(
-        "/fs/relaisgarde/deja.bin.part",
+        "/fs/relaisgarde/deja.bin.avash-part",
         b"les seuls octets complets",
     );
     let source = sftp_de_test().await;
@@ -2408,11 +2532,11 @@ async fn le_relais_qui_refuse_d_ecraser_epargne_aussi_un_partiel_deja_present() 
         .await;
     let e = issue.expect_err("la copie ne doit pas écraser un partiel déjà présent");
     assert!(
-        e.to_string().contains("deja.bin.part"),
+        e.to_string().contains("deja.bin.avash-part"),
         "le refus doit nommer le fichier épargné : {e:#}"
     );
     assert_eq!(
-        fs_lire("/fs/relaisgarde/deja.bin.part").as_deref(),
+        fs_lire("/fs/relaisgarde/deja.bin.avash-part").as_deref(),
         Some(&b"les seuls octets complets"[..]),
         "le partiel déjà présent doit rester intact"
     );
@@ -2447,7 +2571,7 @@ async fn un_dossier_se_relaie_d_un_serveur_a_l_autre() {
                 if entrees.flatten().any(|e| {
                     let nom = e.file_name();
                     let nom = nom.to_string_lossy();
-                    nom.contains("x.bin.part") || nom.contains("y.txt.part")
+                    nom.contains("x.bin.avash-part") || nom.contains("y.txt.avash-part")
                 }) {
                     vu_part_en_vol = true;
                 }
@@ -2468,7 +2592,7 @@ async fn un_dossier_se_relaie_d_un_serveur_a_l_autre() {
         !std::fs::read_dir(&temp)
             .unwrap()
             .flatten()
-            .any(|e| e.file_name().to_string_lossy().contains("x.bin.part")),
+            .any(|e| e.file_name().to_string_lossy().contains("x.bin.avash-part")),
         "le relais a laissé un .part sur le disque du poste"
     );
     source.close().await.unwrap();
@@ -2781,40 +2905,39 @@ async fn la_deconnexion_ferme_la_session() {
     }
 }
 
-/// Un marqueur `@revoked` sur l'hôte dans `known_hosts` bloque la connexion
-/// avant toute clé, par la vraie lecture du fichier et pas seulement par la
-/// fonction pure (tue le mutant `marqueur_bloquant` remplacé par `None`).
-/// L'hôte visé est « localhost », résolu vers le serveur de test : les autres
-/// tests parlent à 127.0.0.1 et ne voient pas la ligne ; russh, lui, lit
-/// « @revoked » comme un hôte qui ne correspond à rien.
+/// Une clé marquée `@revoked` dans `known_hosts` est refusée, par la vraie
+/// lecture du fichier et pas seulement par la fonction pure. La ligne, hachée
+/// pour `[localhost]:port`, révoque la clé même du serveur de test : les autres
+/// tests ne la voient pas, et elle est retirée ensuite.
 #[tokio::test]
 async fn un_hote_marque_revoked_dans_known_hosts_est_refuse() {
-    std::sync::LazyLock::force(&HOME_POSE);
     let port = spawn_test_sshd().await;
-    let chemin = avash::ssh::chemin_known_hosts().unwrap();
-    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
-    let cle =
-        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let ligne = format!(
-        "@revoked localhost {}\n",
-        cle.public_key().to_openssh().unwrap()
+        "@revoked {}",
+        ligne_hachee(&format!("[localhost]:{port}"), CLE_HOTE.public_key())
     );
-    {
-        use std::io::Write as _;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&chemin)
-            .unwrap()
-            .write_all(ligne.as_bytes())
-            .unwrap();
-    }
-    let auth = test_auth();
-    let issue = avash::ssh::AvashSession::connect("localhost", port, &auth).await;
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
     let Err(e) = issue else {
-        panic!("un hôte révoqué a été accepté");
+        panic!("une clé révoquée a été acceptée");
     };
     assert!(format!("{e:#}").contains("@revoked"), "{e:#}");
+}
+
+/// Une autorité de certification à joker qui couvre l'hôte : Avash ne sait pas
+/// valider de certificat et refuse d'apprendre la clé ordinaire présentée.
+#[tokio::test]
+async fn un_hote_sous_autorite_de_certification_n_est_pas_appris() {
+    let port = spawn_test_sshd().await;
+    let autorite = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let ligne = format!(
+        "@cert-authority [local*]:{port} {}",
+        autorite.public_key().to_openssh().unwrap()
+    );
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
+    let Err(e) = issue else {
+        panic!("un hôte couvert par une autorité a été appris");
+    };
+    assert!(format!("{e:#}").contains("@cert-authority"), "{e:#}");
 }
 
 /// Une redirection distante demandée sur le port 0 prend le port que le
@@ -3250,7 +3373,7 @@ async fn un_fichier_refuse_arrete_le_dossier_sans_laisser_de_partiel() {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains(".part"))
+        .filter(|n| n.contains(".avash-part"))
         .collect();
     assert!(partiels.is_empty(), "partiels laissés : {partiels:?}");
     let _ = std::fs::remove_dir_all(&local);
@@ -3794,6 +3917,266 @@ async fn un_fichier_unique_au_nom_ntfs_impossible_n_est_pas_cache_dans_un_flux()
             std::fs::remove_file(&chemin).unwrap();
         }
     }
+    let _ = std::fs::remove_dir_all(&local);
+    sftp.close().await.unwrap();
+}
+
+// ---------- Transferts : partiels, homonymes, tailles annoncées ----------
+
+/// Deux téléchargements menés de front vers le même chemin local (deux
+/// serveurs, deux fichiers de même nom) ne doivent jamais écrire dans le même
+/// partiel : au plus un aboutit, et ce qu'il promeut est exactement sa source.
+#[tokio::test]
+async fn deux_telechargements_vers_le_meme_chemin_ne_se_melangent_pas() {
+    let un = motif(1024 * 1024, 21);
+    let deux = motif(1024 * 1024, 22);
+    fs_poser("/fs/lent/homonyme-un/syslog", &un);
+    fs_poser("/fs/lent/homonyme-deux/syslog", &deux);
+    let (a, b) = tokio::join!(sftp_de_test(), sftp_de_test());
+    let local = dossier_temp("homonymes").join("syslog");
+    let (ra, rb) = tokio::join!(
+        a.download_reprise("/fs/lent/homonyme-un/syslog", &local, None, |_, _| {}),
+        b.download_reprise("/fs/lent/homonyme-deux/syslog", &local, None, |_, _| {}),
+    );
+    assert!(
+        ra.is_err() || rb.is_err(),
+        "deux téléchargements ont abouti sur le même fichier"
+    );
+    if ra.is_ok() || rb.is_ok() {
+        let attendu = if ra.is_ok() { &un } else { &deux };
+        let recu = std::fs::read(&local).unwrap();
+        assert!(&recu == attendu, "le fichier promu mêle deux sources");
+    }
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    a.close().await.unwrap();
+    b.close().await.unwrap();
+}
+
+/// Un dossier qui contient `a` et `a.part` (un téléchargement de navigateur,
+/// par exemple) arrive intact : le partiel de `a` ne porte pas le nom d'une
+/// entrée voisine.
+#[tokio::test]
+async fn un_dossier_qui_contient_x_et_x_part_arrive_intact() {
+    let gros = motif(1024 * 1024, 23);
+    let petit = motif(10 * 1024, 24);
+    fs_poser("/fs/lent/voisins/a", &gros);
+    fs_poser("/fs/lent/voisins/a.part", &petit);
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("voisins");
+    sftp.download_dir_bilan("/fs/lent/voisins", &local, None, |_| {})
+        .await
+        .unwrap();
+    assert!(
+        std::fs::read(local.join("a")).unwrap() == gros,
+        "a est faux"
+    );
+    assert!(
+        std::fs::read(local.join("a.part")).unwrap() == petit,
+        "a.part est faux"
+    );
+    let _ = std::fs::remove_dir_all(&local);
+    sftp.close().await.unwrap();
+}
+
+/// Un `disk.img.part` déjà présent dans le dossier de réception (laissé par un
+/// navigateur, ou à l'utilisateur) n'est ni tronqué ni consommé par le
+/// téléchargement de `disk.img`.
+#[tokio::test]
+async fn un_part_deja_present_n_est_pas_tronque() {
+    let gros = motif(1024 * 1024, 25);
+    fs_poser("/fs/part-present/disk.img", &gros);
+    let sftp = sftp_de_test().await;
+    let dossier = dossier_temp("part-present");
+    std::fs::write(dossier.join("disk.img.part"), b"a moi").unwrap();
+    sftp.download_reprise(
+        "/fs/part-present/disk.img",
+        &dossier.join("disk.img"),
+        None,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(std::fs::read(dossier.join("disk.img")).unwrap() == gros);
+    assert_eq!(
+        std::fs::read(dossier.join("disk.img.part")).unwrap(),
+        b"a moi",
+        "le fichier de l'utilisateur a été touché"
+    );
+    let _ = std::fs::remove_dir_all(&dossier);
+    sftp.close().await.unwrap();
+}
+
+/// `\` est un caractère licite sous Unix (unités systemd échappées) : un
+/// dossier qui en porte se télécharge entier, de Linux à Linux.
+#[cfg(unix)]
+#[tokio::test]
+async fn un_nom_a_antislash_se_telecharge_sous_unix() {
+    fs_poser(
+        "/fs/antislash/dev-disk-by\\x2duuid-1234.device.wants/unite.service",
+        b"[Unit]",
+    );
+    fs_poser("/fs/antislash/simple.txt", b"simple");
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("antislash");
+    let bilan = sftp
+        .download_dir_bilan("/fs/antislash", &local, None, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(bilan.ecartes, Vec::<String>::new());
+    assert_eq!(
+        std::fs::read(
+            local
+                .join("dev-disk-by\\x2duuid-1234.device.wants")
+                .join("unite.service")
+        )
+        .unwrap(),
+        b"[Unit]"
+    );
+    let _ = std::fs::remove_dir_all(&local);
+    sftp.close().await.unwrap();
+}
+
+/// Un fichier dont le serveur n'annonce pas la taille (`/proc`, `/sys`, ou un
+/// serveur qui n'envoie pas l'attribut) se relaie en entier, comme il se
+/// télécharge : la taille 0 veut dire « inconnue », pas « vide ».
+#[tokio::test]
+async fn le_relais_d_un_fichier_sans_taille_annoncee_copie_son_contenu() {
+    let contenu = motif(300 * 1024 + 5, 26);
+    fs_poser("/fs/sans-taille-src/cpuinfo", &contenu);
+    let source = sftp_de_test().await;
+    let cible = sftp_de_test().await;
+    let n = source
+        .relayer_vers(
+            "/fs/sans-taille-src/cpuinfo",
+            &cible,
+            "/fs/sans-taille-dst/cpuinfo",
+            true,
+            None,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(n as usize, contenu.len());
+    assert!(fs_lire("/fs/sans-taille-dst/cpuinfo").unwrap() == contenu);
+    source.close().await.unwrap();
+    cible.close().await.unwrap();
+}
+
+/// Un `READDIR` qui annonce des tailles de `u64::MAX` ne fait paniquer ni le
+/// total du dossier ni le découpage en bandes : le transfert échoue proprement.
+#[tokio::test]
+async fn un_serveur_qui_annonce_des_tailles_enormes_ne_fait_pas_paniquer() {
+    fs_poser("/fs/tailles/enorme-a", b"a");
+    fs_poser("/fs/tailles/enorme-b", b"b");
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("tailles");
+    let issue = tokio::spawn(async move {
+        let r = sftp
+            .download_dir_bilan("/fs/tailles", &local, None, |_| {})
+            .await
+            .map(|_| ());
+        let _ = std::fs::remove_dir_all(&local);
+        r
+    })
+    .await;
+    let r = issue.expect("le transfert a paniqué");
+    assert!(r.is_err(), "des tailles mensongères ne font pas un succès");
+}
+
+// ---------- Envoi : cartes de reprise hors de l'arbre envoyé ----------
+
+/// Les fichiers d'un arbre local, chemins relatifs, triés.
+fn arbre_local(racine: &std::path::Path) -> Vec<String> {
+    let mut vus = Vec::new();
+    let mut pile = vec![racine.to_path_buf()];
+    while let Some(d) = pile.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                pile.push(p);
+            } else {
+                vus.push(
+                    p.strip_prefix(racine)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    vus.sort();
+    vus
+}
+
+/// Un envoi de dossier interrompu n'écrit pas sa carte de reprise dans le
+/// dossier envoyé : relancé, il reprend et n'envoie que les vrais fichiers.
+#[tokio::test]
+async fn un_envoi_de_dossier_interrompu_ne_laisse_aucune_carte_dans_l_arbre_source() {
+    let gros = motif(12 * 1024 * 1024 + 5, 31);
+    let local = dossier_temp("envoi-dossier-carte");
+    std::fs::create_dir_all(local.join("sous")).unwrap();
+    std::fs::write(local.join("sous").join("gros.bin"), &gros).unwrap();
+    std::fs::write(local.join("petit.txt"), b"petit").unwrap();
+    let sftp = sftp_de_test().await;
+    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
+    let a = annulation.clone();
+    let issue = sftp
+        .upload_dir_with(
+            &local,
+            "/fs/envoi-dossier-carte",
+            Some(&annulation),
+            move |av| {
+                if av.fait >= 9 * 1024 * 1024 {
+                    a.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        )
+        .await;
+    assert!(issue.is_err(), "l'envoi est annulé");
+    assert_eq!(
+        arbre_local(&local),
+        ["petit.txt", "sous/gros.bin"],
+        "l'arbre envoyé ne porte que ses fichiers"
+    );
+    sftp.upload_dir_with(&local, "/fs/envoi-dossier-carte", None, |_| {})
+        .await
+        .unwrap();
+    assert!(fs_lire("/fs/envoi-dossier-carte/sous/gros.bin").unwrap() == gros);
+    let envoyes: Vec<String> = fs_fichiers()
+        .as_ref()
+        .unwrap()
+        .keys()
+        .filter(|c| c.starts_with("/fs/envoi-dossier-carte/"))
+        .cloned()
+        .collect();
+    assert!(
+        envoyes.iter().all(|c| !c.ends_with(".reprise")),
+        "une carte est partie chez le serveur : {envoyes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&local);
+    sftp.close().await.unwrap();
+}
+
+/// Une carte `x.envoi.reprise` laissée dans un dossier par une version
+/// précédente n'est jamais téléversée avec lui.
+#[tokio::test]
+async fn une_carte_d_envoi_d_une_version_precedente_n_est_pas_envoyee() {
+    let local = dossier_temp("envoi-vieille-carte");
+    std::fs::write(local.join("a.txt"), b"alpha").unwrap();
+    std::fs::write(
+        local.join("a.txt.envoi.reprise"),
+        br#"{"taille":5,"mtime":1,"faites":[[0,5]]}"#,
+    )
+    .unwrap();
+    let sftp = sftp_de_test().await;
+    sftp.upload_dir_with(&local, "/fs/envoi-vieille-carte", None, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(fs_lire("/fs/envoi-vieille-carte/a.txt").unwrap(), b"alpha");
+    assert!(
+        fs_lire("/fs/envoi-vieille-carte/a.txt.envoi.reprise").is_none(),
+        "la vieille carte a été envoyée"
+    );
     let _ = std::fs::remove_dir_all(&local);
     sftp.close().await.unwrap();
 }

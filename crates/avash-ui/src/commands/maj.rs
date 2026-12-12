@@ -69,6 +69,122 @@ fn canal(bundle: Option<BundleType>, linux: bool, windows: bool, flatpak: bool) 
     "greffon"
 }
 
+/// Le comparateur de versions de la mise à jour intégrée : une version
+/// annoncée n'est une mise à jour que si elle est plus récente ET que chaque
+/// signature du manifeste porte cette version.
+///
+/// Le manifeste `latest.json` n'est pas signé ; seuls les artefacts le sont.
+/// Le greffon (2.14) lie la version annoncée à la signature quand celle-ci
+/// porte un champ `version:` dans son commentaire de confiance, mais les
+/// signatures d'Avash (`cargo tauri signer sign`) ne portent que le nom du
+/// fichier (`file:Avash_0.21.3_amd64.AppImage`). Sans ce contrôle, qui peut
+/// réécrire le manifeste sans détenir la clé servirait un ancien artefact,
+/// authentiquement signé, sous un numéro plus haut : une rétrogradation.
+///
+/// Le commentaire de confiance est lu ici avant la vérification de la
+/// signature, mais c'est elle qui le couvre : le greffon refuse ensuite tout
+/// artefact dont la signature globale (commentaire compris) ne vérifie pas.
+pub(crate) fn mise_a_jour_acceptable<'a>(
+    plus_recente: bool,
+    annoncee: &str,
+    signatures: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let annoncee = annoncee.trim_start_matches('v');
+    let coeur = annoncee.split(['-', '+']).next().unwrap_or(annoncee);
+    let mut au_moins_une = false;
+    for signature in signatures {
+        au_moins_une = true;
+        let Some(commentaire) = commentaire_de_confiance(signature) else {
+            return false;
+        };
+        let champs = || commentaire.split('\t');
+        if let Some(v) = champs().find_map(|c| c.strip_prefix("version:")) {
+            if v.trim_start_matches('v') != annoncee {
+                return false;
+            }
+            continue;
+        }
+        let Some(fichier) = champs().find_map(|c| c.strip_prefix("file:")) else {
+            return false;
+        };
+        // Un nom sans numéro (l'archive macOS `Avash.app.tar.gz`) ne dit rien
+        // de sa version : il passe, faute de mieux (voir SECURITY.md).
+        let nom = fichier.rsplit(['/', '\\']).next().unwrap_or(fichier);
+        if let Some(v) = version_du_fichier(nom) {
+            if v != coeur {
+                return false;
+            }
+        }
+    }
+    plus_recente && au_moins_une
+}
+
+/// Le commentaire de confiance d'une signature minisign telle que la porte
+/// `latest.json` (le fichier `.sig` entier, en base64).
+fn commentaire_de_confiance(signature: &str) -> Option<String> {
+    let texte = String::from_utf8(base64_decode(signature.trim())?).ok()?;
+    texte
+        .lines()
+        .find_map(|l| l.strip_prefix("trusted comment: "))
+        .map(str::to_owned)
+}
+
+/// Le premier numéro `x.y.z` d'un nom d'artefact (`Avash_0.21.3_amd64.AppImage`,
+/// `Avash-0.21.3-1.x86_64.rpm`).
+fn version_du_fichier(fichier: &str) -> Option<&str> {
+    let octets = fichier.as_bytes();
+    let mut debut = 0;
+    while debut < octets.len() {
+        if octets[debut].is_ascii_digit()
+            && (debut == 0 || !octets[debut - 1].is_ascii_alphanumeric())
+        {
+            let fin = octets[debut..]
+                .iter()
+                .position(|o| !(o.is_ascii_digit() || *o == b'.'))
+                .map_or(octets.len(), |n| debut + n);
+            let candidat = fichier[debut..fin].trim_end_matches('.');
+            if candidat.split('.').count() == 3 && candidat.split('.').all(|p| !p.is_empty()) {
+                return Some(candidat);
+            }
+            debut = fin;
+        } else {
+            debut += 1;
+        }
+    }
+    None
+}
+
+/// Décodage base64 standard (avec ou sans remplissage) ; `None` si la
+/// chaîne n'en est pas.
+fn base64_decode(texte: &str) -> Option<Vec<u8>> {
+    fn valeur(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some(u32::from(c - b'A')),
+            b'a'..=b'z' => Some(u32::from(c - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(c - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let utiles = texte.trim_end_matches('=').as_bytes();
+    let mut sortie = Vec::with_capacity(utiles.len() * 3 / 4);
+    for bloc in utiles.chunks(4) {
+        let mut n = 0u32;
+        for (i, c) in bloc.iter().enumerate() {
+            n |= valeur(*c)? << (18 - 6 * i);
+        }
+        let octets = n.to_be_bytes();
+        match bloc.len() {
+            4 => sortie.extend_from_slice(&octets[1..4]),
+            3 => sortie.extend_from_slice(&octets[1..3]),
+            2 => sortie.push(octets[1]),
+            _ => return None,
+        }
+    }
+    Some(sortie)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +239,112 @@ mod tests {
         assert_eq!(canal(Some(BundleType::Nsis), false, true, false), "greffon");
         assert_eq!(canal(Some(BundleType::Msi), false, true, false), "greffon");
         assert_eq!(canal(Some(BundleType::App), false, false, false), "greffon");
+    }
+
+    /// Une signature telle que `latest.json` la porte : le fichier `.sig`
+    /// minisign entier, en base64, avec ce commentaire de confiance.
+    fn signature(commentaire: &str) -> String {
+        let sig = format!(
+            "untrusted comment: signature from tauri secret key\nRUQ5Hl/qovw9+SIG\ntrusted comment: {commentaire}\nGLOBALE\n"
+        );
+        encoder(sig.as_bytes())
+    }
+
+    fn encoder(octets: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for bloc in octets.chunks(3) {
+            let n = bloc
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, o)| n | u32::from(*o) << (16 - 8 * i));
+            for i in 0..=bloc.len() {
+                s.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
+            }
+        }
+        while !s.len().is_multiple_of(4) {
+            s.push('=');
+        }
+        s
+    }
+
+    /// Un manifeste réécrit
+    /// qui annonce 0.99.0 avec l'artefact et la signature d'une 0.13.1 n'est
+    /// pas une mise à jour ; le vrai manifeste d'une version plus récente
+    /// l'est.
+    #[test]
+    fn une_signature_d_une_autre_version_n_est_pas_une_mise_a_jour() {
+        let ancienne = signature("timestamp:1700000000\tfile:Avash_0.13.1_amd64.AppImage");
+        assert!(!mise_a_jour_acceptable(true, "0.99.0", [ancienne.as_str()]));
+        let vraie = [
+            signature("timestamp:1800000000\tfile:Avash_0.22.0_amd64.AppImage"),
+            signature("timestamp:1800000000\tfile:Avash_0.22.0_x64-setup.exe"),
+            signature("timestamp:1800000000\tfile:Avash-0.22.0-1.x86_64.rpm"),
+            signature("timestamp:1800000000\tfile:Avash.app.tar.gz"),
+        ];
+        assert!(mise_a_jour_acceptable(
+            true,
+            "0.22.0",
+            vraie.iter().map(String::as_str)
+        ));
+        assert!(mise_a_jour_acceptable(
+            true,
+            "v0.22.0",
+            vraie.iter().map(String::as_str)
+        ));
+        // Seul le nom du fichier compte, pas le dossier où il a été signé.
+        let chemin =
+            signature("timestamp:1\tfile:artefacts/avash-1.2.3/Avash_0.22.0_amd64.AppImage");
+        assert!(mise_a_jour_acceptable(true, "0.22.0", [chemin.as_str()]));
+        // Une seule entrée d'une autre version suffit à tout refuser.
+        let melange = [vraie[0].clone(), ancienne.clone()];
+        assert!(!mise_a_jour_acceptable(
+            true,
+            "0.22.0",
+            melange.iter().map(String::as_str)
+        ));
+        // Pas plus récente : refusée, même bien signée.
+        assert!(!mise_a_jour_acceptable(
+            false,
+            "0.22.0",
+            vraie.iter().map(String::as_str)
+        ));
+        // Un champ `version:` signé prime sur le nom.
+        let versionnee = signature("timestamp:1\tfile:x.AppImage\tversion:0.22.0");
+        assert!(mise_a_jour_acceptable(
+            true,
+            "0.22.0",
+            [versionnee.as_str()]
+        ));
+        assert!(!mise_a_jour_acceptable(
+            true,
+            "0.23.0",
+            [versionnee.as_str()]
+        ));
+        // Illisible, ou aucune signature : refusé.
+        assert!(!mise_a_jour_acceptable(true, "0.22.0", ["@@@"]));
+        assert!(!mise_a_jour_acceptable(true, "0.22.0", std::iter::empty()));
+    }
+
+    #[test]
+    fn le_numero_se_lit_dans_le_nom_de_l_artefact() {
+        assert_eq!(
+            version_du_fichier("Avash_0.21.3_amd64.AppImage"),
+            Some("0.21.3")
+        );
+        assert_eq!(
+            version_du_fichier("Avash-0.21.3-1.x86_64.rpm"),
+            Some("0.21.3")
+        );
+        assert_eq!(
+            version_du_fichier("Avash_0.21.3_x64-setup.exe"),
+            Some("0.21.3")
+        );
+        assert_eq!(version_du_fichier("Avash.app.tar.gz"), None);
+        assert_eq!(
+            base64_decode(&encoder(b"abc\x00\xff")),
+            Some(b"abc\x00\xff".to_vec())
+        );
+        assert_eq!(base64_decode("a$"), None);
     }
 }

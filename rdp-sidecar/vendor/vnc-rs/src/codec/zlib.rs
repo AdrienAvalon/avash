@@ -69,7 +69,14 @@ impl Read for ZlibReader<'_> {
         self.input = &self.input[consumed..];
         match result {
             Ok(flate2::Status::Ok) => Ok(produced),
-            Ok(flate2::Status::BufError) => Ok(0),
+            // Portage avash : plus aucune entrée alors que le décodeur attend
+            // encore des octets, c'est un flux trop court. Rendu `Ok(0)`, il
+            // devenait une « fin de flux » que la tâche de décodage prenait
+            // pour une fermeture du réseau, et taisait.
+            Ok(flate2::Status::BufError) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "flux zlib plus court que l'image annoncée",
+            )),
             Err(error) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
             Ok(flate2::Status::StreamEnd) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

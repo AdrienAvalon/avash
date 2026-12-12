@@ -26,6 +26,9 @@ beforeAll(async () => {
   document.body.innerHTML = corpsIndex();
   const i18n = await import("./i18n");
   setLangue = i18n.setLangue;
+  // La langue de départ est posée : sans cela, le nom calculé au chargement
+  // suivrait celle de jsdom, ou celle laissée par le cas précédent.
+  setLangue("fr");
   // Importer dialogues déclenche getVersion().then(...) qui écrit le pied.
   await import("./dialogues");
 });

@@ -886,3 +886,105 @@ fn la_casse_des_blocs_host_suit_ssh_g() {
     let _ = std::fs::remove_dir_all(&dossier);
     assert!(compares == 0 || compares == 8, "référence jouée à moitié");
 }
+
+/// Chez OpenSSH, une directive écrite avant le premier `Host` vaut pour tous
+/// les hôtes (vérifié par `ssh -G`).
+#[test]
+fn une_directive_avant_le_premier_host_vaut_pour_tous() {
+    let conf = "User deploy\nPort 2222\nHost web\n  HostName w\n";
+    let web = resoudre_hote_dans(conf, "web").expect("web déclaré");
+    assert_eq!(web.user.as_deref(), Some("deploy"));
+    assert_eq!(web.port, Some(2222));
+    assert_eq!(web.hostname.as_deref(), Some("w"));
+    // Le bloc implicite n'est pas un hôte de la liste.
+    let liste: Vec<String> = parse_config_str(conf)
+        .into_iter()
+        .map(|h| h.alias)
+        .collect();
+    assert_eq!(liste, ["web"]);
+}
+
+/// Un `Include` rend la main au contexte du fichier appelant : une directive
+/// écrite après lui ne tombe pas dans le dernier bloc du fichier inclus.
+#[test]
+fn une_directive_apres_un_include_revient_au_contexte_appelant() {
+    let garde = crate::testutil::temp_home();
+    let ssh = garde.dir().join(".ssh");
+    std::fs::create_dir_all(ssh.join("config.d")).unwrap();
+    std::fs::write(
+        ssh.join("config"),
+        "Include config.d/*\nUser deploy\nPort 2222\n\nHost a\n  Include inc\n  IdentityFile ~/.ssh/cle_a\n\nHost web\n  HostName w\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ssh.join("config.d").join("equipe"),
+        "Host inclus\n  HostName i\n",
+    )
+    .unwrap();
+    std::fs::write(ssh.join("inc"), "Host autre\n  HostName o\n").unwrap();
+    let conf = configuration_resolue().unwrap();
+    // `ssh -G` : les directives globales écrites après l'Include valent pour
+    // tous, l'hôte inclus compris.
+    for alias in ["web", "inclus"] {
+        let h = resoudre_hote_dans(&conf, alias).expect(alias);
+        assert_eq!(h.user.as_deref(), Some("deploy"), "{alias}");
+        assert_eq!(h.port, Some(2222), "{alias}");
+    }
+    // `IdentityFile` suit l'Include du bloc `a` : il revient à `a`, pas au
+    // bloc `autre` du fichier inclus.
+    let a = resoudre_hote_dans(&conf, "a").expect("a");
+    assert_eq!(a.identity_file.as_deref(), Some("~/.ssh/cle_a"));
+    let autre = resoudre_hote_dans(&conf, "autre").expect("autre");
+    assert_eq!(autre.identity_file, None);
+    // Les hôtes listés ne sont pas dédoublés par le retour de contexte.
+    let mut liste: Vec<String> = parse_config_str(&conf)
+        .into_iter()
+        .map(|h| h.alias)
+        .collect();
+    liste.sort();
+    assert_eq!(liste, ["a", "autre", "inclus", "web"]);
+}
+
+/// Une cible sous `ProxyCommand`, écrit dans son bloc ou hérité d'un motif,
+/// est refusée en le nommant ; `ProxyJump` et `ProxyCommand none` ne le sont
+/// pas.
+#[test]
+fn une_cible_sous_proxycommand_est_refusee_en_le_nommant() {
+    let conf = "Host interne\n  HostName 10.0.0.5\n  ProxyCommand ssh -W %h:%p bastion\n\n\
+                Host *.lan\n  ProxyCommand nc %h %p\n\nHost web.lan\n  HostName 10.0.0.6\n\n\
+                Host saut\n  ProxyJump bastion\n\nHost direct\n  ProxyCommand none\n";
+    for alias in ["interne", "web.lan"] {
+        let refus = route_refusee(conf, alias).expect(alias);
+        assert!(
+            refus.contains("ProxyCommand") && refus.contains(alias),
+            "{refus}"
+        );
+    }
+    assert_eq!(route_refusee(conf, "saut"), None);
+    assert_eq!(route_refusee(conf, "direct"), None);
+}
+
+/// Les rebonds se résolvent comme chez OpenSSH : utilisateur et port du
+/// maillon d'abord, puis ceux de son bloc ; clé de la cible à défaut de la
+/// sienne ; un maillon sous mandataire est refusé.
+#[test]
+fn les_rebonds_se_resolvent_comme_ssh() {
+    let conf = "Host bastion\n  HostName 192.0.2.10\n  User saut\n  Port 2200\n\n\
+                Host relais\n  ProxyCommand nc %h %p\n";
+    let cle = std::path::PathBuf::from("/cle/cible");
+    let hops = rebonds_dans(conf, Some("moi@bastion:2222, autre"), Some(&cle)).unwrap();
+    assert_eq!(hops.len(), 2);
+    assert_eq!(
+        (
+            hops[0].addr.as_str(),
+            hops[0].port,
+            hops[0].auth.user.as_str()
+        ),
+        ("192.0.2.10", 2222, "moi")
+    );
+    assert_eq!(hops[0].auth.key_path.as_ref(), Some(&cle));
+    assert_eq!((hops[1].addr.as_str(), hops[1].port), ("autre", 22));
+    assert!(rebonds_dans(conf, None, None).unwrap().is_empty());
+    let e = rebonds_dans(conf, Some("relais"), None).err().unwrap();
+    assert!(e.contains("ProxyCommand"), "{e}");
+}

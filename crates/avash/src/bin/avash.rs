@@ -23,15 +23,24 @@ fn main() -> anyhow::Result<()> {
                 .filter(|s| !s.iter().all(|a| a.trim().is_empty()))
                 .map(|s| s.join(" "))
                 .ok_or_else(|| anyhow::anyhow!("Usage : avash run ALIAS 'commande'"))?;
-            // `resoudre_hote` : `avash run` doit appliquer les valeurs par
-            // défaut d'un `Host *` (User, IdentityFile, Port), comme `ssh`.
-            let host = avash::resoudre_hote(alias)
+            // `resoudre_hote_dans` : `avash run` doit appliquer les valeurs par
+            // défaut d'un `Host *` (User, IdentityFile, Port), comme `ssh`, et
+            // suivre la même route : rebonds `ProxyJump` compris, refus d'un
+            // `ProxyCommand` plutôt qu'une connexion directe.
+            let conf = avash::configuration_resolue()?;
+            let host = avash::resoudre_hote_dans(&conf, alias)
                 .ok_or_else(|| anyhow::anyhow!("Hôte introuvable : {alias}"))?;
+            if let Some(refus) = avash::route_refusee(&conf, alias) {
+                anyhow::bail!(refus);
+            }
+            let key_path = host.identity_file.as_deref().map(avash::developper_tilde);
+            let jumps = avash::rebonds_dans(&conf, host.proxy_jump.as_deref(), key_path.as_ref())
+                .map_err(|e| anyhow::anyhow!(e))?;
             // Le moteur SSH est tokio : runtime dédié sur ce thread.
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            rt.block_on(cmd_run(host, command))
+            rt.block_on(cmd_run(host, key_path, jumps, command))
         }
         Some(other) => {
             eprintln!("Commande inconnue : {other}. Usage : avash [list|run ALIAS CMD]");
@@ -66,8 +75,8 @@ fn cmd_list() {
     println!("{:-<62}", "");
     for h in &hosts {
         // Résolu (blocs à motif compris) : la liste montre l'utilisateur, le
-        // port et le rebond effectifs (ceux avec lesquels `avash run` et `ssh`
-        // se connectent), au lieu de « ? » quand ils viennent d'un `Host *`.
+        // port et le rebond effectifs (ceux par lesquels `avash run` et `ssh`
+        // passent), au lieu de « ? » quand ils viennent d'un `Host *`.
         let h = avash::resoudre_hote(&h.alias).unwrap_or_else(|| h.clone());
         println!("{}", ligne_hote(&h));
     }
@@ -96,18 +105,19 @@ fn ligne_hote(h: &avash::SshHost) -> String {
     )
 }
 
-async fn cmd_run(host: avash::SshHost, command: String) -> anyhow::Result<()> {
-    let addr = host.hostname.clone().unwrap_or_else(|| host.alias.clone());
+async fn cmd_run(
+    host: avash::SshHost,
+    key_path: Option<std::path::PathBuf>,
+    jumps: Vec<avash::ssh::Hop>,
+    command: String,
+) -> anyhow::Result<()> {
+    let (addr, port, user) = avash::adresse_de(&host);
     let auth = avash::ssh::ClientAuth {
-        user: host
-            .user
-            .clone()
-            .unwrap_or_else(avash::ssh::current_username),
-        key_path: host.identity_file.as_deref().map(avash::developper_tilde),
+        user,
+        key_path,
         password: None,
     };
-    let mut session =
-        avash::ssh::AvashSession::connect(&addr, host.port.unwrap_or(22), &auth).await?;
+    let mut session = avash::ssh::AvashSession::connect_via(&jumps, &addr, port, &auth).await?;
     let resultat = session.run_detaille(&command).await?;
     print!("{}", resultat.texte);
     session.disconnect().await?;

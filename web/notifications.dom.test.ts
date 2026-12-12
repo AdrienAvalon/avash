@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach } from "vitest";
-import { notify } from "./notifications";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { AVIS_MAX, notify, notifyErreur } from "./notifications";
 import { t } from "./i18n";
 
 describe("avis non bloquants", () => {
@@ -23,5 +23,43 @@ describe("avis non bloquants", () => {
   it("une_erreur_garde_son_titre", () => {
     notify("refus", "erreur");
     expect(document.querySelector(".toast .titre")?.textContent).toBe(t("notif-echec"));
+  });
+});
+
+describe("avis qu'on a le temps de lire", () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="toasts"></div>';
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+  const bandeaux = () => document.querySelectorAll("#toasts .toast");
+
+  it("un_avis_survole_reste_puis_part_apres_le_survol", () => {
+    notifyErreur("tunnel refusé");
+    const avis = bandeaux()[0] as HTMLElement;
+    avis.dispatchEvent(new MouseEvent("mouseenter"));
+    vi.advanceTimersByTime(20_000);
+    expect(avis.isConnected).toBe(true);
+    avis.dispatchEvent(new MouseEvent("mouseleave"));
+    vi.advanceTimersByTime(9_000);
+    expect(avis.isConnected).toBe(false);
+  });
+
+  it("un_avis_focalise_reste_et_se_ferme_au_clavier", () => {
+    notifyErreur("export écrit dans /tmp/x");
+    const avis = bandeaux()[0] as HTMLElement;
+    expect(avis.tabIndex).toBe(0);
+    avis.focus();
+    vi.advanceTimersByTime(20_000);
+    expect(avis.isConnected).toBe(true);
+    avis.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(avis.isConnected).toBe(false);
+  });
+
+  it("une_rafale_d_avis_reste_bornee", () => {
+    for (let i = 0; i < 20; i++) notifyErreur(`avertissement ${i}`);
+    expect(bandeaux().length).toBeLessThanOrEqual(AVIS_MAX);
+    // Les plus récents restent.
+    expect(bandeaux()[bandeaux().length - 1].textContent).toContain("avertissement 19");
   });
 });

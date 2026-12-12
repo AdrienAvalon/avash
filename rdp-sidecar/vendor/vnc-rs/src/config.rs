@@ -18,21 +18,25 @@ pub enum VncEncoding {
     LastRectPseudo = -224,
 }
 
-impl From<u32> for VncEncoding {
-    fn from(num: u32) -> Self {
-        // Safe match instead of transmute — unknown encoding IDs fall back to Raw
-        // instead of causing UB (the original transmute is unsound for any value
-        // not matching a valid discriminant).
+/// Un numéro de codage venu du serveur. Portage avash : un numéro inconnu
+/// (RRE, Hextile, ExtendedDesktopSize…) est une erreur, rendue avec le numéro
+/// signé ; il était lu comme du Raw, ce qui désynchronisait le flux en silence.
+impl TryFrom<u32> for VncEncoding {
+    type Error = i32;
+
+    fn try_from(num: u32) -> Result<Self, i32> {
+        // Pas de transmute : il serait indéfini pour toute valeur hors des
+        // discriminants.
         match num as i32 {
-            0 => VncEncoding::Raw,
-            1 => VncEncoding::CopyRect,
-            7 => VncEncoding::Tight,
-            15 => VncEncoding::Trle,
-            16 => VncEncoding::Zrle,
-            -239 => VncEncoding::CursorPseudo,
-            -223 => VncEncoding::DesktopSizePseudo,
-            -224 => VncEncoding::LastRectPseudo,
-            _ => VncEncoding::Raw,
+            0 => Ok(VncEncoding::Raw),
+            1 => Ok(VncEncoding::CopyRect),
+            7 => Ok(VncEncoding::Tight),
+            15 => Ok(VncEncoding::Trle),
+            16 => Ok(VncEncoding::Zrle),
+            -239 => Ok(VncEncoding::CursorPseudo),
+            -223 => Ok(VncEncoding::DesktopSizePseudo),
+            -224 => Ok(VncEncoding::LastRectPseudo),
+            autre => Err(autre),
         }
     }
 }
@@ -78,6 +82,15 @@ impl From<VncVersion> for &[u8; 12] {
     }
 }
 
+/// La bannière a-t-elle la forme « RFB xxx.yyy\n » (chiffres décimaux) ?
+fn banniere_rfb(b: &[u8; 12]) -> bool {
+    b.starts_with(b"RFB ")
+        && b[4..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'.'
+        && b[8..11].iter().all(u8::is_ascii_digit)
+        && b[11] == b'\n'
+}
+
 impl VncVersion {
     pub(crate) async fn read<S>(reader: &mut S) -> Result<Self, VncError>
     where
@@ -85,6 +98,14 @@ impl VncVersion {
     {
         let mut buffer = [0_u8; 12];
         reader.read_exact(&mut buffer).await?;
+        // Portage avash : douze octets quelconques (une bannière SSH, une
+        // réponse HTTP) passaient pour du RFB 3.3. La forme est imposée,
+        // « RFB xxx.yyy\n » ; seul le numéro inconnu vaut 3.3 (RFC 6143).
+        if !banniere_rfb(&buffer) {
+            return Err(VncError::General(
+                "ce n'est pas un serveur VNC : il ne s'annonce pas en RFB".to_owned(),
+            ));
+        }
         Ok(buffer.into())
     }
 

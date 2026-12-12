@@ -125,3 +125,81 @@ fn run_exige_un_alias_et_une_commande() {
     assert!(String::from_utf8_lossy(&alias_inconnu.stderr).contains("introuvable"));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Un écouteur local qui tient le compte des connexions reçues, sans rien
+/// dire : c'est l'adresse qu'une connexion directe viserait à tort.
+fn ecouteur_temoin() -> (std::net::TcpListener, u16) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let port = l.local_addr().unwrap().port();
+    (l, port)
+}
+
+/// Un port local sur lequel rien n'écoute : la connexion y est refusée.
+fn port_ferme() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn avash_borne(home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_avash"))
+        .args(args)
+        .env("AVASH_HOME", home)
+        .env("HOME", home)
+        .env("AVASH_SSH_DELAI", "3")
+        .env("SSH_AUTH_SOCK", home.join("aucun-agent.sock"))
+        .output()
+        .expect("lancement du binaire")
+}
+
+/// `avash run` passe par le rebond déclaré (`ProxyJump`), comme `ssh` : si le
+/// rebond est injoignable, l'échec le nomme, et rien n'arrive en direct à
+/// l'adresse de la cible.
+#[test]
+fn run_passe_par_le_rebond_declare() {
+    let home = bac("rebond");
+    let (temoin, port_cible) = ecouteur_temoin();
+    std::fs::write(
+        home.join(".ssh/config"),
+        format!(
+            "Host saut\n  HostName 127.0.0.1\n  Port {port_cible}\n  ProxyJump rebond\n\n\
+             Host rebond\n  HostName 127.0.0.1\n  Port {}\n",
+            port_ferme()
+        ),
+    )
+    .unwrap();
+    let sortie = avash_borne(&home, &["run", "saut", "true"]);
+    assert!(!sortie.status.success());
+    assert!(
+        temoin.accept().is_err(),
+        "avash run a joint la cible en direct, sans passer par le rebond"
+    );
+    let err = String::from_utf8_lossy(&sortie.stderr);
+    assert!(err.contains("rebond") || err.contains("Rebond"), "{err}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Une cible sous `ProxyCommand` est refusée en le disant : Avash ne lance pas
+/// de commande mandataire, et la joindre en direct serait une autre route.
+#[test]
+fn run_refuse_une_cible_sous_proxycommand() {
+    let home = bac("proxycommand");
+    let (temoin, port_cible) = ecouteur_temoin();
+    std::fs::write(
+        home.join(".ssh/config"),
+        format!(
+            "Host interne\n  HostName 127.0.0.1\n  Port {port_cible}\n  \
+             ProxyCommand ssh -W %h:%p bastion\n"
+        ),
+    )
+    .unwrap();
+    let sortie = avash_borne(&home, &["run", "interne", "true"]);
+    assert!(!sortie.status.success());
+    assert!(temoin.accept().is_err(), "connexion directe à la cible");
+    let err = String::from_utf8_lossy(&sortie.stderr);
+    assert!(err.contains("ProxyCommand"), "{err}");
+    let _ = std::fs::remove_dir_all(&home);
+}

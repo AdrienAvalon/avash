@@ -110,6 +110,11 @@ impl<'a> LecteurBits<'a> {
     fn bits(&mut self, nombre: u32) -> u32 {
         (0..nombre).fold(0, |v, _| (v << 1) | u32::from(self.bit()))
     }
+
+    /// Tous les bits du flux ont-ils été lus ?
+    fn epuise(&self) -> bool {
+        self.position >= self.donnees.len().saturating_mul(8)
+    }
 }
 
 /// Le décodeur SRL (« simplified run-length ») d'un palier d'affinage :
@@ -138,10 +143,16 @@ impl<'a> LecteurSrl<'a> {
 
     /// Valeur du prochain coefficient nul : zéro, ou une grandeur signée sur
     /// `nb_bits` bits.
-    fn lire(&mut self, nb_bits: u32) -> i16 {
+    ///
+    /// Au-delà du flux, les bits lus valent zéro : une série de zéros reste
+    /// une série de zéros (c'est ainsi qu'un flux légitime se termine), mais
+    /// une grandeur unaire ne s'achève jamais. Elle est refusée dès que le
+    /// flux est épuisé : sinon un palier de trente bits ferait tourner la
+    /// boucle 2^30 fois pour un seul octet reçu.
+    fn lire(&mut self, nb_bits: u32) -> Result<i16> {
         if self.zeros > 0 {
             self.zeros -= 1;
-            return 0;
+            return Ok(0);
         }
         let k = self.kp / 8;
         if !self.unaire {
@@ -149,14 +160,14 @@ impl<'a> LecteurSrl<'a> {
                 // Une série d'au moins 2^k zéros : celui-ci, puis les suivants.
                 self.zeros = (1u32 << k) - 1;
                 self.kp = (self.kp + 4).min(80);
-                return 0;
+                return Ok(0);
             }
             // Moins de 2^k zéros, comptés sur k bits, puis une valeur.
             self.unaire = true;
             self.zeros = self.bits.bits(k);
             if self.zeros > 0 {
                 self.zeros -= 1;
-                return 0;
+                return Ok(0);
             }
         }
         self.unaire = false;
@@ -169,17 +180,20 @@ impl<'a> LecteurSrl<'a> {
             // que `nb_bits` peut représenter.
             let max = (1u32 << nb_bits) - 1;
             let mut g = 1;
-            while g < max && !self.bits.bit() {
+            while g < max {
+                anyhow::ensure!(
+                    !self.bits.epuise(),
+                    "flux SRL épuisé au milieu d'une grandeur"
+                );
+                if self.bits.bit() {
+                    break;
+                }
                 g += 1;
             }
             g
         };
         let grandeur = i16::try_from(grandeur).unwrap_or(i16::MAX);
-        if negatif {
-            -grandeur
-        } else {
-            grandeur
-        }
+        Ok(if negatif { -grandeur } else { grandeur })
     }
 }
 
@@ -216,6 +230,12 @@ fn affiner(
             u32::from(positions_atteintes[b].checked_sub(nouvelles[b]).context(
                 "palier d'affinage qui recule : moins de précision qu'au palier précédent",
             )?);
+        // Les coefficients sont des i16 : un palier n'apporte jamais plus de
+        // quinze bits de précision. Au-delà, le flux est forgé.
+        anyhow::ensure!(
+            nb_bits <= 15,
+            "palier d'affinage de {nb_bits} bits, au-delà de la précision d'un coefficient"
+        );
         positions_atteintes[b] = nouvelles[b];
         if nb_bits == 0 {
             continue;
@@ -235,7 +255,7 @@ fn affiner(
             } else if *s < 0 {
                 -i32::try_from(lecteur_brut.bits(nb_bits)).unwrap_or(i32::MAX)
             } else {
-                let v = lecteur_srl.lire(nb_bits);
+                let v = lecteur_srl.lire(nb_bits)?;
                 *s = i8::try_from(v.signum()).unwrap_or(0);
                 i32::from(v)
             };
@@ -546,6 +566,7 @@ fn rectangles_peints(region: &ProgressiveRegion<'_>, surface: &Surface) -> Vec<Z
             .rognee(surface.largeur, surface.hauteur)
         })
         .collect();
+    let rects = dedoublonner(rects);
     if rects.len() <= RECTS_REGION_MAX {
         return rects;
     }
@@ -560,6 +581,48 @@ fn rectangles_peints(region: &ProgressiveRegion<'_>, surface: &Surface) -> Vec<Z
         largeur: x1 - x0,
         hauteur: y1 - y0,
     }]
+}
+
+/// Les rectangles d'une région, chacun une seule fois : un serveur qui répète
+/// le même rectangle ferait reporter chaque tuile autant de fois.
+fn dedoublonner(mut rects: Vec<Zone>) -> Vec<Zone> {
+    rects.sort_unstable_by_key(|z| (z.y, z.x, z.hauteur, z.largeur));
+    rects.dedup();
+    rects
+}
+
+/// Zones peintes retenues pour un flux avant de les fusionner en leur boîte
+/// englobante. `publier` (egfx.rs) n'en publie de toute façon que la boîte
+/// au-delà de `RECTS_MAX` ; sans cette borne, 65 535 tuiles répétées sur 1024
+/// rectangles empileraient des dizaines de millions de zones.
+const ZONES_REPORTEES_MAX: usize = 64;
+
+/// Ajoute une zone peinte, en fusionnant tout en une boîte englobante quand la
+/// liste atteint [`ZONES_REPORTEES_MAX`].
+fn ajouter_zone(zones: &mut Vec<Zone>, z: Zone) {
+    if zones.contains(&z) {
+        return;
+    }
+    if zones.len() < ZONES_REPORTEES_MAX {
+        zones.push(z);
+        return;
+    }
+    // Zones rognées sur la surface : `x + largeur` tient dans un u16.
+    let (mut x0, mut y0) = (z.x, z.y);
+    let (mut x1, mut y1) = (z.x + z.largeur, z.y + z.hauteur);
+    for p in zones.iter() {
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x + p.largeur);
+        y1 = y1.max(p.y + p.hauteur);
+    }
+    zones.clear();
+    zones.push(Zone {
+        x: x0,
+        y: y0,
+        largeur: x1 - x0,
+        hauteur: y1 - y0,
+    });
 }
 
 /// Recopie une tuile 64×64 dans la surface, sur sa seule intersection avec les
@@ -598,7 +661,7 @@ fn reporter(
             let dst = ((usize::from(z.y) + ligne) * sl + usize::from(z.x)) * 4;
             surface.pixels[dst..dst + largeur].copy_from_slice(&tuile[src..src + largeur]);
         }
-        zones.push(z);
+        ajouter_zone(zones, z);
     }
 }
 
@@ -634,10 +697,10 @@ mod tests {
         //   « 1 » « 1 » « 1 »  aucun zéro, signe −, grandeur 1
         // Soit 0110 0011 11 : 0x63 0xC0.
         let mut l = LecteurSrl::nouveau(&[0x63, 0xC0]);
-        let lus: Vec<i16> = (0..5).map(|_| l.lire(3)).collect();
+        let lus: Vec<i16> = (0..5).map(|_| l.lire(3).unwrap()).collect();
         assert_eq!(lus, [0, 0, 0, 3, -1]);
         // Au-delà du flux, des zéros : jamais de lecture hors du tampon.
-        assert_eq!(l.lire(3), 0);
+        assert_eq!(l.lire(3).unwrap(), 0);
     }
 
     #[test]
@@ -885,5 +948,63 @@ mod tests {
             assert!(zones.is_empty(), "du bruit ne peut pas produire une image");
         }
         assert!(s.pixels.iter().all(|&o| o == 0), "la surface reste intacte");
+    }
+
+    /// Un palier de trente bits sur un flux SRL épuisé : la boucle unaire
+    /// s'arrête à la fin des données au lieu de tourner 2^30 fois.
+    #[test]
+    fn un_palier_de_trente_bits_sur_un_flux_epuise_rend_la_main() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // « 1 » : moins de deux zéros ; « 0 » : aucun ; « 0 » : signe + ;
+            // puis le flux s'arrête au milieu de la grandeur unaire.
+            let mut l = LecteurSrl::nouveau(&[0x80]);
+            let lu = format!("{:?}", l.lire(30));
+            let _ = tx.send(lu);
+        });
+        let lu = rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("la lecture SRL a tourné plus d'une seconde");
+        assert!(lu.contains("Err"), "flux épuisé non signalé : {lu}");
+    }
+
+    /// Un palier qui ajoute plus de quinze bits à une composante (les
+    /// coefficients sont des i16) est refusé avant toute lecture.
+    #[test]
+    fn un_palier_de_plus_de_quinze_bits_est_refuse() {
+        let mut etat = EtatTuile::default();
+        etat.positions[0] = [30; NB_BANDES];
+        let issue = affiner(&[0x80], &[], &uniforme(0), &uniforme(0), true, &mut etat, 0);
+        assert!(issue.is_err());
+    }
+
+    /// Mille rectangles identiques et des tuiles répétées : la liste des
+    /// zones peintes reste bornée.
+    #[test]
+    fn mille_rectangles_et_des_tuiles_repetees_ne_font_pas_enfler_les_zones() {
+        let mut s = Surface::nouvelle(64, 64);
+        let tuile = vec![0u8; COTE * COTE * 4];
+        let rects = vec![
+            Zone {
+                x: 0,
+                y: 0,
+                largeur: 1,
+                hauteur: 1,
+            };
+            1024
+        ];
+        let rects = super::dedoublonner(rects);
+        let mut zones = Vec::new();
+        for _ in 0..1000 {
+            reporter(&tuile, 0, 0, &rects, &mut s, &mut zones);
+        }
+        assert!(
+            zones.len() <= 16,
+            "{} zones pour un seul pixel peint",
+            zones.len()
+        );
+        assert!(zones
+            .iter()
+            .all(|z| z.x == 0 && z.y == 0 && z.largeur == 1 && z.hauteur == 1));
     }
 }
