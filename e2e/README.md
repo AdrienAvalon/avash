@@ -11,7 +11,16 @@ et `window.prompt()` renvoie toujours `null` : deux pièges invisibles en unitai
 cargo install tauri-driver --version 2.0.6 --locked
 # WebKitWebDriver : paquet webkit2gtk-driver sous Debian et Ubuntu (celui de
 # la CI) ; ailleurs, le paquet qui fournit WebKitWebDriver (webkitgtk-6.0 sous
-# Arch), qui pilote l'app même liée à webkit2gtk-4.1.
+# Arch), qui pilote l'app même liée à webkit2gtk-4.1. xvfb pour lancer sans
+# écran, socat (serie.spec.js), zsh et fish (matrice des shells de
+# journal-doc.spec.js, qui saute un shell absent), openssh-server (le sshd du
+# harnais) : la ligne de la CI.
+sudo apt-get install -y webkit2gtk-driver xvfb socat zsh fish openssh-server
+# Le certificat du serveur RDP de test, que git ne suit pas : sans lui, le
+# serveur sort au démarrage et chaque fichier RDP échoue sur « port … pas
+# prêt à temps ».
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" \
+  -keyout test-rdp-server/key.pem -out test-rdp-server/cert.pem
 cd e2e && npm install
 ```
 
@@ -32,7 +41,14 @@ dans la liste des spécifications.
 ## Lancer
 
 ```bash
-# Depuis la racine : construire l'app (le binaire EMBARQUE le front) et les serveurs de test
+# Depuis la racine : le front, le processus RDP (déposé là où avash-ui
+# l'attend, voir CONTRIBUTING.md), l'app (le binaire EMBARQUE le front et le
+# processus RDP) et les serveurs de test
+npm --prefix web run build
+cargo build --release --manifest-path rdp-sidecar/Cargo.toml
+mkdir -p crates/avash-ui/binaries
+cp rdp-sidecar/target/release/avash-rdp \
+   "crates/avash-ui/binaries/avash-rdp-$(rustc -vV | sed -n 's/^host: //p')"
 cargo build --release -p avash-ui
 cargo build --release --manifest-path test-rdp-server/Cargo.toml
 cargo build --release --manifest-path test-vnc-server/Cargo.toml
@@ -40,8 +56,9 @@ cd e2e && npm test                    # toute la suite
 npx wdio run wdio.conf.js --spec specs/rdp.spec.js   # un seul fichier
 ```
 
-> Après toute modification du front, **recompiler `avash-ui`** : le binaire release
-> embarque `web/dist`. Un simple `vite build` ne suffit pas pour l'E2E.
+> Après toute modification du front, **reconstruire `web/dist` puis recompiler
+> `avash-ui`** : le binaire release embarque `web/dist`. Un `vite build` seul ne
+> suffit pas, un `cargo build` seul non plus.
 
 ## Banc de mesures (`banc/`, hors de la suite)
 
@@ -87,10 +104,13 @@ port se le voleraient à un SIGTERM près, le serveur du suivant sortant sur un
 port encore tenu (`scripts/tests/e2e-ports-uniques.sh` l'interdit). RDP sur `33899` (`rdp.spec.js`, identifiants
 `test`/`test`), `33898` (`rdp-reconnect`), `33897` (`rdp-clipboard`), `33896`
 (`rdp-fichiers`), `33895` (`rdp-lecteur`), `33894` (`rdp-audio`) et `33893`
-(`onglets-mixtes`) ;
+(`onglets-mixtes`), `33901` (`rdp-tls-herite`), `33902` (`enregistrer-et-connecter`),
+`33903` (`rdp`, la mire), `33904`/`33905` (`rdp-securite-standard`) et `33910`
+(`rdp-clipboard`, ordre des annonces) ;
 VNC sur `35900` (`vnc.spec.js`, mot de passe `test`, image connue qui réagit
 aux entrées), `35903`/`35904` (`vnc-tls`, VeNCrypt derrière son terminateur
-TLS) et `35906` (`vnc-fin`, serveur arrêté en pleine session). Un second sshd,
+TLS), `35905` (`enregistrer-et-connecter`) et `35906` (`vnc-fin`, serveur
+arrêté en pleine session). Un second sshd,
 dédié au mot de passe refusé, écoute sur `2225` (`ssh-mot-de-passe`).
 
 « Générer un document » écrit la procédure et le compte rendu dans un dossier que
@@ -116,7 +136,7 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (111 scénarios, 45 fichiers)
+## Couverture (112 scénarios, 45 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -159,7 +179,7 @@ retentée à chaque remise à zéro. Garde :
 | `sante.spec.js`       | **santé des hôtes** : voyant vert sur le sshd local, rouge sur une adresse sans route, résultat retenu |
 | `import.spec.js`      | **import PuTTY** : sessions semées dans `.putty/sessions`, aperçu, application (hors Windows) |
 | `langue.spec.js`      | **langue** imposée par `AVASH_LANGUE`, bascule à la palette, retenue |
-| `diagnostic.spec.js`  | **export d'un diagnostic** : l'entrée de palette, la commande écrit un fichier lisible, sans alias ni adresse de la configuration |
+| `diagnostic.spec.js`  | **export d'un diagnostic** : l'entrée de palette (le contenu du fichier, sans alias ni adresse de la configuration, est vérifié par les tests Rust de `commands/diagnostic.rs`) |
 | `restauration.spec.js` | **mémoire des onglets** : session SSH ouverte, front rechargé, proposition de rouvrir, réouverture live ; « Ignorer » efface |
 | `vue-partagee.spec.js` | **vue partagée** : `Ctrl+Maj+E` met deux sessions SSH côte à côte (deux volets, largeurs voisines), fermer l'une referme le partage |
 | `serie.spec.js`       | **port série** sur un pseudo-terminal `socat` qui renvoie ce qu'il reçoit : connexion directe en mode Série, session live, écho reçu par `pty-output` (Linux) |
@@ -181,8 +201,9 @@ C'est une exclusion et non une énumération de ce qui tourne : une nouvelle
 spec sans serveur tourne en intégration continue d'office.
 
 L'attendu d'`isolation.spec.js` est **dérivé du semage** (`HOTES_SEMES`, exporté
-par `wdio.conf.js`) : le réénoncer le rendrait faux en CI, où l'hôte
-réellement joignable n'est pas semé.
+par `wdio.conf.js`) : le réénoncer le rendrait faux sous macOS, dont le job
+pose `E2E_NO_RDP` et ne sème pas l'hôte réellement joignable (Linux et Windows
+le sèment).
 
 ## Sous Windows : le serveur WebDriver embarqué
 
@@ -201,7 +222,11 @@ l'import PuTTY, la régression visuelle, les vraies touches
 (`liste-clavier.spec.js`), la réouverture des onglets (`restauration.spec.js`),
 le port série, la fin de session VNC voulue (`vnc-fin.spec.js`), le mot de
 passe SSH refusé puis corrigé (`ssh-mot-de-passe.spec.js`) et, dans
-`journal-doc.spec.js`, les shells zsh et fish et la commande tapée en avance.
+`journal-doc.spec.js`, les shells zsh et fish et la commande tapée en avance,
+et l'interruption par Ctrl+C sans sélection (`parametres.spec.js`, dont le
+presse-papiers inchangé reste vérifié avant le saut). Partout, la police et
+les couleurs 24 bits du terminal (`ssh.spec.js`) se sautent sous le rendu
+WebGL, qui n'a pas de lignes DOM à relire.
 Le job `e2e-windows` de la chaîne joue tout le reste. Contre le serveur SSH
 de Windows Server 2022, la fin d'une commande brève peut arriver avant sa
 sortie (limite de son pseudo-terminal, décrite dans `SECURITY.md`).
@@ -236,8 +261,11 @@ coupe la session de pilotage embarquée (la page ne répond plus, `ECONNRESET`).
   du rendu avant une capture visuelle (`visuel.spec.js`), boucle de retape du
   port série (`serie.spec.js`, on retape tant que l'écho n'est pas revenu),
   nettoyage d'un tunnel encore ouvert (`tunnels.spec.js`). Quelques pauses
-  courtes restent dans d'autres fichiers (collage, paramètres, journal) : à
-  remplacer dès qu'un état observable existe. Pour tout nouveau scénario,
+  courtes restent dans d'autres fichiers (collage, paramètres, journal,
+  accessibilité `a11y.spec.js`) : à remplacer dès qu'un état observable
+  existe. Le scénario sans son de `rdp-audio.spec.js` attend trois fois le
+  délai que le scénario précédent a mesuré jusqu'au premier bloc audio, sur la
+  même machine, plutôt qu'une durée fixe. Pour tout nouveau scénario,
   attendre un événement observable, pas une horloge : `requestAnimationFrame`
   pour un aller simple jusqu'au moteur, `sortiePty()` pour un octet vu par le
   cœur.

@@ -6,10 +6,10 @@
 #
 # L'empreinte écrite est calculée ici, sur l'installeur téléchargé, après
 # vérification de son attestation de provenance (Sigstore, produite par
-# release.yml sur le tag) : SHA256SUMS est modifiable, ni signé ni attesté, et
-# remplacer l'installeur et SHA256SUMS sur la page de release donnerait sinon
-# un manifeste cohérent avec le binaire substitué. SHA256SUMS doit encore
-# concorder : deux sources d'empreinte qui divergent arrêtent tout. Garde :
+# release.yml sur le tag) : SHA256SUMS est attesté lui aussi, mais un fichier
+# de la page de release se remplace après coup, et l'empreinte ne se recopie
+# que d'un fichier dont la provenance vient d'être vérifiée. SHA256SUMS doit
+# encore concorder : deux sources d'empreinte qui divergent arrêtent tout. Garde :
 # scripts/tests/winget-manifeste-verifie-la-provenance.sh.
 #
 # Usage : scripts/winget-manifeste.sh <version>     (ex. 1.2.3)

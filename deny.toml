@@ -15,7 +15,7 @@
 unmaintained = "workspace"
 ignore = [
   # RUSTSEC-2023-0071 (rsa, attaque Marvin) n'est pas ignoré ici : russh
-  # 0.65.2 tire `rsa` 0.10.0, qui le corrige (arithmétique à temps constant
+  # 0.66.1 tire `rsa` 0.10.0, qui le corrige (arithmétique à temps constant
   # sur crypto-bigint) ; une entrée fantôme serait refusée
   # (scripts/tests/deny-ignore-sans-avis-fantome.sh).
   # Le processus de bureau distant garde la sienne tant que picky retient une

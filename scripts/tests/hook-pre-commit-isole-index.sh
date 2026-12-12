@@ -42,6 +42,9 @@ scenario() {
     git config user.email test@avash
     git config user.name test
     git config commit.gpgsign false
+    # Les fichiers du banc d'essai ne sont pas des fichiers non suivis du
+    # commit (le hook refuse ceux-là).
+    printf '/hook.sh\n/sortie\n/resultat\n' > .git/info/exclude
     printf 'BON\n' > sentinelle.txt
     git add sentinelle.txt
     git commit -qm base

@@ -650,7 +650,7 @@ tapée, est compté et dit en tête des documents.
 | Diagnostic exporté | `crates/avash-ui/src/commands/diagnostic.rs` |
 | Mémoire des onglets | `crates/avash-ui/src/commands/onglets.rs`, `web/onglets-memoire.ts`, `web/onglets-restauration.ts` |
 | Vue partagée | `web/vue-partagee.ts` |
-| Validation qualité | `check.sh`, `scripts/guard.sh` |
+| Validation qualité | `check.sh`, `scripts/gardes.sh`, `scripts/guard.sh`, `scripts/tests/` |
 | Tests de bout en bout | `e2e/` |
 
 ## Correctifs des copies vendorisées d'IronRDP et de vnc-rs

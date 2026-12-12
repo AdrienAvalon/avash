@@ -23,6 +23,7 @@ concurrency:
 jobs:
   publier:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       pages: write    # déployer le site
       id-token: write # jeton OIDC exigé par deploy-pages

@@ -11,8 +11,9 @@ set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if ! cargo deny --version >/dev/null 2>&1; then
-  echo "• deny-ignore : cargo-deny absent de cette machine, contrôle sans objet"
-  exit 0
+  # 77 : contrôle sauté (check.sh le dit, et en fait un échec sous --strict).
+  echo "cargo-deny absent"
+  exit 77
 fi
 
 echec=0

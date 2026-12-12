@@ -1,0 +1,32 @@
+# Pré-versions (versions candidates) des dépendances livrées, acceptées en
+# connaissance de cause. Une pré-version reçoit rarement un avis RustSec :
+# cargo-audit et cargo-deny ne signalent pas un défaut corrigé entre deux
+# candidates. Chaque paquet ci-dessous se suit donc à la main, jusqu'à sa
+# version stable. Une pré-version absente de cette liste fait rougir la garde
+# scripts/tests/pre-versions-listees.sh, une entrée qui ne sert plus aussi.
+#
+# Format : <verrou> <paquet>  # raison
+
+# Espace de travail : lecture et déchiffrement des clés SSH de l'utilisateur,
+# tirés par russh.
+Cargo.lock ssh-key  # russh : lecture des clés privées OpenSSH et PuTTY
+Cargo.lock ssh-cipher  # russh, ssh-key : chiffrement des clés privées
+Cargo.lock ssh-encoding  # russh, ssh-key : encodage des clés
+
+# Processus RDP : tirés par picky (CredSSP, X.509) et IronRDP.
+rdp-sidecar/Cargo.lock picky  # IronRDP : CredSSP, certificats
+rdp-sidecar/Cargo.lock rsa  # picky : clés RSA des certificats (avis Marvin accepté, voir deny.toml)
+rdp-sidecar/Cargo.lock pkcs1  # rsa
+rdp-sidecar/Cargo.lock aes-gcm  # picky
+rdp-sidecar/Cargo.lock curve25519-dalek  # picky
+rdp-sidecar/Cargo.lock ed25519-dalek  # picky
+rdp-sidecar/Cargo.lock x25519-dalek  # picky
+rdp-sidecar/Cargo.lock ecdsa  # picky
+rdp-sidecar/Cargo.lock p256  # picky
+rdp-sidecar/Cargo.lock p384  # picky
+rdp-sidecar/Cargo.lock p521  # picky
+rdp-sidecar/Cargo.lock primeorder  # p256, p384, p521
+rdp-sidecar/Cargo.lock rfc6979  # ecdsa
+rdp-sidecar/Cargo.lock rustcrypto-ff  # courbes elliptiques de picky
+rdp-sidecar/Cargo.lock rustcrypto-ff_derive  # rustcrypto-ff
+rdp-sidecar/Cargo.lock rustcrypto-group  # courbes elliptiques de picky

@@ -1996,9 +1996,68 @@ la sienne **et** que chaque signature du manifeste la porte : le commentaire
 de confiance de minisign, couvert par la signature, nomme le fichier signé
 (`Avash_0.21.3_amd64.AppImage`), et un numéro qui diffère de l'annonce fait
 refuser la mise à jour (`mise_a_jour_acceptable`, comparateur du greffon).
-Limite : l'archive macOS (`Avash.app.tar.gz`) ne porte pas de numéro dans
-son nom ; pour elle, seul le contrôle « plus récente » du manifeste
-s'applique.
+L'archive macOS porte elle aussi sa version dans son nom
+(`Avash_<version>_aarch64.app.tar.gz`).
+
+**Ce que `signer` et `publier` acceptent.** Les artefacts d'une exécution
+GitHub sont modifiables par tout job de cette exécution : une dépendance
+compromise dans un job sans secret pourrait remplacer l'outil de signature
+ou un paquet par un fichier du même nom. Chaque job qui produit un fichier
+consommé plus loin en publie donc l'empreinte SHA-256 par une **sortie de
+job**, que les autres jobs ne peuvent pas modifier ; `signer` compare l'outil
+et les paquets reçus à ces empreintes avant d'exécuter quoi que ce soit, et
+`publier` fait de même pour les paquets, les signatures, le rapport de
+vérification, le verdict antivirus et le SBOM, avant toute autre étape. Un
+fichier inconnu, substitué ou manquant arrête la publication. `publier`, qui
+peut écrire la release et attester, n'exécute que des actions de GitHub
+(`actions/*`), `gh` préinstallé et les scripts du dépôt : le SBOM est calculé
+dans un job sans aucun droit d'écriture, car l'action qui le produit
+télécharge son outil à l'exécution. La publication part d'un tag de version
+finale (`vX.Y.Z`) posé sur un commit de `main`, dont les emplacements de
+version disent tous ce numéro (`scripts/verifier-tag.sh`, joué avant toute
+signature), et le manifeste de mise à jour n'annonce que des fichiers
+réellement construits qui portent la version du tag. Seuls l'AppImage, le
+setup NSIS et l'archive macOS sont signés pour la mise à jour intégrée : un
+`.deb` ou un `.rpm` est mis à jour par son gestionnaire de paquets. Les
+compilateurs de la publication sont en version exacte (Rust stable donné, et
+une nightly datée pour le fuzzing). Gardes :
+`scripts/tests/release-empreintes-transmises.sh`,
+`scripts/tests/workflows-moindre-privilege.sh`,
+`scripts/tests/release-tag-accorde-aux-versions.sh`,
+`scripts/tests/manifeste-maj.sh`.
+
+**Les gardes de la chaîne tournent à distance.** Les gardes de
+`scripts/tests/` sont rassemblées dans `scripts/gardes.sh`, joué par
+`check.sh`, par le job `gardes` de la CI (en `--strict` : une garde qui ne
+peut pas tourner est un échec) et, pour celles de la publication, par le job
+`securite` de `release.yml` avant toute signature. Une modification d'un
+workflow qui retire l'environnement protégé, ajoute un cache au build publié
+ou relâche une permission rougit donc sur la PR, et à défaut à la
+publication. `scripts/tests/mutations-chaine.sh` vérifie que chaque
+neutralisation connue de la chaîne fait rougir sa garde.
+
+**Pré-versions.** Plusieurs dépendances livrées sont des versions
+candidates : `ssh-key`, `ssh-cipher` et `ssh-encoding` (lecture des clés SSH,
+tirées par russh) dans l'espace de travail, picky, `rsa` et les courbes
+elliptiques de RustCrypto dans le processus RDP. Une pré-version reçoit
+rarement un avis RustSec : un défaut corrigé entre deux candidates n'est
+signalé ni par `cargo audit` ni par `cargo deny`. La liste,
+`scripts/pre-versions-acceptees.txt`, dit ce qui se suit à la main jusqu'à
+la version stable ; une pré-version qui n'y figure pas fait rougir
+`scripts/tests/pre-versions-listees.sh`.
+
+**Ce que l'AppImage embarque.** L'AppImage contient WebKitGTK, GTK,
+GStreamer et leurs dépendances, copiés de l'image Ubuntu 22.04 du jour de la
+construction : ce moteur web ne reçoit plus de correctif de sécurité avant la
+version suivante d'Avash, contrairement au `.deb` et au `.rpm`, qui
+utilisent les bibliothèques du système et suivent ses mises à jour. Le SBOM,
+calculé sur les fichiers de verrouillage, ne liste pas ces bibliothèques.
+Les outils qui assemblent l'AppImage (linuxdeploy, ses greffons et le
+lanceur `AppRun`) sont téléchargés par tauri-cli pendant la construction,
+sans empreinte que ce dépôt contrôle ; la relecture des paquets ne porte que
+sur les binaires d'Avash. Ces deux limites sont acceptées pour l'instant :
+qui veut un moteur web tenu à jour par sa distribution prend le `.deb` ou le
+`.rpm`.
 
 **Les bundles publiés sont construits sans cache.** Le job qui construit les
 binaires publiés (`build` de `release.yml`, et l'installeur d'essai
@@ -2011,7 +2070,8 @@ bibliothèques compilées ou un `cargo-tauri` déposés dans le cache étant rep
 tels quels. La construction à froid coûte dix à vingt minutes par plateforme et
 par publication, rien à l'exécution. Le job `securite` de la publication garde
 son cache de fuzzing : il ne produit rien de livré. Garde :
-`scripts/tests/release-construit-sans-cache.sh`, jouée par `./check.sh`.
+`scripts/tests/release-construit-sans-cache.sh`, jouée par `./check.sh`, la CI
+et la publication.
 
 **Le serveur WebDriver n'entre pas dans un binaire publié.** La suite bout en
 bout pilote l'application, sous Windows et macOS, par un serveur WebDriver

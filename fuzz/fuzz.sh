@@ -15,6 +15,10 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 DUREE="${DUREE:-60}"
+# La chaîne nightly : `nightly` en local, une nightly datée dans les workflows
+# (TOOLCHAIN_FUZZ), pour que la campagne qui conditionne une publication ne
+# dépende pas de la nightly du jour.
+TOOLCHAIN="${TOOLCHAIN_FUZZ:-nightly}"
 # Les cibles se lisent dans les Cargo.toml, qui les déclarent : une liste en
 # dur prendrait du retard et laisserait des cibles compilées mais jamais jouées.
 #
@@ -76,7 +80,7 @@ for i in "${!CIBLES[@]}"; do
   # La sortie brute va dans un journal dont on n'affiche que l'essentiel. Sur
   # échec, sa fin est déversée (une erreur de compilation s'y lit), puis on
   # passe à la cible suivante.
-  if ! cargo +nightly fuzz run "$c" "corpus/$c" "seeds/$c" "${dossier[@]}" -- \
+  if ! cargo "+$TOOLCHAIN" fuzz run "$c" "corpus/$c" "seeds/$c" "${dossier[@]}" -- \
       -max_total_time="$DUREE" -timeout=10 -max_len=65536 -print_final_stats=1 \
       >"$journal" 2>&1; then
     grep -E "^(#[0-9]+.*(DONE|NEW|pulse)|==.*ERROR|.*panicked|SUMMARY|stat::|▸|Running|Failing|Output of)" \

@@ -103,7 +103,7 @@ describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
     expect(await resultatDeEcho("C", JETON)).toBe(JETON);
   });
 
-  it("Ctrl+C sans sélection interrompt toujours la commande", async () => {
+  it("Ctrl+C sans sélection interrompt toujours la commande", async function () {
     // Le shell a fini de répondre à la commande précédente : tapé pendant
     // qu'il redessinait sa ligne, le texte se perdait (serveur embarqué).
     await attendreShellCalme();
@@ -121,8 +121,8 @@ describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
     // Le serveur WebDriver embarqué (Windows, macOS) ne fait parvenir aucun
     // caractère de contrôle au shell, quelle que soit l'application (voir
     // « Ctrl+B atteint le shell distant », ssh.spec.js) : l'interruption
-    // elle-même ne s'y vérifie pas.
-    if (EMBARQUE) return;
+    // elle-même ne s'y vérifie pas : le scénario s'y dit sauté, pas réussi.
+    if (EMBARQUE) this.skip();
     await taperDansLeTerminal("echo coupure-ok");
     await browser.keys(["Enter"]);
     await browser.waitUntil(async () => /^coupure-ok$/m.test(await sortieSansSequences()),
