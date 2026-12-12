@@ -68,6 +68,11 @@ const EVENEMENT_MAX: usize = 16 << 20;
 /// l'autre : une rafale passée ne doit pas immobiliser 64 Mio pour toute la
 /// session.
 const CAPACITE_GARDEE: usize = 2 * LOT_MAX;
+/// Longueur chiffrée d'un lot au plus : un événement de [`EVENEMENT_MAX`]
+/// seul dans son lot, la chaîne et l'étiquette, avec une large marge. La
+/// longueur d'un lot est en clair et non authentifiée : au-delà, ce n'est pas
+/// un lot écrit par Avash, et on ne le lit pas.
+const LOT_CHIFFRE_MAX: u32 = (EVENEMENT_MAX + LOT_MAX) as u32;
 
 /// Où en est la chaîne : le nombre de lots écrits, et l'empreinte SHA-256 du
 /// clair du dernier (zéros tant qu'aucun lot n'est écrit). L'index scellé en
@@ -836,8 +841,16 @@ fn relire_attendu(
             _ => return Ok(relecture),
         }
         let n = u32::from_le_bytes(longueur);
+        // Une longueur démesurée devant un fichier creux ferait lire des
+        // gigaoctets avant que l'authentification n'échoue : refusée avant
+        // toute lecture.
+        if n > LOT_CHIFFRE_MAX {
+            relecture.etat =
+                Etat::Alteree(format!("lot {seq} : longueur invraisemblable ({n} octets)"));
+            return Ok(relecture);
+        }
         // `take` plutôt qu'une allocation de `n` octets : une longueur
-        // modifiée ne fait pas réserver 4 Gio, la lecture s'arrête à la fin
+        // modifiée ne fait pas réserver d'un coup, la lecture s'arrête à la fin
         // du fichier.
         let mut lot = Zeroizing::new(Vec::new());
         std::io::Read::by_ref(&mut r)

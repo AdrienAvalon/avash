@@ -869,3 +869,34 @@ async fn une_session_ephemere_d_avant_la_bascule_dit_que_sa_cle_manque() {
     clore(&app, &j).await;
     arreter(&app).await;
 }
+
+/// Une instance lancée pendant qu'une autre finit de s'arrêter (verrou de
+/// l'index encore tenu) n'enregistrait jamais, toute la journée : le verdict
+/// « seconde instance » est retenté, et les sessions ouvertes après le départ
+/// de la première sont enregistrées.
+#[tokio::test]
+async fn la_seconde_instance_reprend_le_journal_quand_la_premiere_s_arrete() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let c = cles::charger_ou_creer(&dir).unwrap();
+    let premiere = avash::journal::index::Index::ouvrir(&dir, &c.jeu, c.provenance).unwrap();
+    let app = demarrer_avec(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+        Duration::from_millis(100),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    ));
+    assert!(reglages_de(&journal(&app)).await.unwrap().seconde_instance);
+    premiere.fermer().unwrap();
+    let echeance = std::time::Instant::now() + Duration::from_secs(20);
+    while reglages_de(&journal(&app)).await.unwrap().seconde_instance {
+        assert!(
+            std::time::Instant::now() < echeance,
+            "le journal reste tenu par une instance partie"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let j = ouvrir(&app, 1).await;
+    clore(&app, &j).await;
+    assert_eq!(sessions_sous(&dir).len(), 1);
+    arreter(&app).await;
+}

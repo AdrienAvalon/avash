@@ -196,7 +196,10 @@ fn est_echec(e: &Etape) -> bool {
 }
 
 /// Une commande en échec est « reprise » si l'une des 3 commandes suivantes
-/// lui ressemble. Les repères ne comptent pas comme des commandes.
+/// lui ressemble et réussit (code 0). Les repères ne comptent pas comme des
+/// commandes. Une ressemblance où seuls des chiffres changent (`app1` puis
+/// `app2`, une autre adresse) vise une autre cible : ce n'est pas une faute
+/// de frappe corrigée, l'échec reste un problème.
 fn est_reprise(suite: &[&Etape], i: usize) -> bool {
     let Some(cmd) = suite[i].commande.as_deref() else {
         return false;
@@ -205,15 +208,35 @@ fn est_reprise(suite: &[&Etape], i: usize) -> bool {
     suite[i + 1..]
         .iter()
         .filter(|s| s.machine == suite[i].machine)
-        .filter_map(|s| s.commande.as_deref())
+        .filter(|s| s.commande.is_some())
         .take(FENETRE_REPRISE)
+        .filter(|s| s.code == Some(0))
+        .filter_map(|s| s.commande.as_deref())
         .any(|suivante| {
-            distance_bornee(cmd, suivante, DISTANCE_MAX) <= DISTANCE_MAX
+            (distance_bornee(cmd, suivante, DISTANCE_MAX) <= DISTANCE_MAX
+                && !autre_cible(cmd, suivante))
                 || (est_127 && {
                     let a = programme(cmd);
                     !a.is_empty() && a == programme(suivante)
                 })
         })
+}
+
+/// Les deux commandes ne diffèrent-elles que par des chiffres (le reste
+/// identique avant et après) ?
+fn autre_cible(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let debut = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let reste = a.len().min(b.len()) - debut;
+    let fin = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(reste)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (ma, mb) = (&a[debut..a.len() - fin], &b[debut..b.len() - fin]);
+    !ma.is_empty() && !mb.is_empty() && ma.iter().chain(mb).all(char::is_ascii_digit)
 }
 
 fn est_consultation(e: &Etape) -> bool {
@@ -228,6 +251,12 @@ fn est_consultation(e: &Etape) -> bool {
     CONSULTATION.contains(&programme(cmd).as_str())
 }
 
+/// Marque en tête de la mention des lignes omises : un caractère de contrôle,
+/// qu'aucune ligne de sortie rendue ne porte (le modèle les retire). Le rendu
+/// ne reconnaît que la mention qui la porte : une sortie qui en imite le
+/// texte reste une sortie.
+pub(super) const MARQUE_OMISES: char = '\u{1}';
+
 /// Copie l'étape avec la sortie tronquée à `limite` lignes ; `mention`
 /// garde le début et ajoute « … N lignes omises » à la fin ; sinon garde la
 /// fin, la mention en tête.
@@ -239,7 +268,8 @@ fn tronquee(e: &Etape, limite: usize, mention: bool) -> Etape {
         let styles = c.couleurs.len() == c.sortie.len();
         if mention {
             c.sortie.truncate(limite);
-            c.sortie.push(format!("… {omises} lignes omises"));
+            c.sortie
+                .push(format!("{MARQUE_OMISES}… {omises} lignes omises"));
             if styles {
                 c.couleurs.truncate(limite);
                 c.couleurs.push(Vec::new());
@@ -247,7 +277,8 @@ fn tronquee(e: &Etape, limite: usize, mention: bool) -> Etape {
         } else {
             // Problème : l'erreur est le plus souvent en fin de sortie.
             c.sortie.drain(..omises);
-            c.sortie.insert(0, format!("… {omises} lignes omises"));
+            c.sortie
+                .insert(0, format!("{MARQUE_OMISES}… {omises} lignes omises"));
             if styles {
                 c.couleurs.drain(..omises);
                 c.couleurs.insert(0, Vec::new());

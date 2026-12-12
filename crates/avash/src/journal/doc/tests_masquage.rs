@@ -1224,7 +1224,14 @@ fn la_poursuite_se_decide_par_la_position_du_guillemet() {
 #[test]
 #[ignore = "banc : à lancer en release"]
 fn banc_ligne_enorme() {
-    for motif in ["x b ", "ab=c ", "mysql -p ", "'a' \"b\" ", "can't "] {
+    for motif in [
+        "x b ",
+        "ab=c ",
+        "mysql -p ",
+        "'a' \"b\" ",
+        "can't ",
+        "\"k\":1,",
+    ] {
         let ligne = motif.repeat(48 * 1024 / motif.len());
         let t = std::time::Instant::now();
         let s = masquer_sortie(&lignes(&[&ligne]));
@@ -1285,4 +1292,29 @@ fn une_apostrophe_echappee_ne_ferme_pas_une_valeur_entre_apostrophes() {
     let s = un("password: 'a' 'b'");
     assert!(s.starts_with(&format!("password: '{MASQUE}'")), "{s:?}");
     assert_eq!(un("x: 'a' 'b'"), "x: 'a' 'b'");
+}
+
+/// Une ligne de JSON compact (un `:` tous les six octets) que le serveur
+/// distant choisit : le masquage reste linéaire. Quatre fois plus long, au
+/// plus quatre fois plus lent, à la marge près (quadratique, ce serait seize).
+#[test]
+fn une_ligne_de_json_compact_se_masque_en_temps_lineaire() {
+    let duree = |octets: usize| {
+        let ligne = "\"k\":1,".repeat(octets / 6);
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let s = masquer_sortie(&lignes(&[&ligne]));
+                assert_eq!(s.len(), 1);
+                t.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let court = duree(32 * 1024);
+    let long = duree(128 * 1024);
+    assert!(
+        long < court * 10 + std::time::Duration::from_millis(50),
+        "32 Kio : {court:?}, 128 Kio : {long:?}"
+    );
 }

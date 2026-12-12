@@ -1091,7 +1091,13 @@ après la fin de la commande, puis annonce qu'il la lance. L'écho brut que le
 terminal distant écrit pendant la frappe ne compte pas : la réponse tapée avec
 écho à la question d'un programme n'est pas une commande. Ce qui n'a pas été
 repris est oublié au lancement suivant, à Ctrl+C, à l'entrée en plein écran,
-et au plus tard 1,5 s après la fin de la commande. Limite assumée : pendant
+et au plus tard 1,5 s après la fin de la commande. Une ligne validée avant
+que l'écho de la précédente ne soit revenu (liaison lente, `make` Entrée puis
+une seconde ligne et Entrée) suit la même règle : elle attend le lancement de
+la précédente, puis n'est notée que si le shell la réaffiche à son invite et
+la lance. Une telle ligne faite de touches d'édition (rappel de l'historique
+par les flèches) ne se déduit pas des frappes : elle n'est pas notée, et le
+document de session la compte parmi les commandes lancées sans relevé. Limite assumée : pendant
 qu'une commande tourne, un mot de passe tapé pour elle reste dans la mémoire
 de la page jusque-là (il y passe déjà frappe par frappe, et le journal de
 session l'enregistre chiffré) ; il n'est jamais écrit au journal des
@@ -1102,11 +1108,16 @@ qui met à l'écran ce qu'on a tapé.
 
 **Les secrets écrits dans la commande elle-même** sont masqués avant
 l'écriture, par le cœur : `NOM=valeur` quand le nom désigne un secret
-(`PGPASSWORD`, `GITHUB_TOKEN`…), les options `--password=…`, `--token …` et
-apparentées, `-pSECRET` des clients MySQL, `sshpass -p`, `curl -u
+(`PGPASSWORD`, `GITHUB_TOKEN`…), où que l'affectation soit dans le mot
+(`--set auth.postgresPassword=…`, `--from-literal=password=…`,
+`-Ddb.password=…`, `--env=NOM=…`, `$env:NOM=…`, chaîne de connexion
+`"host=… password=…"`), les jetons au format connu (GitHub, GitLab, Vault,
+AWS, Slack…) où qu'ils soient, les options `--password=…`, `--token …` et
+apparentées, `-pSECRET` des outils MySQL et MariaDB (`mariadb-check`,
+`mysqlbinlog`…, noms en `.exe` et chemins Windows compris), `sshpass -p`, `curl -u
 utilisateur:motdepasse`, `-U` et `--proxy-user` (formes collées et groupées
 comprises : `-pSECRET`, `-vpSECRET`, `-su u:p`), les en-têtes `Authorization:`,
-`PRIVATE-TOKEN:`, `Cookie:`, le mot de passe d'une URL
+`PRIVATE-TOKEN:`, `X-Vault-Token:`, `Cookie:`, le mot de passe d'une URL
 `schéma://utilisateur:motdepasse@hôte`, celui de `docker login -p`,
 `redis-cli -a` et `htpasswd -b` (pris par rang : fichier, utilisateur, mot de
 passe, ou utilisateur et mot de passe avec `-n` ; redirections et leur cible
@@ -1205,7 +1216,11 @@ lots déchiffrés et événements sont effacés à leur libération (`Zeroizing`
 Elles naissent au premier lancement et vivent dans
 le **trousseau du système** (compte `journal-keyring` du service `avash`),
 qui garde le jeu de clés en JSON : le trousseau est le coffre, et sa
-protection est celle de votre session ouverte. « Renouveler la clé » (après
+protection est celle de votre session ouverte. Au-delà d'une dizaine de clés,
+le JSON est coupé en parties de 1 000 caractères au plus, chacune sous son
+entrée (`journal-keyring.<génération>.<n>`), que l'entrée principale nomme :
+le Gestionnaire d'identification de Windows refuse un secret de plus de
+1 280 caractères. « Renouveler la clé » (après
 une fuite) en crée une courante neuve et garde les anciennes pour relire.
 « Exporter la clé » écrit le jeu chiffré par une phrase de passe d'au moins
 12 caractères (format `AVK1` : Argon2id à 64 Mio, 3 passes, puis
@@ -1225,8 +1240,14 @@ Paramètres › Journal des sessions, et la première session enregistrée le
 rappelle par un avis. Aux lancements suivants, Avash demande la phrase de
 `keys.avk` à l'ouverture. Un jeu né sous phrase
 pendant une panne du trousseau se fusionne au retour de celui-ci
-(« Récupérer les sessions sous phrase de passe »), puis `keys.avk` est
-retiré. Sans phrase, définie ou saisie, les sessions s'enregistrent sous une
+(« Récupérer les sessions sous phrase de passe ») ; de même, la phrase
+saisie pour ouvrir `keys.avk` quand le trousseau répond mais est vide fait
+passer le jeu dans le trousseau. Dans les deux cas, `keys.avk` devient
+`keys.avk.fusionne`, toujours chiffré par sa phrase, et n'est retiré qu'au
+premier lancement où le trousseau a tenu le jeu trente jours : un trousseau
+qui rend le jeu aussitôt mais l'oublie à la déconnexion (collection de
+session) ne coûte pas les clés, la copie reprend son nom et le jeu se
+rouvre par la phrase. Sans phrase, définie ou saisie, les sessions s'enregistrent sous une
 **clé éphémère**, chiffrées, mais illisibles dès la fermeture d'Avash, dans
 un répertoire à part (`<config>/avash/journal-ephemere/`), et l'onglet le
 signale. **Le mode éphémère n'a ni index, ni intégrité au-delà de chaque
@@ -1499,7 +1520,9 @@ complet et ne sort que chiffré. Les bureaux RDP et VNC n'y entrent pas encore.
   qui la précède), sa sortie entière (tronquée à 20 lignes si « Sorties
   complètes » est décochée), le répertoire annoncé par le serveur. Le
   nettoyage, coupé par défaut pour la procédure, retire les fautes de frappe
-  suivies de leur correction et les doublons, et met dans « Problèmes
+  suivies de leur correction réussie (une commande voisine où seuls des
+  chiffres changent, `app1` puis `app2`, vise une autre cible : l'échec
+  reste) et les doublons, et met dans « Problèmes
   rencontrés » une commande en échec sans reprise ; coupé, tout reste à sa
   place, dans l'ordre. En option, la **procédure réutilisable**
   remplace les hôtes, alias, adresses IP et utilisateurs par `<SERVER_1>`,
@@ -1555,8 +1578,9 @@ gardant que le début et la fin restés identiques : un masque `••••` ou
 marque `<SERVER_1>` n'a jamais de style et n'est jamais coupé par un
 changement de couleur. Un style ne porte qu'une couleur calculée par Avash
 (`#rrggbb`) et un gras, jamais du texte du serveur. Le texte est échappé (`&`,
-`<`, `>`, `"`, `'`), un caractère de contrôle n'y passe pas (cible cargo-fuzz
-`journal_couleurs`), et un bloc `<pre>` ne se ferme qu'à une ligne `</pre>`,
+`<`, `>`, `"`, `'`), ni un caractère de contrôle, ni un contrôle bidirectionnel
+(U+202A à U+202E, U+2066 à U+2069…), ni un non-caractère n'y passent (cible
+cargo-fuzz `journal_couleurs`), et un bloc `<pre>` ne se ferme qu'à une ligne `</pre>`,
 qu'une sortie échappée ne peut pas écrire. GitHub retire les attributs
 `style` : la sortie y reste lisible, sans couleurs. L'audit n'a pas de
 couleurs.
@@ -1581,6 +1605,17 @@ passe**, fermé par défaut (chaque étape retirée est comptée dans l'en-tête
   le retour à la ligne du terminal. Le titre d'un repère et le répertoire
   passent par les deux masques ; un repère dont le titre montre un secret
   garde sa place, titre remplacé par « titre masqué ».
+- ce que montre une ligne tapée précédée d'une espace (son écho, sa sortie,
+  jusqu'à la commande notée suivante) : elle n'est la sortie d'aucune
+  étape, ni dans l'audit. Sans les marqueurs OSC 133, la sortie de l'étape
+  d'avant s'arrête à la première frappe de cette ligne, même tapée
+  en avance pendant que la commande tournait (la suite de cette sortie
+  manque alors) ; avec eux, son lancement n'est donné à aucune commande,
+  et son écho, écrit par le terminal distant au milieu d'une sortie, en est
+  retiré quand il occupe sa propre ligne. Un texte collé dont une ligne
+  commence par un blanc (contenu en retrait collé dans un here-doc) est
+  traité de même. L'export asciicast d'une session, lui, rejoue l'écran
+  tel qu'il a été : il la montre.
 
 #### Le masquage est une heuristique, et il a des limites
 

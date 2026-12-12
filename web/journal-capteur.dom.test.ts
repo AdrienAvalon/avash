@@ -3,9 +3,9 @@
 // ligne à l'écran sur un vrai xterm, sans l'afficher. Le test joue les deux
 // côtés : `taper` est ce que l'utilisateur envoie, `afficher` ce que le
 // serveur renvoie (écho, invite, sortie).
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Terminal } from "@xterm/xterm";
-import { CapteurCommandes, estReponseTerminal, tapeSimple } from "./journal-capteur";
+import { ATTENTE_ECHO_MS, CapteurCommandes, estReponseTerminal, tapeSimple } from "./journal-capteur";
 
 let term: Terminal;
 let capteur: CapteurCommandes;
@@ -14,7 +14,17 @@ let repertoires: (string | null)[];
 let codes: number[];
 let actif: boolean;
 
-const afficher = (texte: string) => new Promise<void>((r) => term.write(texte, r));
+/** Ce que le serveur renvoie, écrit dans le terminal. Sous les minuteurs
+ *  simulés, xterm n'écrit qu'au minuteur suivant : on le fait avancer. */
+async function afficher(texte: string) {
+  const ecrit = new Promise<void>((r) => term.write(texte, r));
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+  await ecrit;
+}
+/** Laisse passer le délai d'écho du capteur, sans l'attendre réellement. */
+async function apresLeDelaiDEcho() {
+  await vi.advanceTimersByTimeAsync(ATTENTE_ECHO_MS + 1);
+}
 const taper = (data: string) => capteur.frappe(data);
 /** Une frappe que le serveur renvoie en écho, comme le fait un shell. */
 async function taperAvecEcho(texte: string) {
@@ -38,6 +48,7 @@ beforeEach(() => monter());
 afterEach(() => {
   capteur.dispose();
   term.dispose();
+  vi.useRealTimers();
 });
 
 describe("journal des commandes : ce qui est noté", () => {
@@ -517,11 +528,12 @@ describe("journal des commandes : commandes tapées en avance (OSC 133)", () => 
   it("un secret tapé sans écho n'est pas noté quand le serveur l'affiche plus tard avec un C", async () => {
     // Passé le délai d'écho après la fin de la commande, ce qui a été tapé
     // pour elle est oublié : un serveur ne le fait plus noter en l'affichant.
+    vi.useFakeTimers();
     await lancer("./coffre.sh");
     for (const c of "hunter2") taper(c);
     taper("\r");
     await afficher(`\r\n${INVITE}`);
-    await new Promise((r) => setTimeout(r, 1600));
+    await apresLeDelaiDEcho();
     await afficher(`hunter2\r\n${OSC("C")}x\r\n${INVITE}`);
     expect(notees).toEqual(["./coffre.sh"]);
   });
@@ -658,12 +670,13 @@ describe("journal des commandes : les repères OSC 133 sont rendus", () => {
   });
 
   it("libérer le capteur rend ses repères et arrête son minuteur", async () => {
+    vi.useFakeTimers();
     await afficher(`${OSC("A")}$ ${OSC("B")}`);
     await taperAvecEcho("echo");
     taper("\r"); // écho de fin de ligne jamais revenu : la lecture attend
     capteur.dispose();
     expect(reperesVivants()).toBe(0);
-    await new Promise((r) => setTimeout(r, 1600));
+    await apresLeDelaiDEcho();
     expect(notees).toEqual([]);
   });
 });
@@ -725,5 +738,59 @@ describe("journal de session : répertoire courant (OSC 7)", () => {
     await afficher(`${OSC7("file:///var/log")}$ `);
     await passerCommande("ls");
     expect(repertoires).toEqual(["/var/log"]);
+  });
+});
+
+describe("journal des commandes : seconde ligne validée avant le C de la première (OSC 133)", () => {
+  // Liaison lente : `make` Entrée, puis une seconde ligne et Entrée, avant
+  // que l'écho du premier ne revienne. Le shell lance le premier, finit,
+  // réaffiche la seconde ligne à son invite, puis la lance. Une commande
+  // passée avant installe les marqueurs.
+  const INVITE = `${OSC("A")}ada:~$ ${OSC("B")}`;
+  async function premiere() {
+    await afficher(INVITE);
+    await taperAvecEcho("true");
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}${OSC("D;0")}${INVITE}`);
+  }
+
+  it("deux fois la même commande donne deux commandes, chacune avec son code", async () => {
+    await premiere();
+    for (const c of "make\rmake\r") taper(c);
+    await afficher(`make\r\n${OSC("C")}erreur\r\n${OSC("D;2")}${INVITE}make\r\n${OSC("C")}fait\r\n${OSC("D;0")}${INVITE}`);
+    expect(notees).toEqual(["true", "make", "make"]);
+    expect(codes).toEqual([0, 2, 0]);
+  });
+
+  it("une seconde commande différente est notée avec son code", async () => {
+    await premiere();
+    for (const c of "make\rmake test\r") taper(c);
+    await afficher(`make\r\n${OSC("C")}erreur\r\n${OSC("D;2")}${INVITE}make test\r\n${OSC("C")}fait\r\n${OSC("D;0")}${INVITE}`);
+    expect(notees).toEqual(["true", "make", "make test"]);
+    expect(codes).toEqual([0, 2, 0]);
+  });
+
+  it("l'écho de la première revenu entre les deux Entrées ne change rien", async () => {
+    await premiere();
+    for (const c of "make") taper(c);
+    taper("\r");
+    await afficher("make");
+    for (const c of "make test") taper(c);
+    taper("\r");
+    await afficher(`\r\n${OSC("C")}erreur\r\n${OSC("D;2")}${INVITE}make test\r\n${OSC("C")}fait\r\n${OSC("D;0")}${INVITE}`);
+    expect(notees).toEqual(["true", "make", "make test"]);
+    expect(codes).toEqual([0, 2, 0]);
+  });
+
+  it("une seconde ligne rappelée de l'historique n'est notée ni de travers ni avec un autre code", async () => {
+    await premiere();
+    for (const c of "make\r") taper(c);
+    taper("\x1b[A");
+    taper("\r");
+    await afficher(`make\r\n${OSC("C")}erreur\r\n${OSC("D;2")}${INVITE}make\r\n${OSC("C")}fait\r\n${OSC("D;0")}${INVITE}`);
+    expect(notees.slice(0, 2)).toEqual(["true", "make"]);
+    expect(notees.slice(2).every((n) => n === "make")).toBe(true);
+    expect(codes.slice(0, 2)).toEqual([0, 2]);
+    expect(codes.length).toBe(notees.length);
   });
 });

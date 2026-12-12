@@ -1111,6 +1111,7 @@ fn ordre_des_machines(sessions: &[Session<'_>], vues: &[Vue]) -> Vec<String> {
 
 fn lignes_omises(ligne: &str) -> Option<usize> {
     ligne
+        .strip_prefix(super::nettoyage::MARQUE_OMISES)?
         .strip_prefix(OMISES_AVANT)?
         .strip_suffix(OMISES_APRES)?
         .parse()

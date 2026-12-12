@@ -96,3 +96,21 @@ fn realigner_garde_les_bords_et_ne_colore_jamais_un_masque() {
     let s = realigner("srv-web>", &[ROUGE; 8], "<SERVER_1>");
     assert!(s.iter().all(|x| *x == Style::default()), "{s:?}");
 }
+
+/// Les contrôles bidirectionnels (U+202E, U+2066 à U+2069) d'une sortie
+/// colorée ne passent pas dans un bloc `<pre>` : le texte s'afficherait
+/// retourné dans un document fait pour être relu et rejoué.
+#[test]
+fn un_controle_bidirectionnel_ne_passe_pas_dans_un_bloc_pre() {
+    for bidi in [
+        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200F}',
+    ] {
+        let html = ligne_html(&format!("ok{bidi}x"), &[ROUGE, ROUGE, ROUGE, ROUGE]);
+        assert!(!html.contains(bidi), "{bidi:?} : {html}");
+        let (_, html) = sortie_html(&format!("\x1b[31mok{bidi}x\x1b[0m\r\n"));
+        assert!(
+            html.iter().all(|h| !h.contains(bidi)),
+            "{bidi:?} : {html:?}"
+        );
+    }
+}

@@ -730,3 +730,34 @@ fn un_lot_brut_fabrique_pour_le_fuzzing_se_relit_par_le_lecteur_de_lots() {
     assert_eq!(r.etat, Etat::Alteree("lot 1 : événement illisible".into()));
     assert_eq!(r.evenements.len(), 1);
 }
+
+/// La longueur d'un lot est en clair, non authentifiée : une longueur
+/// démesurée devant un fichier creux (qui ne coûte rien sur le disque) ne
+/// doit pas faire lire des gigaoctets avant l'authentification. Aucun
+/// écrivain ne fait un lot plus gros qu'un événement de 16 Mio.
+#[test]
+fn une_longueur_de_lot_demesuree_est_alteree_sans_etre_lue() {
+    let (octets, cle) = session(&trois_lots());
+    let bornes = lots(&octets);
+    let mut piege = octets[..bornes[0].end].to_vec();
+    piege.extend_from_slice(&u32::MAX.to_le_bytes());
+    let dossier = bac();
+    let chemin = dossier
+        .path()
+        .join(format!("20300314-143012-{}.avj", id_de_l_entete(&octets)));
+    std::fs::write(&chemin, &piege).unwrap();
+    // 64 Mio de zéros, creux : la lecture d'avant les lisait tous.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&chemin)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let relu = relire(&chemin, &[cle]).unwrap();
+    assert!(
+        matches!(&relu.etat, Etat::Alteree(m) if m.contains("longueur")),
+        "{:?}",
+        relu.etat
+    );
+    assert_eq!(relu.evenements, tous(&trois_lots()[..1]));
+}

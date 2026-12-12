@@ -14,8 +14,11 @@
 //!   Avec un seul verrou, une frappe attendrait le chiffrement et le
 //!   `write(2)` d'un vidage (jusqu'à 64 Mio après une panne de disque) ou
 //!   d'un scellement. Tout ce qui attend le disque ou le
-//!   trousseau en dehors du vidage (création du fichier, index,
-//!   synchronisation, purge, clôture) tourne hors des fils asynchrones.
+//!   trousseau (vidage, création du fichier, index, synchronisation, purge,
+//!   clôture) tourne hors des fils asynchrones : le relais de sortie ne fait
+//!   que lancer le vidage sur un fil bloquant ([`vider`]), un seul à la fois
+//!   par onglet, et un disque qui ne répond plus n'arrête ni le relais ni
+//!   les frappes.
 //! - **Un échec du journal n'empêche rien.** [`ouvrir_journal`] ne rend jamais
 //!   d'erreur et n'attend les clés que [`ATTENTE_GENERATION`] : faute de
 //!   journal, l'onglet reçoit un `journal-etat` « alerte » et la session
@@ -234,6 +237,8 @@ pub struct JournalVivant {
     depart: Instant,
     /// L'écrivain, derrière le verrou du disque.
     disque: Arc<Mutex<Disque>>,
+    /// Un vidage lancé par le relais tourne (voir [`vider`]).
+    vidage_en_cours: Arc<std::sync::atomic::AtomicBool>,
     /// Session sous la clé éphémère, hors de l'index persistant. Retenu par
     /// la session elle-même : après la bascule vers la phrase de passe (voir
     /// `cles_a_chaud`), le fil tient un index durable, et une session née
@@ -272,6 +277,7 @@ impl JournalVivant {
             // du fichier rend la main.
             depart: ecrivain.depart(),
             ephemere: false,
+            vidage_en_cours: Arc::default(),
             disque: Arc::new(Mutex::new(Disque {
                 ecrivain: Some(ecrivain),
                 reste: VecDeque::new(),
@@ -693,13 +699,61 @@ fn sceau_du(d: &Disque) -> Option<Sceau> {
     d.ecrivain.as_ref().map(Ecrivain::sceau)
 }
 
-/// Chiffre et écrit ce qui attend, au rythme des messages du terminal (même
-/// point que le vidage de l'enregistreur). Une écriture refusée
-/// passe l'onglet en alerte ; la première qui réussit ensuite l'en sort.
-pub(crate) fn vider<R: Runtime>(app: &AppHandle<R>, journal: &JournalOnglet) {
+/// Chiffre et écrit ce qui attend, sur le fil appelant (bloquant). Une
+/// écriture refusée passe l'onglet en alerte ; la première qui réussit
+/// ensuite l'en sort.
+pub(crate) fn vider_maintenant<R: Runtime>(app: &AppHandle<R>, journal: &JournalOnglet) {
     if let Some((Some((onglet, etat, detail)), ())) = vider_le_disque(journal, |_| ()) {
         signaler(app, onglet, etat, detail);
     }
+}
+
+/// Remet le drapeau d'un vidage à faux, même si le vidage panique.
+struct FinDeVidage(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for FinDeVidage {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Le vidage au rythme des messages du terminal (même point que le vidage de
+/// l'enregistreur), appelé par le relais de sortie depuis un fil asynchrone :
+/// il ne fait que lancer [`vider_maintenant`] sur un fil bloquant, sans
+/// attendre. Un seul vidage par onglet à la fois : tant qu'il tourne (disque
+/// lent ou qui ne répond plus), les messages suivants ne lancent rien, la
+/// file attend sous ses plafonds, et le vidage en cours la reprend avant de
+/// finir.
+pub(crate) fn vider<R: Runtime>(app: &AppHandle<R>, journal: &JournalOnglet) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(drapeau) = journal.verrou().as_ref().map(|v| v.vidage_en_cours.clone()) else {
+        return;
+    };
+    if drapeau.swap(true, SeqCst) {
+        return;
+    }
+    let (app, journal) = (app.clone(), journal.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut fin = FinDeVidage(drapeau);
+        loop {
+            vider_maintenant(&app, &journal);
+            drop(fin);
+            // Ce qui est arrivé pendant l'écriture, sans autre message du
+            // terminal pour le vider : repris ici, sauf si un autre vidage
+            // vient de partir.
+            let reste = journal
+                .verrou()
+                .as_ref()
+                .is_some_and(|v| !v.attente.is_empty());
+            let Some(d) = journal.verrou().as_ref().map(|v| v.vidage_en_cours.clone()) else {
+                return;
+            };
+            if !reste || d.swap(true, SeqCst) {
+                return;
+            }
+            fin = FinDeVidage(d);
+        }
+    });
 }
 
 /// Ce que dit un export demandé sur un onglet qui n'enregistre pas (journal
@@ -1413,6 +1467,44 @@ fn initialiser(dir: &Path) -> (Generation, Option<Index>, Cles) {
     }
 }
 
+/// Une seconde instance retente le verrou de l'index à chaque scellement :
+/// lancée pendant que la première finissait de s'arrêter, elle
+/// n'enregistrerait sinon rien de tout son lancement. Le jeu est relu
+/// d'abord, l'autre instance a pu le renouveler. Les onglets déjà ouverts
+/// restent sans journal ; les sessions ouvertes ensuite sont enregistrées.
+fn reprendre_le_verrou(
+    dir: &Path,
+    cles: &mut Cles,
+    index: &mut Option<Index>,
+    tx_gen: &tokio::sync::watch::Sender<Option<Arc<Generation>>>,
+) {
+    let jeu = match cles.provenance {
+        Provenance::Trousseau => match cles::charger_ou_creer(dir) {
+            Ok(c) if c.provenance == Provenance::Trousseau => c.jeu,
+            _ => return,
+        },
+        Provenance::PhraseDePasse => {
+            let Some(phrase) = cles.phrase.as_ref() else {
+                return;
+            };
+            match cles::ouvrir_par_phrase(dir, phrase) {
+                Ok(jeu) => jeu,
+                Err(_) => return,
+            }
+        }
+        Provenance::Ephemere => return,
+    };
+    let (generation, nouvel_index) = persistante(dir, &jeu, cles.provenance);
+    if generation.ecriture.is_none() {
+        return;
+    }
+    tracing::info!("journal : l'autre instance est partie, ce lancement enregistre");
+    *index = nouvel_index;
+    cles.jeu = jeu;
+    cles.seconde_instance = false;
+    tx_gen.send_replace(Some(Arc::new(generation)));
+}
+
 /// Ouvre l'index persistant sous `jeu` : la génération qui en découle (au
 /// lancement, ou à chaud quand la phrase de passe est posée), et l'index.
 fn persistante(dir: &Path, jeu: &JeuDeCles, provenance: Provenance) -> (Generation, Option<Index>) {
@@ -1542,6 +1634,9 @@ fn travailler<R: Runtime>(
         let maintenant = Instant::now();
         if maintenant >= prochain_sceau {
             sceller(app, &mut suivies, index.as_mut());
+            if cles.seconde_instance {
+                reprendre_le_verrou(dir, &mut cles, &mut index, tx_gen);
+            }
             prochain_sceau = maintenant + periodes.sceau;
         }
         if maintenant >= prochaine_purge {

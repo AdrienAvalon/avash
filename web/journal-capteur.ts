@@ -30,7 +30,7 @@
 import type { IMarker, Terminal } from "@xterm/xterm";
 
 /** Au-delà, la ligne est lue telle qu'elle est, écho complet ou non. */
-const ATTENTE_ECHO_MS = 1500;
+export const ATTENTE_ECHO_MS = 1500;
 
 /** Au plus, les lignes tapées pendant qu'une commande tourne et gardées pour
  *  le cas où le shell les reprendrait (voir `fileAvance`) : les dernières,
@@ -199,6 +199,20 @@ export class CapteurCommandes {
    *  jamais noté, et la file est vidée dès que le shell a repris la main
    *  (`ATTENTE_ECHO_MS` après la fin de la commande, ou au `C` suivant). */
   private fileAvance: (string | null)[] = [];
+  /** Avec les marqueurs OSC 133, les lignes validées alors que la précédente
+   *  attendait encore son écho ou que d'autres attendaient déjà ici (liaison
+   *  lente : `make` Entrée, puis une seconde ligne et Entrée avant que
+   *  l'écho ne revienne). Le shell ne les lira qu'après la précédente : les
+   *  lire à l'écran maintenant noterait autre chose (son écho à elle). Au `C`
+   *  de la précédente, elles rejoignent `fileAvance`, et chacune est notée
+   *  comme une ligne tapée en avance, si le shell la réaffiche à son invite
+   *  puis la lance. */
+  private fileApres: (string | null)[] = [];
+  /** La ligne absolue du curseur à la dernière Entrée d'une ligne non vide,
+   *  jusqu'au `C` ou à l'invite suivante : tant que le curseur ne l'a pas
+   *  quittée, l'écho de cette Entrée n'est pas revenu, et une nouvelle Entrée
+   *  valide une ligne qui partira derrière elle (`fileApres`). */
+  private yValidee: number | null = null;
   /** Où était le curseur à la fin de la commande, quand des lignes tapées en
    *  avance attendent : elles ne sont cherchées qu'à partir de là. Plus haut,
    *  il y a leur écho brut (le terminal distant l'écrit pendant que la
@@ -295,6 +309,8 @@ export class CapteurCommandes {
     if (data === "\x03" || data === "\x04") {
       this.compter("abandon");
       this.oublierLigne();
+      this.yValidee = null;
+      this.fileApres = [];
       // Les lignes déjà lues d'une commande de plusieurs lignes partent avec
       // elle : Ctrl+C à l'invite de suite abandonne le tout.
       this.suite = [];
@@ -312,6 +328,17 @@ export class CapteurCommandes {
     }
     // Entrée : la ligne sera lue quand l'écho sera revenu.
     this.compter("entrees");
+    const derriere = this.fileApres.length > 0
+      || (this.yValidee !== null && this.ligneDuCurseur() <= this.finDuGroupe(this.yValidee));
+    if (this.oscComplet && !this.enCommande && derriere) {
+      // La ligne d'avant n'est pas encore partie : celle-ci la suivra.
+      const ligne = tapeSimple(this.tape + data.slice(0, entree));
+      this.fileApres.push(ligne !== null && ligne.length <= AVANCE_LONGUEUR_MAX ? ligne : null);
+      if (this.fileApres.length > AVANCE_MAX) this.fileApres.shift();
+      this.compter("validee-derriere");
+      this.oublierLigne();
+      return;
+    }
     if (this.attente) this.verifierAttente(true);
     const depart = this.invite ?? this.debut;
     // Le repère qui ne sert pas de départ est rendu : voir `liberer`.
@@ -339,6 +366,7 @@ export class CapteurCommandes {
     }
     const finale = this.term.registerMarker(0);
     const yFinale = this.ligneDuCurseur();
+    this.yValidee = simple !== null && simple.trim() === "" ? null : yFinale;
     this.attente = {
       depart,
       finale,
@@ -383,6 +411,7 @@ export class CapteurCommandes {
 
   private oublierFileAvance(): void {
     this.fileAvance = [];
+    this.fileApres = [];
     liberer(this.finCommande);
     this.finCommande = null;
     if (this.minuteurAvance !== null) clearTimeout(this.minuteurAvance);
@@ -481,6 +510,9 @@ export class CapteurCommandes {
     // La commande écartée finit à une invite ou à une fin (après la lecture
     // de sa dernière ligne, juste au-dessus), ou à son lancement (plus bas).
     if (genre === "A" || genre === "D") this.ligneEcartee = false;
+    // La ligne validée part (`C`) ou le shell rend la main : une Entrée
+    // suivante ne valide plus une ligne qui attend derrière elle.
+    if (genre !== "D") this.yValidee = null;
     if (genre === "D" && !this.enCommande && this.suite.length > 0) {
       // Une fin sans `C` après des lignes lues : erreur de syntaxe (la
       // commande ne part pas), ou bash qui redessine son invite (PS1 porte
@@ -520,8 +552,13 @@ export class CapteurCommandes {
       this.finSansC = undefined;
       // Rien de lu à l'invite : c'est peut-être une ligne tapée en avance
       // qui part. Sinon la file n'a plus d'objet, le shell a lu autre chose.
+      // Les lignes validées derrière celle qui part l'attendent : elles
+      // deviennent des lignes tapées en avance pour la commande qui démarre.
+      const derriere = this.fileApres;
+      this.fileApres = [];
       if (this.suite.length === 0 && !this.ligneEcartee) this.noterEnAvance();
       else this.oublierFileAvance();
+      if (derriere.length > 0) this.fileAvance = [...this.fileAvance, ...derriere].slice(-AVANCE_MAX);
       this.ligneEcartee = false;
       this.noterSuite();
       liberer(this.invite);

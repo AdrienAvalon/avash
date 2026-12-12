@@ -631,9 +631,27 @@ fn la_purge_efface_les_jours_trop_vieux_et_rien_d_autre() {
         d.path().join("notes.txt").exists(),
         "un fichier posé à la main reste"
     );
-    // Une durée nulle vaut un jour : le jour en cours n'est jamais effacé.
-    purger_dans(d.path(), 0, maintenant).unwrap();
-    assert_eq!(lire_dans(d.path()).len(), 1);
+}
+
+/// La conservation se règle de 30 jours à 2 ans : une durée sous le plancher,
+/// venue d'une page fautive (`journal_purger(0)`), est refusée et n'efface
+/// rien, au lieu de tout effacer sauf le jour en cours.
+#[test]
+fn la_purge_refuse_une_duree_sous_le_plancher_documente() {
+    let d = bac();
+    let jour = 86_400;
+    let maintenant = 1_899_352_800; // 2030-03-10
+    for age in [0, 1, 29] {
+        noter_dans(d.path(), maintenant - age * jour, 1, "h", "a@h:22", "ls").unwrap();
+    }
+    for jours in [0, 1, 29] {
+        assert!(purger_dans(d.path(), jours, maintenant).is_err(), "{jours}");
+    }
+    assert_eq!(lire_dans(d.path()).len(), 3);
+    assert_eq!(
+        purger_dans(d.path(), RETENTION_MIN_JOURS, maintenant).unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -782,5 +800,84 @@ fn les_mots_de_ssh_hors_guillemets_se_relisent_comme_le_shell_distant() {
     assert_eq!(
         masquer_secrets("ssh h 'uptime; df -h' /srv"),
         "ssh h 'uptime; df -h' /srv"
+    );
+}
+
+/// `NOM=valeur` imbriqué dans un mot (clé à points, `--opt=NOM=valeur`,
+/// `-DNOM=valeur`, `$env:NOM=`, chaîne de connexion entre guillemets) : le
+/// nom désigne un secret, la valeur part.
+#[test]
+fn une_affectation_secrete_imbriquee_est_masquee() {
+    for commande in [
+        "helm install db chart --set auth.postgresPassword={F}",
+        "kubectl create secret generic db --from-literal=password={F}",
+        "psql \"host=db user=app password={F}\"",
+        "mvn -Ddb.password={F} package",
+        "docker run --env=MYSQL_ROOT_PASSWORD={F} mysql",
+        "$env:GITHUB_TOKEN=\"{F}\"",
+    ] {
+        let m = masquer_secrets(&avec(commande));
+        assert!(!m.contains(FAUX), "{commande} : {m}");
+        assert!(m.contains(MASQUE), "{commande} : {m}");
+    }
+    // Ce qui précède et ce qui suit reste lisible.
+    assert_eq!(
+        masquer_secrets(&avec("psql \"host=db user=app password={F} port=5432\"")),
+        "psql \"host=db user=app password=•••• port=5432\""
+    );
+    assert_eq!(
+        masquer_secrets(&avec(
+            "kubectl create secret generic db --from-literal=password={F}"
+        )),
+        "kubectl create secret generic db --from-literal=password=••••"
+    );
+    // Un nom ordinaire ne masque rien.
+    assert_eq!(
+        masquer_secrets("helm install db chart --set image.tag=1.2"),
+        "helm install db chart --set image.tag=1.2"
+    );
+}
+
+/// Un jeton au format connu écrit dans une commande (nom d'utilisateur d'une
+/// URL, argument nu, en-tête de Vault) ne reste pas en clair, comme dans une
+/// sortie.
+#[test]
+fn un_jeton_nu_dans_une_commande_est_masque() {
+    let github = format!("ghp_{}", "Zq9".repeat(12));
+    let vault = format!("hvs.{}", "CAESIJ".repeat(5));
+    for commande in [
+        format!("git clone https://{github}@github.com/org/depot.git"),
+        format!("vault login {vault}"),
+        format!("curl -H \"X-Vault-Token: {vault}\" https://vault.invalid/v1/x"),
+    ] {
+        let m = masquer_secrets(&commande);
+        assert!(!m.contains(&github) && !m.contains(&vault), "{m}");
+        assert!(m.contains(MASQUE), "{m}");
+    }
+}
+
+/// Les outils `mariadb-*` et les programmes nommés avec `.exe` (PowerShell,
+/// cmd) ou par un chemin Windows sont reconnus.
+#[test]
+fn les_clients_mariadb_et_les_noms_en_exe_sont_reconnus() {
+    for commande in [
+        "mariadb-check -uroot -p{F} --all-databases",
+        "mariadb-import -p{F} base f.sql",
+        "mariadb-show -p{F}",
+        "mysqlbinlog -p{F} binlog.000001",
+        "mysqlpump -p{F} base",
+        "mysql.exe -u root -p{F}",
+        "C:\\mysql\\bin\\mysqldump.exe -p{F} base",
+    ] {
+        let m = masquer_secrets(&avec(commande));
+        assert!(!m.contains(FAUX), "{commande} : {m}");
+    }
+    let m = masquer_secrets(&format!(
+        "curl.exe -u {} https://example.org",
+        paire("bob", FAUX)
+    ));
+    assert_eq!(
+        m,
+        format!("curl.exe -u {} https://example.org", paire("bob", MASQUE))
     );
 }

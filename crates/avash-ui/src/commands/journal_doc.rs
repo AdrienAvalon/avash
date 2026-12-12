@@ -57,6 +57,10 @@ pub const RELECTURE_PERIMEE: &str =
     "les sessions ont changé depuis la relecture : relisez-les de nouveau";
 /// Une période qui finit avant de commencer.
 pub const PERIODE_INVERSEE: &str = "la période se termine avant de commencer";
+
+/// Une borne de la période au-delà de ce que l'horloge du système représente
+/// (sous Windows, `SystemTime` s'arrête bien avant `u64::MAX` millisecondes).
+pub const PERIODE_HORS_BORNES: &str = "la période sort des dates que le système sait représenter";
 /// L'aperçu de l'audit, demandé par la page.
 pub const APERCU_AUDIT: &str =
     "l'audit n'a pas d'aperçu : il ne sort que dans son archive chiffrée";
@@ -252,6 +256,10 @@ pub(crate) async fn sessions_de_avec(
     if de_ms > a_ms {
         return Err(PERIODE_INVERSEE.to_owned());
     }
+    let borne = |ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms));
+    let (Some(de), Some(a)) = (borne(de_ms), borne(a_ms)) else {
+        return Err(PERIODE_HORS_BORNES.to_owned());
+    };
     let continuer = super::journal::suivre_demande(
         &DEMANDE_SESSIONS,
         demande.map(|d| d.0),
@@ -264,8 +272,6 @@ pub(crate) async fn sessions_de_avec(
         // Les verrous des onglets et de leur disque se prennent ici, hors
         // des fils asynchrones : un vidage en cours tient celui du disque.
         let en_cours = en_cours();
-        let de = UNIX_EPOCH + Duration::from_millis(de_ms);
-        let a = UNIX_EPOCH + Duration::from_millis(a_ms);
         // Les sessions qui **recouvrent** la période, pas seulement celles
         // qui s'y ouvrent : un SSH ouvert hier et encore actif aujourd'hui a
         // des commandes dans la journée.

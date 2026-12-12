@@ -92,7 +92,7 @@ fn echec_sans_reprise_va_dans_les_problemes_avec_cinq_lignes() {
     assert_eq!(commandes(&n.etapes), ["uptime"]);
     assert_eq!(n.problemes.len(), 1);
     assert_eq!(n.problemes[0].sortie.len(), 6);
-    assert_eq!(n.problemes[0].sortie[0], "… 4 lignes omises");
+    assert_eq!(n.problemes[0].sortie[0], "\u{1}… 4 lignes omises");
     assert_eq!(n.problemes[0].sortie[1], "ligne 5");
     assert_eq!(n.problemes[0].sortie[5], "ligne 9");
     assert_eq!(n.omises, 0);
@@ -104,7 +104,7 @@ fn troncature_procedure_vingt_lignes() {
     let s = &n.etapes[0].sortie;
     assert_eq!(s.len(), 21);
     assert_eq!(s[19], "ligne 20");
-    assert_eq!(s[20], "… 5 lignes omises");
+    assert_eq!(s[20], "\u{1}… 5 lignes omises");
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn troncature_compte_rendu_cinq_lignes() {
     let n = nettoyer(&[avec_sortie(cmd(1, "dmesg", 0), 8)], Profil::CompteRendu);
     let s = &n.etapes[0].sortie;
     assert_eq!(s.len(), 6);
-    assert_eq!(s[5], "… 3 lignes omises");
+    assert_eq!(s[5], "\u{1}… 3 lignes omises");
     let court = nettoyer(&[avec_sortie(cmd(1, "dmesg", 0), 5)], Profil::CompteRendu);
     assert_eq!(court.etapes[0].sortie.len(), 5);
 }
@@ -259,4 +259,24 @@ fn une_etape_secrete_coupe_les_doublons() {
         Profil::Procedure,
     );
     assert_eq!(n.etapes.len(), 2);
+}
+
+/// Un échec suivi d'une commande voisine qui vise autre chose (un chiffre
+/// change : `app1` puis `app2`, une autre adresse) ou qui échoue aussi n'est
+/// pas repris : il reste dans les problèmes.
+#[test]
+fn un_echec_sur_une_autre_cible_reste_un_probleme() {
+    for (echec, suivante, code) in [
+        ("systemctl restart app1", "systemctl restart app2", 0),
+        ("ping -c1 10.0.0.1", "ping -c1 10.0.0.2", 0),
+        ("sytemctl status nginx", "systemctl status nginx", 1),
+    ] {
+        let e = [cmd(1, echec, 1), cmd(2, suivante, code)];
+        let n = nettoyer(&e, Profil::Procedure);
+        assert!(
+            commandes(&n.problemes).contains(&echec),
+            "{echec} puis {suivante} : {:?}",
+            commandes(&n.problemes)
+        );
+    }
 }

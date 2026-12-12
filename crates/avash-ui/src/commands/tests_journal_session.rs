@@ -633,7 +633,7 @@ async fn le_disque_plein_en_cours_de_session_ne_coupe_pas_la_session() {
         .store(false, std::sync::atomic::Ordering::SeqCst);
     // Le vidage suivant (ici forcé, d'ordinaire au prochain message du
     // terminal) écrit ce qui attendait, note la perte et sort de l'alerte.
-    journal_session::vider(app.handle(), &onglet);
+    journal_session::vider_maintenant(app.handle(), &onglet);
     attendre_etat(&etats, 1, "actif", 1).await;
     ecrire(&app, 1, "echo deux\r", None).await;
     attendre_sortie(&sorties, 1, "echo deux\r\n").await;
@@ -1076,10 +1076,12 @@ async fn une_creation_de_fichier_trop_lente_n_empeche_pas_la_session() {
 /// sans attendre.
 #[test]
 fn une_frappe_n_attend_pas_un_vidage_lent() {
-    use std::sync::atomic::Ordering::SeqCst;
+    // Preuve par structure, sans borne d'horloge : le disque reste figé
+    // pendant toute la frappe ; si elle attendait le verrou du disque, elle
+    // ne reviendrait jamais.
     let dir = std::env::temp_dir().join(format!("avash-lent-{}", std::process::id()));
     let cle = avash::journal::CleMaitresse::aleatoire();
-    let disque = DisqueLent::default();
+    let disque = DisqueFige::default();
     let ecrivain = avash::journal::Ecrivain::creer(
         &dir,
         &cle,
@@ -1089,26 +1091,30 @@ fn une_frappe_n_attend_pas_un_vidage_lent() {
     .unwrap();
     let onglet = journal_session::onglet_de_test(ecrivain);
     journal_session::noter_sortie(&onglet, "une sortie à écrire");
-    disque.lent.store(true, SeqCst);
+    disque.figer(true);
     let app = super::tests::app_de_test();
     let h = app.handle().clone();
     let o = onglet.clone();
-    let videur = std::thread::spawn(move || journal_session::vider(&h, &o));
+    let videur = std::thread::spawn(move || journal_session::vider_maintenant(&h, &o));
     let echeance = std::time::Instant::now() + Duration::from_secs(5);
-    while !disque.en_ecriture.load(SeqCst) {
+    while !disque.en_ecriture.load(std::sync::atomic::Ordering::SeqCst) {
         assert!(
             std::time::Instant::now() < echeance,
             "le vidage n'écrit pas"
         );
         std::thread::yield_now();
     }
-    let debut = std::time::Instant::now();
-    journal_session::noter_entree(&onglet, "ls\r", false, false);
-    let duree = debut.elapsed();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let o = onglet.clone();
+    std::thread::spawn(move || {
+        journal_session::noter_entree(&o, "ls\r", false, false);
+        let _ = tx.send(());
+    });
     assert!(
-        duree < Duration::from_millis(50),
-        "la frappe a attendu le disque : {duree:?}"
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "la frappe a attendu le disque"
     );
+    disque.figer(false);
     videur.join().unwrap();
 }
 
@@ -1456,7 +1462,7 @@ fn un_secret_differe_survit_a_une_cloture_saturee(refus_a_la_cloture: usize) {
     // Assez pour la première tranche (l'`in` compris), pas pour la seconde.
     *disque.budget.lock().unwrap() = Some(200_000);
     let app = super::tests::app_de_test();
-    journal_session::vider(app.handle(), &onglet);
+    journal_session::vider_maintenant(app.handle(), &onglet);
     // La file se remplit à nouveau jusqu'au plafond.
     for _ in 0..10_000 {
         journal_session::noter_redimension(&onglet, 80, 24);
@@ -1608,4 +1614,87 @@ async fn les_cles_sont_chargees_avant_que_demarrer_rende_la_main() {
     tokio::task::spawn_blocking(move || h.state::<JournalSessions>().arreter())
         .await
         .unwrap();
+}
+
+/// Un écrivain dont l'écriture ne revient pas tant que le test ne la relâche
+/// pas : un disque réseau qui ne répond plus.
+#[derive(Clone, Default)]
+struct DisqueFige {
+    fige: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    ecrit: Arc<Mutex<Vec<u8>>>,
+    /// Une écriture attend que le disque reprenne.
+    en_ecriture: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl DisqueFige {
+    fn figer(&self, oui: bool) {
+        let (m, c) = &*self.fige;
+        *m.lock().unwrap() = oui;
+        c.notify_all();
+    }
+}
+
+impl std::io::Write for DisqueFige {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let (m, c) = &*self.fige;
+        let mut f = m.lock().unwrap();
+        if *f {
+            self.en_ecriture
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        while *f {
+            f = c.wait(f).unwrap();
+        }
+        self.ecrit.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Le relais de sortie vide le journal à chaque message du terminal, depuis
+/// un fil asynchrone : un disque qui ne répond plus ne doit pas l'y bloquer
+/// (avec autant d'onglets que de fils, plus aucune frappe ne passerait). Le
+/// vidage part hors du relais ; il écrit tout dès que le disque répond.
+#[test]
+fn un_disque_qui_ne_repond_plus_ne_fige_pas_le_relais() {
+    let dir = std::env::temp_dir().join(format!("avash-fige-{}", std::process::id()));
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueFige::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let avant = disque.ecrit.lock().unwrap().len();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    disque.figer(true);
+    let app = super::tests::app_de_test();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for k in 0..3 {
+        journal_session::noter_sortie(&onglet, &format!("sortie {k}"));
+        let (h, o, tx) = (app.handle().clone(), onglet.clone(), tx.clone());
+        std::thread::spawn(move || {
+            journal_session::vider(&h, &o);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "le relais attend un disque qui ne répond plus"
+        );
+    }
+    disque.figer(false);
+    // Tout part une fois le disque revenu, sans autre message du terminal.
+    let echeance = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if disque.ecrit.lock().unwrap().len() > avant {
+            break;
+        }
+        assert!(std::time::Instant::now() < echeance, "rien n'a été écrit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
