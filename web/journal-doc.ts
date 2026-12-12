@@ -288,7 +288,7 @@ function elementRelu(e: ElementApercu): HTMLElement {
   if (e.omises !== null) {
     const o = document.createElement("p");
     o.className = "field-hint";
-    o.textContent = tTexte("jdoc-omises", { n: e.omises });
+    o.textContent = tTexte(new Intl.PluralRules(langue()).select(e.omises) === "one" ? "jdoc-omises-un" : "jdoc-omises", { n: e.omises });
     li.append(o);
   }
   retirer.addEventListener("change", () => li.classList.toggle("retire", retirer.checked));

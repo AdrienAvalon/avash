@@ -2437,3 +2437,92 @@ fn la_sortie_conpty_de_l_executeur_garde_une_commande_tapee_a_son_tour() {
         en_avance.etapes
     );
 }
+
+/// Sans marqueur, une vraie sortie dont la première ligne finit par le nom
+/// de la commande (`ls` qui affiche `tools`) reste : seul l'écho de la
+/// commande, repeint par `ConPTY` ou revenu en retard, est retiré.
+#[test]
+fn sans_marqueur_une_sortie_qui_finit_par_le_nom_de_la_commande_reste() {
+    for (commande, sortie_vraie) in [
+        ("ls", "docs  src  tools"),
+        (
+            "id",
+            "uid=1000(ada) gid=1000(ada) groups=1000(ada),27(sudo),4(id",
+        ),
+        ("ls", "models  urls"),
+    ] {
+        let mut evts = vec![invite()];
+        taper(&mut evts, 10, commande);
+        evts.push(sortie(11, &format!("{sortie_vraie}\r\n")));
+        evts.push(cmd(12, commande, None));
+        evts.push(code(13, 0));
+        evts.push(invite());
+        let s = etapes(&session(evts));
+        assert_eq!(s.etapes[0].sortie, [sortie_vraie], "{commande}");
+    }
+    // L'écho revenu d'un bloc après l'Entrée, lui, part.
+    let evts = vec![
+        invite(),
+        entree(10, "ls\r"),
+        sortie(11, "ls\r\ndocs  src  tools\r\n"),
+        cmd(12, "ls", None),
+        invite(),
+    ];
+    assert_eq!(
+        etapes(&session(evts)).etapes[0].sortie,
+        ["docs  src  tools"]
+    );
+}
+
+/// Une sortie distante qui place le curseur loin à chaque ligne
+/// (`CSI 4096 G`, 9 octets) ne fait pas allouer 4 096 caractères par ligne :
+/// ce qui est rendu reste proportionnel à ce qui a été reçu.
+#[test]
+fn une_sortie_qui_place_le_curseur_loin_a_chaque_ligne_reste_bornee() {
+    let brut = "\x1b[4096Gx\n".repeat(20_000);
+    let (lignes, styles) = super::modele::lignes_stylees(&brut);
+    let caracteres: usize = lignes.iter().map(|l| l.chars().count()).sum();
+    let styles: usize = styles.iter().map(Vec::len).sum();
+    assert!(
+        caracteres < 16 * brut.len() / 10 && styles < 16 * brut.len() / 10,
+        "{caracteres} caractères et {styles} styles rendus pour {} octets reçus",
+        brut.len()
+    );
+    // Même borne par le chemin d'une étape.
+    let mut evts = vec![invite()];
+    taper(&mut evts, 10, "cat piege");
+    evts.push(sortie(11, &brut));
+    evts.push(cmd(12, "cat piege", None));
+    evts.push(invite());
+    let s = etapes(&session(evts));
+    let rendus: usize = s.etapes[0].sortie.iter().map(String::len).sum();
+    assert!(
+        rendus < 2 * brut.len(),
+        "{rendus} octets rendus pour {}",
+        brut.len()
+    );
+    // Un déplacement isolé reste rendu à sa colonne.
+    let (une, _) = super::modele::lignes_stylees("a\x1b[20Gb\n");
+    assert_eq!(une, [format!("a{}b", " ".repeat(18))]);
+}
+
+/// Journaux écrits avant que le front ne remette les notes dans l'ordre : le
+/// code d'une commande brève (`C`, sortie et `D` dans un même bloc) a pu être
+/// noté juste avant sa `cmd`. Sans commande qui attende encore son code, il
+/// revient à la `cmd` qui le suit aussitôt, au lieu d'être perdu.
+#[test]
+fn un_exit_note_juste_avant_sa_cmd_lui_revient() {
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "make");
+    evts.push(sortie(2, "\x1b]133;C\x07erreur\r\n\x1b]133;D;2\x07"));
+    evts.push(code(3, 2));
+    evts.push(cmd(3, "make", None));
+    evts.push(invite());
+    taper(&mut evts, 5, "ls");
+    evts.push(cmd(6, "ls", None));
+    evts.push(code(7, 0));
+    evts.push(invite());
+    let s = etapes(&session(evts));
+    let codes: Vec<Option<i32>> = s.etapes.iter().map(|e| e.code).collect();
+    assert_eq!(codes, [Some(2), Some(0)]);
+}

@@ -10,6 +10,7 @@ import { langue, t, tTexte } from "./i18n";
 import { CapteurCommandes } from "./journal-capteur";
 import { enFile, suivre } from "./journal-en-vol";
 import { notify, notifyErreur } from "./notifications";
+import { askConfirm } from "./dialogues";
 import { dureeJournal, journalActifPour, journalGlobal, setDureeJournal, setJournalGlobal } from "./prefs";
 
 /** `annulee` : une demande plus récente a remplacé celle-ci (le cœur arrête
@@ -61,6 +62,11 @@ function creerCapteur(s: Session, term: Terminal): CapteurCommandes {
   // journal reçoit donc ses annotations l'une après l'autre.
   const session = enFile();
   const clair = enFile();
+  // La dernière commande de l'onglet est-elle partie au journal en clair ? Son
+  // code n'y va qu'à cette condition : journal allumé pendant qu'elle tournait,
+  // le code seul se rattacherait à la dernière commande sans code du même
+  // numéro d'onglet, celle d'un autre lancement d'Avash.
+  let commandeEnClair = false;
   return new CapteurCommandes(
     term,
     (commande, cwd) => {
@@ -68,11 +74,14 @@ function creerCapteur(s: Session, term: Terminal): CapteurCommandes {
       // lui que la fenêtre lit d'abord ; le journal des commandes en clair ne la
       // reçoit que s'il est allumé pour cet onglet.
       suivre(session(() => invoke("journal_session_cmd", { id: s.id, ligne: commande, cwd })));
-      if (journalActifPourOnglet(s)) clair(() => invoke("journal_noter", { id: s.id, commande })).catch(signalerEchec);
+      commandeEnClair = journalActifPourOnglet(s);
+      if (commandeEnClair) clair(() => invoke("journal_noter", { id: s.id, commande })).catch(signalerEchec);
     },
     (code) => {
       suivre(session(() => invoke("journal_session_exit", { id: s.id, code })));
-      if (journalActifPourOnglet(s)) clair(() => invoke("journal_noter_code", { id: s.id, code })).catch(signalerEchec);
+      const enClair = commandeEnClair && journalActifPourOnglet(s);
+      commandeEnClair = false;
+      if (enClair) clair(() => invoke("journal_noter_code", { id: s.id, code })).catch(signalerEchec);
     },
     () => capteurActifPourOnglet(s),
     () => journalActifPourOnglet(s),
@@ -121,8 +130,31 @@ export function purgerJournal(): void {
 const modal = () => $("journal-modal");
 let entrees: Entree[] = [];
 
+/** Le formateur des dates de la fenêtre, un par langue : le même style que
+ *  la fenêtre « Générer un document » (date courte), et construit une fois,
+ *  pas à chaque entrée ni à chaque frappe du filtre. */
+let formateur: { langue: string; f: Intl.DateTimeFormat } | null = null;
+/** La date affichée de chaque entrée, calculée une fois. */
+let dates = new WeakMap<Entree, string>();
+
 function quand(e: Entree): string {
-  return new Date(e.t * 1000).toLocaleString(langue() === "en" ? "en-GB" : "fr-FR");
+  const l = langue();
+  if (formateur?.langue !== l) {
+    formateur = { langue: l, f: new Intl.DateTimeFormat(l, { dateStyle: "short", timeStyle: "medium" }) };
+    dates = new WeakMap();
+  }
+  let d = dates.get(e);
+  if (d === undefined) {
+    d = formateur.f.format(new Date(e.t * 1000));
+    dates.set(e, d);
+  }
+  return d;
+}
+
+/** `n` s'accorde-t-il au singulier dans la langue de l'interface (en
+ *  français 0 et 1, en anglais 1 seulement) ? */
+export function auSingulier(n: number): boolean {
+  return new Intl.PluralRules(langue()).select(n) === "one";
 }
 
 /** Les commandes qui contiennent chacun des mots du filtre, où qu'ils soient
@@ -186,7 +218,8 @@ function rendre() {
   if (retenues.length > AFFICHAGE_MAX) {
     const plus = document.createElement("div");
     plus.className = "empty";
-    plus.textContent = tTexte("journal-plus", { n: String(retenues.length - AFFICHAGE_MAX) });
+    const n = retenues.length - AFFICHAGE_MAX;
+    plus.textContent = tTexte(auSingulier(n) ? "journal-plus-un" : "journal-plus", { n: String(n) });
     zone.appendChild(plus);
   }
 }
@@ -249,6 +282,9 @@ export async function journalOpen() {
     const f = await invoke<FenetreCommandes>("journal_lister", { jours: dureeJournal(), page: PAGE, demande: tour });
     if (tour !== lecture || f.annulee) return;
     entrees = f.entrees;
+    // Les dates une fois, à la réception : le filtre les relit à chaque
+    // frappe.
+    for (const e of entrees) quand(e);
     // Le journal de session illisible ne vide pas la fenêtre, mais elle le dit.
     $("journal-avertissement").hidden = !f.sessions_indisponibles;
   } catch (e) {
@@ -263,13 +299,47 @@ function journalClose() {
   entrees = [];
 }
 
-$("journal-filtre").addEventListener("input", rendre);
+/** Les frappes du filtre sont regroupées : une liste de 20 000 entrées ne se
+ *  refiltre pas à chaque lettre. */
+const REGROUPEMENT_FILTRE_MS = 50;
+let filtreEnAttente: ReturnType<typeof setTimeout> | null = null;
+$("journal-filtre").addEventListener("input", () => {
+  if (filtreEnAttente !== null) clearTimeout(filtreEnAttente);
+  filtreEnAttente = setTimeout(() => {
+    filtreEnAttente = null;
+    rendre();
+  }, REGROUPEMENT_FILTRE_MS);
+});
 $("journal-close").addEventListener("click", journalClose);
 $("journal-bascule").addEventListener("click", basculerJournal);
-$("journal-duree").addEventListener("change", () => {
-  setDureeJournal(Number(($("journal-duree") as HTMLSelectElement).value));
-  purgerJournal();
-});
+/** Le libellé d'une durée tel que la liste le montre, sinon « N jours ». */
+function libelleDuree(liste: HTMLSelectElement, jours: number): string {
+  const o = [...liste.options].find((x) => x.value === String(jours));
+  return o?.textContent ?? tTexte("journal-duree-jours", { n: String(jours) });
+}
+
+/** Une durée plus courte efface aussitôt des jours entiers : elle se
+ *  confirme, comme dans les Paramètres. Refusée, la liste revient à la durée
+ *  en vigueur. Allonger ne demande rien. */
+async function changerDuree(liste: HTMLSelectElement): Promise<void> {
+  const nouvelle = Number(liste.value);
+  const actuelle = dureeJournal();
+  if (nouvelle < actuelle) {
+    const question = tTexte("journal-conservation-question", {
+      nouvelle: libelleDuree(liste, nouvelle),
+      actuelle: libelleDuree(liste, actuelle),
+    });
+    if (!(await askConfirm(question, { ok: t("journal-conservation-ok"), danger: true }))) {
+      liste.value = String(actuelle);
+      return;
+    }
+  }
+  setDureeJournal(nouvelle);
+  // La durée choisie, pas celle relue ensuite.
+  invoke("journal_purger", { jours: nouvelle }).catch(() => {});
+}
+
+$("journal-duree").addEventListener("change", () => void changerDuree($("journal-duree") as HTMLSelectElement));
 $("journal-dossier").addEventListener("click", () => {
   invoke<string>("journal_ouvrir_dossier").catch((e) => notifyErreur(tTexte("journal-dossier-impossible", { e: String(e) })));
 });

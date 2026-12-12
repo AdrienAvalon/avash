@@ -156,18 +156,31 @@ pub(super) struct Reperes {
 /// son écho quand le front ne sait pas encore que le shell écrit des
 /// marqueurs) prend le premier lancement libre qui la suit, avant la `cmd`
 /// suivante.
+///
+/// `ecartees` : l'événement de l'Entrée de chaque ligne tapée précédée d'une
+/// espace, dans l'ordre. Un lancement dont le `C` suit une telle Entrée,
+/// postérieure ou égale à celle de la `cmd`, peut être celui de la ligne
+/// écartée : il n'est donné à cette `cmd` en aucun cas (sa sortie ne doit
+/// sortir nulle part ; fermé par défaut, la `cmd` garde alors la sortie de
+/// sa fenêtre).
 pub(super) fn attribuer(
     lancements: &[Lancement],
     cmds: &[Reperes],
+    ecartees: &[usize],
 ) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut pris = vec![false; lancements.len()];
     let mut v = vec![None; cmds.len()];
+    let admis = |r: &Reperes, n: usize| {
+        let c = lancements[n].c.ev;
+        let premiere = ecartees.partition_point(|&e| e < r.entree);
+        ecartees.get(premiere).is_none_or(|&e| e >= c)
+    };
     for (k, r) in cmds.iter().enumerate().rev() {
         let avant = lancements.partition_point(|l| l.c.ev < r.indice);
         let libre = (0..avant)
             .rev()
             .take_while(|&n| lancements[n].c.ev >= r.entree)
-            .find(|&n| !pris[n]);
+            .find(|&n| !pris[n] && admis(r, n));
         if let Some(n) = libre {
             pris[n] = true;
             v[k] = Some(n);
@@ -181,7 +194,7 @@ pub(super) fn attribuer(
         let apres = lancements.partition_point(|l| l.c.ev < r.indice);
         let libre = (apres..lancements.len())
             .take_while(|&n| lancements[n].c.ev < limite)
-            .find(|&n| !pris[n]);
+            .find(|&n| !pris[n] && admis(r, n));
         if let Some(n) = libre {
             pris[n] = true;
             v[k] = Some(n);
@@ -275,7 +288,7 @@ mod tests {
                 entree: 2,
             },
         ];
-        let (v, pris) = attribuer(&l, &cmds);
+        let (v, pris) = attribuer(&l, &cmds, &[]);
         assert_eq!(v, vec![Some(1), Some(2)]);
         // Le `sleep` du début n'a pas de `cmd` ici : il reste libre.
         assert_eq!(pris, vec![false, true, true]);
@@ -298,6 +311,7 @@ mod tests {
                 indice: 2,
                 entree: 0,
             }],
+            &[],
         );
         assert_eq!(v, vec![Some(0)]);
         assert_eq!(pris, vec![true, false]);

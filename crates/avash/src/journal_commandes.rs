@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 
 /// Durée de conservation par défaut, en jours.
 pub const RETENTION_DEFAUT_JOURS: u32 = 90;
+/// Durée de conservation la plus courte qu'on accepte (celle que propose la
+/// fenêtre du journal) : une purge demandée en deçà est refusée.
+pub const RETENTION_MIN_JOURS: u32 = 30;
 /// Durée de conservation la plus longue qu'on accepte : dix ans.
 pub const RETENTION_MAX_JOURS: u32 = 3650;
 /// Une commande plus longue est tronquée : un journal n'a pas à garder un
@@ -316,8 +319,17 @@ pub fn lire_dans(dir: &Path) -> Vec<Entree> {
 
 /// Efface les fichiers du journal plus vieux que `jours` jours (le jour en
 /// cours compte pour un) et rend le nombre de fichiers effacés.
+///
+/// # Errors
+/// Durée sous [`RETENTION_MIN_JOURS`] (rien n'est effacé : une page fautive
+/// ne vide pas le journal), ou effacement refusé.
 pub fn purger_dans(dir: &Path, jours: u32, maintenant: u64) -> Result<usize> {
-    let jours = jours.clamp(1, RETENTION_MAX_JOURS);
+    if jours < RETENTION_MIN_JOURS {
+        anyhow::bail!(
+            "durée de conservation de {jours} jours refusée ({RETENTION_MIN_JOURS} au moins)"
+        );
+    }
+    let jours = jours.min(RETENTION_MAX_JOURS);
     let aujourd_hui = i64::try_from(maintenant / 86_400).unwrap_or(i64::MAX);
     let limite = aujourd_hui - i64::from(jours);
     let mut effaces = 0;
@@ -378,8 +390,16 @@ const CLIENTS_MYSQL: &[&str] = &[
     "mysqladmin",
     "mariadb-admin",
     "mysqlimport",
+    "mariadb-import",
     "mysqlshow",
+    "mariadb-show",
     "mysqlcheck",
+    "mariadb-check",
+    "mysqlbinlog",
+    "mariadb-binlog",
+    "mysqlpump",
+    "mysqlslap",
+    "mariadb-slap",
 ];
 
 /// Un nom (variable ou option) qui désigne un secret.
@@ -539,16 +559,60 @@ fn redirection(mot: &str) -> Option<bool> {
     Some(r.find('&').is_none_or(|p| p + 1 == r.len()))
 }
 
-/// `NOM=valeur`, en tête de commande ou après `export` ou `env`, quand le nom
-/// désigne un secret : le mot, valeur masquée.
-fn affectation_secrete(mot: &str, brut: &str) -> Option<String> {
-    let (nom, valeur) = brut.split_once('=')?;
-    let secret = !nom.is_empty()
-        && nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && nom_de_secret(nom)
-        && !valeur.is_empty();
-    let pos = mot.find('=').map_or(0, |p| p + 1);
-    secret.then(|| format!("{}{}", &mot[..pos], masquer_valeur(&mot[pos..])))
+/// `NOM=valeur` quand le nom désigne un secret, où que l'affectation soit
+/// dans le mot : en tête (`PGPASSWORD=…`), après une option
+/// (`--from-literal=password=…`, `--env=MYSQL_ROOT_PASSWORD=…`), en clé à
+/// points (`auth.postgresPassword=…`, `-Ddb.password=…`), après `$env:`, ou
+/// dans une chaîne entre guillemets (`"host=db password=…"`). Le nom est la
+/// suite de lettres, chiffres, `_`, `.` et `-` collée à gauche du `=`. Hors
+/// guillemets, la valeur court jusqu'à la fin du mot (`PASS=a'b c'` part
+/// entier) ; dans une chaîne, jusqu'au blanc ou au guillemet qui la ferme.
+/// Rend le mot, valeurs masquées, ou `None` s'il n'y avait rien à masquer.
+fn affectation_secrete(mot: &str, _brut: &str) -> Option<String> {
+    let octets = mot.as_bytes();
+    let mut sortie = String::new();
+    let mut recopie = 0;
+    let mut guillemet: Option<u8> = None;
+    let mut i = 0;
+    while i < octets.len() {
+        let b = octets[i];
+        match (guillemet, b) {
+            (None, b'"' | b'\'') => guillemet = Some(b),
+            (Some(q), _) if b == q => guillemet = None,
+            (_, b'=') => {
+                let debut_nom = mot[..i]
+                    .char_indices()
+                    .rev()
+                    .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+                    .map_or(0, |(k, c)| k + c.len_utf8());
+                let nom = mot[debut_nom..i].trim_start_matches('-');
+                let debut = i + 1;
+                let fin = match guillemet {
+                    // Dans une chaîne : jusqu'au blanc ou à son guillemet.
+                    Some(q) => mot[debut..]
+                        .find(|c: char| c.is_whitespace() || c as u32 == u32::from(q))
+                        .map_or(mot.len(), |k| debut + k),
+                    None => mot.len(),
+                };
+                if !nom.is_empty() && nom_de_secret(nom) && fin > debut && debut > recopie {
+                    sortie.push_str(&mot[recopie..debut]);
+                    sortie.push_str(&masquer_valeur(&mot[debut..fin]));
+                    recopie = fin;
+                    if guillemet.is_none() {
+                        break;
+                    }
+                    i = fin;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (recopie > 0).then(|| {
+        sortie.push_str(&mot[recopie..]);
+        sortie
+    })
 }
 
 /// `-h`, `--host=db.example.org`, `-uroot` : un mot qui ressemble à une
@@ -612,6 +676,7 @@ fn masquer_entete(mot: &str) -> Option<String> {
         "private-token:",
         "x-api-key:",
         "x-auth-token:",
+        "x-vault-token:",
         "cookie:",
     ]
     .iter()
@@ -657,9 +722,14 @@ fn masquer_entete(mot: &str) -> Option<String> {
 /// Une chaîne entre guillemets passée à un programme qui l'exécute (`ssh
 /// hôte '…'`, `sh -c '…'`, `bash -c`, `su -c`, `sudo sh -c`) est masquée
 /// comme une commande, sans quoi `ssh h 'mysql -pSECRET'` passerait en clair.
+///
+/// Les jetons au format connu ([`crate::journal::doc::masquage`] : GitHub,
+/// GitLab, Vault, AWS…) sont masqués ensuite partout dans la commande, comme
+/// dans une sortie : en argument nu ou en nom d'utilisateur d'une URL.
 #[must_use]
 pub fn masquer_secrets(commande: &str) -> String {
-    masquer(commande, false, 0)
+    let m = masquer(commande, false, 0);
+    crate::journal::doc::masquage::masquer_jetons(&m).0
 }
 
 /// [`masquer_secrets`] pour une ligne de SORTIE : une apostrophe entre deux
@@ -858,7 +928,15 @@ fn pousser_programme(segment: &mut Segment, brut: &str) {
     if let Some(p) = programme_d_affectation(brut, segment.est_vide()) {
         segment.noter(p);
     } else if !brut.contains('=') {
-        segment.noter(brut.rsplit('/').next().unwrap_or(brut).to_ascii_lowercase());
+        // `C:\…\mysql.exe` sous PowerShell ou cmd : même programme que
+        // `mysql`.
+        let nom = brut
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(brut)
+            .to_ascii_lowercase();
+        let nom = nom.strip_suffix(".exe").map_or(nom.clone(), str::to_owned);
+        segment.noter(nom);
     }
 }
 
