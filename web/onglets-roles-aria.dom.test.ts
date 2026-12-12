@@ -36,6 +36,24 @@ describe("barre d'onglets accessible", () => {
     expect(b.querySelector(".close")!.getAttribute("aria-label")).toBeTruthy();
   });
 
+  // Une liste d'onglets vide (« Aucune session ») n'en est pas une : le rôle
+  // `tablist` sans enfant `tab` est une erreur d'accessibilité (axe-core,
+  // aria-required-children). Il apparaît avec le premier onglet.
+  it("la barre n'est une liste d'onglets que si elle en contient", async () => {
+    barre.setAttribute("aria-label", "Sessions");
+    barre.innerHTML = `<span class="no-session">Aucune session</span>`;
+    await microtache();
+    expect(barre.hasAttribute("role")).toBe(false);
+    expect(barre.hasAttribute("aria-label")).toBe(false);
+    const a = onglet(true);
+    await microtache();
+    expect(barre.getAttribute("role")).toBe("tablist");
+    expect(barre.getAttribute("aria-label")).toBe("Sessions");
+    a.remove();
+    await microtache();
+    expect(barre.hasAttribute("role")).toBe(false);
+  });
+
   it("la sélection suit la classe active", async () => {
     const a = onglet(true);
     const b = onglet(false);

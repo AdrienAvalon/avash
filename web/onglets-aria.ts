@@ -25,14 +25,42 @@ function majOnglet(tab: HTMLElement): void {
   }
 }
 
-/** Remet rôles et états de tous les onglets de `barre`. */
+/** Nom de la barre mis de côté tant qu'elle n'a aucun onglet : sa clé de
+ *  traduction et son texte. */
+const nomsMisDeCote = new WeakMap<HTMLElement, { cle?: string; texte: string }>();
+
+/** La barre n'est une liste d'onglets (`tablist`, nommée) que si elle en
+ *  contient : vide, elle ne montre que « Aucune session », et un `tablist`
+ *  sans `tab` est une erreur pour les lecteurs d'écran. */
+function majBarre(barre: HTMLElement, aDesOnglets: boolean): void {
+  if (aDesOnglets) {
+    if (barre.getAttribute("role") !== "tablist") barre.setAttribute("role", "tablist");
+    const nom = nomsMisDeCote.get(barre);
+    if (nom) {
+      nomsMisDeCote.delete(barre);
+      if (nom.cle) barre.dataset.i18nAria = nom.cle;
+      barre.setAttribute("aria-label", nom.cle ? t(nom.cle) : nom.texte);
+    }
+    return;
+  }
+  barre.removeAttribute("role");
+  const texte = barre.getAttribute("aria-label");
+  if (texte !== null) {
+    nomsMisDeCote.set(barre, { cle: barre.dataset.i18nAria, texte });
+    delete barre.dataset.i18nAria;
+    barre.removeAttribute("aria-label");
+  }
+}
+
+/** Remet rôles et états de la barre et de tous ses onglets. */
 function majOngletsAria(barre: HTMLElement): void {
-  for (const tab of barre.querySelectorAll<HTMLElement>(":scope > .tab")) majOnglet(tab);
+  const tabs = barre.querySelectorAll<HTMLElement>(":scope > .tab");
+  majBarre(barre, tabs.length > 0);
+  for (const tab of tabs) majOnglet(tab);
 }
 
 /** Pose les rôles, observe la barre et branche son clavier. */
 export function brancherOngletsAria(barre: HTMLElement): void {
-  barre.setAttribute("role", "tablist");
   majOngletsAria(barre);
   new MutationObserver(() => majOngletsAria(barre)).observe(barre, {
     childList: true,
