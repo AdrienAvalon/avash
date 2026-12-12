@@ -351,6 +351,17 @@ fn target_depuis_alias_reprend_user_port_et_cle() {
     assert_eq!(t.label, "prod");
 }
 
+/// Un `ProxyCommand` désigne une route qu'Avash ne prend pas : la connexion
+/// est refusée, jamais ouverte en direct vers `HostName`, qui serait une autre
+/// route, peut-être vers une autre machine.
+#[test]
+fn une_cible_derriere_un_proxycommand_est_refusee() {
+    let _g =
+        with_ssh_config("Host interne\n  HostName 10.0.0.9\n  ProxyCommand ssh -W %h:%p bastion\n");
+    let refus = Target::from_alias("interne").unwrap_err();
+    assert!(refus.contains("ProxyCommand"), "refus peu clair : {refus}");
+}
+
 #[test]
 fn from_alias_applique_les_defauts_de_host_etoile() {
     // `Host *` posant User + IdentityFile s'applique à `prod` (qui n'a ni l'un

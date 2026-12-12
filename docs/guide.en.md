@@ -108,7 +108,11 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   RDP password goes to the RDP process through standard input, invisible in
   the process list.
 - SSH host keys verified (TOFU), connection refused when the key changes,
-  **including when only the algorithm differs**. Same rule for the RDP server,
+  **including when only the algorithm differs**. `~/.ssh/known_hosts` is read
+  the way `ssh` reads it: hashed lines, patterns (`*.example.com`), any case,
+  `@revoked` and `@cert-authority` markers, and the shared
+  `/etc/ssh/ssh_known_hosts` file. A host behind a `ProxyCommand` is refused
+  rather than reached directly. Same rule for the RDP server,
   **before** CredSSP sends any credential. NLA is required: falling back to
   plain TLS is only offered after NLA fails and only happens with your
   explicit consent, remembered for that desktop if it is saved (for the

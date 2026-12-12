@@ -14,6 +14,7 @@ pub mod import;
 pub mod journal;
 pub mod journal_commandes;
 pub mod keys;
+pub(crate) mod known_hosts;
 pub mod osinfo;
 pub mod rdphost;
 pub mod sante;
@@ -137,24 +138,42 @@ const MAX_INCLUDE_FICHIERS: usize = 256;
 ///
 /// Chaque fichier n'est inclus qu'une fois par résolution (ce qui coupe les
 /// cycles et les doublons d'hôtes), et au plus `MAX_INCLUDE_FICHIERS` en tout.
+///
+/// Après le contenu d'un fichier inclus, une ligne [`RETOUR_DE_CONTEXTE`]
+/// rend la main au contexte du fichier appelant (global, `Host …` ou `Match`),
+/// comme OpenSSH : sans elle, une directive écrite après `Include` tomberait
+/// dans le dernier bloc du fichier inclus.
 fn resolve_includes(content: &str, base: &Path) -> String {
     let mut deja_inclus = std::collections::HashSet::new();
-    resolve_includes_borne(content, base, 0, &mut deja_inclus)
+    resolve_includes_borne(content, base, 0, &mut deja_inclus, "")
 }
+
+/// Mot-clé interne de la configuration aplatie : `AvashContexte` (contexte
+/// global), `AvashContexte Host <motifs>` ou `AvashContexte Match`. OpenSSH le
+/// refuserait (« Bad configuration option ») : aucun fichier valide ne le porte.
+const RETOUR_DE_CONTEXTE: &str = "AvashContexte";
 
 fn resolve_includes_borne(
     content: &str,
     base: &Path,
     depth: usize,
     deja_inclus: &mut std::collections::HashSet<PathBuf>,
+    contexte_appelant: &str,
 ) -> String {
     if depth >= MAX_INCLUDE_DEPTH {
         return content.to_string();
     }
     let mut out = String::with_capacity(content.len());
+    // Le bloc en cours dans CE fichier, rétabli après chaque inclusion.
+    let mut contexte = contexte_appelant.to_owned();
     for raw in content.lines() {
         let (cle, patterns) = decouper_directive(raw.trim());
         if !cle.eq_ignore_ascii_case("include") {
+            if cle.eq_ignore_ascii_case("host") {
+                contexte = format!("Host {patterns}");
+            } else if cle.eq_ignore_ascii_case("match") {
+                "Match".clone_into(&mut contexte);
+            }
             out.push_str(raw);
             out.push('\n');
             continue;
@@ -175,13 +194,43 @@ fn resolve_includes_borne(
                         &parent,
                         depth + 1,
                         deja_inclus,
+                        &contexte,
                     ));
                     out.push('\n');
                 }
             }
         }
+        out.push_str(RETOUR_DE_CONTEXTE);
+        if !contexte.is_empty() {
+            out.push(' ');
+            out.push_str(&contexte);
+        }
+        out.push('\n');
     }
     out
+}
+
+/// Le contexte que rétablit une ligne [`RETOUR_DE_CONTEXTE`].
+enum Contexte<'a> {
+    /// Hors de tout bloc : les directives valent pour tous les hôtes.
+    Global,
+    /// Dans un bloc `Host`, de ces motifs.
+    Host(&'a str),
+    /// Dans un bloc `Match`, dont Avash n'évalue pas les conditions.
+    Match,
+}
+
+fn contexte_retabli(valeur: &str) -> Contexte<'_> {
+    let valeur = valeur.trim();
+    if valeur.is_empty() {
+        return Contexte::Global;
+    }
+    let (cle, motifs) = decouper_directive(valeur);
+    if cle.eq_ignore_ascii_case("host") {
+        Contexte::Host(motifs)
+    } else {
+        Contexte::Match
+    }
 }
 
 /// Développe un motif d'`Include` en liste de fichiers existants.
@@ -383,47 +432,105 @@ fn commentaire_final(ligne: &str) -> Option<&str> {
     (valeur.len() < brut.len()).then(|| brut[valeur.len()..].trim_end())
 }
 
+/// Retient une directive de connexion dans le bloc `h`, si le champ est encore
+/// libre.
+fn noter_directive(h: &mut SshHost, key: &str, value: &str) {
+    // « La première valeur obtenue est retenue » vaut aussi
+    // À L'INTÉRIEUR d'un bloc : `User alice` puis `User root`
+    // donne « alice », comme `ssh`. On ne remplit donc qu'un
+    // champ encore `None`.
+    //
+    // Une valeur VIDE (`HostName` sans argument, `User ""`) ne
+    // compte pas comme première valeur : la retenir masquerait
+    // la vraie valeur écrite après, et une adresse vide passe
+    // `hostname.unwrap_or(alias)`. Même raison que pour
+    // `Port 0` ci-dessous.
+    let valeur = dequote(value);
+    match key {
+        "hostname" if h.hostname.is_none() && !valeur.is_empty() => {
+            h.hostname = Some(valeur.to_string());
+        }
+        "user" if h.user.is_none() && !valeur.is_empty() => {
+            h.user = Some(valeur.to_string());
+        }
+        // OpenSSH refuse « Port 0 » (« Bad port ») : un port
+        // rejeté ne vaut pas première valeur, on laisse le
+        // champ vide, une occurrence valide suivante servira.
+        "port" if h.port.is_none() => {
+            h.port = value.parse::<u16>().ok().filter(|p| *p != 0);
+        }
+        "identityfile" if h.identity_file.is_none() && !valeur.is_empty() => {
+            h.identity_file = Some(valeur.to_string());
+        }
+        "proxyjump" if h.proxy_jump.is_none() && !valeur.is_empty() => {
+            h.proxy_jump = Some(valeur.to_string());
+        }
+        _ => {}
+    }
+}
+
+/// Lit un commentaire de convention Avash dans le bloc `h` : `#Tags: a, b`
+/// étiquette l'hôte, `#Folder: chemin` le range. Le premier gagne, comme les
+/// directives SSH ; une valeur vide ne compte pas.
+fn noter_commentaire_avash(h: &mut SshHost, rest: &str) {
+    let rest = rest.trim_start();
+    if let Some(list) = rest
+        .strip_prefix("Tags:")
+        .or_else(|| rest.strip_prefix("tags:"))
+    {
+        if h.tags.is_empty() {
+            h.tags = list
+                .split(',')
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+        }
+    } else if let Some(path) = rest
+        .strip_prefix("Folder:")
+        .or_else(|| rest.strip_prefix("folder:"))
+    {
+        if h.folder.is_empty() {
+            h.folder = crate::folders::normalize(path);
+        }
+    }
+}
+
 /// Blocs `Host` du fichier, motifs bruts et champs parsés, dans l'ordre.
 ///
 /// L'`alias` de chaque bloc est la ligne `Host` telle quelle (`db bastion`,
 /// `*`, `!prod *`) : [`parse_config_str`] la découpe ensuite pour la liste
 /// éditable, tandis que [`resoudre_hote_dans`] a besoin des motifs entiers pour
 /// appliquer les valeurs par défaut d'un bloc à joker.
-fn blocs_bruts(content: &str) -> Vec<SshHost> {
-    let mut hosts: Vec<SshHost> = Vec::new();
-    let mut current: Option<SshHost> = None;
+///
+/// Les directives écrites avant le premier `Host` valent pour tous les hôtes,
+/// comme chez OpenSSH : elles forment un bloc implicite `Host *`, en tête. Ce
+/// bloc, comme ceux que rouvre un retour d'`Include`, n'est pas un hôte de la
+/// liste (`listable` faux).
+fn blocs_bruts(content: &str) -> Vec<Bloc> {
+    let mut hosts: Vec<Bloc> = Vec::new();
+    // Bloc implicite du contexte global, ouvert à la première directive.
+    let global = || Bloc {
+        hote: SshHost {
+            alias: "*".into(),
+            ..Default::default()
+        },
+        listable: false,
+    };
+    let mut current: Option<Bloc> = None;
+    // Dans un bloc `Match`, dont Avash n'évalue pas les conditions.
+    let mut ignore = false;
+    let mut au_debut = true;
 
     for raw in content.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
-        // Convention Avash : un commentaire `#Tags: a, b` DANS un bloc Host
-        // étiquette l'hôte. Reste un commentaire pour OpenSSH (ignoré).
+        // Conventions Avash (`#Tags:`, `#Folder:`) : des commentaires pour
+        // OpenSSH, lus ici pour le bloc en cours.
         if let Some(rest) = line.strip_prefix('#') {
-            if let Some(list) = rest
-                .trim_start()
-                .strip_prefix("Tags:")
-                .or_else(|| rest.trim_start().strip_prefix("tags:"))
-            {
-                // Premier `#Tags:` du bloc gagne, comme les directives SSH
-                // ci-dessous : une liste vide ne compte pas, la suivante sert.
-                if let Some(h) = current.as_mut().filter(|h| h.tags.is_empty()) {
-                    h.tags = list
-                        .split(',')
-                        .map(|t| t.trim().to_string())
-                        .filter(|t| !t.is_empty())
-                        .collect();
-                }
-            } else if let Some(path) = rest
-                .trim_start()
-                .strip_prefix("Folder:")
-                .or_else(|| rest.trim_start().strip_prefix("folder:"))
-            {
-                // Idem pour `#Folder:` : premier gagnant, valeur vide ignorée.
-                if let Some(h) = current.as_mut().filter(|h| h.folder.is_empty()) {
-                    h.folder = path.trim().trim_matches('/').to_string();
-                }
+            if let Some(h) = current.as_mut() {
+                noter_commentaire_avash(&mut h.hote, rest);
             }
             continue;
         }
@@ -435,10 +542,39 @@ fn blocs_bruts(content: &str) -> Vec<SshHost> {
                 if let Some(h) = current.take() {
                     hosts.push(h);
                 }
-                current = Some(SshHost {
-                    alias: value.clone(),
-                    ..Default::default()
+                ignore = false;
+                au_debut = false;
+                current = Some(Bloc {
+                    hote: SshHost {
+                        alias: value.clone(),
+                        ..Default::default()
+                    },
+                    listable: true,
                 });
+            }
+            // Retour d'un `Include` au contexte du fichier appelant.
+            "avashcontexte" => {
+                if let Some(h) = current.take() {
+                    hosts.push(h);
+                }
+                au_debut = false;
+                match contexte_retabli(&value) {
+                    Contexte::Global => {
+                        ignore = false;
+                        current = Some(global());
+                    }
+                    Contexte::Host(motifs) => {
+                        ignore = false;
+                        current = Some(Bloc {
+                            hote: SshHost {
+                                alias: motifs.to_owned(),
+                                ..Default::default()
+                            },
+                            listable: false,
+                        });
+                    }
+                    Contexte::Match => ignore = true,
+                }
             }
             // Un bloc `Match` ferme le bloc `Host` courant, sinon ses
             // directives seraient attribuées au dernier hôte rencontré : un
@@ -454,41 +590,15 @@ fn blocs_bruts(content: &str) -> Vec<SshHost> {
                     hosts.push(h);
                 }
                 current = None;
+                ignore = true;
+                au_debut = false;
             }
             _ => {
-                if let Some(h) = current.as_mut() {
-                    // « La première valeur obtenue est retenue » vaut aussi
-                    // À L'INTÉRIEUR d'un bloc : `User alice` puis `User root`
-                    // donne « alice », comme `ssh`. On ne remplit donc qu'un
-                    // champ encore `None`.
-                    //
-                    // Une valeur VIDE (`HostName` sans argument, `User ""`) ne
-                    // compte pas comme première valeur : la retenir masquerait
-                    // la vraie valeur écrite après, et une adresse vide passe
-                    // `hostname.unwrap_or(alias)`. Même raison que pour
-                    // `Port 0` ci-dessous.
-                    let valeur = dequote(&value);
-                    match key.as_str() {
-                        "hostname" if h.hostname.is_none() && !valeur.is_empty() => {
-                            h.hostname = Some(valeur.to_string());
-                        }
-                        "user" if h.user.is_none() && !valeur.is_empty() => {
-                            h.user = Some(valeur.to_string());
-                        }
-                        // OpenSSH refuse « Port 0 » (« Bad port ») : un port
-                        // rejeté ne vaut pas première valeur, on laisse le
-                        // champ vide, une occurrence valide suivante servira.
-                        "port" if h.port.is_none() => {
-                            h.port = value.parse::<u16>().ok().filter(|p| *p != 0);
-                        }
-                        "identityfile" if h.identity_file.is_none() && !valeur.is_empty() => {
-                            h.identity_file = Some(valeur.to_string());
-                        }
-                        "proxyjump" if h.proxy_jump.is_none() && !valeur.is_empty() => {
-                            h.proxy_jump = Some(valeur.to_string());
-                        }
-                        _ => {}
-                    }
+                if current.is_none() && !ignore && au_debut {
+                    current = Some(global());
+                }
+                if let Some(h) = current.as_mut().map(|b| &mut b.hote) {
+                    noter_directive(h, &key, &value);
                 }
             }
         }
@@ -499,6 +609,14 @@ fn blocs_bruts(content: &str) -> Vec<SshHost> {
     hosts
 }
 
+/// Un bloc de la configuration aplatie.
+struct Bloc {
+    hote: SshHost,
+    /// Faux pour le bloc implicite du contexte global et pour un bloc rouvert
+    /// après un `Include` : ni l'un ni l'autre n'est un hôte de la liste.
+    listable: bool,
+}
+
 /// Parse `~/.ssh/config` en liste ÉDITABLE : un hôte par alias littéral, les
 /// blocs à joker (`Host *`, `Host !prod`) écartés, car ils ne désignent pas un
 /// hôte connectable. Leurs valeurs par défaut sont appliquées à la résolution
@@ -507,7 +625,11 @@ fn blocs_bruts(content: &str) -> Vec<SshHost> {
 #[must_use]
 pub fn parse_config_str(content: &str) -> Vec<SshHost> {
     let mut expanded = Vec::new();
-    for h in blocs_bruts(content) {
+    for h in blocs_bruts(content)
+        .into_iter()
+        .filter(|b| b.listable)
+        .map(|b| b.hote)
+    {
         for alias in h.alias.split_whitespace() {
             expanded.push(SshHost {
                 alias: alias.to_string(),
@@ -605,6 +727,13 @@ pub fn mandataire_dans(content: &str, hote: &str) -> Option<&'static str> {
         match cle.as_str() {
             "host" => s_applique = bloc_s_applique(valeur, hote),
             "match" => s_applique = false,
+            "avashcontexte" => {
+                s_applique = match contexte_retabli(valeur) {
+                    Contexte::Global => true,
+                    Contexte::Host(motifs) => bloc_s_applique(motifs, hote),
+                    Contexte::Match => false,
+                };
+            }
             "proxyjump" | "proxycommand" if s_applique => {
                 let valeur = dequote(valeur);
                 if valeur.is_empty() {
@@ -625,6 +754,82 @@ pub fn mandataire_dans(content: &str, hote: &str) -> Option<&'static str> {
     None
 }
 
+/// Refus d'une cible qu'Avash ne saurait joindre par la route que `ssh`
+/// prendrait : un `ProxyCommand` s'applique à elle. Avash ne lance pas de
+/// commande mandataire, et ouvrir `HostName:Port` en direct serait une autre
+/// route, peut-être vers une autre machine du réseau local, qui recevrait la
+/// clé, voire le mot de passe. Rend le message à opposer, ou `None`.
+///
+/// Un `ProxyJump` n'est pas refusé : il se suit par [`rebonds_dans`].
+#[must_use]
+pub fn route_refusee(content: &str, alias: &str) -> Option<String> {
+    (mandataire_dans(content, alias) == Some("ProxyCommand")).then(|| {
+        format!(
+            "L'hôte « {alias} » passe par un ProxyCommand dans ~/.ssh/config : Avash \
+             ne lance pas de commande mandataire, et ne le joindra pas en direct par \
+             une autre route. Remplacez-le par ProxyJump, ou utilisez ssh pour cet hôte."
+        )
+    })
+}
+
+/// Adresse, port et utilisateur effectifs d'un hôte résolu : le nom d'hôte
+/// sinon l'alias, le port 22 par défaut, l'utilisateur courant faute de `User`.
+#[must_use]
+pub fn adresse_de(h: &SshHost) -> (String, u16, String) {
+    (
+        h.hostname.clone().unwrap_or_else(|| h.alias.clone()),
+        h.port.unwrap_or(22),
+        h.user.clone().unwrap_or_else(ssh::current_username),
+    )
+}
+
+/// Résout une chaîne `ProxyJump` en rebonds concrets, comme OpenSSH : chaque
+/// maillon `[user@]hote[:port]` est la destination `ssh -l user -p port hote`,
+/// où `hote` se résout dans `content` (blocs à motif compris) et où
+/// l'utilisateur et le port explicites du maillon priment. Faute de clé
+/// propre, un rebond reprend `cle_de_repli` (celle de la cible). Un maillon qui
+/// a lui-même un mandataire est refusé : le joindre en direct serait une autre
+/// route.
+pub fn rebonds_dans(
+    content: &str,
+    proxy_jump: Option<&str>,
+    cle_de_repli: Option<&PathBuf>,
+) -> Result<Vec<ssh::Hop>, String> {
+    let Some(spec) = proxy_jump else {
+        return Ok(Vec::new());
+    };
+    split_proxy_jump(spec)
+        .into_iter()
+        .map(|maillon| {
+            if let Some(directive) = mandataire_dans(content, &maillon.host) {
+                return Err(format!(
+                    "Le rebond « {} » a lui-même un {directive} dans ~/.ssh/config : \
+                     Avash ne sait pas encore passer par le mandataire d'un rebond, et ne \
+                     le joindra pas en direct par une autre route. Mettez ce mandataire dans \
+                     la chaîne ProxyJump de l'hôte, avant ce rebond.",
+                    maillon.host
+                ));
+            }
+            let h = resoudre_maillon_dans(content, &maillon.host);
+            let (addr, port, user) = adresse_de(&h);
+            let key_path = h
+                .identity_file
+                .as_deref()
+                .map(developper_tilde)
+                .or_else(|| cle_de_repli.cloned());
+            Ok(ssh::Hop {
+                addr,
+                port: maillon.port.unwrap_or(port),
+                auth: ssh::ClientAuth {
+                    user: maillon.user.clone().unwrap_or(user),
+                    key_path,
+                    password: None,
+                },
+            })
+        })
+        .collect()
+}
+
 /// Résolution commune : l'hôte résolu, et s'il a un bloc littéral.
 fn resoudre_avec_motifs(content: &str, alias: &str) -> (SshHost, bool) {
     let blocs = blocs_bruts(content);
@@ -633,7 +838,7 @@ fn resoudre_avec_motifs(content: &str, alias: &str) -> (SshHost, bool) {
         ..Default::default()
     };
     let mut trouve = false;
-    for bloc in &blocs {
+    for bloc in blocs.iter().map(|b| &b.hote) {
         if !bloc_s_applique(&bloc.alias, alias) {
             continue;
         }
@@ -1217,27 +1422,74 @@ fn is_folder_comment(line: &str) -> bool {
     })
 }
 
-/// Émet un bloc accumulé ; pour le bloc cible, retire l'ancienne ligne
+/// Émet un bloc accumulé ; pour un bloc à ranger, retire l'ancienne ligne
 /// `#Folder:` et insère la nouvelle après la dernière directive (avant les
-/// éventuelles lignes vides de fin de bloc). Le reste est préservé tel quel.
-fn flush_folder_block(out: &mut String, block: &mut Vec<String>, is_target: bool, folder: &str) {
-    if is_target {
-        block.retain(|l| !is_folder_comment(l));
+/// éventuelles lignes vides de fin de bloc). Toute autre ligne est rendue à
+/// l'octet près, fin de ligne comprise ; la ligne insérée prend la fin de
+/// ligne du fichier (`fin`).
+fn flush_folder_block(out: &mut String, block: &mut Vec<&str>, folder: Option<&str>, fin: &str) {
+    let mut lignes: Vec<std::borrow::Cow<'_, str>> =
+        block.drain(..).map(std::borrow::Cow::Borrowed).collect();
+    if let Some(folder) = folder {
+        lignes.retain(|l| !is_folder_comment(l));
         if !folder.is_empty() {
-            let last = block.iter().rposition(|l| !l.trim().is_empty());
-            let pos = last.map_or(block.len(), |i| i + 1);
-            block.insert(pos, format!("    #Folder: {folder}"));
+            let last = lignes.iter().rposition(|l| !l.trim().is_empty());
+            let pos = last.map_or(lignes.len(), |i| i + 1);
+            // La ligne qui précède, dernière du fichier sans saut final,
+            // reçoit le sien : sans lui, `#Folder:` s'y collerait.
+            if let Some(avant) = pos.checked_sub(1).and_then(|i| lignes.get_mut(i)) {
+                if !avant.ends_with('\n') {
+                    avant.to_mut().push_str(fin);
+                }
+            }
+            lignes.insert(pos, format!("    #Folder: {folder}{fin}").into());
         }
     }
-    for l in block.drain(..) {
+    for l in lignes {
         out.push_str(&l);
-        out.push('\n');
     }
+}
+
+/// Range plusieurs hôtes en une passe sur `content` : chaque alias de
+/// `changements` reçoit son dossier (vide : retiré). Rend le texte réécrit et
+/// les alias introuvables, que [`set_host_folder_at`] et les opérations de
+/// dossier traitent chacun à leur manière.
+fn ranger_dans<'a>(content: &str, changements: &[(&'a str, &str)]) -> (String, Vec<&'a str>) {
+    let fin = fin_de_ligne(content);
+    let mut out = String::with_capacity(content.len() + 32 * changements.len());
+    let mut block: Vec<&str> = Vec::new();
+    let mut cible: Option<&str> = None;
+    let mut trouves = std::collections::HashSet::new();
+    for line in content.split_inclusive('\n') {
+        let (key, value) = decouper_directive(line.trim_start());
+        let key_lower = key.to_lowercase();
+        if key_lower == "host" || key_lower == "match" {
+            flush_folder_block(&mut out, &mut block, cible, fin);
+            cible = None;
+            if key_lower == "host" {
+                let mut alias = value.split_whitespace();
+                if let (Some(seul), None) = (alias.next(), alias.next()) {
+                    if let Some((a, f)) = changements.iter().find(|(a, _)| *a == seul) {
+                        trouves.insert(*a);
+                        cible = Some(*f);
+                    }
+                }
+            }
+        }
+        block.push(line);
+    }
+    flush_folder_block(&mut out, &mut block, cible, fin);
+    let manquants = changements
+        .iter()
+        .map(|(a, _)| *a)
+        .filter(|a| !trouves.contains(a))
+        .collect();
+    (out, manquants)
 }
 
 /// Range un hôte dans un dossier (commentaire `#Folder:`), en **place** :
 /// seule la ligne `#Folder:` du bloc est ajoutée/remplacée/retirée, toutes les
-/// autres directives sont préservées (contrairement à `update_host`).
+/// autres lignes sont préservées à l'octet près (contrairement à `update_host`).
 ///
 /// # Errors
 /// Si le fichier est illisible/inscriptible, ou l'alias introuvable.
@@ -1255,40 +1507,39 @@ pub fn set_host_folder_at(path: &std::path::Path, alias: &str, folder: &str) -> 
     validate_config_value("Folder", folder)?;
     let content = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("Lecture de {} : {e}", path.display()))?;
-
-    let mut out = String::with_capacity(content.len() + 32);
-    let mut block: Vec<String> = Vec::new();
-    let mut in_target = false;
-    let mut found = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-        let (key, value) = decouper_directive(trimmed);
-        let key_lower = key.to_lowercase();
-        if key_lower == "host" || key_lower == "match" {
-            flush_folder_block(&mut out, &mut block, in_target, folder);
-            in_target = key_lower == "host" && value.split_whitespace().eq(std::iter::once(alias));
-            if in_target {
-                found = true;
-            }
-        }
-        block.push(line.to_string());
-    }
-    flush_folder_block(&mut out, &mut block, in_target, folder);
-
-    if !found {
+    let (sortie, manquants) = ranger_dans(&content, &[(alias, folder)]);
+    if !manquants.is_empty() {
         return Err(erreur_alias_non_editable(&content, alias, path));
     }
-    // La (re)pose du seul `#Folder:` ne doit pas convertir tout le fichier :
-    // `flush_folder_block` réémet chaque ligne en LF, on rétablit la fin de
-    // ligne d'origine juste avant l'écriture (voir `fin_de_ligne`).
-    let sortie = if fin_de_ligne(&content) == "\r\n" {
-        out.replace('\n', "\r\n")
-    } else {
-        out
-    };
     ecrire_atomiquement(path, sortie.as_bytes())?;
     Ok(())
+}
+
+/// Range plusieurs hôtes en UNE réécriture atomique de `path` : tous les
+/// changements passent, ou aucun. Rend les alias introuvables (blocs à alias
+/// multiples compris), qui ne sont pas touchés. Rien n'est écrit si aucun
+/// alias n'a été trouvé.
+///
+/// # Errors
+/// Si le fichier est illisible ou inscriptible, ou un dossier invalide.
+pub(crate) fn ranger_hotes_at(
+    path: &std::path::Path,
+    changements: &[(String, String)],
+) -> anyhow::Result<Vec<String>> {
+    let normalises: Vec<(&str, &str)> = changements
+        .iter()
+        .map(|(a, f)| (a.trim(), f.trim().trim_matches('/')))
+        .collect();
+    for (_, f) in &normalises {
+        validate_config_value("Folder", f)?;
+    }
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("Lecture de {} : {e}", path.display()))?;
+    let (sortie, manquants) = ranger_dans(&content, &normalises);
+    if manquants.len() < normalises.len() {
+        ecrire_atomiquement(path, sortie.as_bytes())?;
+    }
+    Ok(manquants.into_iter().map(str::to_owned).collect())
 }
 
 /// Écrit `<mot-clé> <valeur>`, ou `<mot-clé> = <valeur>` quand la valeur
@@ -1315,7 +1566,14 @@ pub fn render_host_block(host: &SshHost) -> String {
         ecrire_directive(&mut out, "    HostName", v.trim());
     }
     if let Some(v) = host.user.as_deref().filter(|v| !v.trim().is_empty()) {
-        ecrire_directive(&mut out, "    User", v.trim());
+        // `o'brien` : sans guillemets, l'apostrophe ouvre une citation jamais
+        // refermée et OpenSSH rejette TOUTE la configuration.
+        let v = v.trim();
+        if a_guillemeter(v) {
+            let _ = writeln!(out, "    User \"{v}\"");
+        } else {
+            ecrire_directive(&mut out, "    User", v);
+        }
     }
     if let Some(p) = host.port.filter(|p| *p != 22) {
         let _ = writeln!(out, "    Port {p}");
@@ -1327,9 +1585,10 @@ pub fn render_host_block(host: &SshHost) -> String {
     {
         let v = v.trim();
         // Un chemin avec une espace (typique sous Windows : `C:\Users\Alice
-        // Exemple\…`) doit être guillemeté, sinon OpenSSH lit « extra arguments »
-        // et rejette TOUTE la configuration.
-        if v.contains(char::is_whitespace) {
+        // Exemple\…`) ou une apostrophe (`C:\Users\O'Brien\…`) doit être
+        // guillemeté, sinon OpenSSH lit « extra arguments » ou « invalid
+        // quotes » et rejette TOUTE la configuration.
+        if a_guillemeter(v) {
             let _ = writeln!(out, "    IdentityFile \"{v}\"");
         } else {
             ecrire_directive(&mut out, "    IdentityFile", v);
@@ -1352,6 +1611,14 @@ pub fn render_host_block(host: &SshHost) -> String {
         let _ = writeln!(out, "    #Folder: {folder}");
     }
     out
+}
+
+/// Une valeur à écrire entre guillemets doubles : elle contient une espace,
+/// qui la couperait en deux arguments, ou une apostrophe, qu'OpenSSH
+/// (`argv_split`) prendrait pour l'ouverture d'une citation. Entre guillemets
+/// doubles, l'apostrophe est littérale.
+fn a_guillemeter(valeur: &str) -> bool {
+    valeur.contains(char::is_whitespace) || valeur.contains('\'')
 }
 
 /// Développe un chemin commençant par `~/` (ou valant `~`) en chemin absolu
@@ -1656,6 +1923,34 @@ fn validate_config_value_sans_espace(label: &str, value: &str) -> anyhow::Result
     Ok(())
 }
 
+/// Refuse l'apostrophe là où rien de légitime n'en contient (alias,
+/// `HostName`, `ProxyJump`) : écrite sans guillemets, elle ouvre une citation
+/// qu'OpenSSH ne voit jamais refermée, et `ssh` rejette TOUT le fichier
+/// (« invalid quotes »), pour tous les hôtes.
+fn refuser_apostrophe(label: &str, value: &str) -> anyhow::Result<()> {
+    if value.contains('\'') {
+        return Err(anyhow::anyhow!(
+            "{label} ne doit pas contenir d'apostrophe : « {value} »"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse ce qu'OpenSSH relirait autrement qu'écrit dans une valeur que
+/// [`render_host_block`] guillemète (`User`, `IdentityFile`) : `\'` perd sa
+/// barre oblique inverse, et une valeur guillemetée qui finit par `\` ferme
+/// mal son guillemet (`\"`), ce qui fait rejeter tout le fichier.
+fn refuser_echappement(label: &str, value: &str) -> anyhow::Result<()> {
+    let v = value.trim();
+    if v.contains("\\'") || (a_guillemeter(v) && v.ends_with('\\')) {
+        return Err(anyhow::anyhow!(
+            "{label} : « {value} » ne se relirait pas tel quel dans ~/.ssh/config \
+             (barre oblique inverse devant une apostrophe ou en fin de valeur)."
+        ));
+    }
+    Ok(())
+}
+
 /// Valide une valeur `ProxyJump`, maillon par maillon.
 ///
 /// La forme canonique d'une chaîne à plusieurs sauts s'écrit
@@ -1681,8 +1976,41 @@ fn validate_proxy_jump(value: &str) -> anyhow::Result<()> {
             continue;
         }
         validate_config_value_sans_espace("ProxyJump", maillon)?;
+        refuser_apostrophe("ProxyJump", maillon)?;
     }
     Ok(())
+}
+
+/// Les règles qu'un hôte doit respecter pour être écrit dans `~/.ssh/config`
+/// (celles d'`append_host` et d'`update_host`), exposées aux cibles de fuzz
+/// d'import : tout candidat accepté doit se réécrire et se relire tel quel.
+///
+/// # Errors
+/// Le premier champ refusé, nommé.
+pub fn valider_hote(host: &SshHost) -> anyhow::Result<()> {
+    validate_host(host)
+}
+
+/// Les guillemets d'une ligne de `~/.ssh/config` sont-ils appariés, au sens
+/// d'`argv_split` d'OpenSSH (`misc.c`) : `\` protège `\`, `'` et `"`, et toute
+/// citation ouverte se referme. Sinon `ssh` rejette TOUT le fichier
+/// (« invalid quotes »). Invariant des cibles de fuzz et des tests d'écriture.
+#[must_use]
+pub fn guillemets_apparies(ligne: &str) -> bool {
+    let mut guillemet: Option<char> = None;
+    let mut car = ligne.chars().peekable();
+    while let Some(c) = car.next() {
+        if c == '\\' && matches!(car.peek(), Some('\\' | '\'' | '"')) {
+            car.next();
+            continue;
+        }
+        match (guillemet, c) {
+            (Some(g), _) if c == g => guillemet = None,
+            (None, '"' | '\'') => guillemet = Some(c),
+            _ => {}
+        }
+    }
+    guillemet.is_none()
 }
 
 /// Valide tous les champs d'un hôte avant écriture.
@@ -1690,16 +2018,21 @@ fn validate_host(host: &SshHost) -> anyhow::Result<()> {
     validate_alias(host.alias.trim())?;
     if let Some(v) = &host.hostname {
         validate_config_value_sans_espace("HostName", v)?;
+        refuser_apostrophe("HostName", v)?;
     }
     if let Some(v) = &host.user {
+        // L'apostrophe passe (`o'brien`) : elle est guillemetée à l'écriture.
         validate_config_value_sans_espace("User", v)?;
+        refuser_echappement("User", v)?;
     }
     if let Some(v) = &host.identity_file {
-        // IdentityFile peut contenir une espace (chemin Windows) : on la
-        // guillemète à l'écriture. Restent refusés le guillemet et les
-        // caractères de contrôle.
+        // IdentityFile peut contenir une espace ou une apostrophe (chemin
+        // Windows) : on la guillemète à l'écriture. Restent refusés le
+        // guillemet, les caractères de contrôle et les échappements qu'OpenSSH
+        // relirait autrement.
         validate_config_value("IdentityFile", v)?;
         refuser_diese_en_tete("IdentityFile", v)?;
+        refuser_echappement("IdentityFile", v)?;
     }
     if let Some(v) = &host.proxy_jump {
         validate_proxy_jump(v)?;
@@ -1731,6 +2064,13 @@ fn validate_alias(alias: &str) -> anyhow::Result<()> {
         ));
     }
     refuser_diese_en_tete("Le nom d'hôte", alias)?;
+    // Un guillemet ou une apostrophe ouvre une citation qu'OpenSSH ne voit
+    // jamais refermée : `ssh` rejetterait tout le fichier.
+    if alias.contains(['"', '\'']) {
+        return Err(anyhow::anyhow!(
+            "Le nom d'hôte ne doit contenir ni guillemet ni apostrophe : « {alias} »"
+        ));
+    }
     // `Host *` s'appliquerait à toutes les connexions.
     if alias.contains(['*', '?', '!']) {
         return Err(anyhow::anyhow!(

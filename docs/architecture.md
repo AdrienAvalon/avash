@@ -47,6 +47,9 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     seul chemin d'écriture des fichiers de configuration ;
   - `ssh.rs` : connexion et authentification (russh), vérification TOFU des
     clés d'hôte, redirections de ports ;
+  - `known_hosts.rs` : lecture de `known_hosts` selon les règles d'OpenSSH
+    (casse, motifs, lignes hachées, marqueurs `@revoked` et
+    `@cert-authority`), que russh n'applique pas ;
   - `sftp.rs` : client SFTP : téléchargement **en bandes parallèles**, envoi
     séquentiel pipeliné (les bandes montantes perdent en réseau local),
     dossiers entiers, reprise par carte (`.part.reprise` : bandes complètes ;
@@ -507,9 +510,11 @@ tapée, est compté et dit en tête des documents.
   décision est prise par `juger_cle_hote` sur les clés enregistrées, et **non**
   par le booléen de `check_known_hosts` : celui-ci confond « algorithme
   différent » et « hôte inconnu », si bien qu'une clé changée passerait pour un
-  premier contact. Les marqueurs `@revoked` et `@cert-authority`, que russh
-  ignore, font refuser la connexion : une clé marquée compromise n'est jamais
-  réapprise. Côté RDP, l'empreinte SHA-256 de la **clé publique** du serveur est
+  premier contact. Les clés enregistrées sont cherchées par `known_hosts.rs`
+  comme OpenSSH les cherche (casse, motifs, lignes hachées, fichier commun),
+  ce que russh ne fait pas : `@revoked` refuse la clé qu'il porte, jokers
+  compris, et un hôte couvert par `@cert-authority` n'est jamais appris comme
+  un premier contact. Côté RDP, l'empreinte SHA-256 de la **clé publique** du serveur est
   épinglée dans `~/.config/avash/rdp_known_hosts`, et la vérification a lieu
   **avant** CredSSP : après, les identifiants seraient déjà partis. On épingle
   la clé et non le certificat entier, pour qu'une reconduction ne déclenche pas
@@ -598,6 +603,7 @@ tapée, est compté et dit en tête des documents.
 |-------|---------|
 | Parseur / écriture `~/.ssh/config`, validation | `crates/avash/src/lib.rs` |
 | Connexion SSH, TOFU, redirections | `crates/avash/src/ssh.rs` |
+| Lecture de `known_hosts` (règles d'OpenSSH) | `crates/avash/src/known_hosts.rs` |
 | Secrets (trousseau) | `crates/avash/src/secrets.rs` |
 | Dossiers | `crates/avash/src/folders.rs` |
 | Commandes Tauri (un fichier par domaine) | `crates/avash-ui/src/commands/` |

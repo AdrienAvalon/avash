@@ -9,8 +9,9 @@ pub struct SanteHote {
 }
 
 /// Sonde tous les hôtes déclarés (SSH et RDP) en parallèle, chacun borné à
-/// `DELAI_DEFAUT`. Un hôte derrière un rebond n'est pas sondé : ce n'est pas
-/// lui qu'on joindrait en direct, et le résultat ne dirait rien de lui.
+/// `DELAI_DEFAUT`. Un hôte derrière un rebond ou un `ProxyCommand` n'est pas
+/// sondé : ce n'est pas lui qu'on joindrait en direct, et le résultat ne dirait
+/// rien de lui.
 #[tauri::command]
 pub async fn hosts_health() -> Result<Vec<SanteHote>, String> {
     // Configuration et bureaux se lisent hors des fils du runtime.
@@ -50,6 +51,11 @@ pub(crate) fn cibles_dans(
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty() && !p.eq_ignore_ascii_case("none"))
         {
+            continue;
+        }
+        // Même raison pour un `ProxyCommand`, écrit ou hérité : la sonde
+        // ferait résoudre et joindre en direct une adresse qui ne l'est pas.
+        if avash::mandataire_dans(conf, &h.alias).is_some() {
             continue;
         }
         let hote = h.hostname.clone().unwrap_or_else(|| h.alias.clone());
@@ -149,6 +155,22 @@ mod tests_sante {
                 ("ssh:db".to_owned(), "10.0.0.3".to_owned(), 2222),
                 ("rdp:b1".to_owned(), "10.0.0.4".to_owned(), 3389),
             ]
+        );
+    }
+
+    /// Un hôte sous `ProxyCommand`, écrit dans son bloc ou hérité d'un motif,
+    /// n'est pas sondé en direct : ce n'est pas lui qu'on joindrait, et la
+    /// sonde ferait résoudre un nom interne par le résolveur local.
+    #[test]
+    fn un_hote_sous_proxycommand_n_est_pas_sonde() {
+        let conf = "Host interne\n  HostName db.corp.invalid\n  ProxyCommand nc -X 5 -x proxy:1080 %h %p\n\n\
+                    Host *.lan\n  ProxyCommand ssh -W %h:%p bastion\n\n\
+                    Host web.lan\n  HostName 10.0.0.2\n\n\
+                    Host db\n  HostName 10.0.0.3\n";
+        let cibles = cibles_dans(conf, &[]);
+        assert_eq!(
+            cibles,
+            vec![("ssh:db".to_owned(), "10.0.0.3".to_owned(), 22)]
         );
     }
 

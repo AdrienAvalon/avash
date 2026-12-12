@@ -94,7 +94,10 @@ pub fn alias_depuis_nom(nom: &str) -> String {
 #[must_use]
 pub fn alias_libre(base: &str, pris: &[String]) -> String {
     let base = if base.is_empty() { "importe" } else { base };
-    if !pris.iter().any(|p| p == base) {
+    // Sans tenir compte de la casse, comme `append_host` (`alias_deja_declare`) :
+    // `prod` à côté de `Prod` serait refusé à l'écriture au lieu d'être renommé.
+    let libre = |candidat: &str| !pris.iter().any(|p| p.eq_ignore_ascii_case(candidat));
+    if libre(base) {
         return base.to_string();
     }
     // Pour n alias pris, `nom-2` … `nom-(n+2)` font n+1 candidats distincts :
@@ -103,7 +106,7 @@ pub fn alias_libre(base: &str, pris: &[String]) -> String {
     let mut n: usize = 2;
     loop {
         let candidat = format!("{base}-{n}");
-        if !pris.contains(&candidat) {
+        if libre(&candidat) {
             return candidat;
         }
         n += 1;
@@ -176,6 +179,18 @@ pub fn puttygen_disponible() -> bool {
     }
 }
 
+/// Un chemin qu'un outil externe ne peut pas lire comme une option : un chemin
+/// relatif reçoit `./` en tête (`-x.ppk` devient `./-x.ppk`). `puttygen` ne
+/// connaît pas `--` (il le refuse comme une option inconnue) : c'est la seule
+/// protection sûre.
+fn chemin_non_option(chemin: &Path) -> PathBuf {
+    if chemin.is_absolute() || chemin.starts_with(".") {
+        chemin.to_path_buf()
+    } else {
+        Path::new(".").join(chemin)
+    }
+}
+
 /// Convertit une clé `PuTTY` en clé privée OpenSSH, écrite en 0600 dans `dir`
 /// sous le nom de la `.ppk` sans son extension (`cle.ppk` → `cle`). Refuse
 /// d'écraser une clé existante. Une `.ppk` protégée par phrase de passe ne se
@@ -199,10 +214,10 @@ pub fn convertir_ppk(ppk: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     // échoue aussitôt (« wrong passphrase »), quel que soit le mode de lancement.
     let vide = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut cmd = std::process::Command::new("puttygen");
-    cmd.arg(ppk)
+    cmd.arg(chemin_non_option(ppk))
         .args(["--old-passphrase", vide])
         .args(["-O", "private-openssh", "-o"])
-        .arg(&dest)
+        .arg(chemin_non_option(&dest))
         .stdin(std::process::Stdio::null());
     // Ceinture Windows, comme le sidecar RDP (rdp.rs) : si ce chemin y était
     // atteint, ne pas laisser `puttygen` ouvrir une fenêtre.
@@ -445,6 +460,38 @@ fn session_putty_depuis<'a>(
     })
 }
 
+/// Taille maximale d'un fichier de sessions lu à l'import. Un `MobaXterm.ini`
+/// de plusieurs milliers de sessions pèse quelques centaines de Kio.
+const TAILLE_IMPORT_MAX: u64 = 16 * 1024 * 1024;
+
+/// Lit un fichier d'import : fichier ordinaire seulement (un tube nommé
+/// bloquerait l'analyse sans fin), et borné à [`TAILLE_IMPORT_MAX`].
+fn lire_borne(chemin: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let infos = std::fs::metadata(chemin)?;
+    if !infos.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} n'est pas un fichier ordinaire", chemin.display()),
+        ));
+    }
+    if infos.len() > TAILLE_IMPORT_MAX {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} dépasse {} Mio : ce n'est pas un fichier de sessions",
+                chemin.display(),
+                TAILLE_IMPORT_MAX / (1024 * 1024)
+            ),
+        ));
+    }
+    let mut octets = Vec::new();
+    std::fs::File::open(chemin)?
+        .take(TAILLE_IMPORT_MAX + 1)
+        .read_to_end(&mut octets)?;
+    Ok(octets)
+}
+
 /// Toutes les sessions d'un répertoire `~/.putty/sessions`.
 #[must_use]
 pub fn putty_sessions_dans(dir: &Path) -> Lecture {
@@ -464,7 +511,7 @@ pub fn putty_sessions_dans(dir: &Path) -> Lecture {
         // Un fichier venu de Windows peut être en page CP1252 : même décodage
         // que `MobaXterm.ini` (UTF-8, sinon page ANSI sous Windows, permissif
         // ailleurs). Un fichier illisible compte comme ignoré.
-        let Ok(octets) = std::fs::read(&chemin) else {
+        let Ok(octets) = lire_borne(&chemin) else {
             lecture.ignorees += 1;
             continue;
         };
@@ -633,7 +680,7 @@ pub fn texte_mobaxterm(octets: &[u8]) -> String {
 /// # Errors
 /// Si le fichier ne se lit pas.
 pub fn lire_mobaxterm(chemin: &std::path::Path) -> std::io::Result<Lecture> {
-    let octets = std::fs::read(chemin)?;
+    let octets = lire_borne(chemin)?;
     Ok(parse_mobaxterm_ini_sur(
         &texte_mobaxterm(&octets),
         &lecteur_de(chemin),
@@ -685,7 +732,7 @@ pub fn parse_mobaxterm_ini_sur(contenu: &str, lecteur: &str) -> Lecture {
             continue;
         };
         match nom {
-            "SubRep" => dossier = valeur.trim().replace('\\', "/"),
+            "SubRep" => dossier = crate::folders::normalize(&valeur.replace('\\', "/")),
             "ImgNum" => {}
             _ => {
                 let Some(reste) = valeur.strip_prefix('#') else {
@@ -708,9 +755,17 @@ pub fn parse_mobaxterm_ini_sur(contenu: &str, lecteur: &str) -> Lecture {
                     continue;
                 }
                 if type_session == "91" {
-                    lecture
-                        .bureaux
-                        .push(bureau_moba(nom, hostname, &champs, &dossier));
+                    let bureau = bureau_moba(nom, hostname, &champs, &dossier);
+                    // Même règle que pour les sessions : un champ mal décodé
+                    // donnerait un bureau, un compte ou un dossier faux.
+                    if [&bureau.name, &bureau.host, &bureau.user, &bureau.folder]
+                        .iter()
+                        .any(|c| c.contains('\u{fffd}'))
+                    {
+                        lecture.ignorees += 1;
+                    } else {
+                        lecture.bureaux.push(bureau);
+                    }
                     continue;
                 }
                 if type_session != "109" {
@@ -733,7 +788,7 @@ pub fn parse_mobaxterm_ini_sur(contenu: &str, lecteur: &str) -> Lecture {
                             .into(),
                     );
                 }
-                lecture.sessions.push(SessionImportee {
+                let session = SessionImportee {
                     source: Source::MobaXterm,
                     nom_origine: nom.to_string(),
                     host: SshHost {
@@ -754,7 +809,15 @@ pub fn parse_mobaxterm_ini_sur(contenu: &str, lecteur: &str) -> Lecture {
                     },
                     ppk,
                     remarques,
-                });
+                };
+                // Hors Windows, un fichier en page ANSI se décode avec des
+                // U+FFFD : la session est comptée, pas importée, comme pour
+                // `PuTTY` (`session_mal_decodee`).
+                if session_mal_decodee(&session) || session.host.folder.contains('\u{fffd}') {
+                    lecture.ignorees += 1;
+                } else {
+                    lecture.sessions.push(session);
+                }
             }
         }
     }
@@ -1150,9 +1213,16 @@ mod tests {
     fn un_ini_mobaxterm_en_page_ansi_n_est_plus_ignore() {
         let octets = b"[Bookmarks]\r\nSubRep=\r\nr\xe9seau=#109#0%10.0.0.1%22%ada%\r\n";
         let l = parse_mobaxterm_ini(&texte_mobaxterm(octets));
-        assert_eq!(l.sessions.len(), 1, "{l:?}");
+        // Sous Windows, la page ANSI décode le nom ; ailleurs, le décodage
+        // permissif laisserait un U+FFFD dans l'alias : la session est alors
+        // comptée parmi les ignorées, pas importée sous un nom faux.
         #[cfg(windows)]
-        assert_eq!(l.sessions[0].nom_origine, "réseau");
+        {
+            assert_eq!(l.sessions.len(), 1, "{l:?}");
+            assert_eq!(l.sessions[0].nom_origine, "réseau");
+        }
+        #[cfg(not(windows))]
+        assert_eq!((l.sessions.len(), l.ignorees), (0, 1), "{l:?}");
         // La marque d'ordre UTF-8 d'un fichier enregistré par le Bloc-notes
         // n'entre pas dans le nom de la première section.
         let bom = texte_mobaxterm(b"\xEF\xBB\xBF[Bookmarks]\r\nh=#109#0%10.0.0.2%22%u%\r\n");
@@ -1375,5 +1445,70 @@ mod tests {
         assert!(l.sessions.is_empty());
         assert!(l.bureaux.is_empty());
         assert_eq!(l.ignorees, 2);
+    }
+
+    /// `append_host` refuse un alias qui ne diffère d'un existant que par la
+    /// casse : l'analyse doit donc le juger pris et renommer.
+    #[test]
+    fn un_alias_qui_ne_differe_que_par_la_casse_est_renomme() {
+        let pris = vec!["Prod".to_owned(), "web-2".to_owned()];
+        assert_eq!(alias_libre("prod", &pris), "prod-2");
+        assert_eq!(
+            alias_libre("Web", &["WEB".to_owned(), "Web-2".to_owned()]),
+            "Web-3"
+        );
+    }
+
+    /// Hors Windows, un `MobaXterm.ini` en page ANSI ne doit pas donner
+    /// d'alias, d'utilisateur ni de clé faits de U+FFFD : la session est
+    /// comptée, pas importée, comme pour `PuTTY`.
+    #[cfg(not(windows))]
+    #[test]
+    fn un_ini_ansi_hors_windows_ne_donne_aucun_champ_mojibake() {
+        let octets = b"[Bookmarks]\r\nSubRep=\r\nr\xe9seau=#109#0%10.0.0.1%22%h\xe9l\xe8ne%\r\n\
+                       bureau=#91#4%10.0.0.2%3389%h\xe9l\xe8ne%\r\nsain=#109#0%10.0.0.3%22%ada%\r\n";
+        let l = parse_mobaxterm_ini(&texte_mobaxterm(octets));
+        let tout = format!("{l:?}");
+        assert!(!tout.contains('\u{fffd}'), "{tout}");
+        assert_eq!(l.sessions.len(), 1, "{l:?}");
+        assert_eq!(l.ignorees, 2, "{l:?}");
+    }
+
+    /// Un tube nommé dans le répertoire de sessions `PuTTY` ne bloque pas
+    /// l'analyse : seules les entrées ordinaires de taille raisonnable se
+    /// lisent.
+    #[cfg(unix)]
+    #[test]
+    fn un_tube_nomme_dans_le_repertoire_putty_est_ignore_sans_bloquer() {
+        let _h = crate::testutil::temp_home();
+        let dossier = repertoire_putty().unwrap();
+        std::fs::create_dir_all(&dossier).unwrap();
+        std::fs::write(dossier.join("sain"), "HostName=10.0.0.1\nProtocol=ssh\n").unwrap();
+        let tube = dossier.join("tube");
+        let ok = std::process::Command::new("mkfifo")
+            .arg(&tube)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(putty_sessions_dans(&dossier).ignorees);
+        });
+        let ignorees = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("l'analyse ne doit pas se bloquer sur un tube nommé");
+        assert_eq!(ignorees, 1);
+    }
+
+    /// Le chemin d'une `.ppk` venu d'un fichier tiers n'est jamais passé à
+    /// `puttygen` sous une forme qui commence par `-`.
+    #[test]
+    fn un_chemin_de_cle_n_est_jamais_lu_comme_une_option() {
+        for brut in ["-O.ppk", "--help", "cle.ppk", "dossier/-x.ppk"] {
+            let sur = chemin_non_option(Path::new(brut));
+            assert!(!sur.to_string_lossy().starts_with('-'), "{brut} → {sur:?}");
+        }
+        let absolu = std::env::temp_dir().join("-x.ppk");
+        assert_eq!(chemin_non_option(&absolu), absolu);
     }
 }
