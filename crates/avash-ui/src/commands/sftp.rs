@@ -34,14 +34,17 @@ pub(crate) async fn sftp_of(
     // Sinon : un canal de plus sur la session du terminal, puis stockage. Pas
     // de seconde connexion, donc pas de seconde authentification ni de cible à
     // rejouer : le mot de passe n'a pas été gardé.
-    let ouvrir = {
+    let (ouvrir, (hote, port, user)) = {
         let store = state.inner.verrou();
         store
             .get(&id)
-            .map(|h| h.ouvrir_sftp.clone())
+            .map(|h| (h.ouvrir_sftp.clone(), h.cible.clone()))
             .ok_or_else(|| format!("Session {id} inconnue"))?
     };
     let fresh = ouvrir().await?;
+    // Le serveur que ce canal sert : une carte de reprise ou le marqueur d'un
+    // dossier ne valent que pour lui.
+    fresh.poser_origine(format!("{user}@{hote}:{port}"));
 
     // Course : deux commandes SFTP concurrentes sur le même onglet ont pu, le
     // temps de cette ouverture, en obtenir chacune un. On revérifie et on
@@ -104,43 +107,90 @@ impl Drop for CopieDirecteEnCours<'_> {
     }
 }
 
-/// Détermine le chemin local d'un téléchargement.
+/// Les cibles locales des téléchargements en cours, toutes sessions confondues.
+static CIBLES_EN_COURS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// La cible locale d'un téléchargement, réservée pour sa durée : un second
+/// téléchargement de même nom lancé entre-temps reçoit `nom (2)` au lieu
+/// d'écrire dans le même partiel. La réservation tombe avec la garde, en
+/// succès, en erreur comme en annulation.
+pub(crate) struct CibleReservee(std::path::PathBuf);
+
+impl CibleReservee {
+    pub(crate) fn chemin(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for CibleReservee {
+    fn drop(&mut self) {
+        CIBLES_EN_COURS.verrou().remove(&self.0);
+    }
+}
+
+/// Le nom de fichier d'un chemin distant. Le chemin distant parle le langage
+/// du serveur (séparateur `/`) : `\` n'y sépare rien, même quand le poste est
+/// sous Windows. Un chemin sans nom exploitable (`/`, `.`, `..`) ne doit PAS
+/// retomber sur le dossier de téléchargement lui-même.
+fn nom_distant(remote: &str) -> Result<&str, String> {
+    match remote.trim_end_matches('/').rsplit('/').next() {
+        Some(nom) if !nom.is_empty() && nom != "." && nom != ".." => Ok(nom),
+        _ => Err(format!("Chemin distant sans nom de fichier : {remote}")),
+    }
+}
+
+/// Ce qu'un chemin local est, faute de session pour en dire plus : libre s'il
+/// n'existe pas (un lien symbolique, même cassé, existe).
+#[cfg(test)]
+pub(crate) fn etat_par_existence(p: &std::path::Path) -> avash::sftp::EtatCible {
+    if std::fs::symlink_metadata(p).is_ok() {
+        avash::sftp::EtatCible::Prise
+    } else {
+        avash::sftp::EtatCible::Libre
+    }
+}
+
+/// Détermine et réserve le chemin local d'un téléchargement.
 ///
-/// Le nom dérive du chemin distant. Un chemin distant sans nom de fichier
-/// exploitable (`/`, `.`, `..`) ne doit PAS retomber silencieusement sur le
-/// dossier de téléchargement lui-même : l'écriture échouerait ensuite avec une
-/// erreur obscure.
-///
-/// On choisit un nom local libre (`nom (2).ext`) : un téléchargement ne
-/// remplace jamais un fichier existant, comme la réception RDP (SECURITY.md),
-/// et un dossier ne fusionne pas avec un homonyme local. La reprise n'en pâtit
-/// pas : elle s'appuie sur le `.part` dérivé de ce chemin, et le nom est choisi
-/// une seule fois par téléchargement.
+/// Le nom dérive du chemin distant. On choisit un nom local que `etat` ne dit
+/// pas pris (`nom (2).ext` sinon) : un téléchargement ne remplace jamais un
+/// fichier existant, comme la réception RDP (SECURITY.md), et un dossier ne
+/// fusionne pas avec un homonyme local. Un nom que `etat` dit « à reprendre »
+/// (partiel ou dossier laissé par un essai interrompu du même téléchargement,
+/// même serveur et même chemin distant) est réutilisé : la reprise retombe sur
+/// ses partiels. Un nom réservé par un téléchargement en cours est pris.
 ///
 /// La page ne fournit jamais la cible : un chemin venu d'elle permettrait
 /// d'écrire ou de créer un fichier n'importe où (`~/.bashrc`,
 /// `~/.config/autostart/x.desktop`).
-pub(crate) fn local_target(remote: &str) -> Result<String, String> {
-    let name = std::path::Path::new(remote)
-        .file_name()
-        .ok_or_else(|| format!("Chemin distant sans nom de fichier : {remote}"))?;
+pub(crate) fn local_target(
+    remote: &str,
+    etat: impl Fn(&std::path::Path) -> avash::sftp::EtatCible,
+) -> Result<CibleReservee, String> {
+    let name = nom_distant(remote)?;
     // Sous Windows, un nom `C:evil.dll` joint au dossier remplacerait tout le
     // chemin : le nom se vérifie avant la jointure. Un nom que NTFS refuse
-    // (`10:00`, `CON`) prend sa transcription (`10%3A00`).
-    let local = avash::sftp::nom_local_telechargeable(&name.to_string_lossy(), cfg!(windows))
-        .map_err(|e| format!("{e:#}"))?;
+    // (`10:00`, `CON`, `a\b`) prend sa transcription (`10%3A00`).
+    let local =
+        avash::sftp::nom_local_telechargeable(name, cfg!(windows)).map_err(|e| format!("{e:#}"))?;
     let base = avash::sftp::default_local_dir().join(local);
-    Ok(chemin_local_libre(&base).to_string_lossy().into_owned())
+    let mut en_cours = CIBLES_EN_COURS.verrou();
+    let choisi = chemin_local_libre(&base, |p| {
+        !en_cours.contains(p) && etat(p) != avash::sftp::EtatCible::Prise
+    });
+    en_cours.insert(choisi.clone());
+    Ok(CibleReservee(choisi))
 }
 
-/// Premier chemin libre à partir de `base` : `base`, puis `base (2)`,
+/// Premier chemin `utilisable` à partir de `base` : `base`, puis `base (2)`,
 /// `base (3)`… en glissant le « (n) » avant l'extension.
-///
-/// Seule l'existence de la cible FINALE compte, jamais celle d'un `.part` : un
-/// téléchargement interrompu puis relancé doit retomber sur le même nom pour
-/// reprendre son `.part`, au lieu de glisser au nom suivant.
-fn chemin_local_libre(base: &std::path::Path) -> std::path::PathBuf {
-    if !base.exists() {
+fn chemin_local_libre(
+    base: &std::path::Path,
+    utilisable: impl Fn(&std::path::Path) -> bool,
+) -> std::path::PathBuf {
+    if utilisable(base) {
         return base.to_path_buf();
     }
     let dir = base.parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -154,7 +204,7 @@ fn chemin_local_libre(base: &std::path::Path) -> std::path::PathBuf {
             None => format!("{tige} ({n})"),
         };
         let candidat = dir.join(nom);
-        if !candidat.exists() {
+        if utilisable(&candidat) {
             return candidat;
         }
     }
@@ -273,8 +323,8 @@ pub(crate) fn progress_reporter<R: tauri::Runtime>(
 /// s'était arrêté.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn sftp_download(
-    app: AppHandle,
+pub async fn sftp_download<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, SessionStore>,
     transferts: tauri::State<'_, TransfertsStore>,
     id: u64,
@@ -283,13 +333,13 @@ pub async fn sftp_download(
     is_dir: Option<bool>,
 ) -> Result<String, String> {
     let sftp = sftp_of(&state, id).await?;
-    let local = local_target(&remote)?;
-    let name = std::path::Path::new(&remote)
-        .file_name()
-        .map_or_default(|n| n.to_string_lossy().into_owned());
+    let dossier = is_dir.unwrap_or(false);
+    let reservee = local_target(&remote, |p| sftp.etat_cible(p, &remote, dossier))?;
+    let local = reservee.chemin().to_string_lossy().into_owned();
+    let name = nom_distant(&remote)?.to_owned();
     let mut report = progress_reporter(&app, id, transfert, &name, "download");
     let annulation = inscrire(&transferts, transfert);
-    let issue = if is_dir.unwrap_or(false) {
+    let issue = if dossier {
         sftp.download_dir_bilan(
             &remote,
             std::path::Path::new(&local),
@@ -315,6 +365,7 @@ pub async fn sftp_download(
         })
     };
     retirer(&transferts, transfert);
+    drop(reservee);
     let bilan = issue.map_err(|e| format!("{e:#}"))?;
     Ok(message_de_telechargement(&local, &bilan))
 }
@@ -362,7 +413,8 @@ fn message_de_telechargement(local: &str, bilan: &avash::sftp::BilanDossier) -> 
         let noms = liste(bilan.ecartes.clone());
         let _ = write!(
             message,
-            " ; {} élément(s) non téléchargé(s), nom impossible sous Windows : {noms}",
+            " ; {} élément(s) non téléchargé(s), nom que ce disque ne peut pas créer \
+             ou qu'il confond avec un autre : {noms}",
             bilan.ecartes.len()
         );
     }
@@ -416,6 +468,16 @@ pub async fn sftp_upload(
     Ok(remote)
 }
 
+/// Ce qu'une copie d'hôte à hôte a fait : le chemin créé chez la cible, et
+/// les entrées d'un dossier qu'elle n'a pas copiées (nom qui porte `\`, que
+/// la cible lirait peut-être comme un séparateur, ou nom réservé aux partiels
+/// d'Avash).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CopieFaite {
+    pub cible: String,
+    pub ecartes: Vec<String>,
+}
+
 /// Copie un fichier ou un dossier d'une session vers une autre.
 ///
 /// Par défaut, les octets traversent le poste sans y être écrits (relais par
@@ -438,11 +500,10 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
     id_cible: u64,
     remote_dir_cible: String,
     direct: bool,
-) -> Result<String, String> {
-    let name = std::path::Path::new(&remote)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| format!("Chemin distant sans nom : {remote}"))?;
+) -> Result<CopieFaite, String> {
+    let name = nom_distant(&remote)
+        .map_err(|_| format!("Chemin distant sans nom : {remote}"))?
+        .to_owned();
     let chez_cible = remote_join(&remote_dir_cible, &name);
     if direct {
         // La copie DIRECTE laisse `scp -rpq` écrire chez la cible, y compris
@@ -462,32 +523,10 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
             (src.executer.clone(), dst.cible.clone())
         };
         let (hote, port, user) = cible;
-        // Les chemins et l'adresse deviennent des arguments de scp chez la
-        // source : un chemin qui commence par « - » y serait lu comme une
-        // option, quelle que soit la mise entre apostrophes (qui ne parle
-        // qu'au shell). Le marqueur « -- » clôt les options, et l'on refuse
-        // en plus ce qui y ressemble ; l'utilisateur et l'hôte restent dans
-        // l'alphabet d'un nom de compte et d'une adresse.
-        if remote.starts_with('-') || chez_cible.starts_with('-') {
-            return Err("Un chemin ne peut pas commencer par « - » pour une copie directe.".into());
-        }
-        let sain = |s: &str| {
-            !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-:[]@".contains(c))
-        };
-        if !sain(&user) || !sain(&hote) {
-            return Err(format!(
-                "Utilisateur ou adresse de la cible inattendus pour scp : {user}@{hote}"
-            ));
-        }
-        let commande = format!(
-            "scp -rpq -o BatchMode=yes -o StrictHostKeyChecking=accept-new -P {port} -- {} {}@{}:{}",
-            citer(&remote),
-            citer(&user),
-            citer(&hote),
-            citer(&chez_cible)
-        );
+        // Gardes sur les chemins et l'adresse, et shell de l'hôte cible : voir
+        // `commande_copie_directe`.
+        let (commande, mode_sftp) =
+            commande_copie_directe(&remote, &user, &hote, port, &chez_cible)?;
         // Le transfert est inscrit pour que « Annuler » agisse : le drapeau
         // passe à `run_avec_agent`, qui coupe le scp distant quand il est
         // levé ; `retirer` l'ôte en succès comme en erreur.
@@ -499,6 +538,10 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
         let (sortie, code) = issue?;
         if code != 0 {
             let detail = sortie.trim();
+            if mode_sftp && (detail.contains("unknown option") || detail.contains("illegal option"))
+            {
+                return Err(SCP_SANS_MODE_SFTP.to_owned());
+            }
             return Err(format!(
                 "scp chez la source a rendu le code {code}{}",
                 if detail.is_empty() {
@@ -508,7 +551,10 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
                 }
             ));
         }
-        return Ok(chez_cible);
+        return Ok(CopieFaite {
+            cible: chez_cible,
+            ecartes: Vec::new(),
+        });
     }
     let source = sftp_of(&state, id).await?;
     let cible = sftp_of(&state, id_cible).await?;
@@ -516,10 +562,11 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
     let annulation = inscrire(&transferts, transfert);
     let issue = if is_dir {
         source
-            .relayer_dir_vers(&remote, &cible, &chez_cible, Some(&annulation), |a| {
+            .relayer_dir_bilan(&remote, &cible, &chez_cible, Some(&annulation), |a| {
                 report(&a.fichier, a.fait, a.total, a.termines, a.nombre);
             })
             .await
+            .map(|b| b.ecartes)
     } else {
         source
             .relayer_vers(
@@ -535,10 +582,94 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
                 },
             )
             .await
+            .map(|_| Vec::new())
     };
     retirer(&transferts, transfert);
-    issue.map_err(|e| format!("{e:#}"))?;
-    Ok(chez_cible)
+    let ecartes = issue.map_err(|e| format!("{e:#}"))?;
+    Ok(CopieFaite {
+        cible: chez_cible,
+        ecartes,
+    })
+}
+
+/// Le refus d'un scp qui ne connaît pas `-s`.
+const SCP_SANS_MODE_SFTP: &str = "Le scp de l'hôte source ne connaît pas le mode SFTP \
+     (`scp -s`, OpenSSH 8.7 et suivants), nécessaire pour ce nom : il contient des \
+     caractères que le shell de l'hôte cible interpréterait. Copie directe refusée ; \
+     décochez « copie directe » pour copier par le poste.";
+
+/// Un chemin que le shell de l'hôte cible lit tel quel : lettres, chiffres et
+/// `. _ - + , = @ % / :`. Rien qui cite, sépare, redirige, substitue ou
+/// développe (espace, apostrophe, `` ` ``, `$`, `;`, `|`, `&`, `<`, `>`,
+/// `*`, `?`, `[`, `~`, `\`, `!`, `#`…), et aucun caractère de contrôle.
+fn chemin_sur_pour_shell(chemin: &str) -> bool {
+    !chemin.is_empty()
+        && chemin
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-+,=@%/:".contains(c))
+}
+
+/// La commande `scp` qu'exécute l'hôte source pour une copie directe, et si
+/// elle est en mode SFTP (`-s`).
+///
+/// Les chemins et l'adresse deviennent des arguments de scp chez la source :
+/// un chemin qui commence par « - » y serait lu comme une option, quelle que
+/// soit la mise entre apostrophes (qui ne parle qu'au shell). Le marqueur
+/// « -- » clôt les options, et l'on refuse en plus ce qui y ressemble ;
+/// l'utilisateur et l'hôte restent dans l'alphabet d'un nom de compte et d'une
+/// adresse, une adresse IPv6 entre crochets.
+///
+/// `citer` protège du shell de l'hôte SOURCE. Avec le protocole scp historique
+/// (OpenSSH antérieur à 9.0), le chemin placé après `hôte:` est en plus repassé
+/// au shell de l'hôte CIBLE (`scp -t <chemin>`, CVE-2020-15778) : un nom piégé
+/// y exécuterait une commande, avec l'agent du poste prêté. Un chemin cible qui
+/// n'est pas sûr pour ce shell part donc en mode SFTP (`-s`, OpenSSH 8.7 et
+/// suivants), qui n'ouvre aucun shell chez la cible ; un scp plus ancien le
+/// refuse, et la copie avec lui (`SCP_SANS_MODE_SFTP`). Un chemin sûr garde la
+/// commande d'avant, qui marche avec tous les scp.
+fn commande_copie_directe(
+    remote: &str,
+    user: &str,
+    hote: &str,
+    port: u16,
+    chez_cible: &str,
+) -> Result<(String, bool), String> {
+    if remote.starts_with('-') || chez_cible.starts_with('-') {
+        return Err("Un chemin ne peut pas commencer par « - » pour une copie directe.".into());
+    }
+    let sain = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-:[]@".contains(c))
+    };
+    // Une adresse IPv6 littérale va entre crochets : sans eux, scp coupe
+    // l'hôte au premier « : » (`2001:db8::7` deviendrait l'hôte `2001`), et la
+    // source, l'agent du poste prêté, joindrait une autre machine. Des
+    // crochets qui ne bordent pas toute l'adresse ne sont pas une adresse.
+    let nu = hote
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(hote);
+    if !sain(user) || !sain(nu) || nu.contains(['[', ']']) {
+        return Err(format!(
+            "Utilisateur ou adresse de la cible inattendus pour scp : {user}@{hote}"
+        ));
+    }
+    let hote = if nu.contains(':') {
+        format!("[{nu}]")
+    } else {
+        nu.to_owned()
+    };
+    let mode_sftp = !chemin_sur_pour_shell(chez_cible);
+    let commande = format!(
+        "scp {}-rpq -o BatchMode=yes -o StrictHostKeyChecking=accept-new -P {port} -- {} {}@{}:{}",
+        if mode_sftp { "-s " } else { "" },
+        citer(remote),
+        citer(user),
+        citer(&hote),
+        citer(chez_cible)
+    );
+    Ok((commande, mode_sftp))
 }
 
 /// Un argument pour le shell distant, entre apostrophes, une apostrophe

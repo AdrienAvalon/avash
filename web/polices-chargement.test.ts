@@ -2,7 +2,7 @@
 // Au démarrage, `ensureFontLoaded` ne charge que la graisse régulière : la
 // grasse, que seul le terminal utilise, attend le premier terminal, qui
 // l'attend avant de mesurer ses caractères.
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 
 vi.mock("./main", () => ({ renderHosts: vi.fn() }));
 
@@ -15,6 +15,13 @@ beforeAll(() => {
     configurable: true,
     value: { load: (f: string) => { charges.push(f); return Promise.resolve([]); }, ready: Promise.resolve() },
   });
+});
+
+// Chaque cas part d'un module neuf et d'une liste vide : `theme.ts` retient ce
+// qu'il a déjà chargé, et l'ordre des cas ne doit rien décider.
+beforeEach(() => {
+  vi.resetModules();
+  charges.length = 0;
 });
 
 describe("chargement des polices", () => {

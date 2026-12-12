@@ -21,7 +21,7 @@ class StockageMemoire implements Storage {
 }
 Object.defineProperty(globalThis, "localStorage", { value: new StockageMemoire(), configurable: true });
 
-const { FR, EN, t, tTexte, setLangue, langue, appliquerLangue, lireLangue, CLE_LANGUE } = await import("./i18n");
+const { FR, EN, t, tTexte, setLangue, langue, appliquerLangue, lireLangue, CLE_LANGUE, pluriel } = await import("./i18n");
 
 describe("dictionnaires", () => {
   it("l'anglais couvre chaque clé du français, et rien de plus", () => {
@@ -232,5 +232,23 @@ describe("clés i18n effectivement demandées", () => {
     const demandees = [...new Set([...sources, ...posees])];
     const absentes = demandees.filter((k) => !(k in FR)).sort();
     expect(absentes).toEqual([]);
+  });
+});
+
+describe("pluriels", () => {
+  it("aucun texte ne contourne le pluriel par « (s) »", () => {
+    for (const [k, v] of Object.entries(FR)) expect(v, k).not.toMatch(/\(s\)/);
+  });
+
+  it("zéro est au singulier en français et au pluriel en anglais", () => {
+    const avant = langue();
+    try {
+      setLangue("fr");
+      expect([pluriel(0), pluriel(1), pluriel(2)]).toEqual([false, false, true]);
+      setLangue("en");
+      expect([pluriel(0), pluriel(1), pluriel(2)]).toEqual([true, false, true]);
+    } finally {
+      setLangue(avant);
+    }
   });
 });

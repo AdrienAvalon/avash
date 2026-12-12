@@ -228,7 +228,9 @@ fn marques(texte: &[char]) -> Vec<std::ops::Range<usize>> {
     v
 }
 
-/// Échappe un caractère pour le HTML ; un caractère de contrôle devient `?`.
+/// Échappe un caractère pour le HTML ; un caractère de contrôle, un contrôle
+/// bidirectionnel ou un non-caractère ([`super::bandeau::interdit`]) devient
+/// `?`, comme partout ailleurs dans le document.
 fn echapper(c: char, html: &mut String) {
     match c {
         '&' => html.push_str("&amp;"),
@@ -236,7 +238,7 @@ fn echapper(c: char, html: &mut String) {
         '>' => html.push_str("&gt;"),
         '"' => html.push_str("&quot;"),
         '\'' => html.push_str("&#39;"),
-        c if c.is_control() => html.push('?'),
+        c if super::bandeau::interdit(c) => html.push('?'),
         c => html.push(c),
     }
 }

@@ -32,7 +32,7 @@ French).
 | `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Close (asks first if the session is live), next, go to a tab |
 | `Ctrl+Shift+C` · `Ctrl+Shift+V` | Copy, paste in a terminal; on Windows, `Ctrl+C` (with a selection) and `Ctrl+V` too, as in Windows Terminal |
 | `Ctrl+Shift+B` | File panel (SFTP) |
-| `Ctrl+Shift+E` | Split view: two tabs side by side |
+| `Ctrl+Shift+E` | Split view: two tabs side by side; the pane you click becomes the active tab (accent line) |
 | `↑` `↓` `Enter` `Shift+F10` | The whole sidebar from the keyboard |
 
 Outside a terminal, `Ctrl+K` and `Ctrl+B` are enough; inside one, they stay
@@ -57,7 +57,7 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   default): the line as it was on
   screen when it was sent, so never a password typed at a prompt; secrets
   written in a command masked, search, export, adjustable retention (90 days
-  by default). The remote shell's OSC 133 marks, when it sends them, add the
+  by default; shortening it deletes the older days, after confirmation). The remote shell's OSC 133 marks, when it sends them, add the
   exit code.
 - **Session log**, always on, with no switch: every SSH and serial session is
   recorded on your computer, output, keystrokes (typed passwords included), commands and exit codes,
@@ -96,8 +96,10 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   open, direct connections included (host, port and user, never the password,
   asked again on reopening); offered, never imposed.
 - **A diagnostic to attach to an issue**: “Export a diagnostic…” in the palette
-  writes versions, system, configuration as counts and remote desktop logs;
-  never a password or a host name.
+  writes versions, system, configuration as counts and the last log lines
+  (application, remote desktops); never a password, nor an alias or address
+  copied from `~/.ssh/config`. Log lines may name a server address: read the
+  file before publishing it.
 
 ## Security in practice
 
@@ -108,7 +110,16 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   RDP password goes to the RDP process through standard input, invisible in
   the process list.
 - SSH host keys verified (TOFU), connection refused when the key changes,
-  **including when only the algorithm differs**. Same rule for the RDP server,
+  **including when only the algorithm differs**. `~/.ssh/known_hosts` is read
+  the way `ssh` reads it: hashed lines, patterns (`*.example.com`), any case,
+  `@revoked` and `@cert-authority` markers, and the shared
+  `/etc/ssh/ssh_known_hosts` file. A host behind a `ProxyCommand` is refused
+  rather than reached directly. Forgetting the old key is decided in a system
+  dialog that shows the fingerprint presented; the next connection then
+  learns it as a first contact. The other decisions that expose a secret
+  (reusing a saved password when an entry's address changes, lending the SSH
+  agent for a direct copy) are also made in a system dialog. Same rule for
+  the RDP server,
   **before** CredSSP sends any credential. NLA is required: falling back to
   plain TLS is only offered after NLA fails and only happens with your
   explicit consent, remembered for that desktop if it is saved (for the

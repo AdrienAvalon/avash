@@ -7,7 +7,7 @@ import { $, state } from "./etat";
 import { askConfirm } from "./dialogues";
 import { focusSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
-import { t, tTexte } from "./i18n";
+import { pluriel, t, tTexte } from "./i18n";
 
 // ---------- Snippets ----------
 
@@ -59,7 +59,7 @@ function renderSnippets() {
       b.className = "svar";
       // Pluriel par clé, jamais par concaténation : sinon l'anglais hériterait
       // du « s » posé sur la forme française.
-      b.textContent = tTexte(nVars > 1 ? "snippets-var-n" : "snippets-var-1", { n: nVars });
+      b.textContent = tTexte(pluriel(nVars) ? "snippets-var-n" : "snippets-var-1", { n: nVars });
       row.querySelector(".sname")!.appendChild(b);
     }
     row.querySelector(".scmd")!.textContent = snippetPreview(sn.command);
@@ -235,9 +235,13 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+/** Un envoi à la fois : deux soumissions rapprochées (double-clic, Entrée)
+ *  lanceraient la commande deux fois sur chaque serveur. */
+let envoiEnCours = false;
+
 $("send-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!sendCtx) return;
+  if (!sendCtx || envoiEnCours) return;
   const command = renderSnippet(sendCtx.snippet.command, currentVars());
   const run = ($("send-run") as HTMLInputElement).checked;
   let ids: number[];
@@ -251,6 +255,9 @@ $("send-form").addEventListener("submit", async (e) => {
   } else {
     ids = [sendCtx.sessions[0].id];
   }
+  envoiEnCours = true;
+  const bouton = $("send-submit") as HTMLButtonElement;
+  bouton.disabled = true;
   try {
     const n = await invoke<number>("snippet_send", { sessionIds: ids, command, run });
     // `snippet_send` ignore sans erreur une cible fermée entre-temps et rend le
@@ -278,5 +285,8 @@ $("send-form").addEventListener("submit", async (e) => {
   } catch (ex) {
     $("send-error").textContent = String(ex);
     $("send-error").hidden = false;
+  } finally {
+    envoiEnCours = false;
+    bouton.disabled = false;
   }
 });

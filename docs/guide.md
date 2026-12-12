@@ -31,7 +31,7 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 | `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Fermer (confirmation si la session est ouverte), suivant, aller à un onglet |
 | `Ctrl+Maj+C` · `Ctrl+Maj+V` | Copier, coller dans un terminal ; sous Windows, `Ctrl+C` (avec une sélection) et `Ctrl+V` aussi, comme dans Windows Terminal |
 | `Ctrl+Maj+B` | Panneau de fichiers (SFTP) |
-| `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte |
+| `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte ; le volet cliqué devient l'onglet actif (trait d'accent) |
 | `↑` `↓` `Entrée` `Maj+F10` | La barre latérale entière au clavier |
 
 Hors d'un terminal, `Ctrl+K` et `Ctrl+B` suffisent ; dans un terminal, ils
@@ -57,7 +57,8 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   et coupé par défaut) : la ligne
   telle qu'elle était à l'écran quand elle est partie, donc jamais un mot de
   passe tapé à une invite ; secrets écrits dans une commande masqués,
-  recherche, export, conservation réglable (90 jours par défaut). Les
+  recherche, export, conservation réglable (90 jours par défaut ; la
+  raccourcir efface les jours plus anciens, après confirmation). Les
   marqueurs OSC 133 du shell distant, quand il les envoie, ajoutent le code
   de retour.
 - **Journal des sessions**, toujours actif, sans interrupteur : chaque session
@@ -101,8 +102,10 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   utilisateur, jamais le mot de passe, redemandé à la réouverture) ; proposé,
   jamais imposé.
 - **Un diagnostic à joindre à un ticket** : « Exporter un diagnostic… » dans
-  la palette écrit versions, système, configuration en nombre et journaux des
-  bureaux distants ; jamais un mot de passe ni un nom d'hôte.
+  la palette écrit versions, système, configuration en nombre et dernières
+  lignes des journaux (application, bureaux distants) ; jamais un mot de
+  passe, ni un alias ou une adresse recopiés de `~/.ssh/config`. Les lignes de
+  journal peuvent citer l'adresse d'un serveur : relisez avant de publier.
 
 ## Sécurité en pratique
 
@@ -113,7 +116,16 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   connecter, et le mot de passe RDP part par l'entrée standard du processus RDP,
   invisible dans la liste des processus.
 - Clés d'hôte SSH vérifiées (TOFU), connexion refusée si la clé change, **y
-  compris quand seul l'algorithme diffère**. Même règle pour le serveur RDP,
+  compris quand seul l'algorithme diffère**. `~/.ssh/known_hosts` se lit comme
+  `ssh` le lit : lignes hachées, motifs (`*.exemple.fr`), casse indifférente,
+  marqueurs `@revoked` et `@cert-authority`, et fichier commun
+  `/etc/ssh/ssh_known_hosts`. Un hôte derrière un `ProxyCommand` est refusé
+  plutôt que joint en direct. Oublier l'ancienne clé se décide dans une boîte
+  du système, qui montre l'empreinte présentée ; la connexion suivante
+  l'apprend alors comme un premier contact. Les autres décisions qui exposent
+  un secret (reprendre un mot de passe mémorisé quand l'adresse d'une fiche
+  change, prêter l'agent SSH pour une copie directe) se prennent aussi dans
+  une boîte du système. Même règle pour le serveur RDP,
   **avant** que CredSSP ne transmette le moindre identifiant. NLA est exigé :
   le repli vers TLS seul n'est proposé qu'après l'échec de NLA et n'a lieu que
   sur votre accord explicite, retenu pour ce bureau s'il est enregistré (pour

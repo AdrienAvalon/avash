@@ -553,8 +553,22 @@ const NOMS_JAMAIS: &[&str] = &["apiVersion", "Author", "AuthenticationMethods", 
 /// La valeur est-elle l'indicateur d'un scalaire de bloc YAML (`|`, `>-`),
 /// peut-être suivi d'un commentaire (`|  # note`) ?
 fn est_indicateur_de_bloc(valeur: &str) -> bool {
-    let v = valeur.trim();
-    let (indicateur, reste) = v.split_once(char::is_whitespace).unwrap_or((v, ""));
+    // Un indicateur fait au plus trois caractères (`|9-`) : on n'en lit pas
+    // davantage. Chercher le blanc qui le suit dans tout le reste de la ligne,
+    // à chaque `:` d'une ligne de JSON compact, rendait le masquage
+    // quadratique.
+    let v = valeur.trim_start();
+    let mut fin = v.len();
+    for (k, (i, c)) in v.char_indices().enumerate() {
+        if c.is_whitespace() {
+            fin = i;
+            break;
+        }
+        if k >= 3 {
+            return false;
+        }
+    }
+    let (indicateur, reste) = (&v[..fin], &v[fin..]);
     let mut c = indicateur.chars();
     // YAML : au plus un chiffre d'indentation (1 à 9) et un indicateur de
     // fin (`+`, `-`). `>72` n'en est pas un : c'était un mot de passe coupé
@@ -823,8 +837,9 @@ fn est_base64(b: u8) -> bool {
 }
 
 /// Masque les jetons connus. Rend aussi si le dernier mot de la ligne en est
-/// un et touche la fin de la ligne.
-fn masquer_jetons(ligne: &str) -> (String, bool) {
+/// un et touche la fin de la ligne. Sert aussi aux commandes
+/// ([`crate::journal_commandes::masquer_secrets`]).
+pub(crate) fn masquer_jetons(ligne: &str) -> (String, bool) {
     let b = ligne.as_bytes();
     let mut sortie = String::with_capacity(ligne.len());
     let mut i = 0;
@@ -970,10 +985,14 @@ fn masquer_affectations(ligne: &str) -> String {
             debut_nom -= 1;
         }
         let nom = &ligne[debut_nom..fin_nom];
-        let public = ligne[..debut_nom].to_ascii_lowercase().ends_with("public ");
+        // `public key:` : seuls les 7 octets avant le nom comptent (recopier
+        // tout le début de la ligne à chaque séparateur rendait le masquage
+        // quadratique sur une longue ligne).
+        let public =
+            || debut_nom >= 7 && oct[debut_nom - 7..debut_nom].eq_ignore_ascii_case(b"public ");
         if debut_nom == fin_nom
             || !nom_secret(nom, NOMS_SECRETS)
-            || (sep == b':' && (NOMS_JAMAIS.contains(&nom) || (nom == "key" && public)))
+            || (sep == b':' && (NOMS_JAMAIS.contains(&nom) || (nom == "key" && public())))
         {
             pos += 1;
             continue;

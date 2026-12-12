@@ -46,8 +46,20 @@ impl Snippet {
     }
 }
 
+/// Un nom de variable : lettres (accents compris), chiffres, `_` et `-`, sans
+/// espace interne. Tout autre contenu entre `{{` et `}}` (gabarit Go de
+/// `docker --format '{{.Names}}'`, Jinja) n'est pas une variable et reste
+/// littéral : ni demandé, ni remplacé par une chaîne vide.
+fn est_un_nom(nom: &str) -> bool {
+    !nom.is_empty()
+        && nom
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
 /// Extrait les variables `{{nom}}` d'une commande, sans doublon, dans l'ordre
 /// d'apparition. Les espaces autour du nom sont ignores (`{{ hote }}` = `hote`).
+/// Un `{{…}}` dont le contenu n'est pas un nom ([`est_un_nom`]) est ignoré.
 #[must_use]
 pub fn extract_vars(command: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -57,11 +69,13 @@ pub fn extract_vars(command: &str) -> Vec<String> {
         if bytes[i] == b'{' && bytes[i + 1] == b'{' {
             if let Some(end) = command[i + 2..].find("}}") {
                 let name = command[i + 2..i + 2 + end].trim();
-                if !name.is_empty() && !out.iter().any(|v| v == name) {
-                    out.push(name.to_string());
+                if est_un_nom(name) {
+                    if !out.iter().any(|v| v == name) {
+                        out.push(name.to_string());
+                    }
+                    i += 2 + end + 2;
+                    continue;
                 }
-                i += 2 + end + 2;
-                continue;
             }
         }
         i += 1;
@@ -70,7 +84,8 @@ pub fn extract_vars(command: &str) -> Vec<String> {
 }
 
 /// Remplace chaque `{{nom}}` par sa valeur. Une variable absente de la table
-/// devient une chaine vide plutot que de laisser le `{{...}}` litteral.
+/// devient une chaine vide plutot que de laisser le `{{...}}` litteral ; un
+/// `{{…}}` qui n'est pas un nom ([`est_un_nom`]) reste tel quel.
 #[must_use]
 pub fn render<S: std::hash::BuildHasher>(
     command: &str,
@@ -83,9 +98,11 @@ pub fn render<S: std::hash::BuildHasher>(
         if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{' {
             if let Some(end) = command[i + 2..].find("}}") {
                 let name = command[i + 2..i + 2 + end].trim();
-                out.push_str(vars.get(name).map_or("", String::as_str));
-                i += 2 + end + 2;
-                continue;
+                if est_un_nom(name) {
+                    out.push_str(vars.get(name).map_or("", String::as_str));
+                    i += 2 + end + 2;
+                    continue;
+                }
             }
         }
         // Pousse le caractère courant : `i < command.len()` et `i` est toujours
@@ -361,5 +378,17 @@ mod tests {
         assert!(!s.run);
         assert_eq!(s.category, "");
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// Un `{{…}}` dont le contenu n'est pas un nom de variable (gabarit Go de
+    /// `docker --format`, Jinja) reste littéral : ni demandé, ni vidé.
+    #[test]
+    fn un_gabarit_qui_n_est_pas_une_variable_reste_litteral() {
+        let commande = "docker ps --format '{{.Names}}' {{ json .State }} {{hote}}";
+        assert_eq!(extract_vars(commande), vec!["hote"]);
+        assert_eq!(
+            render(commande, &vars(&[("hote", "srv")])),
+            "docker ps --format '{{.Names}}' {{ json .State }} srv"
+        );
     }
 }

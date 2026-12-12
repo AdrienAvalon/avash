@@ -3,14 +3,13 @@
 // pour des options, règle axe aria-required-parent), et aria-activedescendant
 // vidé quand aucun hôte ne correspond (il pointerait sur une option retirée).
 //
-// On analyse le texte brut de index.html et de main.ts (comme
-// menus-contextuels-roles-aria et verifier-maj-atteignable-clavier) : on veut
-// geler le balisage source et le câblage ARIA, pas un DOM reconstruit par jsdom.
+// On analyse ici le texte brut de index.html (balisage source) ; le câblage
+// ARIA (aria-expanded, aria-activedescendant) se vérifie sur la vraie palette
+// dans barre-laterale-reconciliee.dom.test.ts.
 // L'analyse axe de la palette ouverte est faite en bout en bout
 // (e2e/specs/axe.spec.js).
 import { describe, it, expect } from "vitest";
 import indexHtml from "./index.html?raw";
-import mainTs from "./main.ts?raw";
 
 /** La balise ouvrante de l'élément d'id `id` dans index.html. */
 function baliseParId(id: string): string {
@@ -37,16 +36,7 @@ describe("La palette forme un combobox/listbox valide pour les lecteurs d'écran
     expect(results, results).toMatch(/\bdata-i18n-aria=/);
   });
 
-  it("aria-expanded suit l'ouverture et la fermeture de la palette", () => {
-    // paletteOpen doit annoncer « développé », paletteClose « replié ».
-    expect(mainTs).toMatch(/setAttribute\(\s*["']aria-expanded["']\s*,\s*["']true["']/);
-    expect(mainTs).toMatch(/setAttribute\(\s*["']aria-expanded["']\s*,\s*["']false["']/);
-  });
-
-  it("aria-activedescendant est retiré quand la liste est vide ou fermée", () => {
-    // Deux retraits attendus : branche « aucun hôte » de renderPalette et
-    // paletteClose, sinon l'input désigne une option absente du DOM.
-    const retraits = mainTs.match(/removeAttribute\(\s*["']aria-activedescendant["']\s*\)/g) ?? [];
-    expect(retraits.length, `retraits trouvés : ${retraits.length}`).toBeGreaterThanOrEqual(2);
-  });
+  // aria-expanded et aria-activedescendant se vérifient sur la vraie palette,
+  // dans barre-laterale-reconciliee.dom.test.ts : une expression régulière sur
+  // le source passait aussi quand les deux valeurs étaient inversées.
 });

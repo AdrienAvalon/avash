@@ -103,6 +103,7 @@ pub fn migrer_entre(ancien: &Path, nouveau: &Path) -> anyhow::Result<Bilan> {
 fn deplacer_repertoire(source: &Path, cible: &Path, bilan: &mut Bilan) -> anyhow::Result<()> {
     use anyhow::Context as _;
     std::fs::create_dir_all(cible).with_context(|| format!("création de {}", cible.display()))?;
+    let mut premiere_erreur: Option<anyhow::Error> = None;
     for entree in std::fs::read_dir(source)? {
         let entree = entree?;
         let chemin = entree.path();
@@ -113,23 +114,27 @@ fn deplacer_repertoire(source: &Path, cible: &Path, bilan: &mut Bilan) -> anyhow
             deplacer_repertoire(&chemin, &arrivee, bilan)?;
             continue;
         }
-        if !arrivee.exists() {
-            deplacer_fichier(&chemin, &arrivee)?;
-            bilan.deplaces += 1;
+        // Un fichier qui résiste ne retient pas les autres : il reste à sa
+        // place, la première erreur remonte une fois le répertoire parcouru.
+        let issue = if !arrivee.exists() {
+            deplacer_fichier(&chemin, &arrivee).map(|()| bilan.deplaces += 1)
         } else if memes_octets(&chemin, &arrivee)? {
             // Une migration précédente a copié ce fichier sans pouvoir retirer
             // l'original : la copie locale est complète, l'original part.
-            std::fs::remove_file(&chemin)?;
-            bilan.doublons += 1;
+            std::fs::remove_file(&chemin)
+                .map(|()| bilan.doublons += 1)
+                .map_err(anyhow::Error::from)
         } else {
-            deplacer_fichier(&chemin, &libre_a_cote(&arrivee))?;
-            bilan.renommes += 1;
+            deplacer_fichier(&chemin, &libre_a_cote(&arrivee)).map(|()| bilan.renommes += 1)
+        };
+        if let Err(e) = issue {
+            premiere_erreur.get_or_insert(e);
         }
     }
     // Vide, il s'en va ; sinon (fichier ajouté entre-temps) il attend le
     // lancement suivant.
     let _ = std::fs::remove_dir(source);
-    Ok(())
+    premiere_erreur.map_or(Ok(()), Err)
 }
 
 /// Renomme, ou copie puis retire quand les deux répertoires ne sont pas sur le
@@ -137,14 +142,37 @@ fn deplacer_repertoire(source: &Path, cible: &Path, bilan: &mut Bilan) -> anyhow
 /// synchronisée avant que l'original ne parte : une coupure laisse deux
 /// exemplaires, jamais aucun.
 fn deplacer_fichier(depuis: &Path, vers: &Path) -> anyhow::Result<()> {
-    use anyhow::Context as _;
     if std::fs::rename(depuis, vers).is_ok() {
         return Ok(());
     }
+    copier_puis_retirer(depuis, vers)
+}
+
+/// Le repli de [`deplacer_fichier`] entre deux volumes : copie dans un
+/// temporaire, synchronisé, renommé, puis retrait de l'original.
+///
+/// Le temporaire se synchronise par un descripteur ouvert en ÉCRITURE : sous
+/// Windows, `FlushFileBuffers` refuse un descripteur en lecture seule (« Accès
+/// refusé »), et la migration échouait toujours là, le seul cas où ce repli
+/// sert. Un échec retire le temporaire.
+fn copier_puis_retirer(depuis: &Path, vers: &Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
     let temporaire = vers.with_extension("migration");
-    std::fs::copy(depuis, &temporaire).with_context(|| format!("copie de {}", depuis.display()))?;
-    std::fs::File::open(&temporaire)?.sync_all()?;
-    std::fs::rename(&temporaire, vers)?;
+    let copie = (|| -> anyhow::Result<()> {
+        std::fs::copy(depuis, &temporaire)
+            .with_context(|| format!("copie de {}", depuis.display()))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&temporaire)
+            .and_then(|f| f.sync_all())
+            .with_context(|| format!("synchronisation de {}", temporaire.display()))?;
+        std::fs::rename(&temporaire, vers)?;
+        Ok(())
+    })();
+    if let Err(e) = copie {
+        let _ = std::fs::remove_file(&temporaire);
+        return Err(e);
+    }
     std::fs::remove_file(depuis).with_context(|| format!("retrait de {}", depuis.display()))?;
     Ok(())
 }
@@ -182,7 +210,7 @@ fn libre_a_cote(chemin: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{choisir, migrer_entre, Bilan};
+    use super::{choisir, copier_puis_retirer, migrer_entre, Bilan};
     use std::path::{Path, PathBuf};
 
     /// Un répertoire temporaire propre au test, retiré à la fin.
@@ -328,5 +356,25 @@ mod tests {
         ecrire(&avash.join("enregistrements/a.cast"), "a");
         assert_eq!(migrer_entre(&avash, &avash).unwrap(), Bilan::default());
         assert!(avash.join("enregistrements/a.cast").is_file());
+    }
+
+    /// Le repli par copie (deux volumes) déplace sans perte : contenu
+    /// identique, original retiré, aucun temporaire laissé. Sous Windows, il
+    /// échouait toujours (synchronisation par un descripteur en lecture seule).
+    #[test]
+    fn la_copie_de_repli_deplace_sans_perte() {
+        let dir = std::env::temp_dir().join(format!("avash-repli-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let depuis = dir.join("2030-03-10.jsonl");
+        let vers = dir.join("local.jsonl");
+        std::fs::write(&depuis, b"{\"a\":1}\n").unwrap();
+        copier_puis_retirer(&depuis, &vers).unwrap();
+        assert_eq!(std::fs::read(&vers).unwrap(), b"{\"a\":1}\n");
+        assert!(!depuis.exists());
+        assert!(!vers.with_extension("migration").exists());
+        // Échec (source absente) : rien ne traîne.
+        assert!(copier_puis_retirer(&depuis, &dir.join("autre.jsonl")).is_err());
+        assert!(!dir.join("autre.migration").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

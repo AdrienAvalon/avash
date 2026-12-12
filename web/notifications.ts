@@ -26,6 +26,10 @@ export function notifyErreur(message: string): void {
   notify(message, "erreur");
 }
 
+/** Bandeaux visibles à la fois : au-delà, les plus anciens partent (une
+ *  rafale d'avertissements ne recouvre pas la fenêtre). */
+export const AVIS_MAX = 5;
+
 export function notify(message: string, nature: NatureAvis = "info"): void {
   const zone = $("toasts");
   const insistant = nature === "erreur" || nature === "attention";
@@ -45,10 +49,35 @@ export function notify(message: string, nature: NatureAvis = "info"): void {
   el.append(titre, corps, aide);
 
   const retirer = () => {
+    window.clearTimeout(minuteur);
     el.remove();
     if (zone.children.length === 0) zone.setAttribute("aria-live", "polite");
   };
   el.addEventListener("click", retirer);
+  // Focalisable et fermé au clavier (Échap, Entrée, Suppr). Survolé ou
+  // focalisé, il ne part pas : le temps de lire une erreur longue ou de
+  // sélectionner un chemin ; la minuterie repart entière ensuite.
+  el.tabIndex = 0;
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" || e.key === "Enter" || e.key === "Delete") {
+      e.preventDefault();
+      e.stopPropagation();
+      retirer();
+    }
+  });
+  const duree = insistant ? 9000 : 4500;
+  let minuteur = 0;
+  let survole = false;
+  let focalise = false;
+  const armer = () => {
+    window.clearTimeout(minuteur);
+    if (!survole && !focalise) minuteur = window.setTimeout(retirer, duree);
+  };
+  el.addEventListener("mouseenter", () => { survole = true; armer(); });
+  el.addEventListener("mouseleave", () => { survole = false; armer(); });
+  el.addEventListener("focusin", () => { focalise = true; armer(); });
+  el.addEventListener("focusout", () => { focalise = false; armer(); });
   zone.appendChild(el);
-  window.setTimeout(retirer, insistant ? 9000 : 4500);
+  while (zone.children.length > AVIS_MAX) zone.firstElementChild?.remove();
+  armer();
 }

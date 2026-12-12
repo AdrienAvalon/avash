@@ -25,6 +25,8 @@ const dialogues = vi.hoisted(() => ({
   askConfirm: vi.fn(),
   askText: vi.fn(() => Promise.resolve(null)),
   collerDansTerminal: vi.fn(() => Promise.resolve()),
+  collerPressePapiers: vi.fn(() => Promise.resolve()),
+  copierSelection: vi.fn(),
   intercepterCollageNatif: vi.fn(),
 }));
 const xt = vi.hoisted(() => {
@@ -105,7 +107,6 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }) }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn() }));
 vi.mock("./dialogues", () => ({ ...dialogues, MODALES_AU_DESSUS: ["confirm-modal", "ask-modal", "pass-modal"] }));
 vi.mock("./xterm-charge", () => ({
   chargerXterm: () => Promise.resolve({
@@ -137,6 +138,8 @@ let main: Main;
 let etat: typeof import("./etat");
 let setFontSize: (px: number) => void;
 let setConfirmerFermetureOnglet: (b: boolean) => void;
+/** Purges du journal des commandes lancées au chargement de la page. */
+let purgesAuDemarrage = -1;
 
 /** La session la plus récente et son terminal factice. */
 function derniere() {
@@ -153,6 +156,7 @@ beforeAll(async () => {
   document.body.innerHTML = corpsIndex();
   invoke.mockImplementation((cmd: string) => Promise.resolve(reponsesParDefaut(cmd)));
   main = await import("./main");
+  purgesAuDemarrage = appels("journal_purger").length;
   etat = await import("./etat");
   ({ setFontSize } = await import("./terminal-outils"));
   ({ setConfirmerFermetureOnglet } = await import("./prefs"));
@@ -171,10 +175,20 @@ afterEach(() => {
   for (const id of [...etat.state.sessions.keys()]) main.closeSession(id);
 });
 
+describe("démarrage", () => {
+  it("sans_duree_relue_le_demarrage_ne_purge_pas_le_journal_des_commandes", () => {
+    // Le stockage de la page est vide ici : la durée par défaut ne doit pas
+    // s'appliquer à la place de celle que l'utilisateur avait choisie.
+    expect(purgesAuDemarrage).toBe(0);
+  });
+});
+
 describe("création d'un terminal", () => {
   it("le_moteur_de_rendu_est_note_au_premier_terminal_et_a_la_perte_du_contexte", async () => {
     // Sous WebKitGTK sans compositing, le diagnostic dit si le terminal rend
-    // en WebGL ou en DOM.
+    // en WebGL ou en DOM. Le moteur n'est noté qu'au premier terminal : on
+    // repart de « rien de noté », quel que soit l'ordre des tests.
+    etat.state.rendu = null;
     await main.openSession(hote("srv-1"));
     expect(appels("diagnostic_noter_rendu")).toEqual([["diagnostic_noter_rendu", { rendu: "webgl" }]]);
     await main.openSession(hote("srv-2"));
@@ -215,11 +229,34 @@ describe("création d'un terminal", () => {
     await main.openSession(hote("srv-1"));
     const { term } = derniere();
     const lien = term.options.linkHandler as { activate: (e: MouseEvent, uri: string) => void; allowNonHttpProtocols?: boolean };
+    // Texte affiché inconnu : la destination se confirme d'abord.
     lien.activate(new MouseEvent("click"), "https://example.org/doc");
-    expect(appels("open_external")).toEqual([["open_external", { url: "https://example.org/doc" }]]);
+    await vi.waitFor(() => expect(appels("open_external")).toEqual([["open_external", { url: "https://example.org/doc" }]]));
+    const [, options] = dialogues.askConfirm.mock.calls[0] as unknown as [string, { apercu: string }];
+    expect(options.apercu).toBe("https://example.org/doc");
     expect(lien.allowNonHttpProtocols).toBe(false);
     expect(ouvrir).not.toHaveBeenCalled();
     ouvrir.mockRestore();
+  });
+
+  it("un_lien_osc8_refuse_n_est_pas_ouvert", async () => {
+    dialogues.askConfirm.mockResolvedValue(false);
+    await main.openSession(hote("srv-lien"));
+    const lien = derniere().term.options.linkHandler as { activate: (e: MouseEvent, uri: string) => void };
+    lien.activate(new MouseEvent("click"), "https://connexion.exemple.invalid/");
+    await vi.waitFor(() => expect(dialogues.askConfirm).toHaveBeenCalledTimes(1));
+    await pause(0);
+    expect(appels("open_external")).toHaveLength(0);
+  });
+
+  it("le_survol_d_un_lien_montre_sa_destination", async () => {
+    await main.openSession(hote("srv-survol"));
+    const { term } = derniere();
+    const lien = term.options.linkHandler as { hover: (e: MouseEvent, uri: string) => void; leave: () => void };
+    lien.hover(new MouseEvent("mouseover"), "https://exemple.invalid/\u202Efdp");
+    expect(term.element!.parentElement!.title).toBe("https://exemple.invalid/fdp");
+    lien.leave();
+    expect(term.element!.parentElement!.hasAttribute("title")).toBe(false);
   });
 
   it("le_curseur_ne_clignote_pas_sous_prefers_reduced_motion", async () => {
@@ -249,6 +286,21 @@ describe("création d'un terminal", () => {
     const { s } = derniere();
     expect(s.tab.querySelector(".label")!.textContent).toBe("prodbd");
     expect(document.getElementById("tb-name")!.textContent).toBe("prodbd — Avash");
+  });
+});
+
+describe("menu du terminal", () => {
+  it("le_menu_vise_le_terminal_clique_et_non_l_onglet_actif", async () => {
+    // Vue partagée : le terminal sous le pointeur reçoit « Coller », même si
+    // l'onglet actif est l'autre.
+    await main.openSession(hote("srv-a"));
+    const a = derniere();
+    await main.openSession(hote("srv-b"));
+    main.focusSession(a.s.id);
+    const b = [...etat.state.sessions.values()].at(-1)!;
+    b.term.element!.querySelector("textarea")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    document.querySelector<HTMLElement>('#term-context [data-act="paste"]')!.click();
+    expect(dialogues.collerPressePapiers).toHaveBeenCalledWith(b.term);
   });
 });
 
@@ -320,16 +372,96 @@ describe("connexion", () => {
     const refus = ["[AVASH_HOST_KEY_CHANGED] la clé a changé", "[AVASH_PASSWORD_REQUIRED]", "[AVASH_PASSWORD_REQUIRED] refusé", "[AVASH_PASSWORD_REQUIRED] refusé", "[AVASH_PASSWORD_REQUIRED] refusé"];
     invoke.mockImplementation((cmd: string) => {
       if (cmd === "pty_open") { const r = refus.shift(); return r ? Promise.reject(new Error(r)) : Promise.resolve(); }
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
       return Promise.resolve(reponsesParDefaut(cmd));
     });
     dialogues.askPassword.mockResolvedValue({ password: "secret", remember: false });
     await main.openSession(hote("srv-1"));
-    expect(appels("known_hosts_forget")).toHaveLength(1);
+    expect(appels("ssh_accord_cle_changee")).toHaveLength(1);
     expect(appels("pty_open")).toHaveLength(5);
     expect(dialogues.askPassword).toHaveBeenCalledTimes(3);
     const { s } = derniere();
     expect(s.closed).toBe(true);
     expect(s.tab.title).toMatch(/trois/i);
+  });
+
+  it("une_cle_d_hote_changee_se_tranche_dans_la_boite_native_pour_cet_onglet", async () => {
+    // La page demande la boîte native pour SON onglet ; elle ne nomme ni
+    // l'hôte ni le port, et ne pose aucune question elle-même.
+    const refus = ["[AVASH_HOST_KEY_CHANGED] LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.7:22."];
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") { const r = refus.shift(); return r ? Promise.reject(new Error(r)) : Promise.resolve(); }
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s } = derniere();
+    expect(appels("ssh_accord_cle_changee")).toEqual([["ssh_accord_cle_changee", { id: s.id, anglais: false }]]);
+    expect(dialogues.askConfirm).not.toHaveBeenCalled();
+    expect(appels("known_hosts_forget")).toHaveLength(0);
+    expect(appels("pty_open")).toHaveLength(2);
+    expect(s.closed).toBe(false);
+  });
+
+  it("refuser_une_cle_d_hote_changee_ferme_l_onglet_sans_nouvel_essai", async () => {
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] la clé a changé"));
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(false);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s } = derniere();
+    expect(appels("pty_open")).toHaveLength(1);
+    expect(s.closed).toBe(true);
+    expect(s.tab.title).toBe("Connexion annulée : clé d'hôte changée.");
+  });
+
+  it("une_cle_encore_changee_apres_l_accord_ne_repose_pas_la_question", async () => {
+    // Un serveur dont la clé change encore après l'oubli s'arrête là : une
+    // seule question par ouverture.
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] la clé a changé encore"));
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s } = derniere();
+    expect(appels("ssh_accord_cle_changee")).toHaveLength(1);
+    expect(appels("pty_open")).toHaveLength(2);
+    expect(s.closed).toBe(true);
+  });
+
+  it("le_message_de_cle_changee_arrive_nettoye", async () => {
+    // Marqueurs internes et caractères de contrôle retirés avant d'atteindre
+    // le terminal et le titre de l'onglet.
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] clé\x1b[2J changée [AVASH_PASSWORD_REQUIRED]"));
+      if (cmd === "ssh_accord_cle_changee") return Promise.resolve(true);
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    await main.openSession(hote("srv-1"));
+    const { s, term } = derniere();
+    const ecrit = term.ecrits.map((e) => e.data).join("");
+    expect(ecrit).not.toContain("[AVASH_");
+    expect(ecrit).not.toContain("\x1b[2J");
+    expect(s.tab.title).not.toContain("[AVASH_");
+  });
+
+  it("une_cle_changee_n_est_pas_reessayee_pour_un_onglet_ferme_pendant_la_question", async () => {
+    // L'onglet est fermé pendant que la boîte native attend : la réponse
+    // arrive, mais rien ne se réessaie pour un onglet qui n'existe plus.
+    let repondre: (v: boolean) => void = () => {};
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] la clé a changé"));
+      if (cmd === "ssh_accord_cle_changee") return new Promise<boolean>((r) => (repondre = r));
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    const ouverture = main.openSession(hote("srv-ferme"));
+    await vi.waitFor(() => expect(appels("ssh_accord_cle_changee")).toHaveLength(1));
+    main.closeSession(derniere().s.id);
+    repondre(true);
+    await ouverture;
+    expect(appels("pty_open")).toHaveLength(1);
   });
 
   it("un_mot_de_passe_refuse_est_redemande_en_disant_le_refus_trois_fois_au_plus", async () => {
@@ -375,6 +507,33 @@ describe("connexion", () => {
     expect(derniere().s.closed).toBe(false);
   });
 
+  it("la_fin_d_une_session_s_annonce_hors_du_terminal", async () => {
+    // Un lecteur d'écran ne lit pas le canevas du terminal : la raison de
+    // l'échec passe aussi par une zone vivante.
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "pty_open"
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- forme réelle d'un refus de commande Tauri
+        ? Promise.reject("Authentification échouée pour root. Le serveur propose encore : publickey.")
+        : Promise.resolve(reponsesParDefaut(cmd)));
+    await main.openSession(hote("srv-annonce"));
+    const zone = document.getElementById("annonces")!;
+    expect(zone.getAttribute("aria-live")).toBe("polite");
+    await vi.waitFor(() => expect(zone.textContent).toContain("srv-annonce"));
+    expect(zone.textContent!.length).toBeGreaterThan("srv-annonce — ".length);
+  });
+
+  it("le_mode_lecteur_d_ecran_suit_le_reglage", async () => {
+    localStorage.setItem("avash.terminal.lecteur-ecran", "1");
+    try {
+      await main.openSession(hote("srv-lecteur"));
+      expect(derniere().term.options.screenReaderMode).toBe(true);
+    } finally {
+      localStorage.removeItem("avash.terminal.lecteur-ecran");
+    }
+    await main.openSession(hote("srv-sans-lecteur"));
+    expect(derniere().term.options.screenReaderMode).toBe(false);
+  });
+
   it("un_refus_sans_marqueur_ferme_l_onglet_sans_redemander", async () => {
     // Le serveur ne prend plus de mot de passe : redemander serait vain.
     invoke.mockImplementation((cmd: string) =>
@@ -407,6 +566,41 @@ describe("connexion", () => {
     await vi.waitFor(() => expect(appels("pty_open")).toHaveLength(3));
     expect(dialogues.askPassword).toHaveBeenCalledTimes(2);
     expect(appels("pty_write")).toHaveLength(0);
+  });
+
+  it("les_frappes_pendant_la_connexion_ne_partent_pas_et_n_ecrivent_rien", async () => {
+    // Avant l'inscription de la session côté cœur, `pty_write` serait refusé
+    // (« Session inconnue ») et l'erreur s'écrirait dans le terminal.
+    let ouvrir: () => void = () => {};
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "pty_open") return new Promise<void>((r) => (ouvrir = r));
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- forme réelle d'un refus de commande Tauri
+      if (cmd === "pty_write") return Promise.reject("Session 4 inconnue");
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    const ouverture = main.openSession(hote("srv-lent"));
+    await vi.waitFor(() => expect(appels("pty_open")).toHaveLength(1));
+    const { term } = derniere();
+    const ecritsAvant = term.ecrits.length;
+    term.surDonnees!("ls\r");
+    await pause(0);
+    expect(appels("pty_write")).toHaveLength(0);
+    expect(term.ecrits.slice(ecritsAvant).map((e) => e.data).join("")).not.toContain("inconnue");
+    ouvrir();
+    await ouverture;
+  });
+
+  it("une_ecriture_refusee_se_dit_dans_la_langue_de_l_interface", async () => {
+    invoke.mockImplementation((cmd: string) =>
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- forme réelle d'un refus de commande Tauri
+      cmd === "pty_write" ? Promise.reject("Session 4 inconnue") : Promise.resolve(reponsesParDefaut(cmd)));
+    await main.openSession(hote("srv-ecrit"));
+    const { term } = derniere();
+    term.surDonnees!("x");
+    await vi.waitFor(() => expect(term.ecrits.map((e) => e.data).join("")).toContain("inconnue"));
+    const texte = term.ecrits.map((e) => e.data).join("");
+    expect(texte).not.toContain("write:");
+    expect(texte).toContain("Écriture impossible");
   });
 
   it("la_taille_prise_pendant_la_connexion_part_au_serveur_une_fois_connecte", async () => {

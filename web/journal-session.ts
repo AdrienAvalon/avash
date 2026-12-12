@@ -389,7 +389,14 @@ function afficher(): void {
   const duree = String(r.retention_jours);
   // Une durée hors de la liste (réglage écrit par une version qui offrait
   // davantage, ou à la main) reste affichée et gardée telle quelle.
-  if (![...liste.options].some((o) => o.value === duree)) liste.add(new Option(tTexte("journal-duree-jours", { n: r.retention_jours }), duree));
+  // Une durée hors liste posée pour un réglage précédent ne reste pas
+  // proposée quand le réglage a changé.
+  for (const o of [...liste.options]) if (o.dataset.horsListe && o.value !== duree) o.remove();
+  if (![...liste.options].some((o) => o.value === duree)) {
+    const o = new Option(tTexte("journal-duree-jours", { n: r.retention_jours }), duree);
+    o.dataset.horsListe = "1";
+    liste.add(o);
+  }
   liste.value = duree;
   liste.disabled = false;
   $("param-jsess-espace").textContent = `${tailleLisible(r.espace_octets)} · ${tTexte(r.sessions === 1 ? "jsess-sessions-1" : "jsess-sessions-n", { n: r.sessions })}`;
@@ -507,7 +514,9 @@ export function brancherJournalSession(): void {
   liste.addEventListener("change", () => {
     void invoke<number>("journal_retention", { jours: Number(liste.value) })
       .then((retenue) => {
-        if (dernier) dernier.retention_jours = retenue;
+        // Une copie : l'objet relu peut être partagé (réponse mise en cache,
+        // ou réutilisée par un test), il ne change pas sous son détenteur.
+        if (dernier) dernier = { ...dernier, retention_jours: retenue };
         afficher();
       })
       .catch((e: unknown) => notifyErreur(expliquer(e)));

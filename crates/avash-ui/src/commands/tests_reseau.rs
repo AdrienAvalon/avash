@@ -42,7 +42,7 @@ async fn onglet_reel(
         resize: pty.resize_tx.clone(),
         sftp: std::sync::Mutex::new(None),
         ouvrir_sftp: ouvreur_sftp(&partagee),
-        executer: executeur(&partagee),
+        executer: executeur(&partagee, None),
         label: "serveur de test".into(),
         cible: ("127.0.0.1".into(), port, "testuser".into()),
         enregistreur: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -369,4 +369,204 @@ async fn key_deploy_signale_un_code_non_nul_avec_la_sortie_du_serveur() {
     .unwrap_err();
     assert!(e.contains("code 3"), "{e}");
     assert!(e.contains("Permission denied"), "{e}");
+}
+
+/// Le prêt de l'agent du poste ne se décide pas
+/// par un booléen de la page : sans accord donné pour cet hôte dans la boîte
+/// native, l'exécuteur refuse la commande avant toute redirection, et
+/// l'accord d'un autre hôte ne vaut pas pour lui.
+#[tokio::test]
+async fn sans_accord_natif_l_agent_n_est_pas_prete() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config("");
+    let app = app_de_test();
+    let (partagee, _pty) = onglet_reel(&app, 1, serveur.port).await;
+    let sans = executeur(&partagee, None);
+    assert_eq!(
+        sans("true".into(), None).await.unwrap_err(),
+        crate::pret_agent::REFUS
+    );
+    let accords = crate::pret_agent::AccordsAgent::default();
+    accords.accorder(crate::pret_agent::cle("10.0.0.6", 22));
+    let autre = executeur(
+        &partagee,
+        Some((accords, crate::pret_agent::cle("127.0.0.1", serveur.port))),
+    );
+    assert_eq!(
+        autre("true".into(), None).await.unwrap_err(),
+        crate::pret_agent::REFUS
+    );
+}
+
+// ---------- Téléchargements : cible locale ----------
+
+/// Le chemin local qu'un message de téléchargement réussi nomme.
+fn chemin_du_message(message: &str) -> std::path::PathBuf {
+    let (chemin, _) = message
+        .rsplit_once(" (")
+        .expect("message de téléchargement");
+    std::path::PathBuf::from(chemin)
+}
+
+/// Deux téléchargements de même nom menés de front (deux onglets, deux
+/// fichiers différents) reçoivent deux cibles distinctes, chacune identique à
+/// sa source : aucun ne tronque ni ne promeut le partiel de l'autre.
+#[tokio::test]
+async fn deux_telechargements_homonymes_menes_de_front_arrivent_chacun_entier() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config("");
+    let app = app_de_test();
+    let _un = onglet_reel(&app, 1, serveur.port).await;
+    let _deux = onglet_reel(&app, 2, serveur.port).await;
+    let un: Vec<u8> = (0..1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let deux: Vec<u8> = (0..1024 * 1024u32).map(|i| (i % 241) as u8).collect();
+    fs_poser("/fs/lent/ui-homonyme-un/journal.bin", &un);
+    fs_poser("/fs/lent/ui-homonyme-deux/journal.bin", &deux);
+    let st = || app.state::<SessionStore>();
+    let tr = || app.state::<TransfertsStore>();
+    let (ra, rb) = tokio::join!(
+        sftp_download(
+            app.handle().clone(),
+            st(),
+            tr(),
+            1,
+            101,
+            "/fs/lent/ui-homonyme-un/journal.bin".into(),
+            None,
+        ),
+        sftp_download(
+            app.handle().clone(),
+            st(),
+            tr(),
+            2,
+            102,
+            "/fs/lent/ui-homonyme-deux/journal.bin".into(),
+            None,
+        ),
+    );
+    let (a, b) = (
+        chemin_du_message(&ra.unwrap()),
+        chemin_du_message(&rb.unwrap()),
+    );
+    assert_ne!(a, b, "deux transferts en vol ont reçu la même cible");
+    assert!(std::fs::read(&a).unwrap() == un, "{} est faux", a.display());
+    assert!(
+        std::fs::read(&b).unwrap() == deux,
+        "{} est faux",
+        b.display()
+    );
+    let _ = std::fs::remove_file(a);
+    let _ = std::fs::remove_file(b);
+}
+
+/// Un dossier dont le téléchargement est annulé se reprend dans le même dossier
+/// local à la relance, au lieu de repartir de zéro dans `nom (2)`.
+#[tokio::test]
+async fn un_dossier_annule_puis_relance_reprend_dans_le_meme_dossier() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config("");
+    let app = app_de_test();
+    let _onglet = onglet_reel(&app, 1, serveur.port).await;
+    fs_poser("/fs/ui-reprise-dossier/a.txt", b"alpha");
+    fs_poser("/fs/ui-reprise-dossier/sous/b.txt", b"beta");
+    let st = || app.state::<SessionStore>();
+    let tr = || app.state::<TransfertsStore>();
+    let annuler = async {
+        while !sftp_annuler(tr(), 201) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let (premier, ()) = tokio::join!(
+        sftp_download(
+            app.handle().clone(),
+            st(),
+            tr(),
+            1,
+            201,
+            "/fs/ui-reprise-dossier".into(),
+            Some(true),
+        ),
+        annuler,
+    );
+    let e = premier.expect_err("le premier passage est annulé");
+    assert!(e.contains(avash::sftp::ANNULE), "{e}");
+    let dossier = avash::sftp::default_local_dir().join("ui-reprise-dossier");
+    assert!(dossier.is_dir(), "le premier passage a créé le dossier");
+    let second = sftp_download(
+        app.handle().clone(),
+        st(),
+        tr(),
+        1,
+        202,
+        "/fs/ui-reprise-dossier".into(),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        chemin_du_message(&second),
+        dossier,
+        "la relance reprend dans le même dossier"
+    );
+    assert_eq!(std::fs::read(dossier.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(
+        std::fs::read(dossier.join("sous").join("b.txt")).unwrap(),
+        b"beta"
+    );
+    let _ = std::fs::remove_dir_all(&dossier);
+}
+
+/// Quel que soit le nom distant, `sftp_download` n'écrit que directement sous
+/// le dossier de téléchargement : la page ne choisit pas la cible, et un nom
+/// hostile ne la fait pas sortir de ce dossier.
+#[tokio::test]
+async fn sftp_download_ecrit_toujours_sous_telechargements() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config("");
+    let app = app_de_test();
+    let _onglet = onglet_reel(&app, 1, serveur.port).await;
+    let racine = avash::sftp::default_local_dir();
+    let mut numero = 300;
+    for nom in ["C:evil.dll", "x\\..\\..\\evil", ".bashrc", "..."] {
+        let distant = format!("/fs/ui-hostile/{nom}");
+        fs_poser(&distant, b"charge");
+        numero += 1;
+        let message = sftp_download(
+            app.handle().clone(),
+            app.state::<SessionStore>(),
+            app.state::<TransfertsStore>(),
+            1,
+            numero,
+            distant.clone(),
+            None,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{nom} : {e}"));
+        let chemin = chemin_du_message(&message);
+        assert_eq!(
+            chemin.parent(),
+            Some(racine.as_path()),
+            "{nom} écrit hors du dossier de téléchargement : {}",
+            chemin.display()
+        );
+        assert_eq!(std::fs::read(&chemin).unwrap(), b"charge", "{nom}");
+        let _ = std::fs::remove_file(&chemin);
+    }
+    for distant in ["/", "/fs/ui-hostile/..", "/fs/ui-hostile/."] {
+        numero += 1;
+        assert!(
+            sftp_download(
+                app.handle().clone(),
+                app.state::<SessionStore>(),
+                app.state::<TransfertsStore>(),
+                1,
+                numero,
+                distant.into(),
+                None,
+            )
+            .await
+            .is_err(),
+            "{distant} n'a pas de nom de fichier"
+        );
+    }
 }

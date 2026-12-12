@@ -32,7 +32,6 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => presse);
-vi.mock("@tauri-apps/plugin-dialog", () => dialogue);
 vi.mock("./main", () => principal);
 vi.mock("./dialogues", () => dialogues);
 vi.mock("./notifications", () => avis);
@@ -246,9 +245,43 @@ describe("connexion d'un bureau enregistré", () => {
     });
     dialogues.askPassword.mockResolvedValue({ password: "secret", remember: true });
     await rdp.connectRdpSaved({ id: "m1", name: "bureau", host: "10.0.0.9", port: 3389, user: "moi", width: 0, height: 0, folder: "" });
-    expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("Secret Service absent"));
+    // La mémorisation attend que le bureau accepte la session.
+    expect(appels("rdp_password_save")).toHaveLength(0);
+    FauxWebSocket.toutes.at(-1)!.recoit(1, ...u16(1280), ...u16(800));
+    await vi.waitFor(() => expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("Secret Service absent")));
     // Non mémorisé : le mot de passe saisi reste celui de la connexion.
     expect((appels("rdp_open")[0] as unknown[])[1]).toMatchObject({ password: "secret" });
+    expect(rdp.rdpSessions.get([...rdp.rdpSessions.keys()].at(-1)!)!.target!.password).toBe("secret");
+  });
+
+  it("un_mot_de_passe_rdp_refuse_n_est_pas_memorise", async () => {
+    // Saisie erronée avec « mémoriser » : le bureau refuse, rien ne rejoint
+    // le trousseau (il serait renvoyé d'office à chaque connexion).
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "rdp_password_known") return Promise.resolve(false);
+      if (cmd === "rdp_open") return Promise.reject(new Error("InvalidToken: STATUS_LOGON_FAILURE"));
+      return Promise.resolve(undefined);
+    });
+    dialogues.askPassword.mockResolvedValue({ password: "faux", remember: true });
+    await rdp.connectRdpSaved({ id: "m2", name: "bureau", host: "10.0.0.9", port: 3389, user: "moi", width: 0, height: 0, folder: "" });
+    await pause(10);
+    expect(appels("rdp_password_save")).toHaveLength(0);
+  });
+
+  it("un_mot_de_passe_rdp_accepte_est_memorise_puis_quitte_l_onglet", async () => {
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "rdp_password_known") return Promise.resolve(false);
+      return Promise.resolve(cmd === "rdp_open" ? { port: 4000, token: "jeton" } : undefined);
+    });
+    dialogues.askPassword.mockResolvedValue({ password: "bon", remember: true });
+    await rdp.connectRdpSaved({ id: "m3", name: "bureau", host: "10.0.0.9", port: 3389, user: "moi", width: 0, height: 0, folder: "" });
+    FauxWebSocket.toutes.at(-1)!.recoit(1, ...u16(1280), ...u16(800));
+    await vi.waitFor(() => expect(appels("rdp_password_save")).toEqual([["rdp_password_save", { host: "10.0.0.9", port: 3389, user: "moi", password: "bon", protocole: "rdp" }]]));
+    await vi.waitFor(() => expect(rdp.rdpSessions.get([...rdp.rdpSessions.keys()].at(-1)!)!.target!.password).toBe(""));
+    // Un second [1] (reprise) ne réécrit rien.
+    FauxWebSocket.toutes.at(-1)!.recoit(1, ...u16(1280), ...u16(800));
+    await pause(0);
+    expect(appels("rdp_password_save")).toHaveLength(1);
   });
 
   it("la_boite_de_mot_de_passe_d_un_bureau_dit_toujours_le_port_meme_par_defaut", async () => {
@@ -299,6 +332,72 @@ describe("connexion d'un bureau enregistré", () => {
       i18n.setLangue("fr");
     }
   });
+});
+
+describe("replis sans NLA et TLS hérité", () => {
+  // Deux replis que la page propose elle-même par `askConfirm` : le refus ne
+  // relance rien, l'accord relance avec l'option et ne s'inscrit dans la fiche
+  // que pour un bureau enregistré. Un hôte par test : l'accord vaut pour le
+  // lancement.
+  const replis = [
+    { nom: "tls_herite", marqueur: "[AVASH_RDP_TLS_HERITE] suites anciennes", option: "tlsHerite", commande: "rdp_host_set_tls_herite" },
+    { nom: "sans_nla", marqueur: "[AVASH_RDP_SANS_NLA] pas de NLA", option: "sansNla", commande: "rdp_host_set_sans_nla" },
+  ] as const;
+  let hote = 20;
+  /** `rdp_open` refuse tant que l'option du repli n'est pas passée. */
+  const serveur = (marqueur: string, option: string) =>
+    invoke.mockImplementation((cmd: string, args?: { options?: Record<string, unknown> }) => {
+      if (cmd !== "rdp_open") return Promise.resolve(undefined);
+      return args?.options?.[option] ? Promise.resolve({ port: 4000, token: "jeton" }) : Promise.reject(new Error(marqueur));
+    });
+  const optionsDe = (appel: unknown[]) => (appel[1] as { options: Record<string, unknown> }).options;
+
+  for (const r of replis) {
+    it(`le_refus_du_repli_${r.nom}_laisse_l_onglet_ferme_et_ne_relance_pas`, async () => {
+      serveur(r.marqueur, r.option);
+      dialogues.askConfirm.mockResolvedValueOnce(false);
+      await rdp.openRdp({ host: `10.0.1.${hote++}`, port: 3389, user: "moi", password: "", hostId: "f1", name: "ancien" });
+      expect(dialogues.askConfirm).toHaveBeenCalledTimes(1);
+      expect(appels("rdp_open")).toHaveLength(1);
+      expect(appels(r.commande)).toHaveLength(0);
+      expect(document.querySelector(".rdp-closed")).not.toBeNull();
+    });
+
+    it(`l_accord_du_repli_${r.nom}_relance_avec_l_option_et_s_inscrit_dans_la_fiche`, async () => {
+      serveur(r.marqueur, r.option);
+      dialogues.askConfirm.mockResolvedValueOnce(true);
+      await rdp.openRdp({ host: `10.0.1.${hote++}`, port: 3389, user: "moi", password: "", hostId: "f2", name: "ancien" });
+      const ouvertures = appels("rdp_open");
+      expect(ouvertures).toHaveLength(2);
+      expect(optionsDe(ouvertures[0])[r.option]).toBe(false);
+      expect(optionsDe(ouvertures[1])[r.option]).toBe(true);
+      expect(appels(r.commande)).toEqual([[r.commande, { id: "f2", valeur: true }]]);
+    });
+
+    it(`l_accord_du_repli_${r.nom}_ne_se_memorise_pas_pour_une_connexion_directe`, async () => {
+      serveur(r.marqueur, r.option);
+      dialogues.askConfirm.mockResolvedValueOnce(true);
+      await rdp.openRdp({ host: `10.0.1.${hote++}`, port: 3389, user: "moi", password: "", name: "direct" });
+      expect(appels("rdp_open")).toHaveLength(2);
+      expect(appels(r.commande)).toHaveLength(0);
+    });
+
+    it(`le_repli_${r.nom}_n_est_pas_accorde_a_un_onglet_ferme_pendant_la_question`, async () => {
+      serveur(r.marqueur, r.option);
+      let repondre: (v: boolean) => void = () => {};
+      dialogues.askConfirm.mockImplementationOnce(() => new Promise<boolean>((res) => (repondre = res)));
+      const ouverture = rdp.openRdp({ host: `10.0.1.${hote++}`, port: 3389, user: "moi", password: "", hostId: "f3", name: "ferme" });
+      await vi.waitFor(() => expect(dialogues.askConfirm).toHaveBeenCalledTimes(1));
+      const options = (dialogues.askConfirm.mock.calls[0] as unknown[])[1] as { encoreVoulu: () => boolean };
+      expect(options.encoreVoulu()).toBe(true);
+      rdp.closeRdp([...rdp.rdpSessions.keys()].at(-1)!);
+      expect(options.encoreVoulu()).toBe(false);
+      repondre(true);
+      await ouverture;
+      expect(appels("rdp_open")).toHaveLength(1);
+      expect(appels(r.commande)).toHaveLength(0);
+    });
+  }
 });
 
 describe("sécurité RDP standard", () => {
@@ -680,6 +779,57 @@ describe("dossier partagé d'un bureau enregistré", () => {
     await vi.waitFor(() => expect(appels("choisir_fichiers_locaux")).toHaveLength(1));
     await pause();
     expect(champ.value).toBe("/srv/partage");
+  });
+});
+
+describe("presse-papiers du poste et vue partagée", () => {
+  it("un_clic_dans_un_bureau_annonce_le_presse_papiers_a_ce_bureau_seulement", async () => {
+    // Deux bureaux côte à côte : le clic dans celui qui n'est pas l'actif
+    // n'annonce rien à l'autre, où aucun geste n'a eu lieu.
+    const a = await ouvrir("p1", "bureau-a");
+    a.ws.recoit(1, ...u16(1280), ...u16(800));
+    const b = await ouvrir("p2", "bureau-b");
+    b.ws.recoit(1, ...u16(1280), ...u16(800));
+    state.active = b.id;
+    presse.readText.mockResolvedValue("texte du poste");
+    a.ws.envoyes = [];
+    b.ws.envoyes = [];
+    rdp.rdpSessions.get(a.id)!.canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await vi.waitFor(() => expect(a.ws.envoyes.some((m) => m[0] === 8)).toBe(true), { timeout: 1000 });
+    expect(b.ws.envoyes.some((m) => m[0] === 8)).toBe(false);
+  });
+});
+
+describe("clavier d'un bureau VNC", () => {
+  // Le relâchement vise la touche physique (`code`) : le caractère de
+  // l'événement peut avoir changé entre l'appui et le relâchement.
+  const touche = (canvas: HTMLCanvasElement, type: "keydown" | "keyup", key: string, code: string, init: KeyboardEventInit = {}) =>
+    canvas.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true, ...init }));
+  const keysyms = (ws: FauxWebSocket) => ws.envoyes.filter((m) => m[0] === 14).map((m) => [m[1] | (m[2] << 8), m[5]]);
+
+  it("une_majuscule_tapee_en_roule_relache_le_keysym_presse", async () => {
+    await rdp.openRdp({ host: "10.0.0.8", port: 5900, user: "", password: "", vnc: true });
+    const id = [...rdp.rdpSessions.keys()].at(-1)!;
+    const ws = FauxWebSocket.toutes.at(-1)!;
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    const canvas = rdp.rdpSessions.get(id)!.canvas;
+    ws.envoyes = [];
+    // Maj ↓, a ↓ (« A »), Maj ↑, a ↑ (« a »).
+    touche(canvas, "keydown", "Shift", "ShiftLeft", { shiftKey: true });
+    touche(canvas, "keydown", "A", "KeyQ", { shiftKey: true });
+    touche(canvas, "keyup", "Shift", "ShiftLeft");
+    touche(canvas, "keyup", "a", "KeyQ");
+    expect(keysyms(ws)).toEqual([[0xffe1, 1], [0x41, 1], [0xffe1, 0], [0x41, 0]]);
+  });
+
+  it("un_relachement_sans_appui_dans_ce_bureau_n_envoie_rien", async () => {
+    await rdp.openRdp({ host: "10.0.0.8", port: 5900, user: "", password: "", vnc: true });
+    const id = [...rdp.rdpSessions.keys()].at(-1)!;
+    const ws = FauxWebSocket.toutes.at(-1)!;
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    ws.envoyes = [];
+    touche(rdp.rdpSessions.get(id)!.canvas, "keyup", "Control", "ControlLeft");
+    expect(keysyms(ws)).toEqual([]);
   });
 });
 

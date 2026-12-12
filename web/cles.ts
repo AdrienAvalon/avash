@@ -130,6 +130,9 @@ export async function keysOpen() {
 
 function keysClose() {
   keysModal().classList.remove("open");
+  // Un mot de passe de déploiement ne reste pas dans le champ caché, lisible
+  // par tout script de la page et prérempli à la prochaine ouverture.
+  ($("d-password") as HTMLInputElement).value = "";
 }
 
 async function keygenSubmit(ev: Event) {
@@ -176,6 +179,9 @@ export async function deploySubmit(ev: Event) {
   } finally {
     btn.disabled = false;
     btn.textContent = t("installer-la-cle");
+    // Fenêtre fermée pendant l'appel : le champ se vide comme à la fermeture.
+    // Ouverte, la saisie reste le temps de corriger l'adresse.
+    if (!keysModal().classList.contains("open")) ($("d-password") as HTMLInputElement).value = "";
   }
 }
 

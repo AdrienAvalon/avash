@@ -1306,3 +1306,176 @@ fn sans_etape_omise_l_en_tete_ne_dit_rien() {
         .md;
     assert!(!md.contains("omises"), "{}", md.as_str());
 }
+
+/// Le texte qui suit une commande tapée précédée d'une espace (le conseil de
+/// `SECURITY.md` pour une commande qui porte un secret) : il ne doit sortir
+/// dans aucune étape, ni dans un document, quel que soit le réglage.
+fn rien_d_une_ligne_ecartee(evenements: Vec<Evenement>, temoin: &str) {
+    let s = etapes(&SessionLue {
+        resume: resume("", "srv", "ada", T0),
+        evenements,
+    });
+    for e in &s.etapes {
+        assert!(
+            !e.sortie.iter().any(|l| l.contains(temoin))
+                && !e.commande.as_deref().unwrap_or_default().contains(temoin),
+            "{:?} : {:?}",
+            e.commande,
+            e.sortie
+        );
+    }
+    for profil in [Profil::Procedure, Profil::CompteRendu] {
+        for bits in 0u8..8 {
+            let mut o = options(profil, Langue::Fr);
+            o.reglage = Reglage {
+                nettoyer: bits & 1 != 0,
+                sorties_completes: bits & 2 != 0,
+                couleurs: bits & 4 != 0,
+                garder_secrets: false,
+            };
+            let d = md(std::slice::from_ref(&s), &o);
+            assert!(!d.contains(temoin), "{profil:?} {bits:03b} :\n{d}");
+        }
+    }
+}
+
+/// Sans OSC 133 : la ligne à espace de tête, son écho revenu d'un bloc après
+/// l'Entrée, et sa sortie, ne passent pas dans la sortie de `ls`.
+#[test]
+fn une_commande_a_espace_initiale_ne_sort_dans_aucune_etape_sans_osc_133() {
+    let invite = "$ ";
+    let mut e = vec![sortie(0, invite)];
+    e.push(entree(MINUTE, "ls\r"));
+    e.push(sortie(MINUTE, "ls\r\nf1 f2\r\n$ "));
+    e.push(cmd(MINUTE + 1, "ls"));
+    e.push(code(MINUTE + 2, 0));
+    e.push(entree(2 * MINUTE, " outil login S3cretPositionnel\r"));
+    e.push(sortie(
+        2 * MINUTE,
+        " outil login S3cretPositionnel\r\nok S3cretPositionnel\r\n$ ",
+    ));
+    commande(&mut e, 3 * MINUTE, invite, "pwd", "/home/ada\r\n", 0);
+    let s = etapes(&SessionLue {
+        resume: resume("", "srv", "ada", T0),
+        evenements: e.clone(),
+    });
+    assert_eq!(s.etapes[0].sortie, ["f1 f2"]);
+    assert_eq!(s.etapes[1].sortie, ["/home/ada"]);
+    rien_d_une_ligne_ecartee(e, "S3cretPositionnel");
+}
+
+/// Même cas, frappe par frappe : l'écho de chaque caractère revient avant
+/// l'Entrée.
+#[test]
+fn une_commande_a_espace_initiale_tapee_lettre_a_lettre_ne_sort_nulle_part() {
+    let invite = "$ ";
+    let mut e = vec![sortie(0, invite)];
+    commande(&mut e, MINUTE, invite, "ls", "f1 f2\r\n", 0);
+    for ch in " outil login S3cretPositionnel".chars() {
+        e.push(entree(2 * MINUTE, &ch.to_string()));
+        e.push(sortie(2 * MINUTE, &ch.to_string()));
+    }
+    e.push(entree(2 * MINUTE, "\r"));
+    e.push(sortie(2 * MINUTE, "\r\nok S3cretPositionnel\r\n$ "));
+    commande(&mut e, 3 * MINUTE, invite, "pwd", "/home/ada\r\n", 0);
+    rien_d_une_ligne_ecartee(e, "S3cretPositionnel");
+}
+
+const A: &str = "\x1b]133;A\x07";
+const B: &str = "\x1b]133;B\x07";
+const C: &str = "\x1b]133;C\x07";
+
+fn invite_133() -> String {
+    format!("{A}$ {B}")
+}
+
+/// Avec OSC 133 : une commande sans `C` (erreur de syntaxe) ne prend ni la
+/// sortie ni le lancement de la commande à espace de tête qui la suit, et
+/// garde son message d'erreur.
+#[test]
+fn une_commande_sans_c_ne_prend_pas_la_sortie_du_lancement_suivant() {
+    let p = invite_133();
+    let mut e = vec![sortie(0, &p)];
+    e.push(entree(MINUTE, "fi\r"));
+    e.push(sortie(MINUTE, "fi\r\n"));
+    e.push(cmd(MINUTE + 1, "fi"));
+    e.push(sortie(
+        MINUTE + 2,
+        &format!("bash: syntax error near unexpected token `fi'\r\n\x1b]133;D;2\x07{p}"),
+    ));
+    e.push(code(MINUTE + 3, 2));
+    e.push(entree(2 * MINUTE, " mysql -e S3cretSql\r"));
+    e.push(sortie(
+        2 * MINUTE,
+        &format!(" mysql -e S3cretSql\r\n{C}ERREUR S3cretSql\r\n\x1b]133;D;1\x07{p}"),
+    ));
+    e.push(entree(3 * MINUTE, "echo ok\r"));
+    e.push(sortie(
+        3 * MINUTE,
+        &format!("echo ok\r\n{C}ok\r\n\x1b]133;D;0\x07{p}"),
+    ));
+    e.push(cmd(3 * MINUTE + 1, "echo ok"));
+    e.push(code(3 * MINUTE + 2, 0));
+    let s = etapes(&SessionLue {
+        resume: resume("", "srv", "ada", T0),
+        evenements: e.clone(),
+    });
+    assert_eq!(
+        s.etapes[0].sortie,
+        ["bash: syntax error near unexpected token `fi'"]
+    );
+    assert_eq!(s.etapes[1].sortie, ["ok"]);
+    rien_d_une_ligne_ecartee(e, "S3cretSql");
+}
+
+/// Avec OSC 133, tapée en avance pendant qu'une commande tourne : l'écho que
+/// le terminal distant en écrit au milieu de la sortie de celle-ci n'y reste
+/// pas, et son propre lancement n'est donné à personne.
+#[test]
+fn une_commande_a_espace_initiale_tapee_en_avance_ne_sort_nulle_part() {
+    let p = invite_133();
+    let mut e = vec![sortie(0, &p)];
+    e.push(entree(MINUTE, "sleep 1\r"));
+    e.push(sortie(MINUTE, &format!("sleep 1\r\n{C}")));
+    e.push(cmd(MINUTE + 1, "sleep 1"));
+    e.push(entree(MINUTE + 10, " outil S3cretAvance\r"));
+    e.push(sortie(MINUTE + 10, " outil S3cretAvance\r\n"));
+    e.push(sortie(
+        MINUTE + 1000,
+        &format!("fini\r\n\x1b]133;D;0\x07{p} outil S3cretAvance\r\n{C}ok S3cretAvance\r\n\x1b]133;D;0\x07{p}"),
+    ));
+    e.push(code(MINUTE + 1001, 0));
+    e.push(entree(2 * MINUTE, "pwd\r"));
+    e.push(sortie(
+        2 * MINUTE,
+        &format!("pwd\r\n{C}/home/ada\r\n\x1b]133;D;0\x07{p}"),
+    ));
+    e.push(cmd(2 * MINUTE + 1, "pwd"));
+    e.push(code(2 * MINUTE + 2, 0));
+    let s = etapes(&SessionLue {
+        resume: resume("", "srv", "ada", T0),
+        evenements: e.clone(),
+    });
+    assert_eq!(s.etapes[0].sortie, ["fini"]);
+    assert_eq!(s.etapes[1].sortie, ["/home/ada"]);
+    rien_d_une_ligne_ecartee(e, "S3cretAvance");
+}
+
+/// Une sortie dont la dernière ligne imite la mention du nettoyage (serveur
+/// hostile, `cat` d'un ancien document) reste une ligne de sortie : le
+/// document n'affirme pas des lignes omises qui ne l'ont pas été.
+#[test]
+fn une_sortie_qui_imite_la_mention_reste_une_sortie() {
+    let s = session_de(vec![etape(
+        MINUTE,
+        Some("cat vieux.md"),
+        &["début", "… 999 lignes omises"],
+    )]);
+    for reglage in [Reglage::nettoye(), Reglage::par_defaut(Profil::Procedure)] {
+        let mut o = options(Profil::Procedure, Langue::Fr);
+        o.reglage = reglage;
+        let d = md(std::slice::from_ref(&s), &o);
+        assert!(!d.contains("*… 999 lignes omises*"), "{d}");
+        assert!(d.contains("début\n… 999 lignes omises\n```"), "{d}");
+    }
+}

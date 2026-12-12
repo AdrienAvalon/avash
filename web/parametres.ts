@@ -12,12 +12,13 @@ import {
   ctrlCopierColler,
   dureeJournal,
   historiqueTerminal,
+  lecteurEcran,
   journalGlobal,
   partageClipboard,
   setConfirmerFermetureOnglet,
   setCtrlCopierColler,
-  setDureeJournal,
   setHistoriqueTerminal,
+  setLecteurEcran,
   setPartageClipboard,
   setSonBureau,
   setSondeAuDemarrage,
@@ -25,7 +26,8 @@ import {
   sondeAuDemarrage,
 } from "./prefs";
 import { annoncerPartageClip, rdpSessions } from "./rdp";
-import { basculerJournal, journalOpen, majReperesJournal, purgerJournal } from "./journal-commandes";
+import { basculerJournal, journalOpen, majReperesJournal } from "./journal-commandes";
+import { changerDureeJournal, libelleDuree } from "./conservation-journal";
 import { brancherJournalSession, majJournalSession, majVoyants, rendreJournalSession } from "./journal-session";
 import { brancherGenerationDoc, ouvrirGenerationDoc } from "./journal-doc";
 import { choisirTheme, themeChoisi, type ThemePref } from "./theme";
@@ -49,6 +51,7 @@ function rendre(): void {
   caseA("param-sante").checked = sondeAuDemarrage();
   ($("param-taille") as HTMLInputElement).value = String(state.terminalFontSize);
   choix("param-historique").value = String(historiqueTerminal());
+  caseA("param-lecteur-ecran").checked = lecteurEcran();
   caseA("param-ctrl").checked = ctrlCopierColler(estWindows());
   caseA("param-clip").checked = partageClipboard();
   caseA("param-son").checked = sonBureau();
@@ -57,7 +60,7 @@ function rendre(): void {
   // liste (ancienne) ajoute la sienne, comme dans la fenêtre du journal.
   const duree = String(dureeJournal());
   const liste = choix("param-journal-duree");
-  if (![...liste.options].some((o) => o.value === duree)) liste.add(new Option(duree, duree));
+  if (![...liste.options].some((o) => o.value === duree)) liste.add(new Option(libelleDuree(Number(duree)), duree));
   liste.value = duree;
 }
 
@@ -110,6 +113,11 @@ export function brancherParametres(apres: { langue: () => void }): void {
     for (const s of state.sessions.values()) s.term.options.scrollback = lignes;
     choix("param-historique").value = String(lignes);
   });
+  // Les terminaux ouverts suivent tout de suite.
+  caseA("param-lecteur-ecran").addEventListener("change", () => {
+    setLecteurEcran(caseA("param-lecteur-ecran").checked);
+    for (const s of state.sessions.values()) s.term.options.screenReaderMode = lecteurEcran();
+  });
   caseA("param-ctrl").addEventListener("change", () => setCtrlCopierColler(caseA("param-ctrl").checked));
   caseA("param-clip").addEventListener("change", () => {
     setPartageClipboard(caseA("param-clip").checked);
@@ -121,10 +129,7 @@ export function brancherParametres(apres: { langue: () => void }): void {
     if (caseA("param-journal").checked !== journalGlobal()) basculerJournal();
     caseA("param-journal").checked = journalGlobal();
   });
-  choix("param-journal-duree").addEventListener("change", () => {
-    setDureeJournal(Number(choix("param-journal-duree").value));
-    purgerJournal();
-  });
+  choix("param-journal-duree").addEventListener("change", () => void changerDureeJournal(choix("param-journal-duree")));
   brancherJournalSession();
   brancherGenerationDoc();
   $("param-jsess-doc").addEventListener("click", () => {
