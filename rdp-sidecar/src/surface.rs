@@ -153,6 +153,9 @@ pub struct Cache {
     /// `oublier` : borner le nombre d'entrées ne borne pas la mémoire (voir
     /// `OCTETS_MAX`).
     octets: usize,
+    /// Un dépôt a déjà été refusé et dit sur la sortie d'erreur : on ne le
+    /// répète pas à chaque dépôt.
+    refus_dit: bool,
 }
 
 /// Nombre d'emplacements retenus. La spécification en autorise bien plus, mais
@@ -168,8 +171,14 @@ const EMPLACEMENTS_MAX: usize = 4096;
 const OCTETS_MAX: usize = 16 << 20;
 
 impl Cache {
+    /// Dépose une image sur `emplacement`. Un dépôt refusé (plafond
+    /// d'emplacements ou budget) retire ce que l'emplacement portait : le
+    /// serveur croit y avoir mis cette image, et un `CacheToSurface` ne doit
+    /// pas repeindre l'ancienne à sa place. Mieux vaut un trou qu'une image
+    /// fausse.
     pub fn deposer(&mut self, emplacement: u16, largeur: u16, hauteur: u16, pixels: Vec<u8>) {
         if self.entrees.len() >= EMPLACEMENTS_MAX && !self.entrees.contains_key(&emplacement) {
+            self.refuser(emplacement);
             return;
         }
         // Borne en octets contre un serveur hostile aux grosses entrées. Un
@@ -180,10 +189,22 @@ impl Cache {
             .get(&emplacement)
             .map_or(0, |(_, _, p)| p.len());
         if self.octets - anciens + pixels.len() > OCTETS_MAX {
+            self.refuser(emplacement);
             return;
         }
         self.octets = self.octets - anciens + pixels.len();
         self.entrees.insert(emplacement, (largeur, hauteur, pixels));
+    }
+
+    fn refuser(&mut self, emplacement: u16) {
+        self.oublier(emplacement);
+        if !self.refus_dit {
+            self.refus_dit = true;
+            eprintln!(
+                "egfx : dépôt refusé dans le cache (plafond de {EMPLACEMENTS_MAX} emplacements \
+                 ou de {OCTETS_MAX} octets), emplacement {emplacement} vidé"
+            );
+        }
     }
 
     #[must_use]
@@ -302,6 +323,18 @@ mod tests {
         );
         c.oublier(0);
         assert!(c.lire(0).is_none());
+    }
+
+    /// Un dépôt refusé sur un emplacement occupé ne laisse pas l'ancienne
+    /// image : le `CacheToSurface` suivant la repeindrait à la place.
+    #[test]
+    fn un_depot_refuse_ne_laisse_pas_l_ancienne_image() {
+        let mut c = Cache::default();
+        c.deposer(7, 1, 1, vec![1; 4]);
+        c.deposer(7, 2048, 2049, vec![0; OCTETS_MAX + 4]);
+        assert!(c.lire(7).is_none(), "l'ancienne image est restée");
+        c.deposer(7, 1, 1, vec![2; 4]);
+        assert_eq!(c.lire(7).map(|e| e.2.clone()), Some(vec![2; 4]));
     }
 
     #[test]

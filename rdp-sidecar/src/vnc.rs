@@ -335,6 +335,12 @@ async fn ouvrir_tcp(args: &Args) -> Result<TcpStream> {
     })?
     .with_context(|| format!("connexion à {}:{}", args.host, args.port))?;
     tcp.set_nodelay(true).ok();
+    // Les mêmes sondes de vie que la socket du bureau RDP : sans elles, un
+    // lien mort (Wi-Fi ou VPN tombé) laisserait l'image figée sans erreur, et
+    // les entrées attendraient l'abandon TCP du système (un quart d'heure).
+    if let Err(e) = crate::connexion::sondes_de_vie(&tcp) {
+        eprintln!("sondes TCP non posées : {e}");
+    }
     Ok(tcp)
 }
 
@@ -375,7 +381,7 @@ async fn poignee_de_main(
     let local = pair_local(tcp.peer_addr().context("adresse du serveur joint")?.ip());
     let admis = clair_admis(args.vnc_clair, local);
     let pass = args.pass.clone();
-    let cle_tls = format!("vnc:{}:{}", args.host, args.port);
+    let cle_tls = crate::vnc_tls::cle_vnc(&args.host, args.port);
     let chiffree = Arc::new(AtomicBool::new(false));
     let mut connecteur = VncConnector::new(crate::vnc_tls::MaybeTls::Clair(tcp));
     if avec_tls {
@@ -396,7 +402,7 @@ async fn poignee_de_main(
         connecteur
             .exiger_tls(exige_tls.then_some(cle_tls))
             .refuser_clair(!admis)
-            .set_auth_method(async move { Ok(pass) })
+            .set_auth_method(async move { Ok(pass.to_string()) })
             // L'ordre est une préférence annoncée au serveur : ZRLE d'abord
             // (sans perte, compact), CopyRect pour les déplacements, Raw parce
             // que le protocole l'exige, et la taille de bureau pour suivre un
@@ -471,17 +477,22 @@ fn trame_de_marque(clair_hors_boucle: bool) -> Option<Vec<u8>> {
     clair_hors_boucle.then(|| vec![VNC_CLAIR])
 }
 
-pub async fn executer(args: &Args) -> Result<()> {
-    // Modèle HSTS : si une session VeNCrypt a déjà épinglé ce serveur (une ligne
-    // `vnc:<hôte>:<port>` existe), on exige TLS et l'on refuse toute
-    // rétrogradation en RFB clair : un interposeur ne peut pas contourner
-    // l'épinglage en retirant VeNCrypt de la liste.
-    let cle_tls = format!("vnc:{}:{}", args.host, args.port);
-    // Fichier de confiance illisible : on refuse plutôt que de croire à l'absence
-    // d'épinglage (qui rétrograderait vers du RFB clair). Voir `empreinte_memorisee`.
-    let exige_tls = crate::empreintes::empreinte_memorisee(&cle_tls)
+/// Modèle HSTS : si une session VeNCrypt a déjà épinglé ce serveur (une ligne
+/// `vnc:<hôte>:<port>` existe), on exige TLS et l'on refuse toute
+/// rétrogradation en RFB clair : un interposeur ne peut pas contourner
+/// l'épinglage en retirant VeNCrypt de la liste.
+///
+/// Fichier de confiance illisible : on refuse plutôt que de croire à l'absence
+/// d'épinglage (qui rétrograderait vers du RFB clair). Voir `empreinte_memorisee`.
+pub(crate) fn exige_tls_pour(args: &Args) -> Result<bool> {
+    let cle_tls = crate::vnc_tls::cle_vnc(&args.host, args.port);
+    Ok(crate::empreintes::empreinte_memorisee(&cle_tls)
         .context("fichier de confiance illisible, connexion refusée")?
-        .is_some();
+        .is_some())
+}
+
+pub async fn executer(args: &Args) -> Result<()> {
+    let exige_tls = exige_tls_pour(args)?;
     let Etablie {
         client,
         clair_hors_boucle,
@@ -1441,5 +1452,38 @@ mod tests_clair_sous_accord {
             ));
             assert_eq!(tache.await.unwrap(), [CONSTAT_VENCRYPT.to_vec()]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_sondes_de_vie {
+    /// La socket VNC porte les sondes de vie, comme celle du bureau RDP.
+    #[tokio::test]
+    async fn la_socket_vnc_porte_des_sondes_de_vie() {
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = ecoute.local_addr().unwrap().port().to_string();
+        let a = crate::args::parse_args_de(
+            &[
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port,
+                "-u",
+                "essai",
+                "--vnc",
+            ],
+            "",
+        )
+        .unwrap();
+        let tcp = super::ouvrir_tcp(&a).await.unwrap();
+        let s = socket2::SockRef::from(&tcp);
+        assert!(
+            s.keepalive().unwrap(),
+            "aucune sonde de vie sur la socket VNC"
+        );
+        #[cfg(target_os = "linux")]
+        assert!(s.tcp_user_timeout().unwrap().is_some());
     }
 }

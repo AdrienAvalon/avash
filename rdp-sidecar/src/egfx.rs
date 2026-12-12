@@ -289,6 +289,11 @@ pub fn decouper(o: &[u8]) -> Vec<Pdu<'_>> {
 ///
 /// La 10.1 est la seule dont le champ de drapeaux n'en est pas un : la
 /// spécification y place un champ réservé, que les serveurs ignorent.
+///
+/// La 10.3 n'est pas annoncée : ses drapeaux n'ont pas `SMALL_CACHE`, et un
+/// serveur qui la retiendrait compterait sur le cache de 100 Mo de la
+/// spécification, quand le nôtre en garde 16 (`surface::Cache`). Un serveur
+/// qui la connaît connaît aussi la 10.2, qu'il retient à sa place.
 const CAPS_FLAG_SMALL_CACHE: u32 = 0x0000_0002;
 const CAPS_FLAG_AVC_DISABLED: u32 = 0x0000_0020;
 const CAPVERSION_8: u32 = 0x0008_0004;
@@ -297,7 +302,6 @@ const VERSIONS: &[(u32, u32)] = &[
     (0x000A_0600, CAPS_FLAG_AVC_DISABLED | CAPS_FLAG_SMALL_CACHE), // 10.6
     (0x000A_0502, CAPS_FLAG_AVC_DISABLED | CAPS_FLAG_SMALL_CACHE), // 10.5
     (0x000A_0400, CAPS_FLAG_AVC_DISABLED | CAPS_FLAG_SMALL_CACHE), // 10.4
-    (0x000A_0301, CAPS_FLAG_AVC_DISABLED),                         // 10.3
     (0x000A_0200, CAPS_FLAG_AVC_DISABLED | CAPS_FLAG_SMALL_CACHE), // 10.2
     (0x000A_0100, 0),                                              // 10.1
     (0x000A_0002, CAPS_FLAG_AVC_DISABLED | CAPS_FLAG_SMALL_CACHE), // 10.0
@@ -457,7 +461,24 @@ const SURFACES_MAX: usize = 64;
 /// ne suffit pas seul : 64 surfaces de 8192×8192×4 feraient encore 17 Gio. On
 /// borne la somme à 512 Mio (deux écrans 8K), engagés au fur et à mesure des
 /// `SolidFill` et images, et rendus à `DeleteSurface`.
+///
+/// Ce budget ne compte que les PIXELS. L'état des tuiles progressives
+/// (`progressif::EtatTuile`, environ 36 Kio par tuile de 64 × 64) s'y ajoute,
+/// jusqu'à 1,15 Gio au plafond, ainsi que le tampon planaire, la file des
+/// trames et les tampons transitoires du décodage.
 const OCTETS_SURFACES_MAX: usize = 512 * 1024 * 1024;
+
+/// Budget de calcul d'un segment : pixels écrits dans les surfaces par un
+/// appel à `process`, au plus `TRAVAIL_PAR_AIRE` fois l'aire des surfaces
+/// vivantes, plus `TRAVAIL_SOCLE`.
+///
+/// Les compteurs `u16` du protocole pilotent des recopies proportionnelles à la
+/// surface : un `SolidFill` de 65 535 rectangles plein cadre tient en 524 Ko et
+/// demanderait des heures d'écriture, dans la tâche qui sert aussi l'interface.
+/// Un serveur honnête repeint au plus quelques fois son écran par segment ;
+/// au-delà, le segment est abandonné et la session fermée.
+const TRAVAIL_PAR_AIRE: usize = 16;
+const TRAVAIL_SOCLE: usize = 16 << 20;
 
 /// Octets de pixels d'une surface de `largeur`×`hauteur` (RGBA).
 fn octets_surface(largeur: u16, hauteur: u16) -> usize {
@@ -472,6 +493,11 @@ fn octets_surface(largeur: u16, hauteur: u16) -> usize {
 /// une trame plein écran isolée n'est jamais perdue ; seul un flot au-delà du
 /// budget cesse d'être empilé. 64 Mio dépassent de loin une image légitime.
 const OCTETS_PUBLIES_MAX: usize = 64 * 1024 * 1024;
+
+/// Aire d'une zone, en pixels.
+fn aire(z: Zone) -> usize {
+    usize::from(z.largeur) * usize::from(z.hauteur)
+}
 
 /// Boîte englobante d'un ensemble de zones déjà rognées sur leur surface.
 /// Au-delà de `RECTS_MAX` zones dans un même PDU, `publier` ne publie qu'elle :
@@ -528,13 +554,39 @@ pub struct Egfx {
     /// décoder : la file de trames seule ne distingue pas « refusé avant
     /// décodage » de « décodage échoué ».
     pub decodages_clair: usize,
+    /// Pixels écrits dans les surfaces pendant l'appel à `process` courant
+    /// (voir [`TRAVAIL_PAR_AIRE`]).
+    travail: usize,
     /// `AVASH_RDP_JOURNAL_EGFX` posé : chaque commande est décrite sur stderr.
     /// C'est ainsi qu'on lit ce qu'un serveur a réellement demandé, en regard
     /// d'une bissection du magnétoscope (`--jusqu-a`).
     journal: bool,
+    /// Libère la place de canal vivant à la destruction (voir [`Ecouteur`]).
+    _place: Option<PlaceDeCanal>,
 }
 
 ironrdp::core::impl_as_any!(Egfx);
+
+/// Le canal graphique vivant : sa génération, ou `None`.
+type CanalVivant = std::sync::Arc<std::sync::Mutex<Option<u64>>>;
+
+/// Tenue par le processeur d'un canal graphique ; la place se libère quand
+/// la bibliothèque le détruit (fermeture du canal, ou remplacement sous le
+/// même identifiant), et seulement si elle est encore la sienne.
+struct PlaceDeCanal {
+    vivant: CanalVivant,
+    generation: u64,
+}
+
+impl Drop for PlaceDeCanal {
+    fn drop(&mut self) {
+        if let Ok(mut v) = self.vivant.lock() {
+            if *v == Some(self.generation) {
+                *v = None;
+            }
+        }
+    }
+}
 
 impl Egfx {
     /// Crée le processeur et rend la case partagée qui portera l'identifiant.
@@ -562,6 +614,7 @@ impl Egfx {
         dvc.attach_listener(Ecouteur {
             canal: canal.clone(),
             file: file.clone(),
+            ..Ecouteur::default()
         });
         (canal, file)
     }
@@ -914,8 +967,25 @@ impl Egfx {
         };
         let zone = surface.ecrire(zone, &rgba, l * 4);
         if let Some(z) = zone {
+            self.travail = self.travail.saturating_add(aire(z));
             self.publier(id, &[z]);
         }
+    }
+
+    /// Le budget de calcul du segment en cours (voir [`TRAVAIL_PAR_AIRE`]).
+    fn budget_de_travail(&self) -> usize {
+        let aire: usize = self
+            .surfaces
+            .values()
+            .map(|s| usize::from(s.largeur) * usize::from(s.hauteur))
+            .sum();
+        aire.saturating_mul(TRAVAIL_PAR_AIRE)
+            .saturating_add(TRAVAIL_SOCLE)
+    }
+
+    /// Le budget de calcul du segment est-il épuisé ?
+    fn travail_epuise(&self) -> bool {
+        self.travail > self.budget_de_travail()
     }
 
     /// Rectangles d'une seule couleur (MS-RDPEGFX 2.2.2.4).
@@ -925,14 +995,19 @@ impl Egfx {
         // sont en RGBA, et opaques.
         let couleur = [c[4], c[3], c[2], 0xFF];
         let n = usize::from(u16::from_le_bytes([c[6], c[7]]));
+        let budget = self.budget_de_travail();
         let Some(surface) = self.surfaces.get_mut(&id) else {
             return;
         };
         let mut zones = Vec::new();
         for i in 0..n {
+            if self.travail > budget {
+                break;
+            }
             let d = 8 + i * 8;
             let Some(bords) = c.get(d..d + 8) else { break };
             if let Some(z) = Zone::depuis_bords(bords).and_then(|z| surface.remplir(z, couleur)) {
+                self.travail = self.travail.saturating_add(aire(z));
                 zones.push(z);
             }
         }
@@ -950,11 +1025,15 @@ impl Egfx {
             return;
         };
         let n = usize::from(u16::from_le_bytes([c[12], c[13]]));
+        let budget = self.budget_de_travail();
         let Some(surface) = self.surfaces.get_mut(&dst) else {
             return;
         };
         let mut zones = Vec::new();
         for i in 0..n {
+            if self.travail > budget {
+                break;
+            }
             let d = 14 + i * 4;
             let Some(p) = c.get(d..d + 4) else { break };
             let cible = Zone {
@@ -964,6 +1043,7 @@ impl Egfx {
                 hauteur: zone.hauteur,
             };
             if let Some(z) = surface.ecrire(cible, &pixels, usize::from(zone.largeur) * 4) {
+                self.travail = self.travail.saturating_add(aire(z));
                 zones.push(z);
             }
         }
@@ -991,11 +1071,15 @@ impl Egfx {
         let Some((largeur, hauteur, pixels)) = self.cache.lire(emplacement).cloned() else {
             return;
         };
+        let budget = self.budget_de_travail();
         let Some(surface) = self.surfaces.get_mut(&id) else {
             return;
         };
         let mut zones = Vec::new();
         for i in 0..n {
+            if self.travail > budget {
+                break;
+            }
             let d = 6 + i * 4;
             let Some(p) = c.get(d..d + 4) else { break };
             let cible = Zone {
@@ -1005,6 +1089,7 @@ impl Egfx {
                 hauteur,
             };
             if let Some(z) = surface.ecrire(cible, &pixels, usize::from(largeur) * 4) {
+                self.travail = self.travail.saturating_add(aire(z));
                 zones.push(z);
             }
         }
@@ -1029,6 +1114,9 @@ impl Egfx {
                 return;
             }
         };
+        self.travail = zones
+            .iter()
+            .fold(self.travail, |t, z| t.saturating_add(aire(*z)));
         // Le même chemin que toutes les autres commandes, budget et boîte
         // englobante compris : une région porte jusqu'à 65 535 tuiles, et
         // répéter la tuile (0, 0) empilerait un gigaoctet pour un seul PDU. La
@@ -1068,9 +1156,23 @@ pub fn annonce_a_emettre(canal: &CanalPartage) -> Option<(u32, Vec<u8>)> {
 /// l'ancienne taille. Chaque création reçoit donc un processeur neuf (zgfx,
 /// surfaces et cache repartent de zéro, comme le serveur), branché sur les
 /// mêmes cases que la boucle de session.
+///
+/// Un seul canal graphique vit à la fois. Chaque processeur porte ses caches
+/// et ses budgets (512 Mio de surfaces, 16 Mio de cache) : sans cette borne,
+/// des milliers de `CREATE_REQ` sous des identifiants distincts, une
+/// soixantaine d'octets chacune, multiplieraient ces plafonds jusqu'à l'OOM.
+/// Une création sous un autre identifiant pendant qu'un canal vit est refusée
+/// (la bibliothèque répond alors au serveur qu'aucun écouteur ne la prend) ;
+/// une recréation après fermeture, ou sous le même identifiant (la
+/// bibliothèque remplace alors l'ancien processeur), est accordée.
+#[derive(Default)]
 pub struct Ecouteur {
     canal: CanalPartage,
     file: FilePartagee,
+    vivant: CanalVivant,
+    /// Identifiant (côté serveur) et génération du dernier canal accordé.
+    dernier: Option<(u32, u64)>,
+    generations: u64,
 }
 
 impl ironrdp::dvc::DvcChannelListener for Ecouteur {
@@ -1078,11 +1180,27 @@ impl ironrdp::dvc::DvcChannelListener for Ecouteur {
         CHANNEL_NAME
     }
 
-    fn create(&mut self, _channel_id: u32) -> Option<Box<dyn DvcProcessor>> {
+    fn create(&mut self, channel_id: u32) -> Option<Box<dyn DvcProcessor>> {
+        let mut vivant = self.vivant.lock().ok()?;
+        if let Some(g) = *vivant {
+            // Seul le remplacement du canal vivant, sous son identifiant, passe.
+            if self.dernier != Some((channel_id, g)) {
+                eprintln!("egfx : second canal graphique refusé (id {channel_id})");
+                return None;
+            }
+        }
+        self.generations += 1;
+        let generation = self.generations;
+        *vivant = Some(generation);
+        self.dernier = Some((channel_id, generation));
         Some(Box::new(Egfx {
             canal: self.canal.clone(),
             file: self.file.clone(),
             journal: std::env::var_os("AVASH_RDP_JOURNAL_EGFX").is_some(),
+            _place: Some(PlaceDeCanal {
+                vivant: self.vivant.clone(),
+                generation,
+            }),
             ..Default::default()
         }))
     }
@@ -1113,6 +1231,7 @@ impl DvcProcessor for Egfx {
         // faire enfler la file au-delà d'`OCTETS_PUBLIES_MAX`, quel que soit
         // le nombre de PDU que `decouper` en tire.
         self.octets_publies = 0;
+        self.travail = 0;
         // Même précaution que dans le décodeur d'images : la décompression ZGFX
         // lit des longueurs et des index de fenêtre fournis par le serveur, et
         // le fuzzing par mutation y a trouvé une panique. Un serveur, même
@@ -1150,6 +1269,17 @@ impl DvcProcessor for Egfx {
             }
             if let Some(accuse) = self.traiter(&p) {
                 reponses.push(Box::new(Brut(accuse)));
+            }
+            if self.travail_epuise() {
+                eprintln!(
+                    "egfx : segment abandonné, {} pixels écrits pour un budget de {}",
+                    self.travail,
+                    self.budget_de_travail()
+                );
+                return Err(ironrdp::pdu::pdu_other_err!(
+                    "canal graphique",
+                    "le serveur demande un travail de dessin démesuré"
+                ));
             }
         }
         Ok(reponses)
@@ -1969,6 +2099,123 @@ mod tests {
             e.octets_publies,
             super::OCTETS_PUBLIES_MAX,
             "le budget est exactement atteint puis tenu"
+        );
+    }
+
+    /// Un seul canal graphique vit à la fois : un serveur qui enchaîne les
+    /// `CREATE_REQ` sous des identifiants distincts n'obtient pas un
+    /// processeur complet (caches, surfaces, budgets) par requête.
+    #[test]
+    fn un_second_canal_graphique_vivant_est_refuse() {
+        use ironrdp::dvc::DvcChannelListener as _;
+        let mut ecouteur = super::Ecouteur::default();
+        let premier = ecouteur.create(1);
+        assert!(premier.is_some(), "le premier canal est accordé");
+        assert!(
+            ecouteur.create(2).is_none(),
+            "un second canal graphique vivant est refusé"
+        );
+        let mut vivants = 0;
+        for id in 3..1003 {
+            if let Some(c) = ecouteur.create(id) {
+                vivants += 1;
+                std::mem::forget(c);
+            }
+        }
+        assert_eq!(vivants, 0, "mille créations : aucune de plus");
+        // Le canal fermé (processeur libéré), le serveur peut le recréer : xrdp
+        // le fait à chaque redimensionnement.
+        drop(premier);
+        let second = ecouteur.create(7);
+        assert!(second.is_some(), "recréé après fermeture");
+        // Recréé sous le MÊME identifiant sans fermeture : la bibliothèque
+        // remplace l'ancien processeur, qu'on libère après le nouveau.
+        let remplacant = ecouteur.create(7);
+        assert!(
+            remplacant.is_some(),
+            "remplacement sous le même identifiant"
+        );
+        drop(second);
+        assert!(
+            ecouteur.create(8).is_none(),
+            "le remplaçant vit toujours : un autre identifiant est refusé"
+        );
+        drop(remplacant);
+        assert!(ecouteur.create(8).is_some());
+    }
+
+    /// Un `SolidFill` de 65 535 rectangles plein cadre (524 Ko) : le travail
+    /// s'arrête au budget du segment, et le segment est refusé.
+    #[test]
+    fn un_solid_fill_de_65535_rectangles_plein_cadre_est_borne_en_travail() {
+        use ironrdp::dvc::DvcProcessor as _;
+        let (mut e, _, _) = super::Egfx::nouveau();
+        let mut creer = vec![1, 0];
+        creer.extend_from_slice(&1024u16.to_le_bytes());
+        creer.extend_from_slice(&1024u16.to_le_bytes());
+        creer.push(0x20);
+        e.traiter(&pdu(super::CMD_CREATE_SURFACE, &creer));
+        let mut remplir = vec![1, 0, 0x10, 0x20, 0x30, 0, 0xFF, 0xFF];
+        for _ in 0..u16::MAX {
+            for v in [0u16, 0, 1024, 1024] {
+                remplir.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let budget = e.budget_de_travail();
+        let debut = std::time::Instant::now();
+        e.traiter(&pdu(super::CMD_SOLIDFILL, &remplir));
+        assert!(
+            e.travail <= budget + 1024 * 1024,
+            "{} pixels écrits pour un budget de {budget}",
+            e.travail
+        );
+        assert!(debut.elapsed() < std::time::Duration::from_secs(30));
+
+        // Par `process`, le même PDU fait refuser le segment.
+        let mut segment = super::CMD_SOLIDFILL.to_le_bytes().to_vec();
+        segment.extend_from_slice(&0u16.to_le_bytes());
+        segment.extend_from_slice(&u32::try_from(8 + remplir.len()).unwrap().to_le_bytes());
+        segment.extend_from_slice(&remplir);
+        let mut zgfx = vec![0xE0, 0x04]; // segment unique, non compressé
+        zgfx.extend_from_slice(&segment);
+        assert!(
+            e.process(1, &zgfx).is_err(),
+            "le segment démesuré est refusé"
+        );
+    }
+
+    /// Un segment ZGFX tronqué fait paniquer le décompresseur porté
+    /// (indexation de bits) : la panique reste confinée au segment, le
+    /// processus et la session continuent, et le segment suivant est traité.
+    #[test]
+    fn une_panique_zgfx_reste_confinee() {
+        use ironrdp::dvc::DvcProcessor as _;
+        const TRONQUE: [u8; 3] = [0xE0, 0x24, 0xA5];
+        // Contrôle : ce segment fait bien paniquer la bibliothèque.
+        let nu = std::panic::catch_unwind(|| {
+            let mut sortie = Vec::new();
+            let _ = ironrdp::graphics::zgfx::Decompressor::new().decompress(&TRONQUE, &mut sortie);
+        });
+        assert!(
+            nu.is_err(),
+            "le segment de contrôle ne panique plus : en trouver un autre"
+        );
+
+        let (mut e, _, file) = super::Egfx::nouveau();
+        e.traiter(&pdu(super::CMD_CREATE_SURFACE, &[1, 0, 64, 0, 64, 0, 0x20]));
+        let rendu = e.process(1, &TRONQUE).expect("la panique est confinée");
+        assert!(rendu.is_empty());
+
+        let remplir = [1u8, 0, 0x10, 0x20, 0x30, 0, 1, 0, 0, 0, 0, 0, 8, 0, 8, 0];
+        let mut segment = vec![0xE0, 0x04];
+        segment.extend_from_slice(&super::CMD_SOLIDFILL.to_le_bytes());
+        segment.extend_from_slice(&0u16.to_le_bytes());
+        segment.extend_from_slice(&u32::try_from(8 + remplir.len()).unwrap().to_le_bytes());
+        segment.extend_from_slice(&remplir);
+        e.process(1, &segment).expect("segment suivant");
+        assert!(
+            !file.verrou().trames.is_empty(),
+            "le SolidFill qui suit la panique n'a rien peint"
         );
     }
 }

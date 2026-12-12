@@ -34,7 +34,8 @@ use super::messages::{ClientMsg, ServerMsg};
 
 struct ImageRect {
     rect: Rect,
-    encoding: VncEncoding,
+    /// Le numéro de codage tel que reçu ; jugé par [`codage_admis`].
+    encoding: u32,
 }
 
 impl From<[u8; 12]> for ImageRect {
@@ -46,12 +47,30 @@ impl From<[u8; 12]> for ImageRect {
                 width: ((buf[4] as u16) << 8) | buf[5] as u16,
                 height: ((buf[6] as u16) << 8) | buf[7] as u16,
             },
-            encoding: (((buf[8] as u32) << 24)
+            encoding: ((buf[8] as u32) << 24)
                 | ((buf[9] as u32) << 16)
                 | ((buf[10] as u32) << 8)
-                | (buf[11] as u32))
-                .into(),
+                | (buf[11] as u32),
         }
+    }
+}
+
+/// Le codage d'un rectangle, s'il fait partie de ceux que le client a
+/// annoncés (Raw est toujours admis : la RFC 6143 l'impose à tout client).
+///
+/// Portage avash : la boucle de lecture décodait tout codage qu'elle
+/// connaissait, annoncé ou non, et lisait un codage inconnu comme du Raw. Un
+/// serveur atteignait ainsi des décodeurs que le client n'a jamais demandés
+/// (Tight, TRLE, curseur), et leurs défauts avec eux.
+fn codage_admis(brut: u32, annonces: &[VncEncoding]) -> Result<VncEncoding, VncError> {
+    let codage = VncEncoding::try_from(brut)
+        .map_err(|n| VncError::General(format!("le serveur emploie un codage inconnu ({n})")))?;
+    if codage == VncEncoding::Raw || annonces.contains(&codage) {
+        Ok(codage)
+    } else {
+        Err(VncError::General(format!(
+            "le serveur emploie un codage que le client n'a pas annoncé ({codage:?})"
+        )))
     }
 }
 
@@ -96,6 +115,28 @@ fn rect_dans_le_cadre(rect: &Rect, screen: (u16, u16)) -> Result<(), VncError> {
     }
 }
 
+/// Émet une erreur dans la file si la tâche de décodage se termine sans être
+/// passée par sa sortie normale (panique d'un décodeur).
+struct GardeDecodage {
+    tx: Option<Sender<VncEvent>>,
+}
+
+impl GardeDecodage {
+    fn desarmer(&mut self) {
+        self.tx = None;
+    }
+}
+
+impl Drop for GardeDecodage {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.try_send(VncEvent::Error(
+                "le décodage de l'image s'est interrompu (donnée illisible)".to_owned(),
+            ));
+        }
+    }
+}
+
 struct VncInner {
     name: String,
     screen: (u16, u16),
@@ -128,6 +169,11 @@ impl VncInner {
         let (decoding_stop_tx, decoding_stop_rx) = oneshot::channel();
         let (net_conn_stop_tx, net_conn_stop_rx) = oneshot::channel();
         let utf8_vu = Arc::new(AtomicBool::new(false));
+        // Posé par la boucle réseau quand ELLE met fin au flux : seule cette
+        // fin-là est une fermeture, toute autre fin de lecture du décodeur est
+        // un défaut à signaler.
+        let fin_reseau = Arc::new(AtomicBool::new(false));
+        let fin_reseau_vue = fin_reseau.clone();
         let utf8_vu_lecture = Arc::clone(&utf8_vu);
 
         trace!("client init msg");
@@ -144,6 +190,7 @@ impl VncInner {
         resolution_sure(width, height)?;
 
         trace!("client encodings: {:?}", encodings);
+        let annonces = encodings.clone();
         send_client_encoding(&mut stream, encodings).await?;
 
         trace!("Require the first frame");
@@ -160,8 +207,12 @@ impl VncInner {
             .await?;
 
         // start the decoding thread
+        let garde_tx = output_ch_tx.clone();
         spawn(async move {
             trace!("Decoding thread starts");
+            // Portage avash : si la tâche meurt sur une panique, la file se
+            // fermait sans erreur, ce que l'appelant prend pour une fin voulue.
+            let mut garde = GardeDecodage { tx: Some(garde_tx) };
             let mut conn_ch_rx = {
                 let conn_ch_rx = ReceiverStream::new(conn_ch_rx).into_async_read();
                 FuturesAsyncReadCompatExt::compat(conn_ch_rx)
@@ -180,14 +231,16 @@ impl VncInner {
                 &output_func,
                 decoding_stop_rx,
                 &utf8_vu_lecture,
+                &annonces,
             )
             .await
             {
                 if let VncError::IoError(e) = e {
-                    if let std::io::ErrorKind::UnexpectedEof = e.kind() {
-                        // this should be a normal case when the network connection disconnects
-                        // and we just send an EOF over the inner bridge between the process thread and the decode thread
-                        // do nothing here
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof
+                        && fin_reseau_vue.load(Ordering::Acquire)
+                    {
+                        // La boucle réseau a fermé le pont : fin de la
+                        // connexion, rien à signaler ici.
                     } else {
                         error!("Error occurs during the decoding {:?}", e);
                         let _ = output_func(VncEvent::Error(e.to_string())).await;
@@ -197,15 +250,21 @@ impl VncInner {
                     let _ = output_func(VncEvent::Error(e.to_string())).await;
                 }
             }
+            garde.desarmer();
             trace!("Decoding thread stops");
         });
 
         // start the traffic process thread
         spawn(async move {
             trace!("Net Connection thread starts");
-            let _ =
-                async_connection_process_loop(stream, input_ch_rx, conn_ch_tx, net_conn_stop_rx)
-                    .await;
+            let _ = async_connection_process_loop(
+                stream,
+                input_ch_rx,
+                conn_ch_tx,
+                net_conn_stop_rx,
+                &fin_reseau,
+            )
+            .await;
             trace!("Net Connection thread stops");
         });
 
@@ -492,6 +551,7 @@ async fn asycn_vnc_read_loop<S, F, Fut>(
     output_func: &F,
     mut stop_ch: oneshot::Receiver<()>,
     utf8_vu: &AtomicBool,
+    annonces: &[VncEncoding],
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
@@ -512,13 +572,13 @@ where
             ServerMsg::FramebufferUpdate(rect_num) => {
                 for _ in 0..rect_num {
                     let rect = ImageRect::read(stream).await?;
-                    // trace!("Encoding: {:?}", rect.encoding);
+                    let codage = codage_admis(rect.encoding, annonces)?;
 
                     // Les pseudo-codages ne décrivent pas une zone du cadre
                     // (taille de bureau, curseur, fin de liste) ; tout le
                     // reste doit tenir dedans avant qu'un décodeur n'alloue.
                     let pseudo = matches!(
-                        rect.encoding,
+                        codage,
                         VncEncoding::DesktopSizePseudo
                             | VncEncoding::CursorPseudo
                             | VncEncoding::LastRectPseudo
@@ -527,7 +587,7 @@ where
                         rect_dans_le_cadre(&rect.rect, screen)?;
                     }
 
-                    match rect.encoding {
+                    match codage {
                         VncEncoding::Raw => {
                             raw_decoder
                                 .decode(pf, &rect.rect, stream, output_func)
@@ -603,6 +663,7 @@ async fn async_connection_process_loop<S>(
     mut input_ch: Receiver<ClientMsg>,
     conn_ch: Sender<std::io::Result<Vec<u8>>>,
     mut stop_ch: oneshot::Receiver<()>,
+    fin_reseau: &AtomicBool,
 ) -> Result<(), VncError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -626,6 +687,18 @@ where
 
         tokio::select! {
             _ = &mut stop_ch => break,
+            // Portage avash : un morceau en attente (file vers le décodeur
+            // pleine) n'était repris qu'à la prochaine entrée du poste ; la
+            // boucle attend désormais aussi qu'une place se libère.
+            permis = conn_ch.reserve(), if pending > 0 => {
+                match permis {
+                    Ok(permis) => {
+                        permis.send(Ok(buffer[0..pending].to_owned()));
+                        pending = 0;
+                    }
+                    Err(_) => break,
+                }
+            }
             result = stream.read(&mut buffer), if pending == 0 => {
                 match result {
                     Ok(nread) => {
@@ -663,7 +736,78 @@ where
     }
 
     // notify the decoding thread
+    fin_reseau.store(true, Ordering::Release);
     let _ = conn_ch.send(Err(fin)).await;
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests_garde_decodage {
+    use super::GardeDecodage;
+    use crate::VncEvent;
+
+    /// Une tâche de décodage qui meurt sans passer par sa sortie (panique)
+    /// laisse une erreur dans la file ; une sortie normale, rien.
+    #[tokio::test]
+    async fn une_tache_de_decodage_interrompue_laisse_une_erreur() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let tache = tokio::spawn({
+            let tx = tx.clone();
+            async move {
+                let _garde = GardeDecodage { tx: Some(tx) };
+                panic!("décodeur fautif simulé");
+            }
+        });
+        assert!(tache.await.is_err());
+        assert!(matches!(rx.recv().await, Some(VncEvent::Error(_))));
+
+        let mut garde = GardeDecodage { tx: Some(tx) };
+        garde.desarmer();
+        drop(garde);
+        assert!(rx.try_recv().is_err(), "sortie normale : aucune erreur");
+    }
+}
+
+#[cfg(test)]
+mod tests_reprise_de_l_envoi {
+    use super::async_connection_process_loop;
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::AsyncWriteExt as _;
+
+    /// File vers le décodeur d'une seule place : le décodeur lit en retard,
+    /// et tout arrive quand même, sans qu'aucune entrée du poste ne réveille
+    /// la boucle réseau.
+    #[tokio::test]
+    async fn un_envoi_en_attente_reprend_sans_entree_du_poste() {
+        let (client, mut serveur) = tokio::io::duplex(16);
+        let (conn_tx, mut conn_rx) = tokio::sync::mpsc::channel(1);
+        let (_input_tx, input_rx) = tokio::sync::mpsc::channel(1);
+        let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let fin = std::sync::Arc::new(AtomicBool::new(false));
+        let fin_boucle = fin.clone();
+        tokio::spawn(async move {
+            let _ = async_connection_process_loop(client, input_rx, conn_tx, stop_rx, &fin_boucle).await;
+        });
+        let ecrit: Vec<u8> = (0..64u8).collect();
+        let a_ecrire = ecrit.clone();
+        tokio::spawn(async move {
+            for morceau in a_ecrire.chunks(16) {
+                serveur.write_all(morceau).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            std::mem::forget(serveur);
+        });
+        // Le décodeur prend du retard : la file d'une place déborde.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let mut recu = Vec::new();
+        while recu.len() < ecrit.len() {
+            match tokio::time::timeout(std::time::Duration::from_secs(2), conn_rx.recv()).await {
+                Ok(Some(Ok(m))) => recu.extend(m),
+                autre => panic!("{} octets sur {} reçus : {autre:?}", recu.len(), ecrit.len()),
+            }
+        }
+        assert_eq!(recu, ecrit);
+    }
+}
+

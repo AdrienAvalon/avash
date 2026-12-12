@@ -9,7 +9,10 @@ pub struct Args {
     pub host: String,
     pub port: u16,
     pub(crate) user: String,
-    pub(crate) pass: String,
+    /// Effacé de la mémoire à la libération, comme les clés de la sécurité
+    /// standard. Les copies que tiennent IronRDP, sspi et vnc-rs (la
+    /// configuration de connexion, la clé DES) restent hors de portée.
+    pub(crate) pass: zeroize::Zeroizing<String>,
     pub(crate) domain: Option<String>,
     /// L'utilisateur a accepté de se passer de NLA pour ce serveur.
     pub(crate) sans_nla: bool,
@@ -171,12 +174,14 @@ impl Pa {
 /// Mot de passe : la première ligne de l'entrée standard. Le parent le
 /// transmet ainsi pour ne pas l'exposer dans /proc/<pid>/cmdline ; `--shot`
 /// aussi (`printf '%s\n' "$MDP" | avash-rdp --shot …`).
-fn lire_mot_de_passe(entree: &mut impl std::io::BufRead) -> Result<String> {
-    let mut line = String::new();
+fn lire_mot_de_passe(entree: &mut impl std::io::BufRead) -> Result<zeroize::Zeroizing<String>> {
+    let mut line = zeroize::Zeroizing::new(String::new());
     entree
         .read_line(&mut line)
         .context("lecture du mot de passe sur stdin")?;
-    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+    Ok(zeroize::Zeroizing::new(
+        line.trim_end_matches(['\n', '\r']).to_string(),
+    ))
 }
 
 pub fn parse_args() -> Result<Args> {
@@ -191,13 +196,19 @@ pub fn parse_args() -> Result<Args> {
 #[cfg(test)]
 pub(crate) fn parse_args_de(args: &[&str], pass: &str) -> Result<Args> {
     let pa = Pa::analyser(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())?;
-    parse_args_de_pa(&pa, pass.to_owned(), || 0x0000_0409)
+    parse_args_de_pa(&pa, zeroize::Zeroizing::new(pass.to_owned()), || {
+        0x0000_0409
+    })
 }
 
 /// `detecter` fournit la disposition clavier de repli quand `--layout` manque.
 /// En production c'est `disposition_detectee` (qui sonde le poste) ; les tests
 /// passent une valeur fixe pour rester déterministes et hors hôte.
-fn parse_args_de_pa(a: &Pa, pass: String, detecter: impl FnOnce() -> u32) -> Result<Args> {
+fn parse_args_de_pa(
+    a: &Pa,
+    pass: zeroize::Zeroizing<String>,
+    detecter: impl FnOnce() -> u32,
+) -> Result<Args> {
     let vnc = a.drapeau("--vnc");
     let host = a.opt("--host").context("argument requis : --host")?;
     // L'adresse est inscrite telle quelle dans `rdp_known_hosts` : une espace y
@@ -518,7 +529,18 @@ pub(crate) fn taille_sure(w: u16, h: u16) -> anyhow::Result<(u16, u16)> {
 
 #[cfg(test)]
 mod tests_detection_injectee {
-    use super::{parse_args_de_pa, Pa};
+    use super::{parse_args_de_pa, Args, Pa};
+
+    /// Le mot de passe est effacé de la mémoire à la libération : garde de
+    /// compilation sur son type.
+    #[test]
+    fn le_mot_de_passe_est_efface_a_la_liberation() {
+        fn type_du_mot_de_passe(a: &Args) -> &zeroize::Zeroizing<String> {
+            &a.pass
+        }
+        let a = super::parse_args_de(&["--host", "h", "-u", "x"], "secret").unwrap();
+        assert_eq!(type_du_mot_de_passe(&a).as_str(), "secret");
+    }
 
     fn pa(args: &[&str]) -> Pa {
         Pa::analyser(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).unwrap()
@@ -529,8 +551,10 @@ mod tests_detection_injectee {
     #[test]
     fn la_detection_n_est_pas_invoquee_quand_layout_est_donne() {
         let a = pa(&["--host", "h", "-u", "x", "--layout", "de"]);
-        let args =
-            parse_args_de_pa(&a, "s".to_owned(), || panic!("détection appelée à tort")).unwrap();
+        let args = parse_args_de_pa(&a, "s".to_owned().into(), || {
+            panic!("détection appelée à tort")
+        })
+        .unwrap();
         assert_eq!(args.layout, 0x0000_0407);
     }
 
@@ -539,7 +563,7 @@ mod tests_detection_injectee {
     #[test]
     fn sans_layout_la_disposition_vient_de_la_detection_injectee() {
         let a = pa(&["--host", "h", "-u", "x"]);
-        let args = parse_args_de_pa(&a, "s".to_owned(), || 0xABCD).unwrap();
+        let args = parse_args_de_pa(&a, "s".to_owned().into(), || 0xABCD).unwrap();
         assert_eq!(args.layout, 0xABCD);
     }
 }
@@ -556,7 +580,7 @@ mod tests_vnc {
         assert!(a.vnc);
         assert_eq!(a.port, 5900);
         assert_eq!(a.user, "");
-        assert_eq!(a.pass, "s");
+        assert_eq!(*a.pass, "s");
         let a = parse_args_de(&["--vnc", "--host", "h", "--port", "5901", "-u", "x"], "s").unwrap();
         assert_eq!((a.port, a.user.as_str()), (5901, "x"));
     }

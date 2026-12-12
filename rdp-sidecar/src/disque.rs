@@ -12,13 +12,19 @@
 //! n'annonce pas `ENABLE_ASYNCIO`, le serveur ne lance jamais deux
 //! opérations sur le même fichier en même temps : un seul fil suffit.
 //!
-//! **Sécurité : c'est le serveur qui choisit les chemins.** Chacun est ramené
-//! sous la racine partagée avant d'ouvrir quoi que ce soit : les composants
-//! `..` sont refusés, le répertoire parent est résolu (liens symboliques
-//! compris) et doit rester sous la racine, et un lien symbolique en dernier
-//! composant n'est pas suivi. Un serveur hostile ne lit donc que le dossier
-//! qu'on lui a donné.
+//! **Sécurité : c'est le serveur qui choisit les chemins.** Chacun est validé
+//! (ni `..`, ni préfixe de disque, ni flux ADS) puis employé RELATIVEMENT au
+//! descripteur de la racine partagée, ouvert une fois pour toutes
+//! (`cap_std::fs::Dir`) : chaque accès, à l'ouverture comme à chaque usage
+//! ultérieur d'une poignée, est résolu sous ce descripteur, et un lien
+//! symbolique qui en sortirait est refusé par le système (`openat2` avec
+//! `RESOLVE_BENEATH` sous Linux, résolution pas à pas ailleurs). Un lien en
+//! dernier composant n'est pas suivi. Un dossier renommé ou supprimé par le
+//! serveur met à jour ou périme les poignées ouvertes en dessous : une poignée
+//! ne désigne jamais autre chose que ce qu'elle a ouvert, et rien hors du
+//! dossier qu'on a donné.
 
+use cap_std::fs::{Dir, Metadata};
 use ironrdp::pdu::PduResult;
 use ironrdp::rdpdr::backend::RdpdrBackend;
 use ironrdp::rdpdr::pdu::efs::{
@@ -63,6 +69,7 @@ const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
 const STATUS_FILE_IS_A_DIRECTORY: u32 = 0xC000_00BA;
 const STATUS_TOO_MANY_OPENED_FILES: u32 = 0xC000_011F;
 const STATUS_DISK_FULL: u32 = 0xC000_007F;
+const STATUS_FILE_DELETED: u32 = 0xC000_0123;
 
 /// Fichiers et dossiers que le serveur peut garder ouverts à la fois.
 ///
@@ -83,6 +90,18 @@ const MOTIF_MAX: usize = 260;
 /// la file arrête le fil : au plus `REPONSES_EN_VOL` × 4 Mio en vol.
 const REPONSES_EN_VOL: usize = 8;
 
+/// Requêtes du serveur en attente du fil du lecteur, au plus, et octets
+/// d'écriture qu'elles portent.
+///
+/// La boucle de session décode les requêtes au débit du lien et les confie au
+/// fil, qui avance au débit du disque. Sans canal annonçant `ENABLE_ASYNCIO`,
+/// un serveur honnête n'en tient que quelques-unes en vol (une par fichier) ;
+/// un serveur hostile qui enchaîne des écritures de plusieurs Mio vers un
+/// disque lent ferait enfler la file jusqu'à l'OOM. Au-delà, la session est
+/// fermée avec un message qui le dit.
+const REQUETES_EN_ATTENTE_MAX: usize = 256;
+const OCTETS_EN_ATTENTE_MAX: usize = 64 << 20;
+
 /// Délai laissé au système pour résoudre le dossier partagé (voir
 /// [`racine_resolue`]).
 const DELAI_DOSSIER_PARTAGE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -102,11 +121,11 @@ pub(crate) fn canal_des_reponses() -> (EnvoiReponses, ReceptionReponses) {
 /// `canonicalize` bloque sans fin avant même l'annonce à l'interface. La
 /// résolution tourne donc dans son propre fil, qui peut rester bloqué dans le
 /// noyau, mais ne retient plus la session.
-pub(crate) fn racine_resolue(
+pub(crate) fn racine_resolue<T: Send + 'static>(
     racine: &Path,
     delai: std::time::Duration,
-    resoudre: fn(&Path) -> anyhow::Result<PathBuf>,
-) -> anyhow::Result<PathBuf> {
+    resoudre: fn(&Path) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     let chemin = racine.to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -124,8 +143,9 @@ pub(crate) fn racine_resolue(
     })
 }
 
-/// Résolution réelle : liens compris, et ce doit être un dossier.
-fn resoudre_racine(racine: &Path) -> anyhow::Result<PathBuf> {
+/// Résolution réelle : liens compris, et ce doit être un dossier. Rend aussi
+/// le descripteur de la racine, sous lequel tout accès sera fait.
+fn resoudre_racine(racine: &Path) -> anyhow::Result<(PathBuf, Dir)> {
     let r = std::fs::canonicalize(racine)
         .map_err(|e| anyhow::anyhow!("dossier partagé {} : {e}", racine.display()))?;
     anyhow::ensure!(
@@ -133,7 +153,9 @@ fn resoudre_racine(racine: &Path) -> anyhow::Result<PathBuf> {
         "dossier partagé {} : ce n'est pas un dossier",
         r.display()
     );
-    Ok(r)
+    let dossier = Dir::open_ambient_dir(&r, cap_std::ambient_authority())
+        .map_err(|e| anyhow::anyhow!("dossier partagé {} : {e}", r.display()))?;
+    Ok((r, dossier))
 }
 
 /// `FILE_CREATED` : le paquet ne connaît que `FILE_SUPERSEDED`, `FILE_OPENED`
@@ -149,6 +171,23 @@ const FILE_DEVICE_DISK: u32 = 0x0000_0007;
 #[derive(Debug)]
 pub(crate) struct DisqueBackend {
     tx: std::sync::mpsc::Sender<ServerDriveIoRequest>,
+    attente: std::sync::Arc<EnAttente>,
+}
+
+/// Ce que le fil du lecteur n'a pas encore traité (voir
+/// [`REQUETES_EN_ATTENTE_MAX`]).
+#[derive(Debug, Default)]
+struct EnAttente {
+    requetes: std::sync::atomic::AtomicUsize,
+    octets: std::sync::atomic::AtomicUsize,
+}
+
+/// Octets qu'une requête fait tenir en mémoire jusqu'à son traitement.
+fn octets_portes(req: &ServerDriveIoRequest) -> usize {
+    match req {
+        ServerDriveIoRequest::DeviceWriteRequest(w) => w.write_data.len(),
+        _ => 0,
+    }
 }
 
 ironrdp::core::impl_as_any!(DisqueBackend);
@@ -176,6 +215,24 @@ impl RdpdrBackend for DisqueBackend {
     }
 
     fn handle_drive_io_request(&mut self, req: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {
+        use std::sync::atomic::Ordering;
+        let octets = octets_portes(&req);
+        let requetes = self.attente.requetes.load(Ordering::Acquire);
+        let en_vol = self.attente.octets.load(Ordering::Acquire);
+        if requetes >= REQUETES_EN_ATTENTE_MAX
+            || en_vol.saturating_add(octets) > OCTETS_EN_ATTENTE_MAX
+        {
+            eprintln!(
+                "lecteur : {requetes} requêtes et {en_vol} octets d'écriture en attente du disque, \
+                 session fermée"
+            );
+            return Err(ironrdp::pdu::pdu_other_err!(
+                "lecteur partagé",
+                "le serveur envoie au lecteur partagé plus de requêtes que le poste ne peut en tenir"
+            ));
+        }
+        self.attente.requetes.fetch_add(1, Ordering::AcqRel);
+        self.attente.octets.fetch_add(octets, Ordering::AcqRel);
         // Le fil a pu s'arrêter (racine disparue) : la requête reste alors sans
         // réponse, ce que le serveur traite comme un lecteur qui ne répond
         // plus, sans faire tomber la session.
@@ -190,12 +247,19 @@ impl RdpdrBackend for DisqueBackend {
 pub(crate) fn demarrer(racine: &Path, reponses: EnvoiReponses) -> anyhow::Result<DisqueBackend> {
     let lecteur = Lecteur::nouveau(racine)?;
     let (tx, rx) = std::sync::mpsc::channel::<ServerDriveIoRequest>();
+    let attente = std::sync::Arc::new(EnAttente::default());
+    let attente_fil = attente.clone();
     std::thread::Builder::new()
         .name("lecteur-rdpdr".to_owned())
         .spawn(move || {
+            use std::sync::atomic::Ordering;
             let mut lecteur = lecteur;
             while let Ok(req) = rx.recv() {
-                for pdu in lecteur.traiter(req) {
+                let octets = octets_portes(&req);
+                let pdus = lecteur.traiter(req);
+                attente_fil.requetes.fetch_sub(1, Ordering::AcqRel);
+                attente_fil.octets.fetch_sub(octets, Ordering::AcqRel);
+                for pdu in pdus {
                     // Contre-pression de la file bornée (voir REPONSES_EN_VOL).
                     // Fil ordinaire, hors contexte tokio : `blocking_send` est
                     // légitime ici.
@@ -206,13 +270,19 @@ pub(crate) fn demarrer(racine: &Path, reponses: EnvoiReponses) -> anyhow::Result
             }
         })
         .map_err(|e| anyhow::anyhow!("fil du lecteur : {e}"))?;
-    Ok(DisqueBackend { tx })
+    Ok(DisqueBackend { tx, attente })
 }
 
 /// Un fichier ou un dossier ouvert par le serveur, désigné par son `file_id`.
 struct Ouvert {
-    /// Chemin réel sur le poste, sous la racine.
+    /// Chemin RELATIF à la racine partagée (`.` pour la racine elle-même),
+    /// toujours employé sous son descripteur. Tenu à jour quand un dossier
+    /// parent est renommé par une autre poignée.
     chemin: PathBuf,
+    /// L'objet désigné a été supprimé, ou remplacé, par une autre poignée :
+    /// son chemin ne désigne plus ce que la poignée a ouvert et n'est plus
+    /// employé.
+    perime: bool,
     /// Le fichier lui-même ; `None` pour un dossier.
     fichier: Option<std::fs::File>,
     repertoire: bool,
@@ -235,17 +305,18 @@ struct Enumeration {
     /// `.` et `..` encore à servir, quand le motif les prend.
     speciaux: std::collections::VecDeque<&'static str>,
     /// La lecture du dossier, entrée par entrée.
-    lecture: std::fs::ReadDir,
+    lecture: cap_std::fs::ReadDir,
 }
 
 impl Enumeration {
     /// L'entrée suivante qui passe le motif, ou `None` à la fin du dossier.
     fn suivante(
         &mut self,
+        racine: &Dir,
         dossier: &Path,
-    ) -> Result<Option<(String, std::fs::Metadata)>, NtStatus> {
+    ) -> Result<Option<(String, Metadata)>, NtStatus> {
         if let Some(special) = self.speciaux.pop_front() {
-            let meta = std::fs::metadata(dossier).map_err(statut_io)?;
+            let meta = racine.metadata(dossier).map_err(statut_io)?;
             return Ok(Some((special.to_owned(), meta)));
         }
         for e in self.lecture.by_ref().filter_map(Result::ok) {
@@ -271,18 +342,27 @@ impl Enumeration {
 
 /// L'état du lecteur : la racine et les fichiers ouverts.
 pub(crate) struct Lecteur {
+    /// Chemin absolu de la racine : ne sert qu'à l'espace libre du volume.
     racine: PathBuf,
+    /// Descripteur de la racine : TOUT accès disque passe par lui.
+    dossier: Dir,
     ouverts: HashMap<u32, Ouvert>,
     prochain: u32,
 }
 
+/// Le chemin relatif qui désigne la racine partagée elle-même.
+fn la_racine() -> PathBuf {
+    PathBuf::from(".")
+}
+
 impl Lecteur {
-    /// `racine` doit être un dossier ; elle est résolue une fois pour toutes
-    /// (liens compris), c'est contre elle que chaque chemin sera jugé.
+    /// `racine` doit être un dossier ; elle est résolue et ouverte une fois
+    /// pour toutes (liens compris) : chaque chemin sera employé sous elle.
     pub(crate) fn nouveau(racine: &Path) -> anyhow::Result<Self> {
-        let racine = racine_resolue(racine, DELAI_DOSSIER_PARTAGE, resoudre_racine)?;
+        let (racine, dossier) = racine_resolue(racine, DELAI_DOSSIER_PARTAGE, resoudre_racine)?;
         Ok(Self {
             racine,
+            dossier,
             ouverts: HashMap::new(),
             prochain: 1,
         })
@@ -317,41 +397,38 @@ impl Lecteur {
         }
     }
 
-    /// Ramène un chemin du serveur (`\dossier\fichier`) sous la racine.
+    /// Ramène un chemin du serveur (`\dossier\fichier`) à un chemin relatif à
+    /// la racine.
     ///
     /// Chaque composant est validé par [`composant_normal`] : ni `.`, ni `..`,
     /// ni deux-points (préfixe de disque ou flux ADS), ni octet nul.
     ///
-    /// Le parent est résolu par le système (liens compris) et doit rester sous
-    /// la racine ; le dernier composant, lui, n'est pas suivi s'il est un lien :
-    /// un lien vers `/etc/shadow` déposé dans le dossier partagé ne donne rien.
+    /// Le parent doit être un dossier atteint SOUS le descripteur de la racine
+    /// (un lien qui en sort est refusé par le système) ; le dernier composant,
+    /// lui, n'est pas suivi s'il est un lien : un lien vers `/etc/shadow`
+    /// déposé dans le dossier partagé ne donne rien. Ce contrôle n'est pas le
+    /// seul rempart : chaque usage ultérieur du chemin repasse par le
+    /// descripteur.
     fn resoudre(&self, distant: &str) -> Result<PathBuf, NtStatus> {
-        let composants: Vec<&str> = distant
-            .split(['\\', '/'])
-            .filter(|c| !c.is_empty())
-            .collect();
-        if composants.iter().any(|c| !composant_normal(c)) {
-            return Err(NtStatus::from(STATUS_OBJECT_NAME_INVALID));
+        let chemin = chemin_du_serveur(distant)?;
+        if chemin == la_racine() {
+            return Ok(chemin);
         }
-        let Some((dernier, parents)) = composants.split_last() else {
-            return Ok(self.racine.clone());
-        };
-        let mut parent = self.racine.clone();
-        parent.extend(parents);
-        let parent = std::fs::canonicalize(&parent)
-            .map_err(|_| NtStatus::from(STATUS_OBJECT_PATH_NOT_FOUND))?;
-        if !parent.starts_with(&self.racine) {
-            return Err(NtStatus::ACCESS_DENIED);
+        if let Some(parent) = chemin.parent().filter(|p| !p.as_os_str().is_empty()) {
+            match self.dossier.metadata(parent) {
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => return Err(NtStatus::from(STATUS_OBJECT_PATH_NOT_FOUND)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(NtStatus::from(STATUS_OBJECT_PATH_NOT_FOUND));
+                }
+                Err(_) => return Err(NtStatus::ACCESS_DENIED),
+            }
         }
-        let chemin = parent.join(dernier);
-        // Défense en profondeur : le `join` ne doit jamais faire sortir de
-        // `parent` ni de la racine. `composant_normal` l'assure déjà, mais on le
-        // revérifie ici puisque c'est le point où un composant piégé (préfixe de
-        // disque « C: » sous Windows) sortirait de la racine partagée.
-        if chemin.parent() != Some(parent.as_path()) || !chemin.starts_with(&self.racine) {
-            return Err(NtStatus::ACCESS_DENIED);
-        }
-        if std::fs::symlink_metadata(&chemin).is_ok_and(|m| m.file_type().is_symlink()) {
+        if self
+            .dossier
+            .symlink_metadata(&chemin)
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
             return Err(NtStatus::ACCESS_DENIED);
         }
         Ok(chemin)
@@ -364,13 +441,34 @@ impl Lecteur {
     fn est_la_racine(&self, file_id: u32) -> bool {
         self.ouverts
             .get(&file_id)
-            .is_some_and(|o| o.chemin == self.racine)
+            .is_some_and(|o| o.chemin == la_racine())
     }
 
     fn ouvert(&mut self, file_id: u32) -> Result<&mut Ouvert, NtStatus> {
         self.ouverts
             .get_mut(&file_id)
             .ok_or_else(|| NtStatus::from(STATUS_INVALID_HANDLE))
+    }
+
+    /// Le chemin d'une poignée, s'il désigne encore ce qu'elle a ouvert.
+    fn chemin_de(o: &Ouvert) -> Result<&Path, NtStatus> {
+        if o.perime {
+            Err(NtStatus::from(STATUS_FILE_DELETED))
+        } else {
+            Ok(&o.chemin)
+        }
+    }
+
+    /// Les AUTRES poignées dont le chemin est `chemin` ou passe sous lui.
+    fn poignees_sous<'a>(
+        ouverts: &'a mut HashMap<u32, Ouvert>,
+        sauf: u32,
+        chemin: &'a Path,
+    ) -> impl Iterator<Item = &'a mut Ouvert> + 'a {
+        ouverts
+            .iter_mut()
+            .filter(move |(id, o)| **id != sauf && !o.perime && o.chemin.starts_with(chemin))
+            .map(|(_, o)| o)
     }
 
     fn creer(&mut self, req: DeviceCreateRequest) -> RdpdrPdu {
@@ -395,7 +493,9 @@ impl Lecteur {
             return Err(NtStatus::from(STATUS_TOO_MANY_OPENED_FILES));
         }
         let chemin = self.resoudre(&req.path)?;
-        let existant = std::fs::metadata(&chemin).ok();
+        // Sans suivre un lien : `resoudre` les refuse déjà, et un lien glissé
+        // depuis n'est ni un fichier ni un dossier ici, donc refusé plus bas.
+        let existant = self.dossier.symlink_metadata(&chemin).ok();
         let veut_dossier = req
             .create_options
             .contains(CreateOptions::FILE_DIRECTORY_FILE);
@@ -413,7 +513,7 @@ impl Lecteur {
         let ecriture =
             ecriture_explicite || req.desired_access.contains(DesiredAccess::MAXIMUM_ALLOWED);
         let existe = existant.is_some();
-        let est_dossier = existant.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        let est_dossier = existant.as_ref().is_some_and(Metadata::is_dir);
         let disposition = req.create_disposition;
 
         // Un dossier : rien à tronquer, rien à ouvrir, il existe ou on le crée.
@@ -432,7 +532,7 @@ impl Lecteur {
                     if existe {
                         return Err(NtStatus::OBJECT_NAME_COLLISION);
                     }
-                    std::fs::create_dir(&chemin).map_err(statut_io)?;
+                    self.dossier.create_dir(&chemin).map_err(statut_io)?;
                     Information::from_bits_retain(FILE_CREATED)
                 }
                 CreateDisposition::FILE_OPEN_IF => {
@@ -442,7 +542,7 @@ impl Lecteur {
                         }
                         Information::FILE_OPENED
                     } else {
-                        std::fs::create_dir(&chemin).map_err(statut_io)?;
+                        self.dossier.create_dir(&chemin).map_err(statut_io)?;
                         Information::from_bits_retain(FILE_CREATED)
                     }
                 }
@@ -451,6 +551,7 @@ impl Lecteur {
             return Ok((
                 self.enregistrer(Ouvert {
                     chemin,
+                    perime: false,
                     fichier: None,
                     repertoire: true,
                     supprimer: false,
@@ -467,7 +568,7 @@ impl Lecteur {
             return Err(NtStatus::ACCESS_DENIED);
         }
 
-        let mut options = std::fs::OpenOptions::new();
+        let mut options = cap_std::fs::OpenOptions::new();
         options.read(true).write(ecriture);
         // Défense en profondeur : O_NOFOLLOW ne suit jamais un
         // lien en dernier composant (déjà refusé par `resoudre`) et O_NONBLOCK
@@ -475,7 +576,7 @@ impl Lecteur {
         // Sur un fichier régulier ces drapeaux n'ont aucun effet sur la lecture.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt as _;
+            use cap_std::fs::OpenOptionsExt as _;
             options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
         }
         let information = match disposition {
@@ -526,7 +627,12 @@ impl Lecteur {
         // `FILE_OVERWRITE`…) l'écriture est intrinsèque et son refus est légitime.
         let ouverture_simple = matches!(disposition, CreateDisposition::FILE_OPEN)
             || (matches!(disposition, CreateDisposition::FILE_OPEN_IF) && existe);
-        let fichier = match options.open(&chemin) {
+        let ouvrir = |options: &cap_std::fs::OpenOptions| {
+            self.dossier
+                .open_with(&chemin, options)
+                .map(cap_std::fs::File::into_std)
+        };
+        let fichier = match ouvrir(&options) {
             Ok(f) => f,
             // `MAXIMUM_ALLOWED` (MS-SMB2 2.2.13.1) veut « le plus haut accès
             // possible », donc la lecture sur un 0444, comme winpr (FreeRDP).
@@ -537,13 +643,14 @@ impl Lecteur {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
                 options.write(false);
-                options.open(&chemin).map_err(statut_io)?
+                ouvrir(&options).map_err(statut_io)?
             }
             Err(e) => return Err(statut_io(e)),
         };
         Ok((
             self.enregistrer(Ouvert {
                 chemin,
+                perime: false,
                 fichier: Some(fichier),
                 repertoire: false,
                 supprimer: false,
@@ -573,6 +680,7 @@ impl Lecteur {
                 // supprimer ce qui est ouvert.
                 let Ouvert {
                     chemin,
+                    perime,
                     fichier,
                     repertoire,
                     supprimer,
@@ -580,12 +688,24 @@ impl Lecteur {
                 } = o;
                 drop(fichier);
                 drop(enumeration);
-                if supprimer {
+                if supprimer && perime {
+                    // Ce chemin désigne désormais autre chose : rien à
+                    // supprimer au nom de cette poignée.
+                    NtStatus::SUCCESS
+                } else if supprimer {
                     let issue = if repertoire {
-                        std::fs::remove_dir(&chemin)
+                        self.dossier.remove_dir(&chemin)
                     } else {
-                        std::fs::remove_file(&chemin)
+                        self.dossier.remove_file(&chemin)
                     };
+                    if issue.is_ok() {
+                        // Les autres poignées sur ce nom désignaient l'objet
+                        // supprimé : un objet créé plus tard sous le même nom
+                        // n'est pas le leur.
+                        for autre in Self::poignees_sous(&mut self.ouverts, io.file_id, &chemin) {
+                            autre.perime = true;
+                        }
+                    }
                     issue.map_or_else(statut_io, |()| NtStatus::SUCCESS)
                 } else {
                     NtStatus::SUCCESS
@@ -691,8 +811,18 @@ impl Lecteur {
         &mut self,
         req: &ServerDriveQueryInformationRequest,
     ) -> Result<FileInformationClass, NtStatus> {
-        let o = self.ouvert(req.device_io_request.file_id)?;
-        let meta = std::fs::metadata(&o.chemin).map_err(statut_io)?;
+        let Self {
+            dossier, ouverts, ..
+        } = self;
+        let o = ouverts
+            .get(&req.device_io_request.file_id)
+            .ok_or_else(|| NtStatus::from(STATUS_INVALID_HANDLE))?;
+        // Un fichier se décrit par son descripteur ; un dossier par son
+        // chemin, sous la racine.
+        let meta = match o.fichier.as_ref() {
+            Some(f) => Metadata::from_file(f).map_err(statut_io)?,
+            None => dossier.metadata(Self::chemin_de(o)?).map_err(statut_io)?,
+        };
         let nom = nom_de(&o.chemin);
         let classe = match req.file_info_class_lvl {
             FileInformationClassLevel::FILE_BASIC_INFORMATION => {
@@ -738,10 +868,16 @@ impl Lecteur {
         &mut self,
         req: &ServerDriveQueryDirectoryRequest,
     ) -> Result<FileInformationClass, NtStatus> {
-        let o = self.ouvert(req.device_io_request.file_id)?;
+        let Self {
+            dossier, ouverts, ..
+        } = self;
+        let o = ouverts
+            .get_mut(&req.device_io_request.file_id)
+            .ok_or_else(|| NtStatus::from(STATUS_INVALID_HANDLE))?;
         if !o.repertoire {
             return Err(NtStatus::NOT_A_DIRECTORY);
         }
+        let chemin = Self::chemin_de(o)?.to_path_buf();
         if req.initial_query != 0 {
             let motif = req
                 .path
@@ -758,7 +894,7 @@ impl Lecteur {
             // Une nouvelle requête initiale relâche la lecture précédente
             // avant d'en ouvrir une autre.
             o.enumeration = None;
-            let lecture = std::fs::read_dir(&o.chemin).map_err(statut_io)?;
+            let lecture = dossier.read_dir(&chemin).map_err(statut_io)?;
             let speciaux = [".", ".."]
                 .into_iter()
                 .filter(|s| correspond_en_minuscules(&motif, s))
@@ -770,7 +906,7 @@ impl Lecteur {
             });
         }
         let suivante = match o.enumeration.as_mut() {
-            Some(en) => en.suivante(&o.chemin)?,
+            Some(en) => en.suivante(dossier, &chemin)?,
             None => None,
         };
         let Some((nom, meta)) = suivante else {
@@ -844,7 +980,7 @@ impl Lecteur {
         let espace = espace_disque(&self.racine);
         let classe = match req.fs_info_class_lvl {
             FileSystemInformationClassLevel::FILE_FS_VOLUME_INFORMATION => {
-                let meta = std::fs::metadata(&self.racine).map_err(statut_io)?;
+                let meta = self.dossier.dir_metadata().map_err(statut_io)?;
                 FileSystemInformationClass::FileFsVolumeInformation(FileFsVolumeInformation {
                     volume_creation_time: creation(&meta),
                     volume_serial_number: serie_du_volume(&self.racine),
@@ -905,15 +1041,27 @@ impl Lecteur {
         let file_id = req.device_io_request.file_id;
         match &req.set_buffer {
             FileInformationClass::Basic(b) => {
-                let o = self.ouvert(file_id)?;
+                let Self {
+                    dossier, ouverts, ..
+                } = self;
+                let o = ouverts
+                    .get(&file_id)
+                    .ok_or_else(|| NtStatus::from(STATUS_INVALID_HANDLE))?;
                 // Seuls les attributs sont honorés : lecture seule posée ou
                 // retirée. Les dates que Windows pousse à chaque copie n'ont
                 // pas à réécrire celles du poste.
                 let lecture_seule = b
                     .file_attributes
                     .contains(FileAttributes::FILE_ATTRIBUTE_READONLY);
+                // Un dossier, racine comprise, n'est jamais touché : sous
+                // Windows, l'attribut n'empêche pas d'y créer (l'Explorateur
+                // le pose pour personnaliser un dossier), sous Unix retirer
+                // l'écriture interdirait toute création dedans.
+                let Some(f) = o.fichier.as_ref() else {
+                    return Ok(());
+                };
                 if !b.file_attributes.is_empty() {
-                    if let Ok(meta) = std::fs::metadata(&o.chemin) {
+                    if let Ok(meta) = f.metadata() {
                         let mut droits = meta.permissions();
                         if droits.readonly() != lecture_seule {
                             // Sous Unix, `set_readonly(false)` fait
@@ -933,7 +1081,15 @@ impl Lecteur {
                             }
                             #[cfg(windows)]
                             droits.set_readonly(lecture_seule);
-                            let _ = std::fs::set_permissions(&o.chemin, droits);
+                            // Par le descripteur tenu ; à défaut (Windows ne
+                            // change pas les attributs d'une poignée ouverte
+                            // en lecture seule), par le chemin, sous la racine.
+                            if f.set_permissions(droits.clone()).is_err() && !o.perime {
+                                let _ = dossier.set_permissions(
+                                    &o.chemin,
+                                    cap_std::fs::Permissions::from_std(droits),
+                                );
+                            }
                         }
                     }
                 }
@@ -977,9 +1133,18 @@ impl Lecteur {
                 if supprimer && self.est_la_racine(file_id) {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
-                let o = self.ouvert(file_id)?;
+                let Self {
+                    dossier, ouverts, ..
+                } = self;
+                let o = ouverts
+                    .get_mut(&file_id)
+                    .ok_or_else(|| NtStatus::from(STATUS_INVALID_HANDLE))?;
+                if supprimer && o.perime {
+                    return Err(NtStatus::from(STATUS_FILE_DELETED));
+                }
                 if supprimer && o.repertoire {
-                    let vide = std::fs::read_dir(&o.chemin)
+                    let vide = dossier
+                        .read_dir(&o.chemin)
                         .map_err(statut_io)?
                         .next()
                         .is_none();
@@ -995,15 +1160,41 @@ impl Lecteur {
                     return Err(NtStatus::ACCESS_DENIED);
                 }
                 let destination = self.resoudre(&r.file_name)?;
-                let o = self.ouvert(file_id)?;
-                if destination.exists() && r.replace_if_exists == Boolean::False {
+                let source = Self::chemin_de(self.ouvert(file_id)?)?.to_path_buf();
+                let existe = self.dossier.symlink_metadata(&destination).is_ok();
+                if existe && r.replace_if_exists == Boolean::False {
                     return Err(NtStatus::OBJECT_NAME_COLLISION);
                 }
-                if destination == o.chemin {
+                if destination == source {
                     return Ok(());
                 }
-                std::fs::rename(&o.chemin, &destination).map_err(statut_io)?;
-                o.chemin = destination;
+                // Remplacer ce qu'une autre poignée tient ouvert lui ferait
+                // désigner un autre objet : refusé, comme Windows refuse de
+                // remplacer un fichier ouvert sans partage de suppression.
+                if existe
+                    && Self::poignees_sous(&mut self.ouverts, file_id, &destination)
+                        .next()
+                        .is_some()
+                {
+                    return Err(NtStatus::ACCESS_DENIED);
+                }
+                self.dossier
+                    .rename(&source, &self.dossier, &destination)
+                    .map_err(statut_io)?;
+                // La poignée renommée et celles ouvertes en dessous suivent :
+                // leur chemin désigne toujours ce qu'elles ont ouvert.
+                for o in self.ouverts.values_mut() {
+                    if o.perime {
+                        continue;
+                    }
+                    if let Ok(reste) = o.chemin.strip_prefix(&source) {
+                        o.chemin = if reste.as_os_str().is_empty() {
+                            destination.clone()
+                        } else {
+                            destination.join(reste)
+                        };
+                    }
+                }
                 Ok(())
             }
             _ => Err(NtStatus::NOT_SUPPORTED),
@@ -1030,6 +1221,42 @@ impl Lecteur {
         }
         .into()
     }
+}
+
+/// Le chemin relatif à la racine partagée qu'un chemin du serveur
+/// (`\dossier\fichier`) désigne, sans encore toucher au disque : `.` pour la
+/// racine elle-même, sinon des composants tous validés par
+/// [`composant_normal`]. Public pour la cible de fuzzing `chemins_distants`.
+///
+/// # Errors
+///
+/// `STATUS_OBJECT_NAME_INVALID` pour un composant refusé, `ACCESS_DENIED` si
+/// le chemin reconstitué n'est pas fait que de composants ordinaires.
+pub fn chemin_du_serveur(distant: &str) -> Result<PathBuf, NtStatus> {
+    let composants: Vec<&str> = distant
+        .split(['\\', '/'])
+        .filter(|c| !c.is_empty())
+        .collect();
+    if composants.iter().any(|c| !composant_normal(c)) {
+        return Err(NtStatus::from(STATUS_OBJECT_NAME_INVALID));
+    }
+    if composants.is_empty() {
+        return Ok(la_racine());
+    }
+    let chemin: PathBuf = composants.iter().collect();
+    // Défense en profondeur : un chemin relatif fait d'autant de composants
+    // normaux qu'on en a validé. `composant_normal` l'assure déjà, mais c'est
+    // le point où un composant piégé (préfixe de disque « C: » sous Windows)
+    // remplacerait le chemin.
+    if chemin.is_absolute()
+        || chemin.components().count() != composants.len()
+        || !chemin
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    Ok(chemin)
 }
 
 /// Un composant de chemin acceptable : exactement un [`Component::Normal`],
@@ -1098,10 +1325,10 @@ fn heure_windows(t: std::io::Result<std::time::SystemTime>) -> i64 {
     }
 }
 
-fn creation(m: &std::fs::Metadata) -> i64 {
+fn creation(m: &Metadata) -> i64 {
     // Sans date de création (ext4 sans statx, réseau), celle de modification
     // vaut mieux qu'un zéro que l'explorateur affiche en 1601.
-    let c = heure_windows(m.created());
+    let c = heure_windows(m.created().map(cap_std::time::SystemTime::into_std));
     if c == 0 {
         modification(m)
     } else {
@@ -1109,15 +1336,15 @@ fn creation(m: &std::fs::Metadata) -> i64 {
     }
 }
 
-fn modification(m: &std::fs::Metadata) -> i64 {
-    heure_windows(m.modified())
+fn modification(m: &Metadata) -> i64 {
+    heure_windows(m.modified().map(cap_std::time::SystemTime::into_std))
 }
 
-fn acces(m: &std::fs::Metadata) -> i64 {
-    heure_windows(m.accessed())
+fn acces(m: &Metadata) -> i64 {
+    heure_windows(m.accessed().map(cap_std::time::SystemTime::into_std))
 }
 
-fn taille(m: &std::fs::Metadata) -> i64 {
+fn taille(m: &Metadata) -> i64 {
     if m.is_dir() {
         0
     } else {
@@ -1127,12 +1354,12 @@ fn taille(m: &std::fs::Metadata) -> i64 {
 
 /// Taille allouée : arrondie au bloc de 4 Kio, ce que Windows affiche comme
 /// « taille sur le disque ».
-fn allocation(m: &std::fs::Metadata) -> i64 {
+fn allocation(m: &Metadata) -> i64 {
     let t = taille(m);
     t.saturating_add(4095) / 4096 * 4096
 }
 
-fn basique(m: &std::fs::Metadata, nom: &str) -> FileBasicInformation {
+fn basique(m: &Metadata, nom: &str) -> FileBasicInformation {
     FileBasicInformation {
         creation_time: creation(m),
         last_access_time: acces(m),
@@ -1145,7 +1372,7 @@ fn basique(m: &std::fs::Metadata, nom: &str) -> FileBasicInformation {
 /// Attributs Windows d'une entrée du poste : dossier ou archive, lecture
 /// seule d'après les droits, caché pour les fichiers à point (convention
 /// Unix, que l'explorateur applique alors comme sur un partage Samba).
-fn attributs(m: &std::fs::Metadata, nom: &str) -> FileAttributes {
+fn attributs(m: &Metadata, nom: &str) -> FileAttributes {
     let mut a = if m.is_dir() {
         FileAttributes::FILE_ATTRIBUTE_DIRECTORY
     } else {
@@ -1559,7 +1786,7 @@ mod tests {
         assert_eq!(s, NtStatus::SUCCESS);
 
         // Le serveur pousse les attributs sans READONLY (ARCHIVE seul).
-        let meta = std::fs::metadata(&chemin).unwrap();
+        let meta = Metadata::from_just_metadata(std::fs::metadata(&chemin).unwrap());
         let mut b = basique(&meta, "budget.ods");
         b.file_attributes = FileAttributes::FILE_ATTRIBUTE_ARCHIVE;
         assert_eq!(
@@ -2119,7 +2346,7 @@ mod tests {
         assert_eq!(heure_windows(Err(std::io::Error::other("sans date"))), 0);
         let d = bac("dates");
         std::fs::write(d.join("f"), vec![0u8; 5000]).unwrap();
-        let m = std::fs::metadata(d.join("f")).unwrap();
+        let m = Metadata::from_just_metadata(std::fs::metadata(d.join("f")).unwrap());
         assert_eq!(taille(&m), 5000);
         assert_eq!(allocation(&m), 8192);
         assert!(creation(&m) > epoch && modification(&m) > epoch);
@@ -2440,5 +2667,358 @@ mod tests {
             m.contains("injoignable") && m.contains("/mnt/partage"),
             "{m}"
         );
+    }
+
+    fn renommer(l: &mut Lecteur, file_id: u32, vers: &str, remplacer: bool) -> NtStatus {
+        modifier(
+            l,
+            file_id,
+            FileInformationClass::Rename(FileRenameInformation {
+                replace_if_exists: if remplacer {
+                    Boolean::True
+                } else {
+                    Boolean::False
+                },
+                file_name: vers.to_owned(),
+            }),
+        )
+    }
+
+    fn supprimer_a_la_fermeture(l: &mut Lecteur, file_id: u32) -> NtStatus {
+        modifier(
+            l,
+            file_id,
+            FileInformationClass::Disposition(FileDispositionInformation { delete_pending: 1 }),
+        )
+    }
+
+    /// Tous les noms d'une énumération, jusqu'à la fin ou au premier refus.
+    fn tous_les_noms(l: &mut Lecteur, file_id: u32) -> Vec<String> {
+        let mut noms = Vec::new();
+        let mut initial = true;
+        while let Ok(n) = enumerer(l, file_id, "\\*", initial) {
+            noms.push(n);
+            initial = false;
+            assert!(noms.len() < 1000, "énumération sans fin");
+        }
+        noms
+    }
+
+    /// Un dossier témoin hors de la racine, qu'aucune opération ne doit
+    /// atteindre, et la racine partagée qui contient un lien vers lui dans un
+    /// sous-dossier.
+    #[cfg(unix)]
+    fn racine_avec_un_lien_vers_un_temoin(nom: &str) -> (PathBuf, PathBuf) {
+        let d = bac(nom);
+        let racine = d.join("partage");
+        let temoin = d.join("temoin");
+        std::fs::create_dir_all(racine.join("p")).unwrap();
+        std::fs::create_dir_all(&temoin).unwrap();
+        std::fs::write(temoin.join("secret.txt"), b"secret").unwrap();
+        std::fs::write(temoin.join("autre.txt"), b"autre").unwrap();
+        std::os::unix::fs::symlink(&temoin, racine.join("p").join("lien")).unwrap();
+        (racine, temoin)
+    }
+
+    /// Le témoin n'a pas bougé : mêmes fichiers, même contenu, mêmes droits.
+    #[cfg(unix)]
+    fn temoin_intact(temoin: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::read(temoin.join("secret.txt")).ok().as_deref(),
+            Some(&b"secret"[..]),
+            "le fichier témoin hors de la racine a été supprimé ou déplacé"
+        );
+        let mode = std::fs::metadata(temoin.join("secret.txt"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o200, 0, "les droits du témoin ont changé");
+        assert!(temoin.join("autre.txt").exists());
+    }
+
+    /// Une poignée dont un dossier parent est renommé par le serveur ne doit
+    /// jamais agir hors de la racine, même si son ancien chemin désigne
+    /// désormais un lien vers l'extérieur.
+    #[cfg(unix)]
+    #[test]
+    fn une_poignee_dont_le_parent_est_renomme_ne_sort_pas_de_la_racine() {
+        let (racine, temoin) = racine_avec_un_lien_vers_un_temoin("parent-renomme");
+        let mut l = Lecteur::nouveau(&racine).unwrap();
+        let (_, h1, _) = ouvrir(&mut l, "\\q", CreateDisposition::FILE_CREATE, true, false);
+        let (_, h2, _) = ouvrir(
+            &mut l,
+            "\\q\\lien",
+            CreateDisposition::FILE_CREATE,
+            true,
+            false,
+        );
+        let (_, h4, _) = ouvrir(
+            &mut l,
+            "\\q\\lien\\secret.txt",
+            CreateDisposition::FILE_CREATE,
+            false,
+            true,
+        );
+        assert!(h1 != 0 && h2 != 0 && h4 != 0);
+
+        // Le serveur tente de substituer `p` (qui porte le lien) à `q`.
+        let _ = renommer(&mut l, h1, "\\q2", false);
+        let (_, h3, _) = ouvrir(&mut l, "\\p", CreateDisposition::FILE_OPEN, true, false);
+        let _ = renommer(&mut l, h3, "\\q", false);
+
+        let noms = tous_les_noms(&mut l, h2);
+        assert!(
+            !noms.iter().any(|n| n == "autre.txt"),
+            "l'énumération a listé le témoin : {noms:?}"
+        );
+        let b = FileBasicInformation {
+            creation_time: 0,
+            last_access_time: 0,
+            last_write_time: 0,
+            change_time: 0,
+            file_attributes: FileAttributes::FILE_ATTRIBUTE_READONLY,
+        };
+        let _ = modifier(&mut l, h4, FileInformationClass::Basic(b));
+        let _ = renommer(&mut l, h4, "\\vol.txt", true);
+        let _ = supprimer_a_la_fermeture(&mut l, h4);
+        let _ = fermer(&mut l, h4);
+        temoin_intact(&temoin);
+        let _ = std::fs::remove_dir_all(racine.parent().unwrap());
+    }
+
+    /// Même substitution faite par un autre processus du poste : le serveur
+    /// ne la commande pas, mais ses poignées restent confinées à la racine.
+    #[cfg(unix)]
+    #[test]
+    fn une_poignee_perimee_par_un_renommage_local_reste_dans_la_racine() {
+        let (racine, temoin) = racine_avec_un_lien_vers_un_temoin("renommage-local");
+        let mut l = Lecteur::nouveau(&racine).unwrap();
+        let (_, h1, _) = ouvrir(&mut l, "\\q", CreateDisposition::FILE_CREATE, true, false);
+        let (_, h2, _) = ouvrir(
+            &mut l,
+            "\\q\\lien",
+            CreateDisposition::FILE_CREATE,
+            true,
+            false,
+        );
+        let (_, h4, _) = ouvrir(
+            &mut l,
+            "\\q\\lien\\secret.txt",
+            CreateDisposition::FILE_CREATE,
+            false,
+            true,
+        );
+        assert!(h1 != 0 && h2 != 0 && h4 != 0);
+        std::fs::rename(racine.join("q"), racine.join("q2")).unwrap();
+        std::fs::rename(racine.join("p"), racine.join("q")).unwrap();
+
+        let noms = tous_les_noms(&mut l, h2);
+        assert!(
+            !noms.iter().any(|n| n == "autre.txt"),
+            "l'énumération a listé le témoin : {noms:?}"
+        );
+        let b = FileBasicInformation {
+            creation_time: 0,
+            last_access_time: 0,
+            last_write_time: 0,
+            change_time: 0,
+            file_attributes: FileAttributes::FILE_ATTRIBUTE_READONLY,
+        };
+        let _ = modifier(&mut l, h4, FileInformationClass::Basic(b));
+        temoin_intact(&temoin);
+        assert_ne!(renommer(&mut l, h4, "\\vol.txt", true), NtStatus::SUCCESS);
+        temoin_intact(&temoin);
+        let _ = supprimer_a_la_fermeture(&mut l, h4);
+        let _ = fermer(&mut l, h4);
+        temoin_intact(&temoin);
+        let _ = std::fs::remove_dir_all(racine.parent().unwrap());
+    }
+
+    /// Renommer un dossier fait suivre les poignées ouvertes en dessous : elles
+    /// désignent toujours ce qu'elles ont ouvert, pas ce qui prend l'ancien nom.
+    #[test]
+    fn renommer_un_dossier_fait_suivre_les_poignees_ouvertes_en_dessous() {
+        let d = bac("dossier-tenu");
+        std::fs::create_dir(d.join("a")).unwrap();
+        std::fs::write(d.join("a").join("f.txt"), b"f").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (_, ha, _) = ouvrir(&mut l, "\\a", CreateDisposition::FILE_OPEN, true, false);
+        let (_, hf, _) = ouvrir(
+            &mut l,
+            "\\a\\f.txt",
+            CreateDisposition::FILE_OPEN,
+            false,
+            false,
+        );
+        assert_eq!(renommer(&mut l, ha, "\\b", false), NtStatus::SUCCESS);
+        // Un nouveau `a\f.txt` prend l'ancien nom.
+        std::fs::create_dir(d.join("a")).unwrap();
+        std::fs::write(d.join("a").join("f.txt"), b"nouveau").unwrap();
+        assert_eq!(supprimer_a_la_fermeture(&mut l, hf), NtStatus::SUCCESS);
+        assert_eq!(fermer(&mut l, hf), NtStatus::SUCCESS);
+        assert!(
+            !d.join("b").join("f.txt").exists(),
+            "le fichier ouvert est supprimé"
+        );
+        assert_eq!(
+            std::fs::read(d.join("a").join("f.txt")).unwrap(),
+            b"nouveau",
+            "le nouveau venu sous l'ancien nom n'est pas touché"
+        );
+        assert_eq!(tous_les_noms(&mut l, ha), vec![".", ".."]);
+        assert_eq!(fermer(&mut l, ha), NtStatus::SUCCESS);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Une poignée dont le nom a été supprimé par une autre ne touche pas
+    /// l'objet créé ensuite sous ce nom ; remplacer un fichier tenu ouvert par
+    /// une autre poignée est refusé.
+    #[test]
+    fn une_poignee_ne_suit_pas_son_nom_vers_un_autre_objet() {
+        let d = bac("poignee-perimee");
+        std::fs::write(d.join("x.txt"), b"x").unwrap();
+        std::fs::write(d.join("y.txt"), b"y").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let ouvrir_x =
+            |l: &mut Lecteur| ouvrir(l, "\\x.txt", CreateDisposition::FILE_OPEN, false, true).1;
+        let h1 = ouvrir_x(&mut l);
+        let h2 = ouvrir_x(&mut l);
+        let (_, hy, _) = ouvrir(&mut l, "\\y.txt", CreateDisposition::FILE_OPEN, false, true);
+        assert_eq!(
+            renommer(&mut l, hy, "\\x.txt", true),
+            NtStatus::ACCESS_DENIED,
+            "x.txt est tenu par deux autres poignées"
+        );
+        assert!(d.join("y.txt").exists());
+        assert_eq!(supprimer_a_la_fermeture(&mut l, h1), NtStatus::SUCCESS);
+        assert_eq!(fermer(&mut l, h1), NtStatus::SUCCESS);
+        assert!(!d.join("x.txt").exists());
+        std::fs::write(d.join("x.txt"), b"nouveau").unwrap();
+        assert_ne!(supprimer_a_la_fermeture(&mut l, h2), NtStatus::SUCCESS);
+        assert_ne!(renommer(&mut l, h2, "\\z.txt", true), NtStatus::SUCCESS);
+        assert_eq!(fermer(&mut l, h2), NtStatus::SUCCESS);
+        assert_eq!(std::fs::read(d.join("x.txt")).unwrap(), b"nouveau");
+        assert_eq!(fermer(&mut l, hy), NtStatus::SUCCESS);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La destination d'un renommage vient du serveur : elle est jugée comme
+    /// un chemin d'ouverture, et rien ne bouge quand elle sort de la racine.
+    #[test]
+    fn renommer_vers_l_exterieur_de_la_racine_est_refuse() {
+        let base = bac("renommer-dehors");
+        let d = base.join("partage");
+        let dehors = base.join("dehors");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir_all(&dehors).unwrap();
+        std::fs::write(d.join("source.txt"), b"s").unwrap();
+        std::fs::create_dir(d.join("a")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dehors, d.join("lien")).unwrap();
+            std::fs::write(dehors.join("cible.txt"), b"c").unwrap();
+            std::os::unix::fs::symlink(dehors.join("cible.txt"), d.join("lienfichier")).unwrap();
+        }
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (_, id, _) = ouvrir(
+            &mut l,
+            "\\source.txt",
+            CreateDisposition::FILE_OPEN,
+            false,
+            true,
+        );
+        let mut destinations = vec!["\\..\\x", "\\a\\..\\..\\x", "\\C:x", "\\..\\dehors\\x"];
+        if cfg!(unix) {
+            destinations.extend(["\\lien\\x", "\\lienfichier"]);
+        }
+        for vers in destinations {
+            assert_ne!(
+                renommer(&mut l, id, vers, true),
+                NtStatus::SUCCESS,
+                "{vers}"
+            );
+            assert!(d.join("source.txt").exists(), "{vers} : la source a bougé");
+        }
+        assert!(std::fs::read_dir(&dehors)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| e.file_name() == "cible.txt"));
+        assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Fil du lecteur bloqué (personne ne lit ses réponses), le serveur
+    /// enchaîne les écritures de 1 Mio : la file des requêtes ne dépasse pas
+    /// sa borne, la session est refusée avant.
+    #[test]
+    fn un_serveur_qui_inonde_de_requetes_ne_fait_pas_enfler_la_file() {
+        let d = bac("inondation");
+        let (tx, rx) = canal_des_reponses();
+        let mut backend = demarrer(&d, tx).unwrap();
+        let mut acceptees = 0usize;
+        let mut refusee = false;
+        for i in 0..200u32 {
+            let req = ServerDriveIoRequest::DeviceWriteRequest(DeviceWriteRequest {
+                device_io_request: io(1, i, MajorFunction::Write),
+                offset: 0,
+                write_data: vec![0u8; 1 << 20],
+            });
+            if backend.handle_drive_io_request(req).is_err() {
+                refusee = true;
+                break;
+            }
+            acceptees += 1;
+        }
+        assert!(
+            refusee,
+            "{acceptees} écritures de 1 Mio mises en file sans borne"
+        );
+        // Le fil en a traité quelques-unes avant de bloquer sur ses réponses.
+        assert!(
+            acceptees <= (OCTETS_EN_ATTENTE_MAX >> 20) + REPONSES_EN_VOL + 2,
+            "{acceptees} acceptées"
+        );
+        drop(rx);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `READONLY` posé sur un dossier, racine comprise, ne retire pas
+    /// l'écriture : sous Windows l'attribut n'empêche pas d'y créer, sous Unix
+    /// le poste ne pourrait plus rien y écrire.
+    #[cfg(unix)]
+    #[test]
+    fn la_lecture_seule_sur_un_dossier_ne_change_pas_ses_droits() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = bac("dossier-lecture-seule");
+        std::fs::create_dir(d.join("sous")).unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        for chemin in ["\\", "\\sous"] {
+            let (s, id, _) = ouvrir(&mut l, chemin, CreateDisposition::FILE_OPEN, true, false);
+            assert_eq!(s, NtStatus::SUCCESS);
+            let b = FileBasicInformation {
+                creation_time: 0,
+                last_access_time: 0,
+                last_write_time: 0,
+                change_time: 0,
+                file_attributes: FileAttributes::FILE_ATTRIBUTE_READONLY
+                    | FileAttributes::FILE_ATTRIBUTE_DIRECTORY,
+            };
+            assert_eq!(
+                modifier(&mut l, id, FileInformationClass::Basic(b)),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+        }
+        for dossier in [d.clone(), d.join("sous")] {
+            let mode = std::fs::metadata(&dossier).unwrap().permissions().mode();
+            assert_ne!(
+                mode & 0o200,
+                0,
+                "{} est passé en lecture seule",
+                dossier.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

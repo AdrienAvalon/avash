@@ -249,6 +249,12 @@ impl Decoder {
         Fut: Future<Output = Result<(), VncError>>,
     {
         let num_colors = input.read_u8().await? as usize + 1;
+        // Portage avash : une palette compte de 2 à 256 couleurs. À une seule,
+        // les données étaient dimensionnées à un bit par pixel puis lues à un
+        // octet par pixel, hors du tampon.
+        if num_colors < 2 {
+            return Err(VncError::InvalidImageData);
+        }
         let palette_size = num_colors * 3;
 
         self.palette = tampon(palette_size)?;
@@ -298,8 +304,13 @@ impl Decoder {
                 index += 1;
             }
             offset -= 1;
-            let sp = ((data[index as usize] >> offset) & 0x01) as usize * 3;
-            let true_color = self.to_true_color(format, &self.palette[sp..sp + 3]);
+            let octet = *data.get(index as usize).ok_or(VncError::InvalidImageData)?;
+            let sp = ((octet >> offset) & 0x01) as usize * 3;
+            let couleur = self
+                .palette
+                .get(sp..sp + 3)
+                .ok_or(VncError::InvalidImageData)?;
+            let true_color = self.to_true_color(format, couleur);
             unsafe {
                 std::ptr::copy_nonoverlapping(true_color.as_ptr(), image.as_mut_ptr().add(dp), 4)
             }
@@ -326,8 +337,14 @@ impl Decoder {
         let mut i = 0;
         let mut dp = 0;
         while i < total {
-            let sp = data[i] as usize * 3;
-            let true_color = self.to_true_color(format, &self.palette[sp..sp + 3]);
+            // Portage avash : l'indice (jusqu'à 255) vient du serveur et doit
+            // tenir dans la palette annoncée ; sinon la tâche paniquait.
+            let sp = *data.get(i).ok_or(VncError::InvalidImageData)? as usize * 3;
+            let couleur = self
+                .palette
+                .get(sp..sp + 3)
+                .ok_or(VncError::InvalidImageData)?;
+            let true_color = self.to_true_color(format, couleur);
             unsafe {
                 std::ptr::copy_nonoverlapping(true_color.as_ptr(), image.as_mut_ptr().add(dp), 4)
             }

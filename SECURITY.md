@@ -129,7 +129,14 @@ répondent.
     l'authentification VNC classique (réglage par défaut de TigerVNC), est
     traité comme s'il n'annonçait pas VeNCrypt : il ne chiffre rien, et relève
     de l'exception ci-dessous. Un serveur déjà épinglé sous TLS n'est jamais
-    rétrogradé, accord ou non.
+    rétrogradé, accord ou non. Le fichier se relit avec tolérance pour une
+    retouche à la main (marque d'ordre d'octets, tabulations, casse du nom
+    d'hôte) et sans tolérance pour le reste : une ligne illisible fait refuser
+    la connexion plutôt que de compter comme « rien d'épinglé ». La raison
+    qu'un serveur donne d'un refus, lue en clair avant tout chiffrement,
+    s'affiche encadrée (« Le serveur a refusé la connexion. Il dit : … »), sur
+    une ligne, tronquée et sans crochet : elle ne peut ni passer pour un
+    message d'Avash ni porter un marqueur de l'interface.
   - **Exception assumée, sous accord explicite : le RFB classique**, sans
     VeNCrypt avec certificat, ne chiffre rien et n'a rien à épingler ; le mot
     de passe y est protégé par un DES à 56 bits qui ne résiste à personne, et
@@ -570,23 +577,49 @@ Toute allocation pilotable par un serveur a un plafond :
   16 Mio, en amont de toute allocation, refus au-delà, contre un serveur qui
   enverrait des morceaux sans jamais poser `CHANNEL_FLAG_LAST`. Le plafond de
   8 Mio du texte du presse-papiers ne borne que la transmission au front ;
-- **canal graphique (MS-RDPEGFX)** : le même plafond de résolution s'applique à
-  `CreateSurface`. Une image posée sur une surface (`WireToSurface1`) qui ne
-  tient pas dans sa surface est refusée avant décodage, puisque ClearCodec et
-  ses quatre plans NSCodec allouent à la taille annoncée. L'état des tuiles du
-  codec progressif (trente-six kilooctets par tuile) n'est gardé que pour les
-  tuiles de la surface, jusqu'à 16 384. Ce qu'un serveur peut faire allouer
-  suit donc la surface qu'il a déclarée, elle-même bornée.
+- **réassemblage d'un message de canal dynamique** (`DATA_FIRST` puis `DATA`,
+  `ironrdp-dvc` porté) : plafond de 16 Mio, refusé dès l'annonce de sa taille ;
+  **mise à jour fragmentée du chemin rapide** : plafond du `MaxRequestSize`
+  annoncé, 8 Mio. Au-delà, la session est fermée ;
+- **canal graphique (MS-RDPEGFX)** : un seul canal graphique vit à la fois
+  (une création sous un autre identifiant est refusée), si bien que les budgets
+  qui suivent valent pour le processus et non par canal. Le même plafond de
+  résolution s'applique à `CreateSurface`, au plus 64 surfaces et 512 Mio de
+  pixels de surfaces, 16 Mio de cache. Une image posée sur une surface
+  (`WireToSurface1`) qui ne tient pas dans sa surface est refusée avant
+  décodage, puisque ClearCodec et ses quatre plans NSCodec allouent à la taille
+  annoncée. L'état des tuiles du codec progressif (trente-six kilooctets par
+  tuile de 64 × 64) s'ajoute au budget des pixels : il n'est gardé que pour les
+  tuiles des surfaces vivantes, soit au plus 1,15 Gio au plafond de ce budget.
+  Le **travail** est borné aussi : un segment n'écrit pas plus de seize fois
+  l'aire des surfaces vivantes (plus 16 Mpx), sans quoi il est abandonné et la
+  session fermée ; un `SolidFill` de 65 535 rectangles plein cadre tient en
+  524 Ko et demanderait sinon des heures d'écriture dans la tâche qui sert
+  aussi l'interface ;
+- **lecteur partagé** : au plus 512 fichiers ouverts, 256 requêtes en attente
+  du disque et 64 Mio d'écritures en vol ; au-delà, la session est fermée ;
+- **VNC** : seuls les codages qu'Avash annonce (ZRLE, CopyRect, Raw,
+  taille de bureau) sont décodés ; tout autre, inconnu compris, ferme la
+  session par une erreur. Un rectangle de 16 octets ne fait donc pas allouer
+  une image plein cadre (remplissage Tight).
 
 ### Un serveur RDP est une entrée non fiable
 
 Vérifier l'identité d'un serveur ne dit rien de la justesse de ce qu'il envoie :
 il peut être malveillant, compromis ou simplement abîmé. Les décodeurs du
-processus RDP sont donc exercés par un **fuzzing par mutation à partir d'un
-enregistrement de session** (voir `rdp-sidecar/src/magnetoscope.rs`), qui
-tourne à chaque vérification : muter du trafic authentique atteint des chemins
-que des octets aléatoires n'atteignent jamais, parce que les premières
-validations rejettent tout ce qui ne ressemble pas à du RDP.
+processus RDP sont donc exercés de deux façons. À chaque vérification, un
+**fuzzing par mutation à partir d'enregistrements de session** (deux mires
+xrdp, chemin graphique classique ; voir `rdp-sidecar/src/magnetoscope.rs`) et
+une garde déterministe du canal graphique (`tests/assemblage_hostile.rs`) :
+muter du trafic authentique atteint des chemins que des octets aléatoires
+n'atteignent jamais, parce que les premières validations rejettent tout ce qui
+ne ressemble pas à du RDP. Le canal graphique (EGFX, RemoteFX Progressive,
+ClearCodec), la sécurité RDP standard, le client VNC et les chemins dictés par
+le serveur ont en plus leurs cibles de fuzzing guidé par la couverture
+(`fuzz/`). Les décodeurs dont une panique reste possible sur un flux corrompu
+(ZGFX, conversion de couleurs) sont confinés par `catch_unwind` : une image
+illisible n'arrête pas la session, et une garde refuse `panic = "abort"` dans
+le profil du processus.
 
 Les copies vendorisées de `rdp-sidecar/vendor/` corrigent ainsi, trouvés par ce
 fuzzing, une écriture hors du tampon d'image (un serveur qui annonce plus de
@@ -599,9 +632,18 @@ déni de service que la règle « aucune entrée ne fait paniquer » écarte.
 
 Le mot de passe RDP est passé au sidecar `avash-rdp` **sur son entrée standard
 (stdin)**, jamais en argument de ligne de commande (voir
-`crates/avash-ui/src/rdp.rs` et `read_password` dans `rdp-sidecar/src/args.rs`).
+`crates/avash-ui/src/rdp.rs` et `lire_mot_de_passe` dans `rdp-sidecar/src/args.rs`).
 Il n'apparaît donc **pas dans `/proc/<pid>/cmdline`** ni dans la liste des
-processus, où tout utilisateur de la machine pourrait le lire.
+processus, où tout utilisateur de la machine pourrait le lire. Le processus le
+garde dans une mémoire effacée à la libération ; les copies que tiennent les
+bibliothèques (configuration de connexion d'IronRDP, CredSSP, clé DES du VNC)
+restent hors de cette garantie.
+
+Une coupure de la connexion **pendant** l'authentification réseau (NLA) n'est
+jamais prise pour une session ouverte puis fermée : un serveur ancien coupe
+ainsi sur un mot de passe faux. Le message le dit, et rien n'est rejoué :
+présenter deux fois un mot de passe faux rapprocherait le compte de son
+verrouillage.
 
 ### Le processus RDP n'est jamais cherché en chemin relatif
 
@@ -856,13 +898,28 @@ donne au serveur un lecteur qu'il pilote entièrement : c'est lui qui nomme les
 chemins à ouvrir, lire, écrire ou supprimer. Un serveur hostile, ou compromis,
 nommerait `..\..\.ssh\id_ed25519`. Chaque chemin est donc ramené sous la
 racine partagée **avant toute ouverture** (`rdp-sidecar/src/disque.rs`) : les
-composants `.` et `..` sont refusés, le répertoire parent est résolu par le
-système, liens symboliques compris, et doit rester sous la racine, et un lien
-symbolique en dernier composant n'est pas suivi (un lien vers `/etc` déposé
-dans le dossier ne donne rien). Rien n'est partagé sans un dossier renseigné,
-et rien d'autre que ce dossier ne l'est ; le reste de la machine n'existe pas pour
-le serveur. Les accès sont ceux de l'utilisateur qui lance Avash, ni plus ni
-moins.
+composants `.` et `..`, les préfixes de disque et les flux ADS sont refusés,
+et un lien symbolique en dernier composant n'est pas suivi (un lien vers `/etc`
+déposé dans le dossier ne donne rien).
+
+Le contrôle à l'ouverture ne suffit pas : une poignée sert ensuite à énumérer,
+renommer, supprimer, et le serveur peut renommer entre-temps un dossier parent
+pour que l'ancien chemin désigne un lien vers l'extérieur. Tout accès, à
+l'ouverture comme à chaque usage d'une poignée, se fait donc **relativement au
+descripteur de la racine**, ouvert une fois pour toutes (`cap-std` :
+`openat2` avec `RESOLVE_BENEATH` sous Linux, résolution pas à pas ailleurs) :
+un chemin qui sortirait de la racine, lien compris, est refusé par le système
+au moment même de l'accès. Un dossier renommé fait suivre les poignées ouvertes
+en dessous, un nom supprimé périme les autres poignées qui le désignaient, et
+remplacer ce qu'une autre poignée tient ouvert est refusé : une poignée ne
+désigne jamais autre chose que ce qu'elle a ouvert. L'attribut « lecture
+seule » n'est appliqué qu'aux fichiers, par leur descripteur : posé sur un
+dossier, racine comprise, il est ignoré (sous Windows, il n'empêche pas d'y
+créer ; sous Unix, il interdirait toute écriture dans le dossier partagé).
+
+Rien n'est partagé sans un dossier renseigné, et rien d'autre que ce dossier ne
+l'est ; le reste de la machine n'existe pas pour le serveur. Les accès sont ceux
+de l'utilisateur qui lance Avash, ni plus ni moins.
 
 ### Le presse-papiers n'est partagé que sur décision
 
@@ -879,7 +936,15 @@ Le réglage vaut dans les **deux** sens : un bureau distant qui remplacerait en
 boucle le presse-papiers local ferait coller dans un terminal local la
 commande de l'attaquant au lieu de celle qu'on vient de copier. Refusé, le
 partage n'est ni annoncé ni réclamé au serveur : le processus RDP en est
-informé, pas seulement l'interface.
+informé, pas seulement l'interface, et une offre de fichiers déposée pendant
+que le partage est coupé ne part pas (pas même la liste des noms).
+
+Un fichier que le serveur offre sans en donner la taille est reçu sous un
+accord donné pour une taille inconnue : la taille qu'il annonce ensuite doit
+laisser au moins 1 Gio libre sur le volume du dossier de réception, sinon le
+fichier est refusé avant le premier octet. Le fichier de travail (`.part`)
+d'une réception interrompue est retiré, y compris quand le processus sort à
+la fin de son entrée standard.
 
 **Le codage du texte en VNC est deviné, pas négocié.** RFB 3.8 transporte le
 presse-papiers en Latin-1 (RFC 6143), mais la plupart des serveurs actuels y
@@ -1664,9 +1729,13 @@ SSH en secondes, `AVASH_JOURNAL` le niveau du journal de l'application,
 politique du canal graphique. Quatre servent au diagnostic :
 `AVASH_RDP_TRACE` (voir plus bas), `AVASH_RDP_STANDARD_TRACE`,
 `AVASH_EGFX_TRACE` et `AVASH_RDP_JOURNAL_EGFX`. `AVASH_RDP_ENREGISTRER`
-désigne un fichier où le processus de bureau distant **écrit ce que le serveur
-affiche**, borné par `AVASH_RDP_ENREGISTRER_PLAFOND` : comme les traces, elle
-ne doit jamais rester posée dans un lanceur ou un service.
+désigne un fichier où le processus de bureau distant **écrit tout ce que le
+serveur envoie** après l'activation : l'affichage, mais aussi le texte du
+presse-papiers distant, le contenu des fichiers reçus et les PDU de
+redirection avec leurs identifiants. Borné par `AVASH_RDP_ENREGISTRER_PLAFOND`,
+il naît neuf et en 0600 (un fichier existant n'est pas repris, un lien n'est
+pas suivi : le nom suivant libre, `<fichier>.1`, est pris). Comme les traces,
+elle ne doit jamais rester posée dans un lanceur ou un service.
 
 ### Aucune télémétrie
 

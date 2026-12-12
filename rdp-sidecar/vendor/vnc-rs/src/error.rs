@@ -41,6 +41,54 @@ pub enum VncError {
     /// sécurité : ni réponse au défi ni `ClientInit` ne sont partis.
     #[error("Le serveur n'offre pas de chiffrement, et la session en clair n'est pas admise.")]
     ClairRefuse,
+    /// Le serveur refuse la connexion et donne une raison (portage avash).
+    /// Ce texte vient du serveur, lu en clair avant tout chiffrement : il est
+    /// encadré pour ne jamais passer pour un message du client, réduit à une
+    /// ligne sans caractère de contrôle ni crochet (aucun marqueur ne peut s'y
+    /// glisser) et tronqué. Se construit par [`VncError::refus_serveur`].
+    #[error("{}", texte_du_refus(.0))]
+    RefusServeur(String),
+}
+
+/// Longueur maximale, en caractères, d'une raison de refus montrée.
+const RAISON_AFFICHEE_MAX: usize = 200;
+
+fn texte_du_refus(raison: &str) -> String {
+    if raison.is_empty() {
+        "Le serveur a refusé la connexion sans donner de raison.".to_owned()
+    } else {
+        format!("Le serveur a refusé la connexion. Il dit : « {raison} »")
+    }
+}
+
+impl VncError {
+    /// Le refus d'un serveur, sa raison nettoyée (voir [`VncError::RefusServeur`]).
+    pub fn refus_serveur(brute: &str) -> Self {
+        let mut propre = String::new();
+        let mut espace = false;
+        for c in brute.chars() {
+            let c = match c {
+                '[' => '(',
+                ']' => ')',
+                c if c.is_control() || c.is_whitespace() => ' ',
+                c => c,
+            };
+            if c == ' ' {
+                if espace || propre.is_empty() {
+                    continue;
+                }
+                espace = true;
+            } else {
+                espace = false;
+            }
+            propre.push(c);
+        }
+        let mut propre = propre.trim_end().to_owned();
+        if propre.chars().count() > RAISON_AFFICHEE_MAX {
+            propre = propre.chars().take(RAISON_AFFICHEE_MAX).collect::<String>() + "…";
+        }
+        VncError::RefusServeur(propre)
+    }
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for VncError {

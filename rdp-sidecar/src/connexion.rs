@@ -65,10 +65,10 @@ fn build_config(
                 r.drapeaux & LB_PASSWORD_IS_PK_ENCRYPTED,
             ) {
                 (Some(p), 0) => utf16le_vers_string(p),
-                _ => a.pass.clone(),
+                _ => a.pass.to_string(),
             },
         ),
-        None => (username, domain, a.pass.clone()),
+        None => (username, domain, a.pass.to_string()),
     };
     // Le Client Info PDU porte toujours le mot de passe ; sans INFO_AUTOLOGON,
     // un serveur sans NLA (xrdp) l'ignore et redemande les identifiants dans
@@ -868,6 +868,168 @@ fn refus_standard(e: &(dyn std::error::Error + 'static)) -> Option<String> {
     None
 }
 
+/// Message d'une coupure PENDANT l'authentification réseau (NLA).
+///
+/// Rien ne prouve alors que les identifiants ont été acceptés : un serveur
+/// ancien (Windows 7, Server 2008 R2 et 2012, dont CredSSP n'a pas de code
+/// d'erreur) coupe ainsi sur un mot de passe faux. Ni reprise, ni mémorisation
+/// du canal graphique : rejouer présenterait le même mot de passe une seconde
+/// fois, et rapprocherait le compte de son verrouillage.
+pub const COUPURE_PENDANT_NLA: &str = "Le serveur a coupé la connexion pendant \
+    l'authentification réseau (NLA), sans dire pourquoi. Le plus souvent, le nom \
+    d'utilisateur ou le mot de passe est refusé par un serveur ancien, qui coupe \
+    au lieu de répondre ; sinon, l'authentification n'a pas pu aboutir de son côté \
+    (son journal de sécurité le dira). Vérifiez vos identifiants avant de \
+    réessayer.";
+
+/// Étape de la fin de séquence où la connexion a échoué.
+#[derive(Debug)]
+pub(crate) enum EchecFinal {
+    /// Pendant CredSSP : les identifiants n'ont pas été acceptés.
+    Credssp(connector::ConnectorError),
+    /// Après CredSSP (licence, capacités, activation), ou sans CredSSP.
+    Suite(connector::ConnectorError),
+}
+
+/// `connect_finalize` d'ironrdp-async, déroulé ici en deux temps pour savoir
+/// où l'échec a eu lieu : CredSSP d'abord, s'il est retenu, puis le reste de
+/// la séquence. La bibliothèque ne distingue pas les deux, or une coupure
+/// pendant CredSSP ne prouve rien des identifiants, et une coupure après, si.
+/// Même enchaînement que la version 0.10 de la bibliothèque, sans Kerberos
+/// (qu'Avash ne configure pas).
+pub(crate) async fn finaliser<S>(
+    mut connector: connector::ClientConnector,
+    framed: &mut ironrdp_tokio::Framed<S>,
+    net: &mut impl ironrdp_tokio::NetworkClient,
+    serveur: connector::ServerName,
+    cle_publique: Vec<u8>,
+) -> std::result::Result<connector::ConnectionResult, EchecFinal>
+where
+    S: ironrdp_tokio::FramedRead + ironrdp_tokio::FramedWrite,
+{
+    let mut buf = ironrdp::core::WriteBuf::new();
+    if connector.should_perform_credssp() {
+        credssp(&mut connector, framed, net, &mut buf, serveur, cle_publique)
+            .await
+            .map_err(EchecFinal::Credssp)?;
+    }
+    loop {
+        ironrdp_tokio::single_sequence_step(framed, &mut connector, &mut buf)
+            .await
+            .map_err(EchecFinal::Suite)?;
+        if let connector::ClientConnectorState::Connected { result } = connector.state {
+            return Ok(result);
+        }
+    }
+}
+
+/// L'échange CredSSP (NLA), tel qu'ironrdp-async 0.10 le joue.
+async fn credssp<S>(
+    connector: &mut connector::ClientConnector,
+    framed: &mut ironrdp_tokio::Framed<S>,
+    net: &mut impl ironrdp_tokio::NetworkClient,
+    buf: &mut ironrdp::core::WriteBuf,
+    serveur: connector::ServerName,
+    cle_publique: Vec<u8>,
+) -> connector::ConnectorResult<()>
+where
+    S: ironrdp_tokio::FramedRead + ironrdp_tokio::FramedWrite,
+{
+    use connector::credssp::CredsspSequence;
+    use connector::sspi::generator::GeneratorState;
+    use connector::ConnectorErrorExt as _;
+    use ironrdp_tokio::FramedWrite as _;
+    let connector::ClientConnectorState::Credssp { selected_protocol } = connector.state else {
+        return Err(connector::ConnectorError::general(
+            "état du connecteur incompatible avec CredSSP",
+        ));
+    };
+    let (mut sequence, mut ts_request) = CredsspSequence::init(
+        connector.config.credentials.clone(),
+        connector.config.domain.as_deref(),
+        selected_protocol,
+        serveur,
+        cle_publique,
+        None,
+    )?;
+    loop {
+        let etat_client = {
+            let mut generateur = sequence.process_ts_request(ts_request);
+            let mut etat = generateur.start();
+            loop {
+                match etat {
+                    GeneratorState::Suspended(requete) => {
+                        let reponse = net.send(&requete).await?;
+                        etat = generateur.resume(Ok(reponse));
+                    }
+                    GeneratorState::Completed(fin) => {
+                        break fin.map_err(|e| {
+                            connector::ConnectorError::new(
+                                "CredSSP",
+                                connector::ConnectorErrorKind::Credssp(e),
+                            )
+                        })?;
+                    }
+                }
+            }
+        };
+        buf.clear();
+        let ecrit = sequence.handle_process_result(etat_client, buf)?;
+        if let Some(n) = ecrit.size() {
+            framed
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| connector::ConnectorError::custom("write all", e))?;
+        }
+        let Some(indice) = sequence.next_pdu_hint() else {
+            break;
+        };
+        let pdu = framed
+            .read_by_hint(indice)
+            .await
+            .map_err(|e| connector::ConnectorError::custom("read frame by hint", e))?;
+        match sequence.decode_server_message(&pdu)? {
+            Some(suivante) => ts_request = suivante,
+            None => break,
+        }
+    }
+    connector.mark_credssp_as_done();
+    Ok(())
+}
+
+/// L'erreur à rendre pour un échec de la fin de séquence TLS.
+///
+/// Seule une fermeture APRÈS CredSSP (ou sans CredSSP) devient
+/// [`FermeeApresAuthentification`], le marqueur qui fait reprendre avec le
+/// canal graphique. Pendant CredSSP, une coupure reçoit un message neutre.
+pub(crate) fn erreur_de_finalisation(echec: EchecFinal) -> anyhow::Error {
+    let (pendant_credssp, e) = match echec {
+        EchecFinal::Credssp(e) => (true, e),
+        EchecFinal::Suite(e) => (false, e),
+    };
+    let texte = chaine_des_causes(&e);
+    if pendant_credssp {
+        if est_coupure(&texte) {
+            anyhow::anyhow!("{COUPURE_PENDANT_NLA}")
+        } else {
+            anyhow::Error::new(e).context("authentification réseau (NLA)")
+        }
+    } else if session_close_par_le_serveur(&texte) {
+        // Marqueur distinct : c'est le SEUL échec qui justifie de reprendre
+        // avec le canal graphique (voir `FermeeApresAuthentification`).
+        anyhow::Error::new(FermeeApresAuthentification(
+            "Le serveur a accepté vos identifiants puis a mis fin à la session \
+             avant de l'ouvrir. L'authentification n'est pas en cause : c'est \
+             côté serveur que la session ne démarre pas, et il ne dit pas \
+             pourquoi. Sur un hôte Linux, son journal le dira, \
+             /var/log/xrdp-sesman.log."
+                .to_owned(),
+        ))
+    } else {
+        anyhow::Error::new(e).context("fin de la séquence de connexion")
+    }
+}
+
 pub(crate) async fn connect(
     a: &Args,
     clip_backend: ClipBackend,
@@ -1044,42 +1206,18 @@ pub(crate) async fn connect(
 
     let mut framed = ironrdp_tokio::TokioFramed::new(upgraded_stream);
     let mut net = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
-    let result = ironrdp_tokio::connect_finalize(
-        upgraded,
+    // `upgraded` ne porte rien : c'est le jeton de l'étape franchie, que
+    // `finaliser` n'exige pas (il vérifie lui-même l'état du connecteur).
+    let _ = upgraded;
+    let result = finaliser(
         connector,
         &mut framed,
         &mut net,
         a.host.clone().into(),
         pubkey,
-        None,
     )
     .await
-    .map_err(|e| {
-        // Cette étape couvre TOUTE la fin de séquence, pas seulement NLA :
-        // licence, capacités, activation : une coupure après authentification
-        // ne doit pas accuser NLA. La phrase vit dans la chaîne de causes.
-        let mut texte = format!("{e} {e:?}");
-        let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
-        while let Some(c) = source {
-            texte.push(' ');
-            texte.push_str(&c.to_string());
-            source = c.source();
-        }
-        if session_close_par_le_serveur(&texte) {
-            // Marqueur distinct : c'est le SEUL échec qui justifie de reprendre
-            // avec le canal graphique (voir `FermeeApresAuthentification`).
-            anyhow::Error::new(FermeeApresAuthentification(
-                "Le serveur a accepté vos identifiants puis a mis fin à la session \
-                 avant de l'ouvrir. L'authentification n'est pas en cause : c'est \
-                 côté serveur que la session ne démarre pas, et il ne dit pas \
-                 pourquoi. Sur un hôte Linux, son journal le dira, \
-                 /var/log/xrdp-sesman.log."
-                    .to_owned(),
-            ))
-        } else {
-            anyhow::Error::new(e).context("fin de la séquence de connexion")
-        }
-    })?;
+    .map_err(erreur_de_finalisation)?;
     Ok((result, framed, canal_egfx, file_egfx))
 }
 
@@ -2434,5 +2572,95 @@ mod tests_fermee_par_le_serveur {
         let e = erreur_de_session("[decode error] invalid field", anyhow::anyhow!("brute"));
         assert!(e.downcast_ref::<FermeeParLeServeur>().is_none());
         assert_eq!(e.to_string(), "brute");
+    }
+}
+
+#[cfg(test)]
+mod tests_coupure_pendant_nla {
+    use super::{erreur_de_finalisation, finaliser, FermeeApresAuthentification};
+    use ironrdp::connector::{self, ClientConnectorState};
+    use ironrdp::pdu::nego::SecurityProtocol;
+    use tokio::io::AsyncReadExt as _;
+
+    /// Le connecteur tel qu'il est après la montée TLS, quand le serveur a
+    /// retenu NLA.
+    fn connecteur_en_credssp() -> connector::ClientConnector {
+        let a = crate::args::parse_args_de(
+            &["--host", "127.0.0.1", "--port", "3389", "-u", "essai"],
+            "faux",
+        )
+        .unwrap();
+        let mut c = connector::ClientConnector::new(
+            super::build_config(&a, None),
+            "127.0.0.1:50000".parse().unwrap(),
+        );
+        c.state = ClientConnectorState::Credssp {
+            selected_protocol: SecurityProtocol::HYBRID,
+        };
+        c
+    }
+
+    /// Un serveur qui coupe à la réception du premier `TSRequest`, comme un
+    /// Windows ancien sur un mot de passe faux : ce n'est PAS une session
+    /// fermée après authentification, et rien ne doit être rejoué.
+    #[tokio::test]
+    async fn une_coupure_pendant_credssp_n_est_pas_une_session_fermee_apres_authentification() {
+        let (client, mut serveur) = tokio::io::duplex(64 * 1024);
+        let coupe = tokio::spawn(async move {
+            let mut tampon = [0u8; 4096];
+            let lu = serveur.read(&mut tampon).await.unwrap_or(0);
+            drop(serveur);
+            lu
+        });
+        let mut framed = ironrdp_tokio::TokioFramed::new(client);
+        let mut net = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
+        let echec = finaliser(
+            connecteur_en_credssp(),
+            &mut framed,
+            &mut net,
+            "127.0.0.1".to_owned().into(),
+            vec![0x30; 270],
+        )
+        .await
+        .expect_err("la connexion a été coupée");
+        assert!(coupe.await.unwrap() > 0, "le premier TSRequest est parti");
+        let e = erreur_de_finalisation(echec);
+        assert!(
+            e.downcast_ref::<FermeeApresAuthentification>().is_none(),
+            "une coupure pendant NLA rendue comme « identifiants acceptés » : {e:#}"
+        );
+        let m = format!("{e:#}");
+        assert!(!m.contains("accepté vos identifiants"), "{m}");
+        assert!(m.contains("pendant l'authentification"), "{m}");
+    }
+
+    /// Le serveur qui raccroche après CredSSP, pendant la fin de séquence
+    /// (cas de GNOME Remote Desktop), garde le marqueur de reprise.
+    #[tokio::test]
+    async fn une_coupure_apres_credssp_garde_le_marqueur_de_reprise() {
+        let (client, mut serveur) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut tampon = [0u8; 4096];
+            let _ = serveur.read(&mut tampon).await;
+            drop(serveur);
+        });
+        let mut c = connecteur_en_credssp();
+        c.mark_credssp_as_done();
+        let mut framed = ironrdp_tokio::TokioFramed::new(client);
+        let mut net = ironrdp_tokio::reqwest::ReqwestNetworkClient::new();
+        let echec = finaliser(
+            c,
+            &mut framed,
+            &mut net,
+            "127.0.0.1".to_owned().into(),
+            Vec::new(),
+        )
+        .await
+        .expect_err("la connexion a été coupée");
+        let e = erreur_de_finalisation(echec);
+        assert!(
+            e.downcast_ref::<FermeeApresAuthentification>().is_some(),
+            "{e:#}"
+        );
     }
 }

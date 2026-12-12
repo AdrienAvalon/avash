@@ -240,6 +240,9 @@ async fn main() -> Result<()> {
             eprintln!(
                 "avash-rdp : entrée standard fermée, l'application a disparu : fin du processus."
             );
+            // `exit` ne joue aucun destructeur : les fichiers temporaires
+            // d'une réception en cours sont retirés ici.
+            fichiers::retirer_les_partiels();
             std::process::exit(0);
         }
     });

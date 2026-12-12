@@ -75,9 +75,15 @@ impl SecurityType {
         match version {
             VncVersion::RFB33 => {
                 let security_type = reader.read_u32().await?;
-                let security_type = (security_type as u8).try_into()?;
+                // Portage avash : le type est un u32 ; tronqué à un octet,
+                // 0x00000102 valait VncAuth.
+                let security_type = u8::try_from(security_type)
+                    .map_err(|_| VncError::General(format!(
+                        "type de sécurité VNC inconnu ({security_type})"
+                    )))?
+                    .try_into()?;
                 if let SecurityType::Invalid = security_type {
-                    return Err(VncError::General(lire_raison(reader).await));
+                    return Err(VncError::refus_serveur(&lire_raison(reader).await));
                 }
                 Ok(vec![security_type])
             }
@@ -92,7 +98,7 @@ impl SecurityType {
                 let num = reader.read_u8().await?;
 
                 if num == 0 {
-                    return Err(VncError::General(lire_raison(reader).await));
+                    return Err(VncError::refus_serveur(&lire_raison(reader).await));
                 }
                 // Le protocole veut que le client ignore les types de sécurité
                 // qu'il ne connaît pas : le partage d'écran macOS (ARD 30, 33, 35,

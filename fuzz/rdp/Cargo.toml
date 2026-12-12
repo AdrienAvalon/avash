@@ -29,6 +29,7 @@ ironrdp-pdu = { path = "../../rdp-sidecar/vendor/ironrdp-pdu" }
 ironrdp-graphics = { path = "../../rdp-sidecar/vendor/ironrdp-graphics" }
 vnc-rs = { path = "../../rdp-sidecar/vendor/vnc-rs" }
 ironrdp-svc = { path = "../../rdp-sidecar/vendor/ironrdp-svc" }
+ironrdp-dvc = { path = "../../rdp-sidecar/vendor/ironrdp-dvc" }
 
 [workspace]
 
@@ -45,6 +46,13 @@ bench = false
 [[bin]]
 name = "securite_standard"
 path = "fuzz_targets/securite_standard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chemins_distants"
+path = "fuzz_targets/chemins_distants.rs"
 test = false
 doc = false
 bench = false

@@ -129,7 +129,7 @@ pub(crate) fn empreinte_memorisee(cle: &str) -> Result<Option<String>> {
         Ok(octets) => {
             let contenu =
                 String::from_utf8(octets).context("rdp_known_hosts n'est pas en UTF-8")?;
-            Ok(chercher_empreinte(&contenu, cle))
+            chercher_empreinte(&contenu, cle)
         }
     }
 }
@@ -139,11 +139,29 @@ pub(crate) fn empreinte_memorisee(cle: &str) -> Result<Option<String>> {
 /// Séparée de la lecture pour être exerçable : c'est ici que se joue la
 /// différence entre « ce serveur est connu » et « premier contact », donc entre
 /// refuser un imposteur et l'accepter.
-fn chercher_empreinte(contenu: &str, cle: &str) -> Option<String> {
-    contenu.lines().find_map(|l| {
-        let (h, e) = l.split_once(' ')?;
-        (h == cle).then(|| e.trim().to_owned())
-    })
+///
+/// Le fichier se retouche à la main (les messages de changement de certificat
+/// y invitent) : une marque d'ordre d'octets en tête (éditeur, PowerShell 5),
+/// des espaces ou tabulations autour de la clé, une autre casse dans le nom
+/// d'hôte ne doivent pas faire manquer la ligne, ce qui ferait de ce serveur
+/// un premier contact et ré-épinglerait en silence la clé présentée. Une ligne
+/// non vide qui ne s'analyse pas (hors commentaire `#`) est un refus, pas une
+/// ligne à ignorer : on ne sait pas quel serveur elle protégeait.
+fn chercher_empreinte(contenu: &str, cle: &str) -> Result<Option<String>> {
+    let contenu = contenu.strip_prefix('\u{feff}').unwrap_or(contenu);
+    for (n, l) in contenu.lines().enumerate() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let (h, e) = l
+            .split_once(char::is_whitespace)
+            .with_context(|| format!("rdp_known_hosts, ligne {} illisible : « {l} »", n + 1))?;
+        if h.eq_ignore_ascii_case(cle) {
+            return Ok(Some(e.trim().to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// Mémorise l'empreinte d'un hôte au premier contact.
@@ -309,17 +327,49 @@ mod tests_fichier_empreintes {
     fn une_entree_presente_est_retrouvee() {
         let contenu = "a:3389 aaaa\nsrv.exemple:3389 bbbb\nz:3389 cccc\n";
         assert_eq!(
-            chercher_empreinte(contenu, "srv.exemple:3389").as_deref(),
+            chercher_empreinte(contenu, "srv.exemple:3389")
+                .unwrap()
+                .as_deref(),
             Some("bbbb")
         );
         // Dernière ligne sans saut de ligne final.
-        assert_eq!(chercher_empreinte("x:1 dd", "x:1").as_deref(), Some("dd"));
+        assert_eq!(
+            chercher_empreinte("x:1 dd", "x:1").unwrap().as_deref(),
+            Some("dd")
+        );
     }
 
     #[test]
     fn un_fichier_vide_ou_abime_ne_fait_pas_trouver_n_importe_quoi() {
-        for contenu in ["", "\n\n", "ligne-sans-espace\n", "  \n"] {
-            assert_eq!(chercher_empreinte(contenu, "srv:3389"), None, "{contenu:?}");
+        for contenu in ["", "\n\n", "  \n", "# commentaire\n"] {
+            assert_eq!(
+                chercher_empreinte(contenu, "srv:3389").unwrap(),
+                None,
+                "{contenu:?}"
+            );
+        }
+        // Une ligne qui ne s'analyse pas : on ne sait pas quel serveur elle
+        // protégeait, la lecture est refusée plutôt que tenue pour vide.
+        assert!(chercher_empreinte("ligne-sans-espace\n", "srv:3389").is_err());
+    }
+
+    /// Une ligne retouchée à la main (marque d'ordre d'octets, tabulation,
+    /// espaces en tête, autre casse) est toujours trouvée : jamais un premier
+    /// contact silencieux pour un serveur connu.
+    #[test]
+    fn une_ligne_retouchee_a_la_main_est_toujours_trouvee() {
+        for (contenu, cle) in [
+            ("\u{feff}srv:3389 aa\n", "srv:3389"),
+            ("srv:3389\taa\n", "srv:3389"),
+            ("   srv:3389   aa  \r\n", "srv:3389"),
+            ("Srv.Exemple:3389 aa\n", "srv.exemple:3389"),
+            ("vnc:srv:5900 aa\n", "VNC:SRV:5900"),
+        ] {
+            assert_eq!(
+                chercher_empreinte(contenu, cle).unwrap().as_deref(),
+                Some("aa"),
+                "{contenu:?}"
+            );
         }
     }
 
@@ -332,7 +382,7 @@ mod tests_fichier_empreintes {
             "srv.exemple:33890",
             "rv.exemple:3389",
         ] {
-            assert_eq!(chercher_empreinte(contenu, cle), None, "{cle}");
+            assert_eq!(chercher_empreinte(contenu, cle).unwrap(), None, "{cle}");
         }
     }
 
@@ -356,7 +406,7 @@ mod tests_fichier_empreintes {
     fn la_premiere_entree_fait_foi() {
         let contenu = "srv:3389 originale\nsrv:3389 ajoutee\n";
         assert_eq!(
-            chercher_empreinte(contenu, "srv:3389").as_deref(),
+            chercher_empreinte(contenu, "srv:3389").unwrap().as_deref(),
             Some("originale")
         );
     }
@@ -424,7 +474,9 @@ mod tests_fichier_empreintes {
         let contenu = std::fs::read_to_string(&chemin).expect("lecture");
         for i in 0..N {
             assert_eq!(
-                chercher_empreinte(&contenu, &format!("hote{i}:3389")).as_deref(),
+                chercher_empreinte(&contenu, &format!("hote{i}:3389"))
+                    .unwrap()
+                    .as_deref(),
                 Some(format!("fp{i}").as_str()),
                 "empreinte de hote{i} perdue ; fichier :\n{contenu}"
             );

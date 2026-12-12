@@ -155,8 +155,8 @@ impl Processor {
         // control PDU type ». C'est pourtant ce qu'envoie GNOME Remote Desktop
         // une fois la session ouverte. On l'intercepte avant.
         let o = data_ctx.user_data;
-        if o.len() >= 6 && (u16::from_le_bytes([o[2], o[3]]) & 0x0f) == 0x0a {
-            if let Some(r) = crate::redirection::decoder(&o[8..]) {
+        if let Some(charge) = charge_de_redirection(o) {
+            if let Some(r) = charge.and_then(crate::redirection::decoder) {
                 debug!(
                     session_id = r.session_id,
                     drapeaux = format!("{:#010x}", r.drapeaux),
@@ -314,4 +314,44 @@ impl Processor {
 /// The caller is responsible for ensuring that the `channel_id` corresponds to the correct channel.
 fn process_svc_messages(messages: Vec<SvcMessage>, channel_id: u16, initiator_id: u16) -> SessionResult<Vec<u8>> {
     client_encode_svc_messages(messages, channel_id, initiator_id).map_err(SessionError::encode)
+}
+
+/// Le PDU du canal d'entrée-sortie est-il une redirection de serveur (type
+/// 0x0A) ? `None` sinon ; `Some(None)` pour une redirection trop courte pour
+/// porter sa charge ; `Some(Some(charge))`, en-tête de huit octets sauté.
+///
+/// Correctif local d'Avash : la version précédente découpait `&o[8..]` après
+/// n'avoir vérifié que six octets, et un PDU de six ou sept octets faisait
+/// paniquer la session.
+fn charge_de_redirection(o: &[u8]) -> Option<Option<&[u8]>> {
+    let type_pdu = o.get(2..4).map(|t| u16::from_le_bytes([t[0], t[1]]) & 0x0f)?;
+    (o.len() >= 6 && type_pdu == 0x0a).then(|| o.get(8..))
+}
+
+#[cfg(test)]
+mod tests_redirection_tronquee {
+    use super::charge_de_redirection;
+
+    /// Toute longueur de 0 à 12 octets, type 0x0A : jamais de panique, et
+    /// une charge rendue seulement au-delà de l'en-tête.
+    #[test]
+    fn une_redirection_tronquee_ne_panique_pas() {
+        for n in 0..=12 {
+            let mut o = vec![0u8; n];
+            if n > 2 {
+                o[2] = 0x0a;
+            }
+            let issue = charge_de_redirection(&o);
+            if n >= 6 {
+                let charge = issue.expect("type 0x0A reconnu");
+                assert_eq!(charge.is_some(), n >= 8, "longueur {n}");
+                if n >= 8 {
+                    assert_eq!(charge.map(<[u8]>::len), Some(n - 8));
+                    assert!(crate::redirection::decoder(charge.unwrap_or_default()).is_none());
+                }
+            } else {
+                assert!(issue.is_none(), "longueur {n}");
+            }
+        }
+    }
 }

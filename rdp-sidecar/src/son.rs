@@ -106,8 +106,9 @@ impl SonBackend {
         }
     }
 
-    /// Un canal audio qui n'annonce aucun format et ne se dit pas vivant : le
-    /// serveur n'y encode rien. Il n'existe que parce que MS-RDPEFS exige que
+    /// Un canal audio qui n'annonce aucun format : le serveur n'y encode rien.
+    /// (Il se dit pourtant vivant : `ironrdp-rdpsnd` 0.9 pose `ALIVE` quels que
+    /// soient les drapeaux rendus ici.) Il n'existe que parce que MS-RDPEFS exige que
     /// `rdpdr` soit annoncé avec `rdpsnd` pour que le serveur lui réponde
     /// (appendice A, note 1) : sans lui, couper le son couperait le lecteur.
     pub(crate) fn muet() -> Self {

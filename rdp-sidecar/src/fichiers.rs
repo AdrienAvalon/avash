@@ -448,6 +448,15 @@ fn chemin_local(d: &FileDescriptor) -> Option<PathBuf> {
         .then_some(p)
 }
 
+/// [`chemin_local`] pour un nom et un chemin relatif bruts, tels qu'un
+/// serveur les annonce. Public pour la cible de fuzzing `chemins_distants`.
+#[must_use]
+pub fn chemin_local_annonce(relatif: Option<&str>, nom: &str) -> Option<PathBuf> {
+    let mut d = FileDescriptor::new(nom);
+    d.relative_path = relatif.map(str::to_owned);
+    chemin_local(&d)
+}
+
 /// Ouvre le dossier du lot une fois pour toutes : toute écriture de la
 /// réception se fait ensuite par rapport à ce descripteur (`openat`,
 /// `mkdirat`, `linkat` sous Unix, poignée sous Windows, par `cap-std`), jamais
@@ -927,15 +936,17 @@ impl Reception {
                 // et on le signale au lieu de le compter « réussi » (0 octet).
                 return self.abandonner_en_cours("taille inconnue").await;
             };
-            // L'utilisateur a accepté un fichier affiché à 0 octet : la réponse
-            // SIZE pourrait annoncer n'importe quoi et remplir le disque. Ce
-            // qui ne tient pas dans l'espace libre est refusé avant toute plage.
+            // L'utilisateur a accepté un fichier de taille inconnue : la
+            // réponse SIZE pourrait annoncer n'importe quoi et remplir le
+            // disque. Ce qui ne laisse pas au volume sa réserve
+            // (`RESERVE_TAILLE_APPRISE`) est refusé avant toute plage.
             let libres = crate::disque::octets_libres(&self.dossier);
-            if taille > libres {
+            if taille > libres.saturating_sub(RESERVE_TAILLE_APPRISE) {
                 return self
                     .abandonner_en_cours(&format!(
-                        "taille annoncée après coup ({taille} octets) plus grande que \
-                         l'espace libre du dossier ({libres} octets)"
+                        "taille annoncée après coup ({taille} octets) : il ne resterait \
+                         pas {RESERVE_TAILLE_APPRISE} octets libres dans le dossier \
+                         ({libres} octets libres)"
                     ))
                     .await;
             }
@@ -1071,6 +1082,11 @@ pub(crate) async fn preparer_requetes<M>(
     messages
 }
 
+/// Espace libre que la réception d'un fichier de taille inconnue doit laisser
+/// au volume : l'accord a été donné sans taille, il ne vaut pas pour le
+/// remplir.
+const RESERVE_TAILLE_APPRISE: u64 = 1 << 30;
+
 /// Le total des tailles annoncées, saturé : deux descripteurs à 2^63 feraient
 /// paniquer un binaire debug, ou boucler le total en publication.
 pub(crate) fn octets_annonces(liste: &[FileDescriptor]) -> u64 {
@@ -1164,18 +1180,55 @@ fn promouvoir(racine: &Dir, partiel: &Path, cible: &Path) -> std::io::Result<Pat
 /// n'a pas été promu, quelle que soit la façon dont la réception s'arrête.
 /// `chemin` est relatif à `racine`, comme toute écriture de la réception.
 /// Couvre aussi une session coupée en plein transfert.
+///
+/// Une sortie par `std::process::exit` (fin de l'entrée standard : le parent
+/// a disparu ou ferme l'onglet) ne joue aucun destructeur : chaque fichier de
+/// travail vivant est donc aussi inscrit dans [`PARTIELS`], que
+/// [`retirer_les_partiels`] vide avant de sortir.
 struct Partiel {
     racine: Arc<Dir>,
     chemin: PathBuf,
     a_retirer: bool,
+    numero: u64,
+}
+
+/// Les fichiers temporaires vivants du processus : numéro, dossier, chemin.
+static PARTIELS: std::sync::Mutex<Vec<(u64, Arc<Dir>, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+static PROCHAIN_PARTIEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Retire du disque tous les fichiers temporaires encore vivants. Appelé juste
+/// avant une sortie du processus, qui ne jouerait pas leurs destructeurs.
+pub fn retirer_les_partiels() {
+    retirer_partiels_si(|_| true);
+}
+
+/// [`retirer_les_partiels`], restreint aux chemins que `choisir` retient.
+fn retirer_partiels_si(choisir: impl Fn(&Path) -> bool) {
+    let Ok(mut vivants) = PARTIELS.lock() else {
+        return;
+    };
+    vivants.retain(|(_, racine, chemin)| {
+        if choisir(chemin) {
+            let _ = racine.remove_file(chemin);
+            false
+        } else {
+            true
+        }
+    });
 }
 
 impl Partiel {
     fn nouveau(racine: Arc<Dir>, chemin: PathBuf) -> Self {
+        let numero = PROCHAIN_PARTIEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut vivants) = PARTIELS.lock() {
+            vivants.push((numero, racine.clone(), chemin.clone()));
+        }
         Self {
             racine,
             chemin,
             a_retirer: true,
+            numero,
         }
     }
 
@@ -1187,6 +1240,9 @@ impl Partiel {
 
 impl Drop for Partiel {
     fn drop(&mut self) {
+        if let Ok(mut vivants) = PARTIELS.lock() {
+            vivants.retain(|(n, _, _)| *n != self.numero);
+        }
         if self.a_retirer {
             let _ = self.racine.remove_file(&self.chemin);
         }
@@ -2062,6 +2118,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// L'accord a été donné pour une taille inconnue : la taille apprise
+    /// ensuite ne peut pas remplir le volume. Annoncer exactement l'espace
+    /// libre est refusé avant toute plage ; il doit en rester une réserve.
+    #[tokio::test]
+    async fn une_taille_apprise_apres_l_accord_ne_peut_pas_remplir_le_volume() {
+        let d = temp("taille-apprise");
+        let desc =
+            FileDescriptor::new("plein.bin").with_attributes(ClipboardFileAttributes::NORMAL);
+        let mut r = Reception::nouvelle(d.clone(), vec![desc], Some(3), 1);
+        let reqs = r.demarrer().await;
+        assert_eq!(reqs[0].flags, FileContentsFlags::SIZE);
+        let libres = crate::disque::octets_libres(&d);
+        let suite = r
+            .recevoir(reqs[0].stream_id, Some(&libres.to_le_bytes()))
+            .await;
+        assert!(suite.is_empty(), "aucune plage demandée");
+        assert!(r.terminee() && r.erreurs().len() == 1, "{:?}", r.erreurs());
+        assert!(!d.join("plein.bin").exists() && !d.join("plein.bin.part").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Un serveur qui, taille demandée, refuse la réponse (aucune donnée) ne
     /// laisse pas croire à une réussite : le fichier devient une erreur du
     /// bilan, pas un fichier de 0 octet silencieux.
@@ -2747,6 +2824,29 @@ mod tests_bornes_reception {
         drop(r);
         assert!(!d.join("f.part").exists(), "le .part survit à l'abandon");
         assert!(!d.join("f").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Une sortie par fin de l'entrée standard (`exit`, sans destructeur) ne
+    /// laisse pas le fichier de travail d'une réception en cours.
+    #[tokio::test]
+    async fn une_sortie_sans_destructeur_ne_laisse_pas_de_part() {
+        let d = temp("sortie-sans-destructeur");
+        let taille = u64::from(MORCEAU) * 2;
+        let nom = "reception-interrompue-par-la-sortie";
+        let mut r = Reception::nouvelle(d.clone(), vec![fichier(nom, taille)], None, 1);
+        let reqs = r.demarrer().await;
+        let q = &reqs[0];
+        let _ = r
+            .recevoir(q.stream_id, Some(&vec![1u8; q.requested_size as usize]))
+            .await;
+        let part = d.join(format!("{nom}.part"));
+        assert!(part.exists(), "la réception est en cours");
+        // Ce que fait la fin de l'entrée standard, restreint à ce test : les
+        // autres tests du processus ont leurs propres réceptions.
+        super::retirer_partiels_si(|c| c.to_string_lossy().contains(nom));
+        assert!(!part.exists(), "le .part survit à la sortie");
+        std::mem::forget(r);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

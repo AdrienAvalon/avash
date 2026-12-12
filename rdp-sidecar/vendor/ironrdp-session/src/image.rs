@@ -215,10 +215,15 @@ impl DecodedImage {
         }
         let bpp = self.bytes_per_pixel();
         let stride = self.stride();
+        // Les lignes de la source restent rangées à la largeur d'ORIGINE : seule
+        // la largeur copiée est rognée. Correctif local d'Avash : la largeur
+        // rognée servait aussi de pas de lecture, et une trame rognée à droite
+        // partait en biais dès sa deuxième ligne.
+        let pas_source = usize::from(largeur) * bpp;
         let largeur = usize::from(largeur.min(self.width - x));
         let hauteur = usize::from(hauteur.min(self.height - y));
         for ligne in 0..hauteur {
-            let src = ligne * usize::from(largeur) * bpp;
+            let src = ligne * pas_source;
             let dst = (usize::from(y) + ligne) * stride + usize::from(x) * bpp;
             let n = largeur * bpp;
             if src + n > pixels.len() || dst + n > self.data.len() {
@@ -1012,5 +1017,23 @@ impl DecodedImage {
         let update_rectangle = self.pointer_rendering_end(pointer_rendering_state)?;
 
         Ok(update_rectangle)
+    }
+}
+
+#[cfg(test)]
+mod tests_peindre_rgba {
+    use super::DecodedImage;
+    use ironrdp_graphics::image_processing::PixelFormat;
+
+    /// Une trame de 4×2 peinte en x = 2 sur une image de 4×2 : rognée à deux
+    /// colonnes, chaque ligne garde ses propres pixels.
+    #[test]
+    fn une_trame_rognee_a_droite_garde_ses_lignes_alignees() {
+        let mut image = DecodedImage::new(PixelFormat::RgbA32, 4, 2);
+        let trame: Vec<u8> = (0u8..8).flat_map(|p| [p, p, p, 255]).collect();
+        image.peindre_rgba(2, 0, 4, 2, &trame);
+        let pixel = |x: usize, y: usize| image.data()[(y * 4 + x) * 4];
+        assert_eq!((pixel(2, 0), pixel(3, 0)), (0, 1), "première ligne");
+        assert_eq!((pixel(2, 1), pixel(3, 1)), (4, 5), "deuxième ligne, sans glissement");
     }
 }

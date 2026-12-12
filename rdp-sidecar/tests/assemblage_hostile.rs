@@ -24,35 +24,71 @@ fn encadrer(id: u16, charge: &[u8]) -> Vec<u8> {
     o
 }
 
+/// Plafond des octets publiés par segment (`OCTETS_PUBLIES_MAX` d'egfx.rs).
+const OCTETS_PUBLIES_MAX: usize = 64 * 1024 * 1024;
+
+/// Un segment de départ dont CHAQUE commande est vivante : elle passe les
+/// gardes de `traiter` et peint quelque chose sur la surface 1 (64 × 64).
+fn graine_vivante() -> Vec<u8> {
+    let mut g = Vec::new();
+    // WireToSurface1, non compressé (codec 0), 4 × 4 en (0, 0), 64 octets.
+    let mut w = vec![1, 0, 0x00, 0x00, 0x20, 0, 0, 0, 0, 4, 0, 4, 0];
+    w.extend_from_slice(&64u32.to_le_bytes());
+    w.extend_from_slice(&[0x7F; 64]);
+    g.extend_from_slice(&encadrer(0x0001, &w));
+    // SolidFill : surface 1, une couleur, un rectangle 8 × 8 en (8, 8).
+    g.extend_from_slice(&encadrer(
+        0x0004,
+        &[1, 0, 0x10, 0x20, 0x30, 0, 1, 0, 8, 0, 8, 0, 16, 0, 16, 0],
+    ));
+    // SurfaceToSurface : (0, 0)-(8, 8) de la surface 1 vers (16, 16).
+    g.extend_from_slice(&encadrer(
+        0x0005,
+        &[1, 0, 1, 0, 0, 0, 0, 0, 8, 0, 8, 0, 1, 0, 16, 0, 16, 0],
+    ));
+    // SurfaceToCache : (0, 0)-(8, 8) de la surface 1 dans l'emplacement 3.
+    let mut c = vec![1, 0];
+    c.extend_from_slice(&[0xAB; 8]); // clé de cache
+    c.extend_from_slice(&[3, 0, 0, 0, 0, 0, 8, 0, 8, 0]);
+    g.extend_from_slice(&encadrer(0x0006, &c));
+    // CacheToSurface : emplacement 3 vers la surface 1, en (32, 32).
+    g.extend_from_slice(&encadrer(0x0007, &[3, 0, 1, 0, 1, 0, 32, 0, 32, 0]));
+    g
+}
+
+/// Rejoue `flux` et rend ce qui a été publié : nombre de trames et octets.
+fn rejouer(e: &mut Egfx, file: &avash_rdp::egfx::FilePartagee, flux: &[u8]) -> (usize, usize) {
+    for pdu in decouper(flux) {
+        e.traiter(&pdu);
+    }
+    let mut sortie = file.lock().unwrap();
+    let trames = sortie.trames.len();
+    let octets = sortie.trames.drain(..).map(|t| t.pixels.len()).sum();
+    (trames, octets)
+}
+
 #[test]
 fn un_flux_egfx_hostile_ne_fait_pas_paniquer_le_traitement() {
     // Une surface 64 × 64 créée en tête, comme la cible `fuzz/` :
     // `data → decouper → traiter`. Les côtés, codecs, rectangles et
     // longueurs venant tous du réseau, aucune mutation ne doit paniquer, ni
-    // faire enfler la file de trames sans borne (les gardes octets_surfaces /
-    // octets_publies / SURFACES_MAX doivent tenir).
+    // faire publier plus que le budget d'un segment (les gardes
+    // octets_surfaces / octets_publies / SURFACES_MAX doivent tenir).
     let (mut e, _canal, file) = Egfx::nouveau();
     // CreateSurface(id = 1, 64 × 64, format 0x21).
     e.traiter(&Pdu {
         id: 0x0009,
         charge: &[1, 0, 64, 0, 64, 0, 0x21],
     });
+    let graine = graine_vivante();
 
-    // Un segment de départ portant plusieurs commandes plausibles, puis on le
-    // triture octet par octet à travers un générateur déterministe.
-    let mut graine = Vec::new();
-    graine.extend_from_slice(&encadrer(
-        0x0001, // WireToSurface1
-        &[
-            1, 0, 0x03, 0x00, 0x20, 0, 0, 0, 0, 64, 0, 64, 0, 4, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF,
-        ],
-    ));
-    graine.extend_from_slice(&encadrer(
-        0x0005,
-        &[1, 0, 0, 0, 0, 0, 8, 0, 8, 0, 1, 0, 2, 0, 2, 0],
-    )); // SurfaceToSurface
-    graine.extend_from_slice(&encadrer(0x0006, &[1, 0, 0, 0, 0, 0, 4, 0, 4, 0, 0, 0])); // SurfaceToCache
-    graine.extend_from_slice(&encadrer(0x0007, &[3, 0, 1, 0, 0, 0, 0, 0, 0, 0])); // CacheToSurface
+    // Contrôle positif : la graine intacte peint par ses cinq commandes. Une
+    // graine que les gardes rejettent d'emblée ne prouverait rien.
+    let (trames, _) = rejouer(&mut e, &file, &graine);
+    assert!(
+        trames >= 4,
+        "la graine non mutée ne produit que {trames} trames"
+    );
 
     let mut etat = 0x2545_1623u32;
     let mut prochain = || {
@@ -74,13 +110,13 @@ fn un_flux_egfx_hostile_ne_fait_pas_paniquer_le_traitement() {
             let pos = prochain() as usize % flux.len();
             flux[pos] ^= (prochain() & 0xFF) as u8;
         }
-        for pdu in decouper(&flux) {
-            e.traiter(&pdu);
-        }
-        // La file peut accumuler des trames légitimes, mais jamais sans borne :
-        // un demi-million d'entrées signalerait une garde tombée.
-        let trames = file.lock().unwrap().trames.len();
-        assert!(trames < 500_000, "file de trames débornée : {trames}");
+        let (_, octets) = rejouer(&mut e, &file, &flux);
+        // `traiter` sans `process` ne remet pas le budget à zéro : il borne
+        // tout ce tour, pas seulement un segment.
+        assert!(
+            octets <= OCTETS_PUBLIES_MAX,
+            "{octets} octets publiés en un tour"
+        );
     }
 }
 
