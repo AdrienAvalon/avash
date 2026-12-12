@@ -42,7 +42,7 @@ async fn onglet_reel(
         resize: pty.resize_tx.clone(),
         sftp: std::sync::Mutex::new(None),
         ouvrir_sftp: ouvreur_sftp(&partagee),
-        executer: executeur(&partagee),
+        executer: executeur(&partagee, None),
         label: "serveur de test".into(),
         cible: ("127.0.0.1".into(), port, "testuser".into()),
         enregistreur: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -369,4 +369,31 @@ async fn key_deploy_signale_un_code_non_nul_avec_la_sortie_du_serveur() {
     .unwrap_err();
     assert!(e.contains("code 3"), "{e}");
     assert!(e.contains("Permission denied"), "{e}");
+}
+
+/// Le prêt de l'agent du poste ne se décide pas
+/// par un booléen de la page : sans accord donné pour cet hôte dans la boîte
+/// native, l'exécuteur refuse la commande avant toute redirection, et
+/// l'accord d'un autre hôte ne vaut pas pour lui.
+#[tokio::test]
+async fn sans_accord_natif_l_agent_n_est_pas_prete() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config("");
+    let app = app_de_test();
+    let (partagee, _pty) = onglet_reel(&app, 1, serveur.port).await;
+    let sans = executeur(&partagee, None);
+    assert_eq!(
+        sans("true".into(), None).await.unwrap_err(),
+        crate::pret_agent::REFUS
+    );
+    let accords = crate::pret_agent::AccordsAgent::default();
+    accords.accorder(crate::pret_agent::cle("10.0.0.6", 22));
+    let autre = executeur(
+        &partagee,
+        Some((accords, crate::pret_agent::cle("127.0.0.1", serveur.port))),
+    );
+    assert_eq!(
+        autre("true".into(), None).await.unwrap_err(),
+        crate::pret_agent::REFUS
+    );
 }

@@ -1406,6 +1406,25 @@ async fn plusieurs_invites_masquees_sont_toutes_honorees() {
         .is_ok());
 }
 
+/// Le serveur choisit le nombre d'invites : au-delà de ce qu'un mot de passe
+/// justifie (lui et sa confirmation), Avash renonce plutôt que d'en semer
+/// autant de copies, qu'il ne peut pas effacer une fois remises à russh.
+#[tokio::test]
+async fn des_invites_masquees_en_nombre_ne_recoivent_pas_le_mot_de_passe() {
+    let port = spawn_test_sshd().await;
+    let _home = virtual_home();
+    let auth = avash::ssh::ClientAuth {
+        user: "pam-multiple".into(),
+        key_path: None,
+        password: Some(avash::secrets::Zeroizing::new("le-bon".into())),
+    };
+    let issue = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await;
+    let Err(e) = issue else {
+        panic!("quarante invites masquées ne doivent pas recevoir le mot de passe")
+    };
+    assert!(e.to_string().contains("invites"), "{e}");
+}
+
 /// Une invite EN CLAIR n'est pas un mot de passe (code à usage unique,
 /// question de sécurité). Y envoyer le mot de passe le livrerait à l'écran du
 /// serveur sans aboutir. On renonce en nommant ce qui était demandé.
@@ -1688,6 +1707,97 @@ async fn forget_host_key_ne_touche_pas_a_un_autre_hote_apres_un_commentaire() {
     let a = russh::keys::known_hosts::known_host_keys_path("hoteA", 22, &path).unwrap();
     assert_eq!(a.len(), 1, "hoteA toujours connu");
     let _ = std::fs::remove_file(&path);
+}
+
+/// Une ligne de `known_hosts` hachée comme l'écrit `HashKnownHosts yes` :
+/// sel, HMAC-SHA1 du nom, les deux en base64.
+fn ligne_hachee(nom: &str, cle: &russh::keys::PublicKey) -> String {
+    use hmac::{KeyInit as _, Mac as _};
+    let sel: [u8; 20] = rand::random();
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&sel).unwrap();
+    mac.update(nom.as_bytes());
+    format!(
+        "|1|{}|{} {}",
+        data_encoding::BASE64.encode(&sel),
+        data_encoding::BASE64.encode(&mac.finalize().into_bytes()),
+        cle.to_openssh().unwrap()
+    )
+}
+
+/// Se connecte à `localhost:port` après avoir posé `ligne` dans le
+/// `known_hosts` partagé, puis retire cette ligne et ce que la connexion a pu
+/// apprendre pour ce port, pour ne pas fausser un test qui reprendrait le port.
+async fn connecter_localhost_avec_ligne(
+    port: u16,
+    ligne: &str,
+) -> anyhow::Result<avash::ssh::AvashSession> {
+    let auth = test_auth();
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    avash::testutil::ajouter_ligne_known_hosts(&known_hosts, ligne).unwrap();
+    let issue = avash::ssh::AvashSession::connect("localhost", port, &auth).await;
+    let appris = format!("[localhost]:{port} ");
+    avash::testutil::retirer_lignes_known_hosts(&known_hosts, &[ligne, &appris]).unwrap();
+    issue
+}
+
+/// OpenSSH abaisse le nom d'hôte avant de chercher et d'écrire : une clé
+/// épinglée sous une autre casse vise le même hôte, et une autre clé présentée
+/// est un changement, pas un premier contact.
+#[tokio::test]
+async fn une_cle_epinglee_sous_une_autre_casse_est_verifiee() {
+    let port = spawn_test_sshd().await;
+    let leurre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let ligne = format!(
+        "[LocalHost]:{port} {}",
+        leurre.public_key().to_openssh().unwrap()
+    );
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
+    let e = issue
+        .err()
+        .expect("une autre clé que celle épinglée doit être refusée");
+    assert!(format!("{e:#}").contains("CLÉ D'HÔTE A CHANGÉ"), "{e:#}");
+}
+
+/// Une ligne à motif (`*.prod.exemple.fr`, distribuée par une équipe) épingle
+/// la clé de tous les hôtes qu'elle couvre, comme chez `ssh(1)`.
+#[tokio::test]
+async fn une_cle_epinglee_par_un_motif_est_verifiee() {
+    let port = spawn_test_sshd().await;
+    let leurre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let ligne = format!(
+        "[local*]:{port} {}",
+        leurre.public_key().to_openssh().unwrap()
+    );
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
+    let e = issue
+        .err()
+        .expect("une autre clé que celle du motif doit être refusée");
+    assert!(format!("{e:#}").contains("CLÉ D'HÔTE A CHANGÉ"), "{e:#}");
+}
+
+/// `HashKnownHosts yes` (défaut de Debian et d'Ubuntu) : une entrée hachée
+/// épingle la clé comme une entrée en clair, dans les deux sens.
+#[tokio::test]
+async fn une_entree_hachee_est_verifiee_dans_les_deux_sens() {
+    let port = spawn_test_sshd().await;
+    let leurre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let nom = format!("[localhost]:{port}");
+    let issue =
+        connecter_localhost_avec_ligne(port, &ligne_hachee(&nom, leurre.public_key())).await;
+    let e = issue
+        .err()
+        .expect("une clé changée face à une entrée hachée doit être refusée");
+    assert!(format!("{e:#}").contains("CLÉ D'HÔTE A CHANGÉ"), "{e:#}");
+
+    let session = connecter_localhost_avec_ligne(port, &ligne_hachee(&nom, CLE_HOTE.public_key()))
+        .await
+        .expect("la vraie clé, hachée, est reconnue");
+    assert_eq!(
+        session.securite().cle_hote,
+        Some(avash::ssh::EtatCleHote::Connue),
+        "reconnue, pas apprise une seconde fois"
+    );
+    session.disconnect().await.unwrap();
 }
 
 // ---------- Transferts : dossiers, reprise, bandes montantes, annulation, relais ----------
@@ -2781,40 +2891,39 @@ async fn la_deconnexion_ferme_la_session() {
     }
 }
 
-/// Un marqueur `@revoked` sur l'hôte dans `known_hosts` bloque la connexion
-/// avant toute clé, par la vraie lecture du fichier et pas seulement par la
-/// fonction pure (tue le mutant `marqueur_bloquant` remplacé par `None`).
-/// L'hôte visé est « localhost », résolu vers le serveur de test : les autres
-/// tests parlent à 127.0.0.1 et ne voient pas la ligne ; russh, lui, lit
-/// « @revoked » comme un hôte qui ne correspond à rien.
+/// Une clé marquée `@revoked` dans `known_hosts` est refusée, par la vraie
+/// lecture du fichier et pas seulement par la fonction pure. La ligne, hachée
+/// pour `[localhost]:port`, révoque la clé même du serveur de test : les autres
+/// tests ne la voient pas, et elle est retirée ensuite.
 #[tokio::test]
 async fn un_hote_marque_revoked_dans_known_hosts_est_refuse() {
-    std::sync::LazyLock::force(&HOME_POSE);
     let port = spawn_test_sshd().await;
-    let chemin = avash::ssh::chemin_known_hosts().unwrap();
-    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
-    let cle =
-        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let ligne = format!(
-        "@revoked localhost {}\n",
-        cle.public_key().to_openssh().unwrap()
+        "@revoked {}",
+        ligne_hachee(&format!("[localhost]:{port}"), CLE_HOTE.public_key())
     );
-    {
-        use std::io::Write as _;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&chemin)
-            .unwrap()
-            .write_all(ligne.as_bytes())
-            .unwrap();
-    }
-    let auth = test_auth();
-    let issue = avash::ssh::AvashSession::connect("localhost", port, &auth).await;
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
     let Err(e) = issue else {
-        panic!("un hôte révoqué a été accepté");
+        panic!("une clé révoquée a été acceptée");
     };
     assert!(format!("{e:#}").contains("@revoked"), "{e:#}");
+}
+
+/// Une autorité de certification à joker qui couvre l'hôte : Avash ne sait pas
+/// valider de certificat et refuse d'apprendre la clé ordinaire présentée.
+#[tokio::test]
+async fn un_hote_sous_autorite_de_certification_n_est_pas_appris() {
+    let port = spawn_test_sshd().await;
+    let autorite = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let ligne = format!(
+        "@cert-authority [local*]:{port} {}",
+        autorite.public_key().to_openssh().unwrap()
+    );
+    let issue = connecter_localhost_avec_ligne(port, &ligne).await;
+    let Err(e) = issue else {
+        panic!("un hôte couvert par une autorité a été appris");
+    };
+    assert!(format!("{e:#}").contains("@cert-authority"), "{e:#}");
 }
 
 /// Une redirection distante demandée sur le port 0 prend le port que le

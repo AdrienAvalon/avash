@@ -11,7 +11,7 @@ import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus,
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal } from "./prefs";
-import { filterHosts, relanceMotDePasse, isHostKeyChanged, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
+import { filterHosts, relanceMotDePasse, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirGenerationDoc } from "./journal-doc";
@@ -21,7 +21,7 @@ import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseCharg
 import { MENUS_CONTEXTUELS, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { type ManualTarget } from "./connexion-directe";
 import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers } from "./rdp";
-import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
+import { askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
 import { fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
 import { notify, notifyErreur } from "./notifications";
 import { openFolderMenu } from "./dossiers";
@@ -1001,18 +1001,23 @@ async function connectByAlias(s: Session, h: Host) {
           markClosed(s, clean);
           return;
         }
-        const ok = await askConfirm(`${clean}\n\n${t("cle-hote-oublier-question")}`);
-        if (!ok) {
-          markClosed(s, t("connexion-annulee-cle-changee"));
-          return;
-        }
+        // La question se pose dans une boîte NATIVE, qui montre l'hôte et
+        // l'empreinte présentée : la page peut la demander, pas y répondre,
+        // et seul l'accord donné là oublie l'ancienne clé (côté natif, pour
+        // l'hôte que le cœur a nommé).
+        term.write(`\x1b[33m${clean}\x1b[0m\r\n`);
+        let ok: boolean;
         try {
-          await invoke("known_hosts_forget", { addr: h.hostname ?? h.alias, port: h.port ?? null });
-          term.write(`\x1b[33m⚠️ ${t("cle-hote-oubliee-nouvelle-tentative")}\x1b[0m\r\n`);
+          ok = await invoke<boolean>("ssh_accord_cle_changee", { id, anglais: langue() === "en" });
         } catch (fe) {
           markClosed(s, tTexte("cle-hote-oubli-impossible", { e: String(fe) }));
           return;
         }
+        if (!ok) {
+          markClosed(s, t("connexion-annulee-cle-changee"));
+          return;
+        }
+        term.write(`\x1b[33m⚠️ ${t("cle-hote-oubliee-nouvelle-tentative")}\x1b[0m\r\n`);
         cleReapprise = true;
         continue; // réessayer : TOFU réapprend la nouvelle clé
       }
@@ -1098,7 +1103,9 @@ export async function openManualSession(cible: ManualTarget, alias?: string) {
     await connectManual(session, cible);
   } catch (e) {
     closeSession(id);
-    throw e;
+    // Le numéro de l'onglet accompagne l'échec : une clé d'hôte changée se
+    // tranche ensuite dans la boîte native retenue pour lui.
+    throw new EchecOuverture(e instanceof Error ? e.message : String(e), id);
   }
   // Retenue pour la proposer au prochain lancement : hôte, port, utilisateur,
   // rien de la cible qui porte le mot de passe. Seulement une fois la
@@ -1276,6 +1283,13 @@ let ptyListenError: string | null = null;
 void listen<{ message: string }>("trousseau-indisponible", (ev) => {
   notifyErreur(ev.payload.message);
 }).catch((e) => console.warn("Écoute du trousseau indisponible :", e));
+
+// Un accord « toujours » (sécurité RDP standard, VNC en clair) n'a pas pu
+// s'inscrire dans la fiche du bureau : la phrase, cause comprise, vient du
+// cœur (`signaler_si_non_inscrit`, rdp.rs).
+void listen<{ message: string }>("rdp-accord-non-inscrit", (ev) => {
+  notifyErreur(ev.payload.message);
+}).catch((e) => console.warn("Écoute des accords non inscrits :", e));
 
 // Windows : Avash lancé sur l'écran du poste puis repris par RDP, ou
 // l'inverse. Les arguments de WebView2 (composition logicielle contre les

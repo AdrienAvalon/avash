@@ -199,7 +199,8 @@ pub async fn executer(
             let e =
                 magnetoscope::Enregistreur::nouveau(chemin, &entete, args.plafond_enregistrement)?;
             eprintln!(
-                "enregistrement : {chemin} (plafond {} octets)",
+                "enregistrement : {} (0600, plafond {} octets)",
+                e.chemin.display(),
                 args.plafond_enregistrement
             );
             Some(e)
@@ -541,6 +542,16 @@ pub async fn executer(
                             }
                         }
                     }
+                    Some(Ok(Message::Binary(b))) if b.first() == Some(&19)
+                        && !partage_clip.load(std::sync::atomic::Ordering::Relaxed) =>
+                    {
+                        // Partage coupé : rien n'est annoncé au serveur, pas
+                        // même la liste des noms ; une offre en attente tombe.
+                        offre_en_attente = None;
+                        if let Some(refus) = refus_d_offre(false) {
+                            envoyer_json!(18u8, refus);
+                        }
+                    }
                     Some(Ok(Message::Binary(b))) if b.first() == Some(&19) => {
                         // OFFRIR : des fichiers du poste, déposés sur le bureau,
                         // à annoncer au distant ; il en demandera le contenu
@@ -648,6 +659,12 @@ pub async fn executer(
                 // presse-papiers soit prêt : ce sont les PDU reçus entre deux
                 // tics qui l'y ramènent. Passé le délai, l'erreur est dite.
                 if let Some((o, depuis)) = offre_en_attente.take() {
+                    // Partage coupé entre-temps : l'offre tombe sans partir.
+                    if let Some(refus) =
+                        refus_d_offre(partage_clip.load(std::sync::atomic::Ordering::Relaxed))
+                    {
+                        envoyer_json!(18u8, refus);
+                    } else {
                     let msgs = active
                         .get_svc_processor_mut::<CliprdrClient>()
                         .map(|c| c.initiate_file_copy(o.descripteurs()));
@@ -673,6 +690,7 @@ pub async fn executer(
                             18u8,
                             accuse_offre_echec("le canal du presse-papiers n'est pas ouvert")
                         ),
+                    }
                     }
                 }
                 // Annonce des capacités graphiques, à chaque ouverture du canal
@@ -933,12 +951,19 @@ pub async fn executer(
                             // à sa mire de connexion) attend la nouvelle image :
                             // voir `reactivation`.
                             let mut differees = Differees::default();
+                            // Hors du `select!` : ni l'interface ni le tic ne sont
+                            // servis pendant la réactivation. Elle a donc un délai,
+                            // comme la connexion : un serveur qui désactive puis se
+                            // tait ne fige pas l'onglet sans fin.
+                            let echeance = tokio::time::Instant::now() + DELAI_REACTIVATION;
                             // GNOME Remote Desktop, après une redirection, raccroche
                             // ici quand le canal graphique lui manque.
                             let (size, affichage_neuf) = loop {
                                 buf.clear();
                                 let ecrit = if seq.next_pdu_hint().is_some() {
-                                    let (action, trame) = framed.read_pdu().await.map_err(|e| reactivation(e.into()))?;
+                                    let (action, trame) = avant(echeance, framed.read_pdu())
+                                        .await?
+                                        .map_err(|e| reactivation(e.into()))?;
                                     if dessin_precoce(action, &trame) {
                                         differees.garder(action, &trame).map_err(reactivation)?;
                                         continue;
@@ -1009,6 +1034,25 @@ fn reactivation(e: anyhow::Error) -> anyhow::Error {
     erreur_de_session(&format!("{e:#} {e:?}"), e)
 }
 
+/// Délai d'une séquence de réactivation (après un changement de résolution),
+/// le même que celui de la connexion.
+const DELAI_REACTIVATION: Duration = Duration::from_secs(25);
+
+/// `f`, s'il aboutit avant `echeance` ; sinon l'erreur qui dit que le serveur
+/// n'a pas achevé la réactivation.
+async fn avant<T>(
+    echeance: tokio::time::Instant,
+    f: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    tokio::time::timeout_at(echeance, f).await.map_err(|_| {
+        anyhow::anyhow!(
+            "Le serveur n'a pas achevé la réactivation de l'affichage (changement de \
+             résolution) en {} s : la session est fermée.",
+            DELAI_REACTIVATION.as_secs()
+        )
+    })
+}
+
 /// Combien de temps une offre de fichiers attend que le canal du
 /// presse-papiers revienne à l'état prêt. Un échange de collage se termine en
 /// quelques PDU ; trois secondes couvrent un serveur lent sans faire croire à
@@ -1057,6 +1101,18 @@ fn presse_papiers_distant_a_change<T>(fichiers: &mut Option<T>, reception_en_cou
 /// L'accusé d'une offre qui n'a pas abouti, tel que le front l'attend.
 fn accuse_offre_echec(erreur: &str) -> serde_json::Value {
     serde_json::json!({ "sens": "offre", "fichiers": 0, "octets": 0, "erreurs": [erreur] })
+}
+
+/// L'accusé d'échec d'une offre de fichiers quand le partage du
+/// presse-papiers est coupé, ou `None` s'il est ouvert. Coupé, rien ne part
+/// au serveur, pas même la liste des noms (SECURITY.md : « ni annoncé ni
+/// réclamé »).
+fn refus_d_offre(partage: bool) -> Option<serde_json::Value> {
+    (!partage).then(|| {
+        accuse_offre_echec(
+            "le partage du presse-papiers est coupé : rien n'est offert au bureau distant",
+        )
+    })
 }
 
 /// L'annonce de capacités graphiques à écrire, s'il y en a une.
@@ -1215,6 +1271,19 @@ mod tests_presse_papiers_distant {
 mod tests_offre_en_attente {
     use super::*;
 
+    /// Partage du presse-papiers coupé : une offre de fichiers est refusée
+    /// avec un accusé, ouvert elle passe.
+    #[test]
+    fn une_offre_partage_coupe_n_annonce_rien() {
+        let refus = refus_d_offre(false).expect("partage coupé : refus");
+        assert_eq!(
+            (refus["sens"].as_str(), refus["fichiers"].as_u64()),
+            (Some("offre"), Some(0))
+        );
+        assert!(refus["erreurs"][0].as_str().unwrap().contains("coupé"));
+        assert!(refus_d_offre(true).is_none());
+    }
+
     /// Le refus « pas prêt » de la bibliothèque est reconnu, et lui seul.
     /// Une offre déposée dans la foulée d'une réception attend le canal au
     /// lieu d'échouer.
@@ -1369,5 +1438,35 @@ mod tests_session_standard {
         annoncer_session_standard(&mut sortie);
         assert_eq!(sortie, b"SECURITE_STANDARD\n");
         assert_eq!(LIGNE_SESSION_STANDARD, "SECURITE_STANDARD");
+    }
+}
+
+#[cfg(test)]
+mod tests_delai_reactivation {
+    use super::{avant, DELAI_REACTIVATION};
+    use std::time::Duration;
+
+    /// Un serveur qui désactive puis se tait : la lecture de la réactivation
+    /// rend une erreur à l'échéance, au lieu de figer l'onglet. L'échéance de
+    /// la session est celle de la connexion.
+    #[tokio::test]
+    async fn une_reactivation_muette_rend_une_erreur_dans_le_delai() {
+        assert_eq!(DELAI_REACTIVATION, Duration::from_secs(25));
+        let echeance = tokio::time::Instant::now() + Duration::from_millis(50);
+        let issue = tokio::time::timeout(
+            Duration::from_secs(5),
+            avant(echeance, std::future::pending::<std::io::Result<()>>()),
+        )
+        .await
+        .expect("l'échéance n'a pas été tenue");
+        let e = issue.expect_err("une attente sans fin");
+        assert!(e.to_string().contains("réactivation"), "{e}");
+        // Ce qui arrive à temps passe tel quel.
+        let rendu = avant(tokio::time::Instant::now() + DELAI_REACTIVATION, async {
+            7
+        })
+        .await
+        .unwrap();
+        assert_eq!(rendu, 7);
     }
 }

@@ -10,7 +10,7 @@ import { loadHosts, openSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
 import { snippetsClose, snippetsModal } from "./snippets";
 import { tunnelsClose, tunnelsOpen } from "./tunnels";
-import { t, tTexte } from "./i18n";
+import { langue, t, tTexte } from "./i18n";
 import { basculerJournalPour, journalActifPour } from "./prefs";
 import { majReperesJournal } from "./journal-commandes";
 import { rangerSeparateurs } from "./separateurs-menu";
@@ -231,6 +231,9 @@ $("edit-form").addEventListener("submit", async (e) => {
       proxyJump: val("e-jump") || null,
       tags: val("e-tags") || null,
       folder: ($("edit-form") as HTMLFormElement).dataset.folder ?? null,
+      // Si l'adresse change, le natif demande dans une boîte native, dans
+      // cette langue, si le mot de passe mémorisé doit suivre.
+      anglais: langue() === "en",
     });
     closeEditHost();
     await loadHosts();

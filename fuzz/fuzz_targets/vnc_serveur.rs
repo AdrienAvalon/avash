@@ -8,12 +8,34 @@
 //! Le serveur est scénarisé dans un tampon (`tokio::io::duplex`) : le client
 //! écrit dans le vide et lit ce que le fuzzer a produit. Le côté serveur est
 //! fermé aussitôt, ce qui termine les lectures « jusqu'à la fin du flux ».
+//!
+//! Le premier octet choisit le client, comme le processus RDP peut le monter :
+//! `0` sans TLS (le client ne choisit jamais VeNCrypt), `1` avec un monteur
+//! TLS « identité » (la négociation VeNCrypt, ses versions et ses sous-types
+//! sont lus, le flux restant en clair dans le tampon), `2` le même en refusant
+//! le clair (`refuser_clair`), `3` le même pour un serveur déjà épinglé
+//! (`exiger_tls`). Le reste est le flux du serveur.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
 use tokio::io::AsyncWriteExt as _;
-use vnc::{PixelFormat, VncConnector, VncEncoding, VncEvent};
+use vnc::{PixelFormat, TlsUpgrader, VncConnector, VncEncoding, VncEvent};
+
+/// « Passer sous TLS » sans rien changer au flux : la négociation VeNCrypt se
+/// joue jusqu'au bout sans pair TLS (voir `tests_hostiles.rs` du client).
+fn monteur_identite() -> TlsUpgrader<tokio::io::DuplexStream> {
+    Box::new(|flux| {
+        Box::pin(async move { Ok(flux) })
+            as std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<tokio::io::DuplexStream, vnc::VncError>>
+                        + Send
+                        + Sync,
+                >,
+            >
+    })
+}
 
 fn moteur() -> &'static tokio::runtime::Runtime {
     static M: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -26,15 +48,28 @@ fn moteur() -> &'static tokio::runtime::Runtime {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let script = data.to_vec();
+    let Some((&choix, script)) = data.split_first() else {
+        return;
+    };
+    let script = script.to_vec();
     moteur().block_on(async move {
         let (client, mut serveur) = tokio::io::duplex(1 << 20);
         // Le script tient dans le tampon (max_len de fuzz.sh) : l'écriture
         // n'attend personne, puis le serveur raccroche.
         let _ = serveur.write_all(&script).await;
         drop(serveur);
-        let connexion = VncConnector::new(client)
-            .set_auth_method(async { Ok("secret".to_owned()) })
+        let mut connecteur =
+            VncConnector::new(client).set_auth_method(async { Ok("secret".to_owned()) });
+        if choix % 4 != 0 {
+            connecteur = connecteur.set_tls_upgrader(monteur_identite());
+        }
+        if choix % 4 == 2 {
+            connecteur = connecteur.refuser_clair(true);
+        }
+        if choix % 4 == 3 {
+            connecteur = connecteur.exiger_tls(Some("vnc:essai.invalid:5900".to_owned()));
+        }
+        let connexion = connecteur
             .add_encoding(VncEncoding::Zrle)
             .add_encoding(VncEncoding::CopyRect)
             .add_encoding(VncEncoding::Raw)

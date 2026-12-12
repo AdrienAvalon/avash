@@ -207,7 +207,9 @@ fn remap_rdp(
 ) -> Result<()> {
     let mut changed = false;
     for h in &mut hosts {
-        if let Some(nf) = f(&h.folder) {
+        // Comparé sous sa forme normalisée : un dossier saisi `prod / web`
+        // (import, édition à la main) est le dossier `prod/web`.
+        if let Some(nf) = f(&normalize(&h.folder)) {
             h.folder = nf;
             changed = true;
         }
@@ -249,21 +251,39 @@ pub fn rename_core(
         remap(f, &from, &to).is_some()
     }))?;
     if let Some(content) = read_optional(ssh)? {
-        let multiples = alias_a_alias_multiples(&content);
-        let mut recales = Vec::new();
-        for host in crate::parse_config_str(&content) {
-            if let Some(nf) = remap(&host.folder, &from, &to) {
-                if crate::set_host_folder_at(ssh, &host.alias, &nf).is_err()
-                    && !multiples.contains(&host.alias)
-                {
-                    recales.push(host.alias.clone());
-                }
-            }
-        }
-        signaler_les_recales(&recales, "déplacés")?;
+        // Tous les hôtes du dossier en UNE réécriture atomique : un échec ne
+        // laisse pas le dossier à moitié remappé.
+        let changements: Vec<(String, String)> = crate::parse_config_str(&content)
+            .into_iter()
+            .filter_map(|h| remap(&h.folder, &from, &to).map(|nf| (h.alias, nf)))
+            .collect();
+        recaler(ssh, &content, &changements, "déplacés")?;
     }
     remap_rdp(rdp, hosts_rdp, |f| remap(f, &from, &to))?;
     rename_in(reg, &from, &to)
+}
+
+/// Applique `changements` à `~/.ssh/config` en une écriture, puis signale les
+/// hôtes introuvables, hors blocs à alias multiples (ignorés exprès).
+fn recaler(ssh: &Path, content: &str, changements: &[(String, String)], quoi: &str) -> Result<()> {
+    if changements.is_empty() {
+        return Ok(());
+    }
+    let multiples = alias_a_alias_multiples(content);
+    let manquants = crate::ranger_hotes_at(ssh, changements).map_err(|e| {
+        let alias: Vec<&str> = changements.iter().map(|(a, _)| a.as_str()).collect();
+        anyhow::anyhow!(
+            "{} hôte(s) n'ont pas pu être {quoi} : {}. Vérifiez que ~/.ssh/config est \
+             accessible en écriture ({e:#}).",
+            alias.len(),
+            alias.join(", ")
+        )
+    })?;
+    let recales: Vec<String> = manquants
+        .into_iter()
+        .filter(|a| !multiples.contains(a))
+        .collect();
+    signaler_les_recales(&recales, quoi)
 }
 
 /// Alias déclarés dans un bloc `Host a b c` (plusieurs noms sur une ligne).
@@ -362,17 +382,12 @@ pub fn delete_core(ssh: &Path, rdp: &Path, reg: &Path, path: &str) -> Result<Vec
     // resterait sinon dans `prod` alors que l'opération annonce le succès.
     signaler_les_hotes_inclus(&hotes_inclus_affectes(ssh, |f| is_under(f, &norm)))?;
     if let Some(content) = read_optional(ssh)? {
-        let multiples = alias_a_alias_multiples(&content);
-        let mut recales = Vec::new();
-        for host in crate::parse_config_str(&content) {
-            if is_under(&host.folder, &norm)
-                && crate::set_host_folder_at(ssh, &host.alias, "").is_err()
-                && !multiples.contains(&host.alias)
-            {
-                recales.push(host.alias.clone());
-            }
-        }
-        signaler_les_recales(&recales, "ramenés à la racine")?;
+        let changements: Vec<(String, String)> = crate::parse_config_str(&content)
+            .into_iter()
+            .filter(|h| is_under(&h.folder, &norm))
+            .map(|h| (h.alias, String::new()))
+            .collect();
+        recaler(ssh, &content, &changements, "ramenés à la racine")?;
     }
     remap_rdp(rdp, hosts_rdp, |f| is_under(f, &norm).then(String::new))?;
     remove_in(reg, &norm)
@@ -801,6 +816,50 @@ mod tests {
             ssh_avant,
             "~/.ssh/config ne doit pas avoir bougé : la sonde est faite avant écriture"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un dossier écrit à la main (`#Folder: prod / web`) ou importé avec des
+    /// espaces se renomme et se supprime comme les autres : la comparaison
+    /// porte sur la forme normalisée.
+    #[test]
+    fn delete_core_ramene_a_la_racine_un_hote_au_dossier_non_normalise() {
+        let d = scratch();
+        let (ssh, rdp, reg) = (d.join("config"), d.join("rdp.yaml"), d.join("folders.yaml"));
+        std::fs::write(
+            &ssh,
+            "Host a\n    HostName 1\n    #Folder: prod / web\n\nHost b\n    HostName 2\n    #Folder: /prod/web/\n",
+        )
+        .unwrap();
+        let mut r = crate::rdphost::RdpHost::new("AD", "10.0.0.1", 3389, "u", 0, 0);
+        r.folder = "prod / web".into();
+        crate::rdphost::save_hosts_to(&rdp, &[r]).unwrap();
+        delete_core(&ssh, &rdp, &reg, "prod / web").unwrap();
+        let hosts = crate::parse_config_str(&std::fs::read_to_string(&ssh).unwrap());
+        assert!(hosts.iter().all(|h| h.folder.is_empty()), "{hosts:?}");
+        assert_eq!(crate::rdphost::load_hosts_from(&rdp).unwrap()[0].folder, "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Renommer un dossier de plusieurs hôtes réécrit `~/.ssh/config` une
+    /// seule fois : tous les hôtes passent, ou aucun.
+    #[test]
+    fn rename_core_remappe_tous_les_hotes_en_une_ecriture() {
+        let d = scratch();
+        let (ssh, rdp, reg) = (d.join("config"), d.join("rdp.yaml"), d.join("folders.yaml"));
+        let mut conf = String::new();
+        for i in 0..50 {
+            use std::fmt::Write as _;
+            let _ = write!(
+                conf,
+                "Host h{i}\n    HostName 10.0.0.{i}\n    #Folder: prod\n\n"
+            );
+        }
+        std::fs::write(&ssh, &conf).unwrap();
+        rename_core(&ssh, &rdp, &reg, "prod", "production").unwrap();
+        let hosts = crate::parse_config_str(&std::fs::read_to_string(&ssh).unwrap());
+        assert_eq!(hosts.len(), 50);
+        assert!(hosts.iter().all(|h| h.folder == "production"), "{hosts:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

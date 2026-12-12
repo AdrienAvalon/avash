@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions de la fenêtre principale d'Avash. Sans ce fichier, Tauri v2 n'accorde AUCUNE permission à la webview : les commandes personnalisées passent, mais les API du cœur, dont listen() sur les événements, échouent en silence, et le terminal reste muet. Réduites à l'usage réel du front : core:default est détaillé sans core:webview:default (qui accorde allow-internal-toggle-devtools), ni menu, ni barre d'état, ni image ; dialog et process n'accordent que ce que le front importe (pas d'allow-save : le diagnostic ouvre sa boîte côté natif). Garde : scripts/tests/permissions-utilisees-par-le-front.sh.",
+  "description": "Permissions de la fenêtre principale d'Avash. Sans ce fichier, Tauri v2 n'accorde AUCUNE permission à la webview : les commandes personnalisées passent, mais les API du cœur, dont listen() sur les événements, échouent en silence, et le terminal reste muet. Réduites à l'usage réel du front : core:default est détaillé sans core:webview:default (qui accorde allow-internal-toggle-devtools), ni menu, ni barre d'état, ni image ; dialog n'accorde rien à la page (les boîtes de sélection de l'import, des envois et du diagnostic s'ouvrent côté natif) et process que ce que le front importe. Garde : scripts/tests/permissions-utilisees-par-le-front.sh.",
   "windows": [
     "main"
   ],
@@ -21,7 +21,6 @@
     "core:window:allow-start-resize-dragging",
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen",
-    "dialog:allow-open",
     "updater:default",
     "process:allow-restart",
     "clipboard-manager:allow-read-text",

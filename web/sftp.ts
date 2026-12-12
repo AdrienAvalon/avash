@@ -5,8 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { messageSftp } from "./erreurs-connexion";
 import { ic, fileIconName } from "./icons";
-import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, shellQuote, validFileName, type SftpEntry } from "./filters";
-import { $, type Session, state, ciblesDeCopie } from "./etat";
+import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, commandeCd, validFileName, type SftpEntry } from "./filters";
+import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
 import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
@@ -546,6 +546,11 @@ $("sftp-copier-form").addEventListener("submit", (e) => {
   const libelle = cible.tab.querySelector(".label")?.textContent ?? String(idCible);
   sftpFermerCopie();
   ajouterTransfert("copie", `${visee.entry.name} → ${libelle}`, cible, async (transfert) => {
+    // Le prêt de l'agent du poste à l'hôte source s'accorde dans une boîte
+    // native : sans cet accord, le natif refuse la copie directe.
+    if (direct && !(await invoke<boolean>("ssh_accord_pret_agent", { id: s.id, anglais: langue() === "en" }))) {
+      throw new Error(t("sftp-pret-agent-refuse"));
+    }
     await invoke<string>("sftp_copier_vers", { id: s.id, transfert, remote, isDir: visee.entry.is_dir, idCible, remoteDirCible: dossier, direct });
     return direct ? t("sftp-copie-directe-faite") : tTexte("sftp-copie-faite", { cible: libelle });
   }, direct);
@@ -655,7 +660,12 @@ $("sftp-context").addEventListener("click", (e) => {
   else if (act === "copy-to" && entry) sftpOuvrirCopie(entry, path);
   else if (act === "cd") {
     const target = entry?.is_dir ? full : path;
-    s.ecrire(`cd ${shellQuote(target)}\r`);
+    const ligne = commandeCd(target, osByHost.get(s.alias)?.id === "windows");
+    if (ligne === null) {
+      sftpStatus(t("sftp-cd-refuse"), "err");
+      return;
+    }
+    s.ecrire(ligne);
     s.term.focus();
   } else if (act === "copy") {
     // Le rejet de writeText (WebKitGTK : permission, contexte) se signale,

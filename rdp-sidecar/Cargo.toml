@@ -32,14 +32,15 @@ harness = false
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ironrdp = { version = "0.17", default-features = false, features = ["connector", "session", "graphics", "input", "svc", "dvc", "displaycontrol", "cliprdr", "rdpsnd", "rdpdr", "pdu", "core"] }
 ironrdp-tokio = { version = "0.10", features = ["reqwest"] }
-ironrdp-tls = { version = "0.3", features = ["rustls"] }
 # Chemin TLS hérité (`--tls-herite`, voir tls_herite.rs) : la pile du système
 # pour les serveurs sans suite moderne (suites TLS anciennes seulement, comme Windows Server 2012 R2).
 # Sous Linux, `vendored` embarque OpenSSL : l'AppImage et le Flatpak ne
 # dépendent d'aucune libssl du poste.
 tokio-native-tls = "0.3"
 native-tls = { version = "0.2", features = ["vendored"] }
-# VeNCrypt (VNC sous TLS) : le même rustls qu'ironrdp-tls, même fournisseur.
+# TLS du RDP et de VeNCrypt (tls_epingle.rs) : rustls monté ici, pour que la
+# signature de la poignée de main soit vérifiée ; `ironrdp-tls` ne la vérifie
+# pas dans son mode sans autorité, et n'est donc pas une dépendance.
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tokio = { version = "1", features = ["full"] }
 # Sondes de vie TCP et délai d'acquittement de la socket du bureau : la
@@ -132,6 +133,10 @@ vnc-rs = { path = "vendor/vnc-rs" }
 # (dechunkify) : sans borne, un serveur hostile ferait grossir le tampon
 # jusqu'à l'OOM du sidecar. Voir vendor/README.md.
 ironrdp-svc = { path = "vendor/ironrdp-svc" }
+# Porté pour borner le réassemblage d'un message de canal dynamique
+# (DATA_FIRST) : sans borne, son champ Length ferait grossir le tampon jusqu'à
+# 4 Gio par canal. Voir vendor/README.md.
+ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
 
 [target.'cfg(windows)'.dependencies]
 # Espace libre du volume partagé (redirection de lecteur).
