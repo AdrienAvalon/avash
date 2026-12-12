@@ -7,6 +7,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.22.0] - 2026-12-12
+
+Cette version corrige les défauts trouvés par une revue complète du code,
+dont trois de sécurité graves : la poignée de main TLS du RDP, la lecture de
+`known_hosts` haché et l'action « Aller ici dans le terminal » du panneau
+SFTP. Mise à jour recommandée.
+
 ### Modifié
 
 - **Journal des sessions : plus de boîte de phrase de passe au premier
@@ -15,30 +22,157 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   demander. La première session enregistrée signale par un avis qu'elle est
   sous clé éphémère, et la phrase se définit dans Paramètres › Journal des
   sessions. Une phrase déjà définie reste demandée au lancement.
+- **Les consentements qui exposent un secret se donnent dans une boîte du
+  système** : oublier une clé d'hôte SSH changée (l'empreinte présentée y
+  figure), laisser un mot de passe mémorisé suivre une fiche vers une autre
+  adresse, prêter l'agent SSH pour une copie directe. Une seule boîte de
+  consentement à la fois, avec un répit croissant après un refus.
+- **Les confirmations attendent leur tour** au lieu de se remplacer ; un lien
+  OSC 8 dont le texte n'est pas l'adresse demande confirmation ; une mise à
+  jour reportée se redemande au lancement ; Échap pendant une connexion
+  directe l'annule.
+- **SFTP : les fichiers partiels se nomment `nom.avash-part`** ; un
+  téléchargement interrompu avec une version précédente repart de zéro. Une
+  copie de dossier d'hôte à hôte dit les entrées qu'elle a écartées.
+- **Conservation du journal des commandes : jamais sous trente jours**, et la
+  raccourcir demande confirmation, dans les Paramètres comme dans la fenêtre
+  du journal.
+- **Accessibilité** : la barre d'onglets suit le motif des onglets ARIA, la
+  fin d'une session et sa cause sont annoncées hors du terminal, le panneau
+  SFTP annonce ses résultats, et un réglage « Prise en charge des lecteurs
+  d'écran dans les terminaux » expose leur texte (coupé par défaut).
+- **Bureau distant** : le canal graphique n'annonce plus la version 10.3 ; un
+  seul canal graphique vit à la fois.
+- **Publication** : seuls les tags de version finale publient ; les paquets
+  `.deb` et `.rpm`, mis à jour par leur gestionnaire, ne sont plus signés
+  pour la mise à jour intégrée ; l'archive de mise à jour macOS porte sa
+  version dans son nom. `CONTRIBUTING.md` permet de construire depuis un
+  clone neuf.
+
+### Corrigé
+
+- **SSH** : une apostrophe ou un guillemet écrit dans `~/.ssh/config` ne fait
+  plus rejeter tout le fichier par `ssh` ; les directives placées avant le
+  premier `Host` ou après un `Include` s'appliquent comme chez OpenSSH ;
+  ranger un hôte ne réécrit plus les fins de ligne du reste du fichier ; un
+  dossier écrit à la main avec des espaces se renomme et se supprime.
+- **SSH** : déployer une clé sur un serveur dont `authorized_keys` ne finit
+  pas par un saut de ligne ne la colle plus à la précédente ; un tunnel local
+  ou SOCKS ne s'arrête plus sur une erreur passagère et borne ses connexions ;
+  la sonde de santé essaie toutes les adresses d'un nom ; fermer une console
+  série libère le port même si l'équipement ne lit plus.
+- **Import** : un alias qui ne diffère d'un existant que par la casse est
+  renommé ; hors Windows, les sessions MobaXterm mal décodées sont ignorées ;
+  un tube nommé ne bloque plus l'import. Sous Windows, la migration des
+  données hors du profil itinérant aboutit entre deux volumes.
+- **SFTP** : un dossier interrompu reprend dans le même dossier ; un nom
+  contenant `\` ne fait plus échouer tout un dossier ; un fichier dont le
+  serveur n'annonce pas la taille se copie entier ; des tailles aberrantes ne
+  font plus déborder les calculs ; les noms distants piégés s'affichent
+  neutralisés ; le nombre d'éléments s'accorde ; une adresse IPv6 passe à scp
+  entre crochets.
+- **Bureau distant** : un PDU de redirection court ne fait plus paniquer la
+  session ; le codec progressif et le canal graphique ne bouclent plus ni ne
+  dessinent de travers sur un flux malformé ; une réactivation muette du
+  serveur ferme la session au bout de 25 s ; une taille de fichier que le
+  serveur ne donne pas se dit « taille inconnue » ; fermer un bureau laisse au
+  processus une seconde pour retirer ses fichiers temporaires.
+- **VNC** : une touche relâchée après son modificateur est relâchée côté
+  serveur ; une panique du décodeur ou un flux zlib tronqué arrivent en
+  erreur ; une bannière qui n'est pas du RFB est refusée comme telle.
+- **Journal des sessions** : sans OSC 133, une première ligne de sortie qui
+  finit par le nom de la commande ne disparaît plus ; renouveler la clé sous
+  phrase de passe est durable ; sous Windows, le jeu de clés tient au-delà de
+  douze clés ; un disque qui ne répond plus ne fige plus les terminaux ; le
+  masquage d'une longue ligne de JSON est linéaire ; une commande validée
+  avant le retour de l'écho de la précédente garde son code de retour (#40,
+  ligne tapée).
+- **Interface** : renommer un bureau garde ses accords « sans NLA » et « TLS
+  hérité » ; supprimer la définition d'un tunnel pendant son ouverture ne
+  laisse plus de tunnel orphelin ; en vue partagée, le volet qui a le clavier
+  est l'onglet actif pour toutes les actions ; le mot de passe d'un bureau
+  n'est mémorisé qu'une fois accepté ; les frappes pendant la connexion d'un
+  terminal ne partent plus ; un snippet garde `{{.Names}}` tel quel ; les
+  avis restent tant qu'on les survole ; pluriels accordés selon la langue.
+- **Import PuTTY par le registre Windows** : une session dont l'hôte, le
+  compte ou la clé n'a pas pu être décodé est ignorée, au lieu d'être écrite
+  avec des caractères de remplacement.
+- **Journal sous PowerShell** : l'écho d'une commande repeinte à chaque
+  frappe est retiré de la procédure.
+- **Porte et CI** : `check.sh` ne dit plus « Tout est vert » quand des
+  contrôles ont été sautés faute d'outil ; les gardes tournent en CI ; clippy
+  bloque sous Windows et macOS ; des scénarios bout en bout qui ne pouvaient
+  pas conclure se disent sautés ; la suppression du profil WebView2 et du bac
+  à sable de la suite ne fait plus échouer une passe verte (#70).
 
 ### Sécurité
 
+- **RDP : la poignée de main TLS prouve que le serveur possède la clé de son
+  certificat.** Sur le chemin TLS par défaut, la signature de la poignée de
+  main n'était pas vérifiée : quelqu'un placé sur le réseau pouvait présenter
+  le certificat d'un serveur déjà connu sans en avoir la clé, l'épinglage le
+  reconnaissait, et la session passait par lui (écran, frappes,
+  presse-papiers, lecteur partagé ; mot de passe compris sur un bureau sans
+  NLA). La signature est vérifiée avant l'épinglage, en RDP comme en VNC sous
+  TLS ; une signature fausse refuse la connexion. `SSLKEYLOGFILE` n'est plus
+  honorée par les binaires publiés.
+- **SSH : `known_hosts` se lit comme OpenSSH le lit** : lignes hachées
+  (`HashKnownHosts yes`, défaut de Debian et d'Ubuntu), motifs, négation,
+  casse indifférente, fichier commun `/etc/ssh/ssh_known_hosts`. Un hôte
+  épinglé par l'un de ces moyens passait pour un premier contact, et la clé
+  présentée, quelle qu'elle soit, était apprise. `@revoked` et
+  `@cert-authority` sont honorés jokers compris.
 - **SFTP : « Aller ici dans le terminal » ne tape plus un nom de dossier
-  piégé.** L'action tapait `cd` suivi du chemin dans le terminal. Un dossier
-  dont le nom porte un caractère de contrôle (Ctrl+C, retour chariot), créé
-  par un autre utilisateur du serveur, faisait exécuter la suite du nom comme
-  une commande. Un tel chemin n'est plus tapé, et le panneau le signale ;
-  vers un hôte Windows, un chemin à métacaractère du shell est refusé de
-  même.
-- **RDP : la poignée de main TLS prouve désormais que le serveur possède la
-  clé de son certificat.** Sur le chemin TLS par défaut, la signature de la
-  poignée de main n'était pas vérifiée. Quelqu'un placé sur le réseau pouvait
-  présenter le certificat d'un serveur déjà connu sans en avoir la clé :
-  l'épinglage le reconnaissait, et la session passait par lui (écran,
-  frappes, presse-papiers, lecteur partagé ; mot de passe compris sur un
-  bureau sans NLA). La signature est maintenant vérifiée avant l'épinglage,
-  comme elle l'était déjà en VNC sous TLS ; une signature fausse refuse la
-  connexion. Le chemin TLS hérité n'était pas concerné. Mise à jour
-  recommandée à tous ceux qui ouvrent des bureaux RDP.
-- **RDP : la variable `SSLKEYLOGFILE` n'est plus honorée par les binaires
-  publiés.** Posée dans l'environnement, elle faisait écrire les secrets des
-  sessions TLS dans un fichier. Seul un binaire de développement l'honore
-  encore, pour le diagnostic.
+  piégé.** Un dossier dont le nom porte un caractère de contrôle, créé par un
+  autre utilisateur du serveur, faisait exécuter la suite du nom comme une
+  commande.
+- **SSH : un hôte derrière un `ProxyCommand` est refusé** au lieu d'être joint
+  en direct par une autre route ; `avash run` et la sonde de santé suivent
+  `ProxyJump`.
+- **SFTP : la copie directe d'un hôte à l'autre ne passe plus le chemin
+  d'arrivée au shell de l'hôte cible** (scp historique) ; deux téléchargements
+  de même nom ne se mélangent plus ; un téléchargement ne remplace plus un
+  fichier présent ; sous macOS, deux noms qui ne diffèrent que par la casse ne
+  s'écrasent plus ; les cartes de reprise d'un envoi ne sont plus écrites
+  dans le dossier envoyé.
+- **Interface : la page ne peut plus décider seule d'un consentement de
+  sécurité.** Un mot de passe mémorisé ou un dossier partagé ne suit plus une
+  fiche repointée vers un autre serveur ; la page ne peut plus effacer une
+  ligne de `known_hosts`, naviguer hors de l'application, ni ouvrir la boîte
+  de sélection de fichiers elle-même ; sous Windows, le binaire publié ignore
+  `TAURI_WEBVIEW_AUTOMATION`.
+- **Mise à jour intégrée : pas de retour en arrière.** Une version annoncée
+  que les signatures du manifeste ne portent pas est refusée.
+- **Lecteur partagé RDP confiné** : tout accès passe par le descripteur du
+  dossier partagé ; un renommage de dossier parent ne fait plus sortir une
+  poignée de la racine.
+- **Entrées du serveur bornées** : canaux graphiques, réassemblage des canaux
+  dynamiques (16 Mio), mises à jour fragmentées, file du lecteur partagé,
+  codages VNC non annoncés, tailles et indices des décodeurs. Une coupure
+  pendant NLA n'est plus présentée comme des identifiants acceptés ; une
+  ligne illisible de `rdp_known_hosts` refuse la connexion ; un texte du
+  serveur ne peut plus déclencher une question de repli.
+- **Journal des sessions** : une commande tapée avec une espace en tête ne
+  ressort plus nulle part, OSC 133 ou non ; une sortie distante ne peut plus
+  faire allouer des centaines de mégaoctets à la génération d'un document ; un
+  lot à longueur démesurée est refusé avant lecture ; `keys.avk` est conservé
+  tant que le trousseau n'a pas tenu le jeu trente jours. Masquage étendu
+  (affectations imbriquées, jetons connus, `X-Vault-Token:`, outils
+  `mariadb-*`, noms en `.exe`).
+- **Front** : une question de sécurité arrivée par le réseau ne remplace plus
+  la question affichée sous le clic ; un collage de plusieurs lignes est
+  montré avant d'être envoyé ; les mots de passe ne restent plus dans les
+  champs cachés ; l'aperçu de l'import est construit en texte.
+- **SSH** : un marqueur interne ne se reconstitue plus par imbrication dans une
+  invite du serveur ; le mot de passe n'est plus envoyé à plus de deux invites
+  masquées ; une clé ne peut plus être créée sous le nom d'un fichier
+  qu'OpenSSH lit dans `~/.ssh`.
+- **Chaîne de publication** : `signer` et `publier` refusent tout fichier dont
+  l'empreinte ne correspond pas à celle transmise par le job qui l'a produit ;
+  le job qui publie n'exécute plus d'outil tiers ; un tag hors de `main` ou en
+  désaccord avec les versions déclarées est refusé ; une lecture en échec des
+  alertes d'analyse de code arrête la publication ; compilateurs en version
+  exacte.
 
 ## [0.21.3] - 2026-12-11
 
@@ -211,7 +345,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.21.3...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.22.0
 [0.21.3]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.3
 [0.21.2]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.2
 [0.21.1]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.1
