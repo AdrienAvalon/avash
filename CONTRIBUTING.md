@@ -31,7 +31,10 @@ et proposer des changements, ainsi que les règles du dépôt.
   (compilateur C, `pkg-config`, `dbus`, `webkit2gtk-4.1`, `gtk3`,
   `libayatana-appindicator`, `librsvg`, `patchelf`, PyYAML, `puttygen`).
   PyYAML sert aux gardes qui lisent les workflows (`scripts/gardes.sh`), et
-  `puttygen` aux tests de conversion des clés `.ppk`.
+  `puttygen` aux tests de conversion des clés `.ppk`. L'outil `reuse`
+  (`pip install --require-hashes -r scripts/reuse-requirements.txt`, dans un
+  environnement virtuel) vérifie que chaque fichier déclare sa licence : un
+  fichier tiers ajouté au dépôt reçoit son annotation dans `REUSE.toml`.
 - **Windows** : Rust avec la chaîne MSVC (outils de génération de Visual
   Studio, charge « Développement Desktop en C++ »), Node.js 22, et WebView2
   (présent d'origine sur Windows 10 à jour et Windows 11). La porte `check.sh`

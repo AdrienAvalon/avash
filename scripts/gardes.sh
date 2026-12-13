@@ -141,6 +141,13 @@ gardes_autres() {
   run "licences : avis des dépendances à jour" "$ROOT" ./scripts/tests/avis-licences-a-jour.sh
   # Chaque commit d'une pull request porte la signature DCO de son auteur.
   run "DCO : signature des commits vérifiée" "$ROOT" ./scripts/tests/verifier-dco.sh
+  # Chaque fichier du dépôt déclare sa licence et ses droits (REUSE.toml,
+  # textes dans LICENSES/), comme l'exige la spécification REUSE.
+  if command -v reuse >/dev/null 2>&1; then
+    run "licences : dépôt conforme à REUSE" "$ROOT" reuse lint --quiet
+  else
+    saute "licences : dépôt conforme à REUSE" "reuse absent : pip install --require-hashes -r scripts/reuse-requirements.txt"
+  fi
   run_yaml "CI : main jamais annulée, groupes Dependabot" "$ROOT" ./scripts/tests/ci-main-et-groupes-dependabot.sh
   # Un profil abîmé par l'arrêt de l'application ne doit pas faire refuser
   # toute la fusion de la couverture.

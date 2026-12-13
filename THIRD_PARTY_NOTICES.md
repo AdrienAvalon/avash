@@ -6,7 +6,9 @@ fichier les recense et renvoie à leurs textes. Les avis de licence de toutes
 les dépendances livrées (crates.io et npm, ainsi que les composants
 ci-dessous) sont réunis dans [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES),
 généré par `scripts/avis-licences.py` et installé avec chaque binaire et
-chaque paquet.
+chaque paquet. La licence de chaque fichier du dépôt est aussi déclarée, au
+format [REUSE](https://reuse.software), dans [REUSE.toml](REUSE.toml), avec
+les textes des licences dans [LICENSES/](LICENSES).
 
 | Composant | Emplacement | Licence | Textes et attributions |
 |---|---|---|---|

@@ -248,11 +248,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-yaml
+          # reuse dans son propre environnement, versions et empreintes
+          # figées ; seul son exécutable rejoint le PATH, pas son python3.
+          python3 -m venv "$RUNNER_TEMP/reuse"
+          "$RUNNER_TEMP/reuse/bin/pip" install --require-hashes --no-deps -r scripts/reuse-requirements.txt
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
           curl -fsSL -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "$GITLEAKS_SHA256  $archive" | sha256sum -c --strict -
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$archive" -C "$RUNNER_TEMP/bin" gitleaks
+          ln -s "$RUNNER_TEMP/reuse/bin/reuse" "$RUNNER_TEMP/bin/reuse"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # Les avis de licence se lisent dans les paquets du front et du registre.
       - name: Dépendances lues par les gardes
