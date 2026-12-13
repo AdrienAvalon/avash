@@ -5,8 +5,8 @@
 # l'application Tauri et l'outil en ligne de commande. Le processus RDP est
 # installé à côté de l'application, là où elle le cherche (/usr/bin).
 # Régénérer .SRCINFO après toute modification : makepkg --printsrcinfo > .SRCINFO
-# pkgver et sha256sums se posent à la publication (RELEASE.md, section 8) :
-# d'ici là, l'empreinte nulle fait échouer la vérification de l'archive.
+# pkgver et sha256sums décrivent la dernière version publiée, et se portent
+# à la suivante une fois celle-ci publiée (RELEASE.md, section 8).
 
 pkgname=avash
 pkgver=0.22.0

@@ -200,7 +200,9 @@ télécharge, l'installe après accord et redémarre :
 1. Porter le numéro de version dans les quatre endroits qui le déclarent :
    `Cargo.toml` (espace de travail, dont les deux crates membres héritent par
    `version.workspace = true`), `rdp-sidecar/Cargo.toml` (hors espace de travail),
-   `tauri.conf.json` et `web/package.json`. Le `VERSION` du workflow Release se
+   `tauri.conf.json` et `web/package.json` (avec les deux champs `version` de
+   tête de `web/package-lock.json`, que `npm install` remet d'accord). Le
+   `VERSION` du workflow Release se
    dérive tout seul du tag (`${GITHUB_REF_NAME#v}`) : rien à y toucher.
    Ajouter aussi l'entrée `<release version="X.Y.Z" date="AAAA-MM-JJ">` en tête
    du bloc `<releases>` de `packaging/dev.avash.app.metainfo.xml` : l'AUR et
@@ -345,12 +347,10 @@ le dépôt `ssh://aur@aur.archlinux.org/avash.git` où l'on pousse `PKGBUILD` et
 `.SRCINFO` sur `master`. Les utilisateurs installent par un assistant AUR
 (`avash` est le nom du paquet). La première poussée crée le paquet.
 
-Tant qu'un canal n'a pas reçu sa version, ses fichiers (`PKGBUILD` et
-`.SRCINFO`, cask Homebrew, manifeste Flathub) portent le numéro de la
-prochaine version et des empreintes nulles (`0000…`) : un paquet construit
-avant la publication échoue à la vérification au lieu de prendre une archive
-quelconque. Les commandes de
-cette section posent les vraies valeurs.
+Entre deux versions, ces fichiers (`PKGBUILD` et `.SRCINFO`, cask Homebrew,
+manifeste Flathub) décrivent la dernière version publiée, avec ses vraies
+empreintes : la montée de version ne les touche pas, et les commandes de
+cette section les portent à la nouvelle version une fois celle-ci publiée.
 
 ### Homebrew (macOS)
 
