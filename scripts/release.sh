@@ -35,6 +35,10 @@ step "Validation complète (check.sh --strict)"
 
 # 1.5) Sidecar RDP (projet séparé, hors workspace) : construit et déposé sous
 #      le nom attendu par Tauri (externalBin) pour être embarqué à côté de l'exe.
+# Compilation répétable : la date qu'OpenSSL inscrit dans le processus RDP est
+# celle du commit, comme dans le workflow de publication (RELEASE.md).
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct)}"
+
 step "Build du sidecar RDP (avash-rdp)"
 TRIPLE="$(rustc -vV | sed -n 's/host: //p')"
 # Sous Windows le binaire s'appelle avash-rdp.exe et Tauri (externalBin)

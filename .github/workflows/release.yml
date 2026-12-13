@@ -104,6 +104,13 @@ jobs:
         working-directory: web
         run: npm ci && npx vite build
 
+      # Compilation répétable : OpenSSL, compilé par le processus RDP, inscrit
+      # la date du build dans le binaire ; elle devient celle du commit, et
+      # deux compilations du même tag donnent les mêmes binaires (RELEASE.md).
+      - name: Date du build (SOURCE_DATE_EPOCH)
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       # Le sidecar RDP a son propre workspace : il se construit séparément.
       - name: Processus RDP
         working-directory: rdp-sidecar

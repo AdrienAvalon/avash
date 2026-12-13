@@ -59,6 +59,26 @@ Un seul point d'entrée, qui **valide puis construit** :
   chemin local et facultatif : la release publiée par le workflow ne porte
   pas de `.asc`, son authenticité repose sur l'attestation Sigstore.
 
+### Compilation répétable
+
+Sous Linux, deux compilations du même commit, au même emplacement et avec
+les mêmes outils, donnent les mêmes binaires `avash-ui` et `avash-rdp`, octet
+pour octet. La seule date inscrite (celle qu'OpenSSL grave dans le processus RDP)
+vient de `SOURCE_DATE_EPOCH`, que `release.sh` et le workflow de publication
+fixent à la date du commit. Le chemin de compilation reste inscrit dans le
+processus RDP (dossiers de modules d'OpenSSL) : changer d'emplacement change
+donc ce binaire, pas `avash-ui`. Pour le vérifier :
+
+```
+export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+cargo clean && (cd rdp-sidecar && cargo clean) && ./scripts/release.sh
+sha256sum target/release/avash-ui rdp-sidecar/target/release/avash-rdp
+# recommencer les deux dernières lignes : les empreintes sont les mêmes
+```
+
+Les paquets (AppImage, deb, rpm, installeurs) ne sont pas encore vérifiés de
+la même façon.
+
 Le build Windows doit être lancé **sur une machine Windows** (ou un runner CI
 Windows). La cross-compilation Linux→Windows avec Tauri est fragile et
 déconseillée.

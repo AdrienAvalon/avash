@@ -2109,6 +2109,14 @@ son cache de fuzzing : il ne produit rien de livré. Garde :
 `scripts/tests/release-construit-sans-cache.sh`, jouée par `./check.sh`, la CI
 et la publication.
 
+**Compilation répétable, niveau SLSA.** Sous Linux, deux compilations du même
+commit au même emplacement donnent les mêmes binaires, octet pour octet : la
+seule date inscrite vient de `SOURCE_DATE_EPOCH`, fixée à celle du commit
+(RELEASE.md, « Compilation répétable »). L'attestation de provenance, produite
+par le workflow de publication sur un exécuteur hébergé, correspond au niveau 2
+de SLSA Build ; le niveau 3 demanderait d'isoler la construction dans un
+workflow réutilisable.
+
 **Le serveur WebDriver n'entre pas dans un binaire publié.** La suite bout en
 bout pilote l'application, sous Windows et macOS, par un serveur WebDriver
 qu'elle embarque (fonctionnalité cargo `webdriver`) ; il écoute sur la boucle
