@@ -179,6 +179,9 @@ gardes_autres() {
   # Le `zap trash` du cask efface aussi l'état du cœur sous
   # `~/Library/Application Support/avash`, pas seulement celui de la webview.
   run_yaml "homebrew : zap efface l'état du cœur" "$ROOT" ./scripts/tests/homebrew-zap-etat-coeur.sh
+  # Même chose pour le désinstalleur Windows : la case « Supprimer les données »
+  # efface aussi %APPDATA%\avash et %LOCALAPPDATA%\avash (crochet NSIS).
+  run "windows : désinstallation efface l'état du cœur" "$ROOT" ./scripts/tests/nsis-desinstalle-etat-coeur.sh
   # rust-cache ne cache par défaut que `./target` : chaque job qui bâtit le
   # sidecar ou les serveurs de test les déclare dans `workspaces`.
   run_yaml "CI : rust-cache couvre le sidecar" "$ROOT" ./scripts/tests/ci-cache-sidecar.sh
