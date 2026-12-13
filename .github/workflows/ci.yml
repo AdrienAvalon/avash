@@ -247,7 +247,7 @@ jobs:
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-yaml
+          sudo apt-get install -y --no-install-recommends python3-yaml osslsigncode
           # reuse dans son propre environnement, versions et empreintes
           # figées ; seul son exécutable rejoint le PATH, pas son python3.
           python3 -m venv "$RUNNER_TEMP/reuse"

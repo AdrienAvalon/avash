@@ -99,32 +99,56 @@ sans connexion.
 
 ## 4. Signature de code Windows (anti-SmartScreen / antivirus)
 
-C'est **le** point qui réduit les alertes. Il exige un **certificat de
-signature de code** (Authenticode) au nom de l'éditeur :
+C'est **le** point qui réduit les alertes. Il exige une signature de code
+(Authenticode) par un certificat d'une autorité reconnue. La voie prévue est
+SignPath Foundation, gratuite pour les projets libres : le certificat est émis
+au nom de SignPath Foundation, qui apparaît comme éditeur.
 
-- **OV** (Organisation Validée) : réduit les alertes ; la réputation
-  SmartScreen se construit avec le nombre de téléchargements.
-- **EV** (Extended Validation, sur token matériel) : plus cher, mais donne une
-  **réputation SmartScreen immédiate**.
+**La chaîne** (`release.yml`) : `windows-compilation` compile l'application et
+le processus RDP sans aucun secret ; `authenticode-binaires` fait signer ces
+deux binaires ; `windows` en fait l'installeur NSIS et la version portable,
+sans rien recompiler (`cargo-tauri bundle`) ; `windows-paquets` fait signer
+l'installeur et envoie l'ensemble final. La signature des mises à jour (job
+`signer`) vient après : elle porte sur l'installeur déjà signé. Chaque fichier
+rendu par SignPath est comparé au binaire transmis
+(`scripts/authenticode-verifier.py`) : mêmes octets, plus une signature valide
+de SignPath Foundation, sinon la publication s'arrête.
 
-Une fois le certificat obtenu, deux voies :
+**Activation**, une fois le projet accepté par SignPath Foundation :
 
-**a) Via Tauri** : importer le certificat dans le magasin Windows, puis renseigner
-son empreinte dans `tauri.conf.json` :
-```json
-"bundle": { "windows": { "certificateThumbprint": "<EMPREINTE_SHA1_DU_CERT>" } }
-```
-`cargo tauri build` signe alors automatiquement l'exe et l'installeur.
+- côté SignPath : le projet relié au dépôt, GitHub Actions comme système de
+  construction de confiance, une politique de signature à approbation
+  manuelle, et deux configurations d'artefact :
+  ```xml
+  <!-- binaires : l'artefact contient les deux exécutables -->
+  <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+    <zip-file>
+      <pe-file path="avash-ui.exe"><authenticode-sign/></pe-file>
+      <pe-file path="avash-rdp-x86_64-pc-windows-msvc.exe"><authenticode-sign/></pe-file>
+    </zip-file>
+  </artifact-configuration>
+  <!-- installeur : l'artefact contient le seul setup NSIS -->
+  <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+    <zip-file>
+      <pe-file path="*-setup.exe"><authenticode-sign/></pe-file>
+    </zip-file>
+  </artifact-configuration>
+  ```
+- côté dépôt GitHub : un environnement `signpath`, limité aux tags `v*`, qui
+  porte le secret `SIGNPATH_API_TOKEN` ; les variables de dépôt
+  `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`,
+  `SIGNPATH_SIGNING_POLICY_SLUG`, `SIGNPATH_CONFIG_BINAIRES` et
+  `SIGNPATH_CONFIG_INSTALLEUR`.
 
-**b) À la main**, après le build, avec le SDK Windows :
-```
-signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
-  /a Avash_<version>_x64-setup.exe
-signtool verify /pa Avash_<version>_x64-setup.exe
-```
+La signature est active sur une poussée de tag dès que
+`SIGNPATH_ORGANIZATION_ID` existe ; aucun binaire non signé ne part alors.
+Sans elle (essai manuel, ou avant l'activation), les deux jobs de signature
+transmettent les fichiers tels quels. À chaque version, la demande de
+signature s'approuve dans SignPath, deux fois (binaires, puis installeur), en
+plus de l'environnement `release`.
 
-`timestampUrl` et `digestAlgorithm: sha256` sont déjà configurés : la signature
-reste valide après expiration du certificat (horodatage).
+Vérifier une signature : Propriétés du fichier › Signatures numériques, ou
+`Get-AuthenticodeSignature Avash_<version>_x64-setup.exe` (PowerShell).
 
 > Un certificat **auto-signé ne sert à rien** ici : il n'est pas de
 > confiance, l'alerte Windows persiste. Seul un certificat d'une autorité
@@ -144,8 +168,7 @@ l'interface publique suffit) ; sans lui, le rapport dit « non soumis ».
 
 ## 6. Ce que le dépôt fournit déjà
 
-- `tauri.conf.json` : cibles AppImage, deb, rpm et NSIS, métadonnées,
-  horodatage de signature, emplacement du certificat (à renseigner). Les
+- `tauri.conf.json` : cibles AppImage, deb, rpm et NSIS, métadonnées. Les
   dépendances du `.deb` (`libwebkit2gtk-4.1-0`, `libgtk-3-0`) et du `.rpm`
   (les mêmes, par nom de bibliothèque) sont posées par tauri-cli ; le
   processus RDP `avash-rdp` est installé dans `/usr/bin` à côté de l'exe.
@@ -178,9 +201,9 @@ l'interface publique suffit) ; sans lui, le rapport dit « non soumis ».
   publiée (correctif d'une branche de maintenance) n'est pas marquée
   « latest ».
 
-À fournir par l'éditeur : le **certificat Authenticode** (Windows) et, pour
-signer `SHA256SUMS` lors d'une construction locale, une **clé GPG**
-(facultative).
+À fournir par l'éditeur : l'**accès à SignPath** pour la signature
+Authenticode (section 4) et, pour signer `SHA256SUMS` lors d'une construction
+locale, une **clé GPG** (facultative).
 
 > L'attestation Sigstore n'est **pas** de l'Authenticode : elle prouve d'où
 > vient le binaire, elle ne lève pas l'avertissement de Windows.
@@ -270,7 +293,9 @@ télécharge, l'installe après accord et redémarre :
    chaîne et refuse un tag dont le commit n'est pas dans `main` ou dont les
    emplacements de version, ou le métainfo, ne disent pas `X.Y.Z`
    (`scripts/verifier-tag.sh`) ; les trois plateformes (Linux, Windows, macOS)
-   sont construites **sans aucun secret**, le job `signer` (environnement
+   sont construites **sans aucun secret** (sous Windows, binaires puis
+   installeur signés par Authenticode quand SignPath est actif, section 4),
+   le job `signer` (environnement
    GitHub `release`) vérifie les empreintes reçues puis signe les trois
    artefacts de mise à jour (AppImage, setup NSIS, archive macOS) sans rien
    compiler, et `publier` écrit le manifeste, les empreintes, l'attestation et

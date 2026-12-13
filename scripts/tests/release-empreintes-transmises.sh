@@ -23,7 +23,8 @@
 #      fichiers conformes et refuse un fichier substitué, manquant ou en
 #      trop, et une liste vide ;
 #   5. l'étape « Empreintes des paquets » du job `build` hache exactement les
-#      motifs que le job envoie, et sa sortie se relit.
+#      motifs que le job envoie, et sa sortie se relit (Linux et macOS ;
+#      Windows passe par sa chaîne, release-chaine-windows.sh).
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -179,18 +180,18 @@ else:
         ko("build : les empreintes sont calculées après l'envoi")
     with tempfile.TemporaryDirectory() as d:
         os.makedirs(f"{d}/target/release/bundle/deb")
-        os.makedirs(f"{d}/portable")
+        os.makedirs(f"{d}/target/release/bundle/dmg")
         open(f"{d}/target/release/bundle/deb/Avash_1.2.3_amd64.deb", "wb").write(b"deb")
-        open(f"{d}/portable/avash.zip", "wb").write(b"zip")
+        open(f"{d}/target/release/bundle/dmg/Avash_1.2.3_aarch64.dmg", "wb").write(b"dmg")
         sortie = f"{d}/sortie"
         r = subprocess.run(["bash", "-e", "-c", etape["run"]], cwd=d, capture_output=True, text=True,
                            env={"PATH": os.environ["PATH"], "NOM": "linux", "GITHUB_OUTPUT": sortie})
         lu = open(sortie, encoding="utf-8").read() if os.path.exists(sortie) else ""
         attendu = (f"linux<<FIN_DES_EMPREINTES\n{h(d + '/target/release/bundle/deb/Avash_1.2.3_amd64.deb')}  Avash_1.2.3_amd64.deb\n"
-                   f"{h(d + '/portable/avash.zip')}  avash.zip\nFIN_DES_EMPREINTES\n")
+                   f"{h(d + '/target/release/bundle/dmg/Avash_1.2.3_aarch64.dmg')}  Avash_1.2.3_aarch64.dmg\nFIN_DES_EMPREINTES\n")
         if r.returncode != 0 or lu != attendu:
             ko(f"build : la sortie des empreintes n'a pas la forme attendue :\n{lu}{r.stderr}")
-    for p in ("linux", "windows", "macos"):
+    for p in ("linux", "macos"):
         if f"steps.empreintes.outputs.{p}" not in str(build.get("outputs", {}).get(f"empreintes-{p}", "")):
             ko(f"build : sortie empreintes-{p} absente")
 

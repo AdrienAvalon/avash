@@ -58,6 +58,11 @@ gardes_chaine() {
   # attend binaries/avash-rdp-<triple>.exe : la ligne de copie de release.sh se
   # rejoue pour les deux suffixes.
   run "release : suffixe .exe du sidecar (windows)" "$ROOT" ./scripts/tests/release-sidecar-suffixe-windows.sh
+  # Windows : binaires puis installeur signés (Authenticode) dès que SignPath
+  # est actif, jeton hors de tout job qui compile, et chaque fichier signé
+  # rendu comparé au binaire transmis.
+  run_yaml "release : chaîne Windows signée" "$ROOT" ./scripts/tests/release-chaine-windows.sh
+  run "release : fichiers signés comparés aux binaires transmis" "$ROOT" ./scripts/tests/authenticode-verifier.sh
   # La publication cherche dans son binaire les littéraux du serveur WebDriver
   # embarqué : la garde doit rougir sur un binaire qui les porte.
   run "release : la garde webdriver rougit sur un binaire qui le porte" "$ROOT" ./scripts/tests/garde-webdriver-binaire.sh

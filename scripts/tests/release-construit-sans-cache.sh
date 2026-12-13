@@ -50,7 +50,9 @@ import yaml
 
 EXCEPTIONS = {("release.yml", "securite")}
 TAURI_SOUS_COMMANDE = re.compile(r"\bcargo\s+tauri\b")
-TAURI_BUILD = re.compile(r"\bcargo(?:\s+|-)tauri\"?\s+build\b")
+# `build` et `bundle` : l'installeur Windows est assemblé à part, par
+# `cargo-tauri bundle`, à partir des binaires signés.
+TAURI_BUILD = re.compile(r"\bcargo(?:\s+|-)tauri\"?\s+(?:build|bundle)\b")
 CARGO = re.compile(r"\bcargo(?:\s+\+\S+)?\s+(?:build|test|check|clippy|run|install)\b")
 FONCTIONNALITES = re.compile(r"(?:^|\s)(?:--features|--all-features|-F|-f)(?:[\s=]|$)")
 ACTIONS_CACHE = ("Swatinem/rust-cache", "actions/cache")
@@ -154,9 +156,9 @@ for nom_wf, nom_job in sorted(a_garder):
             if TAURI_SOUS_COMMANDE.search(c):
                 echecs.append(f"{court} : « {c.strip()[:90]} » appelle `cargo tauri` (premier cargo-tauri trouvé) au lieu de l'outil installé à part")
             elif TAURI_BUILD.search(c):
-                m = re.search(r"(\$RUNNER_TEMP|\$\{\{\s*runner\.temp\s*\}\})/([^\s\"]+)/bin/cargo-tauri\"?\s+build", c)
+                m = re.search(r"(\$RUNNER_TEMP|\$\{\{\s*runner\.temp\s*\}\})/([^\s\"]+)/bin/cargo-tauri\"?\s+(?:build|bundle)", c)
                 if not m or m.group(2) not in racines:
-                    echecs.append(f"{court} : `cargo-tauri build` n'est pas appelé par le chemin de la racine où le job l'a installé")
+                    echecs.append(f"{court} : `cargo-tauri build` ou `bundle` n'est pas appelé par le chemin de la racine où le job l'a installé")
             if (CARGO.search(c) or TAURI_BUILD.search(c)) and FONCTIONNALITES.search(c):
                 echecs.append(f"{court} : « {c.strip()[:90]} » pose des fonctionnalités cargo dans un job qui livre")
         if uses.startswith("actions/upload-artifact") and assemble(job) and not verifie_binaire:

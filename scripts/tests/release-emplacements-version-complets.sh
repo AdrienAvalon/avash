@@ -37,8 +37,9 @@ if grep -qE '^\s*-\s*os:\s*macos' .github/workflows/release.yml; then
 fi
 
 # --- 2. Le nombre de plateformes annoncé colle à la matrice du workflow ---
-# Vérité : le nombre d'entrées `- os:` de la matrice de build.
-nb_plateformes="$(grep -cE '^\s*-\s*os:' .github/workflows/release.yml)"
+# Vérité : le nombre d'entrées `- os:` de la matrice de build, plus Windows,
+# construit par sa propre chaîne (job `windows-compilation`).
+nb_plateformes="$(( $(grep -cE '^\s*-\s*os:' .github/workflows/release.yml) + $(grep -cE '^  windows-compilation:$' .github/workflows/release.yml || true) ))"
 declare -A mot=( [2]="deux" [3]="trois" [4]="quatre" )
 attendu="${mot[$nb_plateformes]:-}"
 if [[ -n "$attendu" ]]; then

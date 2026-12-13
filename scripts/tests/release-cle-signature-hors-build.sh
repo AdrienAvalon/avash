@@ -89,8 +89,8 @@ for chemin in sorted(glob.glob(".github/workflows/*.yml")):
             run = str(etape.get("run", ""))
             # Les deux formes : `cargo tauri build`, et l'appel par le chemin de l'outil
             # installé à part (`…/bin/cargo-tauri" build`).
-            if re.search(r"\bcargo(?:\s+|-)tauri\"?\s+build\b", run) and '"createUpdaterArtifacts":false' not in run.replace(" ", ""):
-                echecs.append(f"{nom_wf}:{nom_job} : `cargo tauri build` sans --config coupant createUpdaterArtifacts (Tauri réclamerait la clé)")
+            if re.search(r"\bcargo(?:\s+|-)tauri\"?\s+(?:build|bundle)\b", run) and '"createUpdaterArtifacts":false' not in run.replace(" ", ""):
+                echecs.append(f"{nom_wf}:{nom_job} : `cargo tauri build` ou `bundle` sans --config coupant createUpdaterArtifacts (Tauri réclamerait la clé)")
 
 if not any(j.startswith("release.yml:") for j in jobs_a_cle):
     echecs.append("release.yml : aucun job ne signe les artefacts de mise à jour")
