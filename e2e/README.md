@@ -110,8 +110,9 @@ port encore tenu (`scripts/tests/e2e-ports-uniques.sh` l'interdit). RDP sur `338
 VNC sur `35900` (`vnc.spec.js`, mot de passe `test`, image connue qui réagit
 aux entrées), `35903`/`35904` (`vnc-tls`, VeNCrypt derrière son terminateur
 TLS), `35905` (`enregistrer-et-connecter`) et `35906` (`vnc-fin`, serveur
-arrêté en pleine session). Un second sshd,
-dédié au mot de passe refusé, écoute sur `2225` (`ssh-mot-de-passe`).
+arrêté en pleine session). Deux autres sshd ont chacun leur fichier :
+`2225` (`ssh-mot-de-passe`, mot de passe refusé) et `2226`
+(`ssh-cle-changee`, clé d'hôte changée).
 
 « Générer un document » écrit la procédure et le compte rendu dans un dossier que
 choisit une boîte native, qu'aucun pilote ne conduit : `ENV_APP` pose
@@ -136,7 +137,7 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (112 scénarios, 45 fichiers)
+## Couverture (114 scénarios, 46 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -153,6 +154,7 @@ retentée à chaque remise à zéro. Garde :
 | `modals.spec.js`      | « Connexion directe » ne se ferme pas au clic dehors, se ferme à Échap ; palette Ctrl+K |
 | `ssh.spec.js`         | **connexion SSH réelle** (sshd local, auth par clé) → session live ; police à chasse fixe et couleurs 24 bits du terminal (rendu DOM sous la CSP) |
 | `ssh-mot-de-passe.spec.js` | **mot de passe SSH refusé** (sshd dédié sur `2225`, mot de passe seul, qui refuse tout faute de droits) : la connexion directe dit le refus sans marqueur interne ; un mot de passe mémorisé refusé laisse place à la saisie, case « mémoriser » cochée ; chaque saisie refusée est redemandée en le disant, trois au plus, puis l'onglet dit l'échec (hors Windows, dont le sshd du système est à clé seule) |
+| `ssh-cle-changee.spec.js` | **clé d'hôte SSH changée** (sshd dédié sur `2226`, known_hosts semé d'une autre clé) : la connexion est refusée avec le marqueur que le front reconnaît, et known_hosts reste identique octet pour octet ; la page ne peut pas faire ouvrir la boîte native pour un onglet sans question (la boîte elle-même : tests de `cle_hote`) (hors Windows, dont le sshd du système garde sa clé) |
 | `sftp.spec.js`        | **panneau SFTP** sur la session SSH : listing du répertoire distant, **téléchargement d'un dossier entier** par la file des transferts (octets comparés), **copie d'un fichier vers un autre onglet SSH** sans passer par le disque local |
 | `rdp.spec.js`         | **connexion RDP réelle** (serveur dédié) → handshake CredSSP + canvas (`.state.live`) |
 | `rdp-clipboard.spec.js` | **presse-papiers RDP** (distant → local) : pilote le sidecar sur son WebSocket, sans toucher au presse-papiers du système |
@@ -192,7 +194,7 @@ un **sshd non-root** (port 2223, clé) est monté dans `onPrepare` pour `ssh.spe
 
 Sans serveur local (`E2E_NO_RDP=1` : le job macOS de la chaîne, ou une machine sans
 sshd ni serveurs de test), la configuration **exclut** les fichiers qui exigent
-un serveur local (`ssh`, `ssh-mot-de-passe`, `sftp`, `rdp`, `rdp-reconnect`, `rdp-clipboard`, `rdp-fichiers`, `rdp-audio`, `rdp-lecteur`, `vnc`, `vnc-tls`, `vnc-fin`,
+un serveur local (`ssh`, `ssh-mot-de-passe`, `ssh-cle-changee`, `sftp`, `rdp`, `rdp-reconnect`, `rdp-clipboard`, `rdp-fichiers`, `rdp-audio`, `rdp-lecteur`, `vnc`, `vnc-tls`, `vnc-fin`,
 `onglets-mixtes`, `enregistrer-et-connecter`, `enregistrement`, `journal-commandes`,
 `journal-doc`, `sante`, `restauration`, `vue-partagee`, `serie`, `collage`, `parametres`).
 Les jobs Linux (`ci.yml`) et Windows, eux, jouent la suite
