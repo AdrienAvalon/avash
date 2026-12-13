@@ -19,6 +19,17 @@ sûreté, puis justesse, puis vitesse.
 | Contributeur | toute personne qui propose une pull request | suivre [CONTRIBUTING.md](CONTRIBUTING.md) (porte `./check.sh`, test vu échouer, règles de sécurité) et le [code de conduite](CODE_OF_CONDUCT.md) |
 | Utilisateur | toute personne qui utilise Avash | signaler bogues et idées dans les issues, les vulnérabilités en privé |
 
+## Accès aux ressources sensibles
+
+| Ressource | Qui y a accès |
+|---|---|
+| Administration du dépôt GitHub | le responsable, seul |
+| Environnement `release` (approbation, clé de signature des mises à jour) | le responsable, seul |
+| Avis de sécurité privés | le responsable, seul |
+
+Un accès s'accorde au niveau le plus bas qui suffit, et seulement à une
+personne dont les contributions ont déjà été acceptées.
+
 ## Décisions
 
 - Un changement entre dans `main` quand la CI est verte sur les trois

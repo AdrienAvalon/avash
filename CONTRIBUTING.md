@@ -408,6 +408,19 @@ Deux corollaires :
 - La fonctionnalité cargo `webdriver` (serveur WebDriver embarqué) ne doit
   **jamais** entrer dans un binaire publié : seuls les jobs E2E la posent.
 
+### Ajouter une dépendance
+
+- **Choisir** : une dépendance n'entre que si elle évite d'écrire du code
+  sensible soi-même (cryptographie, protocole) ou un travail notable ; elle
+  doit être maintenue, sous une licence admise par `deny.toml`, et sans avis
+  de sécurité ouvert.
+- **Obtenir** : seulement depuis crates.io et le registre npm (`deny.toml`
+  refuse toute autre source), en version précise, figée par `Cargo.lock` et
+  `package-lock.json` ; les builds tournent en `--locked` et `npm ci`.
+- **Suivre** : Dependabot propose les mises à jour ; `cargo audit`,
+  `cargo deny` et `npm audit` tournent dans `check.sh` et à chaque pull
+  request ; une alerte se corrige, ou se justifie par écrit.
+
 Une vulnérabilité se signale en privé, comme le décrit [SECURITY.md](SECURITY.md).
 
 ## Chaîne d'intégration et publication
