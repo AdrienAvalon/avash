@@ -2,8 +2,9 @@
 
 Ce document fixe le cap d'Avash. Chaque objectif y est vérifiable : ce qui est
 fait est mesuré ou couvert par un test, ce qui reste à faire est dit sans
-promesse de date. Ce qui change d'une version à l'autre est dans
-`CHANGELOG.md` (à la racine).
+promesse de date. Elle couvre au moins les douze mois à venir ; ce qu'Avash
+ne fera pas est dans « Hors périmètre ». Ce qui change d'une version à
+l'autre est dans `CHANGELOG.md` (à la racine).
 
 Dépôt : [GitHub](https://github.com/AdrienAvalon/avash).
 
@@ -365,6 +366,8 @@ protocole sans module payant ni outil d'appoint.
   serveur cesse d'envoyer ses images par le chemin classique.
 - Port série : parité et bits d'arrêt au choix, port mémorisé dans la barre
   latérale.
+- Continuité : une seconde personne capable de publier (droits du dépôt et
+  clé de signature des mises à jour), voir [GOVERNANCE.md](../GOVERNANCE.md).
 
 ---
 

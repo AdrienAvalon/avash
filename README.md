@@ -221,6 +221,8 @@ projet sont en français.
 - [docs/qualite.md](docs/qualite.md), les tests et la chaîne de qualité
 - [docs/architecture.md](docs/architecture.md), l'architecture technique
 - [SECURITY.md](SECURITY.md), le modèle de sécurité
+- [docs/argumentaire-securite.md](docs/argumentaire-securite.md), l'argumentaire de sécurité
+- [GOVERNANCE.md](GOVERNANCE.md), la gouvernance et les rôles
 - [conformite/README.md](conformite/README.md), les serveurs de conformité en conteneurs
 - [RELEASE.md](RELEASE.md), construire et distribuer
 

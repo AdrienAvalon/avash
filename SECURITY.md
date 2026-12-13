@@ -11,6 +11,7 @@
 
 - [Signaler une vulnérabilité](#signaler-une-vulnérabilité)
   - [Délai de réponse](#délai-de-réponse)
+  - [Traitement d'un signalement](#traitement-dun-signalement)
 - [Versions supportées](#versions-supportées)
 - [Modèle de sécurité](#modèle-de-sécurité)
   - [Modèle de menace](#modèle-de-menace)
@@ -75,6 +76,18 @@ Merci d'inclure, dans la mesure du possible :
 Avash est un projet à maintenance bénévole. Les responsables visent un **premier accusé
 de réception sous 72 heures** et une évaluation initiale sous une semaine. Les
 correctifs de sécurité passent avant les autres travaux.
+
+### Traitement d'un signalement
+
+1. Accusé de réception, puis évaluation : reproduction, gravité, versions
+   touchées.
+2. Correctif préparé en privé dans l'avis de sécurité, avec le test qui
+   l'aurait vu.
+3. Publication d'une version corrigée, puis de l'avis (GHSA), avec un
+   identifiant CVE quand la gravité le justifie ; le
+   [CHANGELOG](CHANGELOG.md) signale le correctif.
+4. L'avis et le CHANGELOG créditent la personne qui a signalé, sauf si elle
+   préfère rester anonyme.
 
 ## Versions supportées
 

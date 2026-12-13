@@ -221,6 +221,8 @@ messages are welcome in French or English.
 - [docs/qualite.md](docs/qualite.md), the tests and the quality chain (in French)
 - [docs/architecture.md](docs/architecture.md), the technical architecture (in French)
 - [SECURITY.md](SECURITY.md), the security model (in French)
+- [docs/argumentaire-securite.md](docs/argumentaire-securite.md), the security assurance case (in French)
+- [GOVERNANCE.md](GOVERNANCE.md), governance and roles (in French)
 - [conformite/README.md](conformite/README.md), the conformance servers in containers (in French)
 - [RELEASE.md](RELEASE.md), building and distributing (in French)
 
