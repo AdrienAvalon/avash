@@ -189,7 +189,7 @@ export function renderTunnels() {
       toggle.innerHTML = `${ic("stop")}<span>${t("tunnels-arreter")}</span>`;
       toggle.className = "tbtn stop labeled";
     } else {
-      toggle.innerHTML = `${ic("refresh")}<span>${running ? t("tunnels-relancer") : t("tunnels-demarrer")}</span>`;
+      toggle.innerHTML = `${ic("refresh")}<span>${t(running ? "tunnels-relancer" : "tunnels-demarrer")}</span>`;
       toggle.className = "tbtn go labeled";
     }
     toggle.addEventListener("click", () => (busy ? tunnelAnnulerOuverture(d) : tunnelToggle(d)));

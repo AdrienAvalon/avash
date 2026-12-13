@@ -811,7 +811,12 @@ export async function openRdp(cible: RdpTarget) {
         case "qualite": {
           const q = tr.latence < 40 ? "q-ok" : tr.latence < 100 ? "q-mid" : "q-bad";
           const rate = debitLisible(tr.kbps, langue());
-          hud.innerHTML = `<b>${tr.fps}</b> fps · ${rate} · <span class="${q}">${tr.latence} ms</span>`;
+          const fps = document.createElement("b");
+          fps.textContent = String(tr.fps);
+          const latence = document.createElement("span");
+          latence.className = q;
+          latence.textContent = `${tr.latence} ms`;
+          hud.replaceChildren(fps, ` fps · ${rate} · `, latence);
           break;
         }
         case "connecte": {

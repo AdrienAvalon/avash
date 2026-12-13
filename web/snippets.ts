@@ -195,9 +195,13 @@ async function snippetSendFlow(sn: Snippet) {
     wrap.hidden = false;
     for (const se of sessions) {
       const label = document.createElement("label");
-      const checked = se.id === state.active ? "checked" : "";
-      label.innerHTML = `<input type="checkbox" data-sid="${se.id}" ${checked}/><span></span>`;
-      label.querySelector("span")!.textContent = se.label;
+      const coche = document.createElement("input");
+      coche.type = "checkbox";
+      coche.dataset.sid = String(se.id);
+      coche.checked = se.id === state.active;
+      const nom = document.createElement("span");
+      nom.textContent = se.label;
+      label.append(coche, nom);
       targets.appendChild(label);
     }
   } else {

@@ -362,6 +362,10 @@ gardes_autres() {
   # t() échappe ses valeurs pour le HTML, tTexte() les rend brutes : ni tTexte()
   # dans un innerHTML, ni t() à variables dans un textContent (« &amp; »).
   run "i18n : valeurs échappées dans le HTML seulement" "$ROOT" node --test scripts/tests/i18n-html-echappe.test.mjs
+  # innerHTML, outerHTML et insertAdjacentHTML ne reçoivent que du HTML écrit
+  # dans le code : gabarits, icônes ic() et textes t(). Une autre valeur passe
+  # par textContent, pour qu'un oubli d'échappement n'ouvre pas d'injection.
+  run "interface : innerHTML sans valeur insérée" "$ROOT" ./scripts/tests/innerhtml-sans-valeur.sh
   # Le site ne pose en lien de téléchargement qu'une URL de version du dépôt en
   # https : la réponse de l'API GitHub n'est pas prise telle quelle.
   run "site : liens de téléchargement sûrs" "$ROOT" node --test scripts/tests/site-liens-telechargement.test.mjs

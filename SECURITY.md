@@ -1801,6 +1801,16 @@ même d'un puits HTML (`innerHTML`, `outerHTML`, `srcdoc`, `insertAdjacentHTML`,
 formes d'écriture), et `tTexte()` n'y paraît jamais. Limite : un `tTexte()`
 rangé d'abord dans une variable puis injecté échappe à la seconde règle.
 
+Plus largement, `innerHTML`, `outerHTML`, `srcdoc` et `insertAdjacentHTML` ne
+reçoivent que du HTML écrit dans le code : des gabarits fixes, des icônes
+(`ic()`) et des textes traduits (`t()`). Un nom, un identifiant ou un nombre
+reçu passe par `textContent` ou par des nœuds créés à la main, pour qu'un
+oubli d'échappement ne puisse pas ouvrir d'injection ; les autres puits
+(`setHTMLUnsafe`, `document.write`, `parseFromString`,
+`createContextualFragment`) ne sont pas employés. Garde :
+`scripts/tests/innerhtml-sans-valeur.sh`, qui prouve d'abord qu'elle refuse
+ses échantillons fautifs.
+
 ### Variables d'environnement de test
 
 Quatre variables changent le comportement d'Avash pour les suites de tests

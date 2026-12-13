@@ -374,7 +374,8 @@ function folderRow(node: TreeNode, depth: number): HTMLElement {
   row.className = "folder-row";
   row.style.setProperty("--depth", String(depth));
   const collapsed = collapsedFolders.has(node.path);
-  row.innerHTML = `<span class="chev">${collapsed ? "▸" : "▾"}</span><span class="fic">${ic("folder")}</span><span class="fname"></span><span class="fcount"></span>`;
+  row.innerHTML = `<span class="chev"></span><span class="fic">${ic("folder")}</span><span class="fname"></span><span class="fcount"></span>`;
+  row.querySelector(".chev")!.textContent = collapsed ? "▸" : "▾";
   row.querySelector(".fname")!.textContent = node.name;
   row.querySelector(".fcount")!.textContent = String(folderNodeCount(node));
   row.title = `${node.path} — ${t("dossier-gestes")}`;
