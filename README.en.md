@@ -129,6 +129,28 @@ The second check proves the file was attested (Sigstore) by this
 repository's release workflow, run on this version's tag and on a GitHub-hosted
 runner. Details in [SECURITY.md](SECURITY.md) (in French).
 
+### Uninstall
+
+- **Windows**: Settings › Apps › Avash › Uninstall. The "Delete the
+  application data" box also removes the configuration (`%APPDATA%\avash`),
+  the command log and the recordings (`%LOCALAPPDATA%\avash`). Saved
+  passwords stay in Credential Manager; to remove them (PowerShell):
+
+  ```powershell
+  cmdkey /list | Select-String 'target=(\S+\.avash)$' | ForEach-Object { cmdkey "/delete:$($_.Matches.Groups[1].Value)" }
+  ```
+
+- **Linux**: `sudo apt remove avash` or `sudo dnf remove avash` (for the
+  AppImage, delete the file). The configuration and data stay in
+  `~/.config/avash` and `~/.local/share/dev.avash.app`; passwords stay in the
+  desktop keyring: `secret-tool clear service avash` (package
+  `libsecret-tools`).
+- **macOS**: move Avash to the Trash. The configuration and data stay in
+  `~/Library/Application Support/avash`; passwords stay in the keychain
+  (Keychain Access app, search for "avash").
+
+Your OpenSSH configuration (`~/.ssh`) is never touched.
+
 ### From source
 
 Rust 1.98 or later, Node.js 22 or later and Tauri's system dependencies are enough; the

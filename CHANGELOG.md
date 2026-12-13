@@ -7,6 +7,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- Windows : désinstaller avec « Supprimer les données de l'application »
+  efface aussi la configuration, le journal des commandes et les
+  enregistrements, et plus seulement les données de la webview. Le README
+  dit comment effacer les mots de passe enregistrés, sur chaque système.
+
 ## [0.22.0] - 2026-12-12
 
 Cette version corrige les défauts trouvés par une revue complète du code,

@@ -127,6 +127,29 @@ La seconde vérification prouve que le fichier a été attesté (Sigstore) par l
 workflow de publication de ce dépôt, lancé sur le tag de cette version et sur
 un exécuteur hébergé par GitHub. Détails dans [SECURITY.md](SECURITY.md).
 
+### Désinstaller
+
+- **Windows** : Paramètres › Applications › Avash › Désinstaller. La case
+  « Supprimer les données de l'application » efface aussi la configuration
+  (`%APPDATA%\avash`), le journal des commandes et les enregistrements
+  (`%LOCALAPPDATA%\avash`). Les mots de passe enregistrés restent dans le
+  Gestionnaire d'identification ; pour les effacer (PowerShell) :
+
+  ```powershell
+  cmdkey /list | Select-String 'target=(\S+\.avash)$' | ForEach-Object { cmdkey "/delete:$($_.Matches.Groups[1].Value)" }
+  ```
+
+- **Linux** : `sudo apt remove avash` ou `sudo dnf remove avash` (pour
+  l'AppImage, supprimer le fichier). La configuration et les données restent
+  dans `~/.config/avash` et `~/.local/share/dev.avash.app` ; les mots de passe,
+  dans le trousseau du bureau : `secret-tool clear service avash` (paquet
+  `libsecret-tools`).
+- **macOS** : mettre Avash à la corbeille. La configuration et les données
+  restent dans `~/Library/Application Support/avash` ; les mots de passe, dans
+  le trousseau (application Trousseaux d'accès, rechercher « avash »).
+
+Votre configuration OpenSSH (`~/.ssh`) n'est jamais touchée.
+
 ### Depuis les sources
 
 Rust 1.98 ou plus récent, Node.js 22 ou plus récent et les dépendances système de Tauri
