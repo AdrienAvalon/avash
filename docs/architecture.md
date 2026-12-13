@@ -206,7 +206,7 @@ Deux comportements de WebKitGTK/WRY dictent des choix :
 ## Protocole WebSocket binaire (application <-> sidecar RDP)
 
 Le sidecar `avash-rdp` écoute sur `127.0.0.1:<port éphémère>`, authentifié par
-un jeton aléatoire de 64 bits. Il l'annonce sur sa sortie standard sous la forme
+un jeton aléatoire de 128 bits. Il l'annonce sur sa sortie standard sous la forme
 `<port> <jeton>` ; l'application lit ces valeurs (voir
 `crates/avash-ui/src/rdp.rs`) et ouvre le WebSocket. La **première trame**
 envoyée par le front est le jeton.

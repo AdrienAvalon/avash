@@ -55,7 +55,7 @@ pub(crate) async fn etablir_poste(poste: &mut Option<Poste>) -> Result<&mut Post
         .await
         .context("écoute WebSocket")?;
     let port = listener.local_addr()?.port();
-    let token = format!("{:016x}", rand::random::<u64>());
+    let token = nouveau_jeton();
     // Annonce le point de connexion à Avash.
     let mut out = tokio::io::stdout();
     out.write_all(format!("{port} {token}\n").as_bytes())
@@ -68,6 +68,13 @@ pub(crate) async fn etablir_poste(poste: &mut Option<Poste>) -> Result<&mut Post
         sink,
         stream,
     }))
+}
+
+/// Jeton du canal local : 128 bits tirés au hasard, en hexadécimal. Hors de
+/// portée d'un essai exhaustif, même sur une session ouverte des heures (le
+/// sidecar boucle sur les connexions entrantes).
+fn nouveau_jeton() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 /// Attend, sur une écoute déjà ouverte, le premier client qui présente le bon
@@ -309,6 +316,23 @@ mod tests_acces_local {
         assert!(!origine_admise(Some("data:text/html,x")));
         // La webview native reste admise.
         assert!(origine_admise(Some("TAURI://localhost")));
+    }
+}
+
+#[cfg(test)]
+mod tests_jeton_canal {
+    use super::nouveau_jeton;
+
+    #[test]
+    fn le_jeton_porte_128_bits_en_hexadecimal() {
+        let jeton = nouveau_jeton();
+        assert_eq!(jeton.len(), 32, "{jeton}");
+        assert!(jeton.bytes().all(|o| o.is_ascii_hexdigit()), "{jeton}");
+    }
+
+    #[test]
+    fn deux_jetons_different() {
+        assert_ne!(nouveau_jeton(), nouveau_jeton());
     }
 }
 

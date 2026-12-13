@@ -723,7 +723,7 @@ de passe RDP. `AVASH_RDP_BIN` n'est honorée que si elle est absolue.
 
 Le flux entre l'application et le sidecar passe par un WebSocket qui écoute
 **uniquement sur `127.0.0.1`**, sur un port éphémère. La première trame que le
-sidecar attend est un **jeton aléatoire** de 64 bits généré à son démarrage :
+sidecar attend est un **jeton aléatoire** de 128 bits généré à son démarrage :
 toute connexion qui ne le présente pas est rejetée. Cela empêche un autre
 processus local de se brancher sur la session.
 
