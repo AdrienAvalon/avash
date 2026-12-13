@@ -418,6 +418,11 @@ Une vulnérabilité se signale en privé, comme le décrit [SECURITY.md](SECURIT
 - Dependabot ouvre les montées de version. Les majeures se traitent en lot et
   à la main quand elles vont ensemble (les trois étapes de codeql-action) ;
   les refus sont notés dans `.github/dependabot.yml` avec leur raison.
+- Les paquets `@tauri-apps/*` du front gardent la mineure de leur crate Rust
+  (`@tauri-apps/api` et `tauri`, `@tauri-apps/plugin-X` et `tauri-plugin-X`) :
+  une montée côté npm attend que le crate suive (garde
+  `scripts/tests/tauri-versions-accordees.sh`). tauri-cli ne fait pas ce
+  contrôle ici, son marqueur `crates/avash-ui/package.json` étant vide.
 - **Les binaires publiés se construisent à froid** : aucun cache
   (rust-cache, cache npm de setup-node) dans les jobs de `release.yml` et
   `essai-windows.yml` qui livrent, et tauri-cli s'installe à part
