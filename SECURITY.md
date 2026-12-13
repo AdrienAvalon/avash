@@ -19,6 +19,7 @@
   - [Les mots de passe ne traversent pas l'interface](#les-mots-de-passe-ne-traversent-pas-linterface)
   - [La mémoire des onglets ne garde aucun secret](#la-mémoire-des-onglets-ne-garde-aucun-secret)
   - [Écritures atomiques](#écritures-atomiques)
+  - [Ce que la désinstallation efface](#ce-que-la-désinstallation-efface)
   - [Surface d'appel réduite](#surface-dappel-réduite)
 - [Connexions SSH](#connexions-ssh)
   - [Authentification par PAM : ce à quoi Avash répond, et ce à quoi il refuse de répondre](#authentification-par-pam--ce-à-quoi-avash-répond-et-ce-à-quoi-il-refuse-de-répondre)
@@ -411,6 +412,20 @@ brièvement.
 Une adresse de bureau RDP contenant une espace ou un saut de ligne est refusée :
 le fichier d'empreintes se découpe au premier espace, et une telle adresse
 produirait une ligne jamais retrouvée, donc un TOFU neutralisé sans alerte.
+
+### Ce que la désinstallation efface
+
+Sous Windows, la case « Supprimer les données de l'application » du
+désinstalleur efface la configuration (`%APPDATA%\avash`) et les données
+locales (`%LOCALAPPDATA%\avash` : journal des commandes, journal des
+sessions, enregistrements), en plus de l'état de la webview. Une mise à
+jour, qui désinstalle l'ancienne version avant d'installer la nouvelle,
+n'efface rien. Les mots de passe du Gestionnaire d'identification restent,
+comme `~/.ssh`, qui appartient à l'utilisateur. Sous Linux et macOS, la
+désinstallation laisse configuration, données et mots de passe en place.
+Le README (« Désinstaller ») donne, pour chaque système, les commandes qui
+effacent le reste, mots de passe compris. Garde :
+`scripts/tests/nsis-desinstalle-etat-coeur.sh`.
 
 ### Surface d'appel réduite
 
