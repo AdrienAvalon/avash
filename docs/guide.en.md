@@ -104,8 +104,8 @@ with the remote shell (tmux prefix, readline's kill to end of line).
 ## Security in practice
 
 - Passwords **only in the system keyring**, never in clear text on disk
-  (except in a procedure generated with “Include passwords”, checked by default
-  so that a procedure can be replayed as is, can be unchecked, confirmed at each
+  (except in a procedure generated with “Include passwords”, unchecked by default,
+  to check so that a procedure can be replayed as is, confirmed at each
   generation) nor handed to the interface: the Rust core reads them when connecting, and the
   RDP password goes to the RDP process through standard input, invisible in
   the process list.

@@ -488,10 +488,10 @@ describe("fenêtre « Générer un document »", () => {
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("Procédure abandonnée"), "info");
   });
 
-  it("par défaut, la procédure garde tout et ses mots de passe, le compte rendu est nettoyé et tronqué, sans bandeau", async () => {
+  it("par défaut, la procédure garde tout sauf les mots de passe, le compte rendu est nettoyé et tronqué, sans bandeau", async () => {
     // Valeurs par défaut.
     await ouvrir();
-    expect(jd.optionsPour("procedure")).toMatchObject({ bandeau: "", nettoyer: false, sorties_completes: true, couleurs: true, mots_de_passe: true });
+    expect(jd.optionsPour("procedure")).toMatchObject({ bandeau: "", nettoyer: false, sorties_completes: true, couleurs: true, mots_de_passe: false });
     expect(jd.optionsPour("compte-rendu")).toMatchObject({ bandeau: "", nettoyer: true, sorties_completes: false, couleurs: false, mots_de_passe: false });
     // L'audit garde tout : ni nettoyage ni troncature à demander, jamais de
     // mots de passe « en clair » (il les a, chiffré).

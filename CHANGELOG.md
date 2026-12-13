@@ -7,6 +7,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Modifié
+
+- La case « Inclure les mots de passe (en clair) » de la procédure est
+  décochée par défaut : une procédure ne garde les secrets que si on la coche.
+
 ### Corrigé
 
 - Windows : désinstaller avec « Supprimer les données de l'application »

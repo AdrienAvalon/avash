@@ -1572,11 +1572,10 @@ complet et ne sort que chiffré. Les bureaux RDP et VNC n'y entrent pas encore.
   compris (les mots de passe tapés sont listés à part), sous un
   avertissement en tête. Il ne sort que dans une archive chiffrée.
 
-#### La procédure contient par défaut les mots de passe en clair
+#### La procédure peut contenir les mots de passe en clair
 
-C'est un
-choix de conception, fait en connaissance du risque : la case « Inclure les
-mots de passe (en clair) » est cochée, la procédure garde alors les étapes qui
+La case « Inclure les mots de passe (en clair) » est décochée par défaut.
+Cochée, la procédure garde alors les étapes qui
 touchent un secret, ne masque pas les sorties et liste les secrets tapés,
 comme l'audit, mais dans un fichier Markdown **en clair** sur le disque (0600
 sous Unix, `create_new`, dans le dossier choisi par la boîte native), lisible
@@ -1593,9 +1592,8 @@ confirmation. « Réutilisable » et les mots de passe en clair restent
 combinables ; cochés ensemble, la boîte ajoute que les hôtes, adresses et
 utilisateurs sont remplacés par des marques, mais pas les secrets. La suite
 bout en bout, qui ne pilote aucune boîte native, passe cette confirmation sous
-`AVASH_E2E_DOSSIER_DOC` (voir plus bas). **Pour une procédure sans mots de
-passe, décochez la case** : tout ce qui suit (« Ce qui ne sort jamais »)
-s'applique alors. Par défaut aussi, la procédure n'est pas nettoyée (case
+`AVASH_E2E_DOSSIER_DOC` (voir plus bas). **Case décochée, le défaut**, tout ce qui suit (« Ce qui ne sort jamais »)
+s'applique. Par défaut aussi, la procédure n'est pas nettoyée (case
 « Nettoyer ») et ses sorties sont entières (case « Sorties complètes ») ; le
 compte rendu est nettoyé et tronqué.
 

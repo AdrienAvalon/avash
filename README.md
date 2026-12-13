@@ -176,9 +176,9 @@ suffisent ; les étapes sont dans [CONTRIBUTING.md](CONTRIBUTING.md).
 - Journal des sessions toujours actif et chiffré au repos ; il garde les
   frappes, mots de passe tapés compris
   ([détail](SECURITY.md#le-journal-des-sessions--toujours-actif-chiffré-et-ce-quil-garde)).
-- Une procédure générée inclut par défaut les mots de passe en clair, pour se
-  rejouer telle quelle ; l'option se décoche et se confirme à chaque
-  génération.
+- Une procédure générée n'inclut les mots de passe en clair que si l'on coche
+  l'option, pour qu'elle se rejoue telle quelle ; ce choix se confirme à
+  chaque génération.
 - Attestation de provenance sur chaque binaire publié, nomenclature logicielle
   par version, aucune télémétrie.
 - Rapport de vérification joint à chaque version : durcissement des binaires,

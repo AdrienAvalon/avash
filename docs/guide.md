@@ -111,7 +111,7 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
 
 - Mots de passe **uniquement dans le trousseau du système**, jamais en clair sur
   le disque (hors une procédure générée avec « Inclure les mots de passe », case
-  cochée par défaut pour qu'une procédure se rejoue telle quelle, décochable et
+  décochée par défaut, à cocher pour qu'une procédure se rejoue telle quelle, et
   confirmée à chaque génération) ni transmis à l'interface : le cœur en Rust les lit au moment de
   connecter, et le mot de passe RDP part par l'entrée standard du processus RDP,
   invisible dans la liste des processus.

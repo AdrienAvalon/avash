@@ -311,6 +311,8 @@ describe("Générer un document (SSH)", () => {
     await cocher("jdoc-procedure", true);
     await cocher("jdoc-compte-rendu", true);
     await cocher("jdoc-audit", false);
+    // Mots de passe en clair dans la procédure : la case est décochée par défaut.
+    await cocher("jdoc-procedure-mdp", true);
     // Un bandeau, choisi : aucun n'est posé par défaut.
     await choisirBandeau(BANDEAU);
     await cliquerEnBas("#jdoc-generer");
@@ -331,7 +333,7 @@ describe("Générer un document (SSH)", () => {
     const compteRendu = documentEcrit("compte-rendu");
 
     // Aucun fichier du compte rendu ne porte le mot de passe, images
-    // comprises ; la procédure, par défaut, l'a en clair.
+    // comprises ; la procédure, case cochée, l'a en clair.
     for (const f of fichiersSous(compteRendu.dossier)) expect(f.contenu).not.toContain(temoin);
     expect(procedure.md).toContain(temoin);
     expect(compteRendu.md).not.toContain(`ehco ${juste}`);
@@ -541,7 +543,9 @@ async function taperEtAttendre(ligne) {
   await attendreNouvelleInvite(depuis + ligne.length);
 }
 
-async function genererDocuments(profils) {
+// La case des mots de passe est décochée par défaut ; les scénarios qui
+// vérifient le mot de passe en clair dans la procédure la cochent.
+async function genererDocuments(profils, { motsDePasse = true } = {}) {
   await palette("Générer un document");
   await $("#jdoc-modal.open").waitForDisplayed({ timeout: 5000 });
   await browser.waitUntil(async () => (await $$("#jdoc-sessions input[type=checkbox]")).length > 0,
@@ -554,6 +558,10 @@ async function genererDocuments(profils) {
   for (const p of ["procedure", "compte-rendu", "audit"]) {
     const c = await $(`#jdoc-${p}`);
     if ((await c.isSelected()) !== profils.includes(p)) await c.click();
+  }
+  if (profils.includes("procedure")) {
+    const mdp = await $("#jdoc-procedure-mdp");
+    if ((await mdp.isSelected()) !== motsDePasse) await mdp.click();
   }
   await cliquerEnBas("#jdoc-generer");
   if (profils.includes("compte-rendu")) {
@@ -712,7 +720,7 @@ describe("Générer un document : matrice des shells", function () {
         expect(seq).toEqual(Array.from({ length: 30 }, (_, k) => String(k + 1)));
         expect(sortieDe(md, "ls -la").length).toBeGreaterThan(5);
         expect(md).not.toContain("lignes omises");
-        // Le mot de passe, en clair par défaut, sous l'avertissement.
+        // Le mot de passe, en clair (case cochée), sous l'avertissement.
         if (!md.includes(temoin)) throw new Error(dire("mot de passe absent"));
         expect(md).toContain("cette procédure contient des mots de passe en clair");
         // Bandeau vide : pas d'image.

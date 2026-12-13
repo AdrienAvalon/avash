@@ -177,8 +177,8 @@ steps are in [CONTRIBUTING.md](CONTRIBUTING.md) (in French).
 - The session log is always on and encrypted at rest; it keeps keystrokes,
   typed passwords included
   ([details](SECURITY.md#le-journal-des-sessions--toujours-actif-chiffré-et-ce-quil-garde), in French).
-- A generated procedure includes passwords in clear text by default, so it can
-  be replayed as is; the option can be unchecked and is confirmed at each
+- A generated procedure includes passwords in clear text only when the option
+  is checked, so it can be replayed as is; that choice is confirmed at each
   generation.
 - A provenance attestation on every published binary, a software bill of
   materials per release, no telemetry.
