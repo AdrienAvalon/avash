@@ -2052,7 +2052,8 @@ version disent tous ce numéro (`scripts/verifier-tag.sh`, joué avant toute
 signature), et le manifeste de mise à jour n'annonce que des fichiers
 réellement construits qui portent la version du tag. Seuls l'AppImage, le
 setup NSIS et l'archive macOS sont signés pour la mise à jour intégrée : un
-`.deb` ou un `.rpm` est mis à jour par son gestionnaire de paquets. Les
+`.deb` ou un `.rpm`, qu'aucun dépôt ne sert, ne se met pas à jour seul ; Avash
+y signale une nouvelle version et renvoie vers la page de la release. Les
 compilateurs de la publication sont en version exacte (Rust stable donné, et
 une nightly datée pour le fuzzing). Gardes :
 `scripts/tests/release-empreintes-transmises.sh`,

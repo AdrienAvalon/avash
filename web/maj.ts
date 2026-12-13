@@ -173,23 +173,25 @@ async function checkForUpdates() {
   try {
     // Le greffon updater ne peut pas installer sur plusieurs emballages, car
     // latest.json ne sert que l'AppImage, le setup NSIS et l'app macOS. Sur
-    // Flatpak (/app en lecture seule), AUR, Flathub, .deb/.rpm, il retombe sur
-    // l'AppImage et échoue après ~100 Mo : c'est le gestionnaire de paquets qui
-    // met à jour. Sur l'archive portable Windows (avash-ui.exe brut, non
-    // estampillé), il installerait le setup NSIS ailleurs en laissant le dossier
-    // portable en arrière : on renvoie télécharger la nouvelle archive. La
-    // commande dit qui installe ; « greffon » (défaut) garde la mise à jour
-    // intégrée, les autres canaux la court-circuitent avec le bon message.
+    // Flatpak (/app en lecture seule), AUR et Flathub, il retombe sur l'AppImage
+    // et échoue après ~100 Mo : c'est le gestionnaire de paquets qui met à jour.
+    // Un .deb ou un .rpm installé à la main n'a aucun dépôt qui le mette à
+    // jour : on renvoie télécharger le nouveau paquet. Sur l'archive portable
+    // Windows (avash-ui.exe brut, non estampillé), le greffon installerait le
+    // setup NSIS ailleurs en laissant le dossier portable en arrière : on
+    // renvoie télécharger la nouvelle archive. La commande dit qui installe ;
+    // « greffon » (défaut) garde la mise à jour intégrée, les autres canaux la
+    // court-circuitent avec le bon message.
     const canal = await invoke<string>("canal_de_mise_a_jour").catch(() => "greffon");
     if (canal === "gestionnaire") {
       montrer(null);
       notify(t("maj-gere-par-paquet"), "info");
       return;
     }
-    if (canal === "archive") {
-      // Archive portable : le manifeste signé se lit comme ailleurs (le greffon en vérifie la
-      // signature) ; rien n'est téléchargé ni installé : l'URL qu'il donne
-      // est celle du setup NSIS, qui s'installerait hors du dossier portable.
+    if (canal === "archive" || canal === "paquet") {
+      // Archive portable, .deb ou .rpm : le manifeste se lit comme ailleurs ;
+      // rien n'est téléchargé ni installé : l'URL qu'il donne est celle du
+      // setup NSIS ou de l'AppImage, pas de ce qui est installé ici.
       const update = await checkUpdate();
       if (!update) {
         montrer(t("maj-a-jour"));
@@ -200,7 +202,7 @@ async function checkForUpdates() {
         return;
       }
       montrer(null);
-      notify(tTexte("maj-archive-portable", { version: update.version }), "info");
+      notify(tTexte(canal === "paquet" ? "maj-paquet-deb-rpm" : "maj-archive-portable", { version: update.version }), "info");
       return;
     }
     const update = await checkUpdate();

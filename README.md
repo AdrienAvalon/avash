@@ -86,6 +86,9 @@ sudo dnf install ./Avash-x.y.z-1.x86_64.rpm    # Fedora
 sudo zypper install ./Avash-x.y.z-1.x86_64.rpm # openSUSE
 ```
 
+Aucun dépôt ne sert ces paquets : ils ne se mettent pas à jour seuls. Avash
+signale une nouvelle version et renvoie vers la page des versions.
+
 ### Windows
 
 - **Installeur** `Avash_x.y.z_x64-setup.exe`, installation classique.

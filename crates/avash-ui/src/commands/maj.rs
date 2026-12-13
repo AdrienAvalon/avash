@@ -6,7 +6,9 @@
 //!
 //! - `.deb`/`.rpm` : la clé spécifique manque, le greffon retombe sur
 //!   l'`AppImage` que `install_deb`/`install_rpm` rejettent
-//!   (`InvalidUpdaterFormat`). C'est `apt`/`dnf` qui met à jour.
+//!   (`InvalidUpdaterFormat`). Et aucun dépôt apt ni rpm ne les sert : ni
+//!   `apt` ni `dnf` ne les mettra à jour. On lit le manifeste et on renvoie
+//!   vers la page de release.
 //! - AUR/Flathub (`cargo build` nu, `bundle_type()` rend `None`) : même
 //!   retombée, et `/usr` comme `/app` sont en lecture seule. C'est
 //!   `pacman`/`flatpak` qui met à jour.
@@ -27,7 +29,9 @@ use tauri::utils::platform::bundle_type;
 /// - `"greffon"` : le greffon updater installe (`AppImage`, Windows installé,
 ///   macOS) ; le front propose la mise à jour intégrée ;
 /// - `"gestionnaire"` : un gestionnaire de paquets met à jour (Flatpak, AUR,
-///   Flathub, `.deb`, `.rpm`) ; le front y renvoie l'utilisateur ;
+///   Flathub) ; le front y renvoie l'utilisateur ;
+/// - `"paquet"` : `.deb` ou `.rpm` installé à la main, qu'aucun dépôt ne met
+///   à jour ; le front lit le manifeste et renvoie vers la page de release ;
 /// - `"archive"` : archive portable Windows non estampillée ; le front renvoie
 ///   vers la page de release pour télécharger la nouvelle archive.
 ///
@@ -53,9 +57,13 @@ fn canal(bundle: Option<BundleType>, linux: bool, windows: bool, flatpak: bool) 
     if flatpak {
         return "gestionnaire";
     }
-    // Linux hors AppImage : .deb/.rpm (bundle Deb/Rpm) et AUR/Flathub (bundle
-    // None) retomberaient sur l'AppImage que latest.json sert seul. Le
-    // gestionnaire de paquets (pacman/apt/dnf) met à jour.
+    // .deb/.rpm : le greffon retomberait sur l'AppImage, et aucun dépôt apt
+    // ni rpm ne les sert : on renvoie vers la page de release.
+    if linux && matches!(bundle, Some(BundleType::Deb | BundleType::Rpm)) {
+        return "paquet";
+    }
+    // AUR/Flathub (bundle None) : le gestionnaire de paquets (pacman, flatpak)
+    // met à jour.
     if linux && bundle != Some(BundleType::AppImage) {
         return "gestionnaire";
     }
@@ -202,17 +210,17 @@ mod tests {
 
     #[test]
     fn linux_hors_appimage_passe_par_le_gestionnaire() {
-        // deb, rpm et AUR/Flathub (bundle None) retomberaient sur l'AppImage,
-        // seule clé linux-x86_64 de latest.json, et échoueraient.
-        assert_eq!(
-            canal(Some(BundleType::Deb), true, false, false),
-            "gestionnaire"
-        );
-        assert_eq!(
-            canal(Some(BundleType::Rpm), true, false, false),
-            "gestionnaire"
-        );
+        // AUR/Flathub (bundle None) retomberaient sur l'AppImage, seule clé
+        // linux-x86_64 de latest.json, et échoueraient.
         assert_eq!(canal(None, true, false, false), "gestionnaire");
+    }
+
+    #[test]
+    fn deb_et_rpm_renvoient_vers_la_release() {
+        // Aucun dépôt apt ni rpm : leur gestionnaire ne les mettrait jamais à
+        // jour, et le greffon retomberait sur l'AppImage.
+        assert_eq!(canal(Some(BundleType::Deb), true, false, false), "paquet");
+        assert_eq!(canal(Some(BundleType::Rpm), true, false, false), "paquet");
     }
 
     #[test]

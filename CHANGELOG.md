@@ -14,6 +14,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Corrigé
 
+- Un `.deb` ou un `.rpm` installé signale désormais une nouvelle version et
+  renvoie vers la page des versions, au lieu de s'en remettre à un
+  gestionnaire de paquets qui ne le mettrait jamais à jour.
 - Windows : désinstaller avec « Supprimer les données de l'application »
   efface aussi la configuration, le journal des commandes et les
   enregistrements, et plus seulement les données de la webview. Le README
