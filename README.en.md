@@ -19,6 +19,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![Tests](https://img.shields.io/badge/tests-3660-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
+[![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-level%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-compliant-brightgreen)](REUSE.toml)
 
 <img src="docs/captures/en/demo.webp" alt="Demo: the home screen, an SSH terminal with its security bar, the SFTP panel, then a Linux (XFCE) desktop over RDP, inside Avash" width="880">

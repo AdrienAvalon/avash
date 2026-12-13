@@ -19,6 +19,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![Tests](https://img.shields.io/badge/tests-3660-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
+[![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-niveau%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-conforme-brightgreen)](REUSE.toml)
 
 <img src="docs/captures/demo.webp" alt="Démonstration : l'accueil, un terminal SSH et sa barre de sécurité, le panneau SFTP, puis un bureau Linux (XFCE) par RDP, dans Avash" width="880">
