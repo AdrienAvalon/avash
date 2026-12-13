@@ -12,6 +12,7 @@ import { snippetsClose, snippetsModal } from "./snippets";
 import { tunnelsClose, tunnelsOpen } from "./tunnels";
 import { langue, t, tTexte } from "./i18n";
 import { basculerJournalPour, deplacerExceptionJournal, journalActifPour } from "./prefs";
+import { basculerEnregistrementHote, sessionsEnregistreesPour } from "./journal-session";
 import { majReperesJournal } from "./journal-commandes";
 import { rangerSeparateurs } from "./separateurs-menu";
 
@@ -118,6 +119,12 @@ export function openHostMenu(h: Host, e: MouseEvent) {
   m.dataset.alias = h.alias;
   // L'entrée du journal dit ce qu'elle fera pour cette connexion.
   $("host-context-journal").textContent = t(journalActifPour(h.alias) ? "hote-journal-off" : "hote-journal-on");
+  // L'enregistrement des sessions se lit dans le cœur : l'entrée suit dès
+  // que la réponse arrive, si le menu vise toujours cet hôte.
+  $("host-context-jsess").textContent = t("hote-jsess-off");
+  void sessionsEnregistreesPour(h.alias).then((enregistre) => {
+    if (m.dataset.alias === h.alias) $("host-context-jsess").textContent = t(enregistre === false ? "hote-jsess-on" : "hote-jsess-off");
+  });
   placerMenu(m, e);
   m.classList.add("open");
 }
@@ -144,6 +151,8 @@ $("host-context").addEventListener("click", async (e) => {
     basculerJournalPour(alias);
     majReperesJournal();
     notify(tTexte(journalActifPour(alias) ? "hote-journal-active" : "hote-journal-coupe", { alias }), "succes");
+  } else if (act === "jsess") {
+    await basculerEnregistrementHote(alias);
   } else if (act === "delete") {
     const ok = await askConfirm(
       tTexte("hote-supprimer-question", { alias }),

@@ -3,13 +3,15 @@
 //! `localStorage` du front, que n'importe quel script de la page réécrit.
 //!
 //! La durée de conservation y vit : 1 an par défaut, de 30 jours à 10 ans.
-//! Une clé inconnue (écrite à la main, ou laissée par une version qui
-//! portait un autre réglage) est ignorée à la lecture, puis disparaît à la
-//! prochaine écriture : elle ne doit jamais rendre le fichier illisible.
-//! L'enregistrement lui-même est toujours actif et n'a pas d'interrupteur.
+//! L'interrupteur aussi : l'enregistrement, actif par défaut, se coupe pour
+//! toutes les sessions ou pour certains hôtes (par alias). Une clé inconnue
+//! (écrite à la main, ou laissée par une version qui portait un autre
+//! réglage) est ignorée à la lecture, puis disparaît à la prochaine écriture :
+//! elle ne doit jamais rendre le fichier illisible.
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Le fichier des réglages, à la racine du journal.
@@ -21,20 +23,48 @@ pub const RETENTION_DEFAUT: u32 = 365;
 pub const RETENTION_MIN: u32 = 30;
 /// Conservation maximale : dix ans.
 pub const RETENTION_MAX: u32 = 3650;
+/// Au plus autant d'hôtes non enregistrés : un fichier gonflé à la main ne
+/// doit pas coûter à chaque ouverture de session.
+pub const HOTES_MAX: usize = 10_000;
+/// Longueur maximale d'un alias retenu, en octets.
+pub const ALIAS_MAX: usize = 1024;
 
 /// Les réglages du journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reglages {
     /// Durée de conservation des sessions, en jours.
     pub retention_jours: u32,
+    /// L'enregistrement des sessions, pour toutes les connexions.
+    pub enregistrer: bool,
+    /// Les alias dont les sessions ne sont jamais enregistrées, même
+    /// l'enregistrement actif.
+    pub hotes_non_enregistres: BTreeSet<String>,
 }
 
 impl Default for Reglages {
     fn default() -> Self {
         Self {
             retention_jours: RETENTION_DEFAUT,
+            enregistrer: true,
+            hotes_non_enregistres: BTreeSet::new(),
         }
     }
+}
+
+impl Reglages {
+    /// Une session de cet alias s'enregistre-t-elle ? L'interrupteur
+    /// général, puis l'exception de l'hôte.
+    #[must_use]
+    pub fn enregistre(&self, alias: &str) -> bool {
+        self.enregistrer && !self.hotes_non_enregistres.contains(alias)
+    }
+}
+
+/// Un alias que `journal.yaml` peut retenir : non vide, sans caractère de
+/// contrôle, borné.
+#[must_use]
+pub fn alias_valide(alias: &str) -> bool {
+    !alias.is_empty() && alias.len() <= ALIAS_MAX && !alias.contains(char::is_control)
 }
 
 /// La forme sur le disque, en anglais comme le contenu des journaux. Un
@@ -45,6 +75,28 @@ impl Default for Reglages {
 struct Fichier {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retention_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record_sessions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unrecorded_hosts: Vec<String>,
+}
+
+/// Les alias lus, débarrassés de ce qu'un fichier écrit à la main pourrait
+/// porter (vide, contrôle, démesure), et bornés en nombre.
+fn hotes_lus(brut: Vec<String>) -> BTreeSet<String> {
+    let mut hotes = BTreeSet::new();
+    for a in brut {
+        if hotes.len() >= HOTES_MAX {
+            tracing::warn!(
+                "journal : plus de {HOTES_MAX} hôtes non enregistrés, la suite est ignorée"
+            );
+            break;
+        }
+        if alias_valide(&a) {
+            hotes.insert(a);
+        }
+    }
+    hotes
 }
 
 /// La rétention ramenée dans ses bornes, avec un avertissement si elle en
@@ -78,6 +130,8 @@ pub fn lire(dir: &Path) -> Reglages {
     match serde_saphyr::from_str::<Fichier>(&texte) {
         Ok(f) => Reglages {
             retention_jours: f.retention_days.map_or(RETENTION_DEFAUT, borner),
+            enregistrer: f.record_sessions.unwrap_or(true),
+            hotes_non_enregistres: hotes_lus(f.unrecorded_hosts),
         },
         Err(e) => {
             tracing::warn!("journal : {} illisible : {e}", chemin.display());
@@ -96,6 +150,14 @@ pub fn lire(dir: &Path) -> Reglages {
 pub fn ecrire(dir: &Path, r: &Reglages) -> Result<()> {
     let f = Fichier {
         retention_days: Some(i64::from(borner(i64::from(r.retention_jours)))),
+        record_sessions: Some(r.enregistrer),
+        unrecorded_hosts: r
+            .hotes_non_enregistres
+            .iter()
+            .filter(|a| alias_valide(a))
+            .take(HOTES_MAX)
+            .cloned()
+            .collect(),
     };
     let yaml = serde_saphyr::to_string(&f).context("sérialisation de journal.yaml")?;
     crate::ecrire_atomiquement(&dir.join(FICHIER_REGLAGES), yaml.as_bytes())

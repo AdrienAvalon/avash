@@ -285,7 +285,16 @@ pub async fn host_update<R: tauri::Runtime>(
             .collect(),
         folder: avash::folders::normalize(&folder.unwrap_or_default()),
     };
-    let Some(suivi) = bloquant(move || modifier_hote(old_alias.trim(), &host)).await? else {
+    let (ancien, nouveau) = (old_alias.trim().to_owned(), host.alias.clone());
+    let suivi = bloquant(move || modifier_hote(old_alias.trim(), &host)).await?;
+    // L'exception d'enregistrement du journal suit l'hôte renommé (voir
+    // `suivre_renommage`) : renommer ne rallume pas l'enregistrement.
+    if let Some(journal) =
+        tauri::Manager::try_state::<crate::journal_session::JournalSessions>(&app)
+    {
+        super::journal_session::suivre_renommage(&journal, &ancien, &nouveau).await;
+    }
+    let Some(suivi) = suivi else {
         return Ok(());
     };
     if suivi.consentement

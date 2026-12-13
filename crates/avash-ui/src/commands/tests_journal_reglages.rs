@@ -900,3 +900,165 @@ async fn la_seconde_instance_reprend_le_journal_quand_la_premiere_s_arrete() {
     assert_eq!(sessions_sous(&dir).len(), 1);
     arreter(&app).await;
 }
+
+// ---------- Interrupteur de l'enregistrement ----------
+
+/// Ouvre le journal d'un onglet pour l'alias donné, y note une sortie, le
+/// clôt, et rend l'état annoncé à l'onglet.
+async fn ouvrir_pour(
+    app: &AppDeTest,
+    recus: &std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    id: u64,
+    alias: &str,
+) -> String {
+    let j = journal_session::ouvrir_journal(
+        app.handle(),
+        id,
+        journal_session::meta("ssh", "hote.exemple", 22, Some("moi"), alias, None),
+    )
+    .await;
+    journal_session::noter_entree(&j, "sudo -i\r", false, false);
+    journal_session::noter_sortie(&j, "bonjour\r\n");
+    clore(app, &j).await;
+    etat_de(recus, id).await
+}
+
+/// Coupé pour toutes les sessions : aucun fichier de session n'est créé, pas
+/// même l'ouverture, et l'onglet l'annonce « coupe ». Repris, la session
+/// suivante s'enregistre.
+#[tokio::test]
+async fn coupe_pour_tous_rien_n_est_ecrit() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let recus = ecouter(&app, "journal-etat");
+    let coupe = enregistrement_de(&journal(&app), Portee::Toutes, false, || async {
+        panic!("couper ne demande rien")
+    })
+    .await;
+    assert_eq!(coupe, Ok(false));
+    assert!(!avash::journal::reglages::lire(&dir).enregistrer);
+    assert_eq!(ouvrir_pour(&app, &recus, 1, "web").await, "coupe");
+    assert_eq!(sessions_sous(&dir), Vec::<PathBuf>::new());
+    // Reprendre passe par la boîte : refusée, rien ne change.
+    let refuse = enregistrement_de(&journal(&app), Portee::Toutes, true, || async { false }).await;
+    assert_eq!(refuse, Ok(false));
+    assert_eq!(ouvrir_pour(&app, &recus, 2, "web").await, "coupe");
+    assert_eq!(sessions_sous(&dir), Vec::<PathBuf>::new());
+    // Accordée : la session suivante s'enregistre.
+    let repris = enregistrement_de(&journal(&app), Portee::Toutes, true, || async { true }).await;
+    assert_eq!(repris, Ok(true));
+    assert_ne!(ouvrir_pour(&app, &recus, 3, "web").await, "coupe");
+    assert_eq!(sessions_sous(&dir).len(), 1);
+    // La durée de conservation n'a pas bougé.
+    assert_eq!(
+        avash::journal::reglages::lire(&dir).retention_jours,
+        avash::journal::reglages::RETENTION_DEFAUT
+    );
+    arreter(&app).await;
+}
+
+/// Coupé pour un hôte : ses sessions ne s'écrivent pas, celles d'un autre
+/// alias si, même d'un alias qui le prolonge.
+#[tokio::test]
+async fn coupe_pour_un_hote_seulement() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let recus = ecouter(&app, "journal-etat");
+    let coupe = enregistrement_de(
+        &journal(&app),
+        Portee::Hote("prod".to_owned()),
+        false,
+        || async { panic!("couper ne demande rien") },
+    )
+    .await;
+    assert_eq!(coupe, Ok(false));
+    assert_eq!(ouvrir_pour(&app, &recus, 1, "prod").await, "coupe");
+    assert_eq!(sessions_sous(&dir), Vec::<PathBuf>::new());
+    assert_ne!(ouvrir_pour(&app, &recus, 2, "prod2").await, "coupe");
+    assert_eq!(sessions_sous(&dir).len(), 1);
+    let r = reglages_de(&journal(&app)).await.unwrap();
+    assert!(r.enregistrer);
+    assert_eq!(r.hotes_non_enregistres, ["prod"]);
+    // Un alias impossible à retenir est refusé, rien n'est écrit.
+    assert!(enregistrement_de(
+        &journal(&app),
+        Portee::Hote("a\nb".to_owned()),
+        false,
+        || async { true }
+    )
+    .await
+    .is_err());
+    arreter(&app).await;
+}
+
+/// Une session ouverte garde l'état de son ouverture : couper ensuite ne
+/// l'interrompt pas, et ses frappes suivantes restent dans son fichier.
+#[tokio::test]
+async fn une_session_ouverte_garde_l_etat_de_son_ouverture() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let j = ouvrir(&app, 1).await;
+    enregistrement_de(&journal(&app), Portee::Toutes, false, || async { false })
+        .await
+        .unwrap();
+    journal_session::noter_sortie(&j, "encore\r\n");
+    assert!(journal_session::id_de_session(&j).is_some());
+    clore(&app, &j).await;
+    assert_eq!(sessions_sous(&dir).len(), 1);
+    arreter(&app).await;
+}
+
+/// Sans greffon de dialogue, les commandes refusent de reprendre : une page
+/// ne rallume pas seule ce que l'utilisateur a coupé.
+#[tokio::test]
+async fn la_commande_ne_reprend_pas_sans_la_boite_native() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    let h = app.handle().clone();
+    assert_eq!(
+        journal_enregistrement(h.clone(), false, None).await,
+        Ok(false)
+    );
+    assert_eq!(
+        journal_enregistrement(h.clone(), true, None).await,
+        Ok(false)
+    );
+    assert!(!avash::journal::reglages::lire(&dir).enregistrer);
+    assert_eq!(
+        journal_enregistrement_hote(h.clone(), "prod".to_owned(), false, None).await,
+        Ok(false)
+    );
+    assert_eq!(
+        journal_enregistrement_hote(h.clone(), "prod".to_owned(), true, Some(true)).await,
+        Ok(false)
+    );
+    assert!(!avash::journal::reglages::lire(&dir).enregistre("prod"));
+    arreter(&app).await;
+}
+
+/// Renommer un hôte reporte son exception sur le nouvel alias et la garde sur
+/// l'ancien : renommer puis recréer ne rallume rien.
+#[tokio::test]
+async fn l_exception_suit_un_renommage_sans_quitter_l_ancien_alias() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer(&dir);
+    enregistrement_de(
+        &journal(&app),
+        Portee::Hote("prod".to_owned()),
+        false,
+        || async { false },
+    )
+    .await
+    .unwrap();
+    suivre_renommage(&journal(&app), "prod", "prod-eu").await;
+    suivre_renommage(&journal(&app), "autre", "autre-2").await;
+    let r = avash::journal::reglages::lire(&dir);
+    assert!(!r.enregistre("prod") && !r.enregistre("prod-eu"));
+    assert!(r.enregistre("autre-2"));
+    arreter(&app).await;
+}

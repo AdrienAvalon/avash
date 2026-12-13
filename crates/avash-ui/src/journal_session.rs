@@ -162,6 +162,9 @@ pub enum EtatJournal {
     Ephemere,
     /// Journal sans objet ici (application sans journal de session).
     Inactif,
+    /// Enregistrement coupé par l'utilisateur, pour toutes les sessions ou
+    /// pour cet hôte : rien de la session n'est écrit.
+    Coupe,
 }
 
 /// La charge de `journal-etat`.
@@ -867,6 +870,13 @@ pub(crate) async fn ouvrir_journal<R: Runtime>(
         signaler(app, onglet, EtatJournal::Inactif, None);
         return journal;
     };
+    // L'interrupteur, relu à chaque ouverture : un changement vaut pour les
+    // sessions qui s'ouvrent ensuite, jamais pour une session déjà ouverte.
+    // Coupé, rien n'est créé ni écrit, pas même l'ouverture (`meta`).
+    if !enregistrement_voulu(&etat, &meta).await {
+        signaler(app, onglet, EtatJournal::Coupe, None);
+        return journal;
+    }
     let generation = match tokio::time::timeout(etat.attente, etat.generation()).await {
         Ok(Some(g)) => g,
         Ok(None) => {
@@ -958,6 +968,24 @@ pub(crate) async fn ouvrir_journal<R: Runtime>(
     }
     signaler(app, onglet, etat_onglet, detail);
     journal
+}
+
+/// L'utilisateur veut-il que cette session soit enregistrée ? Lit
+/// `journal.yaml` (interrupteur général, puis exception de l'alias). Sans
+/// répertoire de journal, la suite dira elle-même l'alerte.
+async fn enregistrement_voulu(etat: &JournalSessions, meta: &Evenement) -> bool {
+    let Some(dir) = etat.racine().map(Path::to_owned) else {
+        return true;
+    };
+    let alias = match meta {
+        Evenement::Meta { alias, .. } => alias.clone(),
+        _ => String::new(),
+    };
+    tokio::task::spawn_blocking(move || avash::journal::reglages::lire(&dir).enregistre(&alias))
+        .await
+        // Une lecture qui panique ne coupe rien en silence : l'utilisateur a
+        // choisi d'enregistrer tant qu'il ne l'a pas coupé.
+        .unwrap_or(true)
 }
 
 /// Une création abandonnée finit tout de même un jour : son fichier entre

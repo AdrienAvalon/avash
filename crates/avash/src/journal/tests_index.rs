@@ -856,6 +856,7 @@ fn les_reglages_ecrits_se_relisent() {
         d.path(),
         &Reglages {
             retention_jours: 90,
+            ..Reglages::default()
         },
     )
     .unwrap();
@@ -876,6 +877,7 @@ fn les_reglages_ecrits_se_relisent() {
         d.path(),
         &Reglages {
             retention_jours: 10,
+            ..Reglages::default()
         },
     )
     .unwrap();
@@ -893,7 +895,8 @@ fn une_cle_inconnue_de_journal_yaml_est_ignoree_puis_effacee() {
     assert_eq!(
         reglages::lire(d.path()),
         Reglages {
-            retention_jours: 90
+            retention_jours: 90,
+            ..Reglages::default()
         }
     );
     reglages::ecrire(d.path(), &reglages::lire(d.path())).unwrap();
@@ -906,6 +909,66 @@ fn une_cle_inconnue_de_journal_yaml_est_ignoree_puis_effacee() {
     )
     .unwrap();
     assert_eq!(reglages::lire(d.path()).retention_jours, 120);
+}
+
+/// L'enregistrement est actif par défaut, fichier absent comme fichier d'une
+/// version qui n'avait pas d'interrupteur : rien ne change pour qui met à
+/// jour.
+#[test]
+fn l_enregistrement_est_actif_par_defaut() {
+    let d = bac();
+    assert!(reglages::lire(d.path()).enregistre("web"));
+    std::fs::write(d.path().join("journal.yaml"), "retention_days: 90\n").unwrap();
+    let r = reglages::lire(d.path());
+    assert!(r.enregistrer && r.hotes_non_enregistres.is_empty());
+    assert!(r.enregistre("web"));
+}
+
+/// Coupé pour tous, ou pour un hôte seulement : la décision se relit telle
+/// qu'elle a été écrite, et l'exception d'un hôte n'en touche aucun autre.
+#[test]
+fn l_interrupteur_et_les_hotes_non_enregistres_se_relisent() {
+    let d = bac();
+    let mut r = Reglages::default();
+    r.hotes_non_enregistres.insert("prod".to_owned());
+    reglages::ecrire(d.path(), &r).unwrap();
+    let lu = reglages::lire(d.path());
+    assert_eq!(lu, r);
+    assert!(!lu.enregistre("prod"));
+    assert!(lu.enregistre("prod2"));
+    assert!(lu.enregistre("autre"));
+    let texte = std::fs::read_to_string(d.path().join("journal.yaml")).unwrap();
+    assert!(texte.contains("record_sessions: true"), "{texte}");
+    assert!(texte.contains("prod"), "{texte}");
+
+    r.enregistrer = false;
+    reglages::ecrire(d.path(), &r).unwrap();
+    let lu = reglages::lire(d.path());
+    assert!(!lu.enregistre("autre"));
+    assert!(!lu.enregistre("prod"));
+    // La durée de conservation n'a pas bougé.
+    assert_eq!(lu.retention_jours, reglages::RETENTION_DEFAUT);
+}
+
+/// Un alias vide, à caractère de contrôle ou démesuré, écrit à la main, est
+/// écarté à la lecture comme à l'écriture ; le reste du fichier tient.
+#[test]
+fn un_alias_impossible_est_ecarte_sans_perdre_le_reste() {
+    let d = bac();
+    let long = "a".repeat(reglages::ALIAS_MAX + 1);
+    std::fs::write(
+        d.path().join("journal.yaml"),
+        format!(
+            "retention_days: 90\nrecord_sessions: false\nunrecorded_hosts:\n  - \"\"\n  - \"a\\u0007b\"\n  - {long}\n  - bon\n"
+        ),
+    )
+    .unwrap();
+    let r = reglages::lire(d.path());
+    assert_eq!(r.retention_jours, 90);
+    assert!(!r.enregistrer);
+    assert_eq!(r.hotes_non_enregistres.iter().collect::<Vec<_>>(), ["bon"]);
+    assert!(!reglages::alias_valide("x\ny"));
+    assert!(reglages::alias_valide("serveur-1"));
 }
 
 #[test]

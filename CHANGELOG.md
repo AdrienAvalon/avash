@@ -7,6 +7,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- Le journal des sessions se coupe, pour toutes les sessions (Paramètres) ou
+  pour un hôte (son menu). Coupé, rien de la session n'est écrit, et le voyant
+  de l'onglet le dit ; le reprendre se confirme dans une boîte du système. Le
+  changement vaut pour les sessions ouvertes ensuite.
+
 ### Modifié
 
 - La case « Inclure les mots de passe (en clair) » de la procédure est

@@ -20,11 +20,15 @@ import { humanSize } from "./filters";
 import { notify, notifyErreur } from "./notifications";
 import { copierSecretPuisEffacer } from "./secret-presse-papiers";
 
-type EtatOnglet = "actif" | "alerte" | "ephemere" | "inactif";
+type EtatOnglet = "actif" | "alerte" | "ephemere" | "inactif" | "coupe";
 type Annonce = { id: number; etat: EtatOnglet; detail: string | null };
 
 type Reglages = {
   retention_jours: number;
+  /** L'enregistrement des sessions, pour toutes les connexions. */
+  enregistrer: boolean;
+  /** Les alias dont les sessions ne sont jamais enregistrées. */
+  hotes_non_enregistres: string[];
   espace_octets: number;
   provenance: "trousseau" | "phrase" | "ephemere";
   sessions: number;
@@ -382,7 +386,7 @@ function afficher(): void {
   const liste = $("param-jsess-retention") as HTMLSelectElement;
   const boutons = ["param-jsess-exporter", "param-jsess-importer", "param-jsess-renouveler", "param-jsess-verifier"];
   if (!r) {
-    for (const id of [...boutons, "param-jsess-retention"]) ($(id) as HTMLButtonElement).disabled = true;
+    for (const id of [...boutons, "param-jsess-retention", "param-jsess-actif"]) ($(id) as HTMLButtonElement).disabled = true;
     $("param-jsess-phrase").hidden = true;
     return;
   }
@@ -399,6 +403,14 @@ function afficher(): void {
   }
   liste.value = duree;
   liste.disabled = false;
+  const actif = $("param-jsess-actif") as HTMLInputElement;
+  actif.checked = r.enregistrer;
+  actif.disabled = false;
+  const exclus = $("param-jsess-exclus");
+  exclus.hidden = r.hotes_non_enregistres.length === 0;
+  exclus.textContent = r.hotes_non_enregistres.length
+    ? tTexte("jsess-hotes-exclus", { liste: r.hotes_non_enregistres.join(", ") })
+    : "";
   $("param-jsess-espace").textContent = `${tailleLisible(r.espace_octets)} · ${tTexte(r.sessions === 1 ? "jsess-sessions-1" : "jsess-sessions-n", { n: r.sessions })}`;
   traduit($("param-jsess-provenance"), r.seconde_instance ? "jsess-seconde-instance" : `jsess-prov-${r.provenance}`);
   $("param-jsess-provenance").classList.toggle("alerte", r.provenance === "ephemere" || r.seconde_instance);
@@ -508,8 +520,54 @@ async function verifier(): Promise<void> {
   }
 }
 
+/** L'enregistrement vaut-il pour cet alias, d'après les réglages du cœur ?
+ *  `null` quand ils ne se lisent pas. Relit le cœur : l'entrée du menu de
+ *  l'hôte dit ce qu'elle fera. */
+export async function sessionsEnregistreesPour(alias: string): Promise<boolean | null> {
+  try {
+    dernier = (await invoke<Reglages | null>("journal_reglages")) ?? null;
+  } catch {
+    return null;
+  }
+  if (!dernier) return null;
+  return !dernier.hotes_non_enregistres.includes(alias);
+}
+
+/** Coupe ou reprend l'enregistrement des sessions d'un hôte. Reprendre se
+ *  confirme dans une boîte native du cœur : la page ne peut pas rallumer
+ *  seule ce que l'utilisateur a coupé. */
+export async function basculerEnregistrementHote(alias: string): Promise<void> {
+  const courant = await sessionsEnregistreesPour(alias);
+  if (courant === null) {
+    notifyErreur(t("jsess-err-indisponible"));
+    return;
+  }
+  try {
+    const retenu = await invoke<boolean>("journal_enregistrement_hote", { alias, actif: !courant, anglais: langue() === "en" });
+    const cle = retenu === courant ? "hote-jsess-inchange" : retenu ? "hote-jsess-repris" : "hote-jsess-coupe";
+    notify(tTexte(cle, { alias }), retenu === courant ? "info" : "succes");
+  } catch (e) {
+    notifyErreur(expliquer(e));
+  }
+  await rendreJournalSession();
+}
+
+/** Coupe ou reprend l'enregistrement de toutes les sessions (case des
+ *  Paramètres). La case montre ensuite l'état que le cœur a retenu. */
+async function basculerEnregistrement(voulu: boolean): Promise<void> {
+  try {
+    const retenu = await invoke<boolean>("journal_enregistrement", { actif: voulu, anglais: langue() === "en" });
+    notify(t(retenu === voulu ? (retenu ? "jsess-repris-notif" : "jsess-coupe-notif") : "jsess-inchange-notif"), retenu === voulu ? "succes" : "info");
+  } catch (e) {
+    notifyErreur(expliquer(e));
+  }
+  await rendreJournalSession();
+}
+
 /** Pose les écouteurs de la section. */
 export function brancherJournalSession(): void {
+  const actif = $("param-jsess-actif") as HTMLInputElement;
+  actif.addEventListener("change", () => void basculerEnregistrement(actif.checked));
   const liste = $("param-jsess-retention") as HTMLSelectElement;
   liste.addEventListener("change", () => {
     void invoke<number>("journal_retention", { jours: Number(liste.value) })

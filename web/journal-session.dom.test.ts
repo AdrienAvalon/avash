@@ -67,6 +67,8 @@ const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
 type Reglages = {
   retention_jours: number;
+  enregistrer: boolean;
+  hotes_non_enregistres: string[];
   espace_octets: number;
   provenance: string;
   sessions: number;
@@ -76,6 +78,8 @@ type Reglages = {
 };
 const REGLAGES: Reglages = {
   retention_jours: 365,
+  enregistrer: true,
+  hotes_non_enregistres: [],
   espace_octets: 1536,
   provenance: "trousseau",
   sessions: 2,
@@ -164,6 +168,20 @@ describe("voyant de l'onglet", () => {
     expect(v.title).toContain("clé éphémère");
     annoncer({ id: 42, etat: "inactif", detail: null });
     expect(v.hidden).toBe(true);
+  });
+
+  it("coupé : le voyant reste, en trait, et dit que la session n'est pas enregistrée", () => {
+    const tab = onglet();
+    js.poserVoyant(43, tab);
+    const v = tab.querySelector<HTMLElement>(".jsess-voyant")!;
+    annoncer({ id: 43, etat: "coupe", detail: null });
+    expect(v.hidden).toBe(false);
+    expect(v.className).toBe("jsess-voyant coupe");
+    expect(v.title).toBe("Session non enregistrée : enregistrement coupé");
+    expect(v.getAttribute("aria-label")).toBe(v.title);
+    // Pas d'alerte : c'est le choix de l'utilisateur.
+    expect(avis.notify).not.toHaveBeenCalled();
+    expect(avis.notifyErreur).not.toHaveBeenCalled();
   });
 
   it("un état ne touche que son onglet, et l'onglet fermé est oublié", () => {
@@ -300,6 +318,63 @@ describe("section « Journal des sessions » des Paramètres", () => {
     liste.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("journal_retention", { jours: 3650 }));
     await vi.waitFor(() => expect(liste.value).toBe("3650"));
+  });
+
+  it("la case suit le cœur : couper passe par la commande, et la case montre l'état retenu", async () => {
+    let enregistrer = true;
+    repondre({
+      journal_reglages: () => ({ ...REGLAGES, enregistrer }),
+      journal_enregistrement: () => {
+        enregistrer = false;
+        return false;
+      },
+    });
+    await js.rendreJournalSession();
+    const caseActif = $("param-jsess-actif") as HTMLInputElement;
+    expect(caseActif.checked).toBe(true);
+    caseActif.checked = false;
+    caseActif.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("journal_enregistrement", { actif: false, anglais: false }));
+    await vi.waitFor(() => expect(avis.notify).toHaveBeenCalledWith("Enregistrement coupé : les prochaines sessions ne seront pas enregistrées.", "succes"));
+    expect(caseActif.checked).toBe(false);
+  });
+
+  it("reprendre refusé dans la boîte native : la case revient à « coupé » et le dit", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, enregistrer: false }, journal_enregistrement: false });
+    await js.rendreJournalSession();
+    const caseActif = $("param-jsess-actif") as HTMLInputElement;
+    expect(caseActif.checked).toBe(false);
+    caseActif.checked = true;
+    caseActif.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(avis.notify).toHaveBeenCalledWith("L'enregistrement reste coupé.", "info"));
+    expect(caseActif.checked).toBe(false);
+  });
+
+  it("les hôtes non enregistrés sont nommés dans la section", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, hotes_non_enregistres: ["prod", "banque"] } });
+    await js.rendreJournalSession();
+    expect($("param-jsess-exclus").hidden).toBe(false);
+    expect($("param-jsess-exclus").textContent).toBe("Hôtes non enregistrés : prod, banque");
+    repondre({ journal_reglages: REGLAGES });
+    await js.rendreJournalSession();
+    expect($("param-jsess-exclus").hidden).toBe(true);
+  });
+
+  it("par hôte : l'entrée bascule selon le cœur, et un alias n'est jamais rallumé sans la commande", async () => {
+    let exclus: string[] = [];
+    repondre({
+      journal_reglages: () => ({ ...REGLAGES, hotes_non_enregistres: exclus }),
+      journal_enregistrement_hote: (() => {
+        exclus = ["prod"];
+        return false;
+      }),
+    });
+    expect(await js.sessionsEnregistreesPour("prod")).toBe(true);
+    await js.basculerEnregistrementHote("prod");
+    expect(tauri.invoke).toHaveBeenCalledWith("journal_enregistrement_hote", { alias: "prod", actif: false, anglais: false });
+    expect(avis.notify).toHaveBeenCalledWith("Les prochaines sessions de « prod » ne seront pas enregistrées.", "succes");
+    expect(await js.sessionsEnregistreesPour("prod")).toBe(false);
+    expect(await js.sessionsEnregistreesPour("prod2")).toBe(true);
   });
 
   it("une durée hors de la liste reste affichée et gardée", async () => {

@@ -48,6 +48,10 @@ pub async fn journal_arreter<R: Runtime>(app: AppHandle<R>) -> Result<(), String
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReglagesJournal {
     pub retention_jours: u32,
+    /// L'enregistrement des sessions, pour toutes les connexions.
+    pub enregistrer: bool,
+    /// Les alias dont les sessions ne sont jamais enregistrées.
+    pub hotes_non_enregistres: Vec<String>,
     pub espace_octets: u64,
     /// `trousseau`, `phrase` ou `ephemere`.
     pub provenance: &'static str,
@@ -93,6 +97,8 @@ pub(crate) async fn reglages_de(journal: &JournalSessions) -> Result<ReglagesJou
     .await?;
     Ok(ReglagesJournal {
         retention_jours: r.retention_jours,
+        enregistrer: r.enregistrer,
+        hotes_non_enregistres: r.hotes_non_enregistres.into_iter().collect(),
         espace_octets,
         provenance: nom_provenance(cles.provenance),
         sessions,
@@ -131,6 +137,146 @@ pub(crate) async fn retention_de(journal: &JournalSessions, jours: u32) -> Resul
 #[tauri::command]
 pub async fn journal_retention<R: Runtime>(app: AppHandle<R>, jours: u32) -> Result<u32, String> {
     retention_de(&app.state::<JournalSessions>(), jours).await
+}
+
+/// Ce que l'interrupteur vise : toutes les sessions, ou celles d'un alias.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Portee {
+    Toutes,
+    Hote(String),
+}
+
+/// L'enregistrement, pour cette portée, tel que les réglages le disent.
+fn enregistre_pour(r: &reglages::Reglages, portee: &Portee) -> bool {
+    match portee {
+        Portee::Toutes => r.enregistrer,
+        Portee::Hote(a) => !r.hotes_non_enregistres.contains(a),
+    }
+}
+
+/// Coupe ou reprend l'enregistrement pour `portee`, et rend l'état retenu.
+///
+/// Couper s'écrit aussitôt. Reprendre passe d'abord par `consentir` (la boîte
+/// native, voir `reprise_journal`) : refusé, rien ne change. Le changement
+/// vaut pour les sessions qui s'ouvrent ensuite ; une session ouverte garde
+/// l'état de son ouverture.
+pub(crate) async fn enregistrement_de<F, Fut>(
+    journal: &JournalSessions,
+    portee: Portee,
+    actif: bool,
+    consentir: F,
+) -> Result<bool, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let dir = racine(journal)?;
+    if let Portee::Hote(a) = &portee {
+        if !reglages::alias_valide(a) {
+            return Err("alias impossible à retenir pour le journal".to_owned());
+        }
+    }
+    let lu = dir.clone();
+    let p = portee.clone();
+    let avant = super::bloquant(move || Ok(enregistre_pour(&reglages::lire(&lu), &p))).await?;
+    if avant == actif {
+        return Ok(actif);
+    }
+    if actif && !consentir().await {
+        return Ok(false);
+    }
+    let verrou = journal.verrou_reglages();
+    super::bloquant(move || {
+        // Relire sous le verrou : la durée de conservation et les autres
+        // exceptions restent telles quelles.
+        let _seul = verrou.verrou();
+        let mut r = reglages::lire(&dir);
+        match &portee {
+            Portee::Toutes => r.enregistrer = actif,
+            Portee::Hote(a) if actif => {
+                r.hotes_non_enregistres.remove(a);
+            }
+            Portee::Hote(a) => {
+                if r.hotes_non_enregistres.len() >= reglages::HOTES_MAX {
+                    return Err("trop d'hôtes non enregistrés".to_owned());
+                }
+                r.hotes_non_enregistres.insert(a.clone());
+            }
+        }
+        reglages::ecrire(&dir, &r).map_err(|e| format!("{e:#}"))?;
+        Ok(enregistre_pour(&reglages::lire(&dir), &portee))
+    })
+    .await
+}
+
+/// Coupe ou reprend l'enregistrement de toutes les sessions ; reprendre se
+/// confirme dans une boîte native.
+#[tauri::command]
+pub async fn journal_enregistrement<R: Runtime>(
+    app: AppHandle<R>,
+    actif: bool,
+    anglais: Option<bool>,
+) -> Result<bool, String> {
+    let anglais = anglais == Some(true);
+    let boite = app.clone();
+    enregistrement_de(
+        &app.state::<JournalSessions>(),
+        Portee::Toutes,
+        actif,
+        || async move { crate::reprise_journal::consentir(&boite, None, anglais).await },
+    )
+    .await
+}
+
+/// Coupe ou reprend l'enregistrement des sessions d'un hôte ; reprendre se
+/// confirme dans une boîte native.
+#[tauri::command]
+pub async fn journal_enregistrement_hote<R: Runtime>(
+    app: AppHandle<R>,
+    alias: String,
+    actif: bool,
+    anglais: Option<bool>,
+) -> Result<bool, String> {
+    let anglais = anglais == Some(true);
+    let boite = app.clone();
+    let nom = alias.clone();
+    enregistrement_de(
+        &app.state::<JournalSessions>(),
+        Portee::Hote(alias),
+        actif,
+        || async move { crate::reprise_journal::consentir(&boite, Some(&nom), anglais).await },
+    )
+    .await
+}
+
+/// Un hôte renommé garde son exception : le nouvel alias la reçoit, l'ancien
+/// la garde aussi. Une exception ne disparaît que par la boîte native de
+/// reprise : supprimer, renommer puis recréer un hôte ne rallume pas son
+/// enregistrement. N'échoue jamais (au pire, l'avertissement au journal de
+/// l'application).
+pub(crate) async fn suivre_renommage(journal: &JournalSessions, ancien: &str, nouveau: &str) {
+    if ancien == nouveau || !reglages::alias_valide(nouveau) {
+        return;
+    }
+    let Ok(dir) = racine(journal) else {
+        return;
+    };
+    let verrou = journal.verrou_reglages();
+    let (ancien, nouveau) = (ancien.to_owned(), nouveau.to_owned());
+    let fait = super::bloquant(move || {
+        let _seul = verrou.verrou();
+        let mut r = reglages::lire(&dir);
+        if r.hotes_non_enregistres.contains(&ancien) && r.hotes_non_enregistres.insert(nouveau) {
+            reglages::ecrire(&dir, &r).map_err(|e| format!("{e:#}"))?;
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(e) = fait {
+        tracing::warn!(
+            "journal : exception d'enregistrement non reportée sur l'hôte renommé : {e}"
+        );
+    }
 }
 
 /// Le fichier choisi dans la boîte native d'enregistrement (`sauver`) ou

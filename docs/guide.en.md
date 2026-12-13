@@ -51,7 +51,7 @@ with the remote shell (tmux prefix, readline's kill to end of line).
 - **Asciicast recording** of a session (asciicast v2, terminal menu “Record the
   session (asciinema)”), replayable with `asciinema play`; the output, never the
   keystrokes. Not to be confused with the session log below, encrypted and
-  always on.
+  on by default.
 - **Command log** of what is run over SSH, read from the session logs (and
   from the plain-text command log, one file per day, optional and off by
   default): the line as it was on
@@ -59,11 +59,14 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   written in a command masked, search, export, adjustable retention (90 days
   by default; shortening it deletes the older days, after confirmation). The remote shell's OSC 133 marks, when it sends them, add the
   exit code.
-- **Session log**, always on, with no switch: every SSH and serial session is
+- **Session log**, on by default: every SSH and serial session is
   recorded on your computer, output, keystrokes (typed passwords included), commands and exit codes,
   in an **encrypted** (AES-256-GCM) and chained file whose key lives in the
   system keyring. “Check integrity” tells, for each session, whether it is
-  intact, truncated or altered; a light on each tab says it is recorded. The
+  intact, truncated or altered; a light on each tab says whether it is
+  recorded. It can be turned off for all sessions (Settings) or for a host
+  (its menu); turning it back on is confirmed in a system dialog, and the
+  change applies to the sessions opened afterwards. The
   key exports and imports under a passphrase, retention is adjustable (one
   year by default), and a session exports to asciicast, keystrokes only in an
   encrypted zip archive. What it keeps and what it guarantees is in

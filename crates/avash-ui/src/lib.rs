@@ -11,6 +11,7 @@ mod pret_agent;
 pub mod rdp;
 mod rdp_reception;
 mod rdp_standard;
+mod reprise_journal;
 mod suivi_secret;
 mod vnc_clair;
 
@@ -369,6 +370,8 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::journal_arreter,
         commands::journal_reglages,
         commands::journal_retention,
+        commands::journal_enregistrement,
+        commands::journal_enregistrement_hote,
         commands::journal_cle_exporter,
         commands::journal_cle_importer,
         commands::journal_cle_renouveler,
