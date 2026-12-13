@@ -190,6 +190,10 @@ gardes_autres() {
   run_yaml "check.sh : prerequis avant la section Rust" "$ROOT" ./scripts/tests/check-prerequis-avant-rust.sh
   # Chaque verrou npm est surveillé par Dependabot ou exclu avec sa raison.
   run_yaml "Dependabot : chaque verrou surveillé ou exclu" "$ROOT" ./scripts/tests/dependabot-couvre-tous-les-verrous.sh
+  # Les groupes npm et cargo de Dependabot avancent séparément, et tauri-cli
+  # ne compare pas les deux côtés (marqueur vide de crates/avash-ui) : l'API
+  # JavaScript de Tauri et ses greffons suivent la mineure de leur crate.
+  run "Tauri : versions npm et cargo accordées" "$ROOT" ./scripts/tests/tauri-versions-accordees.sh
   # Le hook de pré-commit vérifie l'arbre de travail : avec un ajout partiel
   # (git add -p, ou un fichier modifié après git add) l'index diverge de l'arbre,
   # et le verdict ne refléterait pas le commit produit. Le hook refuse donc la

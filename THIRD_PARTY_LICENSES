@@ -701,7 +701,7 @@ zvariant_utils 4.2.0 (MIT)
 
 == Paquets npm (10) ==
 
-@tauri-apps/api 2.13.0 (Apache-2.0 OR MIT)
+@tauri-apps/api 2.12.5 (Apache-2.0 OR MIT)
 @tauri-apps/plugin-clipboard-manager 2.5.0 (MIT OR Apache-2.0)
 @tauri-apps/plugin-process 2.4.0 (MIT OR Apache-2.0)
 @tauri-apps/plugin-updater 2.14.1 (MIT OR Apache-2.0)
@@ -722,7 +722,7 @@ doomgeneric (web/doom/moteur.js)
 == Textes de licence ==
 
 ------------------------------------------------------------------------------
-[1] @tauri-apps/api 2.13.0, arboard 3.7.0, fdeflate 0.3.7, field-offset 0.3.6, half 2.7.1, image 0.25.10, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.18, raw-window-handle 0.6.2, simdutf8 0.1.5, sync_wrapper 1.0.2, tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-clipboard-manager 2.5.0, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-process 2.4.0, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, widestring 1.2.1
+[1] @tauri-apps/api 2.12.5, arboard 3.7.0, fdeflate 0.3.7, field-offset 0.3.6, half 2.7.1, image 0.25.10, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.18, raw-window-handle 0.6.2, simdutf8 0.1.5, sync_wrapper 1.0.2, tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-clipboard-manager 2.5.0, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-process 2.4.0, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, widestring 1.2.1
 ------------------------------------------------------------------------------
 
                                  Apache License
@@ -903,7 +903,7 @@ doomgeneric (web/doom/moteur.js)
    END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-[2] @tauri-apps/api 2.13.0, tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-clipboard-manager 2.5.0, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-process 2.4.0, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4
+[2] @tauri-apps/api 2.12.5, tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-clipboard-manager 2.5.0, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-process 2.4.0, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4
 ------------------------------------------------------------------------------
 
 MIT License
