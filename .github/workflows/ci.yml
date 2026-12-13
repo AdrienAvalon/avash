@@ -208,6 +208,23 @@ jobs:
   # workflows, documentation, emballage. Sans elles ici, une PR qui retire
   # l'environnement protégé de `signer`, ajoute un cache au build de la
   # publication ou élargit la CSP passerait verte sur tous les autres jobs.
+  # Developer Certificate of Origin : chaque commit de la pull request porte
+  # « Signed-off-by: » au nom de son auteur (CONTRIBUTING.md). Les SHA de base
+  # et de tête passent par l'environnement, jamais dans le script lui-même.
+  dco:
+    name: DCO (commits signés par leur auteur)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Signature de chaque commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TETE: ${{ github.event.pull_request.head.sha }}
+        run: scripts/verifier-dco.sh "$BASE" "$TETE"
+
   # Strict : une garde qui ne peut pas tourner est un échec. gitleaks sert à
   # la garde de sa liste d'autorisation : version et empreinte fixées, comme
   # dans securite.yml (garde gitleaks-binaire-epingle.sh).

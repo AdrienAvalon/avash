@@ -450,6 +450,14 @@ La documentation s'adresse au lecteur en le vouvoyant.
 
 ## Format des commits
 
+**Chaque commit est signé** selon le
+[Developer Certificate of Origin](https://developercertificate.org/) : en
+ajoutant `Signed-off-by: Nom <adresse>` (`git commit -s`), au nom et à
+l'adresse de l'auteur du commit, vous attestez avoir le droit de proposer
+cette contribution sous la licence du projet. Le job `DCO` de la CI le
+vérifie sur chaque pull request (`scripts/verifier-dco.sh`) ; un commit
+oublié se signe par `git rebase --signoff`.
+
 Le dépôt suit la convention [Conventional Commits](https://www.conventionalcommits.org/) :
 `type(portée): résumé`, en français de préférence, en anglais accepté.
 Le corps du commit, comme la description de PR, est concis et factuel,

@@ -139,6 +139,8 @@ gardes_autres() {
   # THIRD_PARTY_LICENSES, embarqué dans les binaires, suit les dépendances
   # livrées : sinon un binaire partirait sans les avis que leurs licences exigent.
   run "licences : avis des dépendances à jour" "$ROOT" ./scripts/tests/avis-licences-a-jour.sh
+  # Chaque commit d'une pull request porte la signature DCO de son auteur.
+  run "DCO : signature des commits vérifiée" "$ROOT" ./scripts/tests/verifier-dco.sh
   run_yaml "CI : main jamais annulée, groupes Dependabot" "$ROOT" ./scripts/tests/ci-main-et-groupes-dependabot.sh
   # Un profil abîmé par l'arrêt de l'application ne doit pas faire refuser
   # toute la fusion de la couverture.
