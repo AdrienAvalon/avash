@@ -300,7 +300,8 @@ répondent.
   leur sont passées par la page.
 - **Quelqu'un qui lit ou modifie le disque sans la clé du journal** (sauvegarde
   volée, disque prêté, autre système démarré sur la machine). Le journal des
-  sessions, qui garde les frappes et donc les mots de passe tapés, n'écrit
+  sessions, qui garde les frappes (sans les mots de passe qu'il repère à la
+  frappe, retirés avant l'écriture), n'écrit
   rien en clair de lui-même (seul l'export asciicast sans les frappes, que
   vous demandez et qui vous avertit, sort en clair) ; une session modifiée,
   raccourcie, déplacée ou supprimée se lit « altérée », dans les limites que
@@ -1245,19 +1246,99 @@ script de la page n'allume pas en silence l'enregistrement des frappes. Pour la 
 cette boîte : un hôte renommé la garde sous ses deux noms, et un hôte supprimé
 puis recréé sous le même alias reste non enregistré.
 
-#### Ce qu'il garde, mots de passe compris
+#### Ce qu'il garde, et le mot de passe tapé qu'il n'écrit pas
 
-Tout, par choix :
-la sortie affichée (`out`), **chaque frappe et chaque collage** (`in`), y
-compris les mots de passe tapés à l'invite de `sudo`, de `passwd` ou d'un
-`ssh` en rebond, les commandes lues à l'écran avec leur répertoire courant
-(`cmd`), leur code de retour (`exit`), les redimensionnements, l'ouverture
-(hôte, port ou débit, utilisateur, alias, empreinte de la clé d'hôte, version
-d'Avash, heure UTC et décalage local) et la fermeture. Un mot de passe repéré
-n'est pas retiré : il est **marqué** (`secret`, voir plus bas) pour que la
-procédure et le compte rendu le taisent. Le journal est donc une donnée plus
-sensible que le journal des commandes, et c'est pourquoi rien n'y est jamais
-écrit en clair.
+La sortie affichée (`out`), les frappes et les collages (`in`), les commandes
+lues à l'écran avec leur répertoire courant (`cmd`), leur code de retour
+(`exit`), les redimensionnements, l'ouverture (hôte, port ou débit,
+utilisateur, alias, empreinte de la clé d'hôte, version d'Avash, heure UTC et
+décalage local) et la fermeture.
+
+**Un mot de passe repéré à la frappe n'est pas écrit.** La saisie reconnue
+comme secrète (à l'invite de `sudo`, de `passwd` ou d'un `ssh` en rebond,
+voir « Le repérage des mots de passe tapés » plus bas) est **retirée avant
+l'écriture** : à sa place, le journal ne garde qu'un remplissage de la même
+longueur (un `*` par octet) et un événement `secret` qui dit où elle était,
+d'où venait le verdict, et qu'elle a été retirée (`removed`). Son texte n'est
+dans aucun octet du fichier, même déchiffré ; sa longueur, elle, se lit, et
+**le rythme de sa frappe** aussi : chaque frappe est notée à son heure, à la
+milliseconde, avant que le verdict ne tombe, et ces heures ne sont pas
+retouchées quand la saisie est retirée. Qui déchiffre le journal lit donc le
+nombre d'octets d'un mot de passe tapé touche par touche et l'intervalle
+entre ses touches, pas son texte.
+
+Le verdict du repérage tombe après la frappe (à l'Entrée, à la frappe
+suivante, ou quelques kilooctets de sortie plus loin), et un fichier chiffré
+et chaîné ne se réécrit pas. Les frappes sont donc **retenues en mémoire**
+jusqu'à leur verdict : le journal note d'abord qu'elles ont eu lieu, à leur
+place (`in_held` : l'heure et la longueur), puis leur texte une fois jugé
+(`in_text`), la saisie secrète déjà remplacée. La sortie n'est jamais
+retenue. La relecture, les documents et l'export rassemblent les deux et
+lisent des frappes ordinaires, à leur place.
+
+**Ce que l'écran a montré se juge avant le retrait.** Les documents doivent
+savoir si une saisie secrète a été affichée (une invite qui renvoie l'écho),
+pour retirer la sortie ou la commande qui la montre ; une fois le texte
+retiré, plus rien ne permet de le chercher. Juste avant de le retirer, Avash
+compare donc le texte, encore en mémoire, à ce que l'écran affiche dans sa
+**zone d'écho** (de la première frappe à la première ligne affichée après
+l'Entrée, 4 Kio au plus), avec les règles des documents. Si aucune ligne ne
+finit par lui ni ne le contient, le `secret` le dit (`not_shown`). Dans tous
+les autres cas (saisie affichée, texte que les frappes ne disent pas, saisie
+qui ne commence pas sa ligne, zone jamais close, session coupée avant), rien
+n'est dit, et les documents tiennent la saisie pour un secret au texte
+inconnu (voir « Ce qui ne sort jamais »). Pour ce jugement, le texte d'une
+saisie retirée et la sortie reçue depuis sa première frappe restent en
+mémoire jusqu'à la clôture de sa zone, effacés ensuite.
+
+Ce que cela ne couvre pas :
+
+- **le repérage est une heuristique.** Un secret qu'il ne reconnaît pas (ses
+  faux négatifs, plus bas : un code tapé avec écho à une invite d'une langue
+  inconnue, un jeton collé à une invite qui l'affiche) est écrit comme une
+  frappe ordinaire. À l'inverse, ce qu'il marque à tort (ses faux positifs :
+  une touche tapée dans vim ou `less`, une frappe en avance sur son écho, une
+  édition au milieu de la ligne) est retiré comme un secret, et ces frappes
+  ne se retrouvent plus, pas même dans l'audit ;
+- **ce que l'écran affiche reste enregistré.** Un secret que le serveur
+  renvoie en écho (une invite `PIN:` qui affiche la saisie), que l'interface
+  relève alors comme une commande, ou qu'une commande affiche (`cat .env`,
+  `history`), est dans la sortie (`out`) ou dans la commande (`cmd`). Un
+  secret écrit dans une commande (`mysql -pSECRET`) est une frappe ordinaire,
+  vue en écho : il est enregistré ;
+- **un arrêt brutal d'Avash** perd les frappes qui attendaient encore leur
+  verdict (la ligne en cours de frappe, la dernière ligne validée sans
+  écho) : elles se relisent comme une saisie retirée, de leur longueur. Une
+  ligne tapée reste en mémoire tant qu'elle n'est pas validée ; à la
+  fermeture de la session, ce qui reste est jugé puis écrit. Pour la même
+  raison, un export ou un document tiré d'une **session encore ouverte**
+  montre comme une saisie retirée ce qui n'est pas encore jugé : la ligne en
+  cours de frappe, et la dernière ligne validée dont l'écho n'avait pas été
+  vu à l'Entrée, qui attend son verdict jusqu'à la frappe suivante (ou 4 Kio
+  de sortie). Refait plus tard, le même document les montre telles qu'elles
+  ont été jugées ;
+- **la retenue est bornée** : 8 Mio de texte et 4 096 entrées en attente de
+  verdict. Une ligne qui les dépasse (un collage de plusieurs mébioctets sans
+  retour à la ligne, des milliers de touches tapées une à une sans Entrée)
+  ne fait rien jeter : le verdict est forcé sur ce qui est retenu, comme à
+  la fermeture de la session (sans écho vu, c'est un secret, retiré ; vu en
+  écho, c'est du texte ordinaire, écrit), et la suite de la ligne est jugée
+  comme une ligne nouvelle. Une très longue ligne peut donc être coupée en
+  morceaux jugés chacun pour lui ;
+- **les journaux écrits par une version antérieure** gardent le texte des
+  mots de passe tapés, seulement marqué (`secret` sans `removed`). Ils ne
+  sont pas réécrits : ils se relisent comme avant, jusqu'à leur purge. Les
+  sessions aux frappes retenues portent la version 2 du format ; les index,
+  qui n'ont pas changé, restent en version 1. Une version antérieure
+  d'Avash ne relit pas une session en version 2 : elle refuse le fichier
+  dès son en-tête (« version 2 du format de journal inconnue »), et la
+  vérification d'intégrité, qui ne connaît que trois états, la range parmi
+  les sessions altérées avec cette raison. Elle relit toujours ses index et
+  ses propres sessions.
+
+Le journal garde ce que l'écran a montré et ce qui a été tapé : c'est une
+donnée plus sensible que le journal des commandes, et c'est pourquoi rien n'y
+est jamais écrit en clair.
 
 #### Où il vit
 
@@ -1464,12 +1545,13 @@ derrière des octets partiels, et une note (« N events lost ») compte ce qui
 a dû être jeté au-delà de 10 000 événements ou 64 Mio en attente.
 
 **Le repérage des mots de passe tapés** est une heuristique, sans
-intelligence artificielle, qui préfère marquer trop que pas assez. Une
+intelligence artificielle, qui préfère retirer trop que pas assez. Une
 saisie validée par Entrée dont le texte ne revient pas en écho au bout de la
 ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
-`mot de passe`, `passwort`, `contraseña`, `PIN`, suivie de `:`), est marquée
-`secret` ; un mot de passe qu'Avash injecterait lui-même le serait d'office
-(aucun chemin d'injection n'existe aujourd'hui).
+`mot de passe`, `passwort`, `contraseña`, `PIN`, suivie de `:`), est un
+`secret` : elle est retirée du journal avant l'écriture (voir « Ce qu'il
+garde » plus haut) ; un mot de passe qu'Avash injecterait lui-même le serait
+d'office (aucun chemin d'injection n'existe aujourd'hui).
 
 - **Ce qui blanchit une ligne**, en plus de son écho en bout de ligne : son
   écho de part et d'autre d'un repli de ligne (readline et zsh replient une
@@ -1512,12 +1594,13 @@ ligne affichée, ou tapée à une invite reconnue (`password`, `passphrase`,
 - **L'écran alterné reste jugé.** Ce qu'on tape pendant qu'une application
   plein écran tient l'écran alterné (vim, less, htop, et surtout tmux et
   screen, qui y font tourner le shell entier) est jugé comme ailleurs : un
-  `read -s` ou un `sudo` dans tmux est marqué. Quand l'écran alterné est pris
+  `read -s` ou un `sudo` dans tmux est retiré. Quand l'écran alterné est pris
   ou rendu, ce qui a été tapé et n'est pas encore jugé est tranché tout de
   suite (sans écho vu, c'est un secret), et la ligne repart de zéro ; le
   modèle des documents clôt la ligne au même endroit. Un secret tapé tout
   entier dans l'écran alterné garde les règles qui cherchent son texte (une
-  commande qui finit par lui, une sortie qui le montre plus tard), mais un
+  commande qui finit par lui, une sortie qui le montre plus tard) quand le
+  journal a ce texte, celui d'une version antérieure ; mais un
   texte inconnu (flèches de `less`, réponse du terminal à vim) ne retire pas
   la commande tapée ensuite au shell : ce que l'écran alterné montre n'entre
   dans aucun document (la commande est résumée, « Application plein écran »),
@@ -1542,7 +1625,8 @@ Limites connues :
   n'importe quelle sortie peut porter `OSC 133 ; C ; cmdline_url=`, par
   lequel un serveur hostile qui connaît le code le blanchit (comme il le
   pourrait par un écho) ;
-- **faux positifs** (voulus) : une frappe en avance sur son écho ou corrigée
+- **faux positifs** (voulus ; leurs frappes sont retirées du journal comme
+  celles d'un secret) : une frappe en avance sur son écho ou corrigée
   avant lui, une édition au milieu de la ligne, la barre d'état de tmux qui
   se redessine, une touche envoyée sans Entrée à un programme qui dessine
   sur l'écran normal (le `q` qui quitte `top`, tranché comme un secret d'un
@@ -1556,16 +1640,19 @@ Limites connues :
   position du curseur à cette invite, et la réponse du terminal (`CSI l;c
   R`) a les octets de Maj+F3, qui rendent le texte du code inconnu.
 
-Le journal lui-même ne masque rien : il garde le texte, chiffré. Ce sont
-les documents qui se servent de ces marques, et qui refont le repérage à la
-génération (voir « Les documents tirés du journal »).
+Le journal retire la saisie repérée et garde tout le reste, chiffré. Les
+documents se servent des événements `secret`, et refont le repérage à la
+génération (voir « Les documents tirés du journal ») : sur un journal dont la
+saisie a été retirée, le rejeu passe sur le remplissage comme sur des
+frappes et retrouve les mêmes lignes.
 
 **L'export asciicast** (menu du terminal) relit le journal de l'onglet. Sans
 les frappes, il écrit un `.cast` **en clair** : tout ce qui s'est affiché y
 figure, y compris un secret affiché (`cat .env`, un mot de passe réaffiché
-par un programme), et l'interface le dit avant d'écrire. Avec les frappes,
-mots de passe compris, il ne sort que dans une **archive zip chiffrée en
-AES-256** (WinZip AE-2), lisible par 7-Zip, PeaZip ou le gestionnaire
+par un programme), et l'interface le dit avant d'écrire. Avec les frappes
+(les saisies retirées du journal y sont des `*` ; celles d'un journal écrit
+par une version antérieure y sont en clair), il ne sort que dans une
+**archive zip chiffrée en AES-256** (WinZip AE-2), lisible par 7-Zip, PeaZip ou le gestionnaire
 d'archives de GNOME, mais ni par l'Explorateur de Windows ni par l'Utilitaire
 d'archive de macOS. Ce format, choisi pour s'ouvrir sans Avash,
 dérive sa clé par PBKDF2-HMAC-SHA1 à 1 000 tours, que la norme fixe et
@@ -1609,19 +1696,24 @@ complet et ne sort que chiffré. Les bureaux RDP et VNC n'y entrent pas encore.
   consultation (`ls`, `cd`, `cat` sans redirection…), sorties tronquées à
   5 lignes. Il ne s'écrit qu'après l'écran de relecture (plus bas), et
   n'accepte jamais les mots de passe en clair.
-- **Audit** : tout, dans l'ordre, sans nettoyage, **secrets en clair**
-  compris (les mots de passe tapés sont listés à part), sous un
-  avertissement en tête. Il ne sort que dans une archive chiffrée.
+- **Audit** : tout ce que le journal garde, dans l'ordre, sans nettoyage,
+  **secrets en clair** compris (jetons des commandes, secrets affichés), sous
+  un avertissement en tête. Les saisies repérées sont listées à part : une
+  saisie retirée du journal y est dite retirée, avec sa longueur ; celle d'un
+  journal écrit par une version antérieure, qui en gardait le texte, y est en
+  clair. Il ne sort que dans une archive chiffrée.
 
 #### La procédure peut contenir les mots de passe en clair
 
 La case « Inclure les mots de passe (en clair) » est décochée par défaut.
 Cochée, la procédure garde alors les étapes qui
-touchent un secret, ne masque pas les sorties et liste les secrets tapés,
-comme l'audit, mais dans un fichier Markdown **en clair** sur le disque (0600
+touchent un secret, ne masque pas les sorties et liste les saisies repérées,
+comme l'audit (le texte de celles d'un journal antérieur, la seule mention du
+retrait pour les autres), mais dans un fichier Markdown **en clair** sur le disque (0600
 sous Unix, `create_new`, dans le dossier choisi par la boîte native), lisible
 par quiconque y accède. **Ce qui passe en clair n'est pas que les mots de passe
-tapés** : les jetons et mots de passe écrits dans les commandes (le masquage des
+tapés** (ceux qu'un journal antérieur gardait, et ceux que l'écran a
+affichés) : les jetons et mots de passe écrits dans les commandes (le masquage des
 commandes est coupé) et les secrets affichés dans les sorties y sont aussi ; la
 case, la boîte et la documentation le disent. Une boîte **native** le rappelle
 et le fait confirmer à chaque génération : un script de la page ne peut pas
@@ -1668,9 +1760,21 @@ passe**, fermé par défaut (chaque étape retirée est comptée dans l'en-tête
   du journal **et** celles que la génération recalcule en rejouant le
   repérage sur les frappes et la sortie relues : un mot de passe tapé juste
   avant un plantage, dont le verdict n'a jamais été écrit, est retiré quand
-  même. Une commande qui montre le texte d'un secret (réaffiché par
-  `history`) part aussi, et un faux positif du repérage retire une commande
-  légitime : c'est voulu ;
+  même. Un faux positif du repérage retire une commande légitime : c'est
+  voulu. **Autour d'une saisie retirée du journal**, dont le texte n'est plus
+  là pour être cherché, la génération s'en remet au jugement fait à
+  l'écriture (`not_shown`, plus haut). Dite non montrée, la saisie ne retire
+  que sa propre ligne ; par précaution, la commande notée juste après elle
+  ne reste que si elle est exactement une ligne tapée, relue en clair (une
+  commande rappelée de l'historique ou complétée par Tab juste après un mot
+  de passe part donc). Sans ce jugement, la saisie est un secret au texte
+  inconnu : la commande notée juste après elle part, et celle dont la sortie
+  a pu porter son écho (la première ligne affichée après son Entrée) aussi.
+  **Ce qui se perd avec le texte** : un secret réaffiché plus tard, hors de
+  sa zone d'écho (`history`, la sortie d'une commande suivante), n'est plus
+  reconnu comme celui qui a été tapé ; seul le masquage des sorties, plus
+  bas, s'y applique. Sur un journal écrit par une version antérieure, qui
+  garde le texte, la commande qui le montre part toujours, où qu'elle soit ;
 - les secrets écrits dans une commande (règles du journal des commandes,
   plus haut) et ceux qu'une sortie affiche : `NOM=valeur` et `nom: valeur`
   quand le nom évoque un secret, jetons au format connu (GitHub, GitLab,

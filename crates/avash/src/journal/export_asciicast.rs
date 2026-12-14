@@ -3,9 +3,11 @@
 //!
 //! L'enregistrement asciicast en clair (`enregistrement`) devient un export du
 //! journal : `out` donne `"o"`, `resize` donne `"r"`, et `in` donne `"i"`
-//! **sur demande seulement**, puisque les mots de passe tapés y figurent. Ce
-//! dernier ne sort alors que dans une archive zip chiffrée en AES-256
-//! (`WinZip` AE-2), jamais en clair sur le disque.
+//! **sur demande seulement** : les frappes d'un journal écrit avant la retenue
+//! (`retenue`) portent les mots de passe tapés, et depuis, ce que le repérage
+//! n'a pas reconnu y reste (une saisie retirée y est du remplissage, un `*`
+//! par octet). Ce dernier ne sort alors que dans une archive zip chiffrée en
+//! AES-256 (`WinZip` AE-2), jamais en clair sur le disque.
 //!
 //! Pourquoi un zip et non un format d'Avash : l'archive doit s'ouvrir sans
 //! Avash (7-Zip, `PeaZip`, file-roller). En contrepartie, le
@@ -149,8 +151,9 @@ struct Environnement {
 /// montré (un secret réaffiché, un `cat .env`) sort avec elle. L'interface le
 /// dit avant l'export ; rien n'est masqué dans la sortie.
 ///
-/// Le texte rendu est effacé à sa libération : avec les frappes, il porte les
-/// mots de passe en clair ; sans elles, ce que l'écran a montré. Il naît sans
+/// Le texte rendu est effacé à sa libération : avec les frappes, il peut
+/// porter des mots de passe en clair (journal d'avant la retenue, saisie non
+/// repérée) ; sans elles, ce que l'écran a montré. Il naît sans
 /// copie intermédiaire (chaque ligne est sérialisée droit dans le tampon).
 ///
 /// # Errors
@@ -426,6 +429,8 @@ mod tests {
                     from_byte: 0,
                     to_byte: 23,
                     origin: OrigineSecret::NoEcho,
+                    removed: false,
+                    not_shown: false,
                 },
                 Evenement::Cmd {
                     t: 2_200,

@@ -53,6 +53,35 @@
 //!   quand c'est la suivante tapée au shell : la ligne du code n'a pas
 //!   forcément de `cmd`, et l'on ne sait pas laquelle est la sienne.
 //!
+//! **Saisie retirée du journal.** Depuis la retenue des frappes
+//! ([`super::super::retenue`]), le texte d'une saisie repérée n'est plus
+//! écrit : son `secret` porte `removed` et ses octets sont du remplissage.
+//! Une plage, enregistrée ou recalculée, qui touche une saisie retirée n'a
+//! donc **aucun texte** : les règles 2 et 3, qui le cherchent, ne valent que
+//! pour les journaux qui le gardaient. Ce qu'elles protégeaient se juge en
+//! deux temps :
+//!
+//! - **à l'écriture**, texte en main, juste avant le retrait
+//!   ([`saisie_montree`]) : l'écran a-t-il montré la saisie dans sa zone
+//!   d'écho ? Quand le texte est connu, la zone close, et qu'aucune ligne
+//!   affichée n'y finit par lui ni ne le contient, le `secret` porte
+//!   `not_shown`, et la plage n'est pas tenue pour inconnue. Reste une
+//!   précaution : la commande notée juste après elle ne reste que si elle
+//!   est exactement une ligne tapée, relue en clair (elle pourrait sinon
+//!   être la saisie elle-même, relevée à l'écran par l'interface) ;
+//! - **sans `not_shown`** (saisie montrée, texte inconnu, zone jamais close,
+//!   session coupée avant le jugement, plage recalculée qui ne coïncide pas
+//!   avec celle du journal) : la plage est jugée comme un secret au texte
+//!   inconnu (règle 4, fermé par défaut).
+//!
+//! Ce que le serveur réaffiche **plus tard**, hors de la zone d'écho
+//! (`history`, un `cat`), n'est plus reconnu comme le texte d'un secret tapé :
+//! seul le masquage des sorties s'y applique. Des frappes restées sans leur
+//! texte (session coupée avant le verdict) se relisent comme une saisie
+//! retirée, sans `not_shown`. Le rejeu du détecteur passe sur le remplissage
+//! comme sur des frappes : il retrouve les mêmes lignes, et ne peut que
+//! marquer davantage.
+//!
 //! **Session tronquée ou altérée.** [`super::super::relire`] s'arrête au
 //! premier lot qui manque ou ne s'authentifie pas : les événements relus sont
 //! un préfixe authentique et chaîné du journal, sans trou, et la
@@ -149,6 +178,7 @@
 //! ici.
 
 use super::super::export_asciicast::est_une_perte;
+use super::super::retenue::REMPLISSAGE;
 use super::super::secrets_terminal::{
     est_signalement_de_focus, longueur_reponse_terminal, longueur_sequence_entree,
     DetecteurSecrets, PlageSecrete, SuiviEcranAlterne,
@@ -257,8 +287,12 @@ pub struct SaisieSecrete {
     pub t: u64,
     pub origine: OrigineSecret,
     /// Les octets de la plage tels qu'enregistrés (UTF-8 approché), touches
-    /// de contrôle comprises : l'audit les montre bruts.
+    /// de contrôle comprises : l'audit les montre bruts. Vide quand la saisie
+    /// a été retirée du journal.
     pub texte: Zeroizing<String>,
+    /// La saisie a été retirée du journal à l'écriture : il n'en reste que
+    /// cette longueur, en octets. `None` : le journal garde son texte.
+    pub retires: Option<u64>,
 }
 
 /// Le texte n'est jamais écrit : une trace, un `{:?}` dans un message
@@ -272,6 +306,7 @@ impl std::fmt::Debug for SaisieSecrete {
                 "texte",
                 &format_args!("<{} octets masqués>", self.texte.len()),
             )
+            .field("retires", &self.retires)
             .finish()
     }
 }
@@ -423,6 +458,9 @@ struct Secret {
     /// Toutes ses frappes ont été tapées dans l'écran alterné (voir
     /// `etapes`, règle 4).
     alterne: bool,
+    /// La plage touche une saisie retirée du journal : sa longueur en octets.
+    /// Elle n'a alors ni texte ni octets bruts, et son texte est inconnu.
+    retires: Option<u64>,
 }
 
 impl Secret {
@@ -472,6 +510,7 @@ fn couvrir(
     plage: &PlageSecrete,
     entrees: &[Entree<'_>],
     evenements: &[Evenement],
+    retirees: &Retirees,
 ) -> Option<Secret> {
     let debut = usize::try_from(plage.from_seq).ok()?;
     if debut >= entrees.len() {
@@ -511,6 +550,16 @@ fn couvrir(
         }
     }
     let rangs = debut..fin;
+    // Une saisie retirée n'a laissé que du remplissage : rien à chercher, rien
+    // à montrer, et ce que l'écran a pu en afficher est inconnu.
+    let longueur_retiree = retirees
+        .touche(debut, de, jusqu_a)
+        .then_some(octets.len() as u64);
+    if longueur_retiree.is_some() {
+        textes.clear();
+        octets.zeroize();
+        octets.clear();
+    }
     Some(Secret {
         t: entrees[debut].t,
         origine: plage.origine,
@@ -519,11 +568,125 @@ fn couvrir(
         alterne: entrees[rangs.clone()].iter().all(|e| e.dans_alterne),
         rangs,
         textes,
-        inconnu: !ligne_entiere
+        // Retirée : son texte est inconnu, sauf si l'écriture a vérifié que
+        // l'écran ne l'a pas montrée (la plage exacte du `secret` écrit, pas
+        // une plage recalculée qui la déborde).
+        inconnu: (longueur_retiree.is_some()
+            && !retirees.non_montree(debut, plage.from_byte, plage.to_byte))
+            || !ligne_entiere
             || !debut_entier
             || hors_liste_blanche(&avant)
             || texte_inconnu(&ligne),
+        retires: longueur_retiree,
     })
+}
+
+/// [`couvrir`] pour chaque plage ; celles dont le premier `in` n'a pas été
+/// relu sont écartées.
+fn couvrir_toutes(
+    plages: &[PlageSecrete],
+    entrees: &[Entree<'_>],
+    evenements: &[Evenement],
+    retirees: &Retirees,
+) -> Vec<Secret> {
+    plages
+        .iter()
+        .filter_map(|p| couvrir(p, entrees, evenements, retirees))
+        .collect()
+}
+
+/// Les saisies retirées du journal (`secret` qui porte `removed`), en octets
+/// comptés sur tous les `in` relus mis bout à bout.
+struct Retirees {
+    /// Le décalage du premier octet de chaque `in`, à son rang.
+    debuts: Vec<u64>,
+    intervalles: Vec<Range<u64>>,
+    /// Celles dont l'écriture a vérifié, texte en main, que l'écran ne les a
+    /// pas montrées dans leur zone d'écho (`not_shown`).
+    non_montrees: Vec<Range<u64>>,
+}
+
+impl Retirees {
+    /// Aucune : un journal qui garde le texte de ses saisies.
+    fn aucune() -> Self {
+        Self {
+            debuts: Vec::new(),
+            intervalles: Vec::new(),
+            non_montrees: Vec::new(),
+        }
+    }
+
+    fn relever(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Self {
+        let mut cumul = 0u64;
+        let debuts: Vec<u64> = entrees
+            .iter()
+            .map(|e| {
+                let debut = cumul;
+                cumul += e.data.len() as u64;
+                debut
+            })
+            .collect();
+        let mut intervalles = Vec::new();
+        let mut non_montrees = Vec::new();
+        for e in evenements {
+            let Evenement::Secret {
+                from_seq,
+                from_byte,
+                to_byte,
+                removed: true,
+                not_shown,
+                ..
+            } = e
+            else {
+                continue;
+            };
+            let Some(&base) = usize::try_from(*from_seq).ok().and_then(|r| debuts.get(r)) else {
+                continue;
+            };
+            let i = base.saturating_add(*from_byte)..base.saturating_add(*to_byte);
+            if i.start >= i.end {
+                continue;
+            }
+            if *not_shown {
+                non_montrees.push(i.clone());
+            }
+            intervalles.push(i);
+        }
+        Self {
+            debuts,
+            intervalles,
+            non_montrees,
+        }
+    }
+
+    /// Les octets `de..jusqu_a`, comptés depuis l'`in` de rang `rang`, sont
+    /// exactement ceux d'une saisie retirée que l'écran n'a pas montrée.
+    fn non_montree(&self, rang: usize, de: u64, jusqu_a: u64) -> bool {
+        let Some(&base) = self.debuts.get(rang) else {
+            return false;
+        };
+        let cherchee = base.saturating_add(de)..base.saturating_add(jusqu_a);
+        self.non_montrees.contains(&cherchee)
+    }
+
+    /// L'`in` de rang `rang` porte des octets d'une saisie retirée.
+    fn touche_le_rang(&self, entrees: &[Entree<'_>], rang: usize) -> bool {
+        entrees
+            .get(rang)
+            .is_some_and(|e| self.touche(rang, 0, e.data.len() as u64))
+    }
+
+    /// Les octets `de..jusqu_a`, comptés depuis l'`in` de rang `rang`,
+    /// croisent une saisie retirée.
+    fn touche(&self, rang: usize, de: u64, jusqu_a: u64) -> bool {
+        let Some(&base) = self.debuts.get(rang) else {
+            return false;
+        };
+        let (debut, fin) = (base.saturating_add(de), base.saturating_add(jusqu_a));
+        self.intervalles
+            .iter()
+            .any(|i| i.start < fin && debut < i.end)
+    }
 }
 
 /// Les octets tapés depuis le début d'une plage (`de`, compté depuis l'`in`
@@ -685,6 +848,28 @@ fn zone_d_echo(
     entrees: &[Entree<'_>],
     rangs: &Range<usize>,
 ) -> Range<usize> {
+    zone_et_cloture(evenements, entrees, rangs).0
+}
+
+/// Où en est la recherche de la ligne qui clôt une zone d'écho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cloture {
+    /// La première ligne affichée non vide après l'Entrée est close.
+    Trouvee,
+    /// Pas encore : moins de [`APRES_ENTREE_MAX`] octets de sortie depuis
+    /// l'Entrée, la suite peut la clore.
+    Attendue,
+    /// Aucune Entrée, ou aucune ligne dans la borne de recherche : la zone
+    /// court jusqu'à la fin du journal.
+    Absente,
+}
+
+/// [`zone_d_echo`], et si sa ligne de clôture a été trouvée.
+fn zone_et_cloture(
+    evenements: &[Evenement],
+    entrees: &[Entree<'_>],
+    rangs: &Range<usize>,
+) -> (Range<usize>, Cloture) {
     let debut = entrees[rangs.start].indice;
     let dernier = rangs.end - 1;
     let entree = entrees[dernier..]
@@ -707,17 +892,86 @@ fn zone_d_echo(
             }
         }
     }
+    let mut cloture = Cloture::Absente;
     if entree.is_some() {
+        if texte.len() < APRES_ENTREE_MAX {
+            cloture = Cloture::Attendue;
+        }
         // Sans l'intégration du shell : un `D` ou un `A` n'arrête pas la
         // recherche, seule une ligne non vide le fait.
         let mut ecran = Ecran::default();
         if let Some(octet) = ecran.avaler(&texte, true) {
             if let Some(&(_, k)) = bornes.iter().find(|(f, _)| *f >= octet) {
                 fin = k + 1;
+                cloture = Cloture::Trouvee;
             }
         }
     }
-    debut..fin.max(debut + 1)
+    (debut..fin.max(debut + 1), cloture)
+}
+
+/// Le verdict d'écriture sur une saisie secrète qu'on s'apprête à retirer du
+/// journal : l'écran l'a-t-il montrée dans sa zone d'écho ?
+///
+/// Une fois la saisie retirée, son texte n'est plus là pour que la génération
+/// le cherche (règles 2 et 3 du module). La question se pose donc à
+/// l'écriture, texte en main, avec le rendu et les règles du modèle :
+/// `evenements` porte les `in` de la ligne de la saisie, tels que tapés, et
+/// les `out` reçus depuis sa première frappe ; `plage` la désigne, comptée
+/// depuis le premier de ces `in`.
+///
+/// - `Some(false)` : le texte est connu (ligne lue en entier, touches de la
+///   liste blanche seulement), sa zone d'écho est close, et aucune ligne
+///   affichée dans cette zone ne finit par lui ni ne le contient (4
+///   caractères au moins). Le `secret` peut porter `not_shown`.
+/// - `Some(true)` : montrée, ou impossible à dire (texte inconnu, ligne sans
+///   Entrée, aucune ligne close dans la borne de recherche) : fermé par
+///   défaut.
+/// - `None` : la zone n'est pas close, la sortie à venir peut encore la
+///   montrer. `definitif` (fermeture de la session : plus rien ne viendra)
+///   tranche sur ce qui a été reçu.
+///
+/// Le rendu est le plus large : tout ce que la zone affiche, écran alterné
+/// et dernière ligne inachevée compris, sans égard aux marqueurs OSC 133 qui
+/// bornent la sortie d'une étape.
+#[must_use]
+pub(crate) fn saisie_montree(
+    evenements: &[Evenement],
+    plage: &PlageSecrete,
+    definitif: bool,
+) -> Option<bool> {
+    let entrees = entrees_relues(evenements);
+    let Some(secret) = couvrir(plage, &entrees, evenements, &Retirees::aucune()) else {
+        return Some(true);
+    };
+    if secret.inconnu || secret.textes.is_empty() {
+        return Some(true);
+    }
+    let (zone, cloture) = zone_et_cloture(evenements, &entrees, &secret.rangs);
+    match cloture {
+        Cloture::Trouvee => {}
+        Cloture::Attendue if !definitif => return None,
+        Cloture::Attendue => {}
+        Cloture::Absente => return Some(true),
+    }
+    let mut texte = Zeroizing::new(String::new());
+    for e in evenements.get(zone).unwrap_or_default() {
+        if let Evenement::Out { data, .. } = e {
+            texte.push_str(data);
+        }
+    }
+    let mut ecran = Ecran::default();
+    ecran.avaler(&texte, false);
+    // La ligne en cours aussi : un écho resté sans retour à la ligne.
+    ecran.saut();
+    let montree = ecran.lignes.iter().any(|l| {
+        secret.termine(l)
+            || secret
+                .textes
+                .iter()
+                .any(|t| t.chars().count() >= SECRET_CHERCHE_PARTOUT && l.contains(t.as_str()))
+    });
+    Some(montree)
 }
 
 /// Une sortie peut-elle montrer l'écho d'un secret au texte inconnu ? Sa
@@ -845,6 +1099,9 @@ struct BrouillonCmd {
     /// l'Entrée de la ligne qui lui a été rapprochée, au repli après la
     /// première Entrée de ses frappes, à défaut le début de ses frappes.
     apres_sa_ligne: usize,
+    /// Sa ligne lui a été rapprochée et son texte édité est exactement la
+    /// commande : elle ne montre rien que ces frappes ne disent déjà.
+    ligne_tapee: bool,
 }
 
 /// Les plages enregistrées ∪ recalculées, rangées, sans doublon.
@@ -905,10 +1162,8 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
     let evenements = &session.evenements;
     let plages = plages_unies(evenements);
     let entrees = entrees_relues(evenements);
-    let secrets: Vec<Secret> = plages
-        .iter()
-        .filter_map(|p| couvrir(p, &entrees, evenements))
-        .collect();
+    let retirees = Retirees::relever(evenements, &entrees);
+    let secrets = couvrir_toutes(&plages, &entrees, evenements, &retirees);
     let mut touche = vec![false; entrees.len()];
     for s in &secrets {
         touche[s.rangs.clone()].fill(true);
@@ -916,7 +1171,7 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
     let colle = rangs_de_collage(&entrees);
     let pertes = pertes(evenements);
 
-    let brouillons = brouillons(evenements, &entrees);
+    let brouillons = brouillons(evenements, &entrees, &retirees);
     let machine = if session.resume.alias.is_empty() {
         format!("{}@{}", session.resume.utilisateur, session.resume.hote)
     } else {
@@ -999,6 +1254,7 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
             tape_avant,
             juste_avant,
             ligne: &c.ligne,
+            ligne_tapee: c.ligne_tapee,
         };
         retiree = retiree
             || juge.montre_un_secret(&fenetre, &rendu)
@@ -1062,6 +1318,9 @@ struct Juge<'a> {
     juste_avant: Range<usize>,
     /// La ligne de la commande.
     ligne: &'a str,
+    /// Cette ligne est exactement celle de frappes relues (voir
+    /// `BrouillonCmd::ligne_tapee`).
+    ligne_tapee: bool,
 }
 
 impl Juge<'_> {
@@ -1072,6 +1331,16 @@ impl Juge<'_> {
             (inconnu && peut_montrer(s, fenetre, rendu))
                 || (s.tape_dans(self.entrees, &self.tape_avant) && s.termine(self.ligne))
                 || (inconnu && s.tape_dans(self.entrees, &self.juste_avant))
+                // Une saisie retirée du journal, même dite non montrée par
+                // l'écriture : la commande notée juste après elle ne reste
+                // que si elle est exactement une ligne tapée, relue en clair.
+                // Sinon elle pourrait être la saisie elle-même, relevée à
+                // l'écran par l'interface, et son texte n'est plus là pour
+                // le vérifier.
+                || (s.retires.is_some()
+                    && !s.alterne
+                    && !self.ligne_tapee
+                    && s.tape_dans(self.entrees, &self.juste_avant))
                 || (zone_croisee && rendu.lignes.iter().any(|l| s.termine(l)))
         })
     }
@@ -1490,6 +1759,7 @@ fn saisies(secrets: &[Secret]) -> Vec<SaisieSecrete> {
             t: s.t,
             origine: s.origine,
             texte: s.brut.clone(),
+            retires: s.retires,
         })
         .collect()
 }
@@ -1611,8 +1881,75 @@ fn lignes(entrees: &[Entree<'_>]) -> Vec<Ligne> {
     v
 }
 
+/// La ligne tapée rapprochée d'une `cmd`, parmi les lignes `candidates`.
+struct Rapprochee {
+    /// L'indice de sa ligne dans `candidates`.
+    sienne: Option<usize>,
+    /// Les rangs de toutes les lignes dont le texte la termine.
+    semblables: Vec<Range<usize>>,
+    /// Voir `BrouillonCmd::ligne_tapee`.
+    ligne_tapee: bool,
+}
+
+/// Rapproche la commande `commande` de sa ligne : la plus récente dont le
+/// texte édité la termine, si ce texte a au moins deux caractères (un leurre
+/// d'un caractère, `3` ou `y`, termine presque tout). Avec elle, tout ce qui
+/// a été tapé ensuite avant la `cmd` (lignes et frappes encore ouvertes) :
+/// fermé par défaut.
+///
+/// Aucune ligne ne la termine : si la plus récente ligne dont la saisie a été
+/// retirée du journal (il n'en reste que du remplissage) a sa longueur, c'est
+/// la sienne (`813` relevé à l'écran après une saisie de trois octets). Elle
+/// part avec ce secret, et la commande d'après n'est plus tenue pour notée
+/// juste après lui.
+fn rapprocher(
+    commande: &str,
+    candidates: &[Ligne],
+    entrees: &[Entree<'_>],
+    retirees: &Retirees,
+) -> Rapprochee {
+    let la_termine = |l: &Ligne| l.textes.iter().any(|t| commande.ends_with(t.as_str()));
+    let semblables: Vec<Range<usize>> = candidates
+        .iter()
+        .filter(|l| la_termine(l))
+        .map(|l| l.rangs.clone())
+        .collect();
+    let sienne = candidates.iter().rposition(la_termine).filter(|&k| {
+        candidates[k]
+            .textes
+            .iter()
+            .any(|t| t.chars().count() >= LIGNE_SUFFISANTE && commande.ends_with(t.as_str()))
+    });
+    let ligne_tapee = sienne.is_some_and(|k| {
+        candidates[k]
+            .textes
+            .iter()
+            .any(|t| t.trim() == commande.trim())
+    });
+    let longueur = commande.chars().count();
+    let sienne = sienne.or_else(|| {
+        candidates.iter().rposition(|l| {
+            l.rangs.clone().any(|r| retirees.touche_le_rang(entrees, r))
+                && l.textes.iter().any(|t| {
+                    longueur >= LIGNE_SUFFISANTE
+                        && t.chars().count() == longueur
+                        && t.bytes().all(|b| b == REMPLISSAGE)
+                })
+        })
+    });
+    Rapprochee {
+        sienne,
+        semblables,
+        ligne_tapee,
+    }
+}
+
 /// Les étapes dans l'ordre, avec leurs frappes, leur ancre et leur code.
-fn brouillons(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Vec<Brouillon> {
+fn brouillons(
+    evenements: &[Evenement],
+    entrees: &[Entree<'_>],
+    retirees: &Retirees,
+) -> Vec<Brouillon> {
     let lignes = lignes(entrees);
     let mut v: Vec<Brouillon> = Vec::new();
     let mut seq = 0usize;
@@ -1640,23 +1977,11 @@ fn brouillons(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Vec<Brouillon
             Evenement::Cmd { t, line, cwd } => {
                 let commande = line.trim_end();
                 let candidates = &lignes[closes.saturating_sub(LIGNES_CANDIDATES)..closes];
-                // Sa ligne : la plus récente dont le texte édité la termine,
-                // si ce texte a au moins deux caractères (un leurre d'un
-                // caractère, `3` ou `y`, termine presque tout). Avec elle,
-                // tout ce qui a été tapé ensuite avant la `cmd` (lignes et
-                // frappes encore ouvertes) : fermé par défaut.
-                let la_termine =
-                    |l: &Ligne| l.textes.iter().any(|t| commande.ends_with(t.as_str()));
-                let semblables: Vec<Range<usize>> = candidates
-                    .iter()
-                    .filter(|l| la_termine(l))
-                    .map(|l| l.rangs.clone())
-                    .collect();
-                let sienne = candidates.iter().rposition(la_termine).filter(|&k| {
-                    candidates[k].textes.iter().any(|t| {
-                        t.chars().count() >= LIGNE_SUFFISANTE && commande.ends_with(t.as_str())
-                    })
-                });
+                let Rapprochee {
+                    sienne,
+                    semblables,
+                    ligne_tapee,
+                } = rapprocher(commande, candidates, entrees, retirees);
                 let mut frappes = match sienne {
                     Some(k) => candidates[k].rangs.start..seq,
                     // Aucune (ligne rappelée de l'historique, complétée par
@@ -1715,6 +2040,7 @@ fn brouillons(evenements: &[Evenement], entrees: &[Entree<'_>]) -> Vec<Brouillon
                         debut_frappes,
                         ancre: derniere_entree.take().unwrap_or(i),
                         apres_sa_ligne,
+                        ligne_tapee,
                     }),
                     repere: None,
                     code,

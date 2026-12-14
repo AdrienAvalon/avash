@@ -64,7 +64,7 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   exit code.
 - **Session log**, off by default (“Record SSH and serial sessions” in
   Settings): once on, every SSH and serial session is
-  recorded on your computer, output, keystrokes (typed passwords included), commands and exit codes,
+  recorded on your computer, output, keystrokes (without the passwords recognized as you type them, which are not written), commands and exit codes,
   in an **encrypted** (AES-256-GCM) and chained file whose key lives in the
   system keyring. “Check integrity” tells, for each session, whether it is
   intact, truncated or altered; a light on each tab says whether it is
@@ -82,10 +82,18 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   a **report** reviewed item by item before it is written, and a full
   **audit** that only leaves in an encrypted zip archive. A marker set with
   `Ctrl+Shift+M` opens a step. By default, the procedure keeps
-  **everything**, in order: full outputs, typos, and **typed passwords in clear
-  text**, with the tokens in
+  **everything**, in order: full outputs, typos, and **secrets in clear
+  text**, the tokens in
   commands and the secrets in outputs (confirmed at every generation; uncheck
-  “Include passwords” for a procedure without them). The report is cleaned up (corrected
+  “Include passwords” for a procedure without them). A password typed at a
+  prompt is no longer written to the log: documents only say that an input
+  was removed (sessions recorded by an earlier version keep it, and the
+  procedure then shows it). The detection prefers removing too much to too
+  little: a keystroke the screen does not echo is removed like a password,
+  even when it is not one (what you type in vim or `less`, a command typed
+  before the login banner is displayed, a serial console without echo, the
+  mouse in tmux). Those keystrokes are no longer in the log; what the screen
+  displayed stays. The report is cleaned up (corrected
   typos, duplicates, read-only commands), truncated, and its typed passwords
   and displayed secrets are always masked by heuristics, which have their
   limits (written in [SECURITY.md](../SECURITY.md)): it is reviewed before it is

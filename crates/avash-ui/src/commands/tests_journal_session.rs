@@ -149,8 +149,31 @@ fn entrees(r: &Relecture) -> Vec<String> {
         .collect()
 }
 
-/// Les plages `secret` : (`from_seq`, `from_byte`, `to_byte`, `origin`).
+/// Les plages `secret` : (`from_seq`, `from_byte`, `to_byte`, `origin`), une
+/// fois chacune (un `secret` noté une seconde fois, avec `not_shown`, désigne
+/// la même plage).
 fn secrets(r: &Relecture) -> Vec<(u64, u64, u64, OrigineSecret)> {
+    let mut plages = Vec::new();
+    for e in &r.evenements {
+        if let Evenement::Secret {
+            from_seq,
+            from_byte,
+            to_byte,
+            origin,
+            ..
+        } = e
+        {
+            let plage = (*from_seq, *from_byte, *to_byte, *origin);
+            if !plages.contains(&plage) {
+                plages.push(plage);
+            }
+        }
+    }
+    plages
+}
+
+/// Les plages que l'écriture a dites non montrées à l'écran (`not_shown`).
+fn non_montrees(r: &Relecture) -> Vec<(u64, u64, u64)> {
     r.evenements
         .iter()
         .filter_map(|e| match e {
@@ -158,12 +181,49 @@ fn secrets(r: &Relecture) -> Vec<(u64, u64, u64, OrigineSecret)> {
                 from_seq,
                 from_byte,
                 to_byte,
-                origin,
+                not_shown: true,
                 ..
-            } => Some((*from_seq, *from_byte, *to_byte, *origin)),
+            } => Some((*from_seq, *from_byte, *to_byte)),
             _ => None,
         })
         .collect()
+}
+
+/// Chaque `secret` dit sa saisie retirée du journal (`removed`).
+fn tous_retires(r: &Relecture) -> bool {
+    r.evenements.iter().all(|e| match e {
+        Evenement::Secret { removed, .. } => *removed,
+        _ => true,
+    })
+}
+
+/// L'unique session du journal, événements **tels qu'écrits** : avant que la
+/// relecture ne rassemble les frappes retenues et n'écarte un `in_text` en
+/// double ou discordant.
+fn brut_seule(dir: &Path) -> Relecture {
+    let fichiers = sessions_du_journal(dir);
+    assert_eq!(fichiers.len(), 1, "{fichiers:?}");
+    avash::journal::relire_brut(&fichiers[0], &jeu(dir).cles).expect("lecture brute")
+}
+
+/// Le texte de `secret` n'est dans aucun événement du fichier, sous aucune
+/// forme : ni dans les frappes, ni dans une commande ou une note, ni dans la
+/// sortie. `brut` est la lecture brute (`relire_brut`) : tout le clair du
+/// fichier, y compris ce que la relecture ordinaire écarterait. Aucune frappe
+/// n'y est écrite sans retenue (`in`).
+fn nulle_part(brut: &Relecture, secret: &str) -> bool {
+    assert!(
+        !brut
+            .evenements
+            .iter()
+            .any(|e| matches!(e, Evenement::In { .. })),
+        "des frappes écrites sans retenue"
+    );
+    brut.evenements.iter().all(|e| {
+        !serde_json::to_string(e)
+            .expect("événement en JSON")
+            .contains(secret)
+    })
 }
 
 /// La sortie journalisée, mise bout à bout.
@@ -270,7 +330,8 @@ async fn une_session_ssh_ecrit_meta_out_in_resize_et_end() {
 }
 
 /// Le front passe `secret: true` pour un mot de passe qu'il
-/// injecte. Toute l'entrée est alors couverte par un `secret` « injected ».
+/// injecte. Toute l'entrée est alors retirée du journal (il n'en reste que le
+/// remplissage, de sa longueur) et couverte par un `secret` « injected ».
 #[tokio::test]
 async fn une_frappe_injectee_marquee_secret_produit_un_evenement_secret_injected() {
     let serveur = lancer_serveur().await;
@@ -287,13 +348,22 @@ async fn une_frappe_injectee_marquee_secret_produit_un_evenement_secret_injected
     fermer(&app, 1).await;
 
     let r = relire_seule(&dir);
-    let rang = rang_de(&r, "s3cr3t-injecté\r");
-    assert_eq!(rang, 1, "la frappe ordinaire est l'entrée n° 0");
-    let longueur = u64::try_from("s3cr3t-injecté\r".len()).unwrap();
+    let octets = "s3cr3t-injecté\r".len();
+    // La frappe ordinaire est l'entrée n° 0, entière ; l'injectée n'est plus
+    // que du remplissage.
+    assert_eq!(entrees(&r), ["ls\r".to_owned(), "*".repeat(octets)]);
+    let rang = 1;
+    let longueur = u64::try_from(octets).unwrap();
     assert!(
         secrets(&r).contains(&(rang, 0, longueur, OrigineSecret::Injected)),
         "{:?}",
         secrets(&r)
+    );
+    assert!(tous_retires(&r), "{:?}", r.evenements);
+    assert!(
+        entrees(&r).iter().all(|e| !e.contains("s3cr3t")),
+        "{:?}",
+        entrees(&r)
     );
     assert!(
         secrets(&r).iter().all(|s| s.0 != 0),
@@ -303,8 +373,8 @@ async fn une_frappe_injectee_marquee_secret_produit_un_evenement_secret_injected
 }
 
 /// Un mot de passe tapé à une lecture sans écho (`read -s`), suivi d'une
-/// commande ordinaire : seul le premier est marqué, de bout en bout sur une
-/// vraie session.
+/// commande ordinaire : seul le premier est retiré, de bout en bout sur une
+/// vraie session, et son texte n'est dans aucun événement du fichier.
 #[tokio::test]
 async fn une_saisie_sans_echo_produit_un_evenement_secret_no_echo() {
     let serveur = lancer_serveur().await;
@@ -326,12 +396,18 @@ async fn une_saisie_sans_echo_produit_un_evenement_secret_no_echo() {
         !sortie(&r).contains("hunter2"),
         "le serveur ne l'a pas renvoyé"
     );
-    let rang = rang_de(&r, "hunter2\r");
+    assert_eq!(entrees(&r), ["read -s\r", "*******\r", "echo fini\r"]);
+    let rang = rang_de(&r, "*******\r");
     assert_eq!(
         secrets(&r),
         [(rang, 0, 7, OrigineSecret::NoEcho)],
         "seul « hunter2 » est un secret"
     );
+    assert!(tous_retires(&r), "{:?}", r.evenements);
+    let brut = brut_seule(&dir);
+    assert!(nulle_part(&brut, "hunter2"), "{:?}", brut.evenements);
+    assert!(nulle_part(&brut, "hunt"), "{:?}", brut.evenements);
+    assert!(nulle_part(&brut, "ter2"), "{:?}", brut.evenements);
 }
 
 /// La relecture rejoue le détecteur sur les `in` et `out`
@@ -339,8 +415,9 @@ async fn une_saisie_sans_echo_produit_un_evenement_secret_no_echo() {
 /// écrit. Ce rejeu n'a de sens que si sa numérotation des `in` est celle du
 /// journal vivant : sur une vraie session (écho d'un vrai terminal, `read
 /// -s`, frappes envoyées par `pty_write`), les plages relues et recalculées
-/// sont exactement celles que le journal a notées ; la commande qui suit le
-/// mot de passe, sur sa propre ligne, reste (règle de la ligne).
+/// sont exactement celles que le journal a notées, remplissage compris. La
+/// commande qui suit le mot de passe, sur sa propre ligne, reste : l'écriture
+/// a jugé, texte en main, que l'écran n'a pas montré la saisie (`not_shown`).
 #[tokio::test]
 async fn les_plages_relues_sont_celles_du_journal_vivant() {
     use avash::journal::doc::lecture::{ResumeSession, SessionLue};
@@ -382,7 +459,7 @@ async fn les_plages_relues_sont_celles_du_journal_vivant() {
     assert_eq!(
         notees,
         [PlageSecrete {
-            from_seq: rang_de(&r, "hunter2\r"),
+            from_seq: rang_de(&r, "*******\r"),
             from_byte: 0,
             to_byte: 7,
             origine: OrigineSecret::NoEcho,
@@ -413,6 +490,10 @@ async fn les_plages_relues_sont_celles_du_journal_vivant() {
             .collect::<Vec<_>>(),
         [(Some("read -s"), false), (Some("echo fini"), false)]
     );
+    assert_eq!(non_montrees(&r), [(rang_de(&r, "*******\r"), 0, 7)]);
+    assert_eq!(s.saisies_secretes.len(), 1);
+    assert!(s.saisies_secretes[0].texte.is_empty());
+    assert_eq!(s.saisies_secretes[0].retires, Some(7));
 }
 
 /// Un journal qui ne peut pas naître (ici, l'année du chemin est
@@ -537,7 +618,11 @@ async fn une_console_serie_est_journalisee() {
     });
     rx.recv_timeout(Duration::from_secs(2))
         .expect("rien n'est arrivé au port");
-    maitre.write_all(b"equipement-test v1\r\n").unwrap();
+    // L'équipement renvoie l'écho de la commande, puis sa réponse : sans
+    // écho, la ligne tapée serait prise pour une saisie secrète et retirée.
+    maitre
+        .write_all(b"show version\r\nequipement-test v1\r\n")
+        .unwrap();
     attendre_sortie(&sorties, 1, "equipement-test v1").await;
     fermer(&app, 1).await;
 
@@ -824,7 +909,8 @@ async fn l_arret_de_l_application_clot_les_journaux_et_l_index() {
 
 /// Un collage de plusieurs centaines de kilooctets (caractères de deux
 /// octets) est découpé en entrées d'au plus 64 Kio, coupées entre deux
-/// caractères, et un secret injecté les couvre toutes.
+/// caractères, et un secret injecté les couvre toutes : il n'en reste que le
+/// remplissage, octet pour octet.
 #[test]
 fn un_gros_collage_est_decoupe_a_64_kio_et_reste_couvert() {
     let dir = std::env::temp_dir().join(format!("avash-collage-{}", std::process::id()));
@@ -855,7 +941,8 @@ fn un_gros_collage_est_decoupe_a_64_kio_et_reste_couvert() {
     assert!(morceaux
         .iter()
         .all(|m| m.len() <= journal_session::MORCEAU_MAX));
-    assert_eq!(morceaux.concat(), collage);
+    assert_eq!(morceaux.concat(), "*".repeat(collage.len()));
+    assert!(tous_retires(&r));
     assert!(r
         .evenements
         .iter()
@@ -870,9 +957,10 @@ fn un_gros_collage_est_decoupe_a_64_kio_et_reste_couvert() {
 }
 
 /// Pendant une panne d'écriture, la file d'un onglet jette au-delà de 10 000
-/// événements. Si l'`in` d'un mot de passe entre juste sous le plafond et que
-/// son `secret` tombait juste au-dessus, le mot de passe resterait en clair
-/// dans le journal : un `secret` n'est jamais jeté, et part avec son `in`.
+/// événements. Les frappes d'un mot de passe entrent juste sous le plafond
+/// (`in_held`) ; leur texte, lui, tombe au-dessus et est jeté. Rien n'en est
+/// écrit : la relecture rend le remplissage, et le `secret`, jamais jeté, dit
+/// ce qu'il couvrait.
 #[test]
 fn un_secret_jete_faute_de_place_est_renote_quand_la_place_revient() {
     let dir = std::env::temp_dir().join(format!("avash-souffrance-{}", std::process::id()));
@@ -904,14 +992,110 @@ fn un_secret_jete_faute_de_place_est_renote_quand_la_place_revient() {
     pris.clore_pour_test();
     std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
     std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let brut = avash::journal::relire_brut(&chemin, std::slice::from_ref(&cle)).unwrap();
     let r = relire(&chemin, &[cle]).unwrap();
-    assert_eq!(entrees(&r), ["mot-de-passe\r"]);
+    assert_eq!(entrees(&r), ["*".repeat(13)]);
     assert!(
         secrets(&r).contains(&(0, 0, 13, OrigineSecret::Injected)),
         "{:?}",
         secrets(&r)
     );
+    assert!(tous_retires(&r));
+    assert!(nulle_part(&brut, "mot-de-passe"), "{:?}", brut.evenements);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Une session sur un disque en mémoire : `frappes` y note ce qu'il veut, puis
+/// deux commandes ordinaires sont tapées avec leur écho, la session est close
+/// et relue.
+fn relire_apres(frappes: impl FnOnce(&journal_session::JournalOnglet), nom: &str) -> Relecture {
+    let dir = std::env::temp_dir().join(format!("avash-{nom}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cle = avash::journal::CleMaitresse::aleatoire();
+    let disque = DisqueSimule::default();
+    let ecrivain = avash::journal::Ecrivain::creer(
+        &dir,
+        &cle,
+        std::time::SystemTime::now(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let chemin = ecrivain.chemin().to_owned();
+    let onglet = journal_session::onglet_de_test(ecrivain);
+    journal_session::noter_sortie(&onglet, "$ ");
+    frappes(&onglet);
+    journal_session::noter_entree(&onglet, "\r", false, false);
+    journal_session::noter_sortie(&onglet, "\r\n$ ");
+    for commande in ["ls", "pwd"] {
+        for c in commande.chars() {
+            journal_session::noter_entree(&onglet, &c.to_string(), false, false);
+            journal_session::noter_sortie(&onglet, &c.to_string());
+        }
+        journal_session::noter_entree(&onglet, "\r", false, false);
+        journal_session::noter_sortie(&onglet, "\r\nfait\r\n$ ");
+    }
+    let pris = onglet.lock().unwrap().take().unwrap();
+    pris.clore_pour_test();
+    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let r = relire(&chemin, &[cle]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+/// Aucune note de perte dans la session relue.
+fn sans_perte(r: &Relecture) -> bool {
+    !r.evenements
+        .iter()
+        .any(|e| matches!(e, Evenement::Note { text, .. } if text.ends_with("events lost")))
+}
+
+/// Un collage de plus de 8 Mio sans retour à la ligne remplit la retenue des
+/// frappes avant que le détecteur n'ait rien pu juger. La retenue pleine ne
+/// jette rien : le verdict est forcé sur ce qui est retenu, et la suite de
+/// la session s'enregistre. Sans cela, l'Entrée elle-même était jetée, le
+/// détecteur n'apprenait jamais la fin de la ligne, et plus aucune frappe de
+/// la session n'était enregistrée.
+#[test]
+fn une_retenue_pleine_force_le_verdict_et_la_session_continue() {
+    let collage = "a".repeat(9 << 20);
+    let r = relire_apres(
+        |onglet| journal_session::noter_entree(onglet, &collage, true, false),
+        "retenue-pleine",
+    );
+    assert_eq!(r.etat, Etat::Intacte);
+    let frappes = entrees(&r);
+    let total: usize = frappes.iter().map(String::len).sum();
+    assert_eq!(
+        total,
+        collage.len() + "\rls\rpwd\r".len(),
+        "rien n'est jeté"
+    );
+    assert!(frappes.concat().ends_with("\rls\rpwd\r"), "la suite manque");
+    assert!(sans_perte(&r));
+}
+
+/// Même borne sur le nombre d'entrées retenues : des milliers de touches
+/// tapées sans écho ni Entrée ne grossissent pas la retenue sans fin, et la
+/// suite s'enregistre.
+#[test]
+fn trop_d_entrees_retenues_forcent_le_verdict_et_la_session_continue() {
+    let r = relire_apres(
+        |onglet| {
+            for _ in 0..4_500 {
+                journal_session::noter_entree(onglet, "j", false, false);
+            }
+        },
+        "retenue-nombreuse",
+    );
+    assert_eq!(r.etat, Etat::Intacte);
+    let frappes = entrees(&r);
+    assert_eq!(frappes.len(), 4_500 + 1 + 7, "rien n'est jeté");
+    assert!(frappes.concat().ends_with("\rls\rpwd\r"), "la suite manque");
+    assert!(sans_perte(&r));
+    // Sans écho, ces touches sont une saisie secrète : aucune n'est écrite.
+    assert!(frappes[..4_500].iter().all(|f| f == "*"));
 }
 
 /// `taille()` compte un `cmd` à son poids réel (jusqu'à 128 Kio) : une rafale
@@ -948,6 +1132,7 @@ fn une_rafale_de_commandes_maximales_reste_sous_les_plafonds_de_l_ecrivain() {
     );
     std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
     std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let brut = avash::journal::relire_brut(&chemin, std::slice::from_ref(&cle)).unwrap();
     let r = relire(&chemin, &[cle]).unwrap();
     assert_eq!(r.etat, Etat::Intacte);
     let commandes = r
@@ -957,8 +1142,10 @@ fn une_rafale_de_commandes_maximales_reste_sous_les_plafonds_de_l_ecrivain() {
         .count();
     // 32 Mio de file, 128 Kio par commande : la file a jeté le reste.
     assert!(commandes <= 256, "{commandes} commandes gardées");
-    // Une frappe gardée l'est avec son `secret`, jamais sans.
-    if entrees(&r).iter().any(|e| e == "mot-de-passe\r") {
+    // La frappe injectée n'est jamais écrite, gardée ou non ; gardée, elle
+    // l'est avec son `secret`.
+    assert!(nulle_part(&brut, "mot-de-passe"));
+    if !entrees(&r).is_empty() {
         assert!(
             secrets(&r).iter().any(|s| s.3 == OrigineSecret::Injected),
             "{:?}",
@@ -1119,7 +1306,9 @@ fn une_frappe_n_attend_pas_un_vidage_lent() {
 }
 
 /// Une frappe notée puis refusée par le canal (session partie entre-temps) ne
-/// doit pas laisser croire, à la relecture, que le serveur l'a reçue.
+/// doit pas laisser croire, à la relecture, que le serveur l'a reçue. Aucun
+/// écho n'en est revenu : à la clôture, son texte est retiré comme une saisie
+/// sans écho, et il n'en reste que la longueur.
 #[tokio::test]
 async fn une_frappe_non_remise_est_signalee_dans_le_journal() {
     let dir = std::env::temp_dir().join(format!("avash-non-remise-{}", std::process::id()));
@@ -1152,7 +1341,7 @@ async fn une_frappe_non_remise_est_signalee_dans_le_journal() {
         .collect();
     assert!(
         matches!(apres_in.as_slice(), [Evenement::In { data, .. }, Evenement::Note { text, .. }, ..]
-            if data == "reboot\r" && text == "keystrokes not delivered"),
+            if data == "******\r" && text == "keystrokes not delivered"),
         "{apres_in:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1201,7 +1390,7 @@ async fn un_snippet_non_remis_est_signale_dans_le_journal() {
         .collect();
     assert!(
         matches!(apres_in.as_slice(), [Evenement::In { data, .. }, Evenement::Note { text, .. }, ..]
-            if data == "reboot\r" && text == "snippet not delivered"),
+            if data == "******\r" && text == "snippet not delivered"),
         "{apres_in:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1230,6 +1419,10 @@ async fn un_index_indisponible_laisse_enregistrer_hors_index() {
             .is_some_and(|d| d.starts_with("index du journal indisponible")),
         "{detail:?}"
     );
+    // Après la bannière : une commande tapée en avance sur elle n'aurait pas
+    // son écho sur la première ligne affichée, et serait retirée comme une
+    // saisie secrète.
+    attendre_sortie(&sorties, 1, "PTY(").await;
     ecrire(&app, 1, "hostname\r", None).await;
     attendre_sortie(&sorties, 1, "hostname\r\n").await;
     fermer(&app, 1).await;
@@ -1436,10 +1629,13 @@ impl std::io::Write for DisqueCapricieux {
 
 /// Un vidage interrompu laisse un reste : à la clôture, la file ne doit pas
 /// être remise d'un bloc à l'écrivain au-delà de ses 10 000 événements, sinon
-/// le `secret` différé (verdict « sans écho » rendu à la fermeture) tombe
-/// alors que son `in` est écrit, et le mot de passe reste en clair.
+/// le `secret` différé (verdict « sans écho » rendu à la fermeture) tomberait.
+/// Les frappes du mot de passe sont écrites (`in_held`) dès le premier
+/// vidage, sans leur texte, retenu jusqu'au verdict : il part à la clôture,
+/// la saisie retirée, ou pas du tout.
 /// `refus_a_la_cloture` : le disque refuse encore une fois au moment de
-/// clore puis revient, chemin dégradé qui ne doit pas trahir non plus.
+/// clore puis revient, chemin dégradé où le texte des frappes est écarté ; la
+/// relecture rend alors le remplissage sur toute leur longueur.
 fn un_secret_differe_survit_a_une_cloture_saturee(refus_a_la_cloture: usize) {
     use std::sync::atomic::Ordering::SeqCst;
     let dir = std::env::temp_dir().join(format!(
@@ -1477,13 +1673,20 @@ fn un_secret_differe_survit_a_une_cloture_saturee(refus_a_la_cloture: usize) {
     pris.clore_pour_test();
     std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
     std::fs::write(&chemin, &*disque.octets.lock().unwrap()).unwrap();
+    let brut = avash::journal::relire_brut(&chemin, std::slice::from_ref(&cle)).unwrap();
     let r = relire(&chemin, &[cle]).unwrap();
-    assert_eq!(rang_de(&r, "hunter2\r"), 0, "l'`in` est dans le fichier");
+    let frappes = entrees(&r);
+    assert!(
+        frappes[0] == "*******\r" || frappes[0] == "********",
+        "les frappes sont dans le fichier, sans leur texte : {frappes:?}"
+    );
     assert!(
         secrets(&r).contains(&(0, 0, 7, OrigineSecret::NoEcho)),
-        "le mot de passe est resté en clair : {:?}",
+        "le verdict différé manque : {:?}",
         secrets(&r)
     );
+    assert!(tous_retires(&r));
+    assert!(nulle_part(&brut, "hunter2"), "le mot de passe est écrit");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

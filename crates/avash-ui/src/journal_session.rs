@@ -6,8 +6,9 @@
 //!
 //! - **L'enregistrement ne retarde jamais une session.** Chaque onglet a
 //!   deux verrous. Le premier, celui de l'onglet ([`JournalOnglet`]), ne
-//!   garde qu'une **file d'attente** d'événements en clair et le détecteur de
-//!   secrets : `pty_write` et la réception de la sortie n'y font qu'empiler,
+//!   garde qu'une **file d'attente** d'événements en clair, le détecteur de
+//!   secrets et les frappes retenues jusqu'à leur verdict (voir « Frappes
+//!   retenues ») : `pty_write` et la réception de la sortie n'y font qu'empiler,
 //!   et `pty_write` ne prend jamais que lui. Le second, celui du disque,
 //!   tient l'écrivain : le vidage le prend, échange la file en O(1) sous le
 //!   premier, puis sérialise, chiffre et écrit sous le second seulement.
@@ -45,20 +46,49 @@
 //! illisibles, inconnues de l'index, échapperaient à la purge. Les fichiers éphémères de plus de 24 h, illisibles par
 //! construction, sont retirés au lancement.
 //!
+//! # Frappes retenues
+//!
+//! Un mot de passe tapé n'est jamais écrit (`avash::journal::retenue`). À
+//! l'arrivée d'une frappe, la file ne reçoit qu'un `in_held` (heure,
+//! longueur) ; le texte reste en mémoire, sous le verrou de l'onglet, jusqu'à
+//! ce que le détecteur ait jugé tous ses octets. Chaque plage qu'il rend y
+//! est remplacée par du remplissage avant que le texte ne parte, dans un
+//! `in_text`, et son `secret` porte `removed`. La sortie, elle, n'attend
+//! jamais : seules les frappes sont retenues, et leur place dans l'ordre des
+//! événements est celle du `in_held`.
+//!
+//! Juste avant de retirer une saisie, la retenue juge, texte en main, si
+//! l'écran l'a montrée dans sa zone d'écho : quand il ne l'a pas fait, le
+//! `secret` porte `not_shown` (noté une seconde fois si la zone se clôt après
+//! le verdict), et les documents n'ont pas à retirer par prudence la commande
+//! qui suit chaque mot de passe. Elle garde pour cela, à côté des frappes
+//! retenues, une copie bornée de la sortie reçue depuis.
+//!
+//! Le texte retenu est borné ([`RETENUE_OCTETS_MAX`], et
+//! [`RETENUE_EVENEMENTS_MAX`] entrées) : au-delà, rien n'est jeté, le verdict
+//! est forcé sur ce qui est retenu (`DetecteurSecrets::trancher` : la ligne
+//! ouverte est close là où elle en est, retirée si son écho n'a pas été vu),
+//! tout part, et la suite est jugée comme une ligne nouvelle. Une ligne tapée
+//! reste retenue tant qu'elle n'est pas validée ; à la clôture de la session,
+//! le détecteur tranche ce qui reste et tout part. Un arrêt brutal perd les
+//! frappes encore retenues : la relecture les rend comme une saisie retirée.
+//!
 //! # Numérotation des secrets
 //!
-//! `from_seq` d'un `secret` est le **rang de l'événement `in`** parmi les `in`
-//! de la session, compté depuis 0 (non le rang parmi tous les événements) :
-//! c'est le numéro passé à `DetecteurSecrets::entree`, et la relecture
-//! compte les `in` dans l'ordre pour retrouver les octets. Un `in`
-//! jeté faute de place n'est ni compté ni montré au détecteur. Les `secret`,
-//! eux, ne sont **jamais** jetés de la file (quelques dizaines d'octets) et
-//! partent dans le même vidage que leur `in` ou après lui : l'écrivain les
+//! `from_seq` d'un `secret` est le **rang de l'événement `in_held`** parmi
+//! ceux de la session, compté depuis 0 (non le rang parmi tous les
+//! événements) : c'est le numéro passé à `DetecteurSecrets::entree`, celui
+//! que porte l'`in_text`, et la relecture compte les `in` rassemblés dans
+//! l'ordre pour retrouver les octets. Des frappes jetées faute de place ne
+//! sont ni comptées ni montrées au détecteur. Les `secret`, eux, ne sont
+//! **jamais** jetés de la file (quelques dizaines d'octets) : l'écrivain les
 //! reçoit par tranches qui tiennent sous ses plafonds, il ne jette rien de
-//! ce que la file a accepté.
+//! ce que la file a accepté. Un `in_text` jeté (file pleine) ne trahit rien :
+//! ses frappes se relisent comme une saisie retirée.
 
 use avash::journal::cles::{self, JeuDeCles, Provenance};
 use avash::journal::index::{ErreurIndex, Index};
+use avash::journal::retenue::{self, Retenue};
 use avash::journal::secrets_terminal::{DetecteurSecrets, PlageSecrete};
 use avash::journal::{self, millis_depuis, Ecrivain, Evenement, OrigineSecret, Sceau};
 use avash::Verrou as _;
@@ -80,6 +110,8 @@ use cles_a_chaud::{Cles, Contexte, OperationCles};
 /// refuse un événement de plus de 16 Mio ; découper bien avant garde aussi
 /// des lots de taille régulière.
 pub const MORCEAU_MAX: usize = 64 * 1024;
+// La relecture ne suit pas un `in_held` plus long que ce que le cœur admet.
+const _: () = assert!(MORCEAU_MAX <= retenue::LONGUEUR_MAX);
 
 /// Ce que dit l'onglet d'une seconde instance d'Avash, qui n'enregistre pas.
 pub const TENU_PAR_UNE_AUTRE_INSTANCE: &str = "journal tenu par une autre instance d'Avash";
@@ -137,6 +169,14 @@ const AGE_EPHEMERES: Duration = Duration::from_hours(24);
 /// événements sont jetés, comptés, et signalés par une note.
 const FILE_EVENEMENTS_MAX: usize = 10_000;
 const FILE_OCTETS_MAX: usize = 32 << 20;
+/// Plafond du texte des frappes retenues en attente de leur verdict. Une
+/// ligne validée est jugée au plus tard à la frappe suivante : seule une
+/// ligne unique de plusieurs mébioctets (un collage sans retour à la ligne)
+/// l'atteint, et son verdict est alors forcé (`forcer_le_verdict`).
+const RETENUE_OCTETS_MAX: usize = 8 << 20;
+/// Plafond du nombre d'entrées retenues : des milliers de touches tapées une
+/// à une sans Entrée (une touche tenue dans `less`).
+const RETENUE_EVENEMENTS_MAX: usize = 4_096;
 /// L'écrivain reçoit la file par tranches, chacune vidée avant la suivante :
 /// il n'atteint jamais ses propres plafonds (10 000 événements, 64 Mio
 /// sérialisés), donc ne jette rien. 4 Mio de données, même échappées en JSON
@@ -204,7 +244,9 @@ fn signaler<R: Runtime>(
 /// jetterait la suite, `secret` compris.
 fn taille(e: &Evenement) -> usize {
     match e {
-        Evenement::In { data, .. } | Evenement::Out { data, .. } => data.len() + 64,
+        Evenement::In { data, .. }
+        | Evenement::InText { data, .. }
+        | Evenement::Out { data, .. } => data.len() + 64,
         Evenement::Cmd { line, cwd, .. } => line.len() + cwd.as_ref().map_or(0, String::len) + 64,
         Evenement::Note { text, .. } => text.len() + 64,
         Evenement::Marker { ts, title, .. } => ts.len() + title.len() + 64,
@@ -235,7 +277,10 @@ pub struct JournalVivant {
     /// Événements jetés, file pleine, depuis le dernier vidage.
     jetes: u64,
     detecteur: DetecteurSecrets,
-    /// Rang du prochain `in` (voir « Numérotation des secrets »).
+    /// Le texte des frappes dont le verdict n'est pas tombé (voir « Frappes
+    /// retenues »).
+    retenue: Retenue,
+    /// Rang du prochain `in_held` (voir « Numérotation des secrets »).
     seq_in: u64,
     depart: Instant,
     /// L'écrivain, derrière le verrou du disque.
@@ -274,6 +319,7 @@ impl JournalVivant {
             octets: 0,
             jetes: 0,
             detecteur: DetecteurSecrets::new(),
+            retenue: Retenue::new(),
             seq_in: 0,
             // Le zéro des `t` est celui de l'écrivain (son `end` compris), et
             // non l'instant, quelques millisecondes plus tard, où la création
@@ -306,16 +352,52 @@ impl JournalVivant {
         true
     }
 
-    /// Un `secret` n'est jamais jeté : son `in` est peut-être déjà dans la
-    /// file, et sans lui le mot de passe serait lisible en clair.
+    /// Retire la plage du texte retenu, puis note son `secret`, qui n'est
+    /// jamais jeté. Le texte est encore retenu quand le verdict tombe : il
+    /// part ensuite sans la saisie, et le `secret` le dit (`removed`).
     fn mettre_plage(&mut self, t: u64, p: PlageSecrete) {
+        let retrait = self.retenue.retirer(&p);
+        if !retrait.retiree {
+            // La retenue jusqu'au verdict l'exclut ; le `secret` reste alors
+            // une marque, que les lecteurs traitent comme avant.
+            tracing::warn!("journal de session : plage secrète hors des frappes retenues");
+        }
+        self.noter_secret(t, p, retrait.retiree, retrait.non_montree);
+    }
+
+    /// `not_shown` : l'écran n'a pas montré la saisie retirée dans sa zone
+    /// d'écho, jugé texte en main avant le retrait (`Retenue::retirer`) ou
+    /// une fois la zone close (`Retenue::sortie`).
+    fn noter_secret(&mut self, t: u64, p: PlageSecrete, removed: bool, not_shown: bool) {
         self.attente.push(Evenement::Secret {
             t,
             from_seq: p.from_seq,
             from_byte: p.from_byte,
             to_byte: p.to_byte,
             origin: p.origine,
+            removed,
+            not_shown,
         });
+    }
+
+    /// La retenue est pleine : le détecteur tranche tout de suite ce qu'il
+    /// attendait encore (la ligne ouverte est close là où elle en est : sans
+    /// écho vu, c'est un secret, retiré), et tout le texte retenu part. La
+    /// suite de la ligne sera jugée comme une ligne nouvelle.
+    fn forcer_le_verdict(&mut self, t: u64) {
+        for p in self.detecteur.trancher() {
+            self.mettre_plage(t, p);
+        }
+        self.liberer_les_frappes_jugees();
+    }
+
+    /// Met dans la file le texte des frappes que le détecteur a fini de juger,
+    /// les plages qu'il vient de rendre une fois retirées. Un texte jeté, file
+    /// pleine, est compté ; ses frappes se reliront comme une saisie retirée.
+    fn liberer_les_frappes_jugees(&mut self) {
+        for e in self.retenue.liberer(self.detecteur.premier_indecis()) {
+            self.mettre(e);
+        }
     }
 
     /// Prend la file (échange en O(1)), suivie de la note des événements
@@ -349,6 +431,15 @@ impl JournalVivant {
         for p in self.detecteur.fin() {
             self.mettre_plage(t, p);
         }
+        // Plus aucune sortie ne viendra : les saisies retirées dont la zone
+        // d'écho restait ouverte sont jugées sur ce qui a été reçu.
+        for p in self.retenue.fin() {
+            self.noter_secret(t, p, true, true);
+        }
+        // Plus rien n'attend de verdict : tout le texte retenu part, hors
+        // plafond de la file (il est déjà borné par celui de la retenue).
+        let reste = self.retenue.liberer(None);
+        self.attente.extend(reste);
         let mut lot = Some(self.prendre());
         let mut disque = self.disque.verrou();
         // Deux passes, toutes deux par tranches : `ecrire` ne prend la file
@@ -408,13 +499,14 @@ impl JournalVivant {
 /// À la clôture, le disque a refusé : ce qui n'est pas parti est remis à
 /// l'écrivain (`clore` réessaie d'écrire) sans jamais pouvoir trahir un
 /// secret. L'écrivain tient au plus une tranche en attente, loin de son
-/// plafond ; mais l'`in` d'un mot de passe peut y être déjà, et son `secret`
-/// ici. Seuls les `secret` passent donc, tout le reste est écarté et compté
-/// dans une note (des `resize` remis en nombre suffiraient à faire tomber le
-/// `secret` sous le plafond) : un `secret` dont l'`in` n'est pas écrit ne
-/// masque rien, alors qu'un `in` écrit sans son `secret` serait lisible en
-/// clair. Les `in` écartés étant les derniers, la numérotation de ceux du
-/// fichier ne bouge pas.
+/// plafond ; mais le texte d'une frappe peut y être déjà, et le `secret` qui
+/// dit ce qui en a été retiré ici. Seuls les `secret` passent donc, tout le
+/// reste est écarté et compté dans une note (des `resize` remis en nombre
+/// suffiraient à faire tomber le `secret` sous le plafond) : un `secret`
+/// dont les frappes ne sont pas écrites ne désigne rien, et des frappes dont
+/// le texte est écarté se relisent comme une saisie retirée. Les frappes
+/// écartées étant les dernières, la numérotation de celles du fichier ne
+/// bouge pas.
 fn remettre_sans_trahir(ecrivain: &mut Ecrivain, evenements: impl Iterator<Item = Evenement>) {
     let mut ecartes = 0u64;
     for e in evenements {
@@ -515,44 +607,72 @@ fn morceaux(mut s: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Les frappes (ou un collage, `paste`) envoyées à la session, notées avant
-/// l'envoi dans le canal. `secret` : un secret qu'Avash injecterait lui-même
-/// (aucun appel du front ne le pose) ; toute l'entrée est couverte par un `secret`
-/// « injected ». Ni entrée-sortie ni sérialisation : le verrou de l'onglet,
-/// une copie dans la file, le détecteur.
+/// l'envoi dans le canal : un `in_held` dans la file, le texte en retenue
+/// jusqu'au verdict du détecteur (voir « Frappes retenues »). `secret` : un
+/// secret qu'Avash injecterait lui-même (aucun appel du front ne le pose) ;
+/// toute l'entrée est retirée et couverte par un `secret` « injected ». Ni
+/// entrée-sortie ni sérialisation : le verrou de l'onglet, une copie en
+/// retenue, le détecteur.
 pub(crate) fn noter_entree(journal: &JournalOnglet, data: &str, paste: bool, secret: bool) {
     let mut garde = journal.verrou();
     let Some(v) = garde.as_mut() else {
         return;
     };
     let t = millis_depuis(v.depart);
-    // Le premier `in` noté et les octets notés depuis lui : la plage d'un
-    // secret injecté. Les morceaux jetés n'y sont pas, et ne sont pas
-    // comptés : ceux qui restent sont consécutifs dans la numérotation.
-    let mut couverte: Option<(u64, u64)> = None;
+    // Les premières frappes notées et les octets notés depuis elles : la
+    // plage d'un secret injecté, et si tous ses morceaux ont été retirés. Les
+    // morceaux jetés n'y sont pas, et ne sont pas comptés : ceux qui restent
+    // sont consécutifs dans la numérotation.
+    let mut couverte: Option<(u64, u64, bool)> = None;
     for morceau in morceaux(data) {
-        if !v.mettre(Evenement::In {
+        // La retenue pleine ne jette rien : des frappes jetées ne seraient
+        // pas montrées au détecteur, qui n'apprendrait jamais la fin de la
+        // ligne et ne libérerait plus rien de la session. Le verdict est forcé
+        // sur ce qui est retenu, tout part, et la suite reprend normalement.
+        if v.retenue.octets() + morceau.len() > RETENUE_OCTETS_MAX
+            || v.retenue.evenements() >= RETENUE_EVENEMENTS_MAX
+        {
+            v.forcer_le_verdict(t);
+        }
+        if !v.mettre(Evenement::InHeld {
             t,
-            data: morceau.to_owned(),
+            len: morceau.len() as u64,
             paste,
         }) {
             continue;
         }
         let seq = v.seq_in;
         v.seq_in += 1;
-        let c = couverte.get_or_insert((seq, 0));
-        c.1 += morceau.len() as u64;
+        v.retenue.retenir(seq, morceau);
+        if secret {
+            // Retiré morceau par morceau, avant que rien ne puisse partir.
+            let retrait = v.retenue.retirer(&PlageSecrete {
+                from_seq: seq,
+                from_byte: 0,
+                to_byte: morceau.len() as u64,
+                origine: OrigineSecret::Injected,
+            });
+            let c = couverte.get_or_insert((seq, 0, true));
+            c.1 += morceau.len() as u64;
+            c.2 &= retrait.retiree;
+        }
         for p in v.detecteur.entree(seq, morceau) {
             v.mettre_plage(t, p);
         }
+        v.liberer_les_frappes_jugees();
     }
-    if let (true, Some((from_seq, to_byte))) = (secret, couverte) {
-        v.attente.push(Evenement::Secret {
+    if let Some((from_seq, to_byte, removed)) = couverte {
+        v.noter_secret(
             t,
-            from_seq,
-            from_byte: 0,
-            to_byte,
-            origin: OrigineSecret::Injected,
-        });
+            PlageSecrete {
+                from_seq,
+                from_byte: 0,
+                to_byte,
+                origine: OrigineSecret::Injected,
+            },
+            removed,
+            false,
+        );
     }
 }
 
@@ -571,10 +691,19 @@ pub(crate) fn noter_sortie(journal: &JournalOnglet, texte: &str) {
             t,
             data: morceau.to_owned(),
         });
+        // La retenue voit la sortie avant le détecteur : un verdict que ce
+        // bloc déclenche se juge avec lui. Elle rend les saisies déjà
+        // retirées que ce bloc permet de dire non montrées.
+        for p in v.retenue.sortie(morceau) {
+            v.noter_secret(t, p, true, true);
+        }
         for p in v.detecteur.sortie(morceau) {
             v.mettre_plage(t, p);
         }
     }
+    // Un verdict différé a pu tomber sur cette sortie (4 Kio après une
+    // Entrée, écran alterné rendu, invite du shell).
+    v.liberer_les_frappes_jugees();
 }
 
 /// Une nouvelle taille de terminal.

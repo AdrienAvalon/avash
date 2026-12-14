@@ -171,6 +171,7 @@ fuzz_target!(|data: &[u8]| {
                         t,
                         origine: OrigineSecret::NoEcho,
                         texte: Zeroizing::new(commande.clone()),
+                        retires: None,
                     });
                 }
                 courante.etapes.push(Etape {

@@ -67,8 +67,8 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   de retour.
 - **Journal des sessions**, coupé par défaut (case « Enregistrer les
   sessions SSH et série » des Paramètres) : activé, chaque session
-  SSH et série est enregistrée sur votre ordinateur, sorties, frappes (mots de
-  passe tapés compris),
+  SSH et série est enregistrée sur votre ordinateur, sorties, frappes (sans
+  les mots de passe repérés à la frappe, qui ne sont pas écrits),
   commandes et codes de retour, dans un fichier **chiffré** (AES-256-GCM) et
   chaîné, dont la clé vit dans le trousseau du système. « Vérifier
   l'intégrité » dit de chaque session si elle est intacte, tronquée ou
@@ -88,9 +88,17 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   et un **audit** complet qui ne sort que dans une archive zip chiffrée. Un
   repère posé par `Ctrl+Maj+M` ouvre une étape. Par défaut, la procédure
   garde **tout**, dans l'ordre : sorties entières, fautes de frappe, et
-  **mots de passe tapés, en clair**, avec les jetons des commandes et les secrets des sorties
+  **secrets en clair**, jetons des commandes et secrets des sorties
   (confirmé à chaque génération ; décochez « Inclure les mots de passe »
-  pour une procédure sans eux). Le compte rendu,
+  pour une procédure sans eux). Un mot de passe tapé à une invite n'est plus
+  écrit dans le journal : les documents disent seulement qu'une saisie a été
+  retirée (les sessions enregistrées par une version antérieure le gardent,
+  et la procédure le montre alors). Le repérage préfère retirer trop que pas
+  assez : une frappe que l'écran ne renvoie pas est retirée comme un mot de
+  passe, même quand ce n'en est pas un (ce que vous tapez dans vim ou
+  `less`, une commande tapée avant que la bannière de connexion ne soit
+  affichée, une console série sans écho, la souris dans tmux). Ces frappes
+  ne sont plus dans le journal ; ce que l'écran a affiché y reste. Le compte rendu,
   lui, est nettoyé (fautes reprises, doublons, consultation), tronqué, et
   ses mots de passe tapés et secrets affichés sont toujours masqués par des
   heuristiques, qui ont leurs limites (écrites dans

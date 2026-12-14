@@ -17,7 +17,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
-[![Tests](https://img.shields.io/badge/tests-3700-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-3737-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-level%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-compliant-brightgreen)](REUSE.toml)
@@ -178,12 +178,14 @@ steps are in [CONTRIBUTING.md](CONTRIBUTING.md) (in French).
   before any credential.
 - Legacy connections (RC4, old TLS, no NLA) only with your explicit consent.
 - The session log is off by default; once turned on, it is encrypted at
-  rest, keeps keystrokes, typed passwords included, for 30 days by default,
-  and can be turned off for a host
+  rest, keeps keystrokes for 30 days by default, without the passwords
+  recognized as you type them, which are not written, and can be turned off
+  for a host
   ([details](SECURITY.md#le-journal-des-sessions--coupé-par-défaut-chiffré-et-ce-quil-garde), in French).
-- A generated procedure includes passwords in clear text only when the option
-  is checked, so it can be replayed as is; that choice is confirmed at each
-  generation.
+- A generated procedure includes secrets in clear text (tokens in commands,
+  displayed secrets) only when the option is checked; that choice is
+  confirmed at each generation. A password typed at a prompt without echo is
+  no longer in the log: no document carries it.
 - A provenance attestation on every published binary, a software bill of
   materials per release, no telemetry.
 - A verification report attached to every release: binary hardening,
@@ -193,13 +195,13 @@ Security model and vulnerability reporting: [SECURITY.md](SECURITY.md) (reportin
 
 ## Quality
 
-**3700 tests** on every commit, all of them on Linux, a large share on
+**3737 tests** on every commit, all of them on Linux, a large share on
 Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 | Level | Tests | In a word |
 |---|---:|---|
-| Rust core and integration against a real sshd | 1047 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
-| Tauri interface | 415 | commands, session store, keyboard |
+| Rust core and integration against a real sshd | 1080 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
+| Tauri interface | 419 | commands, session store, keyboard |
 | RDP process | 393 | negotiation, graphics pipeline, VNC session, clipboard files, replay of session recordings, mutation fuzzing |
 | Test servers | 35 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the application's channel) and the VNC server |
 | Vendored IronRDP and vnc-rs crates | 680 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
@@ -208,7 +210,7 @@ Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 
 On top of that: strict `clippy`, ESLint, `cargo audit`, `cargo deny`, CodeQL,
-gitleaks, the [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), twenty-two cargo-fuzz targets and xrdp
+gitleaks, the [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), twenty-three cargo-fuzz targets and xrdp
 servers in containers. Details: [docs/qualite.md](docs/qualite.md) (in French).
 
 ## Contributing

@@ -27,6 +27,19 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   toujours le serveur et le compte : elles restent à relire avant d'être
   transmises.
 
+- Un mot de passe tapé dans un terminal n'est plus écrit dans le journal des
+  sessions. La saisie reconnue comme secrète (invite de `sudo`, de `passwd`,
+  d'un `ssh` en rebond, saisie sans écho) était enregistrée, chiffrée, et
+  seulement marquée ; elle est désormais retirée avant l'écriture, et le
+  journal n'en garde que la place et la longueur. Les documents et l'export
+  avec les frappes montrent des étoiles à sa place, et l'audit dit « saisie
+  retirée ». Le repérage reste une heuristique : un secret qu'il ne reconnaît
+  pas est toujours écrit, ce que l'écran affiche reste enregistré, et ce
+  qu'il prend à tort pour un secret (une touche tapée dans vim, une commande
+  tapée en avance sur son écho) n'est plus dans le journal. Les sessions
+  déjà enregistrées ne sont pas réécrites : elles gardent leurs mots de
+  passe marqués jusqu'à leur purge (voir `SECURITY.md`).
+
 ## [0.23.0] - 2026-12-14
 
 ### Ajouté

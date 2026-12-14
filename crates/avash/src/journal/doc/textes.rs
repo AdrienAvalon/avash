@@ -86,6 +86,10 @@ pub(super) const FR: &[(&str, &str)] = &[
     ("problemes.aucun", "Aucun problème rencontré."),
     ("secrets.titre", "Secrets saisis"),
     ("secrets.aucun", "Aucun secret saisi."),
+    (
+        "secrets.retire",
+        "Saisie retirée du journal à l'enregistrement ({n} octets) : son texte n'a pas été écrit.",
+    ),
     ("origine.no_echo", "saisie sans écho"),
     ("origine.prompt", "invite de mot de passe"),
     ("origine.injected", "injecté par Avash"),
@@ -164,6 +168,10 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("problemes.aucun", "No issue encountered."),
     ("secrets.titre", "Typed secrets"),
     ("secrets.aucun", "No secret typed."),
+    (
+        "secrets.retire",
+        "Input removed from the log when recorded ({n} bytes): its text was not written.",
+    ),
     ("origine.no_echo", "input without echo"),
     ("origine.prompt", "password prompt"),
     ("origine.injected", "injected by Avash"),

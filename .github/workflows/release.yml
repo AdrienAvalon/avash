@@ -311,7 +311,7 @@ jobs:
     name: Sécurité avant publication (gardes, gitleaks, fuzz)
     runs-on: ubuntu-24.04
     # 45 : la cible egfx_progressif compile IronRDP et tokio sous nightly, et
-    # les vingt-deux campagnes de 30 s en prennent onze.
+    # les vingt-trois campagnes de 30 s en prennent douze.
     timeout-minutes: 45
     env:
       # Lue par fuzz/fuzz.sh ; la même que l'étape rust-toolchain ci-dessous.

@@ -18,8 +18,12 @@ mod format;
 pub mod index;
 pub mod purge;
 pub mod reglages;
+pub mod retenue;
 pub mod secrets_terminal;
 
+#[cfg(any(test, feature = "outils-de-test"))]
+#[doc(hidden)]
+pub use format::relire_brut;
 pub use format::{millis_depuis, relire, Ecrivain, Etat, FinSession, Relecture, Sceau};
 
 use serde::{Deserialize, Serialize};
@@ -349,7 +353,7 @@ pub enum OrigineSecret {
 /// (`session_opened` à `index_purged`) ne s'écrivent que dans les fichiers
 /// d'index.
 ///
-/// Le contenu (sortie affichée, frappes, mots de passe compris) est effacé de
+/// Le contenu (sortie affichée, frappes) est effacé de
 /// la mémoire quand l'événement est libéré ; en contrepartie, ses champs ne
 /// se déplacent pas hors de lui (un `Drop` l'interdit), ils se lisent par
 /// référence ou se clonent.
@@ -378,15 +382,36 @@ pub enum Evenement {
     },
     /// Ce que le terminal a reçu et affiché.
     Out { t: u64, data: String },
-    /// Ce que les frappes ou un collage ont envoyé.
+    /// Ce que les frappes ou un collage ont envoyé. Les journaux écrits avant
+    /// la retenue des frappes portent leur texte ici, mots de passe compris ;
+    /// depuis, l'écrivain note `in_held` puis `in_text`, que la relecture
+    /// rassemble en `in` (voir [`retenue`]).
     In { t: u64, data: String, paste: bool },
-    /// Un intervalle d'octets d'un `in` repéré comme un secret.
+    /// Des frappes reçues dont le texte est retenu en mémoire jusqu'au
+    /// verdict du repérage des secrets : `len` octets, à cette place dans
+    /// l'ordre des événements. Compte comme un `in` dans la numérotation.
+    InHeld { t: u64, len: u64, paste: bool },
+    /// Le texte des frappes du `in_held` de rang `seq` (parmi les `in` et
+    /// `in_held`), une fois jugé : les saisies secrètes y sont remplacées,
+    /// octet pour octet, par [`retenue::REMPLISSAGE`].
+    InText { seq: u64, data: String },
+    /// Un intervalle d'octets d'un `in` repéré comme un secret. `removed` :
+    /// ces octets n'ont pas été écrits, le journal ne porte à leur place que
+    /// le remplissage ; absent des journaux qui gardaient le texte marqué.
+    /// `not_shown` : avant de retirer la saisie, l'écriture a vérifié que
+    /// l'écran ne l'a pas montrée dans sa zone d'écho (voir
+    /// [`doc::modele`]) ; il vient parfois après coup, dans un second
+    /// `secret` de la même plage, quand la zone se clôt après le verdict.
     Secret {
         t: u64,
         from_seq: u64,
         from_byte: u64,
         to_byte: u64,
         origin: OrigineSecret,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        removed: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_shown: bool,
     },
     /// Une ligne de commande lue à l'écran, avec le répertoire courant (OSC 7).
     Cmd {
@@ -515,7 +540,9 @@ impl Drop for Evenement {
                 host_key.zeroize();
                 app_version.zeroize();
             }
-            Self::Out { data, .. } | Self::In { data, .. } => data.zeroize(),
+            Self::Out { data, .. } | Self::In { data, .. } | Self::InText { data, .. } => {
+                data.zeroize();
+            }
             Self::Cmd { line, cwd, .. } => {
                 line.zeroize();
                 cwd.zeroize();
@@ -534,6 +561,7 @@ impl Drop for Evenement {
             // L'index ne porte rien de secret : des noms de fichiers, qu'un
             // listage du répertoire montre déjà, et des empreintes SHA-256.
             Self::Secret { .. }
+            | Self::InHeld { .. }
             | Self::Exit { .. }
             | Self::Resize { .. }
             | Self::SessionOpened { .. }

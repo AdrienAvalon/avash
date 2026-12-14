@@ -43,4 +43,6 @@ mod tests_rejeux;
 #[cfg(test)]
 mod tests_rendu;
 #[cfg(test)]
+mod tests_retenue;
+#[cfg(test)]
 mod tests_sortie;

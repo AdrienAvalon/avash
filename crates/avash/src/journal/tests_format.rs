@@ -126,6 +126,8 @@ fn trois_lots() -> Vec<Vec<Evenement>> {
                 from_byte: 0,
                 to_byte: 5,
                 origin: OrigineSecret::NoEcho,
+                removed: false,
+                not_shown: false,
             },
         ],
     ]
@@ -237,10 +239,192 @@ fn le_json_des_evenements_est_en_anglais_et_etiquete_par_k() {
         from_byte: 3,
         to_byte: 4,
         origin: OrigineSecret::Injected,
+        removed: false,
+        not_shown: false,
     })
     .unwrap();
     assert!(ligne.contains(r#""k":"secret""#), "{ligne}");
     assert!(ligne.contains(r#""origin":"injected""#), "{ligne}");
+    // Un `secret` qui ne fait que marquer s'écrit comme avant la retenue des
+    // frappes, sans `removed`.
+    assert!(!ligne.contains("removed"), "{ligne}");
+}
+
+/// Les événements de la retenue des frappes : `in_held`, `in_text`, et le
+/// `secret` qui dit sa saisie retirée. Un `secret` d'un journal d'avant, sans
+/// `removed`, se lit comme une marque.
+#[test]
+fn le_json_des_frappes_retenues_et_la_lecture_d_un_secret_d_avant() {
+    let ligne = serde_json::to_string(&Evenement::InHeld {
+        t: 7,
+        len: 3,
+        paste: false,
+    })
+    .unwrap();
+    assert_eq!(ligne, r#"{"k":"in_held","t":7,"len":3,"paste":false}"#);
+    let ligne = serde_json::to_string(&Evenement::InText {
+        seq: 2,
+        data: "ls\r".into(),
+    })
+    .unwrap();
+    assert_eq!(ligne, r#"{"k":"in_text","seq":2,"data":"ls\r"}"#);
+    let retire = Evenement::Secret {
+        t: 1,
+        from_seq: 2,
+        from_byte: 0,
+        to_byte: 7,
+        origin: OrigineSecret::Prompt,
+        removed: true,
+        not_shown: false,
+    };
+    let ligne = serde_json::to_string(&retire).unwrap();
+    assert_eq!(
+        ligne,
+        r#"{"k":"secret","t":1,"from_seq":2,"from_byte":0,"to_byte":7,"origin":"prompt","removed":true}"#
+    );
+    assert_eq!(serde_json::from_str::<Evenement>(&ligne).unwrap(), retire);
+    let non_montre = Evenement::Secret {
+        t: 1,
+        from_seq: 2,
+        from_byte: 0,
+        to_byte: 7,
+        origin: OrigineSecret::Prompt,
+        removed: true,
+        not_shown: true,
+    };
+    let ligne = serde_json::to_string(&non_montre).unwrap();
+    assert!(
+        ligne.ends_with(r#""origin":"prompt","removed":true,"not_shown":true}"#),
+        "{ligne}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Evenement>(&ligne).unwrap(),
+        non_montre
+    );
+    let d_avant: Evenement = serde_json::from_str(
+        r#"{"k":"secret","t":1,"from_seq":2,"from_byte":0,"to_byte":7,"origin":"no_echo"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        d_avant,
+        Evenement::Secret {
+            t: 1,
+            from_seq: 2,
+            from_byte: 0,
+            to_byte: 7,
+            origin: OrigineSecret::NoEcho,
+            removed: false,
+            not_shown: false,
+        }
+    );
+}
+
+/// Une session s'écrit en version 2 (frappes retenues), un index en version 1
+/// (rien n'y a changé) : une version d'Avash qui ne connaît que la 1 relit
+/// encore sa chaîne d'index et refuse les sessions nouvelles par leur
+/// version, sans buter sur un événement inconnu.
+#[test]
+fn une_session_s_ecrit_en_version_2_et_un_index_en_version_1() {
+    let (octets, _) = session(&trois_lots());
+    assert_eq!(octets[4..6], [2, 0]);
+    let d = bac();
+    let cle = CleMaitresse::aleatoire();
+    let chemin = d.path().join("index.avj");
+    drop(Ecrivain::creer_index(&chemin, &cle).unwrap());
+    let index = std::fs::read(&chemin).unwrap();
+    assert_eq!(index[4..6], [1, 0]);
+}
+
+/// Une session écrite en version 1, avant la retenue des frappes, se relit
+/// comme avant : intacte, ses frappes dans des `in` entiers. Le fichier est
+/// la graine `trois-lots-intact` de la cible de fuzzing `journal_relire`
+/// (son premier octet choisit le mode de la cible), écrite sous la clé fixe
+/// de cette cible.
+#[test]
+fn une_session_en_version_1_se_relit_comme_avant() {
+    let graine = include_bytes!("../../../../fuzz/seeds/journal_relire/trois-lots-intact");
+    let octets = &graine[1..];
+    assert_eq!(octets[4..6], [1, 0], "la graine est en version 1");
+    let cle = CleMaitresse::nouvelle(*b"avashfuz", [0x5a; 32]);
+    let r = relire_octets(octets, std::slice::from_ref(&cle)).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    assert!(
+        r.evenements
+            .iter()
+            .any(|e| matches!(e, Evenement::In { data, .. } if !data.is_empty())),
+        "{:?}",
+        r.evenements
+    );
+    // La lecture brute et la relecture disent la même chose : rien à
+    // rassembler dans un journal d'avant.
+    let d = bac();
+    let chemin = d
+        .path()
+        .join(format!("20300314-143012-{}.avj", id_de_l_entete(octets)));
+    std::fs::write(&chemin, octets).unwrap();
+    let brut = relire_brut(&chemin, std::slice::from_ref(&cle)).unwrap();
+    assert_eq!(brut.evenements, r.evenements);
+}
+
+/// Un fichier écrit avec des frappes retenues se relit en `in` ordinaires, à
+/// leur place, le compte de `end` portant sur ce qui est écrit.
+#[test]
+fn un_journal_aux_frappes_retenues_se_relit_en_in_a_leur_place() {
+    let cle = CleMaitresse::nouvelle(*b"retenues", [7; 32]);
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/journal"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    let ecrits = [
+        out(1, "Password: "),
+        Evenement::InHeld {
+            t: 2,
+            len: 8,
+            paste: false,
+        },
+        out(3, "\r\n$ "),
+        Evenement::Secret {
+            t: 4,
+            from_seq: 0,
+            from_byte: 0,
+            to_byte: 7,
+            origin: OrigineSecret::Prompt,
+            removed: true,
+            not_shown: false,
+        },
+        Evenement::InText {
+            seq: 0,
+            data: "*******\r".into(),
+        },
+    ];
+    for ev in &ecrits {
+        e.noter(ev.clone());
+    }
+    e.clore("closed").unwrap();
+    let r = relire_octets(&disque.octets(), std::slice::from_ref(&cle)).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(
+        r.evenements[..4],
+        [
+            out(1, "Password: "),
+            Evenement::In {
+                t: 2,
+                data: "*******\r".into(),
+                paste: false,
+            },
+            out(3, "\r\n$ "),
+            ecrits[3].clone(),
+        ]
+    );
+    assert!(matches!(
+        r.evenements.last(),
+        Some(Evenement::End { events: 5, .. })
+    ));
+    assert_eq!(r.evenements.len(), 5);
 }
 
 #[test]

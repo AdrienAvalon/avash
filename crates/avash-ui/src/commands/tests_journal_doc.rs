@@ -82,8 +82,8 @@ fn taper(j: &JournalOnglet, texte: &str, sortie: &str, code: i32) {
 
 /// Une séance close sur `hote.exemple` : un repère, `sudo` et son mot
 /// de passe sans écho (sans verdict écrit : le détecteur le voit), un mot de
-/// passe en ligne de commande, un jeton affiché, un mot de passe injecté,
-/// puis `uptime` et `systemctl restart nginx`.
+/// passe en ligne de commande, un jeton affiché, `uptime`,
+/// `systemctl restart nginx`, puis un mot de passe injecté.
 async fn seance_type(app: &AppDeTest) {
     let j = journal_session::ouvrir_journal(
         app.handle(),
@@ -120,9 +120,12 @@ async fn seance_type(app: &AppDeTest) {
         &format!("GITHUB_TOKEN={}\r\n", jeton()),
         0,
     );
-    journal_session::noter_entree(&j, &format!("{TEMOIN_INJECTE}\r"), false, true);
     taper(&j, "uptime", " 10:00:00 up 3 days\r\n", 0);
     taper(&j, "systemctl restart nginx", "", 0);
+    // En dernier : un secret injecté est retiré sans que rien ne dise si
+    // l'écran l'a montré, et la commande notée après lui partirait des
+    // documents (secret au texte inconnu).
+    journal_session::noter_entree(&j, &format!("{TEMOIN_INJECTE}\r"), false, true);
     clore(app, &j).await;
 }
 

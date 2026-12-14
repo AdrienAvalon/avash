@@ -106,6 +106,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "journal_retenue"
+path = "fuzz_targets/journal_retenue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "journal_doc_etapes"
 path = "fuzz_targets/journal_doc_etapes.rs"
 test = false

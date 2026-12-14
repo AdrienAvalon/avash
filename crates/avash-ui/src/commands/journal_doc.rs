@@ -752,14 +752,14 @@ pub(crate) fn avertissement_mots_de_passe(
     let (titre, texte, reutil, oui, non) = match langue {
         LangueDoc::Fr => (
             "Mots de passe en clair",
-            "Ce document contiendra en clair, sur le disque, dans un fichier Markdown lisible par quiconque y accède : les mots de passe tapés, les jetons et mots de passe écrits dans les commandes (ils ne sont plus masqués) et les secrets affichés dans les sorties. Ne le diffusez pas. Pour une procédure sans eux, décochez « Inclure les mots de passe (en clair) ».",
+            "Ce document contiendra en clair, sur le disque, dans un fichier Markdown lisible par quiconque y accède : les jetons et mots de passe écrits dans les commandes (ils ne sont plus masqués), les secrets affichés dans les sorties, et les mots de passe tapés que le journal garde encore (ceux des sessions enregistrées par une version antérieure ; depuis, un mot de passe repéré à la frappe n'est plus écrit). Ne le diffusez pas. Pour une procédure sans eux, décochez « Inclure les mots de passe (en clair) ».",
             " « Réutilisable » est coché aussi : les hôtes, adresses et utilisateurs sont remplacés par des marques, mais pas les secrets, qui restent ceux de cette session dans un document fait pour être repris ailleurs.",
             "Écrire avec les mots de passe",
             "Annuler",
         ),
         LangueDoc::En => (
             "Passwords in clear text",
-            "This document will contain, in clear text, on disk, in a Markdown file readable by anyone who can access it: the typed passwords, the tokens and passwords written in commands (they are no longer masked) and the secrets shown in outputs. Do not distribute it. For a procedure without them, untick “Include passwords (in clear text)”.",
+            "This document will contain, in clear text, on disk, in a Markdown file readable by anyone who can access it: the tokens and passwords written in commands (they are no longer masked), the secrets shown in outputs, and the typed passwords the log still holds (those of sessions recorded by an earlier version; since then, a password recognized as it is typed is no longer written). Do not distribute it. For a procedure without them, untick “Include passwords (in clear text)”.",
             " “Reusable” is ticked too: hosts, addresses and users are replaced by placeholders, but not the secrets, which stay those of this session in a document meant to be reused elsewhere.",
             "Write with the passwords",
             "Cancel",

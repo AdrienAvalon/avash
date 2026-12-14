@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! en-tête (94 octets, en clair)
-//!   "AVJ1" | version u16 LE = 1 | id de clé maîtresse [8]
+//!   "AVJ1" | version u16 LE (2 : session, 1 : index) | id de clé maîtresse [8]
 //!   | nonce d'enveloppe [12] | clé de fichier enveloppée [32 + 16]
 //!   | préfixe de nonce [4] | id de session [16]
 //! lot (répété)
@@ -13,6 +13,14 @@
 //!     clair   = SHA-256 du clair du lot précédent (zéros au premier) [32]
 //!               | événements en JSON Lines
 //! ```
+//!
+//! La version 2 est celle des sessions dont les frappes sont retenues jusqu'au
+//! verdict du repérage des secrets (événements `in_held` et `in_text`, voir
+//! `retenue`) ; la version 1, celle des sessions qui écrivaient chaque frappe
+//! à son arrivée, se relit toujours. Les index, qui n'ont pas changé, restent
+//! en version 1 : une version d'Avash qui ne connaît pas la 2 relit encore sa
+//! chaîne d'index, et refuse les sessions nouvelles en disant leur version
+//! inconnue, plutôt que de buter sur un événement qu'elle ne connaît pas.
 //!
 //! Le numéro de lot entre dans le nonce et dans les données associées : un lot
 //! déplacé, dupliqué, retiré ou venu d'un autre fichier ne se déchiffre plus.
@@ -39,7 +47,10 @@ const MAGIE: &[u8; 4] = b"AVJ1";
 /// reconnaisse à son en-tête authentifié et qu'une session renommée en
 /// `index.avj` (ou l'inverse) ne se relise pas comme l'autre.
 pub(crate) const SESSION_INDEX: [u8; 16] = [0; 16];
-const VERSION: u16 = 1;
+/// La version des sessions écrites : frappes retenues (`in_held`, `in_text`).
+const VERSION_SESSION: u16 = 2;
+/// La version des index, et des sessions écrites avant la retenue des frappes.
+const VERSION_INDEX: u16 = 1;
 /// Taille de l'en-tête en clair.
 pub(crate) const TAILLE_ENTETE: usize = 4 + 2 + 8 + 12 + (32 + 16) + 4 + 16;
 // Bornes des champs dans l'en-tête.
@@ -375,7 +386,12 @@ impl Ecrivain {
 
         let mut entete = [0u8; TAILLE_ENTETE];
         entete[..4].copy_from_slice(MAGIE);
-        entete[4..6].copy_from_slice(&VERSION.to_le_bytes());
+        let version = if session == SESSION_INDEX {
+            VERSION_INDEX
+        } else {
+            VERSION_SESSION
+        };
+        entete[4..6].copy_from_slice(&version.to_le_bytes());
         entete[ID_CLE].copy_from_slice(&maitresse.id);
         entete[NONCE_ENVELOPPE].copy_from_slice(&nonce_enveloppe);
         entete[PREFIXE].copy_from_slice(&prefixe);
@@ -775,8 +791,34 @@ pub(crate) fn relire_index(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relec
 }
 
 /// [`relire`], l'identifiant de session attendu fourni (`None` : un nom qui
-/// n'en porte aucun, donc altéré).
+/// n'en porte aucun, donc altéré). Les frappes retenues à l'écriture sont
+/// rassemblées ([`super::retenue::rassembler`]) une fois les lots vérifiés :
+/// le compte de `end` porte sur les événements tels qu'écrits.
 fn relire_attendu(
+    chemin: &Path,
+    cles: &[CleMaitresse],
+    attendu: Option<&str>,
+) -> Result<Relecture> {
+    let mut relecture = relire_tel_qu_ecrit(chemin, cles, attendu)?;
+    super::retenue::rassembler(&mut relecture.evenements);
+    Ok(relecture)
+}
+
+/// Les événements d'une session **tels qu'écrits**, sans rassembler les
+/// frappes retenues : pour les tests qui vérifient ce que le fichier porte
+/// vraiment, `in_text` en double ou discordants compris, que la relecture
+/// ordinaire écarte.
+///
+/// # Errors
+/// Celles de [`relire`].
+#[cfg(any(test, feature = "outils-de-test"))]
+#[doc(hidden)]
+pub fn relire_brut(chemin: &Path, cles: &[CleMaitresse]) -> Result<Relecture> {
+    relire_tel_qu_ecrit(chemin, cles, id_du_nom(chemin))
+}
+
+/// La relecture des lots, événements tels qu'écrits.
+fn relire_tel_qu_ecrit(
     chemin: &Path,
     cles: &[CleMaitresse],
     attendu: Option<&str>,
@@ -924,7 +966,7 @@ fn lire_entete<'c>(
         bail!("{} : en-tête de journal incomplet", chemin.display());
     }
     let version = u16::from_le_bytes([entete[4], entete[5]]);
-    if version != VERSION {
+    if version != VERSION_SESSION && version != VERSION_INDEX {
         bail!(
             "{} : version {version} du format de journal inconnue",
             chemin.display()

@@ -14,8 +14,10 @@
 //!   reconnues comme un bloc PEM (fermé par défaut). Les saisies secrètes du
 //!   modèle (`saisies_secretes`) ne sont jamais lues pour ces deux profils.
 //! - **Audit** : tout, en clair et dans l'ordre, y compris les étapes qui
-//!   touchent un secret et le texte des secrets tapés, sous un avertissement
-//!   en tête. Le document ne quitte Avash que dans l'archive chiffrée ;
+//!   touchent un secret et le texte des secrets tapés quand le journal le
+//!   garde (les journaux écrits avant la retenue des frappes ; depuis, une
+//!   saisie repérée n'est plus écrite, et le document dit « saisie retirée »
+//!   avec sa longueur), sous un avertissement en tête. Le document ne quitte Avash que dans l'archive chiffrée ;
 //!   ici, tout reste en mémoire, dans des chaînes effacées à la
 //!   libération.
 //!
@@ -982,7 +984,8 @@ impl<'a> Rendu<'a> {
         }
     }
 
-    /// Audit : les secrets tapés, tels qu'enregistrés.
+    /// Les secrets tapés, tels qu'enregistrés : leur texte pour les journaux
+    /// qui le gardaient, sinon la mention de leur retrait.
     fn secrets(&self, md: &mut String, sessions: &[Session<'_>]) {
         md.push_str("## ");
         md.push_str(self.tx("secrets.titre"));
@@ -998,6 +1001,13 @@ impl<'a> Rendu<'a> {
                     OrigineSecret::Injected => "origine.injected",
                 });
                 let _ = write!(md, "- {}, {heure}, {origine}\n\n", echapper(&x.machine));
+                // Une saisie retirée à l'écriture : le journal n'en a que la
+                // longueur, le document le dit à la place du texte.
+                if let Some(n) = saisie.retires {
+                    md.push_str(&self.tx_avec("secrets.retire", &[("n", &n.to_string())]));
+                    md.push_str("\n\n");
+                    continue;
+                }
                 let visible = Zeroizing::new(controles_visibles(&saisie.texte));
                 bloc(md, "text", std::iter::once(visible.as_str()));
             }

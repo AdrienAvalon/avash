@@ -1,8 +1,10 @@
 // « Générer un document » sur une session SSH : une commande, une faute de frappe
 // et sa correction, un mot de passe tapé sans écho (`read -s`), un repère
 // (Ctrl+Maj+M), puis la procédure et le compte rendu tirés du journal. Par
-// défaut, la procédure garde tout, dans l'ordre (faute et mot de passe
-// compris) ; le compte rendu est nettoyé et sans mot de passe ; aucun
+// défaut, la procédure garde tout ce que le journal garde, dans l'ordre (faute
+// comprise ; le mot de passe tapé, lui, n'est pas écrit dans le journal, et la
+// procédure dit seulement qu'une saisie a été retirée) ; le compte rendu est
+// nettoyé et sans mot de passe ; aucun
 // bandeau. La matrice des shells, en fin de fichier, rejoue la séance sous
 // bash, zsh et fish.
 //
@@ -332,10 +334,12 @@ describe("Générer un document (SSH)", () => {
     const procedure = documentEcrit("procedure");
     const compteRendu = documentEcrit("compte-rendu");
 
-    // Aucun fichier du compte rendu ne porte le mot de passe, images
-    // comprises ; la procédure, case cochée, l'a en clair.
+    // Aucun fichier ne porte le mot de passe, images comprises : il n'est pas
+    // écrit dans le journal. La procédure, case cochée, dit qu'une saisie a
+    // été retirée.
     for (const f of fichiersSous(compteRendu.dossier)) expect(f.contenu).not.toContain(temoin);
-    expect(procedure.md).toContain(temoin);
+    for (const f of fichiersSous(procedure.dossier)) expect(f.contenu).not.toContain(temoin);
+    expect(procedure.md).toContain("Saisie retirée du journal");
     expect(compteRendu.md).not.toContain(`ehco ${juste}`);
     // La procédure n'est pas nettoyée par défaut : la faute reste, à sa place.
     expect(procedure.md).toContain(`ehco ${juste}`);
@@ -720,8 +724,10 @@ describe("Générer un document : matrice des shells", function () {
         expect(seq).toEqual(Array.from({ length: 30 }, (_, k) => String(k + 1)));
         expect(sortieDe(md, "ls -la").length).toBeGreaterThan(5);
         expect(md).not.toContain("lignes omises");
-        // Le mot de passe, en clair (case cochée), sous l'avertissement.
-        if (!md.includes(temoin)) throw new Error(dire("mot de passe absent"));
+        // Le mot de passe n'est pas écrit dans le journal : la procédure,
+        // case cochée, dit sous l'avertissement qu'une saisie a été retirée.
+        if (md.includes(temoin)) throw new Error(dire("mot de passe écrit"));
+        expect(md).toContain("Saisie retirée du journal");
         expect(md).toContain("cette procédure contient des mots de passe en clair");
         // Bandeau vide : pas d'image.
         expect(md).not.toContain("](images/bandeau");
@@ -990,13 +996,26 @@ describe("Générer un document : PowerShell et cmd.exe (Windows)", () => {
       egal(`echo ${maison}`, [maison]);
       egal(s.liste.commande, ["win.ini"]);
       egal(s.trente, Array.from({ length: 30 }, (_, k) => String(k + 1)));
-      if (!procedure.includes(temoin)) throw new Error(dire("mot de passe absent de la procédure par défaut"));
+      // La saisie est retirée du journal. `Read-Host -AsSecureString` ne
+      // l'affiche pas : elle n'est nulle part. `set /p` l'affiche : l'écran,
+      // lui, reste enregistré, et la procédure aux mots de passe le montre.
+      expect(procedure).toContain("Saisie retirée du journal");
+      if (shell === "cmd") {
+        if (!procedure.includes(temoin)) throw new Error(dire("saisie affichée par cmd.exe absente de la procédure"));
+      } else if (procedure.includes(temoin)) {
+        throw new Error(dire("mot de passe écrit"));
+      }
       expect(procedure).not.toContain("\x1b");
       for (const f of fichiersSous(DOCUMENTS).filter((x) => x.chemin.includes("-compte-rendu"))) expect(f.contenu).not.toContain(temoin);
       expect(compteRendu).not.toContain(temoin);
       // ConPTY repeint la ligne par positionnement : le repérage des secrets
-      // ne doit pas prendre ces commandes pour des mots de passe.
-      for (const c of [`echo ${maison}`, s.trente, `echo ${juste}`, "echo fin"]) {
+      // ne doit pas prendre ces commandes pour des mots de passe. Après une
+      // saisie que l'écran a affichée (`set /p`), la commande suivante part
+      // du compte rendu : le texte retiré n'est plus là pour dire où il a
+      // été montré.
+      const gardees = [`echo ${maison}`, s.trente, `echo ${juste}`];
+      if (shell !== "cmd") gardees.push("echo fin");
+      for (const c of gardees) {
         if (!compteRendu.includes("```sh\n" + c + "\n```")) throw new Error(`${shell} : « ${c} » absente du compte rendu\n${compteRendu}\n${constatTerminal}`);
       }
     });

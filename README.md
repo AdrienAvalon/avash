@@ -17,7 +17,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
-[![Tests](https://img.shields.io/badge/tests-3700-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-3737-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-niveau%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-conforme-brightgreen)](REUSE.toml)
@@ -177,12 +177,13 @@ suffisent ; les étapes sont dans [CONTRIBUTING.md](CONTRIBUTING.md).
   RDP et VNC avant le moindre identifiant.
 - Connexions héritées (RC4, TLS ancien, sans NLA) seulement sur accord exprès.
 - Journal des sessions coupé par défaut ; activé, il est chiffré au repos,
-  garde les frappes, mots de passe tapés compris, 30 jours par défaut, et se
-  coupe pour un hôte
+  garde les frappes 30 jours par défaut, sans les mots de passe repérés à la
+  frappe, qui ne sont pas écrits, et se coupe pour un hôte
   ([détail](SECURITY.md#le-journal-des-sessions--coupé-par-défaut-chiffré-et-ce-quil-garde)).
-- Une procédure générée n'inclut les mots de passe en clair que si l'on coche
-  l'option, pour qu'elle se rejoue telle quelle ; ce choix se confirme à
-  chaque génération.
+- Une procédure générée n'inclut les secrets en clair (jetons des commandes,
+  secrets affichés) que si l'on coche l'option ; ce choix se confirme à
+  chaque génération. Un mot de passe tapé à une invite sans écho n'est plus
+  dans le journal : aucun document ne le porte.
 - Attestation de provenance sur chaque binaire publié, nomenclature logicielle
   par version, aucune télémétrie.
 - Rapport de vérification joint à chaque version : durcissement des binaires,
@@ -192,13 +193,13 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**3700 tests** à chaque commit, tous sous Linux, une large partie sous
+**3737 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 1047 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 415 | commandes, magasin de sessions, clavier |
+| Cœur Rust et intégration contre un vrai sshd | 1080 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 419 | commandes, magasin de sessions, clavier |
 | Processus RDP | 393 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
 | Serveurs de test | 35 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Copies vendorisées d'IronRDP et vnc-rs | 680 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
@@ -207,7 +208,7 @@ Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,
-gitleaks, l'[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), vingt-deux cibles cargo-fuzz et des serveurs
+gitleaks, l'[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), vingt-trois cibles cargo-fuzz et des serveurs
 xrdp en conteneurs. Le détail : [docs/qualite.md](docs/qualite.md).
 
 ## Contribuer

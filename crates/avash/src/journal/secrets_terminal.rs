@@ -138,6 +138,7 @@
 //!   touche. Hors de ces formes, tout caractère qui suit un ESC est compté.
 
 use super::OrigineSecret;
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// Queue du texte tapé gardée pour la comparaison à l'écho quand une ligne
 /// dépasse le double de cette taille (collage).
@@ -474,8 +475,9 @@ impl SuiviEcranAlterne {
 #[derive(Debug)]
 struct EnAttente {
     plage: PlageSecrete,
-    /// Texte tapé édité (pour reconnaître un écho tardif).
-    attendu: String,
+    /// Texte tapé édité (pour reconnaître un écho tardif) : peut-être un mot
+    /// de passe, effacé de la mémoire à sa libération.
+    attendu: Zeroizing<String>,
 }
 
 /// Détecteur de secrets pour un terminal.
@@ -541,7 +543,7 @@ pub struct DetecteurSecrets {
     /// Octets imprimables tapés depuis la dernière Entrée (saturé).
     nb_tapes: usize,
     /// Texte tapé édité (Retour arrière, Ctrl+U, Ctrl+W appliqués).
-    edite: String,
+    edite: Zeroizing<String>,
     /// La ligne affichée a fini par le texte tapé (règle 2).
     echo_vu: bool,
     /// Une invite de mot de passe a été vue pendant la saisie.
@@ -874,7 +876,7 @@ impl DetecteurSecrets {
                 '\x15' => {
                     self.appliquer_la_completion();
                     plages.extend(self.clore_avant_effacement());
-                    self.edite.clear();
+                    self.edite.zeroize();
                     // Toute la ligne est effacée : la queue gardée redevient
                     // le texte entier.
                     self.edite_tronque = false;
@@ -908,9 +910,39 @@ impl DetecteurSecrets {
     /// Fermeture de la session : tranche les lignes en attente, puis ferme la
     /// ligne encore ouverte (aucun écho ne peut plus arriver).
     pub fn fin(&mut self) -> Vec<PlageSecrete> {
+        self.trancher()
+    }
+
+    /// Tranche tout de suite tout ce qui attend un verdict, sans attendre
+    /// l'Entrée ni la sortie à venir : les lignes en attente, puis la ligne
+    /// ouverte, close là où elle en est (sans écho vu, c'est un secret). La
+    /// suite de la saisie est une nouvelle ligne. Après cet appel,
+    /// `premier_indecis` rend `None`.
+    ///
+    /// Pour l'appelant qui retient les frappes jusqu'à leur verdict et ne
+    /// peut pas en retenir davantage : mieux vaut un verdict prudent sur ce
+    /// qui est retenu que des frappes jetées sans que le détecteur les voie.
+    pub fn trancher(&mut self) -> Vec<PlageSecrete> {
         let mut plages = self.trancher_en_attente();
         plages.extend(self.fermer_ligne(true));
         plages
+    }
+
+    /// Le rang du premier événement `In` dont un octet attend encore son
+    /// verdict : le début de la plus ancienne ligne en attente, à défaut celui
+    /// de la plage ouverte. `None` : tout ce qui a été tapé est jugé.
+    ///
+    /// Aucune plage rendue plus tard ne commence avant lui : une plage naît à
+    /// la première frappe imprimable de sa ligne et les lignes en attente se
+    /// tranchent dans l'ordre. L'appelant peut donc tenir pour définitif le
+    /// sort des événements de rang inférieur, une fois appliquées les plages
+    /// que l'appel vient de rendre.
+    #[must_use]
+    pub fn premier_indecis(&self) -> Option<u64> {
+        self.en_attente
+            .first()
+            .map(|l| l.plage.from_seq)
+            .or(self.debut.map(|(seq, _)| seq))
     }
 
     /// Mémoire que le détecteur retient entre deux appels, en octets (capacités
@@ -1214,7 +1246,7 @@ impl DetecteurSecrets {
         if let Completion::Base(base) = std::mem::take(&mut self.completion) {
             if let Some(suite) = self.affichage.strip_prefix(base.as_str()) {
                 if !suite.trim_end().is_empty() {
-                    self.edite = suite.to_owned();
+                    self.edite = Zeroizing::new(suite.to_owned());
                 }
             }
         }
@@ -1314,7 +1346,7 @@ impl DetecteurSecrets {
         let attendu = if texte_comparable(&edite, self.edite_tronque).is_some() {
             edite
         } else {
-            String::new()
+            Zeroizing::default()
         };
         let (invite, echo, nb) = (self.invite_vue, self.echo_vu, self.nb_tapes);
         self.avant_repli.clear();
@@ -1690,6 +1722,42 @@ mod tests {
         assert_eq!(plages[0].from_seq, 10);
         assert_eq!(plages[0].from_byte, 0);
         assert_eq!(plages[0].to_byte, 2);
+    }
+
+    /// `premier_indecis` suit ce qui attend encore un verdict : la ligne en
+    /// cours de frappe, puis la ligne validée sans écho jusqu'à la frappe
+    /// suivante ; une commande vue en écho ne retient plus rien dès son
+    /// Entrée, ni une touche qui n'est pas une frappe imprimable.
+    #[test]
+    fn le_premier_indecis_suit_la_ligne_ouverte_et_les_lignes_en_attente() {
+        let mut d = DetecteurSecrets::new();
+        assert_eq!(d.premier_indecis(), None);
+        d.sortie("$ ");
+        // Une flèche : rien d'imprimable, rien à juger.
+        d.entree(0, "\x1b[A");
+        assert_eq!(d.premier_indecis(), None);
+        d.entree(1, "l");
+        d.sortie("l");
+        d.entree(2, "s");
+        d.sortie("s");
+        assert_eq!(
+            d.premier_indecis(),
+            Some(1),
+            "ligne ouverte depuis l'`in` 1"
+        );
+        assert_eq!(d.entree(3, "\r"), vec![]);
+        assert_eq!(d.premier_indecis(), None, "écho vu : jugée à l'Entrée");
+        d.sortie("\r\nCode : ");
+        // Sans écho ni invite reconnue : en attente jusqu'à la frappe suivante.
+        assert_eq!(d.entree(4, "Zx9\r"), vec![]);
+        assert_eq!(d.premier_indecis(), Some(4));
+        d.sortie("\r\nrefuse\r\n$ ");
+        assert_eq!(d.premier_indecis(), Some(4));
+        let plages = d.entree(5, "l");
+        assert_eq!(plages.len(), 1);
+        assert_eq!(d.premier_indecis(), Some(5), "la nouvelle ligne ouverte");
+        assert!(d.fin().len() <= 1);
+        assert_eq!(d.premier_indecis(), None);
     }
 
     #[test]

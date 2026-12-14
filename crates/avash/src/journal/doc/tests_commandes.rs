@@ -133,6 +133,8 @@ fn une_commande_qui_touche_un_secret_est_retiree() {
         from_byte: 0,
         to_byte: 3,
         origin: crate::journal::OrigineSecret::Injected,
+        removed: false,
+        not_shown: false,
     });
     evts.push(sortie(2, "Zx9"));
     evts.push(entree(3, " base\r"));

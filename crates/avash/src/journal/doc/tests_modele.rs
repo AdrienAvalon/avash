@@ -86,6 +86,8 @@ fn secret(p: PlageSecrete) -> Evenement {
         from_byte: p.from_byte,
         to_byte: p.to_byte,
         origin: p.origine,
+        removed: false,
+        not_shown: false,
     }
 }
 
@@ -2552,4 +2554,199 @@ fn un_exit_note_juste_avant_sa_cmd_lui_revient() {
     let s = etapes(&session(evts));
     let codes: Vec<Option<i32>> = s.etapes.iter().map(|e| e.code).collect();
     assert_eq!(codes, [Some(2), Some(0)]);
+}
+
+/// Un `secret` qui dit sa saisie retirée du journal (`removed`).
+fn secret_retire(p: PlageSecrete) -> Evenement {
+    Evenement::Secret {
+        t: 0,
+        from_seq: p.from_seq,
+        from_byte: p.from_byte,
+        to_byte: p.to_byte,
+        origin: p.origine,
+        removed: true,
+        not_shown: false,
+    }
+}
+
+/// Le même, noté une seconde fois : l'écriture a jugé que l'écran n'a pas
+/// montré la saisie (`not_shown`).
+fn secret_non_montre(p: PlageSecrete) -> Evenement {
+    Evenement::Secret {
+        t: 0,
+        from_seq: p.from_seq,
+        from_byte: p.from_byte,
+        to_byte: p.to_byte,
+        origin: p.origine,
+        removed: true,
+        not_shown: true,
+    }
+}
+
+/// Un mot de passe tapé à `sudo`, puis une commande : le journal tel que la
+/// retenue des frappes le rend à la relecture (`retire`, le remplissage à la
+/// place de la saisie), ou tel qu'il s'écrivait avant, texte marqué.
+fn sudo_puis_une_commande(retire: bool) -> Vec<Evenement> {
+    let plage = PlageSecrete {
+        from_seq: 8,
+        from_byte: 0,
+        to_byte: 7,
+        origine: OrigineSecret::Prompt,
+    };
+    let mut evts = vec![invite()];
+    taper(&mut evts, 1, "sudo -v");
+    evts.push(cmd(2, "sudo -v", None));
+    evts.push(sortie(2, "[sudo] password for ada: "));
+    if retire {
+        evts.push(entree(3, "*******\r"));
+        evts.push(secret_retire(plage));
+    } else {
+        evts.push(entree(3, "hunter2\r"));
+        evts.push(secret(plage));
+    }
+    evts.push(sortie(4, "\r\n"));
+    evts.push(invite());
+    taper(&mut evts, 5, "uptime");
+    evts.push(sortie(6, " 14:30 up 3 days\r\n"));
+    evts.push(cmd(7, "uptime", None));
+    evts
+}
+
+/// Une saisie retirée du journal n'a plus de texte : l'audit n'en reçoit que
+/// la longueur, et rien de ce que le modèle rend ne porte le remplissage
+/// comme un secret à chercher (une sortie qui montre des étoiles reste).
+#[test]
+fn une_saisie_retiree_n_a_plus_de_texte_et_dit_sa_longueur() {
+    let mut evts = sudo_puis_une_commande(true);
+    evts.push(invite());
+    taper(&mut evts, 8, "echo ok");
+    evts.push(sortie(9, "******* ok\r\n"));
+    evts.push(cmd(10, "echo ok", None));
+    let s = etapes(&session(evts));
+    assert_eq!(s.saisies_secretes.len(), 1, "{:?}", s.saisies_secretes);
+    let saisie = &s.saisies_secretes[0];
+    assert!(saisie.texte.is_empty(), "{saisie:?}");
+    assert_eq!(saisie.retires, Some(7));
+    assert_eq!(saisie.origine, OrigineSecret::Prompt);
+    // Le remplissage n'est pas un texte de secret : la commande qui montre
+    // des étoiles, loin de la saisie, n'est pas retirée pour autant.
+    let echo = s.etapes.last().expect("echo ok");
+    assert_eq!(echo.commande.as_deref(), Some("echo ok"));
+    assert!(!echo.retiree_secret, "{echo:?}");
+}
+
+/// Sans `not_shown` (l'écriture n'a pas pu dire que l'écran ne l'a pas
+/// montrée : session coupée avant le jugement, saisie affichée, texte
+/// inconnu), une saisie retirée est jugée comme un secret au texte inconnu,
+/// et la commande notée juste après elle part des documents (règle 4, fermé
+/// par défaut). Le même journal écrit avec le texte marqué la garde : la
+/// relecture des journaux d'avant ne change pas.
+#[test]
+fn une_saisie_retiree_est_jugee_comme_un_secret_au_texte_inconnu() {
+    let gardees = |evts: Vec<Evenement>| -> Vec<(Option<String>, bool)> {
+        etapes(&session(evts))
+            .etapes
+            .iter()
+            .map(|e| (e.commande.clone(), e.retiree_secret))
+            .collect()
+    };
+    let apres = gardees(sudo_puis_une_commande(true));
+    assert_eq!(apres.len(), 2, "{apres:?}");
+    assert_eq!(apres[1], (Some("uptime".into()), true), "{apres:?}");
+    assert_eq!(
+        gardees(sudo_puis_une_commande(false)),
+        [
+            (Some("sudo -v".into()), false),
+            (Some("uptime".into()), false)
+        ]
+    );
+    let avant = etapes(&session(sudo_puis_une_commande(false)));
+    assert_eq!(avant.saisies_secretes.len(), 1);
+    assert_eq!(avant.saisies_secretes[0].texte.as_str(), "hunter2");
+    assert_eq!(avant.saisies_secretes[0].retires, None);
+}
+
+/// Quand l'écriture a jugé, texte en main, que l'écran n'a pas montré la
+/// saisie retirée (`not_shown`), la commande tapée après le mot de passe
+/// reste, comme dans un journal qui gardait le texte.
+#[test]
+fn une_saisie_retiree_dite_non_montree_garde_la_commande_qui_la_suit() {
+    let plage = PlageSecrete {
+        from_seq: 8,
+        from_byte: 0,
+        to_byte: 7,
+        origine: OrigineSecret::Prompt,
+    };
+    let mut evts = sudo_puis_une_commande(true);
+    evts.push(secret_non_montre(plage));
+    let s = etapes(&session(evts));
+    assert_eq!(
+        s.etapes
+            .iter()
+            .map(|e| (e.commande.as_deref(), e.retiree_secret))
+            .collect::<Vec<_>>(),
+        [(Some("sudo -v"), false), (Some("uptime"), false)]
+    );
+    // Elle reste une saisie retirée, sans texte.
+    assert_eq!(s.saisies_secretes.len(), 1);
+    assert_eq!(s.saisies_secretes[0].retires, Some(7));
+}
+
+/// Même dite non montrée, une saisie retirée fait partir la commande notée
+/// juste après elle quand cette commande n'est pas exactement une ligne
+/// tapée, relue en clair : relevée à l'écran par l'interface, elle pourrait
+/// être la saisie elle-même (`813` après `PIN: `), et son texte n'est plus là
+/// pour le vérifier.
+#[test]
+fn la_commande_notee_apres_une_saisie_retiree_doit_etre_une_ligne_tapee() {
+    let plage = PlageSecrete {
+        from_seq: 0,
+        from_byte: 0,
+        to_byte: 3,
+        origine: OrigineSecret::Prompt,
+    };
+    let seance = |commande: &str| {
+        let mut evts = vec![sortie(0, "PIN: ")];
+        evts.push(entree(1, "***\r"));
+        evts.push(secret_retire(plage));
+        evts.push(secret_non_montre(plage));
+        evts.push(sortie(2, "\r\n"));
+        evts.push(invite());
+        taper(&mut evts, 3, "uptime");
+        evts.push(sortie(4, " 14:30 up 3 days\r\n"));
+        evts.push(cmd(5, commande, None));
+        etapes(&session(evts))
+    };
+    // La ligne tapée ensuite, telle quelle : elle reste.
+    let s = seance("uptime");
+    assert!(!s.etapes[0].retiree_secret, "{:?}", s.etapes[0]);
+    // Une commande que ces frappes n'expliquent pas (le relevé d'une autre
+    // ligne de l'écran) : elle part.
+    let s = seance("813");
+    assert!(s.etapes[0].retiree_secret, "{:?}", s.etapes[0]);
+    let s = seance("sudo uptime");
+    assert!(s.etapes[0].retiree_secret, "{:?}", s.etapes[0]);
+}
+
+/// Une plage recalculée par le rejeu du détecteur sur le remplissage (son
+/// `secret` n'a jamais été écrit, ou couvre moins) est une saisie retirée
+/// elle aussi : elle touche les octets d'un `secret` `removed`.
+#[test]
+fn une_plage_recalculee_sur_une_saisie_retiree_n_a_pas_de_texte() {
+    let mut evts = vec![sortie(0, "Code : ")];
+    evts.push(entree(1, "******\r"));
+    // Le `secret` écrit ne couvre que le début de la saisie.
+    evts.push(secret_retire(PlageSecrete {
+        from_seq: 0,
+        from_byte: 0,
+        to_byte: 2,
+        origine: OrigineSecret::NoEcho,
+    }));
+    evts.push(sortie(2, "\r\nrefuse\r\n"));
+    let s = etapes(&session(evts));
+    assert!(s.saisies_secretes.len() >= 2, "{:?}", s.saisies_secretes);
+    for saisie in &s.saisies_secretes {
+        assert!(saisie.texte.is_empty(), "{saisie:?}");
+        assert!(saisie.retires.is_some(), "{saisie:?}");
+    }
 }

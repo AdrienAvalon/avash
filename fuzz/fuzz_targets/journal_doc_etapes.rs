@@ -9,9 +9,10 @@
 //! (`b % 8` : 0 et 7 `out`, 1 `in`, 2 `in` collé, 3 `cmd`, 4 `exit`, 5
 //! `marker`, 6 `secret`) et la longueur (`b >> 3`, de 0 à 30 ; 31 annonce une
 //! longueur sur les deux octets suivants) ; viennent ensuite les octets du
-//! bloc, lus en UTF-8 avec remplacement. Pour un `secret`, ses quatre
-//! premiers octets donnent `from_seq`, `from_byte`, `to_byte` et l'origine ;
-//! pour un `exit`, le premier donne le code.
+//! bloc, lus en UTF-8 avec remplacement. Pour un `secret`, ses cinq
+//! premiers octets donnent `from_seq`, `from_byte`, `to_byte`, l'origine et
+//! `removed` (saisie retirée du journal) ; pour un `exit`, le premier donne
+//! le code.
 //!
 //! Ce qui doit tenir : aucune panique ; une étape par `cmd` et par `marker` ;
 //! aucune ligne de sortie ne garde un caractère de contrôle (ESC, CR, LF) ;
@@ -79,6 +80,10 @@ fuzz_target!(|data: &[u8]| {
                     1 => OrigineSecret::Prompt,
                     _ => OrigineSecret::Injected,
                 },
+                // Une saisie dite retirée du journal, sur n'importe quels
+                // octets : le modèle n'en tire alors aucun texte.
+                removed: octet(4) % 2 == 1,
+                not_shown: false,
             },
             _ => Evenement::Out { t, data: texte },
         });

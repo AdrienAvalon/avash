@@ -3,8 +3,7 @@
 //! Couper l'enregistrement (pour toutes les sessions ou pour un hôte) ne
 //! demande rien : c'est le choix le plus discret. Le reprendre se décide dans
 //! une boîte NATIVE : un script de la page ne doit pas pouvoir rallumer en
-//! silence l'enregistrement des frappes, mots de passe tapés compris, que
-//! l'utilisateur a coupé.
+//! silence l'enregistrement des frappes que l'utilisateur a coupé.
 
 use crate::rdp_standard::{self, Boite};
 
@@ -26,7 +25,8 @@ pub(crate) fn boite(alias: Option<&str>, anglais: bool) -> Boite {
             titre,
             format!(
                 "{qui} opened from now on will be recorded again on this computer, \
-                 encrypted, keystrokes included (typed passwords are marked, not removed).\
+                 encrypted, keystrokes included (a password recognized as you type it \
+                 is not written).\
                  \n\nSessions already open do not change."
             ),
             "Keep it off",
@@ -48,8 +48,8 @@ pub(crate) fn boite(alias: Option<&str>, anglais: bool) -> Boite {
             titre,
             format!(
                 "{qui} qui s'ouvriront ensuite seront de nouveau enregistrées sur cet \
-                 ordinateur, chiffrées, frappes comprises (les mots de passe tapés sont \
-                 marqués, pas retirés).\n\nLes sessions déjà ouvertes ne changent pas."
+                 ordinateur, chiffrées, frappes comprises (un mot de passe repéré à la \
+                 frappe n'est pas écrit).\n\nLes sessions déjà ouvertes ne changent pas."
             ),
             "Laisser coupé",
             "Reprendre l'enregistrement",

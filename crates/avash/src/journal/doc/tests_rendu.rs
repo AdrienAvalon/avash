@@ -1262,6 +1262,8 @@ fn les_etapes_omises_pour_un_secret_sont_comptees_dans_l_en_tete() {
         from_byte: 0,
         to_byte: 1,
         origin: crate::journal::OrigineSecret::NoEcho,
+        removed: false,
+        not_shown: false,
     });
     let s = etapes(&SessionLue {
         resume: resume("", "srv", "ada", T0),
@@ -1478,4 +1480,59 @@ fn une_sortie_qui_imite_la_mention_reste_une_sortie() {
         assert!(!d.contains("*… 999 lignes omises*"), "{d}");
         assert!(d.contains("début\n… 999 lignes omises\n```"), "{d}");
     }
+}
+
+/// Une saisie retirée du journal à l'écriture (`secret` qui porte
+/// `removed`) : l'audit, qui liste les secrets tapés, dit qu'elle a été
+/// retirée et sa longueur, dans les deux langues, sans bloc de texte ni
+/// remplissage ; le texte d'un journal d'avant y reste listé.
+#[test]
+fn l_audit_dit_une_saisie_retiree_du_journal_sans_la_montrer() {
+    let session = |retire: bool| {
+        let e = vec![
+            sortie(0, "ada@srv:~$ "),
+            entree(1, "sudo -v\r"),
+            sortie(1, "sudo -v\r\n[sudo] password for ada: "),
+            Evenement::Cmd {
+                t: 2,
+                line: "sudo -v".into(),
+                cwd: None,
+            },
+            entree(3, if retire { "*******\r" } else { "hunter2\r" }),
+            Evenement::Secret {
+                t: 3,
+                from_seq: 1,
+                from_byte: 0,
+                to_byte: 7,
+                origin: crate::journal::OrigineSecret::Prompt,
+                removed: retire,
+                not_shown: false,
+            },
+            sortie(4, "\r\nada@srv:~$ "),
+        ];
+        etapes(&SessionLue {
+            resume: resume("srv-web", "10.0.0.5", "ada", T0),
+            evenements: e,
+        })
+    };
+    let fr = md(&[session(true)], &options(Profil::Audit, Langue::Fr));
+    assert!(
+        fr.contains(
+            "invite de mot de passe\n\nSaisie retirée du journal à l'enregistrement (7 octets) : son texte n'a pas été écrit.\n"
+        ),
+        "{fr}"
+    );
+    assert!(!fr.contains("*******"), "{fr}");
+    assert!(!fr.contains("hunter2"), "{fr}");
+    let en = md(&[session(true)], &options(Profil::Audit, Langue::En));
+    assert!(
+        en.contains(
+            "Input removed from the log when recorded (7 bytes): its text was not written.\n"
+        ),
+        "{en}"
+    );
+    // Un journal d'avant la retenue garde son texte, que l'audit liste.
+    let avant = md(&[session(false)], &options(Profil::Audit, Langue::Fr));
+    assert!(avant.contains("hunter2"), "{avant}");
+    assert!(!avant.contains("Saisie retirée"), "{avant}");
 }

@@ -11,9 +11,10 @@
 //!   fuzzer : c'est alors le lecteur JSON Lines d'un lot et les contrôles de
 //!   l'événement `end` qui sont secoués.
 //!
-//! Ce qui doit tenir : aucune panique ; jamais plus d'événements que de
-//! lignes non vides au clair ; « intacte » seulement si le dernier événement est
-//! `end` ; en mode impair, la relecture n'échoue jamais (en-tête et clé sont
+//! Ce qui doit tenir : aucune panique ; jamais plus de deux événements par
+//! ligne non vide au clair (des frappes retenues restées sans leur texte,
+//! `in_held` seul, se relisent en un `in` et un `secret`) ; « intacte »
+//! seulement si le dernier événement est `end` ; en mode impair, la relecture n'échoue jamais (en-tête et clé sont
 //! bons : tout défaut est un état, pas une erreur).
 #![no_main]
 
@@ -57,8 +58,8 @@ fn relire_sous(nom: &str, octets: &[u8], lignes_max: usize, authentique: bool) {
     match r {
         Ok(r) => {
             assert!(
-                r.evenements.len() <= lignes_max,
-                "plus d'événements que de lignes"
+                r.evenements.len() <= 2 * lignes_max,
+                "plus de deux événements par ligne"
             );
             if r.etat == Etat::Intacte {
                 assert!(

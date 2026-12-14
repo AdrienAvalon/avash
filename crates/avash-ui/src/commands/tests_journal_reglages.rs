@@ -727,12 +727,14 @@ async fn l_export_avec_frappes_sort_une_archive_qui_se_rouvre_avec_la_phrase() {
         .read_to_string(&mut cast)
         .unwrap();
     let (_, evenements) = avash::enregistrement::relire(&cast).expect("asciicast v2");
+    // Les frappes sortent, à leur place ; le mot de passe injecté, retiré du
+    // journal à l'écriture, n'y est plus que du remplissage, de sa longueur.
+    let masque = "*".repeat("Mot-De-Passe-Sentinelle\r".len());
     assert!(
-        evenements
-            .iter()
-            .any(|(_, k, d)| k == "i" && d == "Mot-De-Passe-Sentinelle\r"),
+        evenements.iter().any(|(_, k, d)| k == "i" && *d == masque),
         "{evenements:?}"
     );
+    assert!(!cast.contains("Mot-De-Passe"), "{cast}");
     assert!(cast.contains("derniere-ligne"));
     clore(&app, &j).await;
     arreter(&app).await;

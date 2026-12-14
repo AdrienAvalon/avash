@@ -603,7 +603,7 @@ pub const CLE_DE_SESSION_ABSENTE: &str = "la clé de cette session n'est plus di
 pub const NOM_DANS_L_ARCHIVE: &str = "session.cast";
 
 /// La phrase retenue pour un export : obligatoire avec les frappes (elles
-/// portent les mots de passe tapés, qui ne sortent que chiffrés), et de 16
+/// peuvent porter des mots de passe, qui ne sortent que chiffrés), et de 16
 /// caractères au moins (une archive zip dérive sa clé par 1 000 tours de
 /// PBKDF2, contre Argon2id pour les clés du journal) ; sans les frappes,
 /// ignorée (et effacée).

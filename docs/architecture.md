@@ -75,7 +75,10 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     (index scellé, un par lancement, tête rangée dans le trousseau, verrou
     d'instance, vérification), `purge.rs`, `reglages.rs` (`journal.yaml`),
     `secrets_terminal.rs` (repérage des mots de passe tapés sans écho, machine
-    à états pure), `export_asciicast.rs` (`.cast`, et zip AES-256 quand les
+    à états pure), `retenue.rs` (les frappes retenues en mémoire jusqu'au
+    verdict du repérage : une saisie secrète est retirée avant l'écriture ;
+    rassemblement à la relecture ; ces sessions portent la version 2 du format,
+    les index restent en version 1), `export_asciicast.rs` (`.cast`, et zip AES-256 quand les
     frappes y sont) ;
   - `journal/doc/` : **documents tirés du journal** : la chaîne
     `lecture` → `modele` → `nettoyage` → `masquage` → `anonymisation` →
@@ -359,15 +362,15 @@ partagent le relais :
 |---|---|
 | `meta` | à l'ouverture, `open_on_target` (SSH) et `serie_open`, par `journal_session::ouvrir_journal` |
 | `out` | `relayer_sortie`, au point où l'enregistreur asciicast reçoit la sortie, avant tout regroupement |
-| `in` | `pty_write`, avant l'envoi dans le canal, toujours `paste: false` ; un snippet, envoyé par `snippet_send` sans passer par `pty_write`, y est noté `paste: true`. Un collage dans le terminal (raccourci, clic du milieu, menu) n'est **pas** marqué : `collerDansTerminal` le confie à `term.paste`, que xterm.js remet par le même `onData` que le clavier, et `pty_write` ne reçoit aucune marque qui l'en distingue ; il se lit donc comme des frappes (le détecteur de secrets le traite de même) |
-| `secret` | le détecteur (`secrets_terminal`), nourri de chaque `in` et de chaque `out` ; ses verdicts peuvent venir d'un appel ultérieur |
+| `in_held`, `in_text` | `pty_write`, avant l'envoi dans le canal : `in_held` (heure, longueur, `paste`) prend la place des frappes dans l'ordre des événements, leur texte reste en mémoire (`journal::retenue`) jusqu'au verdict du détecteur, puis part dans un `in_text`, les saisies secrètes remplacées par des `*` ; la relecture rassemble les deux en un `in` (la forme des journaux écrits avant la retenue, qui portent `in` seul), toujours `paste: false` ; un snippet, envoyé par `snippet_send` sans passer par `pty_write`, y est noté `paste: true`. Un collage dans le terminal (raccourci, clic du milieu, menu) n'est **pas** marqué : `collerDansTerminal` le confie à `term.paste`, que xterm.js remet par le même `onData` que le clavier, et `pty_write` ne reçoit aucune marque qui l'en distingue ; il se lit donc comme des frappes (le détecteur de secrets le traite de même) |
+| `secret` | le détecteur (`secrets_terminal`), nourri de chaque frappe et de chaque `out` ; ses verdicts peuvent venir d'un appel ultérieur. `removed` : la saisie a été retirée du texte retenu avant l'écriture ; `not_shown` : jugée texte en main, juste avant, elle n'a pas été affichée dans sa zone d'écho (`modele::saisie_montree`), parfois noté après coup dans un second `secret` de la même plage |
 | `resize` | `pty_resize`, et la taille initiale à l'ouverture |
 | `cmd`, `exit` | `web/journal-capteur.ts` (la ligne lue à l'écran, les marqueurs OSC 133), relayé par `web/journal-commandes.ts` vers `journal_session_cmd` et `journal_session_exit` |
 | `marker` | `journal_repere` (`commands/journal_session.rs`), sur `Ctrl+Maj+M` capté par `web/journal-doc.ts` : le titre est rogné, sans caractère de contrôle, et va dans la file de l'onglet sans entrée-sortie |
 | `note` | l'écrivain (« N events lost ») et l'application (« keystrokes not delivered ») |
 | `end` | `journal_session::clore`, à la fermeture de l'onglet, à la déconnexion, au rechargement de la page et à l'arrêt (`journal_arreter`, appelé aussi avant une mise à jour) |
 
-`in` et `out` sont découpés à 64 Kio avant d'être notés, et l'écrivain coupe
+Les frappes et `out` sont découpés à 64 Kio avant d'être notés, et l'écrivain coupe
 ses lots au-delà de 1 Mio de clair : un `cat` massif ou un long collage ne
 fait jamais un lot géant.
 
@@ -414,7 +417,7 @@ documents tirés du journal ») passe par une chaîne de modules purs du cœur,
 | Module | Rôle |
 |---|---|
 | `lecture` | les sessions choisies sur l'index scellé **sans rien déchiffrer** (`index::relever` : ouverture, clôture notée, identifiant, taille), puis lues une par une, une fois chacune (`SessionAuJournal::lire` : la même relecture donne l'état et les événements) ; tronquées et altérées gardées avec leur état ; lecture annulable par une demande plus récente ; le répertoire est passé par l'appelant (`journal-sessions/` ou `journal-ephemere/`) |
-| `modele` | les étapes d'une session (`cmd` et sa sortie, `exit`, `marker`), et les plages secrètes **recalculées** : le détecteur des secrets tapés est rejoué sur les `in` et `out` relus et ses plages unies aux `secret` écrits ; une étape dont la ligne touche une plage, ou qui montre le texte d'un secret, est marquée `retiree_secret` |
+| `modele` | les étapes d'une session (`cmd` et sa sortie, `exit`, `marker`), et les plages secrètes **recalculées** : le détecteur des secrets tapés est rejoué sur les `in` et `out` relus et ses plages unies aux `secret` écrits ; une étape dont la ligne touche une plage, ou qui montre le texte d'un secret, est marquée `retiree_secret`. Une saisie retirée du journal (`removed`) n'a plus de texte à chercher : dite `not_shown` par l'écriture, elle ne retire que sa ligne (et la commande notée juste après elle si ce n'est pas exactement une ligne tapée) ; sinon elle est jugée comme un secret au texte inconnu |
 | `nettoyage` | selon le profil : fautes suivies de leur reprise, doublons, consultation pure (compte rendu), troncature des sorties (20 ou 5 lignes), « Problèmes rencontrés » ; l'audit garde tout ; aucune étape marquée ne passe en procédure ni en compte rendu |
 | `masquage` | `masquer_sortie` : les secrets qu'une sortie affiche, ligne par ligne sans en changer le nombre, avec l'état d'une ligne à l'autre (secret coupé par le terminal, blocs PEM et PuTTY, `.netrc`, scalaires YAML) ; les commandes passent par `masquer_secrets` du journal des commandes |
 | `anonymisation` | la procédure réutilisable : hôtes, alias, adresses IP et utilisateurs en `<SERVER_n>`, `<IP_n>`, `<USER_n>`, après le masquage |
