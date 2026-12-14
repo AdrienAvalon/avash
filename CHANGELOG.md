@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.23.0] - 2026-12-14
+
 ### Ajouté
 
 - Le journal des sessions se coupe, pour toutes les sessions (Paramètres) ou
@@ -370,7 +372,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.22.0...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.23.0
 [0.22.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.22.0
 [0.21.3]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.3
 [0.21.2]: https://github.com/AdrienAvalon/avash/releases/tag/v0.21.2
