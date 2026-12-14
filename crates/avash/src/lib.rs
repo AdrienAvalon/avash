@@ -94,6 +94,19 @@ pub fn configuration_resolue() -> anyhow::Result<String> {
     Ok(resolve_includes(&content, &base))
 }
 
+/// La configuration (`Include` résolus) contient-elle un bloc `Match` ?
+///
+/// Avash n'évalue pas les conditions de `Match` et n'applique aucune de ses
+/// directives : un hôte peut alors être joint avec d'autres réglages qu'avec
+/// `ssh`. L'interface le signale.
+#[must_use]
+pub fn contient_match(content: &str) -> bool {
+    content.lines().any(|ligne| {
+        let ligne = ligne.trim();
+        !ligne.starts_with('#') && decouper_directive(ligne).0.eq_ignore_ascii_case("match")
+    })
+}
+
 /// Les hôtes de `~/.ssh/config` (`Include` résolus). Absent : liste vide ;
 /// illisible : erreur (voir [`configuration_resolue`]).
 pub fn parse_ssh_config() -> anyhow::Result<Vec<SshHost>> {
@@ -2094,6 +2107,11 @@ mod tests_ecriture_atomique;
 #[cfg(test)]
 #[path = "tests_lib/save_tests.rs"]
 mod save_tests;
+
+/// Test différentiel : la lecture de `~/.ssh/config` comparée à `ssh -G`.
+#[cfg(test)]
+#[path = "tests_lib/tests_ssh_g.rs"]
+mod tests_ssh_g;
 
 /// Fuzzing par mutation du parseur `~/.ssh/config`.
 ///

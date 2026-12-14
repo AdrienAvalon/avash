@@ -505,6 +505,18 @@ export function renderHosts() {
       `<p class="sub">${t(pluriel(state.rdpHosts.length) ? "hotes-bureaux-masques" : "hotes-bureau-masque", { n: state.rdpHosts.length })}</p>`;
     list.appendChild(note);
   }
+  // Avash n'applique pas les directives des blocs `Match` : une note sobre le
+  // dit, une fois, sous la liste.
+  if (configAvecMatch && state.hosts.length > 0) {
+    const note = document.createElement("div");
+    note.className = "host-empty host-note-match";
+    note.setAttribute("role", "note");
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.textContent = tTexte("hotes-match-ignore");
+    note.appendChild(p);
+    list.appendChild(note);
+  }
   list.scrollTop = defilement;
   if (focalisee !== undefined) {
     list.querySelector<HTMLElement>(`[data-cle="${CSS.escape(focalisee)}"]`)?.focus();
@@ -1346,6 +1358,9 @@ function refreshEmptyHint() {
  *  liste vide. */
 let erreurConfigSsh: string | null = null;
 let erreurRdpYaml: string | null = null;
+/** ~/.ssh/config contient un bloc `Match`, dont Avash n'applique pas les
+ *  directives : une note le dit sous la liste des hôtes. */
+let configAvecMatch = false;
 
 export async function loadHosts() {
   // Les trois lectures, indépendantes, partent ensemble : le premier
@@ -1355,7 +1370,7 @@ export async function loadHosts() {
   // la liste d'avant, et on le dit dans la liste et par une notification (une
   // fois par erreur).
   const avantSsh = erreurConfigSsh, avantRdp = erreurRdpYaml;
-  const [hotes, bureaux, dossiers] = await Promise.all([
+  const [hotes, bureaux, dossiers, avecMatch] = await Promise.all([
     invoke<Host[]>("list_hosts").then(
       (h) => { erreurConfigSsh = null; return h; },
       (e) => { erreurConfigSsh = String(e); return state.hosts; },
@@ -1365,12 +1380,14 @@ export async function loadHosts() {
       (e) => { erreurRdpYaml = String(e); return state.rdpHosts; },
     ),
     invoke<string[]>("folders_list").catch(() => [] as string[]),
+    invoke<boolean>("config_ssh_avec_match").catch(() => false),
   ]);
   if (erreurConfigSsh && erreurConfigSsh !== avantSsh) notifyErreur(tTexte("config-ssh-illisible", { e: erreurConfigSsh }));
   if (erreurRdpYaml && erreurRdpYaml !== avantRdp) notifyErreur(tTexte("rdp-yaml-illisible", { e: erreurRdpYaml }));
   state.hosts = hotes;
   state.rdpHosts = bureaux;
   state.folders = dossiers;
+  configAvecMatch = avecMatch === true;
   renderHosts();
   refreshEmptyHint();
 }

@@ -240,6 +240,31 @@ describe("liste vide par erreur de lecture", () => {
   });
 });
 
+describe("blocs Match de ~/.ssh/config", () => {
+  const repondre = (reponses: Record<string, () => Promise<unknown>>) =>
+    invoke.mockImplementation((cmd: string) => (reponses[cmd] ?? (() => Promise.resolve([])))());
+
+  it("une_note_dit_que_les_blocs_match_ne_sont_pas_appliques", async () => {
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avec_match: () => Promise.resolve(true) });
+    await loadHosts();
+    const notes = list().querySelectorAll(".host-note-match");
+    expect(notes).toHaveLength(1);
+    expect(notes[0].getAttribute("role")).toBe("note");
+    expect(notes[0].textContent).toContain("blocs Match");
+    expect(notes[0].textContent).toContain("Avash n'en applique pas les directives");
+  });
+
+  it("sans_bloc_match_ni_reponse_aucune_note", async () => {
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avec_match: () => Promise.resolve(false) });
+    await loadHosts();
+    expect(list().querySelector(".host-note-match")).toBeNull();
+    // Une commande en échec ne fait pas paraître la note.
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avec_match: () => Promise.reject(new Error("x")) });
+    await loadHosts();
+    expect(list().querySelector(".host-note-match")).toBeNull();
+  });
+});
+
 describe("palette", () => {
   const ouvrir = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
   const saisir = (q: string) => {

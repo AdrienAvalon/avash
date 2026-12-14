@@ -357,6 +357,15 @@ pub fn list_hosts() -> Result<Vec<SshHost>, String> {
     parse_ssh_config().map_err(|e| e.to_string())
 }
 
+/// `~/.ssh/config` (`Include` résolus) contient-il un bloc `Match` ? Avash
+/// n'en applique pas les directives : l'interface le signale sous la liste.
+/// Une configuration illisible rend `false` : `list_hosts` dit déjà l'erreur.
+#[tauri::command(async)]
+#[must_use]
+pub fn config_ssh_avec_match() -> bool {
+    avash::configuration_resolue().is_ok_and(|c| avash::contient_match(&c))
+}
+
 /// Exécution one-shot (écho de test / commandes rapides).
 #[tauri::command]
 pub async fn run_command(alias: String, command: String) -> Result<String, String> {

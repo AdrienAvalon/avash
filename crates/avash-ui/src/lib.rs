@@ -332,6 +332,7 @@ fn navigation_permise(url: &tauri::Url) -> bool {
 fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::list_hosts,
+        commands::config_ssh_avec_match,
         commands::canal_de_mise_a_jour,
         commands::open_external,
         commands::keyboard_locks,

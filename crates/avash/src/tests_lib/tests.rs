@@ -988,3 +988,17 @@ fn les_rebonds_se_resolvent_comme_ssh() {
     let e = rebonds_dans(conf, Some("relais"), None).err().unwrap();
     assert!(e.contains("ProxyCommand"), "{e}");
 }
+
+/// Un bloc `Match` est repéré quelle que soit l'écriture du mot-clé, même dans
+/// un fichier inclus ; un commentaire ou un mot qui le contient ne compte pas.
+#[test]
+fn un_bloc_match_est_repere() {
+    assert!(contient_match("Host a\n  User x\nMatch host b\n  Port 2\n"));
+    assert!(contient_match("  match=all\n"));
+    assert!(contient_match("Host a\nMATCH exec \"true\"\n"));
+    assert!(!contient_match("Host a\n  # Match host b\n  User x\n"));
+    assert!(!contient_match("Host matcher\n  HostName match.example\n"));
+    assert!(!contient_match(""));
+    // Après un `Include` sous `Match`, la marque de retour n'est pas un bloc.
+    assert!(!contient_match("AvashContexte Match\n"));
+}

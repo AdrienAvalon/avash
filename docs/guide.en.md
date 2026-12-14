@@ -8,7 +8,9 @@ French).
 
 - **Nothing to migrate.** Avash reads `~/.ssh/config` and writes what you add
   in OpenSSH's own format: your hosts show up on first launch, and `ssh` on the
-  command line keeps seeing the same thing.
+  command line keeps seeing the same thing. One exception: `Match` blocks,
+  whose directives Avash does not apply; a note under the host list says so
+  when the file has any.
 - **Transparent.** Under every terminal, one line states what the connection
   really negotiated: host key already known or learned just now, fingerprint,
   key exchange, cipher, authentication method. Nothing is inferred from the

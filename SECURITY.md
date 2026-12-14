@@ -569,6 +569,17 @@ sous `ProxyCommand`, qu'il ne sait pas exécuter. L'outil en ligne de commande
 le premier `Host`, ou après un `Include`, valent comme chez OpenSSH : pour tous
 les hôtes, ou pour le bloc qui précède l'`Include`.
 
+Avash n'évalue pas les conditions des blocs `Match` (hôte cible, utilisateur
+courant, commande à exécuter) et n'applique aucune de leurs directives : un
+hôte qu'un `Match` vise peut être joint avec d'autres réglages qu'avec `ssh`.
+Quand le fichier (`Include` compris) contient un bloc `Match`, une note sous
+la liste des hôtes le dit. Autre écart connu : un `Include` écrit dans un bloc
+`Host` (ou en fin de fichier, donc dans le dernier bloc) est conditionnel chez
+OpenSSH, qui n'applique le fichier inclus qu'aux hôtes de ce bloc ; Avash
+l'applique à tous. Un test compare la lecture d'Avash à celle d'OpenSSH
+(`ssh -G`) sur un jeu de configurations, et n'admet que ces écarts, listés
+(`crates/avash/src/tests_lib/tests_ssh_g.rs`).
+
 ### Ce qu'une session SSH a établi se lit à l'écran
 
 Chaque session SSH porte une barre d'état : verdict sur la clé d'hôte,
