@@ -1412,7 +1412,7 @@
       </div>
       <div class="search-wrap">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="search" class="search" placeholder="Filtrer les hôtes…" data-i18n-placeholder="filtrer-les-hotes" autocomplete="off" />
+        <input id="search" class="search" placeholder="Filtrer les hôtes…" data-i18n-placeholder="filtrer-les-hotes" aria-label="Filtrer les hôtes…" data-i18n-aria="filtrer-les-hotes" autocomplete="off" />
         <kbd data-i18n="ctrl-k">Ctrl K</kbd>
       </div>
       <div class="section-title"><span data-i18n="hotes">Hôtes</span><span class="st-right"><button id="new-folder-btn" class="mini-btn" type="button" title="Nouveau dossier" data-i18n-title="nouveau-dossier-2" aria-label="Nouveau dossier" data-i18n-aria="nouveau-dossier-2" data-i18n="dossier">+ dossier</button><span id="host-count">—</span></span></div>
@@ -1489,7 +1489,7 @@
         </div>
         <div id="terminal"></div>
         <div class="term-search" id="term-search">
-          <input id="term-search-input" placeholder="Rechercher…" data-i18n-placeholder="rechercher-2" spellcheck="false" />
+          <input id="term-search-input" placeholder="Rechercher…" data-i18n-placeholder="rechercher-2" aria-label="Rechercher…" data-i18n-aria="rechercher-2" spellcheck="false" />
           <button id="term-search-prev" title="Précédent (Maj+Entrée)" data-i18n-title="precedent-maj-entree" data-icon="arrowUp" aria-label="Précédent (Maj+Entrée)" data-i18n-aria="precedent-maj-entree"></button>
           <button id="term-search-next" title="Suivant (Entrée)" data-i18n-title="suivant-entree" data-icon="arrowDown" aria-label="Suivant (Entrée)" data-i18n-aria="suivant-entree"></button>
           <button id="term-search-close" title="Fermer (Échap)" data-i18n-title="fermer-echap" data-icon="x" aria-label="Fermer (Échap)" data-i18n-aria="fermer-echap"></button>
@@ -1680,7 +1680,7 @@
             <button type="button" class="btn-ghost" id="journal-bascule"></button>
           </div>
           <p class="modal-hint" id="journal-avertissement" role="status" data-i18n="journal-sessions-indisponibles" hidden>Les journaux de session n'ont pas pu être lus : seules les commandes des fichiers en clair sont montrées.</p>
-          <input type="search" id="journal-filtre" class="journal-filtre" autocomplete="off" spellcheck="false" data-i18n-placeholder="journal-filtre" data-i18n-aria="journal-filtre" placeholder="Filtrer par connexion, date ou commande" />
+          <input type="search" id="journal-filtre" class="journal-filtre" autocomplete="off" spellcheck="false" data-i18n-placeholder="journal-filtre" aria-label="Filtrer par connexion, date ou commande" data-i18n-aria="journal-filtre" placeholder="Filtrer par connexion, date ou commande" />
           <div class="journal-liste" id="journal-liste" aria-live="polite"></div>
         </div>
         <div class="modal-actions">

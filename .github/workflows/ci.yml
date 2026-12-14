@@ -90,7 +90,7 @@ jobs:
       # --- Front d'abord : le build Rust de avash-ui exige web/dist ---
       - name: "Front : dépendances"
         working-directory: web
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # L'audit npm du front vit dans le job « audit-npm » : ce job-ci nourrit
       # le job E2E, et une panne du registre ne doit pas faire tomber les deux.
@@ -262,7 +262,7 @@ jobs:
       # Les avis de licence se lisent dans les paquets du front et du registre.
       - name: Dépendances lues par les gardes
         run: |
-          (cd web && npm ci)
+          (cd web && npm ci --ignore-scripts)
           cargo fetch --locked
           cargo fetch --locked --manifest-path rdp-sidecar/Cargo.toml
       - name: Gardes
@@ -330,10 +330,10 @@ jobs:
             e2e/package-lock.json
       - name: "Front : audit des dépendances"
         working-directory: web
-        run: npm ci && ../scripts/npm-audit.sh high
+        run: npm ci --ignore-scripts && ../scripts/npm-audit.sh high
       - name: "Suite bout en bout : audit des dépendances"
         working-directory: e2e
-        run: npm ci && ../scripts/npm-audit.sh critical tolerer-registre
+        run: npm ci --ignore-scripts && ../scripts/npm-audit.sh critical tolerer-registre
 
   # Le cœur (crate avash) doit compiler ET PASSER SES TESTS sous Windows.
   #
@@ -372,7 +372,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
-        run: npm ci && npx vite build
+        run: npm ci --ignore-scripts && npx vite build
       - name: cargo check et clippy (crate avash)
         run: |
           cargo check --locked -p avash --all-targets
@@ -459,7 +459,7 @@ jobs:
           & "C:\Windows\System32\OpenSSH\sshd.exe" -V 2>&1 | Select-Object -First 1
       - name: Front (le binaire embarque web/dist)
         working-directory: web
-        run: npm ci && npx vite build
+        run: npm ci --ignore-scripts && npx vite build
       - name: Processus RDP
         working-directory: rdp-sidecar
         run: cargo build --locked --release
@@ -498,7 +498,7 @@ jobs:
             -keyout test-rdp-server/key.pem -out test-rdp-server/cert.pem
       - name: "E2E : dépendances"
         working-directory: e2e
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: "E2E : suite complète (sshd et serveurs de test locaux)"
         working-directory: e2e
         run: npm test
@@ -542,7 +542,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
-        run: npm ci && npx vite build
+        run: npm ci --ignore-scripts && npx vite build
       # Sous dérogation : les tests du trousseau écrivent dans
       # le vrai Trousseau de l'exécuteur.
       - name: clippy (crate avash)
@@ -585,7 +585,7 @@ jobs:
         run: bash scripts/verifier-sans-webdriver.sh --doit-contenir target/release/avash-ui
       - name: "E2E : dépendances"
         working-directory: e2e
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: "E2E : scénarios sans serveur local"
         working-directory: e2e
         run: npm test
@@ -638,7 +638,7 @@ jobs:
       # RDP en ressource embarquée, son binaire doit exister avant compilation.
       - name: Construire l'app (le binaire embarque le front)
         run: |
-          (cd web && npm ci && npx vite build)
+          (cd web && npm ci --ignore-scripts && npx vite build)
           cargo build --locked --release --manifest-path rdp-sidecar/Cargo.toml
           mkdir -p crates/avash-ui/binaries
           cp rdp-sidecar/target/release/avash-rdp \
@@ -647,7 +647,7 @@ jobs:
 
       - name: "E2E : dépendances"
         working-directory: e2e
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # Les serveurs locaux tournent ici aussi : les scénarios SSH, SFTP, RDP,
       # VNC et onglets mixtes traversent les protocoles. Le harnais monte

@@ -102,7 +102,7 @@ jobs:
 
       - name: Front (le binaire embarque web/dist)
         working-directory: web
-        run: npm ci && npx vite build
+        run: npm ci --ignore-scripts && npx vite build
 
       # Compilation répétable : OpenSSL, compilé par le processus RDP, inscrit
       # la date du build dans le binaire ; elle devient celle du commit, et
@@ -459,7 +459,7 @@ jobs:
           package-manager-cache: false
       - name: Avis de sécurité des dépendances (npm)
         working-directory: web
-        run: npm ci && ../scripts/npm-audit.sh high
+        run: npm ci --ignore-scripts && ../scripts/npm-audit.sh high
       # Les alertes de CodeQL seulement, page après page : les autres outils
       # qui déposent des résultats au même endroit (Scorecard) jugent la tenue
       # du dépôt, pas le code publié. Une lecture en échec (droit retiré,

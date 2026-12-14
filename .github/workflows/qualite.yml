@@ -83,8 +83,8 @@ jobs:
       # certificat du serveur RDP de test n'est pas versionné.
       - name: Front, suite bout en bout, serveurs de test
         run: |
-          (cd web && npm ci && npx vite build)
-          (cd e2e && npm ci)
+          (cd web && npm ci --ignore-scripts && npx vite build)
+          (cd e2e && npm ci --ignore-scripts)
           cargo build --locked --release --manifest-path test-rdp-server/Cargo.toml
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" \
             -keyout test-rdp-server/key.pem -out test-rdp-server/cert.pem 2>/dev/null

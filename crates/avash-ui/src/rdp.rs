@@ -1100,7 +1100,7 @@ pub(crate) async fn accorder_ou_retirer(
 ) -> Result<(), String> {
     let issue = accorder(state, id, lot, dossier).await;
     if issue.is_err() {
-        let _ = std::fs::remove_dir(dossier);
+        let _ = tokio::fs::remove_dir(dossier).await;
     }
     issue
 }

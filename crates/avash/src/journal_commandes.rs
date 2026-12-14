@@ -17,7 +17,7 @@
 //! heures après) : le journal n'est jamais réécrit, seulement prolongé.
 //!
 //! Avant d'écrire, [`masquer_secrets`] remplace les secrets écrits en clair
-//! dans la commande elle-même (`mysql -pMOTDEPASSE`, `export GITHUB_TOKEN=…`,
+//! dans la commande elle-même (`mysql -p<mot de passe>`, `export GITHUB_TOKEN=…`,
 //! en-tête `Authorization:`, identifiants dans une URL). C'est une heuristique
 //! : SECURITY.md dit ce qu'elle couvre et ce qu'elle ne couvre pas.
 

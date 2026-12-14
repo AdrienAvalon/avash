@@ -97,7 +97,7 @@ jobs:
           cargo build --locked --release --manifest-path test-rdp-server/Cargo.toml
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" \
             -keyout test-rdp-server/key.pem -out test-rdp-server/cert.pem
-          (cd e2e && npm ci)
+          (cd e2e && npm ci --ignore-scripts)
 
       - name: Références à comparer
         id: refs

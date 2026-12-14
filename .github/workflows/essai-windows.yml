@@ -44,7 +44,7 @@ jobs:
 
       - name: Front (le binaire embarque web/dist)
         working-directory: web
-        run: npm ci && npx vite build
+        run: npm ci --ignore-scripts && npx vite build
 
       - name: Processus RDP
         working-directory: rdp-sidecar

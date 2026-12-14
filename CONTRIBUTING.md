@@ -207,7 +207,9 @@ Il se contourne ponctuellement avec `git commit --no-verify`.
 
 ### Regards extérieurs, couverture et mutations
 
-Quatre regards extérieurs tournent sur GitHub, hors de `check.sh` : **CodeQL**
+Cinq regards extérieurs tournent hors de `check.sh` : **SonarCloud**, qui
+analyse le dépôt de son côté à chaque poussée (`.sonarcloud.properties` dit ce
+qu'il lit) et pose son verdict sur chaque pull request, puis, sur GitHub, **CodeQL**
 (Rust et TypeScript, constats dans l'onglet Security), **Semgrep**
 (`scripts/semgrep.sh`, qui échoue au moindre constat ; un faux positif se
 justifie sur place par `nosemgrep: <règle> -- <raison>`), **gitleaks** sur tout

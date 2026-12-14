@@ -25,7 +25,7 @@ qui ne voient pas le même code, sans aucun `unwrap` ni `expect` hors des tests
 (lints `unwrap_used` et `expect_used`, sidecar compris), ESLint typé, stylelint, knip (code mort),
 `cargo audit`, `cargo deny` et `npm audit` sur tous les arbres de dépendances,
 et une garde qui interdit les motifs dangereux. Sur le dépôt : CodeQL,
-Semgrep, gitleaks, le Scorecard de l'OpenSSF et Dependabot (voir
+Semgrep, SonarCloud, gitleaks, le Scorecard de l'OpenSSF et Dependabot (voir
 [CONTRIBUTING.md](../CONTRIBUTING.md)). GitHub Actions joue tout cela à chaque
 poussée (Linux, Windows, macOS, conformité RDP contre des serveurs xrdp en
 conteneur comprise).
