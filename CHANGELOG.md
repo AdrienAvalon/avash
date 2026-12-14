@@ -14,6 +14,19 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   conservation par défaut passe d'un an à 30 jours. Un journal qui porte déjà
   des sessions garde l'enregistrement actif et sa conservation d'un an.
 
+### Sécurité
+
+- **RDP : les traces de diagnostic ne contiennent plus le mot de passe.**
+  Activées par `AVASH_RDP_TRACE` au filtre `debug` ou `trace` global, elles
+  écrivaient dans leur fichier les identifiants remis au serveur par NLA,
+  avant chiffrement. La bibliothèque d'authentification n'y écrit plus rien,
+  une requête CredSSP n'y est décrite que par sa forme, et toute ligne où le
+  mot de passe serait reconnu est retirée à l'écriture. Le filtre conseillé
+  pour suivre une connexion, `ironrdp_connector=debug`, n'écrivait pas le mot
+  de passe ; il n'écrit plus non plus l'échange NTLM. Ces traces nomment
+  toujours le serveur et le compte : elles restent à relire avant d'être
+  transmises.
+
 ## [0.23.0] - 2026-12-14
 
 ### Ajouté

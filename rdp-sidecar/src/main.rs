@@ -136,8 +136,8 @@ async fn main() -> Result<()> {
     ecrire_le_profil_en_continu();
 
     // Traces de diagnostic, sur une variable À NOUS et non sur RUST_LOG, souvent
-    // exportée globalement : ces traces contiennent le mot de passe en clair
-    // (la requête CredSSP le porte en UTF-16).
+    // exportée globalement : elles ne portent pas le mot de passe (voir
+    // `traces`), mais nomment le serveur, le compte et le poste.
     if let Some(filtre) = std::env::var_os("AVASH_RDP_TRACE").and_then(|v| v.into_string().ok()) {
         // Pas sur stderr, que l'interface affiche après une fermeture : un
         // fichier dédié en 0600, dont seul le chemin est annoncé.
@@ -159,22 +159,17 @@ async fn main() -> Result<()> {
         match ouverture.open(&chemin) {
             Ok(fichier) => {
                 eprintln!(
-                    "avash-rdp : traces actives, écrites dans {} (0600). ATTENTION, \
-                     elles contiennent le mot de passe en clair, ne les collez nulle \
-                     part sans les avoir relues.",
+                    "avash-rdp : traces actives, écrites dans {} (0600). Elles ne \
+                     contiennent pas le mot de passe, mais nomment le serveur, le \
+                     compte et le poste : relisez-les avant de les transmettre.",
                     chemin.display()
                 );
-                // Un seul descripteur, partagé sous verrou : le dupliquer à chaque
-                // événement pourrait échouer et paniquer, descripteurs épuisés.
-                tracing_subscriber::fmt()
-                    .with_env_filter(tracing_subscriber::EnvFilter::new(filtre))
-                    .with_ansi(false)
-                    .with_writer(std::sync::Mutex::new(fichier))
-                    .init();
+                avash_rdp::traces::installer(&filtre, fichier);
             }
             Err(e) => {
-                // On refuse de retomber sur stderr : ce serait rouvrir la fuite que
-                // ce fichier ferme. Sans trace, mais sans mot de passe exposé.
+                // On refuse de retomber sur stderr, que l'interface affiche et que
+                // le diagnostic exporté reprend : sans trace plutôt que des noms
+                // de serveur et de compte là où personne ne les attend.
                 eprintln!(
                     "avash-rdp : impossible d'ouvrir le fichier de trace {} ({e}), \
                      traces désactivées.",

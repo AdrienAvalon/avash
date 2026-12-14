@@ -152,7 +152,7 @@ impl CredsspSequence {
         match self.state {
             CredsspState::Ongoing => {
                 let message = credssp::TsRequest::from_buffer(input).map_err(|e| custom_err!("TsRequest", e))?;
-                debug!(?message, "Received");
+                tracer_ts_request(&message, "Received");
                 Ok(Some(message))
             }
             CredsspState::EarlyUserAuthResult => {
@@ -196,7 +196,7 @@ impl CredsspSequence {
                     ),
                 };
 
-                debug!(message = ?ts_request_from_client, "Send");
+                tracer_ts_request(&ts_request_from_client, "Send");
 
                 let written = write_credssp_request(ts_request_from_client, output)?;
 
@@ -210,6 +210,22 @@ impl CredsspSequence {
 
         Ok(size)
     }
+}
+
+/// Avash : la trace d'un `TsRequest` n'en dit que la forme. Ses champs portent
+/// l'échange NTLM ou Kerberos (défi et réponse, de quoi éprouver hors ligne un
+/// mot de passe deviné) et les identifiants délégués, chiffrés : rien de cela
+/// n'a sa place dans un fichier de diagnostic.
+fn tracer_ts_request(ts_request: &credssp::TsRequest, sens: &'static str) {
+    debug!(
+        version = ts_request.version,
+        nego_tokens_octets = ts_request.nego_tokens.as_ref().map(Vec::len),
+        auth_info_octets = ts_request.auth_info.as_ref().map(Vec::len),
+        pub_key_auth_octets = ts_request.pub_key_auth.as_ref().map(Vec::len),
+        error_code = ?ts_request.error_code,
+        client_nonce = ts_request.client_nonce.is_some(),
+        "{sens} TsRequest"
+    );
 }
 
 fn write_credssp_request(ts_request: credssp::TsRequest, output: &mut WriteBuf) -> ConnectorResult<usize> {

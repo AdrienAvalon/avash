@@ -175,7 +175,7 @@ eprouver() { # nom
   # Viser la ligne « Send ConnectInitial » : c'est CELLE qu'on envoie. Les
   # capacités échangées ensuite contiennent d'autres champs du même nom, à zéro,
   # qui feraient conclure à tort.
-  # Les traces ne vont plus sur stderr (elles portent le mot de passe en clair)
+  # Les traces ne vont pas sur stderr (elles nomment le serveur et le compte)
   # mais dans un fichier 0600 dont le processus n'annonce que le chemin.
   local trace annoncee
   trace=$(sed -n 's/.*traces actives, écrites dans \(.*\) (0600).*/\1/p' "$journal" | head -1)

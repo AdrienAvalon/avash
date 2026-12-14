@@ -187,6 +187,8 @@ fn lire_mot_de_passe(entree: &mut impl std::io::BufRead) -> Result<zeroize::Zero
 pub fn parse_args() -> Result<Args> {
     let a = Pa::analyser(&std::env::args().skip(1).collect::<Vec<_>>())?;
     let pass = lire_mot_de_passe(&mut std::io::stdin().lock())?;
+    // Dès sa lecture : aucune ligne de trace ne doit le porter.
+    crate::traces::interdire(&pass);
     parse_args_de_pa(&a, pass, disposition_detectee)
 }
 

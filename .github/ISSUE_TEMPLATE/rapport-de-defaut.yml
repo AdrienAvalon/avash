@@ -75,5 +75,5 @@ body:
     attributes:
       label: Journal, capture d'écran
       description: |
-        Une capture vaut mieux qu'une description. Pour un défaut d'affichage RDP, un enregistrement rejouable aide énormément : voir « Un défaut d'affichage » dans [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md). **Relisez avant de coller** : un enregistrement contient l'écran du serveur, et les traces `AVASH_RDP_TRACE` contiennent le mot de passe.
+        Une capture vaut mieux qu'une description. Pour un défaut d'affichage RDP, un enregistrement rejouable aide énormément : voir « Un défaut d'affichage » dans [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md). **Relisez avant de coller** : un enregistrement contient l'écran du serveur, et les traces `AVASH_RDP_TRACE` nomment le serveur et le compte.
       render: text

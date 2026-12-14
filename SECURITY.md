@@ -48,7 +48,7 @@
   - [La politique de sécurité du contenu de la page](#la-politique-de-sécurité-du-contenu-de-la-page)
   - [Variables d'environnement de test](#variables-denvironnement-de-test)
   - [Aucune télémétrie](#aucune-télémétrie)
-  - [Les traces de diagnostic contiennent le mot de passe](#les-traces-de-diagnostic-contiennent-le-mot-de-passe)
+  - [Les traces de diagnostic ne contiennent pas le mot de passe](#les-traces-de-diagnostic-ne-contiennent-pas-le-mot-de-passe)
 - [Chaîne d'approvisionnement](#chaîne-dapprovisionnement)
 
 ## Signaler une vulnérabilité
@@ -323,8 +323,9 @@ répondent.
   passe et pour les clés du journal des sessions ; sa protection est celle de
   votre session ouverte. Qui le tient ouvert avec le disque peut réécrire le
   journal sans que rien ne le trahisse.
-- **Les traces de diagnostic RDP**, activées à la demande : elles contiennent
-  tout le trafic, mot de passe compris, et sont à traiter comme tel.
+- **Les traces de diagnostic RDP**, activées à la demande : elles ne portent
+  pas le mot de passe, mais nomment le serveur et le compte et décrivent la
+  session. Elles sont à relire avant d'être transmises.
 - **Les canaux auxiliaires** (durée des opérations, taille des trames
   chiffrées) et **l'accès physique** à une session déverrouillée.
 - **La chaîne d'approvisionnement au-delà de ce qui est vérifié** : `cargo
@@ -1968,15 +1969,38 @@ derrière un rebond (`ProxyJump`) ou un `ProxyCommand` n'est pas sondé, ce qui
 ferait résoudre et joindre en direct une adresse qui ne l'est pas. Rien
 d'autre ne part en arrière-plan.
 
-### Les traces de diagnostic contiennent le mot de passe
+### Les traces de diagnostic ne contiennent pas le mot de passe
 
 Le processus RDP sait raconter la séquence de connexion, pour localiser une
-connexion qui reste suspendue. Ces traces **contiennent le mot de passe en
-clair** : la requête CredSSP le transporte encodé en UTF-16, lisible tel quel.
-Elles sont écrites dans un fichier du répertoire temporaire
+connexion qui reste suspendue. Ces traces **ne contiennent pas le mot de
+passe**, quel que soit le filtre demandé, `trace` compris. Trois barrières le
+garantissent :
+
+- la bibliothèque d'authentification (`sspi`), qui trace les identifiants
+  encodés avant leur chiffrement (le mot de passe en UTF-16) et les tampons
+  qu'elle scelle, est rendue muette : aucune directive du filtre ne rouvre
+  ses traces ;
+- d'une requête CredSSP, seule la forme est écrite (version, taille des
+  champs) : ni l'échange NTLM ou Kerberos, qui permettrait d'éprouver hors
+  ligne un mot de passe deviné, ni les identifiants délégués, même chiffrés.
+  Les structures qui portent le mot de passe ne le décrivent pas ;
+- en dernier filet, l'écriture du fichier retire toute ligne où le mot de
+  passe saisi serait reconnu : tel quel, en UTF-16, en liste d'octets ou en
+  hexadécimal. Une ligne retirée laisse une mention à sa place.
+
+Un test lance le processus au filtre le plus bavard contre un serveur NLA,
+vérifie que le serveur a bien reçu le mot de passe, et cherche celui-ci dans
+le fichier sous chacune de ces formes.
+
+Ces traces ne sont pas anonymes pour autant. Elles **nomment** l'adresse du
+serveur, le compte et le domaine, et décrivent la session : capacités,
+canaux, disposition du clavier, géométrie de l'affichage. Le filet ne connaît
+que le mot de passe saisi : celui qu'un serveur remet lors d'une redirection
+est couvert par les deux premières barrières, pas par la troisième. Elles
+sont écrites dans un fichier du répertoire temporaire
 (`avash-rdp-trace-<pid>-<aléa>.log`, créé en 0600, jamais à travers un lien
 symbolique), dont seul le chemin paraît sur la sortie d'erreur. D'où deux
-règles :
+règles, qui demeurent :
 
 - elles ne s'activent **pas** sur `RUST_LOG`, que beaucoup exportent
   globalement, mais sur `AVASH_RDP_TRACE`, propre à Avash : ce qui sert à

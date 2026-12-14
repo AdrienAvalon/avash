@@ -545,10 +545,15 @@ printf '%s\n' "$MOT_DE_PASSE" | \
   --host … -u … --shot /tmp/ecran.png
 ```
 
-**Ces traces contiennent le mot de passe en clair** : la requête CredSSP le
-porte encodé en UTF-16, lisible tel quel. C'est pourquoi elles ne s'activent pas
-sur `RUST_LOG`, que beaucoup exportent globalement, mais sur une variable qui
-n'appartient qu'à nous. Relisez avant de coller quoi que ce soit.
+Elles sont écrites dans un fichier du répertoire temporaire, dont le chemin
+paraît sur la sortie d'erreur. **Elles ne contiennent pas le mot de passe**,
+quel que soit le filtre (`trace` compris) : les traces de `sspi` sont coupées,
+une requête CredSSP n'est décrite que par sa forme, et l'écriture retire toute
+ligne où le mot de passe serait reconnu (`rdp-sidecar/src/traces.rs`, éprouvé
+par `rdp-sidecar/tests/traces_sans_secret.rs`). Elles nomment en revanche le
+serveur, le compte et le domaine : relisez avant de coller quoi que ce soit.
+Elles ne s'activent pas sur `RUST_LOG`, que beaucoup exportent globalement,
+mais sur une variable qui n'appartient qu'à nous.
 
 ### Les captures d'écran du README
 

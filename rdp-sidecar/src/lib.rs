@@ -34,6 +34,7 @@ pub mod son;
 pub mod surface;
 pub mod tls_epingle;
 pub mod tls_herite;
+pub mod traces;
 pub mod trames;
 pub mod verrou;
 pub mod vnc;

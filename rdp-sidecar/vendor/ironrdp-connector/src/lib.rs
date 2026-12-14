@@ -97,12 +97,41 @@ pub struct BitmapConfig {
 // utilisée et imposait la fonctionnalité `scard` de sspi, donc heapless 0.7.17
 // (voir Cargo.toml et vendor/README.md).
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Credentials {
     UsernamePassword {
         username: String,
         password: String,
     },
+}
+
+// Avash : `Debug` écrit à la main, sans le mot de passe. Dérivé, il le livrait
+// à quiconque tracerait un `Config` ou un `ClientConnector`, qui le contiennent.
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UsernamePassword { username, .. } => f
+                .debug_struct("UsernamePassword")
+                .field("username", username)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_debug_sans_secret {
+    use super::Credentials;
+
+    #[test]
+    fn le_mot_de_passe_ne_parait_pas_dans_debug() {
+        let c = Credentials::UsernamePassword {
+            username: "alice".to_owned(),
+            password: "Zx9-secret".to_owned(),
+        };
+        let dit = format!("{c:?} {c:#?}");
+        assert!(dit.contains("alice"), "{dit}");
+        assert!(!dit.contains("Zx9-secret"), "{dit}");
+    }
 }
 
 impl Credentials {

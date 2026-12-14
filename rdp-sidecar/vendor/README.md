@@ -243,6 +243,26 @@ Deux tests dans `connection_activation.rs` (`tests_mises_a_jour_d_affichage`).
 
 À retirer quand l'amont exposera ces drapeaux.
 
+## `ironrdp-connector` : des traces sans secret
+
+Dans `src/credssp.rs` et `src/lib.rs`. L'amont trace chaque `TsRequest`
+envoyé ou reçu par son `Debug`, octets compris : les jetons NTLM ou Kerberos
+(défi et réponse, de quoi éprouver hors ligne un mot de passe deviné), la
+preuve de clé publique et les identifiants délégués, chiffrés. Le paquet porté
+n'en trace que la forme, par `tracer_ts_request` : version, taille de chaque
+champ, code d'erreur, présence de l'aléa.
+
+`Credentials` dérivait `Debug`, mot de passe compris, et `Config` comme
+`ClientConnector` le contiennent : un `{:?}` de l'un d'eux aurait suffi à
+l'écrire. Son `Debug` est écrit à la main, sans le mot de passe. Un test
+dans `lib.rs` (`tests_debug_sans_secret`).
+
+Le mot de passe en clair, lui, venait des traces de `sspi`, que le processus
+RDP coupe de son côté (`rdp-sidecar/src/traces.rs`).
+
+À retirer quand l'amont cessera de tracer le contenu d'un `TsRequest` et de
+décrire le mot de passe.
+
 ## `ironrdp-pdu` : ClearCodec refuse toute image Windows
 
 Dans `src/codecs/clearcodec/bands.rs`. Le décodeur d'une barre verticale courte
