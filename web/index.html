@@ -1024,11 +1024,8 @@
       background: var(--bg); border: 1px solid var(--border-soft);
     }
 
-    /* Aucun attribut `style` dans la page : la CSP n'admet pas les styles en
-       ligne (`style-src` sans 'unsafe-inline'). */
-    .proto-switch { margin-bottom: 2px; }
-
-    /* Les symboles SVG partagés : hors du flux, sans place dans la page. */
+    /* Les symboles SVG partagés, hors du flux : une classe et non un attribut
+       `style`, que la CSP refuse (`style-src` sans 'unsafe-inline'). */
     .sprite { position: absolute; }
 
     .auth-switch .radio {
@@ -1581,7 +1578,7 @@
         <h2 id="manual-modal-title" data-i18n="connexion-directe">Connexion directe</h2>
         <p class="modal-hint" data-i18n="sans-passer-par">Sans passer par <code>~/.ssh/config</code>.</p>
 
-        <div class="auth-switch proto-switch">
+        <div class="auth-switch">
           <label class="radio" data-i18n="ssh"><input type="radio" name="proto" value="ssh" checked /> SSH</label>
           <label class="radio" data-i18n="rdp"><input type="radio" name="proto" value="rdp" /> RDP <code data-i18n="bureau-rdp">bureau</code></label>
           <label class="radio" data-i18n="vnc"><input type="radio" name="proto" value="vnc" /> VNC</label>
