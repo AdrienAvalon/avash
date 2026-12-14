@@ -101,9 +101,6 @@ Tags:
 - sftp
 - terminal
 - remote-desktop
-- ssh-client
-- rdp-client
-- vnc-client
 - putty
 - mobaxterm
 - tauri
