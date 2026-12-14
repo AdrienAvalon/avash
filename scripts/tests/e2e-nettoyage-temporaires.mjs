@@ -26,8 +26,10 @@ test("onComplete supprime le bac à sable, sauf E2E_GARDER_SANDBOX", () => {
   const debut = conf.indexOf("onComplete:");
   assert.ok(debut !== -1, "onComplete doit exister dans wdio.conf.js");
   const corps = conf.slice(debut);
-  assert.match(corps, /rmSync\(sandbox,\s*\{\s*recursive:\s*true,\s*force:\s*true[^}]*\}\)/,
-    "onComplete doit supprimer le bac à sable (rmSync(sandbox, { recursive, force }))");
+  // supprimerDossier (e2e/specs/helpers.js) est récursive et forcée, et
+  // réessaie sur EBUSY, que rmSync ne réessaie pas.
+  assert.match(corps, /rmSync\(sandbox,\s*\{\s*recursive:\s*true,\s*force:\s*true[^}]*\}\)|supprimerDossier\(sandbox\b/,
+    "onComplete doit supprimer le bac à sable (supprimerDossier(sandbox) ou rmSync(sandbox, { recursive, force }))");
   assert.match(corps, /E2E_GARDER_SANDBOX/,
     "onComplete doit conserver le bac à sable si E2E_GARDER_SANDBOX est posé (débogage)");
 });

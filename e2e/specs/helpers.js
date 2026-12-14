@@ -369,6 +369,7 @@ export function startVncServer(port, surLigne, options = {}) {
 // le serveur ait appelé accept(). La seconde connexion n'est qu'un délai
 // supplémentaire ; une sonde probante lirait les premiers octets du serveur.
 import { connect } from "node:net";
+import { rm } from "node:fs/promises";
 
 // `openssl` dans le PATH, sinon celui de Git for Windows. Une erreur ENOENT
 // brute d'`execFileSync` se référence elle-même et WebdriverIO ne sait pas la
@@ -392,6 +393,23 @@ export function openssl(args) {
     }
   }
   throw new Error(`openssl introuvable : ni dans le PATH ni dans Git for Windows (${candidats.slice(1).join(", ") || "aucun repli sur ce système"})`);
+}
+
+/** Supprime un dossier qu'un processus qui se termine peut encore tenir.
+ *
+ *  Sous Windows, un dossier ouvert par un autre processus (le processus RDP
+ *  qui le partageait, le moteur web) refuse d'être retiré (`EBUSY`) tant que
+ *  ce processus n'est pas sorti. `rmSync` ne réessaie pas sur `EBUSY` : sa
+ *  boucle ne vaut que pour `ENOTEMPTY`, `EEXIST` et `EPERM` (Node 22,
+ *  internal/fs/rimraf.js), et l'erreur part dès le premier essai. La version
+ *  asynchrone, elle, réessaie sur `EBUSY` avec une attente croissante : vingt
+ *  essais, quarante secondes au plus. */
+export async function supprimerDossier(chemin, quoi = "le dossier") {
+  try {
+    await rm(chemin, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  } catch (e) {
+    throw new Error(`${quoi} est resté verrouillé (${e.code ?? e}) : un processus le tient encore ouvert ; ${chemin}`);
+  }
 }
 
 // Trente secondes : un serveur de test démarre en une seconde au repos, bien

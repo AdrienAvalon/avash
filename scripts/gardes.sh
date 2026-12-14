@@ -356,6 +356,9 @@ gardes_autres() {
   # Le bac à sable et les mkdtempSync des specs se suppriment : sur un tmpfs,
   # chaque passage consommerait de la mémoire vive jusqu'au redémarrage.
   run "nettoyage des temporaires (e2e)" "$ROOT" node --test scripts/tests/e2e-nettoyage-temporaires.mjs
+  # Un dossier encore tenu (EBUSY sous Windows) se retire par la suppression
+  # asynchrone, qui réessaie : rmSync ne réessaie pas sur ce code.
+  run "e2e : suppressions réessayées sur EBUSY" "$ROOT" ./scripts/tests/e2e-suppression-reessayee.sh
   # Le banc de mesures ne juge pas les chiffres qu'il relève, mais ce qu'il
   # calcule (statistiques, verdict, ordre des exécutions) doit être juste : un
   # comparateur faux bloquerait une PR saine ou laisserait passer une régression.

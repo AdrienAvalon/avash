@@ -16,7 +16,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, chmodSync, rmSyn
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 // Vérifie au démarrage que le sshd de test écoute (cf. onPrepare).
-import { waitForPort } from "./specs/helpers.js";
+import { waitForPort, supprimerDossier } from "./specs/helpers.js";
 
 let tauriDriver;
 let sshd;
@@ -546,7 +546,7 @@ export const config = {
     // de passe du journal n'est plus demandée au lancement, le bac à sable
     // neuf n'ayant aucun `keys.avk` à ouvrir (voir parametres.spec.js).
   },
-  onComplete: () => {
+  onComplete: async () => {
     if (tauriDriver) tauriDriver.kill();
     if (sshd) sshd.kill();
     // Sous Windows, on rend au sshd du système son fichier de clés d'admin.
@@ -558,9 +558,9 @@ export const config = {
       // instant après la fin de l'application : on réessaie, puis on le dit
       // sans faire échouer une suite dont tous les scénarios ont passé.
       try {
-        rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+        await supprimerDossier(sandbox, "le bac à sable");
       } catch (e) {
-        console.warn(`bac à sable non supprimé (${e.code ?? e}) : ${sandbox} porte des clés de test, à effacer`);
+        console.warn(`bac à sable non supprimé (${e.message ?? e}) : il porte des clés de test, à effacer`);
       }
     }
   },

@@ -9,10 +9,10 @@
 // plus dès que l'utilisateur coupe le son.
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { startRdpServer, waitForPort, attendreBureauConnecte, confirmerFermeture } from "./helpers.js";
+import { startRdpServer, waitForPort, attendreBureauConnecte, confirmerFermeture, supprimerDossier } from "./helpers.js";
 import { envSidecarIsole } from "./sidecar-isole.js";
 
 const PORT = 33895;
@@ -75,11 +75,11 @@ describe("RDP : lecteur partagé (redirection de lecteur)", () => {
     srv = startRdpServer(PORT, (d) => lignes.push(...d.split("\n").filter(Boolean)));
     await waitForPort(PORT);
   });
-  after(() => {
+  after(async () => {
     if (srv) srv.kill();
     // Sous Windows, le processus RDP qui vient de fermer peut tenir le
     // dossier un instant (il lui reste une seconde pour sortir) : on réessaie.
-    if (dossier) rmSync(dossier, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    if (dossier) await supprimerDossier(dossier, "le dossier partagé");
   });
 
   it("le dossier du formulaire est servi au distant, qui le lit et y écrit", async () => {
@@ -120,7 +120,8 @@ describe("RDP : lecteur partagé (redirection de lecteur)", () => {
     await confirmerFermeture();
     await browser.waitUntil(async () => (await $$(".rdp-container")).length === 0, { timeout: 5000 });
     lignes.length = 0;
-    rmSync(dossier, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    // Le processus RDP du bureau fermé tient le dossier jusqu'à sa sortie.
+    await supprimerDossier(dossier, "le dossier partagé du premier bureau");
     dossier = dossierPartage();
     const sidecar = spawn(
       resolve("../rdp-sidecar/target/release/avash-rdp"),
