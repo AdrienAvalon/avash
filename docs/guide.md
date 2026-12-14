@@ -7,9 +7,11 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 
 - **Rien à migrer.** Avash lit `~/.ssh/config` et y écrit ce que vous ajoutez, au
   format d'OpenSSH : vos hôtes apparaissent au premier lancement, et `ssh` en
-  ligne de commande continue de voir la même chose. Seule exception : les
-  blocs `Match`, dont Avash n'applique pas les directives ; une note sous la
-  liste des hôtes le signale quand le fichier en contient.
+  ligne de commande continue de voir la même chose. Deux exceptions, chacune
+  signalée par une note sous la liste des hôtes : les blocs `Match`, dont
+  Avash n'applique pas les directives, et un `Include` écrit sous un bloc
+  `Host`, que `ssh` n'applique qu'à l'hôte de ce bloc (placez-le en tête du
+  fichier).
 - **Lisible.** Sous chaque terminal, une ligne dit ce que la connexion a
   réellement négocié : clé d'hôte déjà connue ou apprise à l'instant, empreinte,
   échange de clés, chiffrement, méthode d'authentification. Rien n'est déduit

@@ -107,6 +107,38 @@ pub fn contient_match(content: &str) -> bool {
     })
 }
 
+/// La configuration (`Include` résolus) inclut-elle, sous un bloc `Host` qui
+/// ne vise pas tous les hôtes, un fichier qui déclare des hôtes ?
+///
+/// Chez OpenSSH, un `Include` écrit dans un bloc (ou en fin de fichier, donc
+/// dans le dernier bloc) n'applique le fichier inclus qu'aux hôtes de ce bloc :
+/// les hôtes que ce fichier déclare sont inconnus de `ssh`. Avash, lui, les
+/// lit comme s'ils étaient inclus en tête. L'interface le signale.
+#[must_use]
+pub fn contient_include_sous_un_hote(content: &str) -> bool {
+    // Pour chaque `Include` ouvert : vise-t-il moins que tous les hôtes ?
+    let mut ouverts: Vec<bool> = Vec::new();
+    for ligne in content.lines() {
+        let ligne = ligne.trim();
+        if ligne.starts_with('#') {
+            continue;
+        }
+        let (cle, valeur) = decouper_directive(ligne);
+        if cle.eq_ignore_ascii_case(INCLUS_DEBUT) {
+            ouverts.push(match contexte_retabli(valeur) {
+                Contexte::Host(motifs) => motifs.split_whitespace().any(|m| m != "*"),
+                // Sous `Match`, la note des blocs `Match` le dit déjà.
+                Contexte::Match | Contexte::Global => false,
+            });
+        } else if cle.eq_ignore_ascii_case(INCLUS_FIN) {
+            ouverts.pop();
+        } else if cle.eq_ignore_ascii_case("host") && ouverts.iter().any(|v| *v) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Les hôtes de `~/.ssh/config` (`Include` résolus). Absent : liste vide ;
 /// illisible : erreur (voir [`configuration_resolue`]).
 pub fn parse_ssh_config() -> anyhow::Result<Vec<SshHost>> {
@@ -166,6 +198,14 @@ fn resolve_includes(content: &str, base: &Path) -> String {
 /// refuserait (« Bad configuration option ») : aucun fichier valide ne le porte.
 const RETOUR_DE_CONTEXTE: &str = "AvashContexte";
 
+/// Mots-clés internes qui encadrent le contenu d'un `Include` écrit dans un
+/// bloc (`AvashInclusDebut Host <motifs>` ou `AvashInclusDebut Match` avant,
+/// `AvashInclusFin` après). La résolution les ignore ; ils servent à repérer
+/// un `Include` qu'OpenSSH n'appliquerait qu'aux hôtes de ce bloc
+/// ([`contient_include_sous_un_hote`]).
+const INCLUS_DEBUT: &str = "AvashInclusDebut";
+const INCLUS_FIN: &str = "AvashInclusFin";
+
 fn resolve_includes_borne(
     content: &str,
     base: &Path,
@@ -191,6 +231,13 @@ fn resolve_includes_borne(
             out.push('\n');
             continue;
         }
+        let dans_un_bloc = !contexte.is_empty();
+        if dans_un_bloc {
+            out.push_str(INCLUS_DEBUT);
+            out.push(' ');
+            out.push_str(&contexte);
+            out.push('\n');
+        }
         for pattern in patterns.split_whitespace() {
             for path in expand_include(pattern, base) {
                 if deja_inclus.len() >= MAX_INCLUDE_FICHIERS {
@@ -212,6 +259,10 @@ fn resolve_includes_borne(
                     out.push('\n');
                 }
             }
+        }
+        if dans_un_bloc {
+            out.push_str(INCLUS_FIN);
+            out.push('\n');
         }
         out.push_str(RETOUR_DE_CONTEXTE);
         if !contexte.is_empty() {

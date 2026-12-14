@@ -576,7 +576,9 @@ Quand le fichier (`Include` compris) contient un bloc `Match`, une note sous
 la liste des hôtes le dit. Autre écart connu : un `Include` écrit dans un bloc
 `Host` (ou en fin de fichier, donc dans le dernier bloc) est conditionnel chez
 OpenSSH, qui n'applique le fichier inclus qu'aux hôtes de ce bloc ; Avash
-l'applique à tous. Un test compare la lecture d'Avash à celle d'OpenSSH
+l'applique à tous. Quand un tel fichier déclare des hôtes, que `ssh` ne connaît
+donc pas, une note sous la liste le dit et conseille de placer l'`Include` en
+tête du fichier. Un test compare la lecture d'Avash à celle d'OpenSSH
 (`ssh -G`) sur un jeu de configurations, et n'admet que ces écarts, listés
 (`crates/avash/src/tests_lib/tests_ssh_g.rs`).
 

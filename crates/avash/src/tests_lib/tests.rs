@@ -1002,3 +1002,39 @@ fn un_bloc_match_est_repere() {
     // Après un `Include` sous `Match`, la marque de retour n'est pas un bloc.
     assert!(!contient_match("AvashContexte Match\n"));
 }
+
+/// Un `Include` écrit sous un bloc `Host`, dont le fichier déclare des hôtes,
+/// est repéré, même plus profond ; en tête de fichier, sous `Host *`, ou pour
+/// les seuls réglages du bloc, il ne l'est pas.
+#[test]
+fn un_include_sous_un_hote_est_repere() {
+    let dossier =
+        std::env::temp_dir().join(format!("avash-include-hote-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dossier).unwrap();
+    let avec_hote = dossier.join("avec-hote");
+    std::fs::write(&avec_hote, "Host perso\n  HostName perso.example\n").unwrap();
+    let reglages = dossier.join("reglages");
+    std::fs::write(&reglages, "User equipe\nPort 2022\n").unwrap();
+    let relais = dossier.join("relais");
+    std::fs::write(&relais, format!("Include {}\n", avec_hote.display())).unwrap();
+    let repere = |config: &str| contient_include_sous_un_hote(&resolve_includes(config, &dossier));
+    let (a, r, l) = (avec_hote.display(), reglages.display(), relais.display());
+
+    // En fin de fichier, donc dans le dernier bloc : repéré.
+    assert!(repere(&format!(
+        "Host principal\n  HostName p\n\nInclude {a}\n"
+    )));
+    // Dans un bloc, à travers un fichier relais : repéré.
+    assert!(repere(&format!("Host a b\n  Include {l}\n")));
+    // En tête, sous `Host *`, ou pour les seuls réglages du bloc : non.
+    assert!(!repere(&format!(
+        "Include {a}\nHost principal\n  HostName p\n"
+    )));
+    assert!(!repere(&format!("Host *\n  Include {a}\n")));
+    assert!(!repere(&format!("Host principal\n  Include {r}\n")));
+    // Sous `Match`, la note des blocs `Match` le dit déjà.
+    assert!(!repere(&format!("Match all\n  Include {a}\n")));
+    // Un fichier inclus absent n'est pas un hôte déclaré.
+    assert!(!repere("Host x\n  Include /nulle/part/absent\n"));
+    let _ = std::fs::remove_dir_all(&dossier);
+}

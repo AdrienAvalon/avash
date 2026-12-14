@@ -245,7 +245,7 @@ describe("blocs Match de ~/.ssh/config", () => {
     invoke.mockImplementation((cmd: string) => (reponses[cmd] ?? (() => Promise.resolve([])))());
 
   it("une_note_dit_que_les_blocs_match_ne_sont_pas_appliques", async () => {
-    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avec_match: () => Promise.resolve(true) });
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avertissements: () => Promise.resolve({ blocs_match: true, include_sous_un_hote: false }) });
     await loadHosts();
     const notes = list().querySelectorAll(".host-note-match");
     expect(notes).toHaveLength(1);
@@ -254,14 +254,25 @@ describe("blocs Match de ~/.ssh/config", () => {
     expect(notes[0].textContent).toContain("Avash n'en applique pas les directives");
   });
 
+  it("une_note_dit_qu_un_include_sous_un_bloc_host_est_ignore_par_ssh", async () => {
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avertissements: () => Promise.resolve({ blocs_match: false, include_sous_un_hote: true }) });
+    await loadHosts();
+    const notes = list().querySelectorAll(".host-note-include");
+    expect(notes).toHaveLength(1);
+    expect(notes[0].getAttribute("role")).toBe("note");
+    expect(notes[0].textContent).toContain("sous un bloc Host");
+    expect(notes[0].textContent).toContain("Placez l'Include en tête du fichier");
+    expect(list().querySelector(".host-note-match")).toBeNull();
+  });
+
   it("sans_bloc_match_ni_reponse_aucune_note", async () => {
-    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avec_match: () => Promise.resolve(false) });
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avertissements: () => Promise.resolve({ blocs_match: false, include_sous_un_hote: false }) });
     await loadHosts();
-    expect(list().querySelector(".host-note-match")).toBeNull();
+    expect(list().querySelector(".host-note-match, .host-note-include")).toBeNull();
     // Une commande en échec ne fait pas paraître la note.
-    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avec_match: () => Promise.reject(new Error("x")) });
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avertissements: () => Promise.reject(new Error("x")) });
     await loadHosts();
-    expect(list().querySelector(".host-note-match")).toBeNull();
+    expect(list().querySelector(".host-note-match, .host-note-include")).toBeNull();
   });
 });
 

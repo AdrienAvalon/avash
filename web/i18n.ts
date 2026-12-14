@@ -568,6 +568,8 @@ export const FR: Record<string, string> = {
   "config-ssh-illisible": "~/.ssh/config illisible : {e}",
   "hotes-match-ignore":
     "~/.ssh/config contient des blocs Match : Avash n'en applique pas les directives. Un hôte concerné peut être joint avec d'autres réglages qu'avec ssh.",
+  "hotes-include-sous-hote":
+    "~/.ssh/config inclut, sous un bloc Host, un fichier qui déclare des hôtes : ssh n'applique cet Include qu'à l'hôte de ce bloc, et ne connaît donc pas ces hôtes. Placez l'Include en tête du fichier.",
   "rdp-yaml-illisible": "Bureaux enregistrés (rdp.yaml) illisibles : {e}",
   "sante-sondee": "sondé {quand}",
   "palette-fermeture-demander-off": "Ne plus demander avant de fermer un onglet ouvert",
@@ -1404,6 +1406,8 @@ export const EN: Record<string, string> = {
   "config-ssh-illisible": "~/.ssh/config unreadable: {e}",
   "hotes-match-ignore":
     "~/.ssh/config contains Match blocks: Avash does not apply their directives. An affected host may be reached with other settings than with ssh.",
+  "hotes-include-sous-hote":
+    "~/.ssh/config includes, under a Host block, a file that declares hosts: ssh applies that Include only to the host of that block, so it does not know those hosts. Put the Include at the top of the file.",
   "rdp-yaml-illisible": "Saved desktops (rdp.yaml) unreadable: {e}",
   "sante-sondee": "probed {quand}",
   "palette-fermeture-demander-off": "Stop asking before closing an open tab",

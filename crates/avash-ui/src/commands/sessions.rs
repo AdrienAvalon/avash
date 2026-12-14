@@ -357,13 +357,29 @@ pub fn list_hosts() -> Result<Vec<SshHost>, String> {
     parse_ssh_config().map_err(|e| e.to_string())
 }
 
-/// `~/.ssh/config` (`Include` résolus) contient-il un bloc `Match` ? Avash
-/// n'en applique pas les directives : l'interface le signale sous la liste.
-/// Une configuration illisible rend `false` : `list_hosts` dit déjà l'erreur.
+/// Ce que l'interface signale sous la liste des hôtes : les dispositions de
+/// `~/.ssh/config` (`Include` résolus) qu'Avash ne lit pas comme `ssh`.
+#[derive(serde::Serialize, Default, Debug, PartialEq, Eq)]
+pub struct AvertissementsConfig {
+    /// Un bloc `Match`, dont Avash n'applique pas les directives.
+    pub blocs_match: bool,
+    /// Un `Include` écrit sous un bloc `Host` déclare des hôtes, que `ssh`
+    /// ignore et qu'Avash lit.
+    pub include_sous_un_hote: bool,
+}
+
+/// Les avertissements de `~/.ssh/config`. Une configuration illisible n'en
+/// donne aucun : `list_hosts` dit déjà l'erreur.
 #[tauri::command(async)]
 #[must_use]
-pub fn config_ssh_avec_match() -> bool {
-    avash::configuration_resolue().is_ok_and(|c| avash::contient_match(&c))
+pub fn config_ssh_avertissements() -> AvertissementsConfig {
+    avash::configuration_resolue().map_or_else(
+        |_| AvertissementsConfig::default(),
+        |c| AvertissementsConfig {
+            blocs_match: avash::contient_match(&c),
+            include_sous_un_hote: avash::contient_include_sous_un_hote(&c),
+        },
+    )
 }
 
 /// Exécution one-shot (écho de test / commandes rapides).

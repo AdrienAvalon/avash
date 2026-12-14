@@ -14,7 +14,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   de l'onglet le dit ; le reprendre se confirme dans une boîte du système. Le
   changement vaut pour les sessions ouvertes ensuite.
 - Une note sous la liste des hôtes signale que `~/.ssh/config` contient des
-  blocs `Match`, dont Avash n'applique pas les directives.
+  blocs `Match`, dont Avash n'applique pas les directives, ou un `Include`
+  écrit sous un bloc `Host` qui déclare des hôtes que `ssh` ne connaît pas.
 
 ### Modifié
 

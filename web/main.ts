@@ -505,15 +505,19 @@ export function renderHosts() {
       `<p class="sub">${t(pluriel(state.rdpHosts.length) ? "hotes-bureaux-masques" : "hotes-bureau-masque", { n: state.rdpHosts.length })}</p>`;
     list.appendChild(note);
   }
-  // Avash n'applique pas les directives des blocs `Match` : une note sobre le
-  // dit, une fois, sous la liste.
-  if (configAvecMatch && state.hosts.length > 0) {
+  // Ce qu'Avash ne lit pas comme `ssh` : une note sobre par disposition, une
+  // fois, sous la liste.
+  for (const [actif, classe, cle] of [
+    [avertissementsConfig.blocs_match, "host-note-match", "hotes-match-ignore"],
+    [avertissementsConfig.include_sous_un_hote, "host-note-include", "hotes-include-sous-hote"],
+  ] as const) {
+    if (!actif || state.hosts.length === 0) continue;
     const note = document.createElement("div");
-    note.className = "host-empty host-note-match";
+    note.className = `host-empty ${classe}`;
     note.setAttribute("role", "note");
     const p = document.createElement("p");
     p.className = "sub";
-    p.textContent = tTexte("hotes-match-ignore");
+    p.textContent = tTexte(cle);
     note.appendChild(p);
     list.appendChild(note);
   }
@@ -1358,9 +1362,10 @@ function refreshEmptyHint() {
  *  liste vide. */
 let erreurConfigSsh: string | null = null;
 let erreurRdpYaml: string | null = null;
-/** ~/.ssh/config contient un bloc `Match`, dont Avash n'applique pas les
- *  directives : une note le dit sous la liste des hôtes. */
-let configAvecMatch = false;
+/** Ce que ~/.ssh/config contient et qu'Avash ne lit pas comme `ssh` : une
+ *  note le dit sous la liste des hôtes. */
+type AvertissementsConfig = { blocs_match: boolean; include_sous_un_hote: boolean };
+let avertissementsConfig: AvertissementsConfig = { blocs_match: false, include_sous_un_hote: false };
 
 export async function loadHosts() {
   // Les trois lectures, indépendantes, partent ensemble : le premier
@@ -1370,7 +1375,7 @@ export async function loadHosts() {
   // la liste d'avant, et on le dit dans la liste et par une notification (une
   // fois par erreur).
   const avantSsh = erreurConfigSsh, avantRdp = erreurRdpYaml;
-  const [hotes, bureaux, dossiers, avecMatch] = await Promise.all([
+  const [hotes, bureaux, dossiers, avertissements] = await Promise.all([
     invoke<Host[]>("list_hosts").then(
       (h) => { erreurConfigSsh = null; return h; },
       (e) => { erreurConfigSsh = String(e); return state.hosts; },
@@ -1380,14 +1385,17 @@ export async function loadHosts() {
       (e) => { erreurRdpYaml = String(e); return state.rdpHosts; },
     ),
     invoke<string[]>("folders_list").catch(() => [] as string[]),
-    invoke<boolean>("config_ssh_avec_match").catch(() => false),
+    invoke<Partial<AvertissementsConfig> | null>("config_ssh_avertissements").catch(() => null),
   ]);
   if (erreurConfigSsh && erreurConfigSsh !== avantSsh) notifyErreur(tTexte("config-ssh-illisible", { e: erreurConfigSsh }));
   if (erreurRdpYaml && erreurRdpYaml !== avantRdp) notifyErreur(tTexte("rdp-yaml-illisible", { e: erreurRdpYaml }));
   state.hosts = hotes;
   state.rdpHosts = bureaux;
   state.folders = dossiers;
-  configAvecMatch = avecMatch === true;
+  avertissementsConfig = {
+    blocs_match: avertissements?.blocs_match === true,
+    include_sous_un_hote: avertissements?.include_sous_un_hote === true,
+  };
   renderHosts();
   refreshEmptyHint();
 }
