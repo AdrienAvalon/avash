@@ -85,6 +85,18 @@ harnais de l'arbre courant. Les binaires de banc vivent dans
 pas : sous Windows, ils embarquent le serveur WebDriver. Seuils et garde de
 CI : `docs/qualite.md`, « Banc de performance ».
 
+## Violations de la CSP
+
+`csp-violations.mjs`, chargé par `mochaOpts.require`, pose avant chaque
+scénario un écouteur `securitypolicyviolation` dans la page, et fait échouer
+le scénario (dans son `afterEach`) si la politique de sécurité du contenu a
+refusé quoi que ce soit pendant son déroulement : un style en ligne, une
+image, une connexion. Ces refus sont silencieux pour l'utilisateur ; sans ce
+relevé, une régression ne se verrait qu'à l'œil. Seul refus admis : les
+`<style>` que xterm.js insère dans son terminal, dont le texte passe par des
+feuilles construites (`web/styles-xterm.ts`) ; un `<style>` inséré ailleurs
+est relevé à son insertion, même retiré aussitôt.
+
 ## Isolation
 
 `wdio.conf.js` (`onPrepare`) crée un `HOME`/`XDG_CONFIG_HOME` temporaire et y **sème**

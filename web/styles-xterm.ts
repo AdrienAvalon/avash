@@ -2,10 +2,10 @@
 //
 // xterm.js écrit une partie de sa mise en forme dans des éléments <style>
 // qu'il ajoute à la page : la police, la taille et la hauteur des lignes du
-// rendu DOM, les couleurs du thème, la barre de défilement. La CSP déclare bien
-// `style-src 'unsafe-inline'`, mais Tauri y ajoute un nonce à l'exécution, et
-// la norme veut qu'un nonce fasse ignorer `'unsafe-inline'` : chacun de ces
-// éléments est refusé (violation « style-src-elem inline »). Sous Linux, les
+// rendu DOM, les couleurs du thème, la barre de défilement. La CSP n'admet pas
+// les styles en ligne (`style-src 'self'`, auquel Tauri ajoute à l'exécution le
+// nonce du seul <style> de la page) : chacun de ces éléments est refusé
+// (violation « style-src-elem inline »). Sous Linux, les
 // terminaux utilisent le rendu DOM (voir `terminalWebglPermis`) et perdraient
 // leur police à chasse fixe.
 //

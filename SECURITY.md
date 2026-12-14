@@ -45,6 +45,7 @@
   - [Les documents tirés du journal : procédure, compte rendu, audit](#les-documents-tirés-du-journal--procédure-compte-rendu-audit)
 - [Interface, environnement et diagnostic](#interface-environnement-et-diagnostic)
   - [Les traductions échappent leurs valeurs pour le HTML](#les-traductions-échappent-leurs-valeurs-pour-le-html)
+  - [La politique de sécurité du contenu de la page](#la-politique-de-sécurité-du-contenu-de-la-page)
   - [Variables d'environnement de test](#variables-denvironnement-de-test)
   - [Aucune télémétrie](#aucune-télémétrie)
   - [Les traces de diagnostic contiennent le mot de passe](#les-traces-de-diagnostic-contiennent-le-mot-de-passe)
@@ -1843,6 +1844,26 @@ oubli d'échappement ne puisse pas ouvrir d'injection ; les autres puits
 `createContextualFragment`) ne sont pas employés. Garde :
 `scripts/tests/innerhtml-sans-valeur.sh`, qui prouve d'abord qu'elle refuse
 ses échantillons fautifs.
+
+### La politique de sécurité du contenu de la page
+
+La page d'Avash s'exécute sous une politique de sécurité du contenu (CSP,
+`crates/avash-ui/tauri.conf.json`) qui n'admet que ses propres fichiers :
+aucun script en ligne ni évalué (`script-src 'self'`), aucun style en ligne
+(`style-src 'self'`, auquel Tauri ajoute à l'exécution le nonce du seul
+élément `<style>` de la page), aucun cadre, aucun objet, aucun formulaire
+envoyé ailleurs, et pour seules connexions la page et le WebSocket local du
+processus RDP (`ws://127.0.0.1`). La page ne porte aucun attribut `style` ;
+les éléments `<style>` que xterm.js crée passent par des feuilles construites
+(`web/styles-xterm.ts`), que la CSP ne régit pas, et seul le CSS qu'il génère
+à partir des options d'Avash y entre. Gardes :
+`scripts/tests/csp-directives-fermees.sh` (directives, aucun style en ligne,
+avec ses contrôles négatifs) ; la suite bout en bout relève chaque violation
+de la CSP et fait échouer le scénario qui l'a provoquée
+(`e2e/csp-violations.mjs`). Seul refus admis : les `<style>` de xterm.js dans
+son terminal, que la CSP bloque comme les autres et dont le texte passe par
+les feuilles construites ; tout `<style>` inséré ailleurs fait échouer le
+scénario.
 
 ### Variables d'environnement de test
 

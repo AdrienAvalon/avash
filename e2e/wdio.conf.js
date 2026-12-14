@@ -458,7 +458,9 @@ export const config = {
   hostname: "127.0.0.1",
   port: EMBARQUE ? PORT_EMBARQUE : 4444,
   path: "/",
-  mochaOpts: { ui: "bdd", timeout: 60000 },
+  // csp-violations.mjs : chaque scénario échoue s'il provoque une violation
+  // de la politique de sécurité du contenu (refus silencieux sinon).
+  mochaOpts: { ui: "bdd", timeout: 60000, require: ["./csp-violations.mjs"] },
   // Le défaut de WebdriverIO (3 s) est court pour une application native qui
   // démarre sur une machine occupée ; il vaut pour toute attente sans échéance.
   waitforTimeout: 10000,

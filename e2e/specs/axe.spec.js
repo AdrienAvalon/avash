@@ -27,15 +27,15 @@ function rapport(violations) {
 }
 
 async function figerLesAnimations() {
+  // Une feuille construite, et non un <style> : la CSP de la page refuse les
+  // styles en ligne (style-src sans 'unsafe-inline'), le CSSOM n'y est pas
+  // soumis.
   await browser.execute(() => {
-    let s = document.getElementById("axe-fige");
-    if (!s) {
-      s = document.createElement("style");
-      s.id = "axe-fige";
-      s.textContent =
-        "*,*::before,*::after{transition:none!important;animation:none!important}";
-      document.head.appendChild(s);
-    }
+    if (window.__axeFige) return;
+    const feuille = new CSSStyleSheet();
+    feuille.replaceSync("*,*::before,*::after{transition:none!important;animation:none!important}");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, feuille];
+    window.__axeFige = true;
   });
 }
 

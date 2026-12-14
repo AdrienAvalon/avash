@@ -1024,6 +1024,13 @@
       background: var(--bg); border: 1px solid var(--border-soft);
     }
 
+    /* Aucun attribut `style` dans la page : la CSP n'admet pas les styles en
+       ligne (`style-src` sans 'unsafe-inline'). */
+    .proto-switch { margin-bottom: 2px; }
+
+    /* Les symboles SVG partagés : hors du flux, sans place dans la page. */
+    .sprite { position: absolute; }
+
     .auth-switch .radio {
       flex: 1; flex-direction: row; align-items: center; justify-content: center; gap: 6px;
       padding: 6px 8px; border-radius: 7px; cursor: pointer; color: var(--text-dim);
@@ -1380,7 +1387,7 @@
        prend la couleur du texte et le curseur celle de l'accent, donc la marque
        suit le thème. Même dessin que icons/logo.svg (jeu d'icônes régénéré par
        scripts/icones.sh). -->
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <svg class="sprite" width="0" height="0" aria-hidden="true">
     <symbol id="avash-mark" viewBox="0 0 48 48">
       <polyline points="11,37 24,10 37,37" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
       <rect x="20.5" y="27" width="7" height="6" rx="1.5" fill="var(--accent)"/>
@@ -1574,7 +1581,7 @@
         <h2 id="manual-modal-title" data-i18n="connexion-directe">Connexion directe</h2>
         <p class="modal-hint" data-i18n="sans-passer-par">Sans passer par <code>~/.ssh/config</code>.</p>
 
-        <div class="auth-switch" style="margin-bottom:2px">
+        <div class="auth-switch proto-switch">
           <label class="radio" data-i18n="ssh"><input type="radio" name="proto" value="ssh" checked /> SSH</label>
           <label class="radio" data-i18n="rdp"><input type="radio" name="proto" value="rdp" /> RDP <code data-i18n="bureau-rdp">bureau</code></label>
           <label class="radio" data-i18n="vnc"><input type="radio" name="proto" value="vnc" /> VNC</label>
