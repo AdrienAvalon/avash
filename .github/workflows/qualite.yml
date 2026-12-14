@@ -73,7 +73,7 @@ jobs:
             rdp-sidecar
             test-rdp-server
             test-vnc-server
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-llvm-cov@0.9.1
       - name: tauri-driver
@@ -198,7 +198,7 @@ jobs:
           workspaces: |
             .
             rdp-sidecar
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-mutants@27.1.0
       # --in-place : le mode copie emporte le dossier target entier à chaque
