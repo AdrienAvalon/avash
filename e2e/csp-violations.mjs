@@ -32,8 +32,12 @@ function poser() {
         for (const n of lot.addedNodes) {
           if (!(n instanceof Element)) continue;
           const styles = n instanceof HTMLStyleElement ? [n] : [...n.getElementsByTagName("style")];
+          // Le parent de l'insertion (`lot.target`) plutôt que la place
+          // actuelle : xterm.js retire parfois ses <style> aussitôt posés (il
+          // change de rendu), et l'élément est déjà détaché ici.
+          const dansUnTerminal = lot.target instanceof Element && lot.target.closest(".xterm");
           for (const s of styles) {
-            if (!s.closest(".xterm")) window.__avashViolationsCsp.push(`<style> inséré hors d'un terminal : ${decrire(s)} sous ${s.parentElement ? decrire(s.parentElement) : "rien"}`);
+            if (!dansUnTerminal && !s.closest(".xterm")) window.__avashViolationsCsp.push(`<style> inséré hors d'un terminal : ${decrire(s)} sous ${lot.target instanceof Element ? decrire(lot.target) : "document"}`);
           }
         }
       }
