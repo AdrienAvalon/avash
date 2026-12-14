@@ -83,7 +83,7 @@ statique, audit des dépendances, fuzzing, mutation).
   jokers, sources hors registre), `npm audit` sur les deux arbres Node,
   Dependabot ; toute exception est justifiée dans `.cargo/audit.toml` ou
   `deny.toml`.
-- **Analyses du dépôt** : CodeQL (Rust, TypeScript), gitleaks sur tout
+- **Analyses du dépôt** : CodeQL et Semgrep (Rust, TypeScript), gitleaks sur tout
   l'historique, Scorecard de l'OpenSSF, chaque semaine et à chaque poussée.
 - **Chaîne de publication** : binaires construits à froid, artefacts de mise
   à jour signés, attestation de provenance Sigstore et SBOM SPDX attesté.

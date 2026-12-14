@@ -256,7 +256,7 @@ export function escapeHtml(s: string): string {
  *
  * Un alias de `~/.ssh/config` ou un nom de bureau portant un contrôle de
  * direction (U+202A à U+202E, U+2066 à U+2069) réordonnerait l'affichage :
- * « prod‮bd » se lirait « proddb ». Les marques de
+ * « prod[U+202E]bd » se lirait « proddb ». Les marques de
  * direction (U+200E, U+200F, U+061C) partent avec, et les caractères de
  * contrôle comme pour un message écrit dans le terminal.
  */

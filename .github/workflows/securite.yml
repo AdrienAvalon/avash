@@ -6,9 +6,11 @@ name: Security
 # shields.io du même état est exclu : il interroge une API à l'affichage
 # (scripts/tests/readme-badges-statiques.sh).
 #
-# Trois regards extérieurs, indépendants de nos propres vérifications :
+# Des regards extérieurs, indépendants de nos propres vérifications :
 # - CodeQL lit le code (Rust, TypeScript) à la recherche des motifs connus de
 #   vulnérabilité, et publie ses constats dans l'onglet Security du dépôt ;
+# - Semgrep le relit avec ses propres règles (Rust, TypeScript, workflows) :
+#   un second analyseur, d'un autre éditeur, qui échoue au moindre constat ;
 # - gitleaks fouille tout l'historique à la recherche de secrets, un jeton
 #   collé dans un fichier ne doit jamais atteindre le dépôt ;
 # - Scorecard de l'OpenSSF note la posture du dépôt (revues, épinglage,
@@ -88,6 +90,24 @@ jobs:
           # l'allowlist de .gitleaks.toml au jeton de test de
           # rdp-sidecar/src/acces_local.rs.
           GITLEAKS_VERSION: "8.30.1"
+
+  semgrep:
+    name: Analyse statique (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # L'image officielle, épinglée par son empreinte : un seul artefact
+    # vérifiable, au lieu des dizaines de paquets Python d'une installation.
+    container:
+      image: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 # 1.189.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # Le dépôt est monté dans le conteneur sous un autre propriétaire : git,
+      # que Semgrep interroge pour lister les fichiers, le refuserait.
+      - name: Semgrep
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          scripts/semgrep.sh
 
   scorecard:
     name: OpenSSF Scorecard

@@ -76,7 +76,7 @@ une session ouverte.
 ## 5. Vérification continue
 
 Chaque pull request passe par la porte `./check.sh` et la CI : Clippy au
-niveau pédant, CodeQL (Rust et TypeScript), fuzzing des parseurs, suites bout
+niveau pédant, CodeQL et Semgrep (Rust et TypeScript), fuzzing des parseurs, suites bout
 en bout sur Linux, Windows et macOS, serveurs de conformité, recherche de
 secrets. Le détail est dans [docs/qualite.md](qualite.md).
 

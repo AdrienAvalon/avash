@@ -153,12 +153,14 @@ fn hachage_sale(
     alea_client: &[u8; TAILLE_ALEA],
     alea_serveur: &[u8; TAILLE_ALEA],
 ) -> [u8; 16] {
+    // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- imposé par le protocole (MS-RDPBCGR §5.3.5)
     let sha = Sha1::new()
         .chain_update(etiquette)
         .chain_update(secret)
         .chain_update(alea_client)
         .chain_update(alea_serveur)
         .finalize();
+    // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- imposé par le protocole (MS-RDPBCGR §5.3.5)
     Md5::new()
         .chain_update(secret)
         .chain_update(sha)
@@ -204,6 +206,7 @@ pub fn deriver_cles(alea_client: &[u8; TAILLE_ALEA], alea_serveur: &[u8; TAILLE_
     ));
     // FinalHash(K) = MD5(K + ClientRandom + ServerRandom)
     let finale = |k: &[u8]| -> [u8; 16] {
+        // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- imposé par le protocole (MS-RDPBCGR §5.3.5)
         Md5::new()
             .chain_update(k)
             .chain_update(alea_client)
@@ -230,6 +233,7 @@ pub fn signer(cle_mac: &[u8; 16], donnees: &[u8], compteur: Option<u32>) -> [u8;
     // (65 535 octets), la saturation n'est là que pour rendre la fonction
     // totale.
     let longueur = u32::try_from(donnees.len()).unwrap_or(u32::MAX);
+    // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- imposé par le protocole (MS-RDPBCGR §5.3.5)
     let mut sha = Sha1::new()
         .chain_update(cle_mac)
         .chain_update(PAD1)
@@ -238,6 +242,7 @@ pub fn signer(cle_mac: &[u8; 16], donnees: &[u8], compteur: Option<u32>) -> [u8;
     if let Some(c) = compteur {
         sha.update(c.to_le_bytes());
     }
+    // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- imposé par le protocole (MS-RDPBCGR §5.3.5)
     let md5 = Md5::new()
         .chain_update(cle_mac)
         .chain_update(PAD2)
@@ -257,11 +262,13 @@ fn egales(a: &[u8], b: &[u8]) -> bool {
 /// `courante` celle qui vient de servir 4096 fois.
 #[must_use]
 pub fn renouveler_cle(initiale: &[u8; 16], courante: &[u8; 16]) -> [u8; 16] {
+    // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- imposé par le protocole (MS-RDPBCGR §5.3.5)
     let sha = Sha1::new()
         .chain_update(initiale)
         .chain_update(PAD1)
         .chain_update(courante)
         .finalize();
+    // nosemgrep: rust.lang.security.insecure-hashes.insecure-hashes -- imposé par le protocole (MS-RDPBCGR §5.3.5)
     let mut cle: [u8; 16] = Md5::new()
         .chain_update(initiale)
         .chain_update(PAD2)

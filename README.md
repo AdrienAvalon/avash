@@ -208,7 +208,7 @@ Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,
-gitleaks, l'[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), vingt-trois cibles cargo-fuzz et des serveurs
+Semgrep, gitleaks, l'[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), vingt-trois cibles cargo-fuzz et des serveurs
 xrdp en conteneurs. Le détail : [docs/qualite.md](docs/qualite.md).
 
 ## Contribuer

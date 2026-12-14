@@ -207,8 +207,10 @@ Il se contourne ponctuellement avec `git commit --no-verify`.
 
 ### Regards extérieurs, couverture et mutations
 
-Trois regards extérieurs tournent sur GitHub, hors de `check.sh` : **CodeQL**
-(Rust et TypeScript, constats dans l'onglet Security), **gitleaks** sur tout
+Quatre regards extérieurs tournent sur GitHub, hors de `check.sh` : **CodeQL**
+(Rust et TypeScript, constats dans l'onglet Security), **Semgrep**
+(`scripts/semgrep.sh`, qui échoue au moindre constat ; un faux positif se
+justifie sur place par `nosemgrep: <règle> -- <raison>`), **gitleaks** sur tout
 l'historique, et le **Scorecard** de l'OpenSSF sur la posture du dépôt ;
 **Dependabot** propose les mises à jour des quatre arbres de dépendances et des
 actions. `cargo machete` (dépendances déclarées mais jamais utilisées) sert à

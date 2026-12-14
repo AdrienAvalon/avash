@@ -210,7 +210,7 @@ Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 
 On top of that: strict `clippy`, ESLint, `cargo audit`, `cargo deny`, CodeQL,
-gitleaks, the [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), twenty-three cargo-fuzz targets and xrdp
+Semgrep, gitleaks, the [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), twenty-three cargo-fuzz targets and xrdp
 servers in containers. Details: [docs/qualite.md](docs/qualite.md) (in French).
 
 ## Contributing

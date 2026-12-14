@@ -148,7 +148,7 @@ export function detailTransfert(x: Transfert): string {
 
 /** Un nom distant tel qu'on peut le montrer. Le nom vient du serveur : un
  *  caractère de contrôle y devient visible (`\x0A`), et une marque de sens
- *  d'écriture (U+202E…) est retirée, pour que `facture‮fdp.exe` ne se lise
+ *  d'écriture (U+202E…) est retirée, pour que `facture[U+202E]fdp.exe` ne se lise
  *  pas `factureexe.pdf` et qu'un saut de ligne ne découpe pas une boîte de
  *  confirmation. Pour l'affichage seulement : le nom envoyé au cœur reste le
  *  vrai. */

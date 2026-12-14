@@ -127,6 +127,7 @@ async function lancerAppEmbarquee(specs) {
   while (Date.now() < echeance) {
     if (sortie) throw new Error(`l'application s'est arrêtée avant d'être pilotable (code ${sortie.code}, signal ${sortie.signal})`);
     try {
+      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- pilote local, boucle locale seulement
       const r = await fetch(`http://127.0.0.1:${PORT_EMBARQUE}/status`, { signal: AbortSignal.timeout(2000) });
       if (r.ok && (await r.json()).value?.ready) return app;
     } catch { /* pas encore à l'écoute */ }
@@ -375,6 +376,7 @@ function lancerTauriDriver(env = ENV_APP) {
 
 async function pilotePret() {
   try {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- pilote local, boucle locale seulement
     const r = await fetch("http://127.0.0.1:4444/status", { signal: AbortSignal.timeout(3000) });
     return r.ok;
   } catch {

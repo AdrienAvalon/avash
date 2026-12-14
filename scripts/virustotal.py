@@ -51,6 +51,7 @@ def requete(cle, methode, url, corps=None, type_contenu=None):
     if type_contenu:
         r.add_header("content-type", type_contenu)
     try:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- adresses https fixes de l'API, construites ici
         with urllib.request.urlopen(r, timeout=600) as rep:
             return rep.status, json.load(rep)
     except urllib.error.HTTPError as e:

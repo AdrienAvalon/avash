@@ -1,0 +1,12 @@
+# Ce que Semgrep ne lit pas (scripts/semgrep.sh).
+# Produits de compilation et dépendances.
+target/
+node_modules/
+dist/
+# Copies portées de bibliothèques tierces : suivies contre leur amont.
+rdp-sidecar/vendor/
+# Moteur tiers embarqué tel quel.
+web/doom/
+# Les tests du front portent exprès des caractères de direction et des
+# adresses de boucle locale : ce sont leurs cas d'essai.
+*.test.ts
