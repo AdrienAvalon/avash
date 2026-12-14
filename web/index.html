@@ -1674,7 +1674,7 @@
       <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="journal-modal-title">
         <h2 id="journal-modal-title" data-i18n="journal-commandes">Journal des commandes</h2>
         <div class="modal-corps">
-          <p class="modal-hint" data-i18n="journal-hint">Les commandes passées dans les sessions SSH, lues dans les journaux de session (actifs par défaut) et dans les fichiers du journal des commandes en clair. Ce qui ne s'affiche pas (un mot de passe tapé à une invite) n'est jamais montré, ni une commande qui touche un secret ; les secrets écrits dans une commande sont masqués.</p>
+          <p class="modal-hint" data-i18n="journal-hint">Les commandes passées dans les sessions SSH, lues dans les journaux de session (à activer dans les Paramètres) et dans les fichiers du journal des commandes en clair. Ce qui ne s'affiche pas (un mot de passe tapé à une invite) n'est jamais montré, ni une commande qui touche un secret ; les secrets écrits dans une commande sont masqués.</p>
           <div class="journal-etat-ligne" id="journal-etat-ligne">
             <span id="journal-etat" aria-live="polite"></span>
             <button type="button" class="btn-ghost" id="journal-bascule"></button>
@@ -1766,8 +1766,8 @@
 
           <fieldset class="param-section" id="param-jsess">
             <legend data-i18n="jsess-titre">Journal des sessions</legend>
-            <p class="field-hint" data-i18n="jsess-aide">Chaque session SSH et série est enregistrée sur cet ordinateur, chiffrée, sauf si vous coupez l'enregistrement ici, ou pour un hôte depuis son menu. Un changement vaut pour les sessions ouvertes ensuite.</p>
-            <label class="check"><input type="checkbox" id="param-jsess-actif" checked /><span data-i18n="jsess-actif">Enregistrer les sessions SSH et série</span></label>
+            <p class="field-hint" data-i18n="jsess-aide">Coupé tant que vous ne l'activez pas ici. Activé, chaque session SSH et série est enregistrée sur cet ordinateur, chiffrée ; un hôte s'en exclut depuis son menu. Un changement vaut pour les sessions ouvertes ensuite.</p>
+            <label class="check"><input type="checkbox" id="param-jsess-actif" /><span data-i18n="jsess-actif">Enregistrer les sessions SSH et série</span></label>
             <p class="jsess-ligne" id="param-jsess-exclus" hidden></p>
             <label><span data-i18n="journal-duree">Conserver</span>
               <select id="param-jsess-retention">

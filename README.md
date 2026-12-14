@@ -176,9 +176,10 @@ suffisent ; les étapes sont dans [CONTRIBUTING.md](CONTRIBUTING.md).
 - Mots de passe dans le trousseau du système ; clés d'hôte vérifiées en SSH,
   RDP et VNC avant le moindre identifiant.
 - Connexions héritées (RC4, TLS ancien, sans NLA) seulement sur accord exprès.
-- Journal des sessions actif par défaut et chiffré au repos ; il garde les
-  frappes, mots de passe tapés compris, et se coupe pour tous ou pour un hôte
-  ([détail](SECURITY.md#le-journal-des-sessions--actif-par-défaut-chiffré-et-ce-quil-garde)).
+- Journal des sessions coupé par défaut ; activé, il est chiffré au repos,
+  garde les frappes, mots de passe tapés compris, 30 jours par défaut, et se
+  coupe pour un hôte
+  ([détail](SECURITY.md#le-journal-des-sessions--coupé-par-défaut-chiffré-et-ce-quil-garde)).
 - Une procédure générée n'inclut les mots de passe en clair que si l'on coche
   l'option, pour qu'elle se rejoue telle quelle ; ce choix se confirme à
   chaque génération.

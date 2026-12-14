@@ -7,6 +7,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Modifié
+
+- Le journal des sessions est coupé par défaut : une installation neuve
+  n'enregistre rien tant qu'on ne l'a pas activé dans les Paramètres, et la
+  conservation par défaut passe d'un an à 30 jours. Un journal qui porte déjà
+  des sessions garde l'enregistrement actif et sa conservation d'un an.
+
 ## [0.23.0] - 2026-12-14
 
 ### Ajouté

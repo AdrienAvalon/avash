@@ -70,7 +70,7 @@
           </article>
           <article class="carte">
             <h3>Traceable</h3>
-            <p>Every SSH and serial session is logged, encrypted, and can produce its procedure or report, without sending anything off your computer.</p>
+            <p>If you turn it on, every SSH and serial session is logged, encrypted, and can produce its procedure or report, without sending anything off your computer.</p>
           </article>
           <article class="carte">
             <h3>Open</h3>
@@ -107,7 +107,7 @@
         <div class="deux">
           <ul class="liste">
             <li><strong>Passwords in the system keyring</strong>, never in clear text on disk (except in a generated procedure, below) nor handed to the interface: the Rust core reads them when connecting, and the RDP password goes to the RDP process through standard input, invisible in the process list.</li>
-            <li><strong>Generated procedure</strong>: it includes passwords in clear text by default, so it can be replayed as is; the option can be unchecked and is confirmed at each generation. The session log keeps keystrokes, encrypted at rest.</li>
+            <li><strong>Generated procedure</strong>: it includes passwords in clear text only if you check the option, confirmed at each generation. The session log, off by default, keeps keystrokes once turned on, encrypted at rest.</li>
             <li><strong>Host keys verified</strong> (TOFU), connection refused when the key changes, including when only the algorithm differs. Same rule for the RDP server, before CredSSP sends any credential.</li>
             <li><strong>Clipboard shared</strong> with a remote desktop only if you want it, revocable at any time.</li>
             <li><strong>Nothing unbounded from the network</strong>: resolution, surfaces, images, command output, clipboard, all capped. The parsers run under cargo-fuzz.</li>

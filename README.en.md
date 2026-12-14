@@ -177,10 +177,10 @@ steps are in [CONTRIBUTING.md](CONTRIBUTING.md) (in French).
 - Passwords in the system keyring; host keys verified over SSH, RDP and VNC
   before any credential.
 - Legacy connections (RC4, old TLS, no NLA) only with your explicit consent.
-- The session log is on by default and encrypted at rest; it keeps
-  keystrokes, typed passwords included, and can be turned off for all
-  sessions or for a host
-  ([details](SECURITY.md#le-journal-des-sessions--actif-par-défaut-chiffré-et-ce-quil-garde), in French).
+- The session log is off by default; once turned on, it is encrypted at
+  rest, keeps keystrokes, typed passwords included, for 30 days by default,
+  and can be turned off for a host
+  ([details](SECURITY.md#le-journal-des-sessions--coupé-par-défaut-chiffré-et-ce-quil-garde), in French).
 - A generated procedure includes passwords in clear text only when the option
   is checked, so it can be replayed as is; that choice is confirmed at each
   generation.

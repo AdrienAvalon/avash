@@ -2,9 +2,16 @@
 //! donc côté natif, dans `journal.yaml` à la racine du journal, et non dans le
 //! `localStorage` du front, que n'importe quel script de la page réécrit.
 //!
-//! La durée de conservation y vit : 1 an par défaut, de 30 jours à 10 ans.
-//! L'interrupteur aussi : l'enregistrement, actif par défaut, se coupe pour
-//! toutes les sessions ou pour certains hôtes (par alias). Une clé inconnue
+//! La durée de conservation y vit : 30 jours par défaut, jusqu'à 10 ans.
+//! L'interrupteur aussi : l'enregistrement, coupé par défaut, s'active pour
+//! toutes les sessions et se coupe pour certains hôtes (par alias).
+//!
+//! Un journal d'avant ces défauts garde les siens (enregistrement actif, un
+//! an) : changer de version ne doit ni couper un enregistrement sur lequel
+//! l'utilisateur compte, ni purger onze mois de sessions. On le reconnaît à
+//! un `journal.yaml` où une clé manque (depuis, les deux sont toujours
+//! écrites), ou, sans fichier, à des sessions déjà sur le disque ;
+//! [`figer_l_existant`] l'écrit alors une fois pour toutes. Une clé inconnue
 //! (écrite à la main, ou laissée par une version qui portait un autre
 //! réglage) est ignorée à la lecture, puis disparaît à la prochaine écriture :
 //! elle ne doit jamais rendre le fichier illisible.
@@ -16,11 +23,13 @@ use std::path::Path;
 
 /// Le fichier des réglages, à la racine du journal.
 pub const FICHIER_REGLAGES: &str = "journal.yaml";
-/// Conservation par défaut : un an.
-pub const RETENTION_DEFAUT: u32 = 365;
 /// Conservation minimale : en deçà, une séance du mois passé ne se
 /// documenterait déjà plus.
 pub const RETENTION_MIN: u32 = 30;
+/// Conservation par défaut : 30 jours.
+pub const RETENTION_DEFAUT: u32 = RETENTION_MIN;
+/// Conservation d'un journal d'avant ce défaut : un an.
+pub const RETENTION_D_AVANT: u32 = 365;
 /// Conservation maximale : dix ans.
 pub const RETENTION_MAX: u32 = 3650;
 /// Au plus autant d'hôtes non enregistrés : un fichier gonflé à la main ne
@@ -45,8 +54,30 @@ impl Default for Reglages {
     fn default() -> Self {
         Self {
             retention_jours: RETENTION_DEFAUT,
+            enregistrer: false,
+            hotes_non_enregistres: BTreeSet::new(),
+        }
+    }
+}
+
+impl Reglages {
+    /// Les défauts d'un journal d'avant : enregistrement actif, un an.
+    #[must_use]
+    pub fn d_avant() -> Self {
+        Self {
+            retention_jours: RETENTION_D_AVANT,
             enregistrer: true,
             hotes_non_enregistres: BTreeSet::new(),
+        }
+    }
+
+    /// Les défauts quand `journal.yaml` ne dit rien : ceux d'avant si des
+    /// sessions sont déjà sur le disque, ceux d'aujourd'hui sinon.
+    fn sans_fichier(dir: &Path) -> Self {
+        if super::index::nombre_de_sessions(dir) > 0 {
+            Self::d_avant()
+        } else {
+            Self::default()
         }
     }
 }
@@ -114,30 +145,59 @@ fn borner(jours: i64) -> u32 {
 }
 
 /// Lit les réglages de `dir` (la racine du journal). Absents ou illisibles,
-/// ce sont les réglages par défaut : la purge ne doit jamais tomber à zéro
-/// jour parce que le fichier est abîmé.
+/// ce sont les réglages par défaut, ceux d'avant si le journal porte déjà des
+/// sessions : la purge ne doit jamais se raccourcir parce que le fichier
+/// manque ou est abîmé.
 #[must_use]
 pub fn lire(dir: &Path) -> Reglages {
+    lire_et_dire(dir).0
+}
+
+/// [`lire`], et si `journal.yaml` dit lui-même tout ce qui a un défaut
+/// (rien à figer alors).
+fn lire_et_dire(dir: &Path) -> (Reglages, bool) {
     let chemin = dir.join(FICHIER_REGLAGES);
     let texte = match std::fs::read_to_string(&chemin) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Reglages::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (Reglages::sans_fichier(dir), false);
+        }
         Err(e) => {
             tracing::warn!("journal : {} illisible : {e}", chemin.display());
-            return Reglages::default();
+            return (Reglages::sans_fichier(dir), false);
         }
     };
     match serde_saphyr::from_str::<Fichier>(&texte) {
-        Ok(f) => Reglages {
-            retention_jours: f.retention_days.map_or(RETENTION_DEFAUT, borner),
-            enregistrer: f.record_sessions.unwrap_or(true),
-            hotes_non_enregistres: hotes_lus(f.unrecorded_hosts),
-        },
+        // Une clé qui manque : le fichier vient d'une version d'avant, qui
+        // enregistrait par défaut et gardait un an.
+        Ok(f) => (
+            Reglages {
+                retention_jours: f.retention_days.map_or(RETENTION_D_AVANT, borner),
+                enregistrer: f.record_sessions.unwrap_or(true),
+                hotes_non_enregistres: hotes_lus(f.unrecorded_hosts),
+            },
+            f.retention_days.is_some() && f.record_sessions.is_some(),
+        ),
         Err(e) => {
             tracing::warn!("journal : {} illisible : {e}", chemin.display());
-            Reglages::default()
+            (Reglages::sans_fichier(dir), false)
         }
     }
+}
+
+/// Écrit dans `journal.yaml` les défauts d'avant d'un journal qui en dépend
+/// encore (voir l'en-tête), pour qu'ils ne changent plus : sans cela, la
+/// dernière session purgée couperait l'enregistrement. Un journal neuf n'est
+/// pas touché. À appeler au lancement.
+///
+/// # Errors
+/// L'écriture refusée ; les réglages lus restent alors ceux d'avant.
+pub fn figer_l_existant(dir: &Path) -> Result<()> {
+    let (r, complet) = lire_et_dire(dir);
+    if complet || r == Reglages::default() {
+        return Ok(());
+    }
+    ecrire(dir, &r)
 }
 
 /// Écrit les réglages dans `dir`, atomiquement et en 0600 ; une rétention

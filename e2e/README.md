@@ -200,7 +200,9 @@ retentée à chaque remise à zéro. Garde :
 | `visuel.spec.js`      | **régression visuelle** : accueil sur les deux thèmes, palette, modale, contre `visuel/reference` (`VISUEL=1`, Linux) |
 | `hote-local.spec.js` | **hôte local de la connexion directe** : un onglet de terminal sans aucune connexion, qui rend des images, suit le clavier et se ferme comme un autre |
 
-Chaque fichier de tests repart de l'état semé (`beforeSession` remet le bac à sable à zéro).
+Chaque fichier de tests repart de l'état semé (`beforeSession` remet le bac à sable à zéro). Le
+journal des sessions, coupé par défaut, y est activé (`journal.yaml` semé) :
+plusieurs scénarios lisent des sessions enregistrées.
 Serveurs locaux : chaque spec RDP démarre son propre serveur de test (aucun couplage) ;
 un **sshd non-root** (port 2223, clé) est monté dans `onPrepare` pour `ssh.spec`.
 

@@ -196,7 +196,7 @@ async fn une_session_ssh_ecrit_meta_out_in_resize_et_end() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
@@ -276,7 +276,7 @@ async fn une_frappe_injectee_marquee_secret_produit_un_evenement_secret_injected
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
     attendre_sortie(&sorties, 1, "PTY(").await;
@@ -310,7 +310,7 @@ async fn une_saisie_sans_echo_produit_un_evenement_secret_no_echo() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
     attendre_sortie(&sorties, 1, "PTY(").await;
@@ -349,7 +349,7 @@ async fn les_plages_relues_sont_celles_du_journal_vivant() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
     attendre_sortie(&sorties, 1, "PTY(").await;
@@ -426,7 +426,7 @@ async fn un_journal_impossible_a_creer_n_empeche_pas_la_session() {
     std::fs::create_dir_all(&dir).unwrap();
     let annee = &journal::ts_iso(std::time::SystemTime::now())[0..4];
     std::fs::write(dir.join(annee), b"pas un repertoire").unwrap();
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
@@ -453,7 +453,7 @@ async fn la_fermeture_de_l_onglet_clot_le_journal_et_l_index() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
     attendre_sortie(&sorties, 1, "PTY(").await;
@@ -509,7 +509,7 @@ async fn une_console_serie_est_journalisee() {
     use std::io::{Read as _, Write as _};
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let sorties = ecouter(&app, "pty-output");
     let (mut maitre, esclave) = pty();
     serie_open(
@@ -602,7 +602,7 @@ async fn le_disque_plein_en_cours_de_session_ne_coupe_pas_la_session() {
     let g = with_ssh_config("");
     let dir = racine(&g);
     let disque = DisqueSimule::default();
-    let journal = JournalSessions::nouveau(Some(dir.clone()));
+    let journal = JournalSessions::enregistrant(dir.clone());
     let d = disque.clone();
     journal.injecter_sortie(Box::new(move || Box::new(d.clone())));
     let app = demarrer(journal);
@@ -679,7 +679,7 @@ async fn une_seconde_instance_n_enregistre_pas_et_le_dit() {
     // que l'initialisation (réessai du verrou compris) dépasse sur un
     // exécuteur lent.
     let app =
-        demarrer(JournalSessions::nouveau(Some(dir.clone())).avec_attente(Duration::from_secs(60)));
+        demarrer(JournalSessions::enregistrant(dir.clone()).avec_attente(Duration::from_secs(60)));
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
@@ -707,7 +707,7 @@ async fn un_journal_vivant_est_scelle_periodiquement() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()).avec_periodes(
         Duration::from_millis(20),
         Duration::from_secs(3600),
         Duration::from_secs(3600),
@@ -745,7 +745,7 @@ async fn une_session_inactive_n_est_pas_rescellee() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()).avec_periodes(
         Duration::from_millis(20),
         Duration::from_secs(3600),
         Duration::from_secs(3600),
@@ -782,7 +782,7 @@ async fn l_arret_de_l_application_clot_les_journaux_et_l_index() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
@@ -977,7 +977,7 @@ async fn des_cles_qui_ne_viennent_pas_n_empechent_pas_la_session() {
     let g = with_ssh_config("");
     let dir = racine(&g);
     let app = app_de_test_avec(
-        JournalSessions::nouveau(Some(dir.clone())).avec_attente(Duration::from_millis(200)),
+        JournalSessions::enregistrant(dir.clone()).avec_attente(Duration::from_millis(200)),
     );
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
@@ -1035,7 +1035,7 @@ async fn une_creation_de_fichier_trop_lente_n_empeche_pas_la_session() {
     let dir = racine(&g);
     let disque = DisqueLent::default();
     disque.lent.store(true, std::sync::atomic::Ordering::SeqCst);
-    let journal = JournalSessions::nouveau(Some(dir.clone()))
+    let journal = JournalSessions::enregistrant(dir.clone())
         .avec_attente_creation(Duration::from_millis(100));
     let d = disque.clone();
     journal.injecter_sortie(Box::new(move || Box::new(d.clone())));
@@ -1219,7 +1219,7 @@ async fn un_index_indisponible_laisse_enregistrer_hors_index() {
     let g = with_ssh_config("");
     let dir = racine(&g);
     std::fs::create_dir_all(dir.join(index::FICHIER_VERROU)).unwrap();
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
@@ -1271,13 +1271,17 @@ async fn sans_trousseau(index_existant: bool) {
             .fermer()
             .unwrap();
     }
+    // L'enregistrement est activé avant l'instantané : ce réglage est la
+    // seule chose que ce lancement pose dans le journal persistant.
+    std::fs::create_dir_all(&dir).unwrap();
+    avash::journal::reglages::ecrire(&dir, &avash::journal::reglages::Reglages::d_avant()).unwrap();
     let avant = if dir.exists() {
         instantane(&dir)
     } else {
         Vec::new()
     };
     super::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let etats = ecouter(&app, "journal-etat");
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
@@ -1336,7 +1340,7 @@ async fn ephemeres_d_un_lancement_passe(trousseau_en_panne: bool) {
     if trousseau_en_panne {
         super::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
     }
-    let app = demarrer(JournalSessions::nouveau(Some(dir)));
+    let app = demarrer(JournalSessions::enregistrant(dir));
     app.state::<JournalSessions>().attendre_le_calme().await;
     assert!(!vieux.exists(), "le fichier d'un lancement passé reste");
     assert!(recent.exists(), "un fichier récent a été retiré");
@@ -1366,7 +1370,7 @@ async fn la_purge_periodique_retire_les_sessions_echues() {
     let avance = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let a = avance.clone();
     let app = demarrer(
-        JournalSessions::nouveau(Some(dir.clone()))
+        JournalSessions::enregistrant(dir.clone())
             .avec_periodes(
                 Duration::from_secs(3600),
                 Duration::from_millis(30),
@@ -1501,7 +1505,7 @@ async fn les_commandes_et_les_codes_du_front_entrent_dans_le_journal() {
     let serveur = lancer_serveur().await;
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir.clone())));
+    let app = demarrer(JournalSessions::enregistrant(dir.clone()));
     let sorties = ecouter(&app, "pty-output");
     ouvrir_ssh(&app, 1, serveur.port).await;
     attendre_sortie(&sorties, 1, "PTY(").await;
@@ -1545,7 +1549,7 @@ async fn les_commandes_et_les_codes_du_front_entrent_dans_le_journal() {
 async fn commande_et_code_d_un_onglet_inconnu_sont_refuses_sans_panique() {
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir)));
+    let app = demarrer(JournalSessions::enregistrant(dir));
     let e = journal_session_cmd(app.state::<SessionStore>(), 99, "ls".into(), None)
         .await
         .unwrap_err();
@@ -1603,7 +1607,7 @@ fn une_commande_demesuree_est_bornee() {
 async fn les_cles_sont_chargees_avant_que_demarrer_rende_la_main() {
     let g = with_ssh_config("");
     let dir = racine(&g);
-    let app = demarrer(JournalSessions::nouveau(Some(dir)));
+    let app = demarrer(JournalSessions::enregistrant(dir));
     let range =
         avash::secrets::charger(avash::journal::cles::COMPTE_TROUSSEAU).expect("trousseau simulé");
     assert!(

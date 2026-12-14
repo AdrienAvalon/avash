@@ -41,7 +41,7 @@
   - [Le presse-papiers n'est partagé que sur décision](#le-presse-papiers-nest-partagé-que-sur-décision)
 - [Journaux et documents](#journaux-et-documents)
   - [Le journal des commandes : coupé par défaut, et ce qu'il garde](#le-journal-des-commandes--coupé-par-défaut-et-ce-quil-garde)
-  - [Le journal des sessions : actif par défaut, chiffré, et ce qu'il garde](#le-journal-des-sessions--actif-par-défaut-chiffré-et-ce-quil-garde)
+  - [Le journal des sessions : coupé par défaut, chiffré, et ce qu'il garde](#le-journal-des-sessions--coupé-par-défaut-chiffré-et-ce-quil-garde)
   - [Les documents tirés du journal : procédure, compte rendu, audit](#les-documents-tirés-du-journal--procédure-compte-rendu-audit)
 - [Interface, environnement et diagnostic](#interface-environnement-et-diagnostic)
   - [Les traductions échappent leurs valeurs pour le HTML](#les-traductions-échappent-leurs-valeurs-pour-le-html)
@@ -1210,19 +1210,26 @@ chemin venu de la page. Les caractères de contrôle sont retirés avant
 l'écriture, et la fenêtre affiche les commandes en texte : une commande relue
 ne peut jouer ni séquence de terminal ni HTML.
 
-### Le journal des sessions : actif par défaut, chiffré, et ce qu'il garde
+### Le journal des sessions : coupé par défaut, chiffré, et ce qu'il garde
 
-Chaque session **SSH et série** est enregistrée sur la machine pour relire une
-période passée et en tirer une procédure, un compte rendu ou un audit (voir
-« Les documents tirés du journal » ci-dessous). L'enregistrement est **actif
-par défaut**, et chaque onglet porte un voyant. Les bureaux RDP et VNC ne sont
-pas encore enregistrés.
+Avash peut enregistrer chaque session **SSH et série** sur la machine, pour
+relire une période passée et en tirer une procédure, un compte rendu ou un
+audit (voir « Les documents tirés du journal » ci-dessous). L'enregistrement
+est **coupé par défaut** : rien n'est écrit tant que vous ne l'avez pas activé
+dans les Paramètres. Chaque onglet porte un voyant qui dit s'il est
+enregistré. Les bureaux RDP et VNC ne sont pas enregistrés.
 
-#### Couper l'enregistrement
+Un journal qui existait avant ce défaut garde les siens : si des sessions
+sont déjà enregistrées, l'enregistrement reste actif et la conservation reste
+d'un an, et Avash l'écrit dans `journal.yaml` au lancement. Changer de version
+ne coupe pas un enregistrement en place et ne purge rien de plus.
 
-L'enregistrement se coupe pour toutes les sessions (case « Enregistrer les
-sessions SSH et série » des Paramètres) ou pour un hôte (son menu, « Ne pas
-enregistrer les sessions de cet hôte »). Coupé, **rien** de la session n'est
+#### Activer et couper l'enregistrement
+
+L'enregistrement s'active et se coupe pour toutes les sessions (case
+« Enregistrer les sessions SSH et série » des Paramètres) ; activé, il se
+coupe aussi pour un hôte (son menu, « Ne pas enregistrer les sessions de cet
+hôte »). Coupé, **rien** de la session n'est
 écrit, pas même son ouverture, et le voyant de l'onglet devient un trait :
 « Session non enregistrée ». Le réglage vit dans `journal.yaml`, côté natif
 (`record_sessions`, `unrecorded_hosts`, par alias), et non dans le stockage de
@@ -1230,11 +1237,10 @@ la page. Il vaut pour les sessions qui s'ouvrent **ensuite** : une session
 déjà ouverte garde l'état de son ouverture, enregistrée ou non, jusqu'à sa
 fermeture.
 
-Couper ne demande rien. **Reprendre** l'enregistrement, pour tous ou pour un
-hôte, se confirme dans une **boîte native**, que la page ne peut ni accepter
+Couper ne demande rien. **Activer ou reprendre** l'enregistrement, pour tous
+ou pour un hôte, se confirme dans une **boîte native**, que la page ne peut ni accepter
 seule ni faire paraître en boucle (un refus récent écarte la question) : un
-script de la page ne rallume pas en silence l'enregistrement des frappes que
-l'utilisateur a coupé. Pour la même raison, une exception ne disparaît que par
+script de la page n'allume pas en silence l'enregistrement des frappes. Pour la même raison, une exception ne disparaît que par
 cette boîte : un hôte renommé la garde sous ses deux noms, et un hôte supprimé
 puis recréé sous le même alias reste non enregistré.
 
@@ -1261,8 +1267,8 @@ sensible que le journal des commandes, et c'est pourquoi rien n'y est jamais
 un identifiant tiré au hasard : ni l'hôte ni l'utilisateur. À la racine :
 l'index (`index.avj` et ses prédécesseurs `index-AAAAMMJJ.avj`), le verrou
 d'instance (`journal.lock`), les réglages (`journal.yaml`) et, sans trousseau
-seulement, `keys.avk`. La conservation est d'**un an** par défaut, réglable
-dans les Paramètres (30 jours au moins) ; la purge passe peu après le lancement puis toutes les
+seulement, `keys.avk`. La conservation est de **30 jours** par défaut, réglable
+dans les Paramètres jusqu'à 10 ans ; la purge passe peu après le lancement puis toutes les
 24 heures, et ne retire que des sessions que l'index connaît, à l'âge qu'il a
 noté à leur ouverture, jamais une session encore en cours d'écriture.
 

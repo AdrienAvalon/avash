@@ -819,13 +819,61 @@ fn l_espace_occupe_compte_tous_les_fichiers_du_journal() {
 }
 
 #[test]
-fn les_reglages_absents_valent_365_jours() {
+fn les_reglages_absents_valent_30_jours_sur_un_journal_neuf() {
     let d = bac();
-    assert_eq!(reglages::lire(d.path()).retention_jours, 365);
-    assert_eq!(Reglages::default().retention_jours, 365);
+    assert_eq!(reglages::lire(d.path()).retention_jours, 30);
+    assert_eq!(Reglages::default().retention_jours, 30);
     // Un fichier illisible ne fait pas tomber la rétention à zéro.
     std::fs::write(d.path().join("journal.yaml"), "retention_days: [oups\n").unwrap();
-    assert_eq!(reglages::lire(d.path()).retention_jours, 365);
+    assert_eq!(reglages::lire(d.path()).retention_jours, 30);
+}
+
+/// Un journal qui porte déjà des sessions sans `journal.yaml` vient d'une
+/// version qui gardait un an : fichier absent ou abîmé, la purge ne se
+/// raccourcit pas.
+#[test]
+fn un_journal_d_avant_sans_fichier_garde_un_an() {
+    let d = bac();
+    std::fs::create_dir_all(d.path().join("2026")).unwrap();
+    std::fs::write(d.path().join("2026").join("s.avj"), b"x").unwrap();
+    assert_eq!(reglages::lire(d.path()), Reglages::d_avant());
+    std::fs::write(d.path().join("journal.yaml"), "retention_days: [oups\n").unwrap();
+    assert_eq!(reglages::lire(d.path()), Reglages::d_avant());
+}
+
+/// Au lancement, les défauts d'avant d'un journal qui en dépend sont écrits :
+/// la dernière session purgée, ils tiennent encore. Un journal neuf, ou un
+/// fichier qui dit déjà tout, n'est pas touché.
+#[test]
+fn les_defauts_d_avant_sont_figes_une_fois() {
+    let neuf = bac();
+    reglages::figer_l_existant(neuf.path()).unwrap();
+    assert!(!neuf.path().join("journal.yaml").exists());
+
+    let d = bac();
+    let session = d.path().join("s.avj");
+    std::fs::write(&session, b"x").unwrap();
+    reglages::figer_l_existant(d.path()).unwrap();
+    std::fs::remove_file(&session).unwrap();
+    assert_eq!(reglages::lire(d.path()), Reglages::d_avant());
+
+    // Une clé qui manque : le fichier d'une version d'avant, complété.
+    let partiel = bac();
+    std::fs::write(partiel.path().join("journal.yaml"), "retention_days: 90\n").unwrap();
+    reglages::figer_l_existant(partiel.path()).unwrap();
+    let texte = std::fs::read_to_string(partiel.path().join("journal.yaml")).unwrap();
+    assert!(texte.contains("record_sessions: true"), "{texte}");
+    assert!(texte.contains("retention_days: 90"), "{texte}");
+
+    // Un fichier complet n'est pas réécrit, même coupé et à 30 jours.
+    let complet = bac();
+    let dit = "record_sessions: false\nretention_days: 30\n# à la main\n";
+    std::fs::write(complet.path().join("journal.yaml"), dit).unwrap();
+    reglages::figer_l_existant(complet.path()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(complet.path().join("journal.yaml")).unwrap(),
+        dit
+    );
 }
 
 #[test]
@@ -896,7 +944,7 @@ fn une_cle_inconnue_de_journal_yaml_est_ignoree_puis_effacee() {
         reglages::lire(d.path()),
         Reglages {
             retention_jours: 90,
-            ..Reglages::default()
+            ..Reglages::d_avant()
         }
     );
     reglages::ecrire(d.path(), &reglages::lire(d.path())).unwrap();
@@ -911,17 +959,20 @@ fn une_cle_inconnue_de_journal_yaml_est_ignoree_puis_effacee() {
     assert_eq!(reglages::lire(d.path()).retention_jours, 120);
 }
 
-/// L'enregistrement est actif par défaut, fichier absent comme fichier d'une
-/// version qui n'avait pas d'interrupteur : rien ne change pour qui met à
-/// jour.
+/// L'enregistrement est coupé par défaut sur un journal neuf. Le fichier
+/// d'une version qui n'avait pas d'interrupteur enregistrait : rien ne change
+/// pour qui met à jour.
 #[test]
-fn l_enregistrement_est_actif_par_defaut() {
+fn l_enregistrement_est_coupe_par_defaut_sauf_journal_d_avant() {
     let d = bac();
-    assert!(reglages::lire(d.path()).enregistre("web"));
+    assert!(!reglages::lire(d.path()).enregistre("web"));
     std::fs::write(d.path().join("journal.yaml"), "retention_days: 90\n").unwrap();
     let r = reglages::lire(d.path());
     assert!(r.enregistrer && r.hotes_non_enregistres.is_empty());
     assert!(r.enregistre("web"));
+    // Sans la durée : un an, comme avant.
+    std::fs::write(d.path().join("journal.yaml"), "record_sessions: false\n").unwrap();
+    assert_eq!(reglages::lire(d.path()).retention_jours, 365);
 }
 
 /// Coupé pour tous, ou pour un hôte seulement : la décision se relit telle
@@ -929,7 +980,10 @@ fn l_enregistrement_est_actif_par_defaut() {
 #[test]
 fn l_interrupteur_et_les_hotes_non_enregistres_se_relisent() {
     let d = bac();
-    let mut r = Reglages::default();
+    let mut r = Reglages {
+        enregistrer: true,
+        ..Reglages::default()
+    };
     r.hotes_non_enregistres.insert("prod".to_owned());
     reglages::ecrire(d.path(), &r).unwrap();
     let lu = reglages::lire(d.path());

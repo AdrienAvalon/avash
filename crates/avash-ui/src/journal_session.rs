@@ -1228,6 +1228,19 @@ impl JournalSessions {
         }
     }
 
+    /// [`Self::nouveau`] sur `dir`, l'enregistrement activé comme le ferait
+    /// l'utilisateur (un an de conservation), si `journal.yaml` ne dit rien
+    /// encore : les tests qui enregistrent.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn enregistrant(dir: PathBuf) -> Self {
+        if !dir.join(journal::reglages::FICHIER_REGLAGES).exists() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = journal::reglages::ecrire(&dir, &journal::reglages::Reglages::d_avant());
+        }
+        Self::nouveau(Some(dir))
+    }
+
     /// Périodes de scellement et de purge, et délai de la première purge,
     /// choisis (tests).
     #[cfg(test)]
@@ -1608,6 +1621,10 @@ fn travailler<R: Runtime>(
     periodes: Periodes,
     horloge: &(dyn Fn() -> SystemTime + Send + Sync),
 ) {
+    // Un journal d'avant garde ses défauts, écrits une fois pour toutes.
+    if let Err(e) = journal::reglages::figer_l_existant(dir) {
+        tracing::warn!("journal : réglages d'avant non écrits : {e:#}");
+    }
     let (generation, mut index, mut cles) = initialiser(dir);
     tx_gen.send_replace(Some(Arc::new(generation)));
     let mut suivies: HashMap<String, Suivie> = HashMap::new();

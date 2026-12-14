@@ -29,7 +29,7 @@ fn racine(g: &HomeGuard) -> PathBuf {
 }
 
 fn demarrer(dir: &Path) -> AppDeTest {
-    demarrer_avec(JournalSessions::nouveau(Some(dir.to_owned())))
+    demarrer_avec(JournalSessions::enregistrant(dir.to_owned()))
 }
 
 fn demarrer_avec(journal: JournalSessions) -> AppDeTest {
@@ -320,7 +320,7 @@ async fn sans_trousseau_la_phrase_de_passe_bascule_a_chaud() {
     let ephemere = g.dir.join("journal-ephemere");
     // Scellement toutes les 20 ms : la session éphémère d'avant la bascule
     // passe par `sceller` après que l'index durable est là.
-    let app = demarrer_avec(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+    let app = demarrer_avec(JournalSessions::enregistrant(dir.clone()).avec_periodes(
         Duration::from_millis(20),
         Duration::from_secs(3600),
         Duration::from_secs(3600),
@@ -511,7 +511,7 @@ async fn des_cles_qui_ne_viennent_pas_font_repondre_en_attente() {
     // Fil non démarré : aucune génération publiée, comme un `initialiser`
     // bloqué.
     let app = app_de_test_avec(
-        JournalSessions::nouveau(Some(dir.clone())).avec_attente(Duration::from_millis(50)),
+        JournalSessions::enregistrant(dir.clone()).avec_attente(Duration::from_millis(50)),
     );
     let r = tokio::time::timeout(Duration::from_secs(5), reglages_de(&journal(&app)))
         .await
@@ -880,7 +880,7 @@ async fn la_seconde_instance_reprend_le_journal_quand_la_premiere_s_arrete() {
     let dir = racine(&g);
     let c = cles::charger_ou_creer(&dir).unwrap();
     let premiere = avash::journal::index::Index::ouvrir(&dir, &c.jeu, c.provenance).unwrap();
-    let app = demarrer_avec(JournalSessions::nouveau(Some(dir.clone())).avec_periodes(
+    let app = demarrer_avec(JournalSessions::enregistrant(dir.clone()).avec_periodes(
         Duration::from_millis(100),
         Duration::from_secs(3600),
         Duration::from_secs(3600),
@@ -923,6 +923,49 @@ async fn ouvrir_pour(
     etat_de(recus, id).await
 }
 
+/// Une installation neuve n'enregistre rien tant que l'utilisateur ne l'a pas
+/// demandé : aucun fichier de session, l'onglet le dit, et aucun réglage
+/// n'est écrit à sa place.
+#[tokio::test]
+async fn une_installation_neuve_n_enregistre_pas() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    let app = demarrer_avec(JournalSessions::nouveau(Some(dir.clone())));
+    let recus = ecouter(&app, "journal-etat");
+    assert_eq!(ouvrir_pour(&app, &recus, 1, "web").await, "coupe");
+    assert_eq!(sessions_sous(&dir), Vec::<PathBuf>::new());
+    assert!(!dir.join("journal.yaml").exists());
+    let r = avash::journal::reglages::lire(&dir);
+    assert!(!r.enregistrer);
+    assert_eq!(r.retention_jours, 30);
+    arreter(&app).await;
+}
+
+/// Un journal qui porte déjà des sessions, sans réglage écrit, vient d'une
+/// version qui enregistrait par défaut et gardait un an : le lancement
+/// l'écrit, et la session suivante s'enregistre.
+#[tokio::test]
+async fn un_journal_d_avant_continue_d_enregistrer() {
+    let g = with_ssh_config("");
+    let dir = racine(&g);
+    {
+        let app = demarrer(&dir);
+        let recus = ecouter(&app, "journal-etat");
+        assert_ne!(ouvrir_pour(&app, &recus, 1, "web").await, "coupe");
+        arreter(&app).await;
+    }
+    assert_eq!(sessions_sous(&dir).len(), 1);
+    std::fs::remove_file(dir.join("journal.yaml")).unwrap();
+    let app = demarrer_avec(JournalSessions::nouveau(Some(dir.clone())));
+    let recus = ecouter(&app, "journal-etat");
+    assert_ne!(ouvrir_pour(&app, &recus, 2, "web").await, "coupe");
+    assert_eq!(sessions_sous(&dir).len(), 2);
+    let texte = std::fs::read_to_string(dir.join("journal.yaml")).unwrap();
+    assert!(texte.contains("record_sessions: true"), "{texte}");
+    assert!(texte.contains("retention_days: 365"), "{texte}");
+    arreter(&app).await;
+}
+
 /// Coupé pour toutes les sessions : aucun fichier de session n'est créé, pas
 /// même l'ouverture, et l'onglet l'annonce « coupe ». Repris, la session
 /// suivante s'enregistre.
@@ -953,7 +996,7 @@ async fn coupe_pour_tous_rien_n_est_ecrit() {
     // La durée de conservation n'a pas bougé.
     assert_eq!(
         avash::journal::reglages::lire(&dir).retention_jours,
-        avash::journal::reglages::RETENTION_DEFAUT
+        avash::journal::reglages::RETENTION_D_AVANT
     );
     arreter(&app).await;
 }

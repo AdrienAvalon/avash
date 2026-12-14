@@ -70,7 +70,7 @@
           </article>
           <article class="carte">
             <h3>Traçable</h3>
-            <p>Chaque session SSH et série est journalisée, chiffrée, et peut produire sa procédure ou son compte rendu, sans rien envoyer hors de votre ordinateur.</p>
+            <p>Si vous l'activez, chaque session SSH et série est journalisée, chiffrée, et peut produire sa procédure ou son compte rendu, sans rien envoyer hors de votre ordinateur.</p>
           </article>
           <article class="carte">
             <h3>Ouvert</h3>
@@ -107,7 +107,7 @@
         <div class="deux">
           <ul class="liste">
             <li><strong>Mots de passe dans le trousseau du système</strong>, jamais en clair sur le disque (hors procédure générée, ci-dessous) ni confiés à l'interface : le cœur en Rust les lit à la connexion, et le mot de passe RDP passe au processus RDP par son entrée standard, invisible dans la liste des processus.</li>
-            <li><strong>Procédure générée</strong> : elle inclut par défaut les mots de passe en clair, pour se rejouer telle quelle ; l'option se décoche et se confirme à chaque génération. Le journal des sessions garde les frappes, chiffré au repos.</li>
+            <li><strong>Procédure générée</strong> : elle n'inclut les mots de passe en clair que si vous cochez l'option, confirmée à chaque génération. Le journal des sessions, coupé par défaut, garde les frappes une fois activé, chiffré au repos.</li>
             <li><strong>Clés d'hôte vérifiées</strong> (TOFU), connexion refusée quand la clé change, y compris quand seul l'algorithme diffère. Même règle pour le serveur RDP, avant que CredSSP n'envoie le moindre identifiant.</li>
             <li><strong>Presse-papiers partagé</strong> avec un bureau distant seulement si vous le voulez, révocable à tout moment.</li>
             <li><strong>Rien d'illimité venant du réseau</strong> : résolution, surfaces, images, sorties de commande, presse-papiers, tout est borné. Les analyseurs passent sous cargo-fuzz.</li>

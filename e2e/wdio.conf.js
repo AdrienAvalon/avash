@@ -204,6 +204,12 @@ export function seedSandbox() {
   // seule fois) : `known_hosts` et les clés créées par un scénario passeraient
   // sinon au fichier suivant, et un premier contact ne le serait plus.
   rmSync(join(sandbox, ".config", "avash"), { recursive: true, force: true });
+  // Le journal des sessions est coupé par défaut : la suite l'active comme le
+  // ferait l'utilisateur, ses scénarios (voyant, documents, journal des
+  // commandes) lisant des sessions enregistrées.
+  const journalSessions = join(sandbox, ".config", "avash", "journal-sessions");
+  mkdirSync(journalSessions, { recursive: true, mode: 0o700 });
+  writeFileSync(join(journalSessions, "journal.yaml"), "retention_days: 365\nrecord_sessions: true\n", { mode: 0o600 });
   for (const n of readdirSync(ssh)) {
     if (n !== "config" && !n.startsWith("test_client")) rmSync(join(ssh, n), { recursive: true, force: true });
   }

@@ -39,7 +39,7 @@ fn demarrer(dir: &Path) -> AppDeTest {
     // délais de 3 s, qu'un exécuteur chargé dépasse (onglet alors sans
     // journal).
     let app = app_de_test_avec(
-        JournalSessions::nouveau(Some(dir.to_owned()))
+        JournalSessions::enregistrant(dir.to_owned())
             .avec_attente(Duration::from_secs(60))
             .avec_attente_creation(Duration::from_secs(60)),
     );

@@ -226,8 +226,8 @@ function rendre() {
 
 /** L'interrupteur du journal des commandes en clair ne se montre dans la
  *  fenêtre que s'il reste des fichiers en clair à lire, ou qu'il est allumé
- *  (il faut pouvoir le couper) : le journal de session, lui, est toujours
- *  actif. */
+ *  (il faut pouvoir le couper) : le journal de session, chiffré, le
+ *  remplace. */
 export function interrupteurEnClairVisible(fichiersEnClair: boolean, actif: boolean): boolean {
   return fichiersEnClair || actif;
 }

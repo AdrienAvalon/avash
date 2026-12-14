@@ -55,7 +55,7 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
 - **Enregistrement asciicast** d'une session (format asciicast v2, menu du
   terminal « Enregistrer la session (asciinema) »), rejouable avec `asciinema play` ; la
   sortie, jamais les frappes. À ne pas confondre avec le journal des sessions
-  ci-dessous, chiffré et actif par défaut.
+  ci-dessous, chiffré et coupé par défaut.
 - **Journal des commandes** passées en SSH, lu dans les journaux de session
   (et dans le journal des commandes en clair, un fichier par jour, facultatif
   et coupé par défaut) : la ligne
@@ -65,7 +65,8 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   raccourcir efface les jours plus anciens, après confirmation). Les
   marqueurs OSC 133 du shell distant, quand il les envoie, ajoutent le code
   de retour.
-- **Journal des sessions**, actif par défaut : chaque session
+- **Journal des sessions**, coupé par défaut (case « Enregistrer les
+  sessions SSH et série » des Paramètres) : activé, chaque session
   SSH et série est enregistrée sur votre ordinateur, sorties, frappes (mots de
   passe tapés compris),
   commandes et codes de retour, dans un fichier **chiffré** (AES-256-GCM) et
@@ -75,8 +76,8 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   pour toutes les sessions (Paramètres) ou pour un hôte (son menu) ; le
   reprendre se confirme dans une boîte du système, et le changement vaut pour
   les sessions ouvertes ensuite. La clé
-  s'exporte et s'importe sous phrase de passe, la conservation se règle (un
-  an par défaut), et une session s'exporte en asciicast, les frappes
+  s'exporte et s'importe sous phrase de passe, la conservation se règle (30
+  jours par défaut), et une session s'exporte en asciicast, les frappes
   seulement dans une archive zip chiffrée. Ce qu'il garde et ce qu'il
   garantit est dans [SECURITY.md](../SECURITY.md).
 - **Générer un document** de session à partir du journal des sessions, sans
