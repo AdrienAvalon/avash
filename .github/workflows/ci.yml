@@ -104,30 +104,30 @@ jobs:
       # une liste prendrait du retard.
       - name: "Front : lint (ESLint typé)"
         working-directory: web
-        run: npx eslint .
+        run: npx --no-install eslint .
 
       # Le CSS vit dans index.html : stylelint le lit à travers postcss-html.
       - name: "Front : lint CSS"
         working-directory: web
-        run: npx stylelint index.html
+        run: npx --no-install stylelint index.html
 
       # Fichiers jamais importés, exports jamais lus, dépendances inutilisées :
       # knip voit des modules décrochés que ni tsc ni ESLint ne voient.
       - name: "Front : code mort (knip)"
         working-directory: web
-        run: npx knip
+        run: npx --no-install knip
 
       - name: "Front : typage"
         working-directory: web
-        run: npx tsc --noEmit
+        run: npx --no-install tsc --noEmit
 
       - name: "Front : tests"
         working-directory: web
-        run: npx vitest run
+        run: npx --no-install vitest run
 
       - name: "Front : build"
         working-directory: web
-        run: npx vite build
+        run: npx --no-install vite build
 
       # avash-ui déclare le sidecar RDP en ressource embarquée (externalBin) : son
       # binaire doit exister AVANT toute compilation, sinon le script de build de
@@ -253,7 +253,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/reuse"
           "$RUNNER_TEMP/reuse/bin/pip" install --require-hashes --no-deps -r scripts/reuse-requirements.txt
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
-          curl -fsSL -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --proto "=https" --tlsv1.2 -fsSL -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "$GITLEAKS_SHA256  $archive" | sha256sum -c --strict -
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$archive" -C "$RUNNER_TEMP/bin" gitleaks
@@ -372,7 +372,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
-        run: npm ci --ignore-scripts && npx vite build
+        run: npm ci --ignore-scripts && npx --no-install vite build
       - name: cargo check et clippy (crate avash)
         run: |
           cargo check --locked -p avash --all-targets
@@ -459,7 +459,7 @@ jobs:
           & "C:\Windows\System32\OpenSSH\sshd.exe" -V 2>&1 | Select-Object -First 1
       - name: Front (le binaire embarque web/dist)
         working-directory: web
-        run: npm ci --ignore-scripts && npx vite build
+        run: npm ci --ignore-scripts && npx --no-install vite build
       - name: Processus RDP
         working-directory: rdp-sidecar
         run: cargo build --locked --release
@@ -542,7 +542,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
-        run: npm ci --ignore-scripts && npx vite build
+        run: npm ci --ignore-scripts && npx --no-install vite build
       # Sous dérogation : les tests du trousseau écrivent dans
       # le vrai Trousseau de l'exécuteur.
       - name: clippy (crate avash)
@@ -638,7 +638,7 @@ jobs:
       # RDP en ressource embarquée, son binaire doit exister avant compilation.
       - name: Construire l'app (le binaire embarque le front)
         run: |
-          (cd web && npm ci --ignore-scripts && npx vite build)
+          (cd web && npm ci --ignore-scripts && npx --no-install vite build)
           cargo build --locked --release --manifest-path rdp-sidecar/Cargo.toml
           mkdir -p crates/avash-ui/binaries
           cp rdp-sidecar/target/release/avash-rdp \
@@ -678,7 +678,7 @@ jobs:
       # scénarios, on ne le charge que pour celui-ci.
       - name: "E2E : régression visuelle"
         working-directory: e2e
-        run: xvfb-run -a npx wdio run wdio.conf.js --spec specs/visuel.spec.js
+        run: xvfb-run -a npx --no-install wdio run wdio.conf.js --spec specs/visuel.spec.js
         env:
           VISUEL: "1"
           # Amorçage volontaire des références UNIQUEMENT sur déclenchement

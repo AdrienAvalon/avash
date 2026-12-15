@@ -102,7 +102,7 @@ jobs:
 
       - name: Front (le binaire embarque web/dist)
         working-directory: web
-        run: npm ci --ignore-scripts && npx vite build
+        run: npm ci --ignore-scripts && npx --no-install vite build
 
       # Compilation répétable : OpenSSL, compilé par le processus RDP, inscrit
       # la date du build dans le binaire ; elle devient celle du commit, et

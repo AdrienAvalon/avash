@@ -83,7 +83,7 @@ jobs:
       # certificat du serveur RDP de test n'est pas versionné.
       - name: Front, suite bout en bout, serveurs de test
         run: |
-          (cd web && npm ci --ignore-scripts && npx vite build)
+          (cd web && npm ci --ignore-scripts && npx --no-install vite build)
           (cd e2e && npm ci --ignore-scripts)
           cargo build --locked --release --manifest-path test-rdp-server/Cargo.toml
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" \
@@ -105,7 +105,7 @@ jobs:
         # La redirection propage le code de retour de vitest (et un crash sur
         # stderr rend l'étape rouge, front.txt fût-il vide) ; le `cat` suit.
         run: |
-          npx vitest run --coverage --coverage.reporter=text --coverage.reporter=html --coverage.reportsDirectory=../couverture/front --silent > ../couverture/front.txt
+          npx --no-install vitest run --coverage --coverage.reporter=text --coverage.reporter=html --coverage.reportsDirectory=../couverture/front --silent > ../couverture/front.txt
           cat ../couverture/front.txt
       - name: Résumé
         run: |
