@@ -4157,6 +4157,12 @@ fn arbre_local(racine: &std::path::Path) -> Vec<String> {
 
 /// Un envoi de dossier interrompu n'écrit pas sa carte de reprise dans le
 /// dossier envoyé : relancé, il reprend et n'envoie que les vrais fichiers.
+///
+/// La cible est sous `/fs/lent` : l'annulation d'un dossier n'atteint ses
+/// fichiers qu'à la relecture suivante (vingt millisecondes au plus), et un
+/// serveur en mémoire avale les trois derniers mébioctets plus vite que cela
+/// en profil release. Chaque écriture y attend cinq millisecondes : il en
+/// reste une cinquantaine quand l'annulation part.
 #[tokio::test]
 async fn un_envoi_de_dossier_interrompu_ne_laisse_aucune_carte_dans_l_arbre_source() {
     let gros = motif(12 * 1024 * 1024 + 5, 31);
@@ -4170,7 +4176,7 @@ async fn un_envoi_de_dossier_interrompu_ne_laisse_aucune_carte_dans_l_arbre_sour
     let issue = sftp
         .upload_dir_with(
             &local,
-            "/fs/envoi-dossier-carte",
+            "/fs/lent/envoi-dossier-carte",
             Some(&annulation),
             move |av| {
                 if av.fait >= 9 * 1024 * 1024 {
@@ -4185,15 +4191,15 @@ async fn un_envoi_de_dossier_interrompu_ne_laisse_aucune_carte_dans_l_arbre_sour
         ["petit.txt", "sous/gros.bin"],
         "l'arbre envoyé ne porte que ses fichiers"
     );
-    sftp.upload_dir_with(&local, "/fs/envoi-dossier-carte", None, |_| {})
+    sftp.upload_dir_with(&local, "/fs/lent/envoi-dossier-carte", None, |_| {})
         .await
         .unwrap();
-    assert!(fs_lire("/fs/envoi-dossier-carte/sous/gros.bin").unwrap() == gros);
+    assert!(fs_lire("/fs/lent/envoi-dossier-carte/sous/gros.bin").unwrap() == gros);
     let envoyes: Vec<String> = fs_fichiers()
         .as_ref()
         .unwrap()
         .keys()
-        .filter(|c| c.starts_with("/fs/envoi-dossier-carte/"))
+        .filter(|c| c.starts_with("/fs/lent/envoi-dossier-carte/"))
         .cloned()
         .collect();
     assert!(
