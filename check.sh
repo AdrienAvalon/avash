@@ -48,23 +48,27 @@ duree() { # <secondes> -> " (Ns)" ou rien
   [ "$1" -ge 2 ] && printf ' (%ds)' "$1"
 }
 
+# Sortie de l'étape en cours, relue en cas d'échec. Sous TMPDIR quand il est
+# posé : /tmp peut être petit ou monté ailleurs.
+JOURNAL_ETAPE="${TMPDIR:-/tmp}/avash-check.$$"
+
 # Une commande qui sort en 77 n'a pas pu conclure (outil absent) : elle est
 # comptée sautée, avec la dernière ligne qu'elle a écrite pour raison.
 run() { # run <libellé> <répertoire> <commande...>
   local label="$1" dir="$2" code; shift 2
   if [ ! -d "$dir" ]; then bad "$label (répertoire absent : $dir)"; return; fi
   local debut=$SECONDS
-  (cd "$dir" && "$@" >/tmp/avash-check.$$ 2>&1)
+  (cd "$dir" && "$@" >"$JOURNAL_ETAPE" 2>&1)
   code=$?
   if [ "$code" = 0 ]; then
     ok "$label" "$(duree $((SECONDS - debut)))"
   elif [ "$code" = 77 ]; then
-    saute "$label" "$(tail -1 /tmp/avash-check.$$)"
+    saute "$label" "$(tail -1 "$JOURNAL_ETAPE")"
   else
     bad "$label" "$(duree $((SECONDS - debut)))"
-    tail -25 /tmp/avash-check.$$ | sed 's/^/      /'
+    tail -25 "$JOURNAL_ETAPE" | sed 's/^/      /'
   fi
-  rm -f /tmp/avash-check.$$
+  rm -f "$JOURNAL_ETAPE"
 }
 
 # Prérequis à la compilation d'avash-ui : son build.rs (tauri_build) exige deux

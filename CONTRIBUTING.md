@@ -127,7 +127,14 @@ La porte qualité complète est le script `check.sh` à la racine :
 ./check.sh --quick    # idem, sans le build release final (boucle de dev plus rapide)
 ./check.sh --strict   # un contrôle sauté faute d'outil devient un échec
 scripts/gardes.sh     # les gardes seules (sources, workflows, docs), en secondes
+scripts/verif-rapide.sh   # palier rapide : format, clippy, front et gardes des zones touchées
 ```
+
+`scripts/verif-rapide.sh` sert entre deux modifications : il ne joue que les
+zones dont un fichier a changé depuis `HEAD` (`--depuis origin/main` pour la
+branche entière, `--tout` pour toutes), en une à deux minutes. Il ne joue ni
+les tests Rust, ni les audits, ni le build release, et n'écrit pas le témoin
+du hook : `check.sh` reste la porte.
 
 Un contrôle qui ne peut pas tourner faute d'outil (`cargo-audit`,
 `cargo-deny`, PyYAML, `gitleaks`) s'affiche en jaune et le verdict final le
