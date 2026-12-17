@@ -25,7 +25,9 @@ for manifeste in rdp-sidecar/vendor/*/Cargo.toml test-rdp-server/vendor/*/Cargo.
   local_v="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$manifeste" | head -1)"
   # Une seule requête par paquet ; son erreur est gardée pour être dite : un
   # relevé « illisible » sans raison ne se répare pas.
-  fiche="$(cargo info "$nom" 2>"$erreurs")" || true
+  # `--color never` : sous CARGO_TERM_COLOR=always (posé par les workflows),
+  # la ligne « version: » sort colorée et ne se lit plus.
+  fiche="$(cargo info --color never "$nom" 2>"$erreurs")" || true
   amont="$(sed -n 's/^version: *\([0-9][^ ]*\).*/\1/p' <<<"$fiche" | head -1)"
   if [ -z "$amont" ]; then
     printf '  ? %-22s %-10s (crates.io injoignable ou paquet inconnu)\n' "$nom" "$local_v"

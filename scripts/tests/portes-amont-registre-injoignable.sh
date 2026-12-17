@@ -7,7 +7,8 @@
 # pas. Joué avec un faux `cargo` :
 #   1. `cargo info` en échec (registre injoignable) : code non nul, aucun « ✓ »,
 #      et l'erreur de cargo est dite ;
-#   2. `cargo info` qui répond la version portée de chaque paquet : code 0 ;
+#   2. `cargo info` qui répond la version portée de chaque paquet : code 0,
+#      y compris quand cargo colore sa sortie faute de `--color never` ;
 #   3. une version amont plus récente : code non nul.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,12 +23,18 @@ echec=0
 cat > "$bac/bin/cargo" <<'FAUX'
 #!/usr/bin/env bash
 [ "$1" = info ] || exit 99
+shift
+# Comme cargo sous CARGO_TERM_COLOR=always : sans `--color never`, la sortie
+# est colorée, et « version: » ne commence plus sa ligne.
+titre="\033[1m\033[92mversion:\033[0m"
+if [ "${1:-}" = --color ] && [ "${2:-}" = never ]; then titre="version:"; shift 2; fi
+set -- info "$@"
 [ "$MODE" = panne ] && { echo "error: failed to query registry" >&2; exit 101; }
 for m in "$RACINE"/rdp-sidecar/vendor/*/Cargo.toml "$RACINE"/test-rdp-server/vendor/*/Cargo.toml; do
   if [ "$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' "$m" | head -1)" = "$2" ]; then
     v="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$m" | head -1)"
     [ "$MODE" = retard ] && v="${v%.*}.$(( ${v##*.} + 1 ))"
-    echo "version: $v"
+    printf "$titre %s\n" "$v"
     exit 0
   fi
 done
