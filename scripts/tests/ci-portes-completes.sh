@@ -13,7 +13,10 @@
 #      bout ;
 #   3. l'étape de mutation de qualite.yml, jouée avec un faux `cargo`, rougit
 #      quand cargo-mutants rend un code autre que 0, 2 ou 3, et quand aucun
-#      mutant n'a été joué ; elle reste verte sur des survivants.
+#      mutant n'a été joué ; elle reste verte sur des survivants ;
+#   4. le bilan de la campagne (scripts/mutation-bilan.py) compte un mutant
+#      sans fonction englobante au lieu de planter, et rougit quand une
+#      tranche attendue manque, groupe entier compris.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -95,7 +98,7 @@ def jouer(code, mutants):
         os.chmod(f"{d}/bin/cargo", 0o755)
         r = subprocess.run(["bash", "-e", "-c", run], cwd=d, capture_output=True, text=True,
                            env={"PATH": f"{d}/bin:" + os.environ["PATH"], "CIBLE": "-p avash", "FILTRES": "-f a.rs",
-                                "TITRE": "essai", "GITHUB_STEP_SUMMARY": f"{d}/resume"})
+                                "TITRE": "essai", "TRANCHE": "1/2", "GITHUB_STEP_SUMMARY": f"{d}/resume"})
         return r.returncode
 
 
@@ -106,6 +109,41 @@ for code in (1, 4, 70):
         echecs.append(f"qualite.yml : l'étape de mutation reste verte quand cargo-mutants rend {code}")
 if jouer(0, 0) == 0:
     echecs.append("qualite.yml : l'étape de mutation reste verte sans aucun mutant joué")
+
+# 4. Le bilan de la campagne.
+SANS_FONCTION = {"scenario": {"Mutant": {"file": "b.rs", "function": None,
+                                         "span": {"start": {"line": 7}}, "replacement": "true"}},
+                 "summary": "MissedMutant"}
+ATTRAPE = dict(MUTANT, summary="CaughtMutant")
+
+
+def bilan(tranches, plan=None):
+    """Joue le bilan sur des tranches {nom d'artefact: issues}."""
+    with tempfile.TemporaryDirectory() as d:
+        for nom, issues in tranches.items():
+            os.makedirs(f"{d}/{nom}")
+            with open(f"{d}/{nom}/outcomes.json", "w") as f:
+                json.dump({"outcomes": [{"scenario": "Baseline", "summary": "Success"}] + issues}, f)
+        env = dict(os.environ)
+        env.pop("MUTATION_PLAN", None)
+        if plan is not None:
+            env["MUTATION_PLAN"] = json.dumps({"include": plan})
+        r = subprocess.run([sys.executable, "scripts/mutation-bilan.py", d], capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout
+
+
+code, texte = bilan({"mutants-g-1-sur-2": [ATTRAPE, SANS_FONCTION], "mutants-g-2-sur-2": [ATTRAPE]})
+if code != 0 or "b.rs:7 (hors fonction) : true" not in texte:
+    echecs.append("mutation-bilan.py : un mutant sans fonction englobante n'est pas listé parmi les survivants")
+if "| g | 2/2 | 2 | 1 | 0 | 0 | 66.7 % |" not in texte:
+    echecs.append("mutation-bilan.py : le score d'un groupe complet n'est pas la part des mutants attrapés")
+if bilan({"mutants-g-1-sur-2": [ATTRAPE]})[0] == 0:
+    echecs.append("mutation-bilan.py : reste vert quand une tranche manque")
+PLAN = [{"nom": "g", "tranche": "1/1"}, {"nom": "h", "tranche": "1/1"}]
+if bilan({"mutants-g-1-sur-1": [ATTRAPE]}, PLAN)[0] == 0:
+    echecs.append("mutation-bilan.py : reste vert quand un groupe du plan n'a rendu aucune tranche")
+if bilan({"mutants-g-1-sur-1": [ATTRAPE], "mutants-h-1-sur-1": [ATTRAPE]}, PLAN)[0] != 0:
+    echecs.append("mutation-bilan.py : rougit alors que toutes les tranches du plan sont là")
 
 if echecs:
     for e in echecs:

@@ -174,15 +174,26 @@ de compilation avant sa sauvegarde.
 les tests exercent réellement, sans bloquer les poussées : la couverture par
 `scripts/couverture.sh` (rapports HTML en artefact, résumé dans le journal du
 passage), puis `cargo-mutants`, qui altère le code un point à la fois et
-compte les mutants que les tests ne voient pas. La mutation tourne en quatre
-jobs, chacun sous sa propre limite de cinq heures trente : les modules de sécurité du
-cœur (`ssh.rs`, `keys.rs`, `secrets.rs`, `lib.rs`), `sftp.rs` (noms d'entrées
-venus du serveur, borne des listages, reprise), `journal_commandes.rs`
-(masquage des secrets), et dans le processus RDP `disque.rs` (confinement du
-lecteur partagé), `empreintes.rs` (TOFU RDP), `acces_local.rs` (jeton du canal
-local) et `vnc_tls.rs` (épinglage). `commands/sessions.rs`, qui exige
-l'interface Tauri compilée à chaque mutant, n'est pas encore muté. Décompte
-des mutants de chaque groupe (`cargo mutants --list`) : 524, 246, 222 et 360.
+compte les mutants que les tests ne voient pas. La mutation porte sur six
+groupes de modules : dans le cœur, les modules de sécurité (`ssh.rs`,
+`keys.rs`, `secrets.rs`, `lib.rs`), `sftp.rs` (noms d'entrées venus du
+serveur, borne des listages, reprise), `journal_commandes.rs` (masquage des
+secrets) et le journal des sessions (`journal/format.rs`, `cles.rs`,
+`secrets_terminal.rs`, `doc/masquage.rs`) ; dans le processus RDP,
+`disque.rs` (confinement du lecteur partagé), `empreintes.rs` (TOFU RDP),
+`acces_local.rs` (jeton du canal local) et `vnc_tls.rs` (épinglage), puis ce
+qu'un serveur non authentifié atteint (`securite_standard.rs`, `fichiers.rs`,
+`tls_herite.rs`). `commands/sessions.rs`, qui exige l'interface Tauri compilée
+à chaque mutant, n'est pas encore muté.
+
+Ces groupes comptent environ quatre mille mutants, trop pour un seul job :
+`scripts/mutation-plan.py` les compte à chaque passage et découpe chaque
+groupe en tranches d'une heure et demie (`--liste` en donne le décompte), un
+job par tranche. Les binaires de test tournent sous un plafond de mémoire : un
+mutant qui fait croître la mémoire sans fin est compté attrapé au lieu
+d'emporter l'exécuteur. Un dernier job, `scripts/mutation-bilan.py`, réunit les
+tranches en un score par groupe et liste les survivants ; il rougit si une
+tranche manque.
 
 **Comment la couverture est mesurée.** Tests unitaires **et** suite bout en
 bout, ensemble : `cargo-llvm-cov` seul ne voit que les tests unitaires, et
