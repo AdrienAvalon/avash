@@ -10,6 +10,12 @@
 # les unités vivantes ; toute empreinte de <target>/<profil>/.fingerprint qui
 # n'en porte aucun est périmée et part avec ses fichiers de deps/ et build/.
 #
+# Deux dispositions de `target` sont lues. L'ancienne range les unités à plat
+# (.fingerprint/<nom>-<hachage>, deps/, build/<nom>-<hachage>) ; la nouvelle
+# donne à chaque unité son dossier, build/<paquet>/<hachage>/ (fingerprint/,
+# out/), sans .fingerprint au niveau du profil. Un `target` qui a connu les
+# deux porte les deux.
+#
 # Pourquoi cette voie : rien ne retire jamais un artefact d'un target, chaque
 # montée de dépendance ou de version laisse ses anciens rlib et binaires de
 # test ; l'heure d'accès des fichiers ne dit rien sur un disque monté noatime,
@@ -51,6 +57,7 @@ import json, os, re, shutil, sys
 cible = os.environ["CIBLE"]
 simuler = os.environ["SIMULER"] == "1"
 HACHAGE = re.compile(r"-([0-9a-f]{16})(?:\.[^/]*)?$")
+HACHAGE_NU = re.compile(r"^[0-9a-f]{16}$")
 
 def hachage(nom):
     m = HACHAGE.search(nom)
@@ -76,6 +83,9 @@ with open(sys.argv[1], encoding="utf-8") as f:
                 h = hachage(composant)
                 if h:
                     vivants.add(h)
+                elif HACHAGE_NU.match(composant):
+                    # Nouvelle disposition : build/<paquet>/<hachage>/out.
+                    vivants.add(composant)
 if not vivants:
     print("balayage : aucune unité énumérée, rien n'est retiré", file=sys.stderr)
     sys.exit(1)
@@ -93,8 +103,41 @@ def taille(chemin):
                 pass
     return total
 
+def retirer(victimes):
+    for v in victimes:
+        if os.path.isdir(v) and not os.path.islink(v):
+            shutil.rmtree(v, ignore_errors=True)
+        else:
+            try:
+                os.remove(v)
+            except FileNotFoundError:
+                pass
+
 retirees, octets, gardees = 0, 0, 0
 for profil in sorted(os.listdir(cible)):
+    # Nouvelle disposition : un dossier par unité, build/<paquet>/<hachage>/.
+    # Le sous-dossier fingerprint/ la distingue d'un build/<nom>-<hachage> de
+    # l'ancienne, traitée plus bas.
+    par_paquet = os.path.join(cible, profil, "build")
+    if os.path.isdir(par_paquet):
+        for paquet in sorted(os.listdir(par_paquet)):
+            dossier = os.path.join(par_paquet, paquet)
+            if not os.path.isdir(dossier):
+                continue
+            for h in sorted(os.listdir(dossier)):
+                unite = os.path.join(dossier, h)
+                if not HACHAGE_NU.match(h) or not os.path.isdir(os.path.join(unite, "fingerprint")):
+                    continue
+                if h in vivants:
+                    gardees += 1
+                    continue
+                poids = taille(unite)
+                retirees += 1
+                octets += poids
+                if simuler:
+                    print(f"  périmée : {profil}/build/{paquet}/{h} ({poids / 1e6:.0f} Mo)")
+                else:
+                    retirer([unite])
     empreintes = os.path.join(cible, profil, ".fingerprint")
     if not os.path.isdir(empreintes):
         continue
@@ -119,14 +162,7 @@ for profil in sorted(os.listdir(cible)):
         if simuler:
             print(f"  périmée : {profil}/{unite} ({poids / 1e6:.0f} Mo, {len(victimes)} entrées)")
             continue
-        for v in victimes:
-            if os.path.isdir(v) and not os.path.islink(v):
-                shutil.rmtree(v, ignore_errors=True)
-            else:
-                try:
-                    os.remove(v)
-                except FileNotFoundError:
-                    pass
+        retirer(victimes)
 
 verbe = "à retirer" if simuler else "retirées"
 print(f"balayage de {cible} : {retirees} unités {verbe}, {octets / 1e9:.2f} Go, {gardees} unités vivantes")

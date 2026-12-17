@@ -18,6 +18,11 @@
 # n'a pas été énumérée), le binaire sans hachage intact, les commandes rejouées
 # telles quelles (`-- -D warnings` compris), et qu'une énumération vide ne
 # retire RIEN (le faux cargo qui se tait rend une sortie non nulle).
+#
+# La disposition de `target` a changé avec cargo : chaque unité a désormais
+# son dossier build/<paquet>/<hachage>/. Le même contrat est exigé sur cette
+# disposition (DISPOSITION=nouvelle du faux cargo), faute de quoi le script
+# ne retire plus rien sans le dire.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -38,6 +43,12 @@ printf '%s\n' "$*" >> "$BAC/appels"
 [ -n "${SILENCE:-}" ] && exit 0
 case "$*" in *--message-format=json*) ;; *) echo "pas de --message-format=json" >&2; exit 1;; esac
 c="$CARGO_TARGET_DIR"
+if [ "${DISPOSITION:-}" = nouvelle ]; then
+  echo "{\"reason\":\"compiler-artifact\",\"filenames\":[\"$c/debug/build/neuf/1111111111111111/out/libneuf-1111111111111111.rlib\"],\"fresh\":true}"
+  echo "{\"reason\":\"build-script-executed\",\"out_dir\":\"$c/debug/build/neuf/2222222222222222/out\"}"
+  echo "{\"reason\":\"build-finished\",\"success\":true}"
+  exit 0
+fi
 echo "{\"reason\":\"compiler-artifact\",\"filenames\":[\"$c/debug/deps/libneuf-1111111111111111.rlib\",\"$c/debug/deps/libneuf-1111111111111111.rmeta\"],\"fresh\":true}"
 echo "{\"reason\":\"build-script-executed\",\"out_dir\":\"$c/debug/build/neuf-2222222222222222/out\"}"
 echo "{\"reason\":\"build-finished\",\"success\":true}"
@@ -105,6 +116,37 @@ if SILENCE=1 PATH="$bac:$PATH" "$SCRIPT" "$cible" "$projet" "test --no-run" >/de
 fi
 existe "$cible/debug/.fingerprint/vieux-3333333333333333"
 existe "$cible/release/deps/libneuf-5555555555555555.rlib"
+
+# 4. Nouvelle disposition : build/<paquet>/<hachage>/{fingerprint,out}.
+unite_n() { # unite_n <profil> <paquet> <hachage>
+  mkdir -p "$cible/$1/build/$2/$3/fingerprint" "$cible/$1/build/$2/$3/out"
+  echo x > "$cible/$1/build/$2/$3/fingerprint/invoked.timestamp"
+  echo contenu > "$cible/$1/build/$2/$3/out/lib$2-$3.rlib"
+}
+peupler_n() {
+  rm -rf "$cible"
+  unite_n debug neuf 1111111111111111
+  unite_n debug neuf 2222222222222222
+  unite_n debug neuf 4444444444444444
+  unite_n debug vieux 3333333333333333
+  unite_n release neuf 5555555555555555
+  echo binaire > "$cible/debug/avash-ui"
+}
+peupler_n
+sortie="$(DISPOSITION=nouvelle PATH="$bac:$PATH" "$SCRIPT" --simuler "$cible" "$projet" "test --no-run" 2>&1)" || ko "nouvelle disposition, simulation : sortie non nulle : $sortie"
+for u in vieux/3333333333333333 neuf/4444444444444444 neuf/5555555555555555; do
+  grep -q "$u" <<<"$sortie" || ko "nouvelle disposition, simulation : $u n'est pas nommée"
+done
+existe "$cible/debug/build/vieux/3333333333333333/out/libvieux-3333333333333333.rlib"
+sortie="$(DISPOSITION=nouvelle PATH="$bac:$PATH" "$SCRIPT" "$cible" "$projet" "test --no-run" 2>&1)" || ko "nouvelle disposition : sortie non nulle : $sortie"
+existe "$cible/debug/build/neuf/1111111111111111/out/libneuf-1111111111111111.rlib"
+existe "$cible/debug/build/neuf/2222222222222222/fingerprint/invoked.timestamp"
+existe "$cible/debug/avash-ui"
+absent "$cible/debug/build/vieux/3333333333333333"
+absent "$cible/debug/build/neuf/4444444444444444"
+absent "$cible/release/build/neuf/5555555555555555"
+grep -q "3 unités retirées" <<<"$sortie" || ko "nouvelle disposition : le bilan ne compte pas 3 unités retirées : $sortie"
+grep -q "2 unités vivantes" <<<"$sortie" || ko "nouvelle disposition : le bilan ne compte pas 2 unités vivantes : $sortie"
 
 [ "$echec" -eq 0 ] || exit 1
 echo "  ✓ balayer-target : ne retire que les unités que cargo n'énumère plus"
