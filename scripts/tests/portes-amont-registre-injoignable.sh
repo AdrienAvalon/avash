@@ -5,7 +5,8 @@
 # Le relevé hebdomadaire est le seul à dire qu'un correctif amont (IronRDP,
 # vnc-rs) attend d'être fusionné sur les copies portées, que Dependabot ne voit
 # pas. Joué avec un faux `cargo` :
-#   1. `cargo info` en échec (registre injoignable) : code non nul, aucun « ✓ » ;
+#   1. `cargo info` en échec (registre injoignable) : code non nul, aucun « ✓ »,
+#      et l'erreur de cargo est dite ;
 #   2. `cargo info` qui répond la version portée de chaque paquet : code 0 ;
 #   3. une version amont plus récente : code non nul.
 set -euo pipefail
@@ -40,6 +41,9 @@ if joue panne; then
 fi
 if grep -q '✓ paquets portés' "$bac/sortie"; then
   echo "  ✗ portes-amont.sh annonce « tous à la version amont » sans avoir rien comparé" >&2; echec=1
+fi
+if ! grep -q 'failed to query registry' "$bac/sortie"; then
+  echo "  ✗ portes-amont.sh tait l'erreur de cargo quand il ne peut pas lire crates.io" >&2; echec=1
 fi
 if ! joue egal; then
   echo "  ✗ portes-amont.sh rougit alors que chaque paquet est à la version amont :" >&2

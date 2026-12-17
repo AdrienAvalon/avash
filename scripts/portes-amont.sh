@@ -17,19 +17,25 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 en_retard=0
 illisibles=0
 compares=0
+erreurs="$(mktemp)"
+trap 'rm -f "$erreurs"' EXIT
 for manifeste in rdp-sidecar/vendor/*/Cargo.toml test-rdp-server/vendor/*/Cargo.toml; do
   [ -f "$manifeste" ] || continue
   nom="$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' "$manifeste" | head -1)"
   local_v="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$manifeste" | head -1)"
-  amont="$(cargo info "$nom" 2>/dev/null | sed -n 's/^version: *\([0-9][^ ]*\).*/\1/p' | head -1)"
+  # Une seule requête par paquet ; son erreur est gardée pour être dite : un
+  # relevé « illisible » sans raison ne se répare pas.
+  fiche="$(cargo info "$nom" 2>"$erreurs")" || true
+  amont="$(sed -n 's/^version: *\([0-9][^ ]*\).*/\1/p' <<<"$fiche" | head -1)"
   if [ -z "$amont" ]; then
     printf '  ? %-22s %-10s (crates.io injoignable ou paquet inconnu)\n' "$nom" "$local_v"
+    grep -v -E '^ *(Updating|Downloading|Downloaded|Locking|Blocking) ' "$erreurs" | head -5 | sed 's/^/      /'
     illisibles=$((illisibles + 1))
     continue
   fi
   # `cargo info` répond la version résolue ou, sans verrou, la plus récente ;
   # la mention « (latest X) » porte la plus récente quand elles diffèrent.
-  derniere="$(cargo info "$nom" 2>/dev/null | sed -n 's/.*(latest \([0-9][^)]*\)).*/\1/p' | head -1)"
+  derniere="$(sed -n 's/.*(latest \([0-9][^)]*\)).*/\1/p' <<<"$fiche" | head -1)"
   [ -n "$derniere" ] && amont="$derniere"
   compares=$((compares + 1))
   if [ "$amont" != "$local_v" ]; then
