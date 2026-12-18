@@ -206,18 +206,17 @@ la suite dessus, et fusionne les profils. Le pilote WebDriver tue
 l'application sans sortie propre, et le profil ne s'écrit qu'à la sortie ;
 sous `cfg(coverage)`, posé par cargo-llvm-cov seul, les deux `main`
 réécrivent donc le profil chaque seconde. Le front se mesure à part, par
-Vitest, sur les modules de logique pure qui ont des tests (le reste du front
-est du DOM, exercé par la suite).
+Vitest, sur les modules que ses tests chargent (le reste du front est du DOM,
+exercé par la suite).
 
 Le relevé ci-dessous est celui du passage du 17 décembre 2026 (version
 0.24.0), tests unitaires et suite bout en bout confondus. Le rapport compte
-tout le code compilé avec les tests, modules de tests compris : sans les
-fichiers consacrés aux tests, l'espace de travail est à 91,9 % des lignes
-(cœur 94,1 %, interface 88,3 %). L'interface web n'a qu'une mesure, celle de
-Vitest sur les modules que ses tests chargent : la suite bout en bout
-n'instrumente pas le JavaScript de la webview. Chaque passage du workflow
-« Qualité » donne un nouveau relevé dans son résumé, à reporter ici à chaque
-version.
+tout le code compilé avec les tests, modules de tests compris, ce qui le
+place un peu au-dessus d'un relevé du seul code livré. L'interface web n'a
+qu'une mesure, celle de Vitest sur les modules que ses tests chargent : la
+suite bout en bout n'instrumente pas le JavaScript de la webview. Chaque
+passage du workflow « Qualité » donne un nouveau relevé dans son résumé, à
+reporter ici à chaque version.
 
 | Périmètre | Lignes | Fonctions | Régions |
 |---|---:|---:|---:|
@@ -227,8 +226,8 @@ version.
 | Processus RDP | **89,8 %** (12 932/14 407) | 89,6 % | 90,0 % |
 | Interface web (Vitest seul, modules chargés par les tests) | **83,9 %** | 77,7 % | branches 73,6 % |
 
-Le cœur, où vit la logique, est traversé à plus de neuf lignes sur dix,
-l'interface à près de neuf. Ce qui reste découvert, et pourquoi : le
+Le cœur, où vit la logique, et l'interface sont traversés à plus de neuf
+lignes sur dix. Ce qui reste découvert, et pourquoi : le
 déploiement d'une clé (`key_deploy`) et la mémorisation d'un mot de passe
 exigent une authentification par mot de passe et un trousseau que le sshd du
 harnais, non root et à clé seule, et l'exécuteur sans session de bureau
@@ -237,8 +236,8 @@ réception de fichiers par le panneau SFTP passent par le sélecteur de fichiers
 natif, que WebDriver ne pilote pas (le cœur teste les transferts contre un
 vrai sshd) ; dans le processus RDP, les codecs qu'aucun serveur de test ne
 produit (`egfx.rs`, une partie de `session.rs`) sont exercés par le job de
-conformité contre les xrdp en conteneur, non mesuré. Viser 95 % sur ces
-lignes-là demanderait des simulacres écrits pour le chiffre ; le score de
+conformité contre les xrdp en conteneur, non mesuré. Couvrir ces lignes-là
+demanderait des simulacres écrits pour le chiffre ; le score de
 mutation dit mieux si les tests mordent.
 
 Mutations : le score de chaque groupe (attrapés, manqués, délais dépassés, non
