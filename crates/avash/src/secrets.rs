@@ -740,6 +740,25 @@ mod tests {
         refus(sonder().unwrap_err());
     }
 
+    /// La dérogation s'obtient par `AVASH_TESTS_TROUSSEAU_REEL=1`. Si elle
+    /// n'était jamais reconnue, la chaîne d'intégration se croirait sautée à
+    /// chaque test du vrai trousseau, en silence, et plus rien n'y serait
+    /// vérifié.
+    ///
+    /// Le trousseau reste simulé en mémoire le temps du test (`temp_home`), et
+    /// les tests du vrai trousseau lisent la dérogation sous le verrou que ce
+    /// garde tient : la poser ici n'ouvre le vrai trousseau à aucun voisin.
+    #[test]
+    fn la_derogation_est_reconnue_quand_elle_est_posee() {
+        let garde = crate::testutil::temp_home();
+        garde.poser("AVASH_TESTS_TROUSSEAU_REEL", Some("1"));
+        assert!(trousseau_reel_permis());
+        assert!(refuser_hors_derogation().is_ok());
+        garde.poser("AVASH_TESTS_TROUSSEAU_REEL", None);
+        assert!(!trousseau_reel_permis());
+        assert!(refuser_hors_derogation().is_err());
+    }
+
     /// Délai accordé à un test qui parle au vrai trousseau. Un trousseau qui
     /// répond le fait en millisecondes ; le constat Windows ajoute deux
     /// secondes, et l'attente des verrous quelques autres.

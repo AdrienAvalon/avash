@@ -1111,4 +1111,107 @@ mod tests_internes {
         e.vider().unwrap();
         assert_eq!(e.en_cours.capacity(), 0, "rendu après la rafale");
     }
+
+    /// Un lecteur qui rejoue une suite de réponses, puis la fin de fichier,
+    /// et compte les lectures qu'on lui demande.
+    struct Lecteur {
+        reponses: VecDeque<std::io::Result<&'static [u8]>>,
+        appels: usize,
+    }
+
+    impl Lecteur {
+        fn nouveau(reponses: impl IntoIterator<Item = std::io::Result<&'static [u8]>>) -> Self {
+            Self {
+                reponses: reponses.into_iter().collect(),
+                appels: 0,
+            }
+        }
+    }
+
+    impl std::io::Read for Lecteur {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.appels += 1;
+            match self.reponses.pop_front() {
+                None => Ok(0),
+                Some(Err(e)) => Err(e),
+                Some(Ok(octets)) => {
+                    let n = octets.len().min(buf.len());
+                    buf[..n].copy_from_slice(&octets[..n]);
+                    if n < octets.len() {
+                        self.reponses.push_front(Ok(&octets[n..]));
+                    }
+                    Ok(n)
+                }
+            }
+        }
+    }
+
+    /// Une lecture interrompue par un signal (`EINTR`) est reprise sur place :
+    /// prise pour une erreur, elle rendrait un journal sain illisible le
+    /// temps d'un signal. Et le tampon une fois plein, plus rien n'est
+    /// demandé au fichier : une lecture de plus irait chercher (ou attendre)
+    /// des octets qui ne sont pas ceux de ce champ.
+    #[test]
+    fn une_lecture_interrompue_est_reprise_et_s_arrete_au_tampon_plein() {
+        let mut lecteur = Lecteur::nouveau([
+            Ok(&b"AV"[..]),
+            Err(std::io::ErrorKind::Interrupted.into()),
+            Ok(&b"J1suite"[..]),
+        ]);
+        let mut tampon = [0u8; 4];
+        assert_eq!(lire_jusqu_a(&mut lecteur, &mut tampon).unwrap(), 4);
+        assert_eq!(&tampon, b"AVJ1");
+        assert_eq!(lecteur.appels, 3, "aucune lecture une fois le tampon plein");
+
+        // La suite attend toujours son lecteur, jusqu'à la fin du fichier.
+        let mut tampon = [0u8; 8];
+        assert_eq!(lire_jusqu_a(&mut lecteur, &mut tampon).unwrap(), 5);
+        assert_eq!(&tampon[..5], b"suite");
+    }
+
+    /// Toute autre erreur de lecture remonte : avalée, elle ferait passer un
+    /// disque qui lâche pour une fin de fichier, donc une session altérée
+    /// pour une session seulement tronquée.
+    #[test]
+    fn une_erreur_de_lecture_remonte_au_lieu_d_etre_reprise() {
+        let mut lecteur = Lecteur::nouveau([
+            Ok(&b"AV"[..]),
+            Err(std::io::Error::other("disque retiré")),
+            Ok(&b"J1"[..]),
+        ]);
+        let mut tampon = [0u8; 4];
+        let erreur = lire_jusqu_a(&mut lecteur, &mut tampon).unwrap_err();
+        let erreur = format!("{erreur:#}");
+        assert!(erreur.contains("lecture du journal"), "{erreur}");
+        assert!(erreur.contains("disque retiré"), "{erreur}");
+    }
+
+    /// Un lot authentique (bonne clé, bon numéro) qui ne cite pas l'empreinte
+    /// du lot d'avant rompt la chaîne, quelle que soit sa taille : la session
+    /// est altérée à cet endroit et se lit jusqu'au lot précédent. Sans cette
+    /// comparaison, seule l'authentification de chaque lot tiendrait, et
+    /// l'empreinte finale de `end` ne prouverait plus rien de ce qui précède.
+    #[test]
+    fn un_lot_authentique_qui_ne_cite_pas_le_precedent_rompt_la_chaine() {
+        let dir = std::env::temp_dir().join(format!("avash-avj-chaine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cle = CleMaitresse::aleatoire();
+        let mut e = Ecrivain::creer_fichier(&dir, &cle, SystemTime::UNIX_EPOCH).unwrap();
+        e.noter(Evenement::Out {
+            t: 1,
+            data: "a".into(),
+        });
+        e.vider().unwrap();
+        // L'écrivain oublie où en est sa chaîne : le lot suivant est chiffré
+        // et numéroté comme il faut, mais cite une autre empreinte.
+        e.chaine[0] ^= 1;
+        e.ecrire_lot_brut(b"{\"k\":\"out\",\"t\":2,\"data\":\"b\"}\n")
+            .unwrap();
+        let relu = relire(e.chemin(), &[cle]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let relu = relu.unwrap();
+        assert_eq!(relu.etat, Etat::Alteree("lot 1 : chaîne rompue".into()));
+        assert_eq!(relu.evenements.len(), 1);
+        assert_eq!(relu.dernier_sceau.seq, 1);
+    }
 }

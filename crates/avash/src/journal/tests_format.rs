@@ -1045,3 +1045,295 @@ fn le_debug_d_un_ecrivain_dit_ou_il_en_est_sans_rien_montrer_de_la_session() {
         assert!(!vu.contains(cache), "« {cache} » montré : {vu}");
     }
 }
+
+/// Un vidage se découpe en lots pleins : jusqu'à un mébioctet de clair, chaîne
+/// comprise, les lignes restent ensemble, et la première qui dépasse ouvre le
+/// lot suivant, compté depuis son propre début. Un découpage trop tôt
+/// multiplierait les lots (une étiquette et une écriture chacun, toutes les
+/// 8 ms) ; un seul octet de trop ferait un lot que la borne ne tient plus.
+#[test]
+fn un_vidage_se_decoupe_en_lots_pleins_a_l_octet_pres() {
+    const LOT_MAX: usize = 1 << 20;
+    // Ce que le JSON d'un `out` pèse autour de ses données, et son saut de
+    // ligne.
+    let enveloppe = serde_json::to_string(&out(1, "")).unwrap().len() + 1;
+    let ligne = |octets: usize| out(1, &"x".repeat(octets - enveloppe));
+    let longueurs_des_lots = |lignes: &[usize]| {
+        let disque = Disque::illimite();
+        let mut e = Ecrivain::creer(
+            Path::new("/nulle-part"),
+            &CleMaitresse::aleatoire(),
+            ouverture(),
+            Box::new(disque.clone()),
+        )
+        .unwrap();
+        for octets in lignes {
+            e.noter(ligne(*octets));
+        }
+        e.vider().unwrap();
+        let octets = disque.octets();
+        lots(&octets)
+            .iter()
+            .map(std::ops::Range::len)
+            .collect::<Vec<_>>()
+    };
+    // Longueur (4) + chaîne (32) + lignes + étiquette GCM (16).
+    let lot = |lignes: usize| 4 + 32 + lignes + 16;
+    let moitie = (LOT_MAX - 32) / 2;
+    let reste = LOT_MAX - 32 - moitie;
+
+    // Deux lignes qui remplissent un lot à l'octet près partent ensemble, et
+    // les deux petites qui suivent partagent le lot d'après.
+    assert_eq!(
+        longueurs_des_lots(&[moitie, reste, 100, 200]),
+        [lot(moitie + reste), lot(300)]
+    );
+    assert_eq!(lot(moitie + reste), 4 + LOT_MAX + 16);
+    // Un octet de plus, et la seconde ligne ouvre un autre lot.
+    assert_eq!(
+        longueurs_des_lots(&[moitie, reste + 1]),
+        [lot(moitie), lot(reste + 1)]
+    );
+}
+
+/// Un écrivain dont une écriture sur deux est interrompue par un signal
+/// (`EINTR`), sans rien avoir écrit.
+struct Interrompu {
+    disque: Disque,
+    appels: usize,
+}
+
+impl Write for Interrompu {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.appels += 1;
+        if self.appels % 2 == 1 {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        self.disque.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Une écriture interrompue par un signal n'est pas une panne du disque :
+/// elle est reprise sur place, et le vidage aboutit. Prise pour une erreur,
+/// elle ferait dire « journal indisponible » à une session dont le disque va
+/// bien.
+#[test]
+fn une_ecriture_interrompue_par_un_signal_est_reprise() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(Interrompu {
+            disque: disque.clone(),
+            appels: 0,
+        }),
+    )
+    .unwrap();
+    e.noter(out(1, "a"));
+    e.vider().unwrap();
+    assert_eq!(e.sceau().seq, 1);
+    e.noter(out(2, "b"));
+    e.clore("closed").unwrap();
+    let r = relire_octets(&disque.octets(), &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(r.evenements[..2], [out(1, "a"), out(2, "b")]);
+}
+
+/// Le scellement d'un journal vivant synchronise la session par une copie de
+/// son descripteur, hors du verrou de l'onglet. Sans cette copie, rien ne
+/// serait rendu durable avant que l'index ne note le sceau, et une coupure de
+/// courant ferait passer la session pour altérée. Un écrivain injecté n'a
+/// pas de fichier à synchroniser.
+#[test]
+fn le_descripteur_de_synchronisation_est_celui_du_fichier_de_la_session() {
+    let d = bac();
+    let cle = CleMaitresse::aleatoire();
+    let mut e = Ecrivain::creer_fichier(d.path(), &cle, ouverture()).unwrap();
+    let copie = e
+        .descripteur_de_synchronisation()
+        .expect("une session sur fichier a un descripteur à synchroniser");
+    assert_eq!(copie.metadata().unwrap().len(), TAILLE_ENTETE as u64);
+    // C'est bien le fichier que l'écrivain remplit : il grandit avec lui.
+    e.noter(out(1, "x"));
+    e.vider().unwrap();
+    let taille = std::fs::metadata(e.chemin()).unwrap().len();
+    assert!(taille > TAILLE_ENTETE as u64);
+    assert_eq!(copie.metadata().unwrap().len(), taille);
+    copie.sync_data().unwrap();
+
+    let injecte = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(std::io::sink()),
+    )
+    .unwrap();
+    assert!(injecte.descripteur_de_synchronisation().is_none());
+}
+
+/// Le nom d'un fichier ne désigne une session que par 32 chiffres
+/// hexadécimaux en minuscules : les deux conditions à la fois. Sinon un
+/// index archivé (`index-AAAAMMJJ.avj`, une date tout en chiffres) ou un
+/// fichier au nom quelconque de 32 caractères passerait pour une session.
+#[test]
+fn le_nom_ne_porte_un_identifiant_que_de_32_chiffres_hexadecimaux() {
+    let id = |nom: &str| {
+        super::format::id_du_nom(&Path::new("/journal/2030/03").join(nom)).map(str::to_owned)
+    };
+    let bon = "0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        id(&format!("20300314-143012-{bon}.avj")).as_deref(),
+        Some(bon)
+    );
+    // Hexadécimal, mais pas de 32 chiffres.
+    assert_eq!(id("index-20300314.avj"), None);
+    assert_eq!(id("20300314-143012-abc123.avj"), None);
+    assert_eq!(id(&format!("20300314-143012-{bon}0.avj")), None);
+    // 32 caractères, mais pas tous des chiffres hexadécimaux en minuscules.
+    assert_eq!(
+        id("20300314-143012-0123456789ABCDEF0123456789ABCDEF.avj"),
+        None
+    );
+    assert_eq!(
+        id("20300314-143012-0123456789abcdef0123456789abcdeg.avj"),
+        None
+    );
+    // Ni tiret, ni extension du journal.
+    assert_eq!(id("index.avj"), None);
+    assert_eq!(id(&format!("20300314-143012-{bon}.txt")), None);
+}
+
+/// Un journal coupé dans son en-tête (plantage à l'ouverture, copie
+/// interrompue) porte bien la signature : il est dit incomplet, pas étranger
+/// à Avash, et il n'est pas relu avec des zéros à la place de ce qui manque.
+/// Sans la signature entière, c'est un fichier qui n'est pas un journal.
+#[test]
+fn un_en_tete_coupe_est_dit_incomplet_et_non_etranger() {
+    let (octets, cle) = session(&trois_lots());
+    for n in [4, 5, 6, 50, TAILLE_ENTETE - 1] {
+        let erreur = relire_octets(&octets[..n], std::slice::from_ref(&cle))
+            .map(|r| r.etat)
+            .expect_err("un en-tête coupé ne se relit pas");
+        assert!(
+            format!("{erreur:#}").contains("en-tête de journal incomplet"),
+            "{n} octets : {erreur:#}"
+        );
+    }
+    for n in 0..4 {
+        let erreur = relire_octets(&octets[..n], std::slice::from_ref(&cle)).unwrap_err();
+        assert!(
+            format!("{erreur:#}").contains("AVJ1"),
+            "{n} octets : {erreur:#}"
+        );
+    }
+}
+
+/// Un lot authentique qui ne porte que sa chaîne, sans événement, n'est pas
+/// une chaîne rompue : la session se relit, et les lots suivants avec elle.
+#[test]
+fn un_lot_sans_evenement_ne_rompt_pas_la_chaine() {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    e.ecrire_lot_brut(b"").unwrap();
+    let r = relire_octets(&disque.octets(), std::slice::from_ref(&cle)).unwrap();
+    assert_eq!(r.etat, Etat::Tronquee);
+    assert_eq!(r.evenements, Vec::<Evenement>::new());
+    assert_eq!(r.dernier_sceau, e.sceau());
+    assert_eq!(r.dernier_sceau.seq, 1);
+
+    e.noter(out(1, "a"));
+    e.clore("closed").unwrap();
+    let r = relire_octets(&disque.octets(), &[cle]).unwrap();
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(r.evenements[0], out(1, "a"));
+    assert_eq!(r.dernier_sceau.seq, 3);
+}
+
+/// Relit une session d'un lot (un `out`) suivie d'un dernier lot dont les
+/// lignes sont fournies telles quelles ; `dernier_lot` reçoit l'empreinte du
+/// premier lot, celle qu'un `end` honnête cite.
+fn relire_avec_un_dernier_lot(dernier_lot: impl FnOnce(&str) -> Vec<Evenement>) -> Relecture {
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    e.noter(out(1, "a"));
+    e.vider().unwrap();
+    let empreinte = data_encoding::HEXLOWER.encode(&e.sceau().chain);
+    let mut lignes = Vec::new();
+    for ev in dernier_lot(&empreinte) {
+        serde_json::to_writer(&mut lignes, &ev).unwrap();
+        lignes.push(b'\n');
+    }
+    e.ecrire_lot_brut(&lignes).unwrap();
+    relire_octets(&disque.octets(), &[cle]).unwrap()
+}
+
+fn fin(events: u64, chain: &str) -> Evenement {
+    Evenement::End {
+        t: 9,
+        reason: "closed".into(),
+        events,
+        chain: chain.into(),
+    }
+}
+
+/// `end` clôt le dernier lot, seul ou en dernier : il compte alors aussi les
+/// événements qui le précèdent dans son propre lot. Compté de travers, une
+/// session close avec des événements dans le lot de `end` se dirait altérée.
+#[test]
+fn un_end_en_dernier_de_son_lot_compte_les_evenements_qui_l_y_precedent() {
+    let r = relire_avec_un_dernier_lot(|empreinte| vec![out(2, "b"), fin(2, empreinte)]);
+    assert_eq!(r.etat, Etat::Intacte);
+    assert_eq!(r.evenements[..2], [out(1, "a"), out(2, "b")]);
+    assert_eq!(r.evenements.len(), 3);
+}
+
+/// Chacune des trois vérifications de `end` suffit à dire la session
+/// altérée : sa place (rien après lui), son compte d'événements, et
+/// l'empreinte qu'il cite. Si deux devaient manquer ensemble pour qu'on le
+/// voie, un événement ajouté après `end`, un compte faux (des événements
+/// retirés) ou une empreinte d'une autre histoire se reliraient « intacte ».
+#[test]
+fn chaque_verification_de_end_suffit_a_dire_la_session_alteree() {
+    let alteree = |nom: &str, r: Relecture| {
+        assert_eq!(
+            r.etat,
+            Etat::Alteree("lot 1 : l'événement end ne concorde pas avec la session".into()),
+            "{nom}"
+        );
+        assert_eq!(r.evenements, vec![out(1, "a")], "{nom}");
+    };
+    alteree(
+        "un événement après end",
+        relire_avec_un_dernier_lot(|empreinte| vec![fin(1, empreinte), out(2, "b")]),
+    );
+    alteree(
+        "un compte faux",
+        relire_avec_un_dernier_lot(|empreinte| vec![fin(5, empreinte)]),
+    );
+    alteree(
+        "une empreinte qui n'est pas celle du lot d'avant",
+        relire_avec_un_dernier_lot(|_| vec![fin(1, &"0".repeat(64))]),
+    );
+    // Le décor est bon : le même `end`, honnête et seul, clôt la session.
+    let r = relire_avec_un_dernier_lot(|empreinte| vec![fin(1, empreinte)]);
+    assert_eq!(r.etat, Etat::Intacte);
+}
