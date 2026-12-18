@@ -3178,7 +3178,9 @@ mod tests_bornes_reception {
     /// apprise qui laisse exactement la réserve est reçue, un octet de plus
     /// est refusé. Le dossier du lot est déplacé après son ouverture : son
     /// ancien nom ne mène plus à rien, l'espace libre se lit alors comme une
-    /// valeur fixe, ce qui rend la borne observable.
+    /// valeur fixe, ce qui rend la borne observable. Sous Unix seulement :
+    /// Windows refuse de déplacer un dossier encore ouvert.
+    #[cfg(unix)]
     #[tokio::test]
     async fn la_reserve_d_une_taille_apprise_se_compte_a_l_octet_pres() {
         let parent = temp("reserve");
