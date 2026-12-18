@@ -146,13 +146,18 @@ SANS_FONCTION = {"scenario": {"Mutant": {"file": "b.rs", "function": None,
 ATTRAPE = dict(MUTANT, summary="CaughtMutant")
 
 
-def bilan(tranches, plan=None):
-    """Joue le bilan sur des tranches {nom d'artefact: issues}."""
+def bilan(tranches, plan=None, base="Success", brut=None):
+    """Joue le bilan sur des tranches {nom d'artefact: issues}. `base` est le
+    verdict de la ligne de base de chaque tranche ; `brut`, s'il est donné,
+    remplace le contenu de chaque outcomes.json."""
     with tempfile.TemporaryDirectory() as d:
         for nom, issues in tranches.items():
             os.makedirs(f"{d}/tranches/{nom}")
             with open(f"{d}/tranches/{nom}/outcomes.json", "w") as f:
-                json.dump({"outcomes": [{"scenario": "Baseline", "summary": "Success"}] + issues}, f)
+                if brut is not None:
+                    f.write(brut)
+                else:
+                    json.dump({"outcomes": [{"scenario": "Baseline", "summary": base}] + issues}, f)
         env = dict(os.environ)
         env.pop("MUTATION_PLAN", None)
         if plan is not None:
@@ -174,6 +179,18 @@ if bilan({"mutants-g-1-sur-1": [ATTRAPE]}, PLAN)[0] == 0:
     echecs.append("mutation-bilan.py : reste vert quand un groupe du plan n'a rendu aucune tranche")
 if bilan({"mutants-g-1-sur-1": [ATTRAPE], "mutants-h-1-sur-1": [ATTRAPE]}, PLAN)[0] != 0:
     echecs.append("mutation-bilan.py : rougit alors que toutes les tranches du plan sont là")
+# Une tranche arrivée n'est pas une tranche mesurée : l'artefact part aussi
+# quand le job a rougi.
+if bilan({"mutants-g-1-sur-2": [], "mutants-g-2-sur-2": [ATTRAPE]}, base="Failure")[0] == 0:
+    echecs.append("mutation-bilan.py : compte comme reçue une tranche dont la ligne de base a échoué")
+code, texte = bilan({"mutants-g-1-sur-1": [ATTRAPE]}, brut='{"outcomes": [')
+if code == 0 or "| g | 0/1 |" not in texte:
+    echecs.append("mutation-bilan.py : un outcomes.json coupé n'est pas rendu comme une tranche manquante")
+COMPTE = [{"nom": "g", "tranche": "1/1", "mutants": 2}]
+if bilan({"mutants-g-1-sur-1": [ATTRAPE]}, COMPTE)[0] == 0:
+    echecs.append("mutation-bilan.py : reste vert quand un groupe a jugé moins de mutants que le plan n'en compte")
+if bilan({"mutants-g-1-sur-1": [ATTRAPE, ATTRAPE]}, COMPTE)[0] != 0:
+    echecs.append("mutation-bilan.py : rougit alors que le groupe a jugé tous les mutants du plan")
 
 if echecs:
     for e in echecs:
