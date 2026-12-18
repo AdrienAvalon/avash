@@ -306,4 +306,139 @@ mod tests {
             assert!(crate::vnc::exige_tls_pour(&a).is_err(), "illisible : refus");
         });
     }
+
+    /// Monte TLS côté client vers `port` et rend le flux tel que le client
+    /// VNC le tient.
+    async fn flux_tls(port: u16) -> MaybeTls {
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        MaybeTls::Tls(Box::new(monter(tcp, "127.0.0.1", port).await.unwrap()))
+    }
+
+    /// Ferme en écriture la socket qui porte le flux, sans passer par TLS :
+    /// ce qui attendrait encore dans les tampons de TLS n'en sort pas, et le
+    /// serveur voit la fin du flux au lieu de l'attendre.
+    async fn fermer_la_socket(flux: &mut MaybeTls) {
+        use tokio::io::AsyncWriteExt as _;
+        let tcp = match flux {
+            MaybeTls::Clair(tcp) => tcp,
+            MaybeTls::Tls(tls) => tls.get_mut().0,
+        };
+        // Déjà fermée quand TLS vient de le faire : sans conséquence.
+        let _ = tcp.shutdown().await;
+    }
+
+    /// Fermer le flux chiffré prévient le serveur que la session finit là
+    /// (`close_notify`). Sans cet avis, le serveur ne distingue pas une fin
+    /// d'une coupure faite par quelqu'un placé sur le réseau, et rustls la
+    /// lui rend comme une erreur.
+    #[test]
+    fn la_fermeture_du_flux_tls_previent_le_serveur() {
+        use tokio::io::AsyncWriteExt as _;
+        let _bac = crate::empreintes::BacAvashHome::poser("vnc-fermeture");
+        runtime().block_on(async {
+            let ecoute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = ecoute.local_addr().unwrap().port();
+            let config = serveur_tls();
+            let serveur = tokio::spawn(async move {
+                let (tcp, _) = ecoute.accept().await.unwrap();
+                let mut flux = tokio_rustls::TlsAcceptor::from(config)
+                    .accept(tcp)
+                    .await
+                    .unwrap();
+                let mut recu = Vec::new();
+                flux.read_to_end(&mut recu).await.map(|_| recu)
+            });
+            let mut flux = flux_tls(port).await;
+            flux.write_all(b"au revoir").await.unwrap();
+            flux.shutdown().await.unwrap();
+            fermer_la_socket(&mut flux).await;
+            let recu = serveur
+                .await
+                .unwrap()
+                .expect("le serveur voit une fin de session, pas une coupure");
+            assert_eq!(recu, b"au revoir");
+        });
+    }
+
+    /// Vider le flux chiffré pousse vers la socket ce que TLS gardait en
+    /// tampon. Quand la socket est pleine, une écriture « aboutie » peut
+    /// n'être encore que chez TLS : sans vidage, le serveur ne la verrait
+    /// jamais et le client VNC attendrait sans fin la réponse à une requête
+    /// qui n'est pas partie.
+    #[test]
+    fn le_vidage_du_flux_tls_pousse_ce_que_tls_gardait_en_tampon() {
+        use tokio::io::AsyncWriteExt as _;
+        let _bac = crate::empreintes::BacAvashHome::poser("vnc-vidage");
+        runtime().block_on(async {
+            let ecoute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = ecoute.local_addr().unwrap().port();
+            let config = serveur_tls();
+            let (dire_le_total, total_dit) = tokio::sync::oneshot::channel::<usize>();
+            let serveur = tokio::spawn(async move {
+                let (tcp, _) = ecoute.accept().await.unwrap();
+                let mut flux = tokio_rustls::TlsAcceptor::from(config)
+                    .accept(tcp)
+                    .await
+                    .unwrap();
+                // Rien n'est lu tant que le client n'a pas rempli la socket.
+                let total = total_dit.await.unwrap();
+                let mut recu = vec![0u8; total];
+                flux.read_exact(&mut recu).await.map(|_| recu)
+            });
+            let mut flux = flux_tls(port).await;
+            // Écrire tant que l'écriture aboutit sur-le-champ : la socket se
+            // remplit, puis le tampon de TLS ; la première écriture qui
+            // devrait attendre arrête la boucle.
+            let bloc = [0x5Au8; 16 * 1024];
+            let mut total = 0usize;
+            loop {
+                let ecrit = std::future::poll_fn(|cx| {
+                    Poll::Ready(Pin::new(&mut flux).poll_write(cx, &bloc))
+                })
+                .await;
+                match ecrit {
+                    Poll::Ready(n) => {
+                        let n = n.unwrap();
+                        assert!(n > 0, "une écriture aboutie n'a rien pris");
+                        total += n;
+                    }
+                    Poll::Pending => break,
+                }
+                assert!(total < 64 << 20, "la socket ne se remplit jamais");
+            }
+            dire_le_total.send(total).unwrap();
+            flux.flush().await.unwrap();
+            fermer_la_socket(&mut flux).await;
+            let recu = serveur
+                .await
+                .unwrap()
+                .expect("tout ce qui a été écrit avant le vidage arrive au serveur");
+            assert_eq!(recu.len(), total);
+            assert!(recu.iter().all(|o| *o == 0x5A));
+        });
+    }
+
+    /// Fermer le flux en clair ferme la socket en écriture : plus rien ne
+    /// part derrière, et le serveur voit la fin de ce qui a été écrit.
+    #[test]
+    fn la_fermeture_du_flux_en_clair_ferme_la_socket_en_ecriture() {
+        use tokio::io::AsyncWriteExt as _;
+        runtime().block_on(async {
+            let ecoute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = ecoute.local_addr().unwrap().port();
+            let client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let (mut cote_serveur, _) = ecoute.accept().await.unwrap();
+            let mut flux = MaybeTls::Clair(client);
+            flux.write_all(b"fin").await.unwrap();
+            flux.flush().await.unwrap();
+            flux.shutdown().await.unwrap();
+            assert!(
+                flux.write_all(b"encore").await.is_err(),
+                "une écriture est partie après la fermeture"
+            );
+            let mut recu = Vec::new();
+            cote_serveur.read_to_end(&mut recu).await.unwrap();
+            assert_eq!(recu, b"fin");
+        });
+    }
 }

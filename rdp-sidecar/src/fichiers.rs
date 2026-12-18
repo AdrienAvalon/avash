@@ -2862,4 +2862,597 @@ mod tests_bornes_reception {
         std::mem::forget(r);
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// L'accord du parent et le `[16]` de la page arrivent par deux fils que
+    /// rien n'ordonne : un accord encore en route est attendu, il n'est pas
+    /// pris pour une absence d'accord.
+    #[tokio::test]
+    async fn un_accord_en_route_n_est_pas_pris_pour_une_absence() {
+        let parent = temp("accord-en-route");
+        let d = parent.join("lot");
+        crate::fichiers::dossier_de_test(&d);
+        let accords = Accords::default();
+        let distants = annoncer_lot(&accords, vec![fichier("a.txt", 3)], None);
+        // La demande est jouée la première et ne trouve rien ; l'accord
+        // n'arrive qu'ensuite.
+        let (recue, ()) =
+            tokio::join!(demande_de_reception(b"{}", &distants, &accords, 1), async {
+                tokio::task::yield_now().await;
+                accords.accorder(Accord {
+                    lot: distants.lot,
+                    empreinte: distants.empreinte.clone(),
+                    dossier: d.clone(),
+                });
+            });
+        let r = recue.expect("un accord arrivé juste après la demande doit valoir");
+        assert_eq!(r.dossier(), d.as_path());
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// L'entrée publique de la résolution des chemins (cible de fuzzing
+    /// `chemins_distants`) juge comme la réception : le chemin relatif puis
+    /// le nom, sous le dossier du lot, et rien du tout pour un composant
+    /// refusé.
+    #[test]
+    fn un_chemin_annonce_se_resout_sous_le_dossier_ou_pas_du_tout() {
+        use super::chemin_local_annonce;
+        assert_eq!(
+            chemin_local_annonce(None, "a.txt"),
+            Some(PathBuf::from("a.txt"))
+        );
+        assert_eq!(
+            chemin_local_annonce(Some(""), "a.txt"),
+            Some(PathBuf::from("a.txt"))
+        );
+        assert_eq!(
+            chemin_local_annonce(Some("sous\\plus"), "a.txt"),
+            Some(PathBuf::from("sous").join("plus").join("a.txt"))
+        );
+        assert_eq!(chemin_local_annonce(None, "C:evil.exe"), None);
+        assert_eq!(chemin_local_annonce(Some("a\\D:\\b"), "a.txt"), None);
+        assert_eq!(chemin_local_annonce(None, ""), None);
+    }
+
+    /// Le contrôle de propriété se refait sur le dossier ouvert, pas
+    /// seulement sur son nom : un dossier que le groupe ou les autres comptes
+    /// peuvent modifier est refusé à l'ouverture, quel que soit le contrôle
+    /// fait avant par le chemin ; de même le dossier d'un autre compte.
+    #[cfg(unix)]
+    #[test]
+    fn un_dossier_ouvert_modifiable_par_d_autres_comptes_est_refuse() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let d = temp("racine-partagee");
+        let mode = |m: u32| {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        for partage in [0o777, 0o770, 0o720, 0o702, 0o722] {
+            mode(partage);
+            let r = super::ouvrir_racine(&d);
+            assert!(
+                r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied),
+                "dossier en {partage:o} ouvert"
+            );
+        }
+        for prive in [0o700, 0o750, 0o705, 0o755] {
+            mode(prive);
+            assert!(
+                super::ouvrir_racine(&d).is_ok(),
+                "dossier en {prive:o} refusé"
+            );
+        }
+        // La racine du système appartient à un autre compte, sauf pour qui
+        // joue les tests sous ce compte-là.
+        let a_nous = std::fs::metadata(&d).unwrap().uid();
+        if std::fs::metadata("/").unwrap().uid() != a_nous {
+            assert!(super::ouvrir_racine(std::path::Path::new("/")).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La préparation des dossiers dit ce qui la bloque : un fichier à la
+    /// place d'un dossier n'est pas annoncé comme un lien, et un nom que le
+    /// système refuse de lire n'est pas pris pour un nom libre à créer.
+    #[cfg(unix)]
+    #[test]
+    fn la_preparation_des_dossiers_nomme_ce_qui_la_bloque() {
+        use super::creer_sous;
+        use std::path::Path;
+        let d = temp("creer-sous");
+        let dehors = temp("creer-sous-dehors");
+        std::fs::write(d.join("fichier"), b"x").unwrap();
+        std::os::unix::fs::symlink(&dehors, d.join("lien")).unwrap();
+        let racine = super::ouvrir_racine(&d).unwrap();
+        let message = |chemin: &str| {
+            let e = creer_sous(&racine, Path::new(chemin)).unwrap_err();
+            format!("{e:#}")
+        };
+        assert_eq!(message("fichier/sous"), "fichier n'est pas un dossier");
+        assert_eq!(message("fichier"), "fichier n'est pas un dossier");
+        assert_eq!(message("lien/sous"), "lien est un lien symbolique");
+        // Un composant trop long pour le système : l'échec est celui de la
+        // lecture du nom, et ce qui le précède est déjà créé.
+        let m = message(&format!("a/{}", "n".repeat(300)));
+        assert!(m.starts_with("lecture de a/nnn"), "{m}");
+        assert!(d.join("a").is_dir());
+        creer_sous(&racine, Path::new("a/b/c")).unwrap();
+        assert!(d.join("a").join("b").join("c").is_dir());
+        assert_eq!(
+            std::fs::read_dir(&dehors).unwrap().count(),
+            0,
+            "un dossier a été créé à travers le lien"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&dehors);
+    }
+
+    /// Un dossier qu'on ne peut pas créer (son parent est en lecture seule)
+    /// est une erreur de création, dite comme telle : seule l'apparition du
+    /// même nom entre le contrôle et la création est tolérée.
+    #[cfg(unix)]
+    #[test]
+    fn un_dossier_impossible_a_creer_est_une_erreur_de_creation() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = temp("creer-sous-ferme");
+        let ferme = d.join("ferme");
+        crate::fichiers::dossier_de_test(&ferme);
+        let mode = |m: u32| {
+            std::fs::set_permissions(&ferme, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(0o500);
+        // Un compte qui passe outre les droits (root) : rien à juger.
+        if std::fs::create_dir(ferme.join("sonde")).is_err() {
+            let racine = super::ouvrir_racine(&d).unwrap();
+            let e =
+                super::creer_sous(&racine, std::path::Path::new("ferme/neuf/plus")).unwrap_err();
+            let m = format!("{e:#}");
+            assert!(m.starts_with("création de ferme/neuf: "), "{m}");
+            assert!(!ferme.join("neuf").exists());
+        }
+        mode(0o700);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Deux écrivains qui préparent le même chemin en même temps réussissent
+    /// tous les deux : un dossier apparu entre le contrôle et la création
+    /// n'est pas une erreur, pourvu que ce soit un vrai dossier.
+    #[test]
+    fn des_preparations_simultanees_du_meme_chemin_reussissent_toutes() {
+        const ECRIVAINS: usize = 4;
+        const TOURS: usize = 300;
+        let d = temp("creer-sous-course");
+        let racine = super::ouvrir_racine(&d).unwrap();
+        let depart = std::sync::Barrier::new(ECRIVAINS);
+        let echecs: Vec<String> = std::thread::scope(|s| {
+            let fils: Vec<_> = (0..ECRIVAINS)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut echecs = Vec::new();
+                        for tour in 0..TOURS {
+                            let chemin = PathBuf::from(tour.to_string())
+                                .join("a")
+                                .join("b")
+                                .join("c");
+                            depart.wait();
+                            if let Err(e) = super::creer_sous(&racine, &chemin) {
+                                echecs.push(format!("tour {tour} : {e:#}"));
+                            }
+                        }
+                        echecs
+                    })
+                })
+                .collect();
+            fils.into_iter().flat_map(|f| f.join().unwrap()).collect()
+        });
+        assert!(echecs.is_empty(), "{echecs:?}");
+        assert!(d
+            .join((TOURS - 1).to_string())
+            .join("a")
+            .join("b")
+            .join("c")
+            .is_dir());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Les noms provisoires dérivés se suivent, « (2) », « (3) », « (4) »… :
+    /// chaque nom occupé est laissé intact et le suivant est essayé.
+    #[test]
+    fn les_noms_de_travail_derives_se_suivent() {
+        use std::path::Path;
+        let d = temp("travail-derive");
+        let pris = ["f.bin.part", "f.bin (2).part", "f.bin (3).part"];
+        for nom in pris {
+            std::fs::write(d.join(nom), b"occupe").unwrap();
+        }
+        let racine = super::ouvrir_racine(&d).unwrap();
+        let (quatrieme, _f) = super::ouvrir_travail(&racine, Path::new("f.bin.part")).unwrap();
+        assert_eq!(quatrieme, Path::new("f.bin (4).part"));
+        let (cinquieme, _g) = super::ouvrir_travail(&racine, Path::new("f.bin.part")).unwrap();
+        assert_eq!(cinquieme, Path::new("f.bin (5).part"));
+        for nom in pris {
+            assert_eq!(std::fs::read(d.join(nom)).unwrap(), b"occupe", "{nom}");
+        }
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 5);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Seul un nom occupé fait essayer un nom dérivé : toute autre erreur
+    /// d'ouverture remonte telle quelle, sans rien créer à côté.
+    #[test]
+    fn une_erreur_d_ouverture_du_fichier_de_travail_ne_fait_pas_deriver_le_nom() {
+        let d = temp("travail-erreur");
+        let racine = super::ouvrir_racine(&d).unwrap();
+        // Un nom vide : le système le refuse sans que rien ne l'occupe.
+        let r = super::ouvrir_travail(&racine, std::path::Path::new(""));
+        assert!(r.is_err_and(|e| e.kind() != std::io::ErrorKind::AlreadyExists));
+        assert_eq!(
+            std::fs::read_dir(&d).unwrap().count(),
+            0,
+            "un nom dérivé a été créé"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La recherche d'un nom provisoire libre est bornée : le dernier nom
+    /// essayé est « (9999) », après quoi l'ouverture échoue au lieu de
+    /// continuer sans fin.
+    #[test]
+    fn la_recherche_d_un_nom_de_travail_s_arrete_a_la_borne() {
+        let d = temp("travail-borne");
+        std::fs::write(d.join("f.part"), b"").unwrap();
+        for n in 2..10_000 {
+            std::fs::write(d.join(format!("f ({n}).part")), b"").unwrap();
+        }
+        let racine = super::ouvrir_racine(&d).unwrap();
+        let r = super::ouvrir_travail(&racine, std::path::Path::new("f.part"));
+        assert!(r.is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists));
+        assert!(!d.join("f (10000).part").exists());
+        // Une place libérée juste sous la borne est prise.
+        std::fs::remove_file(d.join("f (9999).part")).unwrap();
+        let (dernier, _f) = super::ouvrir_travail(&racine, std::path::Path::new("f.part")).unwrap();
+        assert_eq!(dernier, std::path::Path::new("f (9999).part"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Quand le canal refuse une requête d'un fichier, les autres requêtes de
+    /// ce fichier, déjà compté en échec, ne partent pas : seules celles du
+    /// fichier suivant sont envoyées. Une requête de taille, elle, appartient
+    /// bien au fichier en cours et part.
+    #[tokio::test]
+    async fn les_requetes_d_un_fichier_en_echec_ne_partent_pas() {
+        let d = temp("requetes-en-echec");
+        let fichiers = vec![fichier("gros", u64::from(MORCEAU) * 3), fichier("petit", 4)];
+        let mut r = Reception::nouvelle(d.clone(), fichiers, None, 1);
+        let reqs = r.demarrer().await;
+        assert_eq!(reqs.len(), 3);
+        let refusee = reqs[0].stream_id;
+        let envoyees =
+            preparer_requetes(&mut r, reqs, |q| (q.stream_id != refusee).then_some(q)).await;
+        assert_eq!(envoyees.len(), 1, "{envoyees:?}");
+        assert_eq!(envoyees[0].index, 1, "la requête du fichier suivant");
+        assert_eq!(r.erreurs().len(), 1, "{:?}", r.erreurs());
+        assert!(!r.terminee());
+        drop(r);
+
+        let sans_taille =
+            FileDescriptor::new("mystere").with_attributes(ClipboardFileAttributes::NORMAL);
+        let mut r = Reception::nouvelle(d.clone(), vec![sans_taille], None, 1);
+        let reqs = r.demarrer().await;
+        let envoyees = preparer_requetes(&mut r, reqs, Some).await;
+        assert_eq!(envoyees.len(), 1, "la requête de taille part");
+        assert_eq!(envoyees[0].flags, FileContentsFlags::SIZE);
+        drop(r);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Chaque fichier d'un lot est compté terminé une fois, quelle que soit
+    /// sa fin : nom refusé, dossier créé, fichier vide, fichier impossible à
+    /// ouvrir, fichier refusé par le distant. L'interface affiche ce compte.
+    #[tokio::test]
+    async fn chaque_fichier_du_lot_est_compte_termine_une_fois() {
+        let d = temp("compte");
+        std::fs::write(d.join("bloc"), b"un fichier a la place d'un dossier").unwrap();
+        let fichiers = vec![
+            fichier("C:evil.exe", 3),
+            FileDescriptor::new("sous").with_attributes(ClipboardFileAttributes::DIRECTORY),
+            fichier("vide", 0),
+            fichier("x", 3).with_relative_path("bloc"),
+            fichier("f", 5),
+        ];
+        let mut r = Reception::nouvelle(d.clone(), fichiers, None, 1);
+        assert_eq!(r.progression().termines, 0);
+        let reqs = r.demarrer().await;
+        assert_eq!(reqs.len(), 1, "le dernier fichier est en réception");
+        assert_eq!(reqs[0].index, 4);
+        let p = r.progression();
+        assert_eq!((p.termines, p.nombre), (4, 5));
+        assert_eq!(r.erreurs().len(), 2, "{:?}", r.erreurs());
+        assert!(d.join("sous").is_dir() && d.join("vide").is_file());
+        let suite = r.recevoir(reqs[0].stream_id, None).await;
+        assert!(suite.is_empty() && r.terminee());
+        assert_eq!(r.progression().termines, 5);
+        assert_eq!(r.erreurs().len(), 3, "{:?}", r.erreurs());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La réserve laissée au volume se compte à l'octet près : une taille
+    /// apprise qui laisse exactement la réserve est reçue, un octet de plus
+    /// est refusé. Le dossier du lot est déplacé après son ouverture : son
+    /// ancien nom ne mène plus à rien, l'espace libre se lit alors comme une
+    /// valeur fixe, ce qui rend la borne observable.
+    #[tokio::test]
+    async fn la_reserve_d_une_taille_apprise_se_compte_a_l_octet_pres() {
+        let parent = temp("reserve");
+        for (nom, depasse) in [("juste", 0u64), ("trop", 1)] {
+            let d = parent.join(nom);
+            let sans_taille =
+                FileDescriptor::new("f.bin").with_attributes(ClipboardFileAttributes::NORMAL);
+            let mut r = Reception::nouvelle(d.clone(), vec![sans_taille], None, 1);
+            let reqs = r.demarrer().await;
+            assert_eq!(reqs[0].flags, FileContentsFlags::SIZE);
+            std::fs::rename(&d, parent.join(format!("{nom}-ecarte"))).unwrap();
+            let libres = crate::disque::octets_libres(&d);
+            assert_eq!(libres, crate::disque::octets_libres(&d));
+            let taille = libres - super::RESERVE_TAILLE_APPRISE + depasse;
+            let suite = r
+                .recevoir(reqs[0].stream_id, Some(&taille.to_le_bytes()))
+                .await;
+            if depasse == 0 {
+                assert_eq!(suite.len(), super::EN_VOL, "les plages sont demandées");
+                assert!(r.erreurs().is_empty(), "{:?}", r.erreurs());
+                assert_eq!(r.progression().total, taille);
+            } else {
+                assert!(suite.is_empty() && r.terminee());
+                assert_eq!(r.erreurs().len(), 1, "{:?}", r.erreurs());
+                assert!(r.erreurs()[0].contains("il ne resterait pas"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// Une réponse courte au milieu d'un fichier le termine là où elle
+    /// s'arrête : ce qui précède est gardé, rien n'est attendu au-delà.
+    #[tokio::test]
+    async fn une_reponse_courte_au_milieu_du_fichier_le_termine_a_cet_endroit() {
+        let d = temp("court-au-milieu");
+        let morceau = MORCEAU as usize;
+        let taille = u64::from(MORCEAU) * 2;
+        let mut r = Reception::nouvelle(d.clone(), vec![fichier("f", taille)], None, 1);
+        let reqs = r.demarrer().await;
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].position, u64::from(MORCEAU));
+        let suite = r
+            .recevoir(reqs[0].stream_id, Some(&vec![7u8; morceau]))
+            .await;
+        assert!(suite.is_empty() && !r.terminee());
+        // Le second morceau s'arrête après dix octets : le fichier a rétréci.
+        let suite = r.recevoir(reqs[1].stream_id, Some(&[9u8; 10])).await;
+        assert!(suite.is_empty());
+        assert!(
+            r.terminee(),
+            "la réception attend des octets qui ne viendront pas"
+        );
+        assert!(r.erreurs().is_empty(), "{:?}", r.erreurs());
+        let recu = std::fs::read(d.join("f")).unwrap();
+        assert_eq!(recu.len(), morceau + 10);
+        assert!(recu[..morceau].iter().all(|o| *o == 7));
+        assert_eq!(&recu[morceau..], &[9u8; 10]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Une réponse courte ne termine pas le fichier tant que d'autres
+    /// réponses sont en route : il n'est promu qu'une fois toutes arrivées.
+    #[tokio::test]
+    async fn un_fichier_n_est_promu_qu_une_fois_toutes_ses_reponses_arrivees() {
+        let d = temp("court-en-vol");
+        let taille = u64::from(MORCEAU) * 3;
+        let mut r = Reception::nouvelle(d.clone(), vec![fichier("f", taille)], None, 1);
+        let reqs = r.demarrer().await;
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[0].position, 0);
+        // Le premier morceau revient court : le fichier s'arrête là, mais
+        // deux réponses sont encore attendues.
+        let suite = r.recevoir(reqs[0].stream_id, Some(b"dix octets")).await;
+        assert!(suite.is_empty());
+        assert!(!r.terminee(), "promu avant la fin des réponses en route");
+        assert!(d.join("f.part").exists() && !d.join("f").exists());
+        assert!(r.recevoir(reqs[1].stream_id, Some(b"")).await.is_empty());
+        assert!(!r.terminee());
+        assert!(r.recevoir(reqs[2].stream_id, Some(b"")).await.is_empty());
+        assert!(r.terminee() && r.erreurs().is_empty(), "{:?}", r.erreurs());
+        assert_eq!(std::fs::read(d.join("f")).unwrap(), b"dix octets");
+        assert!(!d.join("f.part").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un fichier vide impossible à créer pour une autre raison qu'un nom
+    /// pris (ici, son dossier n'existe pas) rend cette raison, sans chercher
+    /// de nom dérivé.
+    #[test]
+    fn un_fichier_vide_impossible_a_creer_dit_pourquoi() {
+        let d = temp("vide-erreur");
+        let racine = crate::fichiers::ouvrir_racine(&d).unwrap();
+        let e = creer_vide(&racine, std::path::Path::new("absent/vide")).unwrap_err();
+        let m = format!("{e:#}");
+        assert!(m.starts_with("création de absent/vide: "), "{m}");
+        let cause = e
+            .root_cause()
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind);
+        assert_eq!(cause, Some(std::io::ErrorKind::NotFound), "{m}");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un fichier de travail disparu avant sa promotion est une erreur
+    /// « introuvable », rendue telle quelle : ce n'est pas un nom pris, et
+    /// rien n'est cherché sous des noms dérivés.
+    #[test]
+    fn la_promotion_d_un_fichier_de_travail_disparu_dit_qu_il_manque() {
+        use std::path::Path;
+        let d = temp("promotion-absente");
+        let racine = crate::fichiers::ouvrir_racine(&d).unwrap();
+        let r = super::promouvoir(&racine, Path::new("f.part"), Path::new("f"));
+        assert!(r.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Quand le système refuse le lien physique (volume FAT, certains
+    /// partages ; ici un dossier, que nul système ne lie, seul cas
+    /// reproductible partout), la promotion se replie sur le renommage, mais
+    /// jamais par-dessus un nom pris : ce qui occupe la cible est gardé, et
+    /// le travail prend un nom dérivé.
+    #[cfg(unix)]
+    #[test]
+    fn sans_lien_physique_la_promotion_renomme_sans_rien_ecraser() {
+        use std::path::Path;
+        let d = temp("promotion-sans-lien");
+        let racine = crate::fichiers::ouvrir_racine(&d).unwrap();
+        let travail = |contenu: &[u8]| {
+            std::fs::create_dir(d.join("travail")).unwrap();
+            std::fs::write(d.join("travail").join("temoin"), contenu).unwrap();
+        };
+        // Nom libre : le renommage suffit.
+        travail(b"premier");
+        let promu = super::promouvoir(&racine, Path::new("travail"), Path::new("libre")).unwrap();
+        assert_eq!(promu, Path::new("libre"));
+        assert_eq!(
+            std::fs::read(d.join("libre").join("temoin")).unwrap(),
+            b"premier"
+        );
+        assert!(!d.join("travail").exists());
+        // Nom pris par un dossier vide, qu'un renommage remplacerait sans un
+        // mot.
+        std::fs::create_dir(d.join("pris")).unwrap();
+        travail(b"second");
+        let promu = super::promouvoir(&racine, Path::new("travail"), Path::new("pris")).unwrap();
+        assert_eq!(promu, Path::new("pris (2)"));
+        assert_eq!(
+            std::fs::read_dir(d.join("pris")).unwrap().count(),
+            0,
+            "la cible occupée a été remplacée"
+        );
+        assert_eq!(
+            std::fs::read(d.join("pris (2)").join("temoin")).unwrap(),
+            b"second"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La sortie par fin de l'entrée standard retire tous les fichiers de
+    /// travail vivants du processus, sans compter sur leurs destructeurs.
+    /// Elle ne se joue pas au milieu des autres tests, dont elle emporterait
+    /// les réceptions en cours : le test se relance lui-même, seul dans son
+    /// processus.
+    #[tokio::test]
+    async fn la_sortie_retire_tous_les_fichiers_de_travail_vivants() {
+        const DOSSIER: &str = "AVASH_ESSAI_RETRAIT_DES_PARTIELS";
+        let lots = ["un", "deux"];
+        if let Some(d) = std::env::var_os(DOSSIER) {
+            let d = PathBuf::from(d);
+            let taille = u64::from(MORCEAU) * 2;
+            let mut receptions = Vec::new();
+            for lot in lots {
+                let mut r = Reception::nouvelle(d.join(lot), vec![fichier("f", taille)], None, 1);
+                assert!(!r.demarrer().await.is_empty());
+                assert!(d.join(lot).join("f.part").exists(), "réception en cours");
+                receptions.push(r);
+            }
+            super::retirer_les_partiels();
+            for lot in lots {
+                assert!(
+                    !d.join(lot).join("f.part").exists(),
+                    "le .part du lot {lot} survit à la sortie"
+                );
+            }
+            // Comme `exit` : aucun destructeur.
+            std::mem::forget(receptions);
+            return;
+        }
+        let d = temp("retrait-des-partiels");
+        // Le nom du test pour libtest : le chemin du module sans le crate.
+        let nom = format!(
+            "{}::la_sortie_retire_tous_les_fichiers_de_travail_vivants",
+            module_path!().split_once("::").unwrap().1
+        );
+        let sortie = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &nom, "--test-threads=1"])
+            .env(DOSSIER, &d)
+            .output()
+            .unwrap();
+        let journal = String::from_utf8_lossy(&sortie.stdout);
+        assert!(sortie.status.success(), "{journal}");
+        assert!(
+            journal.contains("1 passed"),
+            "le test relancé n'a pas été joué : {journal}"
+        );
+        for lot in lots {
+            assert!(d.join(lot).is_dir(), "le lot {lot} n'a pas été reçu");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La fin d'une réception ne retire du registre des fichiers partiels
+    /// que le sien : ceux des autres réceptions y restent, pour être retirés
+    /// à la sortie du processus, et le sien n'y traîne pas.
+    #[tokio::test]
+    async fn la_fin_d_une_reception_ne_retire_du_registre_que_son_fichier_de_travail() {
+        let d = temp("registre");
+        let taille = u64::from(MORCEAU) * 2;
+        let (finie, vivante) = ("registre-reception-finie", "registre-reception-vivante");
+        let mut a = Reception::nouvelle(d.join("a"), vec![fichier(finie, taille)], None, 1);
+        let mut b = Reception::nouvelle(d.join("b"), vec![fichier(vivante, taille)], None, 1);
+        assert!(!b.demarrer().await.is_empty());
+        assert!(!a.demarrer().await.is_empty());
+        let part_a = d.join("a").join(format!("{finie}.part"));
+        let part_b = d.join("b").join(format!("{vivante}.part"));
+        assert!(part_a.exists() && part_b.exists());
+        drop(a);
+        assert!(!part_a.exists());
+        // Ce que ferait la sortie du processus, restreint à ce test.
+        super::retirer_partiels_si(|c| c.to_string_lossy().contains(vivante));
+        assert!(
+            !part_b.exists(),
+            "le fichier de travail d'une autre réception a quitté le registre"
+        );
+        // Un fichier venu depuis sous le nom provisoire fini n'est plus à nous.
+        std::fs::write(&part_a, b"autre chose").unwrap();
+        super::retirer_partiels_si(|c| c.to_string_lossy().contains(finie));
+        assert!(
+            part_a.exists(),
+            "un fichier de travail fini est resté au registre"
+        );
+        drop(b);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La date d'un fichier offert est la sienne, en FILETIME : centaines de
+    /// nanosecondes depuis 1601, fraction de seconde comprise. Le distant
+    /// l'affiche et la pose sur sa copie.
+    #[tokio::test]
+    async fn la_date_d_un_fichier_offert_est_la_sienne_en_filetime() {
+        let d = temp("filetime-proche");
+        let f = d.join("date.txt");
+        std::fs::write(&f, b"date").unwrap();
+        // Le 14 novembre 2023 à 22:13:20 UTC, plus 0,1234567 s.
+        let quand = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_456_700);
+        let fichier = std::fs::File::options().write(true).open(&f).unwrap();
+        fichier.set_modified(quand).unwrap();
+        drop(fichier);
+        let m = std::fs::metadata(&f).unwrap();
+        if m.modified().ok() != Some(quand) {
+            // Volume à l'horodatage plus grossier : rien à juger.
+            return;
+        }
+        let attendu = 133_444_736_001_234_567;
+        assert_eq!(super::filetime(&m), Some(attendu));
+        let offre = preparer_offre(
+            std::slice::from_ref(&f),
+            &designe_tout(std::slice::from_ref(&f)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(offre.descripteurs()[0].last_write_time, Some(attendu));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
