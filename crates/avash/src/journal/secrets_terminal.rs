@@ -3795,9 +3795,9 @@ mod tests {
         let annonce = format!("{}{}", "a%20".repeat(paires), "b".repeat(reste));
         assert_eq!(lancer(&tape, &annonce), vec![]);
         let plages = lancer(&format!("{tape}b"), &format!("{annonce}b"));
-        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages.len(), 1);
         let plages = lancer("cat a", "cat%20\u{161}");
-        assert_eq!(plages.len(), 1, "{plages:?}");
+        assert_eq!(plages.len(), 1);
     }
 
     /// Un texte effacé de la ligne (`CSI 2 K`, `CSI 1 K`) n'est plus à
