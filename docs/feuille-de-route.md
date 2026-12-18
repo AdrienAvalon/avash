@@ -33,13 +33,13 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 1927 Rust (948 cœur, 132 intégration, 419 interface, 393 processus RDP, 35 serveurs de test) · 680 dans les copies vendorisées d'IronRDP et vnc-rs · 1016 front · 114 scénarios bout en bout dans 46 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
+| Tests | 2226 Rust (1135 cœur, 154 intégration, 419 interface, 483 processus RDP, 35 serveurs de test) · 696 dans les copies vendorisées d'IronRDP et vnc-rs · 1016 front · 114 scénarios bout en bout dans 46 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
 | Couverture | 93 % des lignes de l'espace de travail (cœur 95 %, interface 90 %), 89 % du processus RDP, tests unitaires et suite bout en bout confondus sur des binaires instrumentés (`scripts/couverture.sh`, relevé consigné dans `docs/qualite.md`) ; score de mutation par groupe dans chaque passage du workflow Qualité |
 | Dette déclarée | aucun `TODO`/`FIXME` dans le code |
-| Version | 0.24.0 (Linux AppImage, deb et rpm, Windows, macOS ; artefacts de mise à jour signés, attestation Sigstore et SBOM) |
+| Version | 0.24.1 (Linux AppImage, deb et rpm, Windows, macOS ; artefacts de mise à jour signés, attestation Sigstore et SBOM) |
 | Licence | AGPL-3.0-or-later |
 
 ---

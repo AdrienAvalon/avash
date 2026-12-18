@@ -18,7 +18,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![SonarCloud](https://img.shields.io/badge/SonarCloud-analyzed-informational)](https://sonarcloud.io/project/overview?id=AdrienAvalon_avash)
-[![Tests](https://img.shields.io/badge/tests-3737-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-4052-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-level%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-compliant-brightgreen)](REUSE.toml)
@@ -196,16 +196,16 @@ Security model and vulnerability reporting: [SECURITY.md](SECURITY.md) (reportin
 
 ## Quality
 
-**3737 tests** on every commit, all of them on Linux, a large share on
+**4052 tests** on every commit, all of them on Linux, a large share on
 Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 | Level | Tests | In a word |
 |---|---:|---|
-| Rust core and integration against a real sshd | 1080 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
+| Rust core and integration against a real sshd | 1289 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
 | Tauri interface | 419 | commands, session store, keyboard |
-| RDP process | 393 | negotiation, graphics pipeline, VNC session, clipboard files, replay of session recordings, mutation fuzzing |
+| RDP process | 483 | negotiation, graphics pipeline, VNC session, clipboard files, replay of session recordings, mutation fuzzing |
 | Test servers | 35 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the application's channel) and the VNC server |
-| Vendored IronRDP and vnc-rs crates | 680 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
+| Vendored IronRDP and vnc-rs crates | 696 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
 | Web interface (Vitest) | 1016 | pure logic, VNC keysyms, translations |
 | End to end (WebdriverIO) | 114 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 

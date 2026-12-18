@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.24.1] - 2026-12-18
+
 ### Sécurité
 
 - **RDP : un serveur ne peut plus arrêter la session en annonçant une image
@@ -422,7 +424,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.24.0...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.24.1...HEAD
+[0.24.1]: https://github.com/AdrienAvalon/avash/releases/tag/v0.24.1
 [0.24.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.24.0
 [0.23.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.23.0
 [0.22.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.22.0

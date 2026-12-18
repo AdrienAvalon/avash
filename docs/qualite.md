@@ -6,17 +6,17 @@ unitaires (juge d'accessibilité extérieur, rejeu d'enregistrements de sessions
 conformité RDP contre des serveurs xrdp en conteneur, banc de performance,
 couverture et mutations).
 
-**3737 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
+**4052 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
 Windows et macOS en jouent une partie (voir « Par plateforme » plus bas) :
 
 | Niveau | Nombre | En une phrase |
 |---|---|---|
-| Cœur (`crates/avash`) | 948 | parseurs, import, journaux, documents, secrets, tunnels |
-| Intégration | 132 | contre un vrai serveur SSH : authentification, PTY, SFTP, tunnels, rebonds |
+| Cœur (`crates/avash`) | 1135 | parseurs, import, journaux, documents, secrets, tunnels |
+| Intégration | 154 | contre un vrai serveur SSH : authentification, PTY, SFTP, tunnels, rebonds |
 | Interface (`crates/avash-ui`) | 419 | commandes Tauri, journal des onglets, magasin de sessions |
-| Processus RDP | 393 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
+| Processus RDP | 483 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
 | Serveurs de test | 35 | serveur VNC (6), suspension de la mire RDP (1) et côté serveur RDPDR (`test-rdp-server/src/rdpdr/`, 28) |
-| Copies vendorisées d'IronRDP et vnc-rs | 680 | nos correctifs et les tests amont |
+| Copies vendorisées d'IronRDP et vnc-rs | 696 | nos correctifs et les tests amont |
 | Interface web (Vitest) | 1016 | logique pure et traductions |
 | Bout en bout (WebdriverIO) | 114 | l'application réelle, connexions effectives, accessibilité |
 
