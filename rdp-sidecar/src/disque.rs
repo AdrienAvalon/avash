@@ -4155,7 +4155,9 @@ mod tests {
         let chemin = d.join("f");
         std::fs::write(&chemin, b"x").unwrap();
         let lu = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
-        let ecrit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        // Modification posée dans le futur : macOS ramène la date de création
+        // à une date de modification plus ancienne qu'elle.
+        let ecrit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000);
         std::fs::File::options()
             .write(true)
             .open(&chemin)
@@ -4167,7 +4169,7 @@ mod tests {
             )
             .unwrap();
         let m = Metadata::from_just_metadata(std::fs::metadata(&chemin).unwrap());
-        let ecrit_windows = 126_444_736_000_000_000;
+        let ecrit_windows = 136_444_736_000_000_000;
         assert_eq!(acces(&m), 131_444_736_000_000_000);
         assert_eq!(modification(&m), ecrit_windows);
         // Le fichier vient d'être créé : sa date de création, quand le système
