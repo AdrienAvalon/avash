@@ -1038,3 +1038,58 @@ fn un_include_sous_un_hote_est_repere() {
     assert!(!repere("Host x\n  Include /nulle/part/absent\n"));
     let _ = std::fs::remove_dir_all(&dossier);
 }
+/// Une barre oblique inverse protège le caractère qui la suit, comme dans
+/// `argv_split` d'OpenSSH : une espace protégée ne commence pas un mot (le
+/// `#` qui la suit reste dans la valeur), et un guillemet protégé n'ouvre pas
+/// de citation (le commentaire qui suit est bien coupé).
+#[test]
+fn une_barre_oblique_inverse_protege_le_caractere_qui_la_suit() {
+    assert_eq!(
+        decouper_directive(r"IdentityFile ~/ma\ #cle"),
+        ("IdentityFile", r"~/ma\ #cle")
+    );
+    assert_eq!(decouper_directive(r#"User a\" # note"#), ("User", r#"a\""#));
+    assert_eq!(
+        commentaire_final(r#"User a\" # note"#),
+        Some("# note"),
+        "le commentaire est reconnu pour être reconduit"
+    );
+}
+
+/// Un mandataire écrit sous un bloc `Match` (dont Avash n'évalue pas les
+/// conditions) ne s'applique à aucun hôte, même après un bloc `Host` qui le
+/// visait ; et après un `Include`, c'est le contexte rétabli du fichier
+/// appelant qui décide (global, `Host …` ou `Match`), pas le dernier bloc du
+/// fichier inclus. Se tromper là ferait refuser une cible joignable, ou
+/// joindre en direct une cible qui passe par un mandataire.
+#[test]
+fn un_mandataire_suit_le_bloc_match_et_le_contexte_retabli() {
+    let sous_match = "Host srv\n  HostName 192.0.2.1\nMatch host srv\n  ProxyCommand nc %h %p\n";
+    assert_eq!(mandataire_dans(sous_match, "srv"), None);
+    assert_eq!(
+        mandataire_dans("Match all\n  ProxyJump saut\n", "srv"),
+        None
+    );
+
+    let global = format!("Host autre\n  User u\n{RETOUR_DE_CONTEXTE}\nProxyJump saut\n");
+    assert_eq!(mandataire_dans(&global, "srv"), Some("ProxyJump"));
+    let hote = format!("{RETOUR_DE_CONTEXTE} Host autre\nProxyCommand nc %h %p\n");
+    assert_eq!(mandataire_dans(&hote, "srv"), None);
+    assert_eq!(mandataire_dans(&hote, "autre"), Some("ProxyCommand"));
+    let sous = format!("Host srv\n{RETOUR_DE_CONTEXTE} Match\nProxyJump saut\n");
+    assert_eq!(mandataire_dans(&sous, "srv"), None);
+}
+
+/// `AVASH_HOME` prime sur le répertoire personnel du système (c'est ce qui
+/// isole les tests, et sous Windows le seul moyen), et une valeur vide ne
+/// compte pas : elle ferait écrire `.ssh/config` dans le répertoire courant.
+#[test]
+fn avash_home_prime_sur_le_repertoire_du_systeme_sauf_s_il_est_vide() {
+    let garde = crate::testutil::temp_home();
+    let ailleurs = garde.dir().join("ailleurs");
+    garde.poser("HOME", ailleurs.to_str());
+    assert_eq!(repertoire_personnel().as_deref(), Some(garde.dir()));
+    garde.poser("AVASH_HOME", Some(""));
+    assert_eq!(repertoire_personnel(), dirs::home_dir());
+    assert_ne!(repertoire_personnel(), Some(std::path::PathBuf::new()));
+}

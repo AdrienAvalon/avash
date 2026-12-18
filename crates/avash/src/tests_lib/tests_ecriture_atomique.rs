@@ -174,3 +174,26 @@ fn un_lien_symbolique_prepose_au_nom_du_temporaire_n_est_ni_suivi_ni_ecrase() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+/// Seul un nom déjà pris fait tirer un autre suffixe. Toute autre erreur à la
+/// création du temporaire (ici un nom trop long pour le système de fichiers)
+/// remonte aussitôt avec sa cause, au lieu de soixante-quatre essais voués au
+/// même échec et d'un message qui parlerait de noms pris.
+#[cfg(unix)]
+#[test]
+fn un_temporaire_impossible_a_creer_remonte_sa_cause_au_premier_essai() {
+    let home = temp_home();
+    // 250 octets : le nom passe, celui du temporaire (`.tmp-` et seize
+    // chiffres de plus) dépasse les 255 octets d'un nom de fichier.
+    let cible = home.dir().join("n".repeat(250));
+    let mut tirages = 0u64;
+    let e = ecrire_atomiquement_tire(&cible, b"x", &mut || {
+        tirages += 1;
+        tirages
+    })
+    .unwrap_err()
+    .to_string();
+    assert_eq!(tirages, 1, "nouveaux tirages après une erreur sans remède");
+    assert!(e.contains(".tmp-"), "le temporaire refusé est nommé : {e}");
+    assert!(!e.contains("64 essais"), "{e}");
+    assert!(!cible.exists());
+}

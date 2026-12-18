@@ -1444,3 +1444,188 @@ fn ranger_un_hote_ne_touche_pas_aux_autres_lignes() {
     );
     assert_eq!(parse_config_str(&apres).len(), 3);
 }
+/// La résolution des `Include` s'arrête à seize niveaux, comme OpenSSH : une
+/// chaîne de fichiers tous distincts (qu'aucune garde de cycle n'arrête) est
+/// lue jusqu'au seizième, et pas au-delà.
+#[test]
+fn une_chaine_d_include_s_arrete_au_seizieme_niveau() {
+    let _h = crate::testutil::temp_home();
+    let dir = ssh_config_path().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 1..=20 {
+        std::fs::write(
+            dir.join(format!("niveau{n}")),
+            format!(
+                "Include niveau{}\nHost h{n}\n  HostName 192.0.2.{n}\n",
+                n + 1
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(ssh_config_path(), "Include niveau1\n").unwrap();
+    let noms: Vec<_> = parse_ssh_config()
+        .unwrap()
+        .into_iter()
+        .map(|h| h.alias)
+        .collect();
+    assert!(noms.contains(&"h1".to_string()), "{noms:?}");
+    assert!(noms.contains(&"h16".to_string()), "{noms:?}");
+    assert!(
+        !noms.contains(&"h17".to_string()),
+        "dix-septième niveau lu : {noms:?}"
+    );
+}
+
+/// Un nom de fichier peut porter une étoile littérale : quand l'étoile du
+/// motif reprend sur ce caractère, c'est la suite du motif qui le juge, et le
+/// `?` qui suit l'étoile le prend.
+#[test]
+fn glob_match_reprend_apres_l_etoile_sur_un_nom_qui_porte_une_etoile() {
+    assert!(glob_match("*?", "a*"));
+    assert!(glob_match("*?b", "a*b"));
+    assert!(!glob_match("*?b", "a*c"));
+}
+
+/// Un fichier qui s'ouvre sur une ligne vide est en LF, quelles que soient
+/// les lignes suivantes, et le repérage ne lit pas avant le premier octet.
+#[test]
+fn un_fichier_qui_s_ouvre_sur_une_ligne_vide_reste_en_lf() {
+    assert_eq!(fin_de_ligne("\nHost a\r\n  HostName x\r\n"), "\n");
+    assert_eq!(fin_de_ligne("\r\nHost a\n"), "\r\n");
+    assert_eq!(fin_de_ligne("Host a"), "\n");
+    // Et l'ajout d'un hôte à un tel fichier passe, en LF.
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "\nHost a\n  HostName x\n").unwrap();
+    append_host(&host("b")).unwrap();
+    let texte = std::fs::read_to_string(&path).unwrap();
+    assert!(!texte.contains('\r'), "{texte:?}");
+    assert_eq!(parse_config_str(&texte).len(), 2);
+}
+
+/// Seul un bloc à PLUSIEURS noms explique qu'un alias ne soit pas éditable :
+/// un bloc à un seul alias n'en est pas un, sans quoi le message dirait
+/// « plusieurs alias » d'un bloc qui n'en a qu'un.
+#[test]
+fn un_bloc_a_un_seul_alias_n_est_pas_un_bloc_a_plusieurs_alias() {
+    assert_eq!(bloc_multi_alias_citant("Host a\n  HostName x\n", "a"), None);
+    assert_eq!(
+        bloc_multi_alias_citant("Host a b\n  HostName x\n", "a").as_deref(),
+        Some("a b")
+    );
+    assert_eq!(bloc_multi_alias_citant("Host a b\n", "c"), None);
+}
+
+/// Un commentaire libre écrit au MILIEU du bloc édité (une autre directive le
+/// suit) appartient à ce bloc : il est reconduit avec les directives qu'Avash
+/// ne gère pas, et les lignes vides intérieures sont jetées, pas l'inverse.
+#[test]
+fn update_host_reconduit_un_commentaire_interieur_et_jette_les_lignes_vides() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "Host prod\n  HostName 192.0.2.2\n  # note interne\n\n  ForwardAgent yes\n\
+         Host autre\n  HostName 192.0.2.3\n",
+    )
+    .unwrap();
+    let modifie = SshHost {
+        alias: "prod".into(),
+        hostname: Some("198.51.100.9".into()),
+        ..Default::default()
+    };
+    update_host("prod", &modifie).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "Host prod\n    HostName 198.51.100.9\n  # note interne\n  ForwardAgent yes\n\
+         Host autre\n  HostName 192.0.2.3\n"
+    );
+}
+
+/// Les marqueurs `#Tags:` et `#Folder:` du bloc édité sont régénérés depuis
+/// l'hôte, jamais reconduits : l'ancien marqueur resté à côté du nouveau
+/// laisserait l'hôte sous ses anciennes étiquettes ou dans deux dossiers.
+#[test]
+fn update_host_ne_double_ni_les_etiquettes_ni_le_dossier() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "Host prod\n  HostName 192.0.2.2\n  #Tags: ancienne\n  #Folder: vieux/dossier\n  \
+         ForwardAgent yes\n",
+    )
+    .unwrap();
+    let modifie = SshHost {
+        alias: "prod".into(),
+        hostname: Some("192.0.2.2".into()),
+        tags: vec!["neuve".into()],
+        folder: "nouveau".into(),
+        ..Default::default()
+    };
+    update_host("prod", &modifie).unwrap();
+    let texte = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(texte.matches("#Tags:").count(), 1, "{texte}");
+    assert_eq!(texte.matches("#Folder:").count(), 1, "{texte}");
+    assert!(!texte.contains("ancienne"), "{texte}");
+    assert!(!texte.contains("vieux/dossier"), "{texte}");
+    assert!(texte.contains("ForwardAgent yes"), "{texte}");
+    let relu = &parse_config_str(&texte)[0];
+    assert_eq!(relu.tags, vec!["neuve".to_string()]);
+    assert_eq!(relu.folder, "nouveau");
+}
+
+/// `set_host_folder` range dans le `~/.ssh/config` du répertoire personnel,
+/// et dit quand l'hôte n'y est pas.
+#[test]
+fn set_host_folder_range_dans_le_config_du_repertoire_personnel() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "Host prod\n  HostName 10.0.0.1\n").unwrap();
+    set_host_folder("prod", "equipes/acme").unwrap();
+    let texte = std::fs::read_to_string(&path).unwrap();
+    assert!(texte.contains("#Folder: equipes/acme"), "{texte}");
+    assert!(set_host_folder("absent", "x").is_err());
+}
+
+/// Quand aucun des hôtes à ranger n'est dans le fichier, rien n'est écrit :
+/// le `config` de l'utilisateur n'est pas remplacé par une copie pour rien.
+/// Un seul hôte trouvé suffit à écrire, les autres sont rendus.
+#[cfg(unix)]
+#[test]
+fn ranger_des_hotes_tous_introuvables_ne_reecrit_pas_le_fichier() {
+    use std::os::unix::fs::MetadataExt as _;
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "Host a\n  HostName x\n").unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let absent = ("absent".to_owned(), "dossier".to_owned());
+    let manquants = ranger_hotes_at(&path, std::slice::from_ref(&absent)).unwrap();
+    assert_eq!(manquants, vec!["absent".to_owned()]);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().ino(),
+        inode,
+        "fichier remplacé alors que rien n'a changé"
+    );
+    let manquants =
+        ranger_hotes_at(&path, &[absent, ("a".to_owned(), "dossier".to_owned())]).unwrap();
+    assert_eq!(manquants, vec!["absent".to_owned()]);
+    let texte = std::fs::read_to_string(&path).unwrap();
+    assert!(texte.contains("#Folder: dossier"), "{texte}");
+}
+
+/// `valider_hote` applique les règles d'écriture de `~/.ssh/config` : les
+/// cibles de fuzz d'import s'y fient pour écarter ce qui ne se réécrirait pas.
+#[test]
+fn valider_hote_refuse_ce_que_l_ecriture_refuserait() {
+    valider_hote(&host("prod")).unwrap();
+    let mut injection = host("prod");
+    injection.hostname = Some("srv\n  ProxyCommand evil".into());
+    assert!(valider_hote(&injection).is_err());
+    assert!(valider_hote(&host("deux mots")).is_err());
+    assert!(valider_hote(&host("")).is_err());
+}
