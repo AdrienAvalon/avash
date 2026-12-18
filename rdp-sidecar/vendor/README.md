@@ -767,10 +767,12 @@ compte au moins un segment par ligne, et un segment décode au plus 47 valeurs.
 La réservation ne vient qu'après la décompression des plans. Une image valide
 se décode comme avant.
 
-Tests : les deux de l'amont (`width_over_the_decode_limit_is_rejected_before_allocating`,
-`height_over_the_decode_limit_is_rejected_before_allocating`) et deux ajoutés
-dans `decoder.rs` (`tests_dimensions_hostiles` : l'image immense refusée sans
-rien réserver, une image d'un pixel qui se décode toujours).
+Tests : les trois de l'amont (`width_over_the_decode_limit_is_rejected_before_allocating`,
+`height_over_the_decode_limit_is_rejected_before_allocating`,
+`dimensions_at_the_decode_limit_are_not_rejected_by_the_dimension_check`) et
+trois ajoutés dans `decoder.rs` (`tests_dimensions_hostiles` : l'image immense
+refusée sans rien réserver, que ses plans soient annoncés compressés ou bruts,
+et une image d'un pixel qui se décode toujours).
 
 ### À retirer quand l'amont sera repris
 
