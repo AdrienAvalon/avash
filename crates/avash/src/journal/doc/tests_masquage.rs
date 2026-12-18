@@ -1318,3 +1318,553 @@ fn une_ligne_de_json_compact_se_masque_en_temps_lineaire() {
         "32 Kio : {court:?}, 128 Kio : {long:?}"
     );
 }
+
+// ---------- Cas limites, un par règle du masquage ----------
+//
+// Chaque test part d'une sortie telle qu'un terminal l'affiche et affirme le
+// texte exact rendu : un secret qui reste, ou un masque qui déborde, s'y
+// voit au caractère près.
+
+/// Une ligne vide qui suit un secret coupé au bout d'une ligne pleine reste
+/// vide : y poser un masque ferait croire à un secret là où il n'y a rien.
+#[test]
+fn une_ligne_vide_apres_un_secret_coupe_reste_vide() {
+    let jeton = format!("ghp_{}", "x".repeat(36));
+    let s = masquer_sortie(&lignes(&[
+        &format!("jeton affiché ici : {jeton}"),
+        "",
+        "suite",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[&format!("jeton affiché ici : {MASQUE}"), "", "suite"])
+    );
+}
+
+/// Une clé privée tenue sur une seule ligne (`.env`, JSON d'un compte de
+/// service) ouvre un bloc et n'est pas la ligne du milieu d'une URL coupée :
+/// l'adresse de courriel qui suit ne fait pas masquer, en remontant, le
+/// `hôte:port` qui finissait la ligne pleine d'avant.
+#[test]
+fn une_cle_sur_une_ligne_referme_l_attente_d_une_url() {
+    let url = "+ curl -s -o .env http://config.example.org:8080";
+    let cle = format!(
+        "PRIVATE_KEY=\"{}\\nMIIEvQIBADANBg\\n{}\\n\"",
+        pem("BEGIN", "PRIVATE KEY"),
+        pem("END", "PRIVATE KEY")
+    );
+    let s = masquer_sortie(&lignes(&[url, &cle, "ADMIN_EMAIL=ops@example.org"]));
+    assert_eq!(s, lignes(&[url, MASQUE, "ADMIN_EMAIL=ops@example.org"]));
+}
+
+/// Le compte des lignes d'une URL coupée survit à une ligne de bloc qui est
+/// aussi une ligne du milieu (pleine, sans blanc) : le `@` qui suit masque en
+/// remontant jusqu'à la ligne du fragment, sans quoi le début du mot de passe
+/// y resterait. Seule forme qui y mène : un en-tête `PuTTY` sans espace, qu'un
+/// vrai fichier n'écrit pas.
+#[test]
+fn une_ligne_de_bloc_pleine_garde_le_compte_de_l_url_coupee() {
+    let fragment = format!("{:<20}git clone https://alice:S3cretPa", "");
+    let s = masquer_sortie(&lignes(&[
+        &fragment,
+        "PuTTY-User-Key-File-3:ssh-ed25519:aaaaaaaaaaaaaaaaaaaa",
+        "ssw0rd@git.example.org",
+        "Private-MAC: 00",
+        "fin",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[
+            &format!("{:<20}git clone https://{MASQUE}", ""),
+            MASQUE,
+            MASQUE,
+            MASQUE,
+            "fin",
+        ])
+    );
+}
+
+/// `password: |-4` au bout d'une ligne pleine, sans rien de plus indenté
+/// ensuite : c'était un mot de passe coupé par le terminal. Le masque prend
+/// la place de l'indicateur et de rien d'autre : le nom et son `:` restent,
+/// pour qu'on sache ce qui a été caché.
+#[test]
+fn un_indicateur_de_bloc_coupe_est_masque_sans_toucher_au_nom() {
+    let s = masquer_sortie(&lignes(&[
+        "    spring.datasource.hikari.password: |-4",
+        "xY7#Zq9",
+        "  username: ada",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[
+            &format!("    spring.datasource.hikari.password: {MASQUE}"),
+            MASQUE,
+            "  username: ada",
+        ])
+    );
+}
+
+/// Une chaîne jamais fermée ne masque pas tout le reste de la sortie : après
+/// 32 lignes sans guillemet fermant, la lecture ordinaire reprend.
+#[test]
+fn une_chaine_jamais_fermee_rend_la_main_apres_32_lignes() {
+    let mut entree = vec!["  42  ssh h 'mysql".to_owned()];
+    entree.extend((1..=33).map(|i| format!("ligne {i} du script")));
+    entree.push("fin".to_owned());
+    let s = masquer_sortie(&entree);
+    assert_eq!(s[0], entree[0]);
+    assert!(s[1..=32].iter().all(|l| l == MASQUE), "{s:?}");
+    assert_eq!(s[33], "ligne 33 du script", "{s:?}");
+    assert_eq!(s[34], "fin");
+}
+
+/// Le guillemet qui ferme une chaîne venue de la ligne d'avant rend la main
+/// juste après lui : la commande collée derrière (`'|gzip`) reste lisible
+/// quand la ligne d'avant ne finissait pas sur un secret coupé.
+#[test]
+fn apres_le_guillemet_fermant_la_commande_collee_reste_lisible() {
+    let f = "Qz7factice";
+    let avant = "  42  ssh db 'mysqldump -u root base";
+    let s = masquer_sortie(&lignes(&[
+        avant,
+        &format!("-p{f}'|gzip >base.sql.gz"),
+        "fin",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[avant, &format!("{MASQUE}|gzip >base.sql.gz"), "fin"])
+    );
+}
+
+/// Un scalaire de bloc vide sur une ligne courte (`password: >-` puis la clé
+/// suivante) n'est pas un mot de passe coupé : son en-tête et la ligne
+/// d'après restent tels quels.
+#[test]
+fn un_scalaire_de_bloc_vide_sur_une_ligne_courte_reste_lisible() {
+    for entree in [
+        lignes(&["password: >-", "user: bob"]),
+        lignes(&["  password: |", "  user: bob"]),
+    ] {
+        assert_eq!(masquer_sortie(&entree), entree);
+    }
+}
+
+/// Une chaîne restée ouverte en fin de ligne ne se poursuit pas du seul fait
+/// qu'elle est ouverte, que la ligne est pleine, ou qu'un secret a été masqué
+/// plus tôt sur la ligne : sans lanceur et sans masque au bout, les lignes
+/// d'après restent lisibles.
+#[test]
+fn une_chaine_ouverte_sans_secret_au_bout_ne_masque_pas_la_suite() {
+    let f = "Qz7factice";
+    let s = masquer_sortie(&lignes(&[
+        &format!("+ mysql -uroot -p{f} -e 'select count(*)"),
+        "from comptes where actif' base",
+        "fin",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[
+            &format!("+ mysql -uroot -p{MASQUE} -e 'select count(*)"),
+            "from comptes where actif' base",
+            "fin",
+        ])
+    );
+    for entree in [
+        lignes(&["echo \"début du message", "fin du message\"", "fin"]),
+        lignes(&[
+            "Message du jour : \"bienvenue sur le serveur de production",
+            "merci de fermer vos sessions\" (ops)",
+            "fin",
+        ]),
+    ] {
+        assert_eq!(masquer_sortie(&entree), entree);
+    }
+}
+
+/// Une phrase de passe sans guillemets autour, mais qui en porte un, sur une
+/// ligne courte : le masque a pris le guillemet avec le reste de la valeur,
+/// la chaîne se poursuit, et la fin de la phrase sur la ligne suivante est
+/// masquée jusqu'au guillemet fermant.
+#[test]
+fn un_guillemet_pris_dans_une_valeur_masquee_poursuit_la_chaine() {
+    let s = masquer_sortie(&lignes(&[
+        concat!("  passphrase", ": correct horse \"battery"),
+        "staple\" # coffre",
+        "fin",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[
+            &format!("  passphrase: {MASQUE}"),
+            &format!("{MASQUE} # coffre"),
+            "fin",
+        ])
+    );
+}
+
+/// Une URL coupée se garde sur 32 lignes pleines au plus, celle du fragment
+/// comprise : avec 31 lignes du milieu, tout le mot de passe est masqué en
+/// remontant ; avec une de plus, ce n'est plus un mot de passe mais un texte
+/// quelconque, qu'un `@` lointain ne fait pas masquer.
+#[test]
+fn une_url_coupee_se_garde_sur_32_lignes_au_plus() {
+    let fragment = format!("{:<20}git clone https://alice:S3cr/etPa", "");
+    let milieu = "ssw0rdLongLongLongLongLongLongLongLongLong0123";
+    let entree = |n: usize| {
+        let mut v = vec![fragment.clone()];
+        v.extend(vec![milieu.to_owned(); n]);
+        v.push("xyz@git.example.org/o/r.git".to_owned());
+        v
+    };
+    let s = masquer_sortie(&entree(31));
+    assert_eq!(s[0], format!("{:<20}git clone https://{MASQUE}", ""));
+    assert!(s[1..=31].iter().all(|l| l == MASQUE), "{s:?}");
+    assert_eq!(s[32], format!("{MASQUE}@git.example.org/o/r.git"));
+    let trop = entree(32);
+    assert_eq!(masquer_sortie(&trop), trop);
+}
+
+/// Dans une chaîne entre guillemets doubles poursuivie sur la ligne suivante,
+/// `\"` ne ferme pas la chaîne : la suite de la phrase de passe reste masquée
+/// jusqu'au vrai guillemet fermant.
+#[test]
+fn un_guillemet_echappe_ne_ferme_pas_la_chaine_poursuivie() {
+    let s = masquer_sortie(&lignes(&[
+        concat!("  password", ": \"correct ho"),
+        "rse \\\"battery\\\" staple\" # prod",
+        "fin",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[
+            &format!("  password: \"{MASQUE}"),
+            &format!("{MASQUE} # prod"),
+            "fin",
+        ])
+    );
+}
+
+/// Une URL sans identifiants mais avec un chemin, au bout d'une ligne pleine,
+/// n'attend aucun mot de passe : l'adresse `mailto:` de la ligne suivante
+/// reste lisible, et l'URL aussi.
+#[test]
+fn une_url_avec_chemin_au_bout_d_une_ligne_n_attend_pas_de_mot_de_passe() {
+    let entree = lignes(&[
+        "Voir la documentation : https://example.org/guide/installation",
+        "mailto:ops@example.org",
+        "fin",
+    ]);
+    assert_eq!(masquer_sortie(&entree), entree);
+}
+
+/// Le nom d'un secret coupé par le terminal se recolle aux derniers mots de
+/// la ligne d'avant quand celle-ci porte déjà un autre secret : recollée à la
+/// ligne entière, dont le masque change le début, la valeur passerait en
+/// clair.
+#[test]
+fn un_nom_coupe_se_recolle_aux_derniers_mots_de_la_ligne_d_avant() {
+    let f = "Qz7factice";
+    let cle = "Zq9".repeat(10);
+    let s = masquer_sortie(&lignes(&[
+        &format!(
+            "ts=2030-03-15T10:00:00Z lvl=debug user=ada password={f} caller=main.go:42 api_ke"
+        ),
+        &format!("y={cle} path=/v1"),
+        "fin",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[
+            &format!(
+                "ts=2030-03-15T10:00:00Z lvl=debug user=ada password={MASQUE} caller=main.go:42 api_ke"
+            ),
+            &format!("y={MASQUE} path=/v1"),
+            "fin",
+        ])
+    );
+}
+
+/// Quand le recollage à la ligne d'avant montrerait ce que la ligne seule
+/// cache, ne reste en clair que ce que les deux lectures laissent en clair :
+/// le nom pris pour la valeur de l'option et le mot de passe partent tous
+/// deux, la mise en page (blancs de tête et de fin, guillemets) reste.
+#[test]
+fn le_recollage_qui_demasquerait_masque_les_deux_lectures() {
+    let f = "Qz7factice";
+    let avant = format!("{:<30}--password", "run");
+    let s = masquer_sortie(&lignes(&[&avant, &format!("  password: \"{f}\" "), "fin"]));
+    assert_eq!(
+        s,
+        lignes(&[&avant, &format!("  {MASQUE} \"{MASQUE}\" "), "fin"])
+    );
+}
+
+/// Dans un `.netrc` écrit sur plusieurs lignes, le mot de passe n'ouvre pas
+/// toujours sa ligne (`login ada password …`) : il est masqué tant que le
+/// fichier est ouvert. Une fois le fichier refermé par une ligne étrangère,
+/// ou sans fichier du tout, la prose qui dit « password » ou « account » ne
+/// perd pas le mot suivant.
+#[test]
+fn netrc_ouvert_puis_referme() {
+    let f = "Qz7factice";
+    let s = masquer_sortie(&lignes(&[
+        "machine api.example.org",
+        &format!("  login ada password {f}"),
+        "$ passwd",
+        "Changing password for ada.",
+        "Your account is locked",
+    ]));
+    assert_eq!(
+        s,
+        lignes(&[
+            "machine api.example.org",
+            &format!("  login ada password {MASQUE}"),
+            "$ passwd",
+            "Changing password for ada.",
+            "Your account is locked",
+        ])
+    );
+    let prose = lignes(&["Changing password for ada.", "Enter new password again"]);
+    assert_eq!(masquer_sortie(&prose), prose);
+}
+
+/// Un en-tête d'authentification garde sa mise en page : sans espace après
+/// les deux-points, rien de la valeur ne reste ; avec plusieurs, l'alignement
+/// reste.
+#[test]
+fn en_tetes_sans_espace_ou_alignes() {
+    let f = "Qz7factice";
+    assert_eq!(un(&format!("X-Api-Key:{f}")), format!("X-Api-Key:{MASQUE}"));
+    assert_eq!(un(&format!("Cookie:sid={f}")), format!("Cookie:{MASQUE}"));
+    assert_eq!(
+        un(&format!("Authorization:   Bearer {f}")),
+        format!("Authorization:   Bearer {MASQUE}")
+    );
+    assert_eq!(
+        un(&format!("Set-Cookie:  sid={f}; Path=/")),
+        format!("Set-Cookie:  {MASQUE}")
+    );
+}
+
+/// Une URL s'arrête au blanc, au guillemet ou au chevron qui la suit : une
+/// adresse de courriel plus loin sur la ligne n'en fait pas des identifiants,
+/// et le texte entre les deux reste lisible.
+#[test]
+fn une_url_s_arrete_au_blanc_au_guillemet_et_au_chevron() {
+    for l in [
+        "Serveur http://localhost:8080 démarré par ada@example.org",
+        "origin \"https://git.example.org:8443/o/r.git\" (ada@example.org)",
+        "<http://localhost:8080/a>, ada@example.org",
+    ] {
+        assert_eq!(un(l), l);
+    }
+}
+
+/// `utilisateur:@hôte` : un mot de passe vide, rien à cacher, l'URL reste
+/// entière. Un utilisateur vide (`redis://:secret@hôte`) n'empêche pas de
+/// masquer le mot de passe.
+#[test]
+fn url_a_mot_de_passe_vide_ou_a_utilisateur_vide() {
+    let f = "Qz7factice";
+    assert_eq!(
+        un("https://ada:@git.example.org/o/r.git"),
+        "https://ada:@git.example.org/o/r.git"
+    );
+    assert_eq!(
+        un(&format!("redis://:{f}@cache.example.org:6379/0")),
+        format!("redis://{MASQUE}@cache.example.org:6379/0")
+    );
+}
+
+/// `.pgpass` : un `\:` dans le nom de la base n'est pas un séparateur (le
+/// masque tomberait sur l'utilisateur), un mot de passe vide ne reçoit pas de
+/// masque, et une ligne de journal horodatée à la milliseconde, qui porte
+/// quatre `:` elle aussi, n'est pas un `.pgpass`.
+#[test]
+fn pgpass_echappement_champ_vide_et_horodatage() {
+    let f = "Qz7factice";
+    assert_eq!(
+        un(&format!("db.example.org:5432:app\\:prod:ada:{f}")),
+        format!("db.example.org:5432:app\\:prod:ada:{MASQUE}")
+    );
+    for l in [
+        "db.example.org:5432:app:ada:",
+        "2030-03-15 10:30:15:042: service démarré",
+    ] {
+        assert_eq!(un(l), l);
+    }
+}
+
+/// Un mot qui commence par `ASIA` ou `AKIA` n'est une clé AWS qu'avec ses
+/// seize capitales ou chiffres, et une suite de capitales et de chiffres n'en
+/// est une qu'avec ce préfixe : une région, un mot de prose, une empreinte
+/// restent lisibles.
+#[test]
+fn un_mot_en_asia_ou_une_empreinte_en_capitales_ne_sont_pas_des_cles() {
+    for l in [
+        "Zone ASIA-PACIFIC active",
+        "ASIA est un continent",
+        "empreinte 0123456789ABCDEF0123456789ABCDEF vue",
+    ] {
+        assert_eq!(un(l), l);
+    }
+}
+
+/// Un jeton chiffré (JWE, cinq segments) ou un JWT dont la signature est
+/// restée sur la ligne suivante commence par `eyJ` sans avoir la forme d'un
+/// JWT complet : il est masqué quand même. Un mot court en `eyJ` au milieu
+/// d'une ligne n'est pas un jeton.
+#[test]
+fn jeton_en_eyj_hors_de_la_forme_d_un_jwt() {
+    let jwe = format!(
+        "eyJ{}.{}.{}.{}.{}",
+        "a1".repeat(8),
+        "A".repeat(12),
+        "B".repeat(12),
+        "C".repeat(12),
+        "D".repeat(12)
+    );
+    assert_eq!(
+        un(&format!("jeton {jwe} reçu")),
+        format!("jeton {MASQUE} reçu")
+    );
+    let sans_signature = format!("eyJ{}.eyJ{}", "a1".repeat(10), "b2".repeat(10));
+    assert_eq!(
+        un(&format!("jeton {sans_signature} tronqué")),
+        format!("jeton {MASQUE} tronqué")
+    );
+    assert_eq!(un("clé eyJhbGci suite"), "clé eyJhbGci suite");
+}
+
+/// Un bloc de base64 (clé d'un secret Kubernetes, JSON de registre) est
+/// masqué jusqu'à son dernier caractère de base64, pas au-delà : ce qui suit
+/// sur la ligne reste lisible.
+#[test]
+fn le_masque_d_un_base64_s_arrete_a_sa_fin() {
+    let b64 = format!("LS0tLS1CRUdJTiBSU0Eg{}", "Q0FFRQ0K".repeat(4));
+    assert_eq!(
+        un(&format!("{{\"data\":\"{b64}==\",\"type\":\"Opaque\"}}")),
+        format!("{{\"data\":\"{MASQUE}\",\"type\":\"Opaque\"}}")
+    );
+    assert_eq!(
+        un(&format!("certificat {b64}/+== chargé")),
+        format!("certificat {MASQUE} chargé")
+    );
+    let json = format!("eyJhdXRocyI6{}", "e30K".repeat(4));
+    assert_eq!(
+        un(&format!("config {json}= lue")),
+        format!("config {MASQUE} lue")
+    );
+}
+
+/// Une apostrophe doublée dans une valeur entre apostrophes ne ferme pas la
+/// valeur et ne la laisse pas ouverte non plus : le masque tient entre ses
+/// deux apostrophes, le commentaire qui suit reste, et la ligne d'après n'est
+/// pas prise pour la suite d'une chaîne.
+#[test]
+fn une_apostrophe_doublee_laisse_la_valeur_fermee() {
+    let s = masquer_sortie(&lignes(&[
+        concat!("password", ": 'don''t panic now'"),
+        "suite",
+    ]));
+    assert_eq!(s, lignes(&[&format!("password: '{MASQUE}'"), "suite"]));
+    assert_eq!(
+        un(concat!("password", ": 'don''t panic' # note")),
+        format!("password: '{MASQUE}' # note")
+    );
+}
+
+/// Dans un JSON compact, le guillemet fermant d'une valeur secrète suivi de
+/// `},` ou de `, ` clôt bien la valeur : le reste de l'objet reste lisible.
+#[test]
+fn json_compact_ce_qui_suit_la_valeur_secrete_reste_lisible() {
+    let f = "Qz7factice";
+    assert_eq!(
+        un(&format!(
+            "{{\"a\":{{\"password\":\"{f}\"}},\"user\":\"bob\"}}"
+        )),
+        format!("{{\"a\":{{\"password\":\"{MASQUE}\"}},\"user\":\"bob\"}}")
+    );
+    assert_eq!(
+        un(&format!("{{\"password\": \"{f}\", \"user\": \"bob\"}}")),
+        format!("{{\"password\": \"{MASQUE}\", \"user\": \"bob\"}}")
+    );
+}
+
+/// Un guillemet fermant collé à d'autres caractères faisait partie du mot de
+/// passe (`"Qz7fac"}v9EK`, `"Qz7"!`) : tout le mot part, jusqu'au blanc et
+/// pas plus loin, et le commentaire qui suit reste.
+#[test]
+fn une_valeur_collee_apres_son_guillemet_part_jusqu_au_blanc() {
+    assert_eq!(
+        un(concat!("  password", ": \"Qz7fac\"}v9EK")),
+        format!("  password: {MASQUE}")
+    );
+    assert_eq!(
+        un(concat!("  password", ": \"Qz7\"!")),
+        format!("  password: {MASQUE}")
+    );
+    assert_eq!(
+        un(concat!("  password", ": \"Qz7fac\"}v9EK # prod")),
+        format!("  password: {MASQUE} # prod")
+    );
+}
+
+/// Le `:` d'un schéma d'URL n'est pas le séparateur d'un `nom: valeur`, même
+/// quand le schéma a l'allure d'un nom secret (`otpauth://`, `api://`) :
+/// l'URL reste lisible et seul son secret part. Un `=` suivi de `//` (chemin
+/// réseau) reste, lui, une affectation.
+#[test]
+fn le_deux_points_d_un_schema_n_est_pas_une_affectation() {
+    let graine = "JBSWY3DP".repeat(2);
+    assert_eq!(
+        un(&format!("otpauth://totp/Exemple:ada?secret={graine}")),
+        format!("otpauth://totp/Exemple:ada?secret={MASQUE}")
+    );
+    assert_eq!(
+        un("api://depot.example.org/v1 répond"),
+        "api://depot.example.org/v1 répond"
+    );
+    assert_eq!(
+        un(concat!("BACKUP_KEY", "=//nas.example.org/cles/sauvegarde")),
+        format!("BACKUP_KEY={MASQUE}")
+    );
+}
+
+/// Une phrase de passe à espaces part entière dès qu'une espace touche le
+/// `=`, d'un côté ou de l'autre (`nom =valeur`, `nom= valeur`) : s'arrêter au
+/// premier blanc laisserait le reste de la phrase en clair.
+#[test]
+fn une_espace_d_un_seul_cote_du_egal_masque_toute_la_phrase() {
+    let phrase = "correct horse battery";
+    assert_eq!(
+        un(&format!("db_password ={phrase}")),
+        format!("db_password ={MASQUE}")
+    );
+    assert_eq!(
+        un(&format!("db_password= {phrase}")),
+        format!("db_password= {MASQUE}")
+    );
+}
+
+/// `key:` n'est épargnée que juste après « public » : seule en début de
+/// ligne ou derrière un autre mot (`recovery key:`), c'est un secret ; et
+/// « public » n'épargne aucun autre nom (`public token:`).
+#[test]
+fn key_n_est_publique_que_derriere_public() {
+    let f = "Qz7factice";
+    assert_eq!(un(&format!("key: {f}")), format!("key: {MASQUE}"));
+    assert_eq!(
+        un(&format!("  recovery key: {f}")),
+        format!("  recovery key: {MASQUE}")
+    );
+    assert_eq!(
+        un(&format!("public token: {f}")),
+        format!("public token: {MASQUE}")
+    );
+    assert_eq!(
+        un("  public key: ssh-ed25519 AAAA"),
+        "  public key: ssh-ed25519 AAAA"
+    );
+}
