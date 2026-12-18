@@ -3336,4 +3336,436 @@ mod tests_bandes {
         assert_eq!(rel_texte(std::path::Path::new("a/b/c.txt")), "a/b/c.txt");
         assert_eq!(rel_texte(std::path::Path::new("")), "");
     }
+
+    /// Un dossier temporaire à ce test, vide.
+    fn dossier_d_essai(nom: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("avash-sftp-{nom}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Mène un futur à son terme sur ce fil, pour que les avertissements qu'il
+    /// émet restent visibles de `avertissements_pendant`.
+    fn mener<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// Pose une date de modification, en secondes depuis l'époque Unix.
+    fn poser_date(chemin: &std::path::Path, secondes: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(chemin)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secondes))
+            .unwrap();
+    }
+
+    /// La date de modification d'un fichier, en secondes depuis l'époque Unix.
+    fn date_de(chemin: &std::path::Path) -> u64 {
+        std::fs::metadata(chemin)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    /// La purge ne reconnaît comme carte d'envoi qu'une empreinte de 64
+    /// chiffres hexadécimaux suivie de `.json` (ou de son temporaire) : un
+    /// autre fichier rangé dans le même dossier n'est jamais retiré à sa place.
+    #[test]
+    fn seule_une_empreinte_suivie_de_json_nomme_une_carte_d_envoi() {
+        use super::nom_de_carte_d_envoi;
+        let empreinte = "0f".repeat(32);
+        assert!(nom_de_carte_d_envoi(&format!("{empreinte}.json")));
+        assert!(nom_de_carte_d_envoi(&format!("{empreinte}.json.tmp-1f")));
+        for nom in [
+            format!("{empreinte}.txt"),
+            format!("{empreinte}.jsonl"),
+            empreinte.clone(),
+            format!("{}.json", "z".repeat(64)),
+            format!("{}.json", "0f".repeat(31)),
+            format!("{}.json", "é".repeat(40)),
+            "notes.json".to_owned(),
+            ".json".to_owned(),
+            String::new(),
+        ] {
+            assert!(!nom_de_carte_d_envoi(&nom), "{nom:?}");
+        }
+    }
+
+    /// Une carte d'envoi âgée d'exactement la garde reste : seule une carte
+    /// plus vieille est retirée, à la seconde près.
+    #[test]
+    fn une_carte_d_envoi_agee_pile_de_la_garde_reste() {
+        use super::purger_cartes_d_envoi;
+        use std::time::Duration;
+        let d = dossier_d_essai("garde-pile");
+        let pile = d.join(format!("{}.json", "a".repeat(64)));
+        let passee = d.join(format!("{}.json", "b".repeat(64)));
+        std::fs::write(&pile, b"{}").unwrap();
+        std::fs::write(&passee, b"{}").unwrap();
+        // Des secondes entières : la date relue est exacte sur tout disque.
+        let (instant, age) = (1_800_000_007u64, 1000u64);
+        let maintenant = std::time::UNIX_EPOCH + Duration::from_secs(instant);
+        let garde = Duration::from_secs(age);
+        poser_date(&pile, instant - age);
+        poser_date(&passee, instant - age - 1);
+        assert_eq!(purger_cartes_d_envoi(&d, garde, maintenant, None), 1);
+        assert!(
+            pile.exists(),
+            "une carte âgée pile de la garde a été retirée"
+        );
+        assert!(!passee.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Au départ d'un envoi, la garde est de trente jours : une carte de
+    /// vingt-neuf jours sert encore à reprendre, une de trente et un s'en va,
+    /// et la carte de l'envoi qui commence reste quel que soit son âge.
+    #[test]
+    fn un_envoi_garde_les_cartes_de_moins_de_trente_jours() {
+        use std::time::SystemTime;
+        let d = dossier_d_essai("garde-trente-jours");
+        let carte = |c: &str| d.join(format!("{}.json", c.repeat(64)));
+        let (jeune, vieille, la_mienne) = (carte("a"), carte("b"), carte("c"));
+        let il_y_a = |jours: u64| {
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                - jours * 24 * 3600
+        };
+        for (f, jours) in [(&jeune, 29), (&vieille, 31), (&la_mienne, 31)] {
+            std::fs::write(f, b"{}").unwrap();
+            poser_date(f, il_y_a(jours));
+        }
+        mener(super::purger_les_vieilles_cartes(Some(la_mienne.clone())));
+        assert!(jeune.exists(), "une carte de 29 jours a été retirée");
+        assert!(!vieille.exists(), "une carte de 31 jours reste");
+        assert!(
+            la_mienne.exists(),
+            "la carte de l'envoi en cours a été retirée"
+        );
+        // Sans carte (pas de répertoire de données) : rien à purger.
+        mener(super::purger_les_vieilles_cartes(None));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un partiel déjà là qui ne vient pas de ce téléchargement n'est pas
+    /// tronqué, et l'erreur dit pourquoi : « existe déjà », pas une panne de
+    /// création que l'utilisateur ne saurait pas lever. Une vraie panne
+    /// (dossier absent) garde son message à elle.
+    #[test]
+    fn un_partiel_etranger_est_refuse_en_le_disant() {
+        use super::partiel_neuf;
+        let d = dossier_d_essai("partiel-neuf");
+        let partiel = d.join("rapport.pdf.avash-part");
+        std::fs::write(&partiel, b"pas a nous").unwrap();
+        let e = mener(partiel_neuf(&partiel, false)).expect_err("partiel étranger");
+        assert!(
+            e.to_string().contains("ne vient pas de ce téléchargement"),
+            "{e:#}"
+        );
+        assert_eq!(std::fs::read(&partiel).unwrap(), b"pas a nous");
+        // Le nôtre (sa carte le dit) repart de zéro.
+        drop(mener(partiel_neuf(&partiel, true)).unwrap());
+        assert_eq!(std::fs::read(&partiel).unwrap(), b"");
+        let ailleurs = d.join("absent").join("x.avash-part");
+        let e = mener(partiel_neuf(&ailleurs, false)).expect_err("dossier absent");
+        assert!(format!("{e:#}").contains("Création local"), "{e:#}");
+        assert!(
+            !format!("{e:#}").contains("ne vient pas de ce téléchargement"),
+            "{e:#}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un fichier reçu prend la date du serveur, à la seconde : c'est elle
+    /// qu'une reprise de dossier compare pour ne pas le redemander. Un échec
+    /// est dit au journal, un succès ne l'encombre pas.
+    #[test]
+    fn dater_pose_la_date_du_serveur_et_signale_son_echec() {
+        use super::dater;
+        let d = dossier_d_essai("dater");
+        let f = d.join("recu.bin");
+        std::fs::write(&f, b"x").unwrap();
+        let ((), journal) = crate::testutil::avertissements_pendant(|| {
+            mener(dater(&f, 1_700_000_000));
+        });
+        assert_eq!(date_de(&f), 1_700_000_000);
+        assert!(
+            !journal.iter().any(|l| l.contains("non posée")),
+            "{journal:?}"
+        );
+        let absent = d.join("absent.bin");
+        let ((), journal) = crate::testutil::avertissements_pendant(|| {
+            mener(dater(&absent, 1_700_000_000));
+        });
+        assert!(
+            journal
+                .iter()
+                .any(|l| l.contains("non posée") && l.contains("absent.bin")),
+            "le journal nomme le fichier : {journal:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un téléchargement ne remplace jamais un fichier déjà présent sous le
+    /// nom final : le fichier reste, et le partiel complet aussi. Seule la
+    /// reprise d'un dossier commencé par Avash remplace, et le fichier promu
+    /// porte alors la date du serveur.
+    #[test]
+    fn la_promotion_ne_remplace_un_fichier_present_qu_a_la_reprise_d_un_dossier() {
+        use super::{promouvoir_partiel, Promotion};
+        let d = dossier_d_essai("promotion");
+        let (partiel, local) = (d.join("a.txt.avash-part"), d.join("a.txt"));
+        std::fs::write(&partiel, b"recu").unwrap();
+        std::fs::write(&local, b"a moi").unwrap();
+        let e = mener(promouvoir_partiel(&partiel, &local, Promotion::default()))
+            .expect_err("un fichier présent n'est pas remplacé");
+        assert!(e.to_string().contains("existe déjà"), "{e:#}");
+        assert_eq!(std::fs::read(&local).unwrap(), b"a moi");
+        assert_eq!(std::fs::read(&partiel).unwrap(), b"recu");
+        mener(promouvoir_partiel(
+            &partiel,
+            &local,
+            Promotion {
+                remplacer: true,
+                date: Some(1_700_000_000),
+            },
+        ))
+        .unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), b"recu");
+        assert_eq!(date_de(&local), 1_700_000_000);
+        assert!(!partiel.exists());
+        // Rien sous le nom final : la promotion passe sans `remplacer`.
+        let libre = d.join("b.txt");
+        std::fs::write(&partiel, b"neuf").unwrap();
+        mener(promouvoir_partiel(&partiel, &libre, Promotion::default())).unwrap();
+        assert_eq!(std::fs::read(&libre).unwrap(), b"neuf");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un fichier de plus de deux blocs (lu en bandes) prend quatre places
+    /// d'un dossier, un plus petit une seule : au seuil près, sans quoi seize
+    /// gros fichiers ouvriraient cent vingt-huit descripteurs chez le serveur.
+    #[test]
+    fn seul_un_fichier_de_plus_de_deux_blocs_prend_quatre_places() {
+        use super::places_pour;
+        let deux_blocs = 2 * CHUNK as u64;
+        assert_eq!(places_pour(0), 1);
+        assert_eq!(places_pour(CHUNK as u64 + 3), 1);
+        assert_eq!(places_pour(deux_blocs), 1);
+        assert_eq!(places_pour(deux_blocs + 1), 4);
+        assert_eq!(places_pour(u64::MAX), 4);
+    }
+
+    /// Le rapporteur d'un fichier n'annonce que des octets nouveaux : un
+    /// cumul répété ou en recul ne produit rien, et la fin porte ce qui
+    /// manquait entre la dernière annonce et le total rendu.
+    #[test]
+    fn le_rapporteur_n_annonce_que_les_octets_nouveaux() {
+        use super::{Nouvelle, Rapporteur};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let suivi = Rapporteur::nouveau("a.bin".to_owned(), tx);
+        suivi.avance(5);
+        suivi.avance(5);
+        suivi.avance(3);
+        suivi.avance(8);
+        suivi.fini(10);
+        drop(suivi);
+        let mut recues = Vec::new();
+        while let Ok(n) = rx.try_recv() {
+            recues.push(match n {
+                Nouvelle::Octets(nom, n) => (nom, "octets", n),
+                Nouvelle::Fini(nom, n) => (nom, "fini", n),
+            });
+        }
+        let a = || "a.bin".to_owned();
+        assert_eq!(
+            recues,
+            [(a(), "octets", 5), (a(), "octets", 3), (a(), "fini", 2)]
+        );
+    }
+
+    /// L'annulation se reconnaît sous les contextes qu'on lui ajoute, et un
+    /// fichier en vol la rend telle quelle (l'interface la reconnaît à son
+    /// texte) ; toute autre erreur reçoit le nom du fichier.
+    #[test]
+    fn une_annulation_se_reconnait_sous_son_contexte() {
+        use super::{avec_le_fichier, est_annule, ANNULE};
+        use anyhow::anyhow;
+        assert!(est_annule(&anyhow!(ANNULE)));
+        assert!(est_annule(&anyhow!(ANNULE).context("Lecture distante")));
+        assert!(!est_annule(&anyhow!("disque plein")));
+        assert_eq!(
+            avec_le_fichier(anyhow!(ANNULE).context("Lecture distante"), "a.bin").to_string(),
+            ANNULE
+        );
+        let e = avec_le_fichier(anyhow!("disque plein"), "a.bin");
+        assert_eq!(format!("{e:#}"), "a.bin: disque plein");
+    }
+
+    /// Mène deux fichiers d'un dossier : le premier échoue avec `premiere`,
+    /// le second attend que cet échec ait levé le drapeau d'arrêt puis échoue
+    /// avec `seconde`. Rend le texte de l'erreur du dossier.
+    fn cause_de(premiere: &'static str, seconde: &'static str) -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        let issue = mener(super::en_vol(
+            vec![((true, premiere), 1), ((false, seconde), 1)],
+            0,
+            None,
+            |_| {},
+            |(en_premier, texte), arret, _tx| async move {
+                while !en_premier && !arret.load(Relaxed) {
+                    tokio::task::yield_now().await;
+                }
+                Err(anyhow::anyhow!(texte))
+            },
+        ));
+        issue.expect_err("le dossier échoue").to_string()
+    }
+
+    /// Un dossier qui échoue rend la vraie cause : ni l'« annulé » des
+    /// fichiers que l'erreur a arrêtés, ni une erreur venue après la première.
+    #[test]
+    fn un_dossier_rend_la_premiere_vraie_cause() {
+        use super::ANNULE;
+        assert_eq!(
+            cause_de(ANNULE, "disque plein"),
+            "disque plein",
+            "une vraie cause remplace l'annulation arrivée avant elle"
+        );
+        assert_eq!(
+            cause_de("disque plein", ANNULE),
+            "disque plein",
+            "l'annulation des fichiers arrêtés ne masque pas la cause"
+        );
+        assert_eq!(
+            cause_de("disque plein", "lien coupé"),
+            "disque plein",
+            "la première vraie cause reste"
+        );
+        assert_eq!(cause_de(ANNULE, ANNULE), ANNULE);
+    }
+
+    /// La progression d'un dossier additionne ce que chaque fichier annonce,
+    /// reliquat de fin compris : un fichier déjà arrivé (aucune annonce, tout
+    /// en reliquat) compte autant qu'un fichier transféré.
+    #[test]
+    fn la_progression_d_un_dossier_compte_le_reliquat_de_chaque_fichier() {
+        use super::{en_vol, Avancement, Rapporteur};
+        let mut vus: Vec<Avancement> = Vec::new();
+        let octets = mener(en_vol(
+            vec![(("a.bin", 4u64), 1), (("b.bin", 0u64), 1)],
+            20,
+            None,
+            |a| vus.push(a),
+            |(nom, annonce), _arret, tx| async move {
+                let suivi = Rapporteur::nouveau(nom.to_owned(), tx);
+                if annonce > 0 {
+                    suivi.avance(annonce);
+                }
+                suivi.fini(10);
+                Ok(10)
+            },
+        ))
+        .unwrap();
+        assert_eq!(octets, 20);
+        let dernier = vus.last().unwrap();
+        assert_eq!(
+            (
+                dernier.fait,
+                dernier.total,
+                dernier.termines,
+                dernier.nombre
+            ),
+            (20, 20, 2, 2)
+        );
+        assert!(
+            vus.windows(2).all(|w| w[0].fait < w[1].fait),
+            "chaque annonce apporte des octets : {vus:?}"
+        );
+    }
+
+    /// Le marqueur d'un dossier en cours ne vaut que pour le même serveur et
+    /// le même dossier distant : reprendre dans le dossier d'un autre
+    /// téléchargement y remplacerait des fichiers sans rapport.
+    #[test]
+    fn un_marqueur_de_dossier_ne_vaut_que_pour_sa_source() {
+        use super::MarqueDossier;
+        let m = MarqueDossier {
+            dossier_origine: Some("u@srv1:22".into()),
+            dossier_source: "/var/log".into(),
+        };
+        assert!(m.est_de(Some("u@srv1:22"), "/var/log"));
+        assert!(!m.est_de(Some("u@srv2:22"), "/var/log"), "autre serveur");
+        assert!(!m.est_de(Some("u@srv1:22"), "/var/www"), "autre dossier");
+        assert!(!m.est_de(Some("u@srv2:22"), "/var/www"));
+        assert!(!m.est_de(None, "/var/log"), "serveur inconnu");
+        let sans_origine = MarqueDossier {
+            dossier_origine: None,
+            ..m.clone()
+        };
+        assert!(sans_origine.est_de(None, "/var/log"));
+        assert!(!sans_origine.est_de(Some("u@srv1:22"), "/var/log"));
+    }
+
+    /// Le marqueur se relit tel qu'il a été écrit ; un fichier quelconque
+    /// sous son nom, ou son absence, ne font pas un marqueur.
+    #[test]
+    fn un_marqueur_de_dossier_se_relit() {
+        use super::MarqueDossier;
+        let d = dossier_d_essai("marqueur");
+        let chemin = d.join("logs.avash-part");
+        assert_eq!(MarqueDossier::lire(&chemin), None);
+        let m = MarqueDossier {
+            dossier_origine: Some("u@srv1:22".into()),
+            dossier_source: "/var/log".into(),
+        };
+        std::fs::write(&chemin, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(MarqueDossier::lire(&chemin), Some(m));
+        std::fs::write(&chemin, b"un fichier de l'utilisateur").unwrap();
+        assert_eq!(MarqueDossier::lire(&chemin), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Une reprise de dossier ne tient un fichier pour arrivé que s'il est un
+    /// fichier, de la taille ET de la date que le serveur annonce : sinon elle
+    /// garderait un fichier périmé ou tronqué à la place du bon.
+    #[test]
+    fn un_fichier_n_est_deja_arrive_qu_a_taille_et_date_egales() {
+        use super::deja_arrive;
+        let d = dossier_d_essai("deja-arrive");
+        let f = d.join("a.txt");
+        std::fs::write(&f, b"alpha").unwrap();
+        poser_date(&f, 1_700_000_000);
+        let date = Some(1_700_000_000);
+        assert!(mener(deja_arrive(&f, 5, date)));
+        assert!(!mener(deja_arrive(&f, 6, date)), "autre taille");
+        assert!(
+            !mener(deja_arrive(&f, 5, Some(1_700_000_001))),
+            "autre date"
+        );
+        assert!(!mener(deja_arrive(&f, 6, Some(1_700_000_001))));
+        assert!(!mener(deja_arrive(&f, 5, None)), "date inconnue");
+        assert!(!mener(deja_arrive(&d.join("absent"), 5, date)));
+        // Un dossier du même nom, à la taille et à la date annoncées, n'est
+        // pas le fichier.
+        let sous = d.join("sous");
+        std::fs::create_dir(&sous).unwrap();
+        let taille = std::fs::metadata(&sous).unwrap().len();
+        assert!(
+            !mener(deja_arrive(&sous, taille, Some(date_de(&sous)))),
+            "un dossier"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

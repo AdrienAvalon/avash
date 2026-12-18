@@ -4233,3 +4233,998 @@ async fn une_carte_d_envoi_d_une_version_precedente_n_est_pas_envoyee() {
     let _ = std::fs::remove_dir_all(&local);
     sftp.close().await.unwrap();
 }
+
+// ---------- Transferts : cibles, reprises de dossier, seuils, cartes ----------
+
+/// La date de modification d'un fichier local, en secondes depuis l'époque Unix.
+fn date_locale(chemin: &std::path::Path) -> u64 {
+    std::fs::metadata(chemin)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Pose la date de modification d'un fichier local (secondes depuis l'époque).
+fn dater_local(chemin: &std::path::Path, secondes: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(chemin)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secondes))
+        .unwrap();
+}
+
+/// La date que le serveur de test annonce pour tout fichier de `/fs`.
+const DATE_DU_SERVEUR: u64 = 1_700_000_000;
+
+/// Nombre d'ouvertures de `chemin` que le serveur a servies sous `/fs`.
+fn fs_ouvertures_de(chemin: &str) -> usize {
+    FS_DESCRIPTEURS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(c, ouvre)| c == chemin && *ouvre)
+        .count()
+}
+
+/// Mène un scénario entier (serveur compris) sur ce fil, et rend avec son
+/// issue les avertissements émis pendant ce temps.
+fn avec_le_journal<F: std::future::Future>(scenario: F) -> (F::Output, Vec<String>) {
+    avash::testutil::avertissements_pendant(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(scenario)
+    })
+}
+
+/// L'interface choisit la cible d'un fichier d'après cet état : un nom libre
+/// est pris, un partiel laissé par ce même téléchargement est repris, et tout
+/// le reste (fichier présent, partiel ou carte d'un autre) fait glisser vers
+/// un autre nom au lieu d'être écrasé.
+#[tokio::test]
+async fn l_etat_d_une_cible_de_fichier_distingue_libre_a_reprendre_et_prise() {
+    use avash::sftp::EtatCible::{Libre, Prise, Reprendre};
+    let sftp = sftp_de_test().await;
+    let d = dossier_temp("etat-fichier");
+    let source = "/fs/etat/f.bin";
+    let etat = |nom: &str| sftp.etat_cible(&d.join(nom), source, false);
+    let partiel = |nom: &str| {
+        std::fs::write(d.join(format!("{nom}.avash-part")), b"debut").unwrap();
+    };
+    let carte = |nom: &str, de: &str| {
+        std::fs::write(
+            d.join(format!("{nom}.avash-part.reprise")),
+            serde_json::json!({"taille": 10, "mtime": 1, "faites": [], "source": de}).to_string(),
+        )
+        .unwrap();
+    };
+    assert_eq!(etat("libre.bin"), Libre);
+
+    std::fs::write(d.join("present.bin"), b"x").unwrap();
+    assert_eq!(etat("present.bin"), Prise, "un fichier déjà là");
+
+    partiel("orphelin.bin");
+    assert_eq!(etat("orphelin.bin"), Prise, "un partiel sans carte");
+
+    partiel("a-nous.bin");
+    carte("a-nous.bin", source);
+    assert_eq!(etat("a-nous.bin"), Reprendre, "partiel et carte à nous");
+
+    carte("carte-seule.bin", source);
+    assert_eq!(etat("carte-seule.bin"), Reprendre, "carte à nous seule");
+
+    partiel("d-un-autre.bin");
+    carte("d-un-autre.bin", "/fs/etat/autre.bin");
+    assert_eq!(etat("d-un-autre.bin"), Prise, "partiel d'une autre source");
+
+    carte("carte-d-un-autre.bin", "/fs/etat/autre.bin");
+    assert_eq!(
+        etat("carte-d-un-autre.bin"),
+        Prise,
+        "carte d'une autre source"
+    );
+
+    std::fs::write(d.join("fini.bin"), b"x").unwrap();
+    partiel("fini.bin");
+    carte("fini.bin", source);
+    assert_eq!(etat("fini.bin"), Prise, "le fichier final est déjà là");
+
+    let _ = std::fs::remove_dir_all(&d);
+    sftp.close().await.unwrap();
+}
+
+/// Même choix pour un dossier, d'après son marqueur : sans rien, le nom est
+/// libre ; avec le marqueur de ce téléchargement, on reprend dedans ; un
+/// dossier déjà là ou le marqueur d'un autre font prendre un autre nom.
+#[tokio::test]
+async fn l_etat_d_une_cible_de_dossier_suit_son_marqueur() {
+    use avash::sftp::EtatCible::{Libre, Prise, Reprendre};
+    let sftp = sftp_de_test().await;
+    let d = dossier_temp("etat-dossier");
+    let source = "/fs/etat/logs";
+    let etat = |nom: &str| sftp.etat_cible(&d.join(nom), source, true);
+    let marqueur = |nom: &str, de: &str| {
+        std::fs::write(
+            d.join(format!("{nom}.avash-part")),
+            serde_json::json!({"dossier_origine": null, "dossier_source": de}).to_string(),
+        )
+        .unwrap();
+    };
+    assert_eq!(etat("libre"), Libre);
+
+    std::fs::create_dir(d.join("present")).unwrap();
+    assert_eq!(etat("present"), Prise, "un dossier déjà là, sans marqueur");
+
+    std::fs::create_dir(d.join("commence")).unwrap();
+    marqueur("commence", source);
+    assert_eq!(etat("commence"), Reprendre, "dossier et marqueur à nous");
+
+    marqueur("marque-seul", source);
+    assert_eq!(etat("marque-seul"), Reprendre, "marqueur à nous seul");
+
+    std::fs::create_dir(d.join("d-un-autre")).unwrap();
+    marqueur("d-un-autre", "/fs/etat/www");
+    assert_eq!(etat("d-un-autre"), Prise, "marqueur d'un autre dossier");
+
+    marqueur("marque-d-un-autre", "/fs/etat/www");
+    assert_eq!(etat("marque-d-un-autre"), Prise);
+
+    std::fs::write(d.join("fichier.avash-part"), b"pas un marqueur").unwrap();
+    assert_eq!(etat("fichier"), Prise, "un fichier quelconque sous ce nom");
+
+    let _ = std::fs::remove_dir_all(&d);
+    sftp.close().await.unwrap();
+}
+
+/// Le nom du serveur, posé une fois, sépare les reprises : la carte d'un
+/// envoi change de place, et un partiel laissé par un autre serveur (même
+/// chemin distant) n'est plus tenu pour le nôtre.
+#[tokio::test]
+async fn l_origine_posee_separe_les_reprises_de_deux_serveurs() {
+    use avash::sftp::EtatCible::{Prise, Reprendre};
+    let sftp = sftp_de_test().await;
+    let d = dossier_temp("origine");
+    let (local, source) = (d.join("syslog"), "/fs/origine/syslog");
+    let carte = |origine: Option<&str>| {
+        std::fs::write(
+            d.join("syslog.avash-part.reprise"),
+            serde_json::json!({
+                "taille": 10, "mtime": 1, "faites": [], "source": source, "origine": origine,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let etat = || sftp.etat_cible(&local, source, false);
+    let carte_anonyme = sftp.carte_d_envoi(&local, source).unwrap();
+    carte(None);
+    assert_eq!(etat(), Reprendre, "sans origine, le chemin distant suffit");
+
+    sftp.poser_origine("alice@srv1:22".to_owned());
+    assert_ne!(
+        sftp.carte_d_envoi(&local, source).unwrap(),
+        carte_anonyme,
+        "la carte d'envoi ne dépend pas du serveur"
+    );
+    assert_eq!(etat(), Prise, "une carte sans serveur n'est plus la nôtre");
+    carte(Some("alice@srv2:22"));
+    assert_eq!(etat(), Prise, "la carte d'un autre serveur");
+    carte(Some("alice@srv1:22"));
+    assert_eq!(etat(), Reprendre);
+
+    // Une fois posé, le nom ne change plus.
+    sftp.poser_origine("alice@srv2:22".to_owned());
+    assert_eq!(etat(), Reprendre, "l'origine a été remplacée");
+
+    let _ = std::fs::remove_dir_all(&d);
+    sftp.close().await.unwrap();
+}
+
+/// Relancé, le téléchargement d'un dossier reprend dans le dossier que son
+/// marqueur désigne : un fichier déjà arrivé (taille et date du serveur) n'est
+/// pas redemandé, un fichier d'un essai précédent qui ne correspond plus est
+/// remplacé, le reste arrive, et chaque fichier reçu prend la date du serveur
+/// pour que la reprise suivante le reconnaisse.
+#[tokio::test]
+async fn la_reprise_d_un_dossier_ne_redemande_pas_ce_qui_est_arrive() {
+    let gros = motif(300 * 1024, 40);
+    fs_poser("/fs/reprise-dossier/a.txt", b"alpha");
+    fs_poser("/fs/reprise-dossier/c.txt", b"charlie du serveur");
+    fs_poser("/fs/reprise-dossier/sous/b.bin", &gros);
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("reprise-dossier").join("recu");
+    let marqueur = local.with_file_name("recu.avash-part");
+    std::fs::create_dir(&local).unwrap();
+    // Même taille et même date que chez le serveur, autre contenu : s'il est
+    // redemandé, cela se voit.
+    std::fs::write(local.join("a.txt"), b"ALPHA").unwrap();
+    dater_local(&local.join("a.txt"), DATE_DU_SERVEUR);
+    std::fs::write(local.join("c.txt"), b"vieux").unwrap();
+    std::fs::write(
+        &marqueur,
+        serde_json::json!({"dossier_origine": null, "dossier_source": "/fs/reprise-dossier"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        sftp.etat_cible(&local, "/fs/reprise-dossier", true),
+        avash::sftp::EtatCible::Reprendre
+    );
+
+    let mut dernier = avash::sftp::Avancement::default();
+    let bilan = sftp
+        .download_dir_bilan("/fs/reprise-dossier", &local, None, |a| dernier = a)
+        .await
+        .unwrap();
+    let attendu = (5 + 18 + gros.len()) as u64;
+    assert_eq!(bilan.octets, attendu, "un fichier déjà arrivé compte");
+    assert_eq!(
+        (dernier.termines, dernier.nombre, dernier.fait),
+        (3, 3, attendu)
+    );
+    assert_eq!(
+        std::fs::read(local.join("a.txt")).unwrap(),
+        b"ALPHA",
+        "un fichier déjà arrivé a été redemandé"
+    );
+    assert_eq!(
+        fs_lectures_de("/fs/reprise-dossier/a.txt"),
+        Vec::<u64>::new()
+    );
+    assert_eq!(
+        std::fs::read(local.join("c.txt")).unwrap(),
+        b"charlie du serveur",
+        "un fichier périmé du dossier repris n'a pas été remplacé"
+    );
+    assert!(std::fs::read(local.join("sous").join("b.bin")).unwrap() == gros);
+    for recu in [local.join("c.txt"), local.join("sous").join("b.bin")] {
+        assert_eq!(date_locale(&recu), DATE_DU_SERVEUR, "{}", recu.display());
+    }
+    assert!(
+        !marqueur.exists(),
+        "le marqueur reste après un dossier complet"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Le marqueur d'un autre téléchargement (autre dossier distant, autre
+/// serveur, ou un fichier quelconque sous son nom) arrête le dossier avant
+/// qu'il n'écrive : on ne reprend pas dans le dossier d'un autre, et son
+/// marqueur n'est pas remplacé.
+#[tokio::test]
+async fn le_marqueur_d_un_autre_telechargement_arrete_le_dossier() {
+    fs_poser("/fs/marqueur-etranger/a.txt", b"alpha");
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("marqueur-etranger").join("recu");
+    let marqueur = local.with_file_name("recu.avash-part");
+    let source = "/fs/marqueur-etranger";
+    let essayer = |contenu: String| {
+        let (sftp, local, marqueur) = (&sftp, &local, &marqueur);
+        async move {
+            std::fs::write(marqueur, &contenu).unwrap();
+            let issue = sftp.download_dir_bilan(source, local, None, |_| {}).await;
+            if issue.is_err() {
+                assert_eq!(
+                    std::fs::read_to_string(marqueur).unwrap(),
+                    contenu,
+                    "le marqueur d'un autre a été touché"
+                );
+            }
+            issue
+        }
+    };
+    let marque = |origine: Option<&str>, de: &str| {
+        serde_json::json!({"dossier_origine": origine, "dossier_source": de}).to_string()
+    };
+    for etranger in [
+        marque(None, "/fs/un-autre-dossier"),
+        marque(Some("bob@ailleurs:22"), source),
+        "les notes de l'utilisateur".to_owned(),
+    ] {
+        let e = essayer(etranger.clone())
+            .await
+            .expect_err("le marqueur d'un autre arrête le dossier");
+        assert!(
+            e.to_string().contains("ne vient pas de ce téléchargement"),
+            "{etranger} : {e:#}"
+        );
+        assert!(!local.exists(), "{etranger} : le dossier a été créé");
+    }
+    // Une fois le serveur nommé, un marqueur du même dossier distant venu
+    // d'un autre serveur, ou sans serveur, reste étranger.
+    sftp.poser_origine("alice@srv1:22".to_owned());
+    for etranger in [marque(Some("alice@srv2:22"), source), marque(None, source)] {
+        essayer(etranger.clone())
+            .await
+            .expect_err("le marqueur d'un autre serveur arrête le dossier");
+        assert!(!local.exists(), "{etranger} : le dossier a été créé");
+    }
+    // Le nôtre, lui, laisse passer.
+    if let Err(e) = essayer(marque(Some("alice@srv1:22"), source)).await {
+        panic!("notre marqueur doit laisser passer : {e:#}");
+    }
+    assert_eq!(std::fs::read(local.join("a.txt")).unwrap(), b"alpha");
+    assert!(
+        !marqueur.exists(),
+        "le marqueur reste après un dossier complet"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Un dossier déjà présent sans marqueur n'est pas une reprise : ce qu'il
+/// contient appartient à l'utilisateur. Un fichier de même nom, même à la
+/// taille et à la date du serveur, n'est ni tenu pour arrivé ni remplacé.
+#[tokio::test]
+async fn un_dossier_deja_la_sans_marqueur_n_est_pas_une_reprise() {
+    fs_poser("/fs/sans-marqueur/a.txt", b"alpha");
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("sans-marqueur").join("recu");
+    std::fs::create_dir(&local).unwrap();
+    std::fs::write(local.join("a.txt"), b"ALPHA").unwrap();
+    dater_local(&local.join("a.txt"), DATE_DU_SERVEUR);
+    let e = sftp
+        .download_dir_bilan("/fs/sans-marqueur", &local, None, |_| {})
+        .await
+        .expect_err("un fichier de l'utilisateur est en travers");
+    assert!(format!("{e:#}").contains("existe déjà"), "{e:#}");
+    assert_eq!(
+        std::fs::read(local.join("a.txt")).unwrap(),
+        b"ALPHA",
+        "le fichier de l'utilisateur a été remplacé"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Le téléchargement d'un dossier n'écrit au journal que ce qu'il écarte :
+/// une entrée au nom dérivé d'Avash y est nommée, un dossier sans histoire
+/// n'y laisse rien (ni entrée écartée, ni marqueur manqué).
+#[test]
+fn un_telechargement_de_dossier_ne_signale_que_ce_qu_il_ecarte() {
+    fs_poser("/fs/journal-dl/propre/a.txt", b"alpha");
+    fs_poser("/fs/journal-dl/derive/a.txt", b"alpha");
+    fs_poser("/fs/journal-dl/derive/b.txt.avash-part", b"partiel");
+    let telecharger = |distant: &'static str, nom: &'static str| {
+        avec_le_journal(async move {
+            let sftp = sftp_de_test().await;
+            let local = dossier_temp(nom);
+            let n = sftp.download_dir_with(distant, &local, None, |_| {}).await;
+            let _ = std::fs::remove_dir_all(&local);
+            sftp.close().await.unwrap();
+            n.unwrap()
+        })
+    };
+    let (n, journal) = telecharger("/fs/journal-dl/propre", "journal-dl-propre");
+    assert_eq!(n, 5);
+    assert!(
+        !journal
+            .iter()
+            .any(|l| l.contains("non téléchargée") || l.contains("Marqueur")),
+        "{journal:?}"
+    );
+    let (n, journal) = telecharger("/fs/journal-dl/derive", "journal-dl-derive");
+    assert_eq!(n, 5);
+    assert!(
+        journal
+            .iter()
+            .any(|l| l.contains("non téléchargée") && l.contains("b.txt.avash-part")),
+        "l'entrée écartée est nommée au journal : {journal:?}"
+    );
+}
+
+/// Un marqueur qui ne peut pas s'écrire (ici, son nom dépasse ce que le
+/// disque accepte) n'arrête pas le dossier, mais le journal le dit : la
+/// relance ne reprendra pas dans ce dossier.
+#[cfg(unix)]
+#[test]
+fn un_marqueur_impossible_a_ecrire_est_signale_sans_arreter_le_dossier() {
+    fs_poser("/fs/marqueur-long/a.txt", b"alpha");
+    // 245 octets : le dossier se crée, son marqueur (11 de plus) non.
+    let local = dossier_temp("marqueur-long").join("r".repeat(245));
+    let cible = local.clone();
+    let (n, journal) = avec_le_journal(async move {
+        let sftp = sftp_de_test().await;
+        let n = sftp
+            .download_dir_with("/fs/marqueur-long", &cible, None, |_| {})
+            .await;
+        sftp.close().await.unwrap();
+        n.unwrap()
+    });
+    assert_eq!(n, 5);
+    assert_eq!(std::fs::read(local.join("a.txt")).unwrap(), b"alpha");
+    assert!(
+        journal
+            .iter()
+            .any(|l| l.contains("Marqueur") && l.contains("non écrit")),
+        "{journal:?}"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+}
+
+/// Même règle pour le relais d'un dossier : seule une entrée écartée (ici un
+/// nom à `\`, qu'une cible Windows lirait comme un séparateur) est signalée.
+#[test]
+fn un_relais_de_dossier_ne_signale_que_ce_qu_il_ecarte() {
+    fs_poser("/fs/journal-relais/propre/a.txt", b"alpha");
+    fs_poser("/fs/journal-relais/antislash/a.txt", b"alpha");
+    fs_poser("/fs/journal-relais/antislash/b\\c.txt", b"evasion");
+    let relayer = |distant: &'static str, chez_cible: &'static str| {
+        avec_le_journal(async move {
+            let source = sftp_de_test().await;
+            let cible = sftp_de_test().await;
+            let n = source
+                .relayer_dir_vers(distant, &cible, chez_cible, None, |_| {})
+                .await;
+            source.close().await.unwrap();
+            cible.close().await.unwrap();
+            n.unwrap()
+        })
+    };
+    let (n, journal) = relayer("/fs/journal-relais/propre", "/fs/journal-relais/dst-propre");
+    assert_eq!(n, 5);
+    assert!(
+        !journal.iter().any(|l| l.contains("non copiée")),
+        "{journal:?}"
+    );
+    let (n, journal) = relayer(
+        "/fs/journal-relais/antislash",
+        "/fs/journal-relais/dst-antislash",
+    );
+    assert_eq!(n, 5);
+    assert!(
+        journal
+            .iter()
+            .any(|l| l.contains("non copiée") && l.contains("b\\\\c.txt")),
+        "l'entrée écartée est nommée au journal : {journal:?}"
+    );
+    assert!(fs_lire("/fs/journal-relais/dst-antislash/b\\c.txt").is_none());
+}
+
+/// Les bandes parallèles ne commencent qu'au-delà de deux blocs : un fichier
+/// de deux blocs tout juste se lit d'un seul descripteur (chaque ouverture
+/// est un aller-retour de plus), un fichier plus gros en ouvre un par bande.
+#[tokio::test]
+async fn les_bandes_ne_commencent_qu_au_dela_de_deux_blocs() {
+    let deux_blocs = motif(2 * 64 * 1024, 41);
+    let au_dela = motif(300 * 1024, 42);
+    fs_poser("/fs/seuil-bandes/deux-blocs.bin", &deux_blocs);
+    fs_poser("/fs/seuil-bandes/au-dela.bin", &au_dela);
+    let sftp = sftp_de_test().await;
+    let d = dossier_temp("seuil-bandes");
+
+    let n = sftp
+        .download_with(
+            "/fs/seuil-bandes/deux-blocs.bin",
+            &d.join("simple.bin"),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(n as usize, deux_blocs.len());
+    assert!(std::fs::read(d.join("simple.bin")).unwrap() == deux_blocs);
+    assert_eq!(fs_ouvertures_de("/fs/seuil-bandes/deux-blocs.bin"), 1);
+
+    // Le téléchargement à reprise a le même seuil.
+    sftp.download_reprise(
+        "/fs/seuil-bandes/deux-blocs.bin",
+        &d.join("reprise.bin"),
+        None,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(std::fs::read(d.join("reprise.bin")).unwrap() == deux_blocs);
+    assert_eq!(fs_ouvertures_de("/fs/seuil-bandes/deux-blocs.bin"), 2);
+
+    sftp.download_with(
+        "/fs/seuil-bandes/au-dela.bin",
+        &d.join("bandes.bin"),
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(std::fs::read(d.join("bandes.bin")).unwrap() == au_dela);
+    assert_eq!(
+        fs_ouvertures_de("/fs/seuil-bandes/au-dela.bin"),
+        4,
+        "300 Kio se lisent en quatre bandes"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+    sftp.close().await.unwrap();
+}
+
+/// Un fichier local tronqué pendant un envoi simple atteint sa fin plus tôt :
+/// le distant recevrait un fichier court annoncé réussi. L'envoi le dit.
+#[tokio::test]
+async fn un_fichier_local_tronque_pendant_l_envoi_simple_ne_passe_pas_pour_un_succes() {
+    let local = dossier_temp("envoi-simple-tronque").join("journal.log");
+    std::fs::write(&local, motif(512 * 1024, 43)).unwrap();
+    let sftp = sftp_de_test().await;
+    let a_tronquer = local.clone();
+    let mut tronque = false;
+    let issue = sftp
+        .upload_with(&local, "/fs/envoi-simple-tronque/journal.log", |fait, _| {
+            // Au premier bloc parti, le fichier perd tout ce qui suit.
+            if !std::mem::replace(&mut tronque, true) {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&a_tronquer)
+                    .unwrap()
+                    .set_len(fait)
+                    .unwrap();
+            }
+        })
+        .await;
+    let e = issue.expect_err("un envoi tronqué n'est pas un succès");
+    assert!(e.to_string().contains("Envoi incomplet"), "{e:#}");
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Un bloc de 64 Kio part en une seule écriture SFTP : avec la préférence
+/// par défaut de russh-sftp (32 Kio par paquet), chaque bloc en coûterait
+/// trois, et autant d'accusés à attendre.
+#[tokio::test]
+async fn un_bloc_part_en_une_seule_ecriture() {
+    let contenu = motif(4 * 64 * 1024, 44);
+    let local = dossier_temp("un-bloc").join("quatre-blocs.bin");
+    std::fs::write(&local, &contenu).unwrap();
+    let (sftp, obs) = sftp_observe().await;
+    sftp.upload_reprise(
+        &local,
+        "/fs/un-bloc/quatre-blocs.bin",
+        true,
+        None,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(fs_lire("/fs/un-bloc/quatre-blocs.bin").unwrap() == contenu);
+    let requetes = obs.requetes_pour("/fs/un-bloc/quatre-blocs.bin");
+    assert_eq!(
+        requetes.iter().filter(|r| **r == "WRITE").count(),
+        4,
+        "{requetes:?}"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Pose la carte de reprise de l'envoi de `local` vers `distant`, telle
+/// qu'un envoi interrompu l'aurait laissée.
+fn poser_carte_d_envoi(
+    sftp: &avash::sftp::SftpHandle,
+    local: &std::path::Path,
+    distant: &str,
+    carte: &serde_json::Value,
+) -> std::path::PathBuf {
+    let chemin = sftp.carte_d_envoi(local, distant).unwrap();
+    std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+    std::fs::write(&chemin, carte.to_string()).unwrap();
+    chemin
+}
+
+/// Une carte d'envoi ne fait sauter des octets que si elle vaut encore : le
+/// même fichier (taille, date), la même cible, et une reprise à l'intérieur
+/// du fichier. Sinon l'envoi repart de zéro, faute de quoi le distant
+/// garderait le début d'un autre contenu sous un transfert annoncé réussi.
+#[tokio::test]
+async fn une_carte_d_envoi_qui_ne_vaut_plus_ne_fait_sauter_aucun_octet() {
+    // (nom, écart à la carte valable, octets que l'envoi doit écrire)
+    type Cas = (&'static str, fn(&mut serde_json::Value), u64);
+    let contenu = motif(300 * 1024, 45);
+    let ancien = motif(300 * 1024, 46);
+    let (taille, reprise) = (contenu.len() as u64, 128 * 1024u64);
+    let d = dossier_temp("carte-envoi-perimee");
+    let sftp = sftp_de_test().await;
+    let cas: [Cas; 5] = [
+        ("valable", |_| {}, taille - reprise),
+        (
+            "autre-date",
+            |c| c["mtime"] = (c["mtime"].as_u64().unwrap() + 1).into(),
+            taille,
+        ),
+        (
+            "autre-taille",
+            |c| c["taille"] = (c["taille"].as_u64().unwrap() + 1).into(),
+            taille,
+        ),
+        (
+            "autre-cible",
+            |c| c["cible"] = "/fs/carte-envoi-perimee/ailleurs.bin".into(),
+            taille,
+        ),
+        (
+            "deja-entier",
+            |c| c["faites"][0][1] = c["taille"].clone(),
+            taille,
+        ),
+    ];
+    for (nom, alterer, a_ecrire) in cas {
+        let local = d.join(format!("{nom}.bin"));
+        let distant = format!("/fs/carte-envoi-perimee/{nom}.bin");
+        std::fs::write(&local, &contenu).unwrap();
+        // Chez le serveur, un fichier de même longueur et d'un autre contenu.
+        fs_poser(&distant, &ancien);
+        let mut carte = serde_json::json!({
+            "taille": taille, "mtime": date_locale(&local),
+            "faites": [[0, reprise]], "cible": distant,
+        });
+        alterer(&mut carte);
+        let chemin = poser_carte_d_envoi(&sftp, &local, &distant, &carte);
+        fs_oublier_octets_ecrits(&distant);
+        let n = sftp
+            .upload_reprise(&local, &distant, false, None, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(n, taille, "{nom}");
+        assert_eq!(fs_octets_ecrits(&distant), a_ecrire, "{nom}");
+        if a_ecrire == taille {
+            assert!(
+                fs_lire(&distant).unwrap() == contenu,
+                "{nom} : le distant garde des octets d'un autre contenu"
+            );
+        }
+        assert!(!chemin.exists(), "{nom} : la carte reste après l'envoi");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    sftp.close().await.unwrap();
+}
+
+/// Une carte qui ne promet aucun octet (envoi annulé avant son premier bloc)
+/// n'est pas une reprise : devant une cible déjà là, le refus dit qu'elle
+/// existe, pas qu'elle « a raccourci » depuis un envoi interrompu.
+#[tokio::test]
+async fn une_carte_d_envoi_vide_ne_fait_pas_dire_que_le_distant_a_raccourci() {
+    let local = dossier_temp("carte-envoi-vide").join("a.bin");
+    std::fs::write(&local, motif(300 * 1024, 47)).unwrap();
+    let distant = "/fs/carte-envoi-vide/a.bin";
+    fs_poser(distant, b"deja la");
+    let sftp = sftp_de_test().await;
+    let carte = poser_carte_d_envoi(
+        &sftp,
+        &local,
+        distant,
+        &serde_json::json!({
+            "taille": 300 * 1024, "mtime": date_locale(&local),
+            "faites": [[0, 0]], "cible": distant,
+        }),
+    );
+    let e = sftp
+        .upload_reprise(&local, distant, true, None, |_, _| {})
+        .await
+        .expect_err("une cible existante n'est pas écrasée");
+    assert!(e.to_string().contains("existe déjà"), "{e:#}");
+    assert!(!e.to_string().contains("raccourci"), "{e:#}");
+    assert_eq!(fs_lire(distant).unwrap(), b"deja la");
+    let _ = std::fs::remove_file(&carte);
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Annulé avant de partir, l'envoi d'un petit fichier (deux blocs au plus) ne
+/// crée rien chez le serveur et ne laisse aucune carte : sans quoi la relance
+/// buterait sur un fichier distant vide qu'elle refuserait d'écraser.
+#[tokio::test]
+async fn un_petit_envoi_annule_avant_de_partir_ne_cree_rien_chez_le_serveur() {
+    let local = dossier_temp("petit-envoi-annule").join("a.bin");
+    std::fs::write(&local, motif(100 * 1024, 48)).unwrap();
+    let distant = "/fs/petit-envoi-annule/a.bin";
+    let sftp = sftp_de_test().await;
+    let annulation: avash::sftp::Annulation =
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut annonces = 0;
+    let e = sftp
+        .upload_reprise(&local, distant, true, Some(&annulation), |_, _| {
+            annonces += 1;
+        })
+        .await
+        .expect_err("annulé");
+    assert!(e.to_string().contains(avash::sftp::ANNULE), "{e:#}");
+    assert!(fs_lire(distant).is_none(), "un fichier distant a été créé");
+    assert!(!sftp.carte_d_envoi(&local, distant).unwrap().exists());
+    assert_eq!(annonces, 0);
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// À la reprise d'un envoi, le premier point de contrôle tombe 4 Mio après le
+/// point de reprise, pas avant : compté depuis le début du fichier, il
+/// viderait la file d'écritures dès les premiers blocs, puis à chaque cadence.
+#[tokio::test]
+async fn a_la_reprise_d_un_envoi_le_premier_point_de_controle_attend_quatre_mio() {
+    const MIO: u64 = 1024 * 1024;
+    let contenu = motif(6 * MIO as usize, 49);
+    let local = dossier_temp("point-apres-reprise").join("gros.bin");
+    std::fs::write(&local, &contenu).unwrap();
+    let distant = "/fs/point-apres-reprise/gros.bin";
+    // Un envoi précédent a laissé 1 Mio chez le serveur, et sa carte.
+    fs_poser(distant, &contenu[..MIO as usize]);
+    let sftp = sftp_de_test().await;
+    let carte = poser_carte_d_envoi(
+        &sftp,
+        &local,
+        distant,
+        &serde_json::json!({
+            "taille": contenu.len(), "mtime": date_locale(&local),
+            "faites": [[0, MIO]], "cible": distant,
+        }),
+    );
+    let promis = || -> Option<u64> {
+        let lue: serde_json::Value = serde_json::from_slice(&std::fs::read(&carte).ok()?).ok()?;
+        lue["faites"][0][1].as_u64()
+    };
+    let (mut depart, mut a_4_mio, mut apres_5_mio) = (None, None, None);
+    let n = sftp
+        .upload_reprise(&local, distant, true, None, |fait, _| {
+            depart.get_or_insert(fait);
+            if fait == 4 * MIO {
+                a_4_mio = promis();
+            }
+            if fait == 5 * MIO + 64 * 1024 {
+                apres_5_mio = promis();
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(n as usize, contenu.len());
+    assert_eq!(depart, Some(MIO), "l'envoi reprend à 1 Mio");
+    assert_eq!(
+        a_4_mio,
+        Some(MIO),
+        "un point de contrôle est tombé moins de 4 Mio après la reprise"
+    );
+    assert_eq!(
+        apres_5_mio,
+        Some(5 * MIO),
+        "le premier point de contrôle tombe 4 Mio après la reprise"
+    );
+    assert!(fs_lire(distant).unwrap() == contenu);
+    assert!(!carte.exists());
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Une carte de téléchargement dont le fichier distant a changé depuis (autre
+/// date) ne fait garder aucune bande : les octets du partiel viennent de
+/// l'ancien contenu, et les garder rendrait un fichier mêlé.
+#[tokio::test]
+async fn une_carte_de_telechargement_perimee_ne_garde_aucune_bande() {
+    let gros = motif(2 * 1024 * 1024, 50);
+    fs_poser("/fs/carte-dl-perimee/gros.bin", &gros);
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("carte-dl-perimee").join("gros.bin");
+    let partiel = local.with_file_name("gros.bin.avash-part");
+    let carte = local.with_file_name("gros.bin.avash-part.reprise");
+    // Le partiel de l'ancien contenu, entier, et sa carte : même taille, mais
+    // la date d'avant.
+    std::fs::write(&partiel, motif(gros.len(), 51)).unwrap();
+    let bande = 256 * 1024u64;
+    std::fs::write(
+        &carte,
+        serde_json::json!({
+            "taille": gros.len(), "mtime": DATE_DU_SERVEUR - 1,
+            "faites": [[0, bande], [7 * bande, 8 * bande]],
+            "source": "/fs/carte-dl-perimee/gros.bin",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let n = sftp
+        .download_reprise("/fs/carte-dl-perimee/gros.bin", &local, None, |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(n as usize, gros.len());
+    assert!(
+        std::fs::read(&local).unwrap() == gros,
+        "des bandes de l'ancien contenu ont été gardées"
+    );
+    assert!(!partiel.exists() && !carte.exists());
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Une bande que le serveur coupe court (il annonçait plus d'octets qu'il
+/// n'en sert) n'est pas notée faite dans la carte de reprise : la relance la
+/// tiendrait pour acquise et promouvrait un fichier troué.
+#[tokio::test]
+async fn une_bande_coupee_court_n_est_pas_notee_faite() {
+    // « enorme » : le serveur de test annonce `u64::MAX` octets.
+    fs_poser("/fs/bande-courte/enorme.bin", &motif(300 * 1024, 52));
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("bande-courte").join("enorme.bin");
+    let carte = local.with_file_name("enorme.bin.avash-part.reprise");
+    sftp.download_reprise("/fs/bande-courte/enorme.bin", &local, None, |_, _| {})
+        .await
+        .expect_err("le fichier est plus court qu'annoncé");
+    assert!(!local.exists(), "un fichier incomplet a été promu");
+    let lue: serde_json::Value = serde_json::from_slice(&std::fs::read(&carte).unwrap()).unwrap();
+    assert_eq!(
+        lue["faites"],
+        serde_json::json!([]),
+        "la carte promet une bande que le serveur n'a pas servie en entier"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// En fusion de dossier aussi (`refuser_ecrasement` faux), le relais crée son
+/// partiel en exclusivité : un partiel déjà présent chez la cible, qui peut
+/// porter les seuls octets complets d'une promotion échouée, n'est pas écrasé.
+#[tokio::test]
+async fn le_relais_en_fusion_n_ecrase_pas_un_partiel_deja_present() {
+    fs_poser("/fs/relais-fusion/src.bin", &motif(200 * 1024, 53));
+    fs_poser(
+        "/fs/relais-fusion/dst.bin.avash-part",
+        b"les seuls octets complets",
+    );
+    let source = sftp_de_test().await;
+    let cible = sftp_de_test().await;
+    let e = source
+        .relayer_vers(
+            "/fs/relais-fusion/src.bin",
+            &cible,
+            "/fs/relais-fusion/dst.bin",
+            false,
+            None,
+            |_, _| {},
+        )
+        .await
+        .expect_err("le partiel déjà présent arrête la copie");
+    assert!(e.to_string().contains("dst.bin.avash-part"), "{e:#}");
+    assert_eq!(
+        fs_lire("/fs/relais-fusion/dst.bin.avash-part").as_deref(),
+        Some(&b"les seuls octets complets"[..]),
+        "le partiel déjà présent a été touché"
+    );
+    assert!(fs_lire("/fs/relais-fusion/dst.bin").is_none());
+    source.close().await.unwrap();
+    cible.close().await.unwrap();
+}
+
+/// Un petit fichier de taille connue ne prend sur le budget de lecture que sa
+/// taille : seize petits fichiers lisent de front. S'ils prenaient chacun une
+/// requête entière (256 Kio), huit seulement tiendraient dans les 2 Mio. Une
+/// requête demande au plus 256 Kio : la somme demandée en vol borne donc par
+/// le bas le nombre de lectures de front.
+///
+/// Le lien retardé (40 ms d'aller-retour) fait partir les seize lectures
+/// ensemble : sur la boucle locale, les ouvertures d'une moitié des fichiers
+/// peuvent arriver derrière les lectures de l'autre, que le serveur ralenti
+/// sert une à une, et huit lectures de front au plus ne prouveraient rien.
+#[tokio::test]
+async fn seize_petits_fichiers_lisent_de_front_malgre_le_budget() {
+    let fichiers = seize_petits_fichiers("/fs/lent/budget-petits");
+    let serveur = lancer_serveur().await;
+    let relais = relais_a_latence(serveur.port, std::time::Duration::from_millis(20)).await;
+    let session = connect_for_tunnel(relais).await;
+    let sftp = avash::sftp::SftpHandle::open(session).await.unwrap();
+    let local = dossier_temp("budget-petits");
+    sftp.download_dir_with("/fs/lent/budget-petits", &local, None, |_| {})
+        .await
+        .unwrap();
+    for (chemin, contenu) in &fichiers {
+        let nom = chemin.rsplit('/').next().unwrap();
+        assert_eq!(&std::fs::read(local.join(nom)).unwrap(), contenu, "{nom}");
+    }
+    let de_front = serveur.sftp.max_octets_lus_en_vol().div_ceil(256 * 1024);
+    assert!(
+        de_front > 8,
+        "{de_front} lecture(s) de front au plus : les petits fichiers s'attendent"
+    );
+    let _ = std::fs::remove_dir_all(&local);
+    sftp.close().await.unwrap();
+}
+
+/// Un fichier dont le serveur n'annonce pas la taille peut rendre une requête
+/// entière : il la prend sur le budget, et seize de ces fichiers ne demandent
+/// jamais plus de 2 Mio à la fois.
+#[tokio::test]
+async fn des_fichiers_sans_taille_annoncee_respectent_le_budget_de_lecture() {
+    // « sans-taille » : le serveur de test n'annonce aucune taille.
+    let fichiers = seize_petits_fichiers("/fs/lent/sans-taille-budget");
+    let (sftp, obs) = sftp_observe().await;
+    let local = dossier_temp("sans-taille-budget");
+    sftp.download_dir_with("/fs/lent/sans-taille-budget", &local, None, |_| {})
+        .await
+        .unwrap();
+    for (chemin, contenu) in &fichiers {
+        let nom = chemin.rsplit('/').next().unwrap();
+        assert_eq!(&std::fs::read(local.join(nom)).unwrap(), contenu, "{nom}");
+    }
+    let max = obs.max_octets_lus_en_vol();
+    assert!(
+        max <= 2 * 1024 * 1024,
+        "{max} octets de lecture demandés à la fois, au-delà du budget de 2 Mio"
+    );
+    let _ = std::fs::remove_dir_all(&local);
+    sftp.close().await.unwrap();
+}
+
+/// Lève `annulation` quand il reste moins d'un bloc à annoncer, sans que le
+/// transfert soit fini.
+///
+/// À cet instant, chaque bande a passé son dernier contrôle d'annulation et
+/// attend sa dernière lecture : russh-sftp sert une bande de 256 Kio en une
+/// requête de 256 Kio moins son en-tête, puis une seconde pour les quelques
+/// octets qui manquent. L'ordre ne dépend donc d'aucune horloge.
+fn annuler_au_dernier_bloc(annulation: &avash::sftp::Annulation) -> impl FnMut(u64, u64) {
+    let a = annulation.clone();
+    move |fait, total| {
+        if fait < total && total - fait < 64 * 1024 {
+            a.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Une annulation qui arrive pendant le dernier bloc ne jette pas un fichier
+/// dont tous les octets sont déjà demandés : chaque bande finit sa lecture en
+/// cours, et le fichier, complet, est promu sans laisser de partiel.
+#[tokio::test]
+async fn une_annulation_pendant_le_dernier_bloc_laisse_finir_le_telechargement() {
+    let gros = motif(2 * 1024 * 1024, 54);
+    fs_poser("/fs/annule-trop-tard/gros.bin", &gros);
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("annule-trop-tard").join("gros.bin");
+    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
+    let n = sftp
+        .download_reprise(
+            "/fs/annule-trop-tard/gros.bin",
+            &local,
+            Some(&annulation),
+            annuler_au_dernier_bloc(&annulation),
+        )
+        .await
+        .unwrap();
+    assert!(
+        annulation.load(std::sync::atomic::Ordering::Relaxed),
+        "l'annulation n'a pas été levée en route : le test ne prouve plus rien"
+    );
+    assert_eq!(n as usize, gros.len());
+    assert!(std::fs::read(&local).unwrap() == gros);
+    assert!(
+        !local.with_file_name("gros.bin.avash-part").exists()
+            && !local.with_file_name("gros.bin.avash-part.reprise").exists(),
+        "un fichier complet laisse un partiel ou une carte"
+    );
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Même promesse pour le relais : annulé pendant son dernier bloc, il finit
+/// la copie déjà demandée et la promeut chez la cible.
+#[tokio::test]
+async fn une_annulation_pendant_le_dernier_bloc_laisse_finir_le_relais() {
+    let gros = motif(2 * 1024 * 1024, 55);
+    fs_poser("/fs/relais-trop-tard/src.bin", &gros);
+    let source = sftp_de_test().await;
+    let cible = sftp_de_test().await;
+    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
+    let n = source
+        .relayer_vers(
+            "/fs/relais-trop-tard/src.bin",
+            &cible,
+            "/fs/relais-trop-tard/dst.bin",
+            true,
+            Some(&annulation),
+            annuler_au_dernier_bloc(&annulation),
+        )
+        .await
+        .unwrap();
+    assert!(
+        annulation.load(std::sync::atomic::Ordering::Relaxed),
+        "l'annulation n'a pas été levée en route : le test ne prouve plus rien"
+    );
+    assert_eq!(n as usize, gros.len());
+    assert!(fs_lire("/fs/relais-trop-tard/dst.bin").unwrap() == gros);
+    assert!(fs_lire("/fs/relais-trop-tard/dst.bin.avash-part").is_none());
+    source.close().await.unwrap();
+    cible.close().await.unwrap();
+}
