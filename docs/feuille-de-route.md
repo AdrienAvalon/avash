@@ -37,7 +37,7 @@ même terminée.
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
-| Couverture | 84 % des lignes de l'espace de travail (cœur 91 %, interface 70 %), 81 % du processus RDP, tests unitaires et suite bout en bout confondus sur des binaires instrumentés (`scripts/couverture.sh`, relevé consigné dans `docs/qualite.md`) ; score de mutation par groupe dans chaque passage du workflow Qualité |
+| Couverture | 93 % des lignes de l'espace de travail (cœur 95 %, interface 90 %), 89 % du processus RDP, tests unitaires et suite bout en bout confondus sur des binaires instrumentés (`scripts/couverture.sh`, relevé consigné dans `docs/qualite.md`) ; score de mutation par groupe dans chaque passage du workflow Qualité |
 | Dette déclarée | aucun `TODO`/`FIXME` dans le code |
 | Version | 0.21.3 (Linux AppImage, deb et rpm, Windows, macOS ; artefacts de mise à jour signés, attestation Sigstore et SBOM) |
 | Licence | AGPL-3.0-or-later |
@@ -379,7 +379,7 @@ Ces mesures sont à relever à chaque version :
 |---|---|---|
 | Plateformes prêtes et éprouvées | Linux et Windows construites et testées en CI, à publier ; macOS construite et testée en CI | 3 livrées et éprouvées |
 | Scénarios bout en bout | 114 | en hausse à chaque fonctionnalité |
-| Couverture des tests | 84 % des lignes (cœur + interface), 81 % (processus RDP), unitaires et bout en bout confondus (relevé de `docs/qualite.md`) | en hausse à chaque version |
+| Couverture des tests | 93 % des lignes (cœur + interface), 89 % (processus RDP), unitaires et bout en bout confondus (relevé de `docs/qualite.md`) | en hausse à chaque version |
 | Latence à la frappe (SSH local) | 1 ms jusqu'à l'écho, 9 ms jusqu'à l'image (médianes) | < 16 ms, tenue |
 | Régressions arrivées à l'utilisateur | à suivre | zéro |
 

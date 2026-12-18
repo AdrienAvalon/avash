@@ -209,23 +209,26 @@ réécrivent donc le profil chaque seconde. Le front se mesure à part, par
 Vitest, sur les modules de logique pure qui ont des tests (le reste du front
 est du DOM, exercé par la suite).
 
-Le relevé ci-dessous place chaque mesure combinée à côté de la mesure unitaire seule. L'interface web n'a
-qu'une mesure, celle de Vitest sur les modules qui ont des tests : la suite
-bout en bout n'instrumente pas le JavaScript de la webview, d'où une seule
-colonne de lignes pour elle. Chaque passage du
-workflow « Qualité » en donne un nouveau dans son résumé, à reporter ici à
-chaque version.
+Le relevé ci-dessous est celui du passage du 17 décembre 2026 (version
+0.24.0), tests unitaires et suite bout en bout confondus. Le rapport compte
+tout le code compilé avec les tests, modules de tests compris : sans les
+fichiers consacrés aux tests, l'espace de travail est à 91,9 % des lignes
+(cœur 94,1 %, interface 88,3 %). L'interface web n'a qu'une mesure, celle de
+Vitest sur les modules que ses tests chargent : la suite bout en bout
+n'instrumente pas le JavaScript de la webview. Chaque passage du workflow
+« Qualité » donne un nouveau relevé dans son résumé, à reporter ici à chaque
+version.
 
-| Périmètre | Lignes (unitaires + bout en bout) | Lignes (unitaires seuls) | Fonctions | Régions |
-|---|---:|---:|---:|---:|
-| Espace de travail (cœur et interface) | **84,3 %** (7129/8455) | 77,6 % | 72,8 % | 84,1 % |
-| dont cœur (`crates/avash`) | **91,3 %** (5254/5756) | 91,5 % | | |
-| dont interface Tauri (`crates/avash-ui`) | **69,5 %** (1875/2699) | 48,0 % | | |
-| Processus RDP | **81,2 %** (5098/6280) | 70,9 % | 81,9 % | 81,2 % |
-| Interface web (Vitest seul, modules testés) | **99,3 %** | sans objet | 95,8 % | branches 95,1 % |
+| Périmètre | Lignes | Fonctions | Régions |
+|---|---:|---:|---:|
+| Espace de travail (cœur et interface) | **93,7 %** (46 167/49 276) | 89,4 % | 93,2 % |
+| dont cœur (`crates/avash`) | **95,2 %** (31 468/33 065) | 93,9 % | 94,5 % |
+| dont interface Tauri (`crates/avash-ui`) | **90,7 %** (14 699/16 211) | 81,7 % | 90,3 % |
+| Processus RDP | **89,8 %** (12 932/14 407) | 89,6 % | 90,0 % |
+| Interface web (Vitest seul, modules chargés par les tests) | **83,9 %** | 77,7 % | branches 73,6 % |
 
-Le cœur, où vit la logique, est traversé à plus de neuf lignes sur dix ;
-l'interface l'est aux deux tiers. Ce qui reste découvert, et pourquoi : le
+Le cœur, où vit la logique, est traversé à plus de neuf lignes sur dix,
+l'interface à près de neuf. Ce qui reste découvert, et pourquoi : le
 déploiement d'une clé (`key_deploy`) et la mémorisation d'un mot de passe
 exigent une authentification par mot de passe et un trousseau que le sshd du
 harnais, non root et à clé seule, et l'exécuteur sans session de bureau
