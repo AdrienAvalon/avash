@@ -179,9 +179,14 @@ pub fn message_coupure(tls_herite: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        coupure_de_la_pile_systeme, fermeture_secure_transport, message_coupure,
+        coupure_de_la_pile_systeme, fermeture_secure_transport, message_coupure, Flux,
         TLS_HERITE_INDISPONIBLE,
     };
+    use crate::empreintes::BacAvashHome;
+    use crate::securite_standard::{FluxStandard, Transcodeur, TAILLE_ALEA};
+    use std::pin::Pin;
+    use std::task::Poll;
+    use tokio::io::AsyncWrite as _;
 
     #[test]
     fn la_coupure_apple_ne_depend_pas_du_message_traduit() {
@@ -350,5 +355,262 @@ mod tests {
     #[test]
     fn le_message_ne_confond_pas_les_deux_replis() {
         assert!(!message_coupure(false).contains("[AVASH_RDP_SANS_NLA]"));
+    }
+
+    // ---- le flux : ce que chaque transport doit à la session ----
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// Les deux bouts d'une connexion TCP locale : celui du processus RDP,
+    /// puis celui du serveur.
+    async fn paire_tcp() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+        let ecoute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let adresse = ecoute.local_addr().unwrap();
+        let appelant = tokio::net::TcpStream::connect(adresse).await.unwrap();
+        let (serveur, _) = ecoute.accept().await.unwrap();
+        (appelant, serveur)
+    }
+
+    /// Les deux piles TLS qu'un `Flux` sait porter.
+    #[derive(Clone, Copy)]
+    enum Pile {
+        Moderne,
+        Heritee,
+    }
+
+    /// Une session TLS ouverte sur une connexion locale : le flux tel que le
+    /// processus RDP le tient, monté par la pile voulue comme `connexion` le
+    /// fait, et le bout du serveur (rustls, certificat auto-signé neuf).
+    async fn session_tls(
+        pile: Pile,
+    ) -> (Flux, tokio_rustls::server::TlsStream<tokio::net::TcpStream>) {
+        use tokio_rustls::rustls;
+        let cle = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let prive = rustls::pki_types::PrivateKeyDer::Pkcs8(cle.signing_key.serialize_der().into());
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cle.cert.der().clone()], prive)
+            .unwrap();
+        let accepteur = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let (tcp, cote_serveur) = paire_tcp().await;
+        let montage = async {
+            match pile {
+                Pile::Moderne => {
+                    let (tls, _) = crate::tls_epingle::monter(tcp, "127.0.0.1").await.unwrap();
+                    Flux::Moderne(Box::new(tls))
+                }
+                Pile::Heritee => super::monter(tcp, "127.0.0.1").await.unwrap().0,
+            }
+        };
+        let (flux, cote_serveur) = tokio::join!(montage, accepteur.accept(cote_serveur));
+        (flux, cote_serveur.unwrap())
+    }
+
+    /// Le flux de la sécurité RDP standard, posé sur `tcp`. Tant que le
+    /// serveur n'a pas répondu, un TPKT écrit part tel quel : ce qui est écrit
+    /// est ce que le serveur doit recevoir.
+    fn flux_standard(tcp: tokio::net::TcpStream) -> Flux {
+        let transcodeur = Transcodeur::nouveau([0; TAILLE_ALEA], Box::new(|_| Ok(())));
+        Flux::Standard(Box::new(FluxStandard::nouveau(tcp, transcodeur)))
+    }
+
+    /// Un TPKT de `taille` octets, rempli de `octet`.
+    fn tpkt(taille: u16, octet: u8) -> Vec<u8> {
+        let longueur = taille.to_be_bytes();
+        let mut pdu = vec![0x03, 0, longueur[0], longueur[1]];
+        pdu.resize(usize::from(taille), octet);
+        pdu
+    }
+
+    /// Écrit dans `flux` tant que l'écriture aboutit sur-le-champ : la socket
+    /// se remplit, puis ce que le flux garde pour lui ; la première écriture
+    /// qui devrait attendre arrête la boucle. Rend ce que le flux a pris, dans
+    /// l'ordre.
+    async fn ecrire_jusqu_a_l_attente(flux: &mut Flux) -> Vec<u8> {
+        let mut pris = Vec::new();
+        let mut tour = 0usize;
+        loop {
+            let pdu = tpkt(16 * 1024, u8::try_from(tour % 251).unwrap());
+            let issue =
+                std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *flux).poll_write(cx, &pdu)))
+                    .await;
+            match issue {
+                Poll::Ready(n) => {
+                    let n = n.unwrap();
+                    assert!(n > 0, "une écriture aboutie n'a rien pris");
+                    pris.extend_from_slice(&pdu[..n]);
+                }
+                Poll::Pending => return pris,
+            }
+            tour += 1;
+            assert!(pris.len() < 64 << 20, "le flux ne fait jamais patienter");
+        }
+    }
+
+    /// Ferme en écriture la socket qui porte un flux TLS, sans passer par
+    /// TLS : ce qui attendrait encore dans les tampons de TLS n'en sort pas,
+    /// et le serveur voit la fin du flux au lieu de l'attendre.
+    async fn fermer_la_socket(flux: &mut Flux) {
+        use tokio::io::AsyncWriteExt as _;
+        let tcp = match flux {
+            Flux::Moderne(tls) => tls.get_mut().0,
+            Flux::Herite(tls) => tls.get_mut().get_mut().get_mut(),
+            Flux::Standard(_) => unreachable!("le flux standard ne prête pas sa socket"),
+        };
+        // Déjà fermée quand TLS vient de le faire : sans conséquence.
+        let _ = tcp.shutdown().await;
+    }
+
+    /// Écrit un mot d'adieu, ferme le flux, puis rend ce que le serveur a lu
+    /// jusqu'à la fin de la session, ou l'erreur que TLS lui rend quand la
+    /// session a été coupée sans avis.
+    async fn adieu_vu_du_serveur(
+        mut flux: Flux,
+        mut cote_serveur: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    ) -> std::io::Result<Vec<u8>> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        flux.write_all(b"au revoir").await.unwrap();
+        flux.shutdown().await.unwrap();
+        fermer_la_socket(&mut flux).await;
+        let mut recu = Vec::new();
+        cote_serveur.read_to_end(&mut recu).await.map(|_| recu)
+    }
+
+    /// La marque « sécurité standard » de l'onglet et l'accord inscrit pour
+    /// l'hôte suivent ce que le transport dit de lui-même. Un flux RC4 qui se
+    /// dirait TLS cacherait à l'utilisateur que le serveur n'est pas
+    /// authentifié ; un flux TLS qui se dirait standard inscrirait un accord
+    /// que personne n'a donné.
+    #[test]
+    fn seul_le_transport_sans_tls_se_dit_standard() {
+        let _bac = BacAvashHome::poser("tls-herite-standard");
+        runtime().block_on(async {
+            let (tcp, _cote_serveur) = paire_tcp().await;
+            assert!(
+                flux_standard(tcp).est_standard(),
+                "la sécurité standard passe pour un canal TLS"
+            );
+            let (flux, _cote_serveur) = session_tls(Pile::Moderne).await;
+            assert!(
+                !flux.est_standard(),
+                "un canal TLS passe pour la sécurité standard"
+            );
+        });
+    }
+
+    /// Fermer le flux chiffré prévient le serveur que la session finit là
+    /// (`close_notify`). Sans cet avis, le serveur ne distingue pas une fin
+    /// d'une coupure faite par quelqu'un placé sur le réseau, et rustls la
+    /// lui rend comme une erreur.
+    #[test]
+    fn la_fermeture_du_flux_moderne_previent_le_serveur() {
+        let _bac = BacAvashHome::poser("tls-herite-adieu-moderne");
+        runtime().block_on(async {
+            let (flux, cote_serveur) = session_tls(Pile::Moderne).await;
+            let recu = adieu_vu_du_serveur(flux, cote_serveur)
+                .await
+                .expect("le serveur voit une fin de session, pas une coupure");
+            assert_eq!(recu, b"au revoir");
+        });
+    }
+
+    /// Le même avis de fin de session par la pile du système : le chemin
+    /// hérité ne relâche que le choix des suites, pas la tenue de la session.
+    /// Un canal monté par cette pile reste un canal TLS : il ne porte pas la
+    /// marque de la sécurité standard.
+    #[test]
+    fn la_fermeture_du_flux_herite_previent_le_serveur() {
+        let _bac = BacAvashHome::poser("tls-herite-adieu-herite");
+        runtime().block_on(async {
+            let (flux, cote_serveur) = session_tls(Pile::Heritee).await;
+            assert!(
+                !flux.est_standard(),
+                "un canal TLS hérité passe pour la sécurité standard"
+            );
+            let recu = adieu_vu_du_serveur(flux, cote_serveur)
+                .await
+                .expect("le serveur voit une fin de session, pas une coupure");
+            assert_eq!(recu, b"au revoir");
+        });
+    }
+
+    /// Fermer le flux de la sécurité standard ferme la socket en écriture :
+    /// plus rien ne part derrière, et le serveur voit la fin de ce qui a été
+    /// écrit au lieu d'attendre une suite qui ne viendra pas.
+    #[test]
+    fn la_fermeture_du_flux_standard_ferme_la_socket_en_ecriture() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        runtime().block_on(async {
+            let (tcp, mut cote_serveur) = paire_tcp().await;
+            let mut flux = flux_standard(tcp);
+            let pdu = tpkt(12, 0x2A);
+            flux.write_all(&pdu).await.unwrap();
+            flux.shutdown().await.unwrap();
+            assert!(
+                flux.write_all(&pdu).await.is_err(),
+                "une écriture est partie après la fermeture"
+            );
+            let mut recu = Vec::new();
+            cote_serveur.read_to_end(&mut recu).await.unwrap();
+            assert_eq!(recu, pdu);
+        });
+    }
+
+    /// Vider le flux chiffré pousse vers la socket ce que TLS gardait en
+    /// tampon. Quand la socket est pleine, une écriture « aboutie » peut
+    /// n'être encore que chez TLS : sans vidage, le serveur ne la verrait
+    /// jamais et la session attendrait sans fin la réponse à une requête qui
+    /// n'est pas partie.
+    #[test]
+    fn le_vidage_du_flux_moderne_pousse_ce_que_tls_gardait_en_tampon() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let _bac = BacAvashHome::poser("tls-herite-vidage");
+        runtime().block_on(async {
+            let (mut flux, mut cote_serveur) = session_tls(Pile::Moderne).await;
+            // Le serveur ne lit rien tant que la socket n'est pas pleine.
+            let ecrit = ecrire_jusqu_a_l_attente(&mut flux).await;
+            let total = ecrit.len();
+            let serveur = tokio::spawn(async move {
+                let mut recu = vec![0u8; total];
+                cote_serveur.read_exact(&mut recu).await.map(|_| recu)
+            });
+            flux.flush().await.unwrap();
+            fermer_la_socket(&mut flux).await;
+            let recu = serveur
+                .await
+                .unwrap()
+                .expect("tout ce qui a été écrit avant le vidage arrive au serveur");
+            assert!(recu == ecrit, "octets perdus ou déplacés par le vidage");
+        });
+    }
+
+    /// Vider le flux de la sécurité standard pousse vers la socket les PDU
+    /// qu'il gardait en attente face à un serveur qui ne lisait plus : sans
+    /// vidage, ils resteraient chez lui et seraient perdus à la fin de la
+    /// session.
+    #[test]
+    fn le_vidage_du_flux_standard_pousse_ce_qui_attendait() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        runtime().block_on(async {
+            let (tcp, mut cote_serveur) = paire_tcp().await;
+            let mut flux = flux_standard(tcp);
+            // Le serveur ne lit rien tant que la socket n'est pas pleine.
+            let ecrit = ecrire_jusqu_a_l_attente(&mut flux).await;
+            let serveur = tokio::spawn(async move {
+                let mut recu = Vec::new();
+                cote_serveur.read_to_end(&mut recu).await.map(|_| recu)
+            });
+            flux.flush().await.unwrap();
+            // Vidé : tout est dans la socket, la fin du flux peut suivre.
+            drop(flux);
+            let recu = serveur.await.unwrap().unwrap();
+            assert_eq!(recu.len(), ecrit.len());
+            assert!(recu == ecrit, "octets perdus ou déplacés par le vidage");
+        });
     }
 }
