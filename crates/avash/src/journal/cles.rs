@@ -973,3 +973,50 @@ pub mod pour_fuzzing {
         super::sceller(json, &super::entete_neuf(&sel), cle)
     }
 }
+/// Ce que seul ce module voit ; les tests des clés sont dans `tests_cles.rs`.
+#[cfg(test)]
+mod tests_internes {
+    use super::{meme_jeu, CleMaitresse, JeuDeCles};
+
+    /// Un jeu dont la clé `id` a pour octets `octets` répété.
+    fn jeu(courante: u8, cles: &[(u8, u8)]) -> JeuDeCles {
+        JeuDeCles {
+            courante: [courante; 8],
+            cles: cles
+                .iter()
+                .map(|&(id, octets)| CleMaitresse::nouvelle([id; 8], [octets; 32]))
+                .collect(),
+        }
+    }
+
+    /// La relecture qui suit un rangement dans le trousseau n'accepte que le
+    /// jeu rangé : même courante, mêmes clés, identifiant ET octets. Un
+    /// trousseau qui rend une autre courante, une clé de moins ou une clé aux
+    /// octets changés (autre instance, entrée réécrite) rendrait illisibles
+    /// les sessions écrites sous le jeu qu'on croit gardé.
+    #[test]
+    fn deux_jeux_ne_sont_les_memes_que_par_la_courante_et_chaque_cle() {
+        let reference = jeu(1, &[(1, 10), (2, 20)]);
+        assert!(
+            meme_jeu(&reference, &jeu(1, &[(2, 20), (1, 10)])),
+            "l'ordre des clés ne compte pas"
+        );
+        for (autre, quoi) in [
+            (jeu(2, &[(1, 10), (2, 20)]), "autre courante"),
+            (jeu(1, &[(1, 10), (2, 20), (3, 30)]), "une clé de plus"),
+            (jeu(1, &[(1, 10)]), "une clé de moins"),
+            (jeu(1, &[(1, 10), (3, 30)]), "une clé remplacée"),
+            (
+                jeu(1, &[(1, 10), (2, 99)]),
+                "mêmes identifiants, autres octets",
+            ),
+            (
+                jeu(1, &[(1, 10), (3, 20)]),
+                "mêmes octets, autre identifiant",
+            ),
+        ] {
+            assert!(!meme_jeu(&reference, &autre), "{quoi}");
+            assert!(!meme_jeu(&autre, &reference), "{quoi}, dans l'autre sens");
+        }
+    }
+}

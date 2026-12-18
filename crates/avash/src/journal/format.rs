@@ -1040,3 +1040,75 @@ fn desenvelopper(entete: &[u8; TAILLE_ENTETE], maitresse: &CleMaitresse) -> Opti
     cle.copy_from_slice(tampon.get(..32)?);
     Some(CleFichier::depuis(cle))
 }
+/// Ce que seul ce module voit : le tampon d'attente de l'écrivain et son
+/// écriture effacée. Les tests du format sont dans `tests_format.rs`.
+#[cfg(test)]
+mod tests_internes {
+    use super::*;
+
+    fn ecrire(tampon: &mut Zeroizing<Vec<u8>>, octets: &[u8]) {
+        Efface {
+            tampon,
+            limite: 1 << 10,
+        }
+        .write_all(octets)
+        .unwrap();
+    }
+
+    /// Le tampon des frappes en clair ne grandit jamais par la réallocation
+    /// de `Vec`, qui libère l'ancienne zone sans l'effacer : il est recopié
+    /// dans un tampon neuf, l'ancien s'effaçant en partant. La trace visible
+    /// en est la capacité, celle que ce code réserve (le besoin, ou le double
+    /// de la capacité d'avant) et non celle que `Vec` aurait choisie.
+    #[test]
+    fn le_tampon_efface_grandit_par_un_tampon_neuf_a_la_capacite_choisie() {
+        let mut tampon = Zeroizing::new(Vec::new());
+        ecrire(&mut tampon, b"abc");
+        assert_eq!(tampon.capacity(), 3, "le besoin, au premier octet");
+        ecrire(&mut tampon, b"d");
+        assert_eq!(tampon.capacity(), 6, "puis le double");
+        ecrire(&mut tampon, b"ef");
+        assert_eq!(tampon.capacity(), 6, "plein tout juste : rien ne bouge");
+        ecrire(&mut tampon, &[b'x'; 20]);
+        assert_eq!(tampon.capacity(), 26, "le besoin quand il passe le double");
+        assert_eq!(&tampon[..6], b"abcdef");
+        assert_eq!(tampon.len(), 26);
+    }
+
+    /// Le tampon d'attente sert d'un vidage à l'autre (un vidage toutes les
+    /// 8 ms : pas d'allocation à chaque fois) tant qu'il tient en deux lots,
+    /// et il est rendu après une rafale plus grosse, pour ne pas immobiliser
+    /// sa mémoire jusqu'à la fin de la session.
+    #[test]
+    fn le_tampon_d_attente_est_garde_jusqu_a_deux_lots_et_rendu_apres_une_rafale() {
+        let sortie = |n: usize| Evenement::Out {
+            t: 0,
+            data: "x".repeat(n),
+        };
+        let mut e = Ecrivain::creer(
+            Path::new("/nulle-part"),
+            &CleMaitresse::aleatoire(),
+            SystemTime::UNIX_EPOCH,
+            Box::new(std::io::sink()),
+        )
+        .unwrap();
+        e.noter(sortie(600 << 10));
+        let capacite = e.en_cours.capacity();
+        assert!(
+            capacite > LOT_MAX + 2 && capacite <= 2 * LOT_MAX,
+            "le décor : un tampon de plus d'un lot et d'au plus deux ({capacite})"
+        );
+        e.vider().unwrap();
+        assert!(e.en_cours.is_empty());
+        assert_eq!(
+            e.en_cours.capacity(),
+            capacite,
+            "gardé pour le vidage suivant"
+        );
+
+        e.noter(sortie(3 << 20));
+        assert!(e.en_cours.capacity() > 2 * LOT_MAX, "le décor : une rafale");
+        e.vider().unwrap();
+        assert_eq!(e.en_cours.capacity(), 0, "rendu après la rafale");
+    }
+}

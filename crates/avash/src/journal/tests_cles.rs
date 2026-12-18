@@ -735,3 +735,259 @@ fn un_jeu_de_vingt_cles_se_range_dans_le_trousseau() {
         petit.courante
     );
 }
+/// La copie gardée après une fusion tient trente jours pleins : un trousseau
+/// de session (portefeuille provisoire, collection qui se vide à la
+/// déconnexion) a alors eu le temps d'oublier le jeu. Retirée au bout de
+/// quelques heures ou de deux jours, elle coûterait le seul fichier qui
+/// garde encore les clés.
+#[test]
+fn la_copie_d_une_fusion_tient_trente_jours_pleins() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    let mut jeu = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    cles::fusionner_phrase(&mut jeu, &dir, PHRASE).unwrap();
+    let copie = dir.join(cles::FICHIER_FUSIONNE);
+    let vieillir = |heures: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&copie)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_hours(heures))
+            .unwrap();
+    };
+    vieillir(29 * 24);
+    cles::charger_ou_creer(&dir).unwrap();
+    assert!(copie.exists(), "gardée à vingt-neuf jours");
+    vieillir(30 * 24 + 1);
+    cles::charger_ou_creer(&dir).unwrap();
+    assert!(!copie.exists(), "retirée passé trente jours");
+}
+
+/// Un export annonce dans son en-tête les paramètres Argon2id du format :
+/// 64 Mio, 3 passes, 1 voie. Une mémoire plus faible écrite là rendrait la
+/// phrase de passe bien moins chère à essayer hors ligne, sans qu'aucune
+/// relecture ne s'en aperçoive (l'en-tête écrit est aussi le plancher relu).
+#[test]
+fn un_export_porte_les_parametres_argon2_du_format() {
+    let export = cles::exporter(&cles::ephemere(), PHRASE).unwrap();
+    let champ = |r: std::ops::Range<usize>| u32::from_le_bytes(export[r].try_into().unwrap());
+    assert_eq!(champ(20..24), 64 * 1024, "mémoire, en Kio");
+    assert_eq!(champ(24..28), 3, "passes");
+    assert_eq!(champ(28..32), 1, "voies");
+}
+
+/// Deux clés sous un même identifiant dans un jeu relu (trousseau réécrit à
+/// la main, export fabriqué) : la relecture d'une session choisit sa clé par
+/// cet identifiant, le jeu est donc refusé plutôt que chargé avec une clé
+/// masquée par l'autre.
+#[test]
+fn un_jeu_qui_porte_deux_fois_le_meme_identifiant_est_refuse() {
+    use super::cles::pour_fuzzing::jeu_depuis_json;
+    let id = "0101010101010101";
+    let json = format!(
+        "{{\"current\":\"{id}\",\"keys\":[{{\"id\":\"{id}\",\"key\":\"{}\"}},\
+         {{\"id\":\"{id}\",\"key\":\"{}\"}}]}}",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    let e = jeu_depuis_json(&json).expect_err("identifiant en double");
+    assert!(e.to_string().contains("en double"), "{e:#}");
+}
+
+/// Chaque refus de `charger_ou_creer` se lit dans le journal applicatif : le
+/// message dit lequel des quatre cas s'est produit et cite sa cause, qui
+/// reste aussi accessible par `source` pour qui remonte la chaîne d'erreurs.
+#[test]
+fn chaque_erreur_de_cles_dit_son_cas_et_garde_sa_cause() {
+    let cause = || anyhow::anyhow!("cause-temoin");
+    for (e, attendu) in [
+        (
+            ErreurCles::TrousseauIndisponible(cause()),
+            "trousseau indisponible",
+        ),
+        (
+            ErreurCles::JeuCorrompu(cause()),
+            "illisible dans le trousseau",
+        ),
+        (
+            ErreurCles::FichierInaccessible(cause()),
+            "fichier de clés du journal inaccessible",
+        ),
+    ] {
+        let texte = e.to_string();
+        assert!(texte.contains(attendu), "{texte}");
+        assert!(texte.contains("cause-temoin"), "cause absente : {texte}");
+        let source = std::error::Error::source(&e).expect("la cause reste accessible");
+        assert_eq!(source.to_string(), "cause-temoin");
+    }
+    let e = ErreurCles::ProtegeParPhrase;
+    assert!(e.to_string().contains("phrase de passe"), "{e}");
+    assert!(std::error::Error::source(&e).is_none());
+}
+
+/// Racine du journal devenue impossible à examiner (droits retirés) alors que
+/// le trousseau tient le jeu : `keys.avk` compte comme présent, la fusion
+/// demandée dira ce qui ne va pas, là où le croire absent laisserait ses
+/// sessions illisibles sans un mot. Et si le trousseau revient vide, l'erreur
+/// nomme la copie qu'on n'a pas pu examiner.
+#[cfg(unix)]
+#[test]
+fn une_racine_impossible_a_examiner_ne_fait_pas_croire_keys_avk_absent() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let jeu = cles::charger_ou_creer(&dir).unwrap().jeu;
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // En root, les droits ne s'appliquent pas : rien à vérifier.
+    let root = std::fs::read_dir(&dir).is_ok();
+    let avec_trousseau = cles::charger_ou_creer(&dir);
+    crate::secrets::forget(COMPTE_TROUSSEAU).unwrap();
+    let trousseau_vide = cles::charger_ou_creer(&dir);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if root {
+        return;
+    }
+    let charge = avec_trousseau.expect("le jeu du trousseau reste utilisable");
+    assert_eq!(charge.jeu.courante, jeu.courante);
+    assert!(
+        charge.phrase_a_fusionner,
+        "un keys.avk qu'on ne peut pas examiner compte comme présent"
+    );
+    match trousseau_vide {
+        Err(ErreurCles::FichierInaccessible(e)) => {
+            let texte = format!("{e:#}");
+            assert!(texte.contains(cles::FICHIER_FUSIONNE), "{texte}");
+        }
+        autre => panic!("refus attendu, la copie nommée : {autre:?}"),
+    }
+}
+
+/// Un `keys.avk` déjà là n'est jamais écrasé, et le refus dit pourquoi : le
+/// jeu existe et s'ouvre par sa phrase. Une erreur d'écriture brute ferait
+/// croire à une panne de disque.
+#[test]
+fn creer_par_phrase_dit_que_le_jeu_existe_deja() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let premier = cles::creer_par_phrase(&dir, PHRASE).unwrap();
+    let e = cles::creer_par_phrase(&dir, "une autre phrase de passe")
+        .expect_err("keys.avk existe déjà");
+    let texte = format!("{e:#}");
+    assert!(texte.contains("existe déjà"), "{texte}");
+    assert!(texte.contains("phrase de passe"), "{texte}");
+    let relu = cles::ouvrir_par_phrase(&dir, PHRASE).unwrap();
+    assert_eq!(relu.courante, premier.courante, "le premier jeu est intact");
+}
+
+/// La tête d'un jeu coupé en parties nomme leur génération, qui entre dans le
+/// nom des entrées lues puis retirées du trousseau : seule une génération de
+/// huit chiffres hexadécimaux est suivie. Une tête qui en porte une autre
+/// n'est pas une tête, donc un jeu illisible, même si des entrées existent
+/// sous ce nom.
+#[test]
+fn une_tete_a_la_generation_mal_formee_n_est_pas_suivie() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    let json = cles::pour_fuzzing::jeu_en_json(&cles::ephemere());
+    for generation in ["zzzzzzzz", "abc", "0123456789abcdef"] {
+        crate::secrets::save(&format!("{COMPTE_TROUSSEAU}.{generation}.0"), &json).unwrap();
+        crate::secrets::save(
+            COMPTE_TROUSSEAU,
+            &format!("{{\"parts\":1,\"gen\":\"{generation}\"}}"),
+        )
+        .unwrap();
+        let r = cles::charger_ou_creer(&dir);
+        assert!(
+            matches!(r, Err(ErreurCles::JeuCorrompu(_))),
+            "génération « {generation} » : {r:?}"
+        );
+    }
+}
+
+/// Un jeu de `n` clés aux identifiants tous distincts, la première
+/// courante.
+fn jeu_de(n: u16) -> JeuDeCles {
+    let cles: Vec<CleMaitresse> = (0..n)
+        .map(|i| {
+            let [haut, bas] = i.to_be_bytes();
+            CleMaitresse::nouvelle([haut, bas, 0, 0, 0, 0, 0, 1], [bas; 32])
+        })
+        .collect();
+    JeuDeCles {
+        courante: cles[0].id,
+        cles,
+    }
+}
+
+/// Le trousseau tient un jeu jusqu'à soixante-quatre parties, pas une de
+/// moins ; au-delà, le rangement est refusé AVANT toute écriture : le jeu
+/// d'avant reste entier dans le trousseau, au lieu d'une tête que la
+/// relecture ne saurait plus suivre.
+#[test]
+fn le_trousseau_tient_soixante_quatre_parties_et_refuse_la_suivante_sans_rien_perdre() {
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    // 39 + 99 n caractères de JSON : 63 993 pour 646 clés (64 parties de
+    // mille), 64 092 pour 647 (65 parties).
+    let plein = jeu_de(646);
+    cles::enregistrer(&plein, &Provenance::Trousseau, &dir, None).unwrap();
+    let tete = crate::secrets::charger(COMPTE_TROUSSEAU).unwrap().unwrap();
+    assert!(tete.starts_with("{\"parts\":64,"), "{}", *tete);
+    let e = cles::enregistrer(&jeu_de(647), &Provenance::Trousseau, &dir, None)
+        .expect_err("soixante-cinq parties");
+    assert!(e.to_string().contains("trop grand"), "{e:#}");
+    let relu = cles::charger_ou_creer(&dir).unwrap().jeu;
+    assert_eq!(relu.courante, plein.courante);
+    assert_eq!(ids(&relu), ids(&plein), "le jeu d'avant est intact");
+}
+
+/// Un `keys.avk` de plus d'un mébioctet n'en est pas un : il est refusé pour
+/// sa taille, sans être chargé ni tronqué en silence. Au plafond exactement,
+/// il est lu en entier et c'est son contenu qui est jugé.
+#[test]
+fn un_keys_avk_demesure_est_refuse_pour_sa_taille() {
+    const PLAFOND: usize = 1 << 20;
+    let garde = crate::testutil::temp_home();
+    let dir = racine(&garde);
+    std::fs::create_dir_all(&dir).unwrap();
+    let chemin = dir.join(cles::FICHIER_PHRASE);
+    std::fs::write(&chemin, vec![0u8; PLAFOND + 1]).unwrap();
+    let e = cles::ouvrir_par_phrase(&dir, PHRASE).expect_err("trop gros");
+    assert!(format!("{e:#}").contains("trop gros"), "{e:#}");
+    std::fs::write(&chemin, vec![0u8; PLAFOND]).unwrap();
+    let e = cles::ouvrir_par_phrase(&dir, PHRASE).expect_err("pas un AVK1");
+    let texte = format!("{e:#}");
+    assert!(!texte.contains("trop gros"), "{texte}");
+    assert!(texte.contains("AVK1"), "{texte}");
+}
+
+/// Le JSON du jeu s'écrit dans un tampon réservé d'avance à sa taille : une
+/// réallocation en cours d'écriture abandonnerait dans le tas un tampon non
+/// effacé, clés en hexadécimal comprises. La capacité relue est celle
+/// réservée (40 caractères fixes, 99 par clé), le JSON y tient.
+#[test]
+fn le_json_d_un_jeu_tient_dans_le_tampon_reserve_d_avance() {
+    use super::cles::pour_fuzzing::jeu_en_json;
+    for n in [1u16, 2, 12] {
+        let json = jeu_en_json(&jeu_de(n));
+        let n = usize::from(n);
+        assert_eq!(json.len(), 39 + 99 * n, "{n} clés");
+        assert_eq!(json.capacity(), 40 + 99 * n, "{n} clés");
+    }
+}
+
+/// Le plus petit `AVK1` possible (en-tête et étiquette, clair vide) passe le
+/// contrôle de l'en-tête et c'est son contenu qui est jugé ; un octet de
+/// moins, ce n'est plus un fichier de clés, et rien n'en est déchiffré.
+#[test]
+fn un_avk1_trop_court_pour_son_etiquette_n_est_pas_dechiffre() {
+    use super::cles::pour_fuzzing::{ouvrir_avk1, sceller_avk1};
+    let avk = sceller_avk1("", &[3; 32]).unwrap();
+    assert_eq!(avk.len(), 44 + 16, "en-tête et étiquette");
+    let e = ouvrir_avk1(&avk, &[3; 32]).expect_err("clair vide");
+    assert!(e.to_string().contains("JSON"), "{e:#}");
+    let e = ouvrir_avk1(&avk[..avk.len() - 1], &[3; 32]).expect_err("trop court");
+    assert!(e.to_string().contains("AVK1"), "{e:#}");
+}

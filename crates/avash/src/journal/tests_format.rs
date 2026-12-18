@@ -945,3 +945,103 @@ fn une_longueur_de_lot_demesuree_est_alteree_sans_etre_lue() {
     );
     assert_eq!(relu.evenements, tous(&trois_lots()[..1]));
 }
+/// L'en-tête d'un `.avj` fait 94 octets, écrits dès l'ouverture, et le premier
+/// lot le suit aussitôt : c'est le format des fichiers déjà sur le disque. Un
+/// en-tête d'une autre taille s'écrirait et se relirait sans erreur par cette
+/// version, et rendrait illisibles toutes les sessions d'avant.
+#[test]
+fn l_en_tete_fait_94_octets_et_le_premier_lot_le_suit() {
+    assert_eq!(TAILLE_ENTETE, 94);
+    let cle = CleMaitresse::aleatoire();
+    let disque = Disque::illimite();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(disque.clone()),
+    )
+    .unwrap();
+    assert_eq!(disque.octets().len(), 94, "l'en-tête seul, à l'ouverture");
+    e.noter(out(1, "x"));
+    e.vider().unwrap();
+    let octets = disque.octets();
+    let n = u32::from_le_bytes(octets[94..98].try_into().unwrap()) as usize;
+    assert_eq!(octets.len(), 94 + 4 + n, "un lot, juste après l'en-tête");
+}
+
+/// La limite d'un événement est de 16 Mio de JSON, saut de ligne compris :
+/// tout juste à la limite il est gardé, un octet de plus il est compté perdu.
+#[test]
+fn un_evenement_de_16_mio_tout_juste_est_garde() {
+    const EVENEMENT_MAX: usize = 16 << 20;
+    // Ce que le JSON d'un `out` pèse autour de ses données, et son saut de
+    // ligne.
+    let enveloppe = serde_json::to_string(&out(1, "")).unwrap().len() + 1;
+    let cle = CleMaitresse::aleatoire();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(std::io::sink()),
+    )
+    .unwrap();
+    e.noter(out(1, &"x".repeat(EVENEMENT_MAX - enveloppe)));
+    assert_eq!(e.evenements_perdus(), 0, "16 Mio tout juste");
+    e.noter(out(1, &"x".repeat(EVENEMENT_MAX - enveloppe + 1)));
+    assert_eq!(e.evenements_perdus(), 1, "un octet de plus");
+}
+
+/// Le plafond de longueur d'un lot laisse passer tout ce qu'un écrivain peut
+/// produire : un événement de 16 Mio seul dans son lot, avec sa chaîne et son
+/// étiquette. Devant une fin de fichier coupée, une telle longueur est un
+/// vidage interrompu (session tronquée, lisible jusque-là), pas une
+/// altération ; le premier octet au-delà du plafond en est une.
+#[test]
+fn la_longueur_d_un_lot_de_taille_maximale_n_est_pas_une_alteration() {
+    const LOT_D_UN_EVENEMENT_MAX: u32 = (16 << 20) + 32 + 16;
+    const PLAFOND: u32 = 17 << 20;
+    let (octets, cle) = session(&trois_lots());
+    let bornes = lots(&octets);
+    let relu_avec = |longueur: u32| {
+        let mut coupe = octets[..bornes[0].end].to_vec();
+        coupe.extend_from_slice(&longueur.to_le_bytes());
+        coupe.extend_from_slice(b"le debut d'un lot que la coupure a laisse");
+        relire_octets(&coupe, std::slice::from_ref(&cle)).unwrap()
+    };
+    for longueur in [LOT_D_UN_EVENEMENT_MAX, PLAFOND] {
+        let relu = relu_avec(longueur);
+        assert_eq!(relu.etat, Etat::Tronquee, "{longueur} octets");
+        assert_eq!(relu.evenements, tous(&trois_lots()[..1]));
+    }
+    let relu = relu_avec(PLAFOND + 1);
+    assert!(
+        matches!(&relu.etat, Etat::Alteree(m) if m.contains("longueur")),
+        "{:?}",
+        relu.etat
+    );
+}
+
+/// Le `Debug` d'un écrivain (journal applicatif, message de panique) dit où
+/// il écrit et où il en est, et rien de ce qu'il tient : ni le tampon des
+/// frappes en attente, en clair, ni le chiffreur et sa clé de fichier.
+#[test]
+fn le_debug_d_un_ecrivain_dit_ou_il_en_est_sans_rien_montrer_de_la_session() {
+    let cle = CleMaitresse::aleatoire();
+    let mut e = Ecrivain::creer(
+        Path::new("/nulle-part"),
+        &cle,
+        ouverture(),
+        Box::new(std::io::sink()),
+    )
+    .unwrap();
+    e.noter(out(1, "frappe-en-attente"));
+    let vu = format!("{e:?}");
+    assert!(vu.starts_with("Ecrivain {"), "{vu}");
+    assert!(vu.contains(&format!("-{}.avj", e.id())), "chemin : {vu}");
+    assert!(vu.contains("sceau: Sceau {"), "{vu}");
+    assert!(vu.contains("perdus: 0"), "{vu}");
+    assert!(vu.ends_with(".. }"), "champs cachés non signalés : {vu}");
+    for cache in ["frappe-en-attente", "en_cours", "chiffreur", "prefixe"] {
+        assert!(!vu.contains(cache), "« {cache} » montré : {vu}");
+    }
+}
