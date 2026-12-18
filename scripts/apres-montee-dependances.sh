@@ -50,8 +50,9 @@ etape "Dépendances du front (web/node_modules au verrou)"
 # L'avis de licences prend le numéro de version dans web/package-lock.json
 # mais le texte dans web/node_modules : un dossier resté à l'ancienne version
 # écrirait l'ancien texte sous le nouveau numéro, et le contrôle plus bas,
-# qui relit le même dossier, ne le verrait pas.
-(cd web && npm ci --no-audit --no-fund)
+# qui relit le même dossier, ne le verrait pas. Sans scripts d'installation,
+# comme partout dans la CI : seuls les fichiers des paquets servent ici.
+(cd web && npm ci --ignore-scripts --no-audit --no-fund)
 
 etape "Avis de licence des dépendances"
 python3 scripts/avis-licences.py
