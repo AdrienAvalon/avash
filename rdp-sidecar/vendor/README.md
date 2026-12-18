@@ -746,3 +746,34 @@ trois changements restent tant que le mode existe. À chaque montée de version
 du connecteur, vérifier que `create_gcc_blocks` et l'état
 `ConnectionInitiationWaitConfirm` portent encore les deux gardes (les tests
 `tests_securite_standard` de `connexion.rs` et la conformité rougissent sinon).
+
+## `ironrdp-graphics` : une image annoncée immense faisait réserver des gigaoctets
+
+Report de correctifs amont (`ironrdp-graphics` 0.10.0), dans `src/rle.rs`
+(`decompress_helper`), `src/rdp6/rle.rs` (`min_compressed_plane_size`) et
+`src/rdp6/bitmap_stream/decoder.rs` (`init`, `decode`). Une mise à jour bitmap
+porte une largeur et une hauteur sur 16 bits, que rien ne rapprochait du corps
+reçu. Le décodeur RLE dimensionnait sa sortie à `largeur × hauteur ×
+profondeur` avant de lire un octet, et le décodeur RDP 6.0 réservait `largeur ×
+hauteur × 3` : une mise à jour de deux octets qui annonce 65 535 × 65 535 fait
+demander 12 Gio. L'allocation échoue et le processus RDP s'arrête, hors de
+portée d'un `catch_unwind`.
+
+Le décodeur RLE refuse désormais une dimension au-delà de 8 192 pixels
+(`RleError::DimensionsTooLarge`), la plus grande largeur de bureau des serveurs
+Windows actuels. Le décodeur RDP 6.0 refuse une image dont le produit des
+dimensions déborde, puis un corps trop court pour elle : un plan compressé
+compte au moins un segment par ligne, et un segment décode au plus 47 valeurs.
+La réservation ne vient qu'après la décompression des plans. Une image valide
+se décode comme avant.
+
+Tests : les deux de l'amont (`width_over_the_decode_limit_is_rejected_before_allocating`,
+`height_over_the_decode_limit_is_rejected_before_allocating`) et deux ajoutés
+dans `decoder.rs` (`tests_dimensions_hostiles` : l'image immense refusée sans
+rien réserver, une image d'un pixel qui se décode toujours).
+
+### À retirer quand l'amont sera repris
+
+Ces lignes sont celles de l'amont : elles disparaissent avec la montée
+d'`ironrdp-graphics` à 0.10.0 ou plus (voir « Écart avec l'amont »).
+

@@ -7,6 +7,14 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- **RDP : un serveur ne peut plus arrêter la session en annonçant une image
+  immense.** Une mise à jour bitmap de quelques octets, aux dimensions
+  annoncées de 65 535 pixels de côté, faisait réserver plusieurs gigaoctets
+  au processus RDP, qui s'arrêtait avec la session. Ces dimensions sont
+  désormais refusées avant toute réservation.
+
 ## [0.24.0] - 2026-12-15
 
 ### Modifié
