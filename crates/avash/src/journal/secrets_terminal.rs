@@ -3574,4 +3574,951 @@ mod tests {
         );
         assert_eq!(plages.len(), 1, "{plages:?}");
     }
+
+    // --- Formes de saisie et de sortie aux limites des règles ---
+
+    /// Les plages d'un échange joué sur un détecteur neuf, `fin()` comprise.
+    fn jouer(pas: &[(&str, &str)]) -> Vec<PlageSecrete> {
+        tout(&mut DetecteurSecrets::new(), pas)
+    }
+
+    fn plage(from_seq: u64, from_byte: u64, to_byte: u64, origine: OrigineSecret) -> PlageSecrete {
+        PlageSecrete {
+            from_seq,
+            from_byte,
+            to_byte,
+            origine,
+        }
+    }
+
+    /// Une horloge ou une barre d'état dessinée entre sauvegarde et
+    /// restauration du curseur (`ESC 7`/`ESC 8`, `ESC[s`/`ESC[u` nus), par
+    /// déplacements relatifs, n'est pas sur la ligne : le code qu'elle montre
+    /// par hasard ne blanchit pas le même code tapé sans écho.
+    #[test]
+    fn un_texte_dessine_ailleurs_sous_sauvegarde_ne_blanchit_pas_la_saisie() {
+        for (sauve, restaure) in [("\x1b7", "\x1b8"), ("\x1b[s", "\x1b[u")] {
+            let barre = format!("{sauve}\x1b[5A\x1b[60Csession 4242{restaure}");
+            let plages = jouer(&[
+                ("o", "Code : "),
+                ("i", "4242"),
+                ("o", &barre),
+                ("i", "\r"),
+                ("o", "\r\nok\r\n"),
+            ]);
+            assert_eq!(
+                plages,
+                vec![plage(0, 0, 4, OrigineSecret::NoEcho)],
+                "{sauve:?}"
+            );
+        }
+    }
+
+    /// La restauration du curseur rend la ligne : l'écho écrit après elle
+    /// compte de nouveau. Et une CSI `s` décorée (`CSI ? 2004 s`, sauvegarde
+    /// d'un mode privé) n'est pas une sauvegarde du curseur. Sinon toute
+    /// commande tapée ensuite passerait pour une saisie sans écho.
+    #[test]
+    fn apres_la_restauration_du_curseur_l_echo_compte_de_nouveau() {
+        for (sauve, restaure) in [("\x1b7", "\x1b8"), ("\x1b[s", "\x1b[u")] {
+            let echo = format!("{sauve}\x1b[5A\x1b[60C12:00{restaure}l");
+            let plages = jouer(&[
+                ("o", "$ "),
+                ("i", "l"),
+                ("o", &echo),
+                ("i", "s"),
+                ("o", "s"),
+                ("i", "\r"),
+                ("o", "\r\nnotes.txt\r\n$ "),
+            ]);
+            assert_eq!(plages, vec![], "{sauve:?}");
+        }
+        let plages = jouer(&[
+            ("o", "$ \x1b[?2004s"),
+            ("i", "l"),
+            ("o", "l"),
+            ("i", "s"),
+            ("o", "s"),
+            ("i", "\r"),
+            ("o", "\r\nnotes.txt\r\n$ "),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Une séquence à préfixe privé (`CSI ? …`) n'est jamais un positionnement
+    /// ni un effacement, quelle que soit sa finale : elle ne retire pas de la
+    /// ligne l'écho qui la précède, ni n'écarte celui qui la suit.
+    #[test]
+    fn une_sequence_privee_ne_deplace_ni_n_efface_la_ligne() {
+        for privee in [
+            "\x1b[?5;1H",
+            "\x1b[?5;1f",
+            "\x1b[?1G",
+            "\x1b[?30d",
+            "\x1b[?2K",
+        ] {
+            let l = format!("l{privee}");
+            let s = format!("s{privee}");
+            let plages = jouer(&[
+                ("o", "$ "),
+                ("i", "l"),
+                ("o", &l),
+                ("i", "s"),
+                ("o", &s),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ]);
+            assert_eq!(plages, vec![], "{privee:?}");
+        }
+    }
+
+    /// Une suggestion grisée écrite à droite du curseur, que le shell replace
+    /// ensuite par `CSI n G` : la ligne affichée est ramenée à cette colonne
+    /// et finit par le texte tapé. Sans ce suivi, toute commande tapée avec
+    /// des suggestions passerait pour une saisie sans écho.
+    #[test]
+    fn un_curseur_replace_par_colonne_apres_une_suggestion_laisse_l_echo() {
+        let plages = jouer(&[
+            ("o", "> "),
+            ("i", "l"),
+            ("o", "l\x1b[90ms -la\x1b[39m\x1b[4G"),
+            ("i", "s"),
+            ("o", "s\x1b[90m -la\x1b[39m\x1b[5G"),
+            ("i", "\r"),
+            ("o", "\x1b[K\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Un replacement par colonne qui laisse du texte frais à gauche du
+    /// curseur ne le vieillit pas : le `CR`, `CSI n C` qui suit restaure
+    /// encore la ligne, et l'écho est vu.
+    #[test]
+    fn un_replacement_par_colonne_garde_frais_ce_qui_reste_a_gauche() {
+        let plages = jouer(&[
+            ("o", "$ "),
+            ("i", "l"),
+            ("o", "l\x1b[90ms -la\x1b[39m\x1b[4G\r\x1b[3C"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// `CSI l d` change de rangée sans dire la colonne : ce qui est dessiné sur
+    /// une autre rangée n'est pas un écho, même si c'est le code tapé ; revenu
+    /// sur la rangée de la ligne, l'écho compte de nouveau.
+    #[test]
+    fn un_changement_de_rangee_seul_ecarte_le_texte_de_la_ligne() {
+        let plages = jouer(&[
+            ("o", "\x1b[9;1HCode : "),
+            ("i", "4242"),
+            ("o", "\x1b[30d4242"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![plage(0, 0, 4, OrigineSecret::NoEcho)]);
+        let plages = jouer(&[
+            ("o", "\x1b[9;1H$ "),
+            ("i", "l"),
+            ("o", "\x1b[30d\x1b[9dl"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// `tput sgr0` écrit `ESC ( B` (jeu de caractères) derrière chaque
+    /// couleur : la lettre qui suit `ESC (` appartient à la séquence. Affichée,
+    /// elle s'intercalerait dans l'écho et ferait de chaque commande colorée
+    /// une saisie sans écho.
+    #[test]
+    fn la_designation_du_jeu_de_caracteres_n_est_pas_du_texte() {
+        let plages = jouer(&[
+            ("o", "\x1b[32m$\x1b(B\x1b[m "),
+            ("i", "l"),
+            ("o", "\x1b[1ml\x1b(B\x1b[m"),
+            ("i", "s"),
+            ("o", "\x1b[1ms\x1b(B\x1b[m"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Une CSI coupée par CAN ou SUB s'arrête là : l'écho qui suit n'est pas
+    /// avalé comme sa finale. Coupée par un ESC, elle laisse la place à la
+    /// séquence qui commence : le titre de fenêtre (OSC) qui suit reste avalé,
+    /// et le code qu'il contient ne blanchit pas le même code tapé sans écho.
+    #[test]
+    fn une_csi_interrompue_rend_la_main_a_ce_qui_suit() {
+        for coupee in ["\x1b[12\x18", "\x1b[12\x1a"] {
+            let echo = format!("{coupee}ls");
+            let plages = jouer(&[
+                ("o", "$ "),
+                ("i", "ls"),
+                ("o", &echo),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ]);
+            assert_eq!(plages, vec![], "{coupee:?}");
+        }
+        let plages = jouer(&[
+            ("o", "Code : "),
+            ("i", "4242"),
+            ("o", "\x1b[1\x1b]0;session 4242\x07"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![plage(0, 0, 4, OrigineSecret::NoEcho)]);
+    }
+
+    /// La ligne de commande que fish annonce (`133;C;cmdline_url=`) est lue
+    /// jusqu'à `OSC_MAX` octets, pas un de plus : une longue commande collée
+    /// n'est pas marquée à tort, et la mémoire prise par une annonce reste
+    /// bornée. Un caractère hors ASCII (fish les encode tous en `%XX`) rend
+    /// l'annonce illisible : tronqué à un octet, « š » se lirait « a » et
+    /// blanchirait une autre ligne que celle annoncée.
+    #[test]
+    fn la_ligne_annoncee_par_fish_est_lue_jusqu_a_sa_borne() {
+        let lancer = |tape: &str, annonce: &str| {
+            let mut d = DetecteurSecrets::new();
+            d.entree(0, &format!("{tape}\r"));
+            d.sortie(&format!("\r\n\x1b]133;C;cmdline_url={annonce}\x1b\\"));
+            d.fin()
+        };
+        let entete = "133;C;cmdline_url=".len();
+        // « a%20 » : quatre octets annoncés pour deux tapés.
+        let paires = 3000;
+        let reste = OSC_MAX - entete - 4 * paires;
+        let tape = format!("{}{}", "a ".repeat(paires), "b".repeat(reste));
+        let annonce = format!("{}{}", "a%20".repeat(paires), "b".repeat(reste));
+        assert_eq!(lancer(&tape, &annonce), vec![]);
+        let plages = lancer(&format!("{tape}b"), &format!("{annonce}b"));
+        assert_eq!(plages.len(), 1, "{plages:?}");
+        let plages = lancer("cat a", "cat%20\u{161}");
+        assert_eq!(plages.len(), 1, "{plages:?}");
+    }
+
+    /// Un texte effacé de la ligne (`CSI 2 K`, `CSI 1 K`) n'est plus à
+    /// l'écran : il ne vaut pas écho. `CSI K` (vers la fin) ne retire rien à
+    /// gauche du curseur. Et une ligne quittée par CR puis effacée n'est pas
+    /// close en écho tardif par le saut de ligne qui suit.
+    #[test]
+    fn un_texte_efface_de_la_ligne_n_est_plus_un_echo() {
+        for efface in ["\x1b[2K", "\x1b[1K"] {
+            let montre = format!("4242{efface}");
+            let plages = jouer(&[
+                ("o", "Code : "),
+                ("i", "4242"),
+                ("o", &montre),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ]);
+            assert_eq!(
+                plages,
+                vec![plage(0, 0, 4, OrigineSecret::NoEcho)],
+                "{efface:?}"
+            );
+        }
+        let plages = jouer(&[
+            ("o", "$ "),
+            ("i", "ls"),
+            ("o", "ls\x1b[K"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+        let plages = jouer(&[("o", "Code : "), ("i", "4242\r"), ("o", "4242\r\x1b[K\r\n")]);
+        assert_eq!(plages, vec![plage(0, 0, 4, OrigineSecret::NoEcho)]);
+    }
+
+    /// La barre d'état de tmux efface sa rangée et recule son curseur, entre
+    /// sauvegarde et restauration ou après un positionnement sur sa rangée :
+    /// ces effacements et ces reculs ne touchent pas la ligne de commande,
+    /// dont l'écho reste vu.
+    #[test]
+    fn une_barre_d_etat_qui_efface_et_recule_ne_touche_pas_la_ligne() {
+        let plages = jouer(&[
+            ("o", "$ "),
+            ("i", "l"),
+            ("o", "l"),
+            ("i", "s"),
+            ("o", "s\x1b7\x1b[24;1H\x1b[2K[0] bash\x1b[3D\x1b8"),
+            ("i", "\r"),
+            ("o", "\r\nnotes.txt\r\n$ "),
+        ]);
+        assert_eq!(plages, vec![]);
+        let plages = jouer(&[
+            ("o", "\x1b[9;1H$ "),
+            ("i", "l"),
+            ("o", "l"),
+            ("i", "s"),
+            ("o", "s\x1b[24;1H\x1b[2K[0] bash\x1b[3D\x1b[9;5H"),
+            ("i", "\r"),
+            ("o", "\r\nnotes.txt\r\n$ "),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Les caractères de contrôle de la sortie ne s'affichent pas : `tput
+    /// sgr0` sous `TERM=screen` finit par SI (0x0f), et la cloche suit une
+    /// complétion ambiguë. Comptés dans la ligne, ils sépareraient l'écho de
+    /// la fin de la ligne et la commande serait marquée.
+    #[test]
+    fn un_caractere_de_controle_en_sortie_ne_s_affiche_pas() {
+        let plages = jouer(&[
+            ("o", "$ "),
+            ("i", "l"),
+            ("o", "\x1b[1ml\x1b[m\x0f"),
+            ("i", "s"),
+            ("o", "\x1b[1ms\x1b[m\x0f\x07"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Une invite de mot de passe restée sans réponse (délai de `sudo`
+    /// dépassé) ne vaut que pour une saisie faite devant elle : la commande
+    /// tapée ensuite, en écho, à l'invite du shell n'est pas marquée.
+    #[test]
+    fn une_invite_de_mot_de_passe_sans_reponse_ne_marque_pas_la_suite() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("[sudo] password for alice: ");
+        d.sortie("\r\nsudo: timed out reading password\r\n$ ");
+        taper_avec_echo(&mut d, 0, "ls");
+        let mut plages = d.entree(2, "\r");
+        plages.extend(d.sortie("\r\n$ "));
+        plages.extend(d.fin());
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Après `APRES_ENTREE_MAX` octets de sortie sans l'écho attendu, le
+    /// verdict tombe dans l'appel `sortie` qui atteint la borne, que la sortie
+    /// tienne en une longue ligne ou en lignes closes : l'appelant qui retient
+    /// les frappes jusqu'à leur verdict n'attend pas la frappe suivante.
+    #[test]
+    fn le_verdict_tombe_a_la_borne_de_sortie_apres_une_entree_sans_echo() {
+        let secret = vec![plage(0, 0, 4, OrigineSecret::NoEcho)];
+        let mut d = DetecteurSecrets::new();
+        d.sortie("Code : ");
+        assert_eq!(d.entree(0, "4242\r"), vec![]);
+        let presque = "x".repeat(APRES_ENTREE_MAX - "Code : ".len() - 1);
+        assert_eq!(d.sortie(&presque), vec![]);
+        assert_eq!(d.premier_indecis(), Some(0));
+        assert_eq!(d.sortie("x"), secret);
+        assert_eq!(d.premier_indecis(), None);
+
+        let mut d = DetecteurSecrets::new();
+        d.sortie("Code : ");
+        assert_eq!(d.entree(0, "4242\r"), vec![]);
+        let ligne = format!("{}\r\n", "y".repeat(100));
+        let mut plages = Vec::new();
+        for _ in 0..=APRES_ENTREE_MAX / 100 {
+            plages.extend(d.sortie(&ligne));
+        }
+        assert_eq!(plages, secret);
+    }
+
+    /// Prendre l'écran alterné tranche tout de suite la ligne ouverte, dans
+    /// l'appel `sortie` même : le code tapé sans écho juste avant qu'un
+    /// programme plein écran ne démarre n'attend pas la fin de la session.
+    #[test]
+    fn prendre_l_ecran_alterne_tranche_la_ligne_ouverte_sans_attendre() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("Code : ");
+        assert_eq!(d.entree(0, "42"), vec![]);
+        assert_eq!(
+            d.sortie("\x1b[?1049h\x1b[H\x1b[2J"),
+            vec![plage(0, 0, 2, OrigineSecret::NoEcho)]
+        );
+        assert_eq!(d.premier_indecis(), None);
+    }
+
+    /// Rendre un écran alterné qui n'était pas pris ne tranche rien : une
+    /// invite qui remet le terminal en état (`CSI ? 1049 l`) entre une frappe
+    /// et son écho ne fait pas de la commande une saisie sans écho.
+    #[test]
+    fn rendre_un_ecran_alterne_qui_n_etait_pas_pris_ne_tranche_rien() {
+        let plages = jouer(&[
+            ("o", "$ "),
+            ("i", "l"),
+            ("o", "\x1b[?1049l\x1b[?25hl"),
+            ("i", "s"),
+            ("o", "s"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Une ligne validée dans un programme plein écran (`:q` de vim, tapé
+    /// d'un trait) se juge sur ce que l'écran alterné a montré, avant qu'il ne
+    /// disparaisse : son écho, encore sur la ligne courante quand l'écran est
+    /// rendu, la blanchit.
+    #[test]
+    fn une_ligne_validee_en_plein_ecran_se_juge_avant_que_l_ecran_ne_soit_rendu() {
+        let plages = jouer(&[
+            ("o", "\x1b[?1049h\x1b[24;1H"),
+            ("i", ":q\r"),
+            ("o", ":q"),
+            ("o", "\x1b[?1049l$ "),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Une barre de progression redessinée par CR, dont chaque état finit par
+    /// une espace, a la forme d'un repli de readline : le texte gardé pour
+    /// lire un écho de part et d'autre d'un repli reste borné, quelle que soit
+    /// la durée du téléchargement.
+    #[test]
+    fn une_barre_de_progression_ne_fait_pas_grossir_le_texte_replie() {
+        let mut d = DetecteurSecrets::new();
+        for i in 0..20_000 {
+            d.sortie(&format!("Telechargement {:>3} % \r", i % 101));
+        }
+        assert!(
+            d.octets_retenus() < 64 * 1024,
+            "{} octets retenus",
+            d.octets_retenus()
+        );
+    }
+
+    /// Ce que readline écrit pour une ligne plus large que le terminal :
+    /// chaque rangée pleine est suivie de « espace, CR ».
+    fn replie(ligne: &str, largeur: usize) -> String {
+        let cars: Vec<char> = ligne.chars().collect();
+        let rangees: Vec<String> = cars
+            .chunks(largeur)
+            .map(|rangee| rangee.iter().collect())
+            .collect();
+        rangees.join(" \r")
+    }
+
+    /// Une commande de 6 Kio collée, repliée sur 76 rangées puis redessinée
+    /// deux fois par readline : le texte replié dépasse sa borne et n'en garde
+    /// que la queue, qui suffit à lire l'écho de la frappe suivante. Vidé à la
+    /// coupe, il ferait de la commande une saisie sans écho.
+    #[test]
+    fn une_longue_commande_repliee_puis_redessinee_reste_en_echo() {
+        let commande = format!("echo {}", "0123456789".repeat(600));
+        let ecran = replie(&format!("$ {commande}"), 80);
+        let rangees = ecran.matches('\r').count();
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        assert_eq!(d.entree(0, &commande), vec![]);
+        d.sortie(&ecran["$ ".len()..]);
+        // Redessin : remontée à la première rangée, CR, la ligne entière.
+        for _ in 0..2 {
+            d.sortie(&format!("\x1b[{rangees}A\r{ecran}"));
+        }
+        assert_eq!(d.entree(1, "9"), vec![]);
+        d.sortie("9");
+        let mut plages = d.entree(2, "\r");
+        plages.extend(d.sortie("\r\n"));
+        plages.extend(d.fin());
+        assert_eq!(plages, vec![]);
+    }
+
+    /// La coupe du texte replié tombe dans un caractère accentué (noms de
+    /// fichiers listés par une barre de progression) : la queue gardée
+    /// commence au caractère entier suivant et tient dans la moitié de la
+    /// borne, sans boucle ni panique.
+    #[test]
+    fn la_coupe_du_texte_replie_tombe_sur_un_caractere_entier() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie(&format!("a{} \r", "é".repeat(5000)));
+        d.sortie(&format!("{}b \r", "é".repeat(4000)));
+        assert!(
+            d.avant_repli.len() <= AFFICHAGE_MAX / 2,
+            "{} octets gardés",
+            d.avant_repli.len()
+        );
+        assert!(d.avant_repli.ends_with("éb"));
+    }
+
+    /// Ctrl+D sur une ligne vidée par Ctrl+U la ferme (fin de fichier : le
+    /// shell distant rend la main). Le mot de passe demandé ensuite a sa
+    /// propre plage, qui ne remonte pas jusqu'à la commande effacée.
+    #[test]
+    fn ctrl_d_sur_une_ligne_videe_ferme_la_ligne() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        taper_avec_echo(&mut d, 0, "ab");
+        assert_eq!(d.entree(2, "\x15"), vec![]);
+        d.sortie("\x08\x08\x1b[K");
+        assert_eq!(d.entree(3, "\x04"), vec![]);
+        d.sortie("exit\r\nConnection to bastion closed.\r\nalice@serveur's password: ");
+        assert_eq!(
+            d.entree(4, "hunter2\r"),
+            vec![plage(4, 0, 7, OrigineSecret::Prompt)]
+        );
+    }
+
+    /// La mémoire retenue, que borne la cible de fuzzing
+    /// `journal_secrets_terminal`, compte chaque tampon pour sa capacité : un
+    /// tampon oublié ou mal compté laisserait passer une fuite de mémoire.
+    #[test]
+    fn la_memoire_retenue_compte_chaque_tampon_pour_sa_capacite() {
+        // Deux lignes en attente, une saisie ouverte, une ligne close après
+        // l'Entrée, un repli et une ligne quittée par CR.
+        let mut d = DetecteurSecrets::new();
+        d.sortie("Code : ");
+        d.entree(0, "4242\r5151\rxy");
+        d.sortie("ok\r\nsuite \rreste\rfin");
+        assert_eq!(d.en_attente.len(), 2);
+        assert_eq!(d.lignes_apres.len(), 1);
+        for tampon in [
+            d.affichage.capacity(),
+            d.avant_cr.capacity(),
+            d.avant_repli.capacity(),
+            d.edite.capacity(),
+        ] {
+            assert!(tampon > 1, "{tampon}");
+        }
+
+        // Chaque texte compte pour la capacité qu'il prend.
+        macro_rules! grossit_d_autant {
+            ($($texte:tt)+) => {{
+                let (total, capacite) = (d.octets_retenus(), d.$($texte)+.capacity());
+                d.$($texte)+.reserve(1000);
+                assert_eq!(
+                    d.octets_retenus() - total,
+                    d.$($texte)+.capacity() - capacite,
+                    stringify!($($texte)+)
+                );
+            }};
+        }
+        grossit_d_autant!(affichage);
+        grossit_d_autant!(avant_cr);
+        grossit_d_autant!(avant_repli);
+        grossit_d_autant!(edite);
+        grossit_d_autant!(lignes_apres[0]);
+        grossit_d_autant!(en_attente[0].attendu);
+
+        // Chaque place réservée dans les deux listes compte pour la taille
+        // d'un élément.
+        let (total, capacite) = (d.octets_retenus(), d.lignes_apres.capacity());
+        d.lignes_apres.reserve(100);
+        assert_eq!(
+            d.octets_retenus() - total,
+            (d.lignes_apres.capacity() - capacite) * std::mem::size_of::<String>()
+        );
+        let (total, capacite) = (d.octets_retenus(), d.en_attente.capacity());
+        d.en_attente.reserve(100);
+        assert_eq!(
+            d.octets_retenus() - total,
+            (d.en_attente.capacity() - capacite) * std::mem::size_of::<EnAttente>()
+        );
+
+        // Une ligne en attente de plus, dans la place déjà réservée, n'ajoute
+        // que son texte.
+        let total = d.octets_retenus();
+        let attendu = Zeroizing::new(String::from("1234"));
+        let capacite = attendu.capacity();
+        let plage = d.en_attente[0].plage;
+        d.en_attente.push(EnAttente { plage, attendu });
+        assert_eq!(d.octets_retenus() - total, capacite);
+    }
+
+    /// La ligne affichée garde `AFFICHAGE_MAX` octets entiers : une invite de
+    /// mot de passe suivie d'un long redessin y est encore lue. Un octet de
+    /// plus et seule la queue reste : une invite restée en tête n'est plus
+    /// lue et la saisie repose sur la voie sans écho, une invite en fin de
+    /// ligne l'est toujours.
+    #[test]
+    fn la_ligne_affichee_garde_sa_borne_entiere_puis_sa_queue() {
+        let verdict = |ligne: &str| {
+            let mut d = DetecteurSecrets::new();
+            d.sortie(ligne);
+            let mut plages = d.entree(0, "x\r");
+            plages.extend(d.fin());
+            plages
+        };
+        let invite = "Enter your password";
+        let points = AFFICHAGE_MAX - invite.len() - 1;
+        let entiere = format!("{invite}{}:", ".".repeat(points));
+        assert_eq!(entiere.len(), AFFICHAGE_MAX);
+        assert_eq!(
+            verdict(&entiere),
+            vec![plage(0, 0, 1, OrigineSecret::Prompt)]
+        );
+        let en_tete = format!("{invite}{}:", ".".repeat(points + 1));
+        assert_eq!(
+            verdict(&en_tete),
+            vec![plage(0, 0, 1, OrigineSecret::NoEcho)]
+        );
+        let en_queue = format!("{}{invite}:", ".".repeat(points + 1));
+        assert_eq!(
+            verdict(&en_queue),
+            vec![plage(0, 0, 1, OrigineSecret::Prompt)]
+        );
+    }
+
+    /// La coupe de la ligne affichée tombe dans un caractère accentué : la
+    /// queue gardée commence au caractère entier suivant et tient dans la
+    /// moitié de la borne, et l'invite écrite ensuite reste reconnue.
+    #[test]
+    fn la_coupe_de_la_ligne_affichee_tombe_sur_un_caractere_entier() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie(&format!("{}M", "é".repeat(AFFICHAGE_MAX / 2)));
+        assert!(
+            d.affichage.len() <= AFFICHAGE_MAX / 2,
+            "{} octets gardés",
+            d.affichage.len()
+        );
+        assert!(d.affichage.ends_with("éM"));
+        d.sortie("ot de passe : ");
+        assert_eq!(
+            d.entree(0, "x\r"),
+            vec![plage(0, 0, 1, OrigineSecret::Prompt)]
+        );
+    }
+
+    /// fish replace parfois son curseur deux fois de suite (`CR`, `CSI n C`,
+    /// deux fois) : la ligne restaurée, qui porte l'écho de la frappe, revient
+    /// aussi la seconde fois. Oubliée, elle ferait de la commande une saisie
+    /// sans écho.
+    #[test]
+    fn un_curseur_replace_deux_fois_de_suite_garde_l_echo() {
+        let plages = jouer(&[
+            ("o", "$ "),
+            ("i", "l"),
+            ("o", "l\r\x1b[3C\r\x1b[3C"),
+            ("i", "s"),
+            ("o", "s\r\x1b[4C\r\x1b[4C"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Sous fish, une correction tapée d'un trait (deux Retour arrière, une
+    /// lettre) croise une suggestion tardive, dessinée à droite du curseur
+    /// puis quittée par `CR`, `CSI n C`. La ligne revenue alors ne compte pas
+    /// pour fraîche ; l'écho de la correction, écrit plus à gauche, l'est, et
+    /// il revient aux deux replacements du curseur qui le suivent. Compté
+    /// d'après l'ancienne suggestion, il serait oublié au second et la
+    /// commande passerait pour une saisie sans écho.
+    #[test]
+    fn une_correction_apres_une_suggestion_tardive_garde_l_echo() {
+        let plages = jouer(&[
+            ("o", "$ "),
+            ("i", "l"),
+            ("o", "l\r\x1b[3C"),
+            ("i", "x"),
+            ("o", "x\r\x1b[4C"),
+            ("i", "\x7f\x7fs"),
+            ("o", "\x1b[90myz\x1b[39m\r\x1b[4C"),
+            ("o", "\x08\x08\x1b[Ks\r\x1b[3C\r\x1b[3C"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// `PSReadLine` repeint la ligne avec sa prédiction grisée, puis replace
+    /// le curseur derrière le texte tapé par `CSI l;c H` : la ligne affichée
+    /// est ramenée à cette colonne. Une commande d'une seule lettre, repeinte
+    /// une seule fois, est en écho elle aussi.
+    #[test]
+    fn la_prediction_de_psreadline_ne_cache_pas_l_echo() {
+        let plages = jouer(&[
+            ("o", "\r\nPS C:\\> "),
+            ("i", "e"),
+            (
+                "o",
+                "\x1b[?25l\x1b[8;9He\x1b[97;2;3mcho bonjour\x1b[m\x1b[8;10H\x1b[?25h",
+            ),
+            ("i", "c"),
+            (
+                "o",
+                "\x1b[?25l\x1b[8;9Hec\x1b[97;2;3mho bonjour\x1b[m\x1b[8;11H\x1b[?25h",
+            ),
+            ("i", "\r"),
+            ("o", "\x1b[K\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+        let plages = jouer(&[
+            ("o", "\r\nPS C:\\> "),
+            ("i", "h"),
+            ("o", "\x1b[?25l\x1b[8;9Hh\x1b[?25h"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![]);
+    }
+
+    /// Une barre d'état dessinée par positionnement pendant une saisie sans
+    /// écho n'est jamais rattachée à la ligne, quelle que soit la forme :
+    /// première colonne d'une rangée inconnue, second positionnement sur une
+    /// colonne que la ligne couvre, autre rangée que celle de la ligne, ou
+    /// `CSI c G` une fois sur la rangée de la barre. Le code qu'elle montre ne
+    /// blanchit pas le même code tapé sans écho.
+    #[test]
+    fn une_barre_d_etat_positionnee_ne_blanchit_pas_une_saisie_sans_echo() {
+        let cas: [&[(&str, &str)]; 4] = [
+            &[
+                ("o", "\r\nCode : "),
+                ("i", "4242"),
+                ("o", "\x1b[24;1H4242"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ],
+            &[
+                ("o", "\r\nCode : "),
+                ("i", "4242"),
+                ("o", "\x1b[24;1H[0]\x1b[24;5H4242"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ],
+            &[
+                ("o", "\x1b[9;1HCode : "),
+                ("i", "4242"),
+                ("o", "\x1b[24;3H4242"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ],
+            &[
+                ("o", "\r\nCode : "),
+                ("i", "4242"),
+                ("o", "\x1b[24;1H\x1b[10Gsession 4242"),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ],
+        ];
+        for pas in cas {
+            assert_eq!(
+                jouer(pas),
+                vec![plage(0, 0, 4, OrigineSecret::NoEcho)],
+                "{pas:?}"
+            );
+        }
+    }
+
+    /// Tab ou la flèche droite devant une invite qui montre déjà le code
+    /// attendu : le texte affiché avant la saisie ne sert pas de base à une
+    /// complétion, et le code tapé sans écho reste un secret.
+    #[test]
+    fn une_touche_de_completion_ne_blanchit_pas_un_code_deja_affiche() {
+        for touche in ["\t", "\x1b[C"] {
+            let plages = jouer(&[
+                ("o", "Exemple 4242 "),
+                ("i", "4242"),
+                ("i", touche),
+                ("i", "\r"),
+                ("o", "\r\n"),
+            ]);
+            assert_eq!(
+                plages,
+                vec![plage(0, 0, 4, OrigineSecret::NoEcho)],
+                "{touche:?}"
+            );
+        }
+    }
+
+    /// Tab deux fois de suite (compléter, puis lister les choix) : la base
+    /// prise à la première touche vaut jusqu'à la frappe suivante. Reprise à
+    /// la seconde, elle serait perdue et la commande complétée passerait pour
+    /// une saisie sans écho.
+    #[test]
+    fn deux_tab_de_suite_gardent_la_base_de_la_completion() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        taper_avec_echo(&mut d, 0, "cd /va");
+        assert_eq!(d.entree(6, "\t"), vec![]);
+        d.sortie("r/");
+        assert_eq!(d.entree(7, "\t"), vec![]);
+        d.sortie("\x07");
+        taper_avec_echo(&mut d, 8, "log");
+        let mut plages = d.entree(11, "\r");
+        plages.extend(d.sortie("\r\n$ "));
+        plages.extend(d.fin());
+        assert_eq!(plages, vec![]);
+    }
+
+    /// À une invite reconnue, Tab n'ouvre pas de complétion : le texte tapé
+    /// reste celui du clavier, pas ce que la ligne affiche (ici une
+    /// tabulation étendue en espaces par le serveur). La ligne effacée est
+    /// donc vide, Ctrl+D la ferme, et la plage s'arrête au texte tapé au lieu
+    /// de s'étendre à la commande suivante.
+    #[test]
+    fn tab_a_une_invite_reconnue_ne_change_pas_le_texte_tape() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("Fichier de mot de passe : ");
+        assert_eq!(d.entree(0, "ab"), vec![]);
+        d.sortie("ab");
+        assert_eq!(d.entree(1, "\t"), vec![]);
+        d.sortie("      ");
+        for seq in [2, 3] {
+            assert_eq!(d.entree(seq, "\x7f"), vec![]);
+            d.sortie("\x08 \x08");
+        }
+        assert_eq!(
+            d.entree(4, "\x04"),
+            vec![plage(0, 0, 2, OrigineSecret::Prompt)]
+        );
+        d.sortie("\r\n$ ");
+        taper_avec_echo(&mut d, 5, "ls");
+        assert_eq!(d.entree(7, "\r"), vec![]);
+        assert_eq!(d.fin(), vec![]);
+    }
+
+    /// Une ligne d'exactement `2 * LIGNE_MAX` octets est encore comparée en
+    /// entier à l'écho : une sortie qui n'en reprend que la fin ne blanchit
+    /// pas le jeton collé à une invite inconnue.
+    #[test]
+    fn une_ligne_a_la_borne_est_comparee_en_entier_a_l_echo() {
+        let fin_du_jeton = "b".repeat(6000);
+        let jeton = format!(
+            "{}{fin_du_jeton}",
+            "A".repeat(2 * LIGNE_MAX - fin_du_jeton.len())
+        );
+        let mut d = DetecteurSecrets::new();
+        d.sortie("Jeton : ");
+        assert_eq!(d.entree(0, &jeton), vec![]);
+        d.sortie(&fin_du_jeton);
+        let mut plages = d.entree(1, "\r");
+        plages.extend(d.sortie("\r\n"));
+        plages.extend(d.fin());
+        assert_eq!(
+            plages,
+            vec![plage(0, 0, 2 * LIGNE_MAX as u64, OrigineSecret::NoEcho)]
+        );
+    }
+
+    /// La queue gardée d'une ligne de plus de `2 * LIGNE_MAX` octets, réduite
+    /// par un effacement (Ctrl+W) à moins de `LIGNE_MAX / 2`, ne prouve plus
+    /// un écho : une coïncidence deviendrait possible. La ligne reste marquée
+    /// en entier, même revue à l'écran (faux positif voulu).
+    #[test]
+    fn une_queue_trop_reduite_par_un_effacement_ne_vaut_plus_echo() {
+        let dernier_mot = "y".repeat(2099);
+        let colle = format!(
+            "{} {dernier_mot}",
+            "x".repeat(2 * LIGNE_MAX - dernier_mot.len())
+        );
+        assert_eq!(colle.len(), 2 * LIGNE_MAX + 1);
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        assert_eq!(d.entree(0, &colle), vec![]);
+        d.sortie(&colle);
+        assert_eq!(d.entree(1, "\x17"), vec![]);
+        d.sortie(&format!("{}\x1b[K", "\x08".repeat(dernier_mot.len())));
+        assert_eq!(d.entree(2, "z"), vec![]);
+        d.sortie("z");
+        let mut plages = d.entree(3, "\r");
+        plages.extend(d.sortie("\r\n$ "));
+        plages.extend(d.fin());
+        assert_eq!(
+            plages,
+            vec![plage(0, 0, colle.len() as u64 + 2, OrigineSecret::NoEcho)]
+        );
+    }
+
+    /// La coupe du texte tapé tombe dans un caractère accentué : la queue
+    /// gardée commence au caractère entier suivant et tient dans `LIGNE_MAX`,
+    /// et l'écho du collage est toujours reconnu.
+    #[test]
+    fn la_coupe_du_texte_tape_tombe_sur_un_caractere_entier() {
+        let colle = format!("{}x", "é".repeat(LIGNE_MAX));
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        assert_eq!(d.entree(0, &colle), vec![]);
+        assert!(
+            d.edite.len() <= LIGNE_MAX,
+            "{} octets gardés",
+            d.edite.len()
+        );
+        assert!(d.edite.ends_with("éx"));
+        d.sortie(&colle);
+        let mut plages = d.entree(1, "\r");
+        plages.extend(d.sortie("\r\n"));
+        plages.extend(d.fin());
+        assert_eq!(plages, vec![]);
+    }
+
+    /// L'écho tardif d'une commande tapée en avance, arrivé sans son saut de
+    /// ligne (bloc réseau coupé là), est encore sur la ligne courante quand la
+    /// frappe suivante demande le verdict : il compte.
+    #[test]
+    fn un_echo_tardif_encore_sur_la_ligne_courante_blanchit() {
+        let mut d = DetecteurSecrets::new();
+        d.sortie("$ ");
+        assert_eq!(d.entree(0, "ls\r"), vec![]);
+        d.sortie("ls");
+        assert_eq!(d.entree(1, "\r"), vec![]);
+        assert_eq!(d.fin(), vec![]);
+    }
+
+    /// Bornes exactes des séquences avalées dans les frappes : huit
+    /// paramètres au plus pour une touche, vingt-quatre pour une réponse du
+    /// terminal, trois chiffres d'indice et quatre chiffres hexadécimaux par
+    /// composante pour une couleur. Au-delà, ou sous une forme voisine, les
+    /// caractères comptent comme tapés : un code saisi derrière Alt+[ ou
+    /// Alt+] ne disparaît pas de la plage.
+    #[test]
+    fn les_sequences_avalees_dans_les_frappes_ont_des_bornes_exactes() {
+        let vingt_quatre = "1".repeat(24);
+        for avalee in [
+            "\x1b[12345678~".to_owned(),
+            "\x1b[12;2$y".to_owned(),
+            format!("\x1b[?{vingt_quatre}c"),
+            "\x1b]4;255;rgb:1/2/3\x07".to_owned(),
+            "\x1b]11;rgb:ffff/ffff/ffff\x07".to_owned(),
+        ] {
+            let suivie = format!("{avalee}ls");
+            assert_eq!(
+                longueur_sequence_entree(suivie.as_bytes()),
+                Some(avalee.len()),
+                "{avalee:?}"
+            );
+        }
+        for tapee in [
+            "\x1b[123456789~".to_owned(),
+            "\x1b[?c".to_owned(),
+            "\x1b[>c".to_owned(),
+            "\x1b[$y".to_owned(),
+            format!("\x1b[?{vingt_quatre}1c"),
+            "\x1b[0q".to_owned(),
+            "\x1b[4x1t".to_owned(),
+            "\x1b[12;2$z".to_owned(),
+            "\x1b]4;1234;rgb:1/2/3\x07".to_owned(),
+            "\x1b]4;;rgb:1/2/3\x07".to_owned(),
+            "\x1b]4;12xrgb:1/2/3\x07".to_owned(),
+            "\x1b]11;rgb:12345/1/1\x07".to_owned(),
+        ] {
+            assert_eq!(
+                longueur_sequence_entree(tapee.as_bytes()),
+                None,
+                "{tapee:?}"
+            );
+        }
+        // Un code de neuf chiffres tapé derrière Alt+[ : seul ESC est ignoré.
+        let plages = jouer(&[
+            ("o", "Code : "),
+            ("i", "\x1b[123456789~"),
+            ("i", "\r"),
+            ("o", "\r\n"),
+        ]);
+        assert_eq!(plages, vec![plage(0, 1, 12, OrigineSecret::NoEcho)]);
+    }
+
+    /// Un script qui met son invite entre guillemets (`'Password:' `) : les
+    /// guillemets de fin sont tolérés derrière les deux-points, et la saisie
+    /// est marquée par l'invite, même revue en écho.
+    #[test]
+    fn une_invite_entre_guillemets_est_reconnue() {
+        for invite in ["'Password:' ", "\"Mot de passe :\" "] {
+            let mut d = DetecteurSecrets::new();
+            d.sortie(invite);
+            taper_avec_echo(&mut d, 0, "ab");
+            assert_eq!(
+                d.entree(2, "\r"),
+                vec![plage(0, 0, 2, OrigineSecret::Prompt)],
+                "{invite:?}"
+            );
+        }
+    }
 }
