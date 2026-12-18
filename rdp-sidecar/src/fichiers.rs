@@ -3303,7 +3303,9 @@ mod tests_bornes_reception {
     /// partages ; ici un dossier, que nul système ne lie, seul cas
     /// reproductible partout), la promotion se replie sur le renommage, mais
     /// jamais par-dessus un nom pris : ce qui occupe la cible est gardé, et
-    /// le travail prend un nom dérivé.
+    /// le travail prend un nom dérivé. Sous Linux, lier vers un nom pris rend
+    /// « existe déjà » avant le refus du lien : la cible prise y est gardée
+    /// par ce premier verdict, et le repli n'est exercé que sur la cible libre.
     #[cfg(unix)]
     #[test]
     fn sans_lien_physique_la_promotion_renomme_sans_rien_ecraser() {

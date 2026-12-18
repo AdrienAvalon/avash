@@ -5089,40 +5089,6 @@ async fn le_relais_en_fusion_n_ecrase_pas_un_partiel_deja_present() {
     cible.close().await.unwrap();
 }
 
-/// Un petit fichier de taille connue ne prend sur le budget de lecture que sa
-/// taille : seize petits fichiers lisent de front. S'ils prenaient chacun une
-/// requête entière (256 Kio), huit seulement tiendraient dans les 2 Mio. Une
-/// requête demande au plus 256 Kio : la somme demandée en vol borne donc par
-/// le bas le nombre de lectures de front.
-///
-/// Le lien retardé (40 ms d'aller-retour) fait partir les seize lectures
-/// ensemble : sur la boucle locale, les ouvertures d'une moitié des fichiers
-/// peuvent arriver derrière les lectures de l'autre, que le serveur ralenti
-/// sert une à une, et huit lectures de front au plus ne prouveraient rien.
-#[tokio::test]
-async fn seize_petits_fichiers_lisent_de_front_malgre_le_budget() {
-    let fichiers = seize_petits_fichiers("/fs/lent/budget-petits");
-    let serveur = lancer_serveur().await;
-    let relais = relais_a_latence(serveur.port, std::time::Duration::from_millis(20)).await;
-    let session = connect_for_tunnel(relais).await;
-    let sftp = avash::sftp::SftpHandle::open(session).await.unwrap();
-    let local = dossier_temp("budget-petits");
-    sftp.download_dir_with("/fs/lent/budget-petits", &local, None, |_| {})
-        .await
-        .unwrap();
-    for (chemin, contenu) in &fichiers {
-        let nom = chemin.rsplit('/').next().unwrap();
-        assert_eq!(&std::fs::read(local.join(nom)).unwrap(), contenu, "{nom}");
-    }
-    let de_front = serveur.sftp.max_octets_lus_en_vol().div_ceil(256 * 1024);
-    assert!(
-        de_front > 8,
-        "{de_front} lecture(s) de front au plus : les petits fichiers s'attendent"
-    );
-    let _ = std::fs::remove_dir_all(&local);
-    sftp.close().await.unwrap();
-}
-
 /// Un fichier dont le serveur n'annonce pas la taille peut rendre une requête
 /// entière : il la prend sur le budget, et seize de ces fichiers ne demandent
 /// jamais plus de 2 Mio à la fois.

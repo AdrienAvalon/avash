@@ -1896,8 +1896,13 @@ pub async fn spawn_test_sshd_inondation() -> (u16, EtatInondation) {
 pub fn virtual_home() -> std::path::PathBuf {
     static FOYER: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
         let home = std::env::temp_dir().join(format!("avash-it-home-{}", std::process::id()));
-        // Absent la plupart du temps : seul un reste d'un autre passage gêne.
-        let _ = std::fs::remove_dir_all(&home);
+        // Absent la plupart du temps : seul un reste d'un autre passage gêne,
+        // et un reste qui ne s'enlève pas doit se dire plutôt que resservir.
+        match std::fs::remove_dir_all(&home) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("foyer de test {} non vidé : {e}", home.display()),
+        }
         std::fs::create_dir_all(&home).unwrap();
         home
     });

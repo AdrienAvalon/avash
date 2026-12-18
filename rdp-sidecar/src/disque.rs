@@ -3925,6 +3925,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Sous Unix seulement, comme les tests qui s'en servent.
+    #[cfg(unix)]
     fn attributs_pousses(file_attributes: FileAttributes) -> FileInformationClass {
         FileInformationClass::Basic(FileBasicInformation {
             creation_time: 0,
@@ -4155,9 +4157,14 @@ mod tests {
         let chemin = d.join("f");
         std::fs::write(&chemin, b"x").unwrap();
         let lu = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
-        // Modification posée dans le futur : macOS ramène la date de création
-        // à une date de modification plus ancienne qu'elle.
-        let ecrit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000);
+        // Modification posée un jour après maintenant : macOS ramène la date
+        // de création à une date de modification plus ancienne qu'elle.
+        let demain = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 86_400;
+        let ecrit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(demain);
         std::fs::File::options()
             .write(true)
             .open(&chemin)
@@ -4169,7 +4176,7 @@ mod tests {
             )
             .unwrap();
         let m = Metadata::from_just_metadata(std::fs::metadata(&chemin).unwrap());
-        let ecrit_windows = 136_444_736_000_000_000;
+        let ecrit_windows = 116_444_736_000_000_000 + i64::try_from(demain).unwrap() * 10_000_000;
         assert_eq!(acces(&m), 131_444_736_000_000_000);
         assert_eq!(modification(&m), ecrit_windows);
         // Le fichier vient d'être créé : sa date de création, quand le système
