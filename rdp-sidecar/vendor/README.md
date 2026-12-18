@@ -777,3 +777,17 @@ rien réserver, une image d'un pixel qui se décode toujours).
 Ces lignes sont celles de l'amont : elles disparaissent avec la montée
 d'`ironrdp-graphics` à 0.10.0 ou plus (voir « Écart avec l'amont »).
 
+## `ironrdp-pdu` : un module RSA nul arrêtait l'échange de licence
+
+Report d'un correctif amont (`ironrdp-pdu` 0.11.0), dans `src/crypto/rsa.rs`.
+Pendant l'échange de licence, `encrypt_with_public_key` élève le secret à la
+puissance de l'exposant, modulo le module lu dans le certificat du serveur,
+sans contrôle : un module nul fait paniquer `num-bigint` et emporte la
+connexion. Un module de moins de 512 bits est désormais refusé par une erreur
+(`MIN_MODULUS_BITS`). 512 bits est la taille de la clé d'un certificat
+propriétaire : aucun serveur conforme n'est en dessous.
+
+Quatre tests ajoutés (`tests_module_hostile`) : le module nul, seul puis
+arrivé dans un certificat propriétaire, un module de 511 bits, et un module de
+512 bits qui chiffre toujours.
+

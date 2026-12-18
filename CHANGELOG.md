@@ -15,6 +15,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   au processus RDP, qui s'arrêtait avec la session. Ces dimensions sont
   désormais refusées avant toute réservation.
 
+- RDP : un certificat de licence au module RSA nul ou trop court est
+  refusé ; un module nul arrêtait la connexion.
+
 ## [0.24.0] - 2026-12-15
 
 ### Modifié
