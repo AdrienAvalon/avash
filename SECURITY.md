@@ -2096,9 +2096,9 @@ Un test lance le processus au filtre le plus bavard contre un serveur NLA,
 vérifie que le serveur a bien reçu le mot de passe, et cherche celui-ci dans
 le fichier sous chacune de ces formes.
 
-Les secrets de l'échange de licence (secret prémaître, clés, licence) et le
-cookie de reconnexion automatique suivent la même règle : les traces n'en
-gardent que la longueur.
+Les secrets de l'échange de licence (secret prémaître, clés, licence) suivent
+la même règle : les traces n'en gardent que la longueur. Le cookie de
+reconnexion automatique n'y paraît pas du tout.
 
 Ces traces ne sont pas anonymes pour autant. Elles **nomment** l'adresse du
 serveur, le compte et le domaine, et décrivent la session : capacités,

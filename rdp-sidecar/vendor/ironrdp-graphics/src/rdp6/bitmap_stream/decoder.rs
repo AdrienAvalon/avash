@@ -345,6 +345,24 @@ mod tests_dimensions_hostiles {
         assert_eq!(decodeur.planes_buffer.capacity(), 0, "ni pour ses plans");
     }
 
+    /// Même refus quand les plans sont annoncés bruts, sans RLE : le corps
+    /// devrait porter l'image entière, il est jugé trop court avant toute
+    /// réservation. C'est l'ordre « plans d'abord, réservation ensuite » qui
+    /// protège ce chemin.
+    #[test]
+    fn une_image_brute_annoncee_immense_est_refusee_sans_allouer() {
+        let mut decodeur = BitmapStreamDecoder::default();
+        let mut sortie = Vec::new();
+        // En-tête : plans bruts, sans alpha (0x20).
+        let flux = [0x20, 0x00];
+
+        let issue = decodeur.decode_bitmap_stream_to_rgb24(&flux, &mut sortie, 65_535, 65_535);
+
+        assert!(issue.is_err(), "des dimensions hostiles doivent être refusées");
+        assert_eq!(sortie.capacity(), 0, "rien n'est réservé pour l'image refusée");
+        assert_eq!(decodeur.planes_buffer.capacity(), 0, "ni pour ses plans");
+    }
+
     /// Le refus ne coûte rien aux images légitimes : un plan d'un pixel,
     /// compressé, se décode toujours.
     #[test]

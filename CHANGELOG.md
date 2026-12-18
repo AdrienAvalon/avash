@@ -20,7 +20,7 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 - Les traces de diagnostic RDP (`AVASH_RDP_TRACE`) ne contiennent plus les
   secrets de l'échange de licence ni le cookie de reconnexion automatique :
-  elles n'en gardent que la longueur.
+  des premiers elles ne gardent que la longueur, le second n'y paraît plus.
 
 ## [0.24.0] - 2026-12-15
 

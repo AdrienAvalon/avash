@@ -921,4 +921,20 @@ mod tests {
         );
         assert!(output.is_empty(), "must reject before touching the output buffer");
     }
+
+    #[test]
+    fn dimensions_at_the_decode_limit_are_not_rejected_by_the_dimension_check() {
+        let mut output = Vec::new();
+
+        // An empty `src` decodes trivially (the main loop never runs, so
+        // there is nothing to be a decode error), which is exactly what
+        // makes this a clean boundary check: reaching `Ok` at all proves
+        // the dimension check let `MAX_DECODE_DIM` itself through, and the
+        // resized-but-untouched output proves it was the real allocation
+        // path, not a short-circuit.
+        let format = decompress_24_bpp(&[], &mut output, MAX_DECODE_DIM, MAX_DECODE_DIM).unwrap();
+
+        assert_eq!(format, RlePixelFormat::Rgb24);
+        assert_eq!(output.len(), Mode24Bpp::COLOR_DEPTH * MAX_DECODE_DIM * MAX_DECODE_DIM);
+    }
 }

@@ -802,8 +802,9 @@ clés de licence et de MAC, aléas, licence, vérificateur de reconnexion
 partaient dans toute trace qui les décrit, celles du connecteur comprises
 (`license_exchange.rs`).
 
-Ces types écrivent désormais leur `Debug` à la main : un champ sensible n'y
-laisse que sa longueur (`<48 bytes withheld>`). Les noms d'utilisateur et de
+Ces types écrivent désormais leur `Debug` à la main : un champ sensible des
+messages de licence n'y laisse que sa longueur (`<48 bytes withheld>`), et le
+cookie de reconnexion n'y figure plus. Les noms d'utilisateur et de
 machine de la demande de licence, la chaîne de certificats, le module et la
 signature du serveur suivent la même règle, comme chez l'amont. Aucun
 encodage ni décodage ne change.
