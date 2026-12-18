@@ -881,3 +881,587 @@ fn les_clients_mariadb_et_les_noms_en_exe_sont_reconnus() {
         format!("curl.exe -u {} https://example.org", paire("bob", MASQUE))
     );
 }
+
+// ---------- Emplacement, horloge et bornes ----------
+
+/// Le journal en clair se cherche (et se purge) à un seul endroit : un
+/// répertoire absent ou vide de nom ferait croire qu'il n'y a rien à effacer.
+#[test]
+fn le_repertoire_du_journal_est_journal_commandes_sous_avash() {
+    let r = repertoire().expect("le poste de test a un répertoire de configuration");
+    assert!(
+        r.ends_with(Path::new("avash").join("journal-commandes")),
+        "{}",
+        r.display()
+    );
+}
+
+/// L'heure notée est celle du système : une horloge figée rangerait toutes
+/// les commandes au 1er janvier 1970, que la purge effacerait aussitôt.
+#[test]
+fn l_horloge_du_journal_est_celle_du_systeme() {
+    let horloge = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let avant = horloge();
+    let lue = maintenant();
+    assert!((avant..=horloge()).contains(&lue), "{lue}");
+}
+
+/// Un fichier dont le nom ressemble à une date sans en être une (séparateur
+/// faux, chiffre de trop) n'appartient pas au journal : la purge n'y touche
+/// pas.
+#[test]
+fn un_nom_qui_ressemble_a_une_date_n_est_ni_lu_ni_purge() {
+    let d = bac();
+    let faux = ["2030-03-100.jsonl", "2030x03-10.jsonl", "2030-03x10.jsonl"];
+    for nom in faux {
+        assert_eq!(jour_du_nom(nom), None, "{nom}");
+        std::fs::write(d.path().join(nom), "à moi\n").unwrap();
+    }
+    // 2040-01-01 : un vrai fichier de 2030 serait effacé depuis longtemps.
+    let effaces = purger_dans(d.path(), RETENTION_MIN_JOURS, 2_208_988_800).unwrap();
+    assert_eq!(effaces, 0);
+    for nom in faux {
+        assert!(d.path().join(nom).exists(), "{nom}");
+    }
+}
+
+/// Une commande qui fait juste la longueur permise est notée entière, sans
+/// points de suspension : ils diraient qu'il en manque un bout.
+#[test]
+fn une_commande_a_la_longueur_limite_n_est_pas_tronquee() {
+    let juste = "x".repeat(COMMANDE_MAX);
+    assert_eq!(preparer(&juste).as_deref(), Some(juste.as_str()));
+}
+
+/// La fenêtre propose d'effacer l'ancien journal en clair seulement s'il en
+/// reste un fichier : ni un répertoire vide, ni un fichier posé à la main,
+/// ni un répertoire absent ne comptent.
+#[test]
+fn le_journal_existe_des_qu_un_fichier_du_jour_est_la() {
+    let d = bac();
+    assert!(!existe_dans(d.path()));
+    assert!(!existe_dans(&d.path().join("absent")));
+    std::fs::write(d.path().join("notes.txt"), "à moi").unwrap();
+    assert!(!existe_dans(d.path()));
+    noter_dans(d.path(), 1_899_352_800, 1, "h", "a@h:22", "ls").unwrap();
+    assert!(existe_dans(d.path()));
+}
+
+/// L'export porte le fuseau de l'utilisateur : UTC s'écrit `+00:00`, un
+/// décalage de plus d'une heure n'est pas raboté, et seul un décalage
+/// impossible (au-delà de quatorze heures) est ramené à la borne.
+#[test]
+fn l_export_garde_le_fuseau_jusqu_a_quatorze_heures() {
+    // 1_899_352_800 = 2030-03-10 06:00:00 UTC.
+    let entrees = [Entree {
+        t: 1_899_352_800,
+        s: 1,
+        session: "web".into(),
+        cible: "a@w:22".into(),
+        commande: "ls".into(),
+        code: None,
+        cwd: None,
+    }];
+    let cas = [
+        (0, "2030-03-10 06:00:00+00:00"),
+        (120, "2030-03-10 08:00:00+02:00"),
+        (840, "2030-03-10 20:00:00+14:00"),
+        (900, "2030-03-10 20:00:00+14:00"),
+        (-900, "2030-03-09 16:00:00-14:00"),
+    ];
+    for (decalage, debut) in cas {
+        assert_eq!(
+            en_texte(&entrees, decalage),
+            format!("{debut}  web (a@w:22)  ls\n"),
+            "{decalage}"
+        );
+    }
+}
+
+// ---------- Options, affectations et en-têtes : formes limites ----------
+
+/// Une option au nom de secret qui ne prend pas le secret en argument
+/// (`--password-stdin`, `--password-file`, `--ask-vault-pass`,
+/// `--no-password`) ne fait pas masquer le mot qui la suit : l'hôte, le
+/// fichier ou la base resteraient illisibles dans le journal.
+#[test]
+fn une_option_sans_valeur_secrete_ne_masque_pas_le_mot_suivant() {
+    for c in [
+        "docker login --password-stdin registre.example.org",
+        "restic --password-file /etc/restic/cle snapshots",
+        "ansible-playbook --ask-vault-pass site.yml",
+        "psql --no-password base",
+    ] {
+        assert_eq!(masquer_secrets(c), c, "{c}");
+    }
+}
+
+/// `mysql --password -h db` demande le mot de passe à l'invite : l'option qui
+/// suit n'est pas la valeur, elle reste lisible.
+#[test]
+fn une_option_qui_suit_une_option_de_secret_n_est_pas_sa_valeur() {
+    for c in [
+        "mysql --password -h db.example.org base",
+        "mysql --password --host=db.example.org -uroot base",
+    ] {
+        assert_eq!(masquer_secrets(c), c, "{c}");
+    }
+}
+
+/// Une valeur vide n'est pas un secret : une affectation ou une option de mot
+/// de passe suivies d'une espace restent telles quelles, sans masque qui
+/// ferait croire à un mot de passe noté.
+#[test]
+fn une_affectation_vide_n_est_pas_masquee() {
+    // Littéraux coupés : d'un seul tenant, les analyseurs de secrets du dépôt
+    // prennent le mot qui suit le signe égal pour un mot de passe.
+    for c in [
+        concat!("PGPASSWORD", "= psql -h db"),
+        concat!("mysql --password", "= base"),
+    ] {
+        assert_eq!(masquer_secrets(c), c, "{c}");
+    }
+}
+
+/// Une affectation secrète qui suit une chaîne fermée dans le même mot
+/// (`--set 'a=b c',x.password='…'`) part entière, espaces compris : la
+/// chaîne fermée ne doit pas faire lire la valeur comme l'intérieur d'une
+/// chaîne, coupée au premier guillemet.
+#[test]
+fn une_affectation_secrete_apres_une_chaine_fermee_part_entiere() {
+    assert_eq!(
+        masquer_secrets(&avec(
+            "helm upgrade app chart --set 'nom=mon app',auth.password='{F} {F}'"
+        )),
+        "helm upgrade app chart --set 'nom=mon app',auth.password='••••'"
+    );
+}
+
+/// `PWD` est le répertoire courant, pas un mot de passe, même entre
+/// guillemets : le nom se lit sans le guillemet qui le précède.
+#[test]
+fn le_repertoire_courant_entre_guillemets_reste_lisible() {
+    let c = "docker run -e \"PWD=/srv/app\" image";
+    assert_eq!(masquer_secrets(c), c);
+}
+
+/// Une option longue au nom de secret dont le nom porte un caractère hors
+/// des noms de variable (`--api-key[prod]=…`) : la valeur part, et rien que
+/// la valeur.
+#[test]
+fn une_option_longue_au_nom_inhabituel_perd_sa_valeur_et_rien_d_autre() {
+    assert_eq!(
+        masquer_secrets(&avec("outil --api-key[prod]={F} sync")),
+        "outil --api-key[prod]=•••• sync"
+    );
+}
+
+/// `--user` n'est un `utilisateur:motdepasse` que pour `curl` : ailleurs
+/// (`docker run --user 1000:1000`, `systemctl --user restart`), ni la valeur
+/// ni le mot suivant ne sont masqués.
+#[test]
+fn l_option_user_n_est_un_secret_que_pour_curl() {
+    for c in [
+        "docker run --user=1000:1000 image",
+        "docker run --user 1000:1000 image",
+        "systemctl --user restart pipewire",
+    ] {
+        assert_eq!(masquer_secrets(c), c, "{c}");
+    }
+}
+
+/// `curl --user="utilisateur:motdepasse"` : le mot de passe part, le
+/// guillemet fermant reste à sa place.
+#[test]
+fn l_option_user_de_curl_garde_son_guillemet_fermant() {
+    assert_eq!(
+        masquer_secrets(&format!(
+            "curl --user=\"{}\" https://example.org",
+            paire("ada", FAUX)
+        )),
+        format!(
+            "curl --user=\"{}\" https://example.org",
+            paire("ada", MASQUE)
+        )
+    );
+}
+
+/// Une URL `utilisateur:@hôte` n'a pas de mot de passe : rien à masquer.
+#[test]
+fn une_url_au_mot_de_passe_vide_reste_telle_quelle() {
+    let c = "git clone https://ada:@forge.example.org/depot.git";
+    assert_eq!(masquer_secrets(c), c);
+}
+
+/// L'en-tête à la manière de `HTTPie` (`Authorization:"Bearer …"`, le nom en
+/// tête de mot) part jusqu'au bout du mot, guillemet fermant compris.
+#[test]
+fn un_entete_en_tete_de_mot_est_masque_jusqu_au_bout() {
+    assert_eq!(
+        masquer_secrets(&avec(
+            "http GET https://api.example.org/v1 Authorization:\"Bearer {F}\""
+        )),
+        "http GET https://api.example.org/v1 Authorization:••••"
+    );
+}
+
+/// Seul un schéma connu (`Bearer`, `Basic`…) reste lisible devant la valeur
+/// d'un en-tête : le premier témoin d'un `Cookie:` n'en est pas un, il part
+/// avec le reste.
+#[test]
+fn le_premier_mot_d_un_entete_ne_reste_que_s_il_est_un_schema() {
+    assert_eq!(
+        masquer_secrets(&avec(
+            "curl -H 'Cookie: session={F}; theme=sombre' https://example.org"
+        )),
+        "curl -H 'Cookie: ••••' https://example.org"
+    );
+}
+
+/// `COMMAND=/usr/bin/mysql` n'annonce un programme qu'en tête de segment et
+/// derrière un vrai nom de variable : `-e DATADIR=/var/lib/mysql` ou une clé à
+/// points ne font pas de `-p3306` un mot de passe MySQL.
+#[test]
+fn un_chemin_affecte_ailleurs_qu_en_tete_n_est_pas_un_programme() {
+    for c in [
+        "docker run -e DATADIR=/var/lib/mysql -p3306:3306 image",
+        "datadir.defaut=/var/lib/mysql -p3306",
+    ] {
+        assert_eq!(masquer_secrets(c), c, "{c}");
+    }
+    // Le nom de variable peut porter un tiret bas.
+    assert_eq!(
+        masquer_secrets(&avec("SUDO_COMMAND=/usr/bin/mysql -p{F}")),
+        "SUDO_COMMAND=/usr/bin/mysql -p••••"
+    );
+}
+
+/// Le mot de passe de `htpasswd -b` peut commencer par un tiret : une fois le
+/// fichier et l'utilisateur passés, un mot en `-…` est un argument, pas une
+/// option.
+#[test]
+fn le_mot_de_passe_de_htpasswd_peut_commencer_par_un_tiret() {
+    assert_eq!(
+        masquer_secrets(&avec("htpasswd -b /etc/.htpasswd bob -{F}")),
+        "htpasswd -b /etc/.htpasswd bob ••••"
+    );
+}
+
+// ---------- Guillemets, barres obliques inverses et opérateurs ----------
+
+/// Entre apostrophes, la barre oblique inverse n'échappe rien : `'C:\temp\'`
+/// est une chaîne fermée, et la commande qui suit est lue.
+#[test]
+fn une_barre_oblique_inverse_ne_garde_pas_une_apostrophe_ouverte() {
+    assert_eq!(
+        masquer_secrets(&avec(r"echo 'C:\temp\' && mysql -p{F} base")),
+        r"echo 'C:\temp\' && mysql -p•••• base"
+    );
+}
+
+/// Entre guillemets doubles, `\"` ne ferme pas la chaîne : `"C:\temp\"` reste
+/// ouverte, son guillemet est orphelin et la commande qui suit est lue quand
+/// même.
+#[test]
+fn un_guillemet_echappe_ne_ferme_pas_la_chaine_orpheline() {
+    assert_eq!(
+        masquer_secrets(&avec(r#"echo "C:\temp\" && mysql -p{F}"#)),
+        r#"echo "C:\temp\" && mysql -p••••"#
+    );
+}
+
+/// Les opérateurs à trois caractères (`&>>`, `<<<`) et à deux (`<<`, `&>`)
+/// sont un seul mot de redirection : coupés, leur cible deviendrait un
+/// argument de `htpasswd` (masqué à tort) ou leur `&` une fin de commande (le
+/// mot de passe resterait en clair).
+#[test]
+fn les_redirections_longues_ne_sont_pas_coupees() {
+    let cas = [
+        (
+            "htpasswd -b f bob {F} &>> journal",
+            "htpasswd -b f bob •••• &>> journal",
+        ),
+        (
+            "htpasswd -b f bob {F} <<< oui",
+            "htpasswd -b f bob •••• <<< oui",
+        ),
+        (
+            "htpasswd -b f bob {F} << FIN",
+            "htpasswd -b f bob •••• << FIN",
+        ),
+        (
+            "htpasswd &> /dev/null -b f bob {F}",
+            "htpasswd &> /dev/null -b f bob ••••",
+        ),
+    ];
+    for (commande, attendu) in cas {
+        assert_eq!(masquer_secrets(&avec(commande)), attendu, "{commande}");
+    }
+}
+
+/// Une duplication de descripteur (`2>&1`, `>&2`) n'est pas une fin de
+/// commande et ne déborde pas sur la suite : le programme vu avant elle vaut
+/// toujours après, et la commande suivante est lue.
+#[test]
+fn une_duplication_de_descripteur_ne_coupe_pas_la_commande() {
+    let cas = [
+        ("mysql 2>&1 -p{F} base", "mysql 2>&1 -p•••• base"),
+        (
+            "echo erreur >&2; mysql -p{F} base",
+            "echo erreur >&2; mysql -p•••• base",
+        ),
+        ("htpasswd 2>&1 -b f bob {F}", "htpasswd 2>&1 -b f bob ••••"),
+    ];
+    for (commande, attendu) in cas {
+        assert_eq!(masquer_secrets(&avec(commande)), attendu, "{commande}");
+    }
+}
+
+/// `>& fichier` attend sa cible au mot suivant : ce n'est pas un argument de
+/// `htpasswd`, il reste lisible.
+#[test]
+fn la_cible_d_une_redirection_nue_n_est_pas_un_argument() {
+    assert_eq!(
+        masquer_secrets(&avec("htpasswd -b f bob {F} >& journal")),
+        "htpasswd -b f bob •••• >& journal"
+    );
+}
+
+fn mots_du_shell(commande: &str) -> Vec<&str> {
+    mots(commande, Lecture::Shell)
+        .into_iter()
+        .map(|(d, f)| &commande[d..f])
+        .collect()
+}
+
+/// Une duplication de descripteur est complète en un mot, son numéro ou son
+/// `-` compris : le numéro n'est pas un mot de la commande.
+#[test]
+fn une_duplication_de_descripteur_tient_en_un_mot() {
+    assert_eq!(
+        mots_du_shell("make 2>&1 | tee journal"),
+        ["make", "2>&1", "|", "tee", "journal"]
+    );
+    assert_eq!(
+        mots_du_shell("exec 3>&- 2>>erreurs"),
+        ["exec", "3>&-", "2>>", "erreurs"]
+    );
+}
+
+// ---------- Chaînes exécutées : valeur pour le shell et profondeur ----------
+
+/// Une chaîne entre apostrophes passée à un lanceur se masque en place même
+/// si elle porte une barre oblique inverse : le reste de la commande distante
+/// reste lisible.
+#[test]
+fn une_chaine_entre_apostrophes_se_masque_en_place_malgre_une_barre_inverse() {
+    assert_eq!(
+        masquer_secrets(&avec(
+            r"ssh web-1 'grep -c \.php acces.log && mysql -p{F} base'"
+        )),
+        r"ssh web-1 'grep -c \.php acces.log && mysql -p•••• base'"
+    );
+}
+
+/// La commande distante se lit comme le shell la recompose : barre oblique
+/// inverse hors guillemets (`my\sql`), variable collée à une chaîne
+/// (`$HOME"/bin/mysql …"`), chemin Windows entre guillemets doubles (ses `\`
+/// restent), `$'…'` avec `\n` et suivi d'une autre chaîne. Lue autrement, le
+/// programme n'est plus reconnu et son mot de passe passe en clair.
+#[test]
+fn la_commande_distante_est_lue_comme_le_shell_la_recompose() {
+    let cas = [
+        (r"ssh web-1 my\sql -p{F}", "ssh web-1 ••••"),
+        (r#"ssh web-1 $HOME"/bin/mysql -p{F}""#, "ssh web-1 ••••"),
+        (
+            r#"ssh win-1 "C:\mysql\bin\mysql.exe -p{F} base""#,
+            "ssh win-1 \"••••\"",
+        ),
+        (r"bash -c $'cd /srv\nmysql -p{F} base'", "bash -c ••••"),
+        (r#"bash -c $'cd /srv\n'"mysql -p{F}""#, "bash -c ••••"),
+    ];
+    for (commande, attendu) in cas {
+        assert_eq!(masquer_secrets(&avec(commande)), attendu, "{commande}");
+    }
+}
+
+/// `commande` passée `niveaux` fois à `sh -c "…"`, guillemets échappés.
+fn emboiter(commande: &str, niveaux: usize) -> String {
+    let mut c = commande.to_owned();
+    for _ in 0..niveaux {
+        c = format!("sh -c \"{}\"", c.replace('\\', "\\\\").replace('"', "\\\""));
+    }
+    c
+}
+
+/// Au-delà de la profondeur admise, une chaîne imbriquée est masquée entière
+/// même sans secret reconnu (fermé par défaut) ; en deçà, une commande sans
+/// secret reste lisible. Chaque niveau compte, que la chaîne se lise en place
+/// ou par sa valeur pour le shell.
+#[test]
+fn une_chaine_imbriquee_trop_profond_est_masquee_entiere() {
+    let lisible = emboiter("uptime", PROFONDEUR_MAX);
+    assert_eq!(masquer_secrets(&lisible), lisible);
+    assert_eq!(
+        masquer_secrets(&emboiter("uptime", PROFONDEUR_MAX + 1)),
+        "sh -c \"••••\""
+    );
+    // Le dernier niveau est une chaîne simple, lue en place.
+    let lisible = emboiter("ssh web-1 'uptime'", PROFONDEUR_MAX - 1);
+    assert_eq!(masquer_secrets(&lisible), lisible);
+    assert_eq!(
+        masquer_secrets(&emboiter("ssh web-1 'uptime'", PROFONDEUR_MAX)),
+        "sh -c \"••••\""
+    );
+}
+
+/// La même borne vaut pour les rebonds de `ssh` sans guillemets, dont chaque
+/// shell distant relit les barres obliques inverses : au cinquième rebond,
+/// toute la commande distante part.
+#[test]
+fn des_rebonds_ssh_trop_profonds_sont_masques_entiers() {
+    let rebonds = |n: usize| {
+        let sauts: Vec<String> = (1..=n).map(|k| format!("ssh h{k}")).collect();
+        format!("{} echo a{}b", sauts.join(" "), "\\".repeat(1 << (n - 1)))
+    };
+    let lisible = rebonds(PROFONDEUR_MAX);
+    assert_eq!(masquer_secrets(&lisible), lisible);
+    assert_eq!(masquer_secrets(&rebonds(PROFONDEUR_MAX + 1)), "ssh h1 ••••");
+}
+
+/// `ssh` en dernier mot, ou suivi de ses seules options, n'a pas de commande
+/// distante : la ligne se lit sans faute.
+#[test]
+fn ssh_sans_hote_ni_commande_distante_se_lit_sans_faute() {
+    for c in ["which ssh", "ssh -V", "ssh -p 2222"] {
+        assert_eq!(masquer_secrets(c), c, "{c}");
+    }
+}
+
+/// Un tiret seul n'est pas une option de `ssh` : il tient la place de l'hôte,
+/// et ce qui suit est la commande distante, masquée si elle cache un secret.
+#[test]
+fn un_tiret_seul_n_est_pas_une_option_de_ssh() {
+    assert_eq!(
+        masquer_secrets(&avec("ssh - \"my\"'sql' -p{F}")),
+        "ssh - ••••"
+    );
+}
+
+/// Deux secrets sans rapport sur la même ligne gardent chacun leur masque :
+/// le masque de la commande distante de `ssh` n'avale pas ce qui le précède.
+#[test]
+fn deux_masques_disjoints_ne_fusionnent_pas() {
+    assert_eq!(
+        masquer_secrets(&avec("mysql -p{F} base && ssh web-1 \"my\"'sql' -p{F}")),
+        "mysql -p•••• base && ssh web-1 ••••"
+    );
+}
+
+/// Deux plages qui se touchent sans se chevaucher restent deux masques : la
+/// fusion ne vaut que pour un vrai chevauchement.
+#[test]
+fn deux_plages_qui_se_touchent_restent_distinctes() {
+    let a: Plage = (0, 4, "a".to_owned());
+    let b: Plage = (4, 8, "b".to_owned());
+    assert_eq!(
+        union_des_plages(vec![a.clone()], vec![b.clone()]),
+        [a.clone(), b]
+    );
+    // Un chevauchement devient un seul masque qui couvre les deux.
+    assert_eq!(
+        union_des_plages(vec![a], vec![(3, 8, "b".to_owned())]),
+        [(0, 8, MASQUE.to_owned())]
+    );
+}
+
+// ---------- Chaîne laissée ouverte en fin de ligne ----------
+
+/// Le guillemet qu'un mot laisse ouvert, lu comme le shell : guillemets
+/// simples et doubles, `$'…'` (dont l'ouverture est le `$` et la fermeture
+/// une apostrophe), échappements. Les documents s'en servent pour masquer la
+/// suite d'une commande coupée par le terminal : un guillemet mal compté
+/// laisse la ligne suivante en clair, ou la masque à tort.
+#[test]
+fn le_guillemet_qu_un_mot_laisse_ouvert_suit_les_regles_du_shell() {
+    let cas: [(&str, Option<(char, usize)>); 9] = [
+        ("\"mysql", Some(('"', 0))),
+        ("mysql' -p", Some(('\'', 5))),
+        (r"$'echo l\'hôte", Some(('\'', 0))),
+        ("'ok'", None),
+        (r#""il dit \"oui""#, None),
+        (r"l\'hôte", None),
+        (r"$'l\'hôte'", None),
+        ("$'a b'", None),
+        ("$HOME/bin", None),
+    ];
+    for (mot, attendu) in cas {
+        assert_eq!(guillemet_laisse_ouvert(mot), attendu, "{mot}");
+    }
+}
+
+/// La chaîne qu'une ligne laisse ouverte, avec sa place dans la ligne, le
+/// lanceur qui la précède et la lecture qui la voit : c'est ce qui décide,
+/// dans un document, si la ligne suivante est la suite d'un secret.
+#[test]
+fn la_chaine_laissee_ouverte_est_situee_dans_la_ligne() {
+    let ouvert = |guillemet, position, lanceur, en_prose| {
+        Some(GuillemetOuvert {
+            guillemet,
+            position,
+            lanceur,
+            en_prose,
+        })
+    };
+    // Une chaîne passée à un lanceur, coupée par le terminal.
+    let ligne = avec("can't stop: ssh web-1 'mysql -p{F}");
+    assert_eq!(
+        guillemet_ouvert(&ligne),
+        ouvert('\'', ligne.rfind('\'').unwrap(), true, true)
+    );
+    // Le guillemet s'ouvre en milieu de mot.
+    let ligne = avec("echo fin; ssh web-1 mysql' -p{F}");
+    assert_eq!(
+        guillemet_ouvert(&ligne),
+        ouvert('\'', ligne.rfind('\'').unwrap(), true, true)
+    );
+    // Un guillemet échappé ne ferme pas la chaîne.
+    assert_eq!(
+        guillemet_ouvert(r#"echo "il dit \"oui"#),
+        ouvert('"', 5, false, true)
+    );
+    // Une apostrophe entre deux lettres n'ouvre rien en prose : seul le
+    // shell la voit ouverte.
+    assert_eq!(
+        guillemet_ouvert("can't stop"),
+        ouvert('\'', 3, false, false)
+    );
+    // `$'…'` : l'apostrophe échappée ne le ferme pas, et c'est une
+    // apostrophe qui le fermera.
+    assert_eq!(
+        guillemet_ouvert(r"bash -c $'echo l\'hôte"),
+        ouvert('\'', 8, true, false)
+    );
+    // Rien d'ouvert.
+    for ligne in ["l'hôte n'a pas répondu", "echo 'ok' \"fin\"", "ls -la"] {
+        assert_eq!(guillemet_ouvert(ligne), None, "{ligne}");
+    }
+}
+
+/// En prose, une apostrophe entre deux lettres n'ouvre pas de chaîne, sauf
+/// dans une option ou une affectation ; le mot qui en décide est celui de
+/// l'apostrophe, pas ceux d'avant.
+#[test]
+fn en_prose_le_mot_de_l_apostrophe_decide_seul() {
+    assert_eq!(ouverte_en_prose("PORT=22 can't connect"), None);
+    assert_eq!(ouverte_en_prose("erreur - can't connect"), None);
+    assert_eq!(
+        ouverte_en_prose("+ mysql -pmot'depasse base"),
+        Some(('\'', 13))
+    );
+}
