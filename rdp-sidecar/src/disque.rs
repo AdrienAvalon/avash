@@ -1804,7 +1804,7 @@ mod tests {
 
     /// Ouvre avec un `DesiredAccess` précis (le helper `ouvrir` ne connaît que
     /// lecture / lecture-écriture) ; rend (statut, `file_id`, information).
-    /// Seul le test `#[cfg(unix)]` des droits POSIX s'en sert.
+    /// Seuls les tests `#[cfg(unix)]` des droits POSIX s'en servent.
     #[cfg(unix)]
     fn ouvrir_acces(
         l: &mut Lecteur,
@@ -3024,5 +3024,1215 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un gestionnaire sans fil derrière lui, avec `requetes` requêtes et
+    /// `octets` octets d'écriture déjà en attente : les bornes de la file se
+    /// jugent ainsi à l'unité près, sans dépendre de la vitesse du disque.
+    fn gestionnaire_charge(
+        requetes: usize,
+        octets: usize,
+    ) -> (
+        DisqueBackend,
+        std::sync::mpsc::Receiver<ServerDriveIoRequest>,
+    ) {
+        use std::sync::atomic::Ordering;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let attente = std::sync::Arc::new(EnAttente::default());
+        attente.requetes.store(requetes, Ordering::Release);
+        attente.octets.store(octets, Ordering::Release);
+        (DisqueBackend { tx, attente }, rx)
+    }
+
+    fn demande_ecriture(octets: usize) -> ServerDriveIoRequest {
+        ServerDriveIoRequest::DeviceWriteRequest(DeviceWriteRequest {
+            device_io_request: io(1, 4, MajorFunction::Write),
+            offset: 0,
+            write_data: vec![0u8; octets],
+        })
+    }
+
+    /// La file des requêtes accepte tout jusqu'à ses bornes, et rien au-delà :
+    /// trop basse, une copie ordinaire fermerait la session ; trop haute, un
+    /// serveur hostile ferait enfler la mémoire. Une requête refusée n'est ni
+    /// comptée ni confiée au fil.
+    #[test]
+    fn la_file_des_requetes_tient_jusqu_a_sa_borne_et_pas_au_dela() {
+        use std::sync::atomic::Ordering;
+        // Une écriture ordinaire sur une file vide passe, et elle est comptée.
+        let (mut g, rx) = gestionnaire_charge(0, 0);
+        assert!(g.handle_drive_io_request(demande_ecriture(1 << 20)).is_ok());
+        assert_eq!(g.attente.requetes.load(Ordering::Acquire), 1);
+        assert_eq!(g.attente.octets.load(Ordering::Acquire), 1 << 20);
+        assert_eq!(rx.try_iter().count(), 1, "la requête est confiée au fil");
+
+        // Octets : pile à la borne c'est accepté, un octet de plus est refusé.
+        let (mut g, rx) = gestionnaire_charge(0, OCTETS_EN_ATTENTE_MAX.saturating_sub(10));
+        assert!(
+            g.handle_drive_io_request(demande_ecriture(10)).is_ok(),
+            "une écriture qui atteint la borne sans la dépasser"
+        );
+        assert_eq!(
+            g.attente.octets.load(Ordering::Acquire),
+            OCTETS_EN_ATTENTE_MAX
+        );
+        assert!(
+            g.handle_drive_io_request(demande_ecriture(1)).is_err(),
+            "un octet au-delà de la borne"
+        );
+        assert_eq!(
+            g.attente.octets.load(Ordering::Acquire),
+            OCTETS_EN_ATTENTE_MAX,
+            "une requête refusée n'est pas comptée"
+        );
+        assert_eq!(g.attente.requetes.load(Ordering::Acquire), 1);
+        assert_eq!(rx.try_iter().count(), 1, "seule la requête acceptée part");
+
+        // Requêtes : la dernière place est donnée, la suivante refusée.
+        let (mut g, rx) = gestionnaire_charge(REQUETES_EN_ATTENTE_MAX - 1, 0);
+        assert!(g.handle_drive_io_request(demande_ecriture(0)).is_ok());
+        assert!(g.handle_drive_io_request(demande_ecriture(0)).is_err());
+        assert_eq!(
+            g.attente.requetes.load(Ordering::Acquire),
+            REQUETES_EN_ATTENTE_MAX
+        );
+        assert_eq!(rx.try_iter().count(), 1);
+    }
+
+    /// Le journal dit vrai sur le sort du lecteur : « accepté » seulement si
+    /// le serveur l'a accepté. C'est la seule trace qu'a l'utilisateur quand
+    /// le lecteur n'apparaît pas sur le bureau distant. Le message part sur
+    /// l'erreur standard : le test se relance lui-même pour la lire.
+    #[test]
+    fn le_journal_dit_si_le_serveur_a_accepte_le_lecteur() {
+        const CAS: &str = "AVASH_ESSAI_ANNONCE_DU_LECTEUR";
+        if let Ok(cas) = std::env::var(CAS) {
+            let (mut g, _rx) = gestionnaire_charge(0, 0);
+            let result_code = if cas == "accepte" {
+                NtStatus::SUCCESS
+            } else {
+                NtStatus::ACCESS_DENIED
+            };
+            g.handle_server_device_announce_response(ServerDeviceAnnounceResponse {
+                device_id: LECTEUR_ID,
+                result_code,
+            })
+            .unwrap();
+            return;
+        }
+        // Le nom du test pour libtest : le chemin du module sans le crate.
+        let nom = format!(
+            "{}::le_journal_dit_si_le_serveur_a_accepte_le_lecteur",
+            module_path!().split_once("::").unwrap().1
+        );
+        for (cas, attendu, exclu) in [
+            ("accepte", "accepté par le serveur", "refusé"),
+            ("refuse", "refusé par le serveur", "accepté"),
+        ] {
+            let sortie = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &nom, "--nocapture", "--test-threads=1"])
+                .env(CAS, cas)
+                .output()
+                .unwrap();
+            let journal = String::from_utf8_lossy(&sortie.stderr);
+            assert!(sortie.status.success(), "{cas} : {journal}");
+            assert!(
+                journal.contains(attendu) && !journal.contains(exclu),
+                "{cas} : {journal}"
+            );
+        }
+    }
+
+    /// Un parent qui n'est pas un dossier, ou qui n'existe pas, donne « chemin
+    /// introuvable » : le serveur ne doit ni croire qu'un fichier se traverse
+    /// comme un dossier, ni prendre une absence pour un refus d'accès.
+    #[test]
+    fn un_parent_qui_n_est_pas_un_dossier_donne_chemin_introuvable() {
+        let d = bac("parent-pas-dossier");
+        std::fs::write(d.join("f.txt"), b"x").unwrap();
+        std::fs::create_dir(d.join("sous")).unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let introuvable = NtStatus::from(STATUS_OBJECT_PATH_NOT_FOUND);
+        assert_eq!(l.resoudre("\\f.txt\\x"), Err(introuvable));
+        assert_eq!(l.resoudre("\\absent\\x"), Err(introuvable));
+        assert_eq!(
+            l.resoudre("\\sous\\x"),
+            Ok(Path::new("sous").join("x")),
+            "sous un vrai dossier, le chemin est rendu relatif à la racine"
+        );
+        // Et rien n'est créé sous un fichier pris pour un dossier.
+        let (s, id, _) = ouvrir(
+            &mut l,
+            "\\f.txt\\x",
+            CreateDisposition::FILE_CREATE,
+            false,
+            true,
+        );
+        assert_eq!((s, id), (introuvable, 0));
+        assert_eq!(std::fs::read(d.join("f.txt")).unwrap(), b"x");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `FILE_OPEN_IF` sur un dossier l'ouvre s'il existe et le crée sinon
+    /// (c'est ainsi que l'Explorateur fait « Nouveau dossier »), mais un
+    /// fichier qui porte ce nom n'est jamais rendu comme un dossier, et une
+    /// disposition d'écrasement ne s'applique pas à un dossier.
+    #[test]
+    fn ouvrir_un_dossier_si_besoin_l_ouvre_ou_le_cree() {
+        let d = bac("dossier-si-besoin");
+        std::fs::create_dir(d.join("la")).unwrap();
+        std::fs::write(d.join("fichier"), b"x").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+
+        let (s, id, info) = ouvrir(&mut l, "\\la", CreateDisposition::FILE_OPEN_IF, true, false);
+        assert_eq!(
+            (s, info),
+            (NtStatus::SUCCESS, Information::FILE_OPENED.bits())
+        );
+        assert!(l.ouverts[&id].repertoire);
+
+        let (s, id, info) = ouvrir(
+            &mut l,
+            "\\neuf",
+            CreateDisposition::FILE_OPEN_IF,
+            true,
+            false,
+        );
+        assert_eq!((s, info), (NtStatus::SUCCESS, FILE_CREATED));
+        assert_ne!(id, 0);
+        assert!(d.join("neuf").is_dir(), "le dossier absent est créé");
+
+        let (s, id, _) = ouvrir(
+            &mut l,
+            "\\fichier",
+            CreateDisposition::FILE_OPEN_IF,
+            true,
+            false,
+        );
+        assert_eq!((s, id), (NtStatus::NOT_A_DIRECTORY, 0));
+        assert!(d.join("fichier").is_file());
+
+        let (s, id, _) = ouvrir(
+            &mut l,
+            "\\la",
+            CreateDisposition::FILE_OVERWRITE_IF,
+            true,
+            false,
+        );
+        assert_eq!((s, id), (NtStatus::from(STATUS_FILE_IS_A_DIRECTORY), 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Les dispositions qui écrasent (`FILE_OVERWRITE`, `FILE_OVERWRITE_IF`,
+    /// `FILE_SUPERSEDE`) vident le fichier et disent au serveur ce qui s'est
+    /// passé ; `FILE_OVERWRITE` ne crée jamais ce qui n'existe pas. Sans elles,
+    /// enregistrer par-dessus un fichier du lecteur échouerait.
+    #[test]
+    fn les_dispositions_d_ecrasement_vident_le_fichier_et_le_disent() {
+        let d = bac("ecrasement");
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        // (disposition, information sur un existant, information sur un absent
+        // ou `None` si l'absent doit être refusé).
+        let cas = [
+            (
+                CreateDisposition::FILE_OVERWRITE,
+                Information::FILE_OVERWRITTEN.bits(),
+                None,
+            ),
+            (
+                CreateDisposition::FILE_OVERWRITE_IF,
+                Information::FILE_OVERWRITTEN.bits(),
+                Some(FILE_CREATED),
+            ),
+            (
+                CreateDisposition::FILE_SUPERSEDE,
+                Information::FILE_SUPERSEDED.bits(),
+                Some(Information::FILE_SUPERSEDED.bits()),
+            ),
+        ];
+        for (n, (disposition, sur_existant, sur_absent)) in cas.into_iter().enumerate() {
+            let existant = format!("plein{n}.txt");
+            std::fs::write(d.join(&existant), b"ancien contenu").unwrap();
+            let (s, id, info) = ouvrir(&mut l, &format!("\\{existant}"), disposition, false, true);
+            assert_eq!(
+                (s, info),
+                (NtStatus::SUCCESS, sur_existant),
+                "{disposition:?}"
+            );
+            assert_eq!(
+                std::fs::metadata(d.join(&existant)).unwrap().len(),
+                0,
+                "{disposition:?} vide le fichier"
+            );
+            assert_eq!(ecrire(&mut l, id, 0, b"neuf"), (NtStatus::SUCCESS, 4));
+            assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+            assert_eq!(std::fs::read(d.join(&existant)).unwrap(), b"neuf");
+
+            let absent = format!("absent{n}.txt");
+            let (s, id, info) = ouvrir(&mut l, &format!("\\{absent}"), disposition, false, true);
+            match sur_absent {
+                Some(attendue) => {
+                    assert_eq!((s, info), (NtStatus::SUCCESS, attendue), "{disposition:?}");
+                    assert!(d.join(&absent).is_file(), "{disposition:?} crée l'absent");
+                    assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+                }
+                None => {
+                    assert_eq!((s, id), (NtStatus::NO_SUCH_FILE, 0), "{disposition:?}");
+                    assert!(!d.join(&absent).exists(), "{disposition:?} ne crée rien");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Chacun des quatre droits d'écriture que le serveur peut demander donne
+    /// une poignée qui écrit, et aucun n'est rabattu en lecture sur un fichier
+    /// protégé : un droit oublié laisserait le serveur croire à une ouverture
+    /// en écriture dont chaque écriture échouerait ensuite. La lecture seule,
+    /// elle, ne donne jamais une poignée inscriptible.
+    #[cfg(unix)]
+    #[test]
+    fn chaque_droit_d_ecriture_ouvre_en_ecriture_et_la_lecture_seule_non() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = bac("droits-ecriture");
+        std::fs::write(d.join("f.txt"), b"abc").unwrap();
+        std::fs::write(d.join("fige.txt"), b"fige").unwrap();
+        std::fs::set_permissions(d.join("fige.txt"), std::fs::Permissions::from_mode(0o444))
+            .unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        // SAFETY: geteuid n'a ni argument ni précondition et ne peut pas échouer.
+        let ordinaire = unsafe { libc::geteuid() } != 0;
+        for droit in [
+            DesiredAccess::GENERIC_WRITE,
+            DesiredAccess::GENERIC_ALL,
+            DesiredAccess::FILE_WRITE_DATA_OR_FILE_ADD_FILE,
+            DesiredAccess::FILE_APPEND_DATA_OR_FILE_ADD_SUBDIRECTORY,
+        ] {
+            let (s, id, _) = ouvrir_acces(
+                &mut l,
+                "\\f.txt",
+                droit.clone(),
+                CreateDisposition::FILE_OPEN,
+            );
+            assert_eq!(s, NtStatus::SUCCESS, "{droit:?}");
+            assert_eq!(
+                ecrire(&mut l, id, 0, b"X"),
+                (NtStatus::SUCCESS, 1),
+                "{droit:?} doit donner une poignée qui écrit"
+            );
+            assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+            // root écrit malgré les droits (CAP_DAC_OVERRIDE) : le refus ne
+            // s'affirme que pour un compte ordinaire.
+            if ordinaire {
+                let (s, id, _) = ouvrir_acces(
+                    &mut l,
+                    "\\fige.txt",
+                    droit.clone(),
+                    CreateDisposition::FILE_OPEN,
+                );
+                assert_eq!(
+                    (s, id),
+                    (NtStatus::ACCESS_DENIED, 0),
+                    "{droit:?} sur un 0444 n'est pas rabattu en lecture"
+                );
+            }
+        }
+        let (s, id, _) = ouvrir_acces(
+            &mut l,
+            "\\f.txt",
+            DesiredAccess::GENERIC_READ,
+            CreateDisposition::FILE_OPEN,
+        );
+        assert_eq!(s, NtStatus::SUCCESS);
+        let (s, n) = ecrire(&mut l, id, 0, b"Y");
+        assert_ne!(s, NtStatus::SUCCESS, "écriture par une poignée de lecture");
+        assert_eq!(n, 0);
+        assert_eq!(std::fs::read(d.join("f.txt")).unwrap(), b"Xbc");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Défense en profondeur contre une FIFO glissée entre le contrôle et
+    /// l'ouverture : le descripteur est ouvert sans blocage, sinon l'unique
+    /// fil du lecteur attendrait un écrivain sans fin.
+    #[cfg(unix)]
+    #[test]
+    fn un_fichier_est_ouvert_sans_blocage() {
+        use std::os::fd::AsRawFd as _;
+        let d = bac("sans-blocage");
+        std::fs::write(d.join("f"), b"x").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (s, id, _) = ouvrir(&mut l, "\\f", CreateDisposition::FILE_OPEN, false, false);
+        assert_eq!(s, NtStatus::SUCCESS);
+        let f = l.ouverts[&id].fichier.as_ref().unwrap();
+        // SAFETY: F_GETFL lit les drapeaux d'un descripteur vivant (tenu par
+        // `f`), sans argument de plus ni effet sur lui.
+        let drapeaux = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) };
+        assert!(drapeaux >= 0, "lecture des drapeaux du descripteur");
+        assert_ne!(
+            drapeaux & libc::O_NONBLOCK,
+            0,
+            "le fichier est ouvert en mode bloquant"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `MAXIMUM_ALLOWED` ne se replie en lecture que pour une simple
+    /// ouverture : écraser un fichier sans droit d'écriture reste un refus
+    /// d'accès franc, que Windows sait afficher, et le fichier garde son
+    /// contenu.
+    #[cfg(unix)]
+    #[test]
+    fn maximum_allowed_n_ecrase_pas_un_fichier_sans_ecriture() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // root écrit malgré les droits : rien à affirmer pour lui.
+        // SAFETY: geteuid n'a ni argument ni précondition et ne peut pas échouer.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let d = bac("maximum-allowed-ecrasement");
+        std::fs::write(d.join("fige.txt"), b"contenu").unwrap();
+        std::fs::set_permissions(d.join("fige.txt"), std::fs::Permissions::from_mode(0o444))
+            .unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        for disposition in [
+            CreateDisposition::FILE_OVERWRITE,
+            CreateDisposition::FILE_OVERWRITE_IF,
+            CreateDisposition::FILE_SUPERSEDE,
+        ] {
+            let (s, id, _) = ouvrir_acces(
+                &mut l,
+                "\\fige.txt",
+                DesiredAccess::MAXIMUM_ALLOWED,
+                disposition,
+            );
+            assert_eq!((s, id), (NtStatus::ACCESS_DENIED, 0), "{disposition:?}");
+            assert_eq!(std::fs::read(d.join("fige.txt")).unwrap(), b"contenu");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un échec d'ouverture qui n'est pas un refus de droits garde son vrai
+    /// statut : maquillé en « accès refusé », il enverrait l'utilisateur
+    /// chercher un problème de droits qui n'existe pas. Ici, un nom plus long
+    /// que ce que le système de fichiers accepte.
+    #[cfg(unix)]
+    #[test]
+    fn un_echec_d_ouverture_sans_rapport_avec_les_droits_n_est_pas_un_acces_refuse() {
+        let d = bac("nom-trop-long");
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let nom = format!("\\{}", "n".repeat(300));
+        let (s, id, _) = ouvrir(&mut l, &nom, CreateDisposition::FILE_CREATE, false, true);
+        assert_eq!((s, id), (NtStatus::UNSUCCESSFUL, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Quand le compteur d'identifiants a fait le tour, ni zéro (l'identifiant
+    /// des échecs) ni celui d'une poignée encore ouverte ne sont attribués :
+    /// le serveur agirait sinon sur un autre fichier que celui qu'il a ouvert.
+    #[test]
+    fn un_identifiant_n_est_jamais_zero_ni_celui_d_une_poignee_ouverte() {
+        let d = bac("identifiants");
+        std::fs::create_dir(d.join("sous")).unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let ouvrir_sous =
+            |l: &mut Lecteur| ouvrir(l, "\\sous", CreateDisposition::FILE_OPEN, true, false).1;
+        let premier = ouvrir_sous(&mut l);
+        assert_ne!(premier, 0);
+
+        // Le compteur retombe sur une poignée vivante : elle n'est pas écrasée.
+        l.prochain = premier;
+        let second = ouvrir_sous(&mut l);
+        assert!(second != 0 && second != premier);
+        assert_eq!(l.ouverts.len(), 2);
+
+        // Le dernier identifiant possible, puis le tour : zéro est sauté.
+        l.prochain = u32::MAX;
+        assert_eq!(ouvrir_sous(&mut l), u32::MAX);
+        let apres_le_tour = ouvrir_sous(&mut l);
+        assert_ne!(apres_le_tour, 0);
+        assert!(apres_le_tour != premier && apres_le_tour != second);
+        assert_eq!(l.ouverts.len(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Une erreur de lecture du poste est rendue au serveur, ni avalée ni
+    /// retentée sans fin : l'unique fil du lecteur resterait sinon figé sur un
+    /// fichier illisible. L'erreur vient ici d'un descripteur ouvert en
+    /// écriture seule ; la lecture tourne sur un fil à part, avec un délai.
+    #[test]
+    fn une_erreur_de_lecture_est_rendue_au_lieu_d_etre_retentee_sans_fin() {
+        let d = bac("lecture-en-erreur");
+        std::fs::write(d.join("f"), b"contenu").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let fichier = std::fs::File::options()
+            .write(true)
+            .open(d.join("f"))
+            .unwrap();
+        let id = l.enregistrer(Ouvert {
+            chemin: PathBuf::from("f"),
+            perime: false,
+            fichier: Some(fichier),
+            repertoire: false,
+            supprimer: false,
+            enumeration: None,
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(lire(&mut l, id, 0, 4));
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok((s, data)) => {
+                assert_ne!(s, NtStatus::SUCCESS, "une lecture en erreur dite réussie");
+                assert!(data.is_empty());
+            }
+            Err(_) => panic!("la lecture en erreur est retentée sans fin : le fil est figé"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn informations(
+        l: &mut Lecteur,
+        file_id: u32,
+        niveau: FileInformationClassLevel,
+    ) -> Result<FileInformationClass, NtStatus> {
+        let mut r = l.traiter(ServerDriveIoRequest::ServerDriveQueryInformationRequest(
+            ServerDriveQueryInformationRequest {
+                device_io_request: io(file_id, 7, MajorFunction::QueryInformation),
+                file_info_class_lvl: niveau,
+            },
+        ));
+        match r.pop() {
+            Some(RdpdrPdu::ClientDriveQueryInformationResponse(c)) => {
+                if c.device_io_response.io_status == NtStatus::SUCCESS {
+                    Ok(c.buffer.expect("un succès porte ses informations"))
+                } else {
+                    Err(c.device_io_response.io_status)
+                }
+            }
+            _ => panic!("une réponse d'information"),
+        }
+    }
+
+    /// Les informations basiques et d'attributs sont servies, avec les
+    /// attributs du fichier ouvert et de son nom : l'Explorateur les demande
+    /// pour chaque fichier, et un fichier à point y est caché.
+    #[test]
+    fn les_informations_basiques_et_d_attributs_decrivent_le_fichier_ouvert() {
+        let d = bac("informations");
+        std::fs::write(d.join(".cache"), b"x").unwrap();
+        std::fs::create_dir(d.join("sous")).unwrap();
+        std::fs::write(d.join("sous").join("clair.txt"), b"x").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let ouvrir_fichier =
+            |l: &mut Lecteur, c: &str| ouvrir(l, c, CreateDisposition::FILE_OPEN, false, false).1;
+        let cache = ouvrir_fichier(&mut l, "\\.cache");
+        let clair = ouvrir_fichier(&mut l, "\\sous\\clair.txt");
+        let archive_cachee =
+            FileAttributes::FILE_ATTRIBUTE_ARCHIVE | FileAttributes::FILE_ATTRIBUTE_HIDDEN;
+        let meta = Metadata::from_just_metadata(std::fs::metadata(d.join(".cache")).unwrap());
+
+        match informations(
+            &mut l,
+            cache,
+            FileInformationClassLevel::FILE_BASIC_INFORMATION,
+        ) {
+            Ok(FileInformationClass::Basic(b)) => {
+                assert_eq!(b.file_attributes, archive_cachee);
+                assert_eq!(b.last_write_time, modification(&meta));
+                assert_eq!(b.change_time, modification(&meta));
+            }
+            autre => panic!("une information basique : {autre:?}"),
+        }
+        assert_eq!(
+            informations(
+                &mut l,
+                cache,
+                FileInformationClassLevel::FILE_ATTRIBUTE_TAG_INFORMATION
+            ),
+            Ok(FileInformationClass::AttributeTag(
+                FileAttributeTagInformation {
+                    file_attributes: archive_cachee,
+                    reparse_tag: 0,
+                }
+            ))
+        );
+        match informations(
+            &mut l,
+            clair,
+            FileInformationClassLevel::FILE_BASIC_INFORMATION,
+        ) {
+            Ok(FileInformationClass::Basic(b)) => {
+                assert_eq!(b.file_attributes, FileAttributes::FILE_ATTRIBUTE_ARCHIVE);
+            }
+            autre => panic!("une information basique : {autre:?}"),
+        }
+        // Une classe qu'on ne sert pas, une poignée inconnue : dit franchement.
+        assert_eq!(
+            informations(
+                &mut l,
+                clair,
+                FileInformationClassLevel::FILE_NAMES_INFORMATION
+            ),
+            Err(NtStatus::NOT_SUPPORTED)
+        );
+        assert_eq!(
+            informations(
+                &mut l,
+                9999,
+                FileInformationClassLevel::FILE_BASIC_INFORMATION
+            ),
+            Err(NtStatus::from(STATUS_INVALID_HANDLE))
+        );
+        // Le nom d'une poignée est son dernier composant ; la racine n'en a pas.
+        assert_eq!(nom_de(&Path::new("sous").join("clair.txt")), "clair.txt");
+        assert_eq!(nom_de(&la_racine()), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Première entrée d'une énumération, dans la classe `niveau`.
+    fn premiere_entree(
+        l: &mut Lecteur,
+        file_id: u32,
+        motif: &str,
+        niveau: FileInformationClassLevel,
+    ) -> Result<FileInformationClass, NtStatus> {
+        let mut r = l.traiter(ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(
+            ServerDriveQueryDirectoryRequest {
+                device_io_request: io(file_id, 5, MajorFunction::DirectoryControl),
+                file_info_class_lvl: niveau,
+                initial_query: 1,
+                path: motif.to_owned(),
+            },
+        ));
+        match r.pop() {
+            Some(RdpdrPdu::ClientDriveQueryDirectoryResponse(c)) => {
+                if c.device_io_reply.io_status == NtStatus::SUCCESS {
+                    Ok(c.buffer.expect("un succès porte son entrée"))
+                } else {
+                    Err(c.device_io_reply.io_status)
+                }
+            }
+            _ => panic!("une réponse d'énumération"),
+        }
+    }
+
+    /// L'énumération répond dans la classe que le serveur demande, pas
+    /// seulement dans celle de l'Explorateur : `dir` et d'autres programmes du
+    /// redirecteur lisent les autres, et resteraient sans liste.
+    #[test]
+    fn l_enumeration_repond_dans_la_classe_demandee() {
+        let d = bac("enumeration-classes");
+        std::fs::write(d.join("seul.txt"), b"12345").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (_, id, _) = ouvrir(&mut l, "\\", CreateDisposition::FILE_OPEN, true, false);
+        let meta = Metadata::from_just_metadata(std::fs::metadata(d.join("seul.txt")).unwrap());
+
+        match premiere_entree(
+            &mut l,
+            id,
+            "\\seul.txt",
+            FileInformationClassLevel::FILE_FULL_DIRECTORY_INFORMATION,
+        ) {
+            Ok(FileInformationClass::FullDirectory(e)) => {
+                assert_eq!(e.file_name, "seul.txt");
+                assert_eq!(e.end_of_file, 5);
+                assert_eq!(e.file_attributes, FileAttributes::FILE_ATTRIBUTE_ARCHIVE);
+                assert_eq!(e.last_write_time, modification(&meta));
+            }
+            autre => panic!("une entrée FullDirectory : {autre:?}"),
+        }
+        match premiere_entree(
+            &mut l,
+            id,
+            "\\seul.txt",
+            FileInformationClassLevel::FILE_DIRECTORY_INFORMATION,
+        ) {
+            Ok(FileInformationClass::Directory(e)) => {
+                assert_eq!(e.file_name, "seul.txt");
+                assert_eq!(e.end_of_file, 5);
+                assert_eq!(e.file_attributes, FileAttributes::FILE_ATTRIBUTE_ARCHIVE);
+                assert_eq!(e.last_write_time, modification(&meta));
+            }
+            autre => panic!("une entrée Directory : {autre:?}"),
+        }
+        match premiere_entree(
+            &mut l,
+            id,
+            "\\seul.txt",
+            FileInformationClassLevel::FILE_NAMES_INFORMATION,
+        ) {
+            Ok(FileInformationClass::Names(e)) => assert_eq!(e.file_name, "seul.txt"),
+            autre => panic!("une entrée Names : {autre:?}"),
+        }
+        assert_eq!(
+            premiere_entree(
+                &mut l,
+                id,
+                "\\seul.txt",
+                FileInformationClassLevel::FILE_BASIC_INFORMATION
+            ),
+            Err(NtStatus::NOT_SUPPORTED)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn volume(
+        l: &mut Lecteur,
+        file_id: u32,
+        niveau: FileSystemInformationClassLevel,
+    ) -> Result<FileSystemInformationClass, NtStatus> {
+        let mut r = l.traiter(
+            ServerDriveIoRequest::ServerDriveQueryVolumeInformationRequest(
+                ServerDriveQueryVolumeInformationRequest {
+                    device_io_request: io(file_id, 9, MajorFunction::QueryVolumeInformation),
+                    fs_info_class_lvl: niveau,
+                },
+            ),
+        );
+        match r.pop() {
+            Some(RdpdrPdu::ClientDriveQueryVolumeInformationResponse(c)) => {
+                if c.device_io_reply.io_status == NtStatus::SUCCESS {
+                    Ok(c.buffer.expect("un succès porte ses informations"))
+                } else {
+                    Err(c.device_io_reply.io_status)
+                }
+            }
+            _ => panic!("une réponse de volume"),
+        }
+    }
+
+    /// Chaque classe d'information de volume est servie, avec ses valeurs
+    /// exactes : sans elles Windows ne monte pas le lecteur, et des attributs
+    /// de système de fichiers faux (casse, Unicode) lui feraient abîmer les
+    /// noms ou refuser une grosse copie.
+    #[test]
+    fn le_volume_repond_a_chaque_classe_avec_ses_valeurs_exactes() {
+        let d = bac("volume-classes");
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (_, id, _) = ouvrir(&mut l, "\\", CreateDisposition::FILE_OPEN, true, false);
+
+        match volume(
+            &mut l,
+            id,
+            FileSystemInformationClassLevel::FILE_FS_VOLUME_INFORMATION,
+        ) {
+            Ok(FileSystemInformationClass::FileFsVolumeInformation(v)) => {
+                assert_eq!(v.volume_label, "AVASH");
+                assert_eq!(v.volume_serial_number, serie_du_volume(&l.racine));
+                assert_eq!(v.supports_objects, Boolean::False);
+                assert!(
+                    v.volume_creation_time > heure_windows(Ok(std::time::UNIX_EPOCH)),
+                    "la date du volume est celle de la racine, pas 1601"
+                );
+            }
+            autre => panic!("une information de volume : {autre:?}"),
+        }
+        assert_eq!(
+            volume(
+                &mut l,
+                id,
+                FileSystemInformationClassLevel::FILE_FS_ATTRIBUTE_INFORMATION
+            ),
+            Ok(FileSystemInformationClass::FileFsAttributeInformation(
+                FileFsAttributeInformation {
+                    file_system_attributes: FileSystemAttributes::FILE_CASE_SENSITIVE_SEARCH
+                        | FileSystemAttributes::FILE_CASE_PRESERVED_NAMES
+                        | FileSystemAttributes::FILE_UNICODE_ON_DISK,
+                    max_component_name_len: 255,
+                    file_system_name: "NTFS".to_owned(),
+                }
+            ))
+        );
+        assert_eq!(
+            volume(
+                &mut l,
+                id,
+                FileSystemInformationClassLevel::FILE_FS_DEVICE_INFORMATION
+            ),
+            Ok(FileSystemInformationClass::FileFsDeviceInformation(
+                FileFsDeviceInformation {
+                    device_type: 7,
+                    characteristics: Characteristics::FILE_REMOTE_DEVICE,
+                }
+            ))
+        );
+        // L'espace : le total et la taille d'unité sont ceux du volume (les
+        // unités libres bougent d'un instant à l'autre sur un poste vivant).
+        let espace = espace_disque(&l.racine);
+        match volume(
+            &mut l,
+            id,
+            FileSystemInformationClassLevel::FILE_FS_SIZE_INFORMATION,
+        ) {
+            Ok(FileSystemInformationClass::FileFsSizeInformation(t)) => {
+                assert_eq!(t.total_alloc_units, espace.total_unites);
+                assert_eq!(t.sectors_per_alloc_unit, espace.secteurs_par_unite);
+                assert_eq!(t.bytes_per_sector, 512);
+                assert!(t.available_alloc_units <= t.total_alloc_units);
+            }
+            autre => panic!("une information de taille : {autre:?}"),
+        }
+        match volume(
+            &mut l,
+            id,
+            FileSystemInformationClassLevel::FILE_FS_FULL_SIZE_INFORMATION,
+        ) {
+            Ok(FileSystemInformationClass::FileFsFullSizeInformation(t)) => {
+                assert_eq!(t.total_alloc_units, espace.total_unites);
+                assert_eq!(t.sectors_per_alloc_unit, espace.secteurs_par_unite);
+                assert_eq!(t.bytes_per_sector, 512);
+                assert!(t.caller_available_alloc_units <= t.total_alloc_units);
+            }
+            autre => panic!("une information de taille complète : {autre:?}"),
+        }
+        // Une classe qu'on ne sert pas, une poignée inconnue : dit franchement.
+        assert_eq!(
+            volume(
+                &mut l,
+                id,
+                FileSystemInformationClassLevel::FILE_FS_LABEL_INFORMATION
+            ),
+            Err(NtStatus::NOT_SUPPORTED)
+        );
+        assert_eq!(
+            volume(
+                &mut l,
+                9999,
+                FileSystemInformationClassLevel::FILE_FS_VOLUME_INFORMATION
+            ),
+            Err(NtStatus::from(STATUS_INVALID_HANDLE))
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La racine a été déplacée par le poste en cours de session : son chemin
+    /// ne répond plus, et le lecteur annonce l'estimation de repli (un
+    /// téraoctet à moitié libre) plutôt qu'un volume plein qui ferait refuser
+    /// toute copie. Les valeurs sont connues : chaque champ se vérifie.
+    #[cfg(unix)]
+    #[test]
+    fn une_racine_deplacee_annonce_l_espace_de_repli() {
+        let d = bac("racine-deplacee");
+        let ailleurs = bac("racine-deplacee-ailleurs");
+        let racine = d.join("partage");
+        std::fs::create_dir(&racine).unwrap();
+        let mut l = Lecteur::nouveau(&racine).unwrap();
+        let (_, id, _) = ouvrir(&mut l, "\\", CreateDisposition::FILE_OPEN, true, false);
+        std::fs::rename(&racine, ailleurs.join("partage")).unwrap();
+
+        assert_eq!(
+            volume(
+                &mut l,
+                id,
+                FileSystemInformationClassLevel::FILE_FS_SIZE_INFORMATION
+            ),
+            Ok(FileSystemInformationClass::FileFsSizeInformation(
+                FileFsSizeInformation {
+                    total_alloc_units: 1 << 28,
+                    available_alloc_units: 1 << 27,
+                    sectors_per_alloc_unit: 8,
+                    bytes_per_sector: 512,
+                }
+            ))
+        );
+        assert_eq!(
+            volume(
+                &mut l,
+                id,
+                FileSystemInformationClassLevel::FILE_FS_FULL_SIZE_INFORMATION
+            ),
+            Ok(FileSystemInformationClass::FileFsFullSizeInformation(
+                FileFsFullSizeInformation {
+                    total_alloc_units: 1 << 28,
+                    caller_available_alloc_units: 1 << 27,
+                    actual_available_alloc_units: 1 << 27,
+                    sectors_per_alloc_unit: 8,
+                    bytes_per_sector: 512,
+                }
+            ))
+        );
+        assert_eq!(octets_libres(&l.racine), 1 << 39, "512 Gio libres");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&ailleurs);
+    }
+
+    /// L'espace annoncé est celui du volume qui porte la racine, d'après le
+    /// système : une estimation de repli prise à tort, ou une unité
+    /// d'allocation fausse, et Windows refuserait une copie qui tient ou en
+    /// accepterait une qui ne tient pas.
+    // Mêmes écarts de types entre plateformes que dans `espace_disque`.
+    #[cfg(unix)]
+    #[allow(clippy::useless_conversion)]
+    #[test]
+    fn l_espace_annonce_est_celui_du_volume_de_la_racine() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let d = bac("espace");
+        let chemin = std::ffi::CString::new(d.as_os_str().as_bytes()).unwrap();
+        // SAFETY: statvfs n'a que des champs entiers : tout à zéro est une
+        // valeur valide, écrasée par l'appel qui suit.
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: chemin est une CString vivante pour l'appel et s une locale
+        // valide en écriture.
+        let rendu = unsafe { libc::statvfs(chemin.as_ptr(), &raw mut s) };
+        assert_eq!(rendu, 0, "statvfs du dossier d'essai");
+
+        let e = espace_disque(&d);
+        assert_eq!(
+            e.total_unites,
+            i64::try_from(u64::from(s.f_blocks)).unwrap()
+        );
+        assert_eq!(e.octets_par_secteur, 512);
+        assert_eq!(
+            u64::from(e.secteurs_par_unite) * 512,
+            u64::from(s.f_frsize),
+            "une unité d'allocation vaut un bloc du système de fichiers"
+        );
+        assert!(e.libres_unites <= e.total_unites);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La borne d'espace libre se juge à l'octet : ce qui tient exactement
+    /// dans l'espace libre passe, un octet de plus est « disque plein », et
+    /// raccourcir un fichier n'est jamais refusé. L'espace libre est ici
+    /// l'estimation de repli d'une racine qui ne répond pas, donc connu.
+    #[test]
+    fn la_borne_d_espace_libre_se_juge_a_l_octet_pres() {
+        let d = bac("borne-espace");
+        std::fs::write(d.join("f"), b"contenu").unwrap();
+        let f = std::fs::File::open(d.join("f")).unwrap();
+        let muette = d.join("racine-absente");
+        let e = espace_disque(&muette);
+        assert_eq!(
+            (
+                e.total_unites,
+                e.libres_unites,
+                e.secteurs_par_unite,
+                e.octets_par_secteur
+            ),
+            (1 << 28, 1 << 27, 8, 512),
+            "sans réponse du système : un téraoctet à moitié libre"
+        );
+        let libres: u64 = 1 << 39;
+        assert_eq!(octets_libres(&muette), libres);
+
+        assert_eq!(borne_par_l_espace_libre(&f, 7 + libres, &muette), Ok(()));
+        assert_eq!(
+            borne_par_l_espace_libre(&f, 7 + libres + 1, &muette),
+            Err(NtStatus::from(STATUS_DISK_FULL))
+        );
+        assert_eq!(borne_par_l_espace_libre(&f, 7, &muette), Ok(()));
+        assert_eq!(borne_par_l_espace_libre(&f, 0, &muette), Ok(()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn attributs_pousses(file_attributes: FileAttributes) -> FileInformationClass {
+        FileInformationClass::Basic(FileBasicInformation {
+            creation_time: 0,
+            last_access_time: 0,
+            last_write_time: 0,
+            change_time: 0,
+            file_attributes,
+        })
+    }
+
+    /// Poser la lecture seule ne retire que l'écriture du propriétaire : les
+    /// autres bits de droits du fichier du poste (lecture, groupe, autres) ne
+    /// sont ni ajoutés ni retirés par un attribut venu du serveur.
+    #[cfg(unix)]
+    #[test]
+    fn poser_la_lecture_seule_ne_retire_que_l_ecriture_du_proprietaire() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = bac("poser-lecture-seule");
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        for (avant, apres) in [(0o644, 0o444), (0o664, 0o464)] {
+            let chemin = d.join(format!("f{avant:o}"));
+            std::fs::write(&chemin, b"x").unwrap();
+            std::fs::set_permissions(&chemin, std::fs::Permissions::from_mode(avant)).unwrap();
+            let (s, id, _) = ouvrir(
+                &mut l,
+                &format!("\\f{avant:o}"),
+                CreateDisposition::FILE_OPEN,
+                false,
+                false,
+            );
+            assert_eq!(s, NtStatus::SUCCESS);
+            assert_eq!(
+                modifier(
+                    &mut l,
+                    id,
+                    attributs_pousses(FileAttributes::FILE_ATTRIBUTE_READONLY)
+                ),
+                NtStatus::SUCCESS
+            );
+            let mode = std::fs::metadata(&chemin).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode, apres, "{avant:o} est devenu {mode:o}");
+            assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Les attributs poussés par une poignée vont au fichier qu'elle a ouvert,
+    /// par son descripteur, et jamais à un autre fichier venu prendre son nom
+    /// entre-temps (ici, un renommage fait par le poste).
+    #[cfg(unix)]
+    #[test]
+    fn la_lecture_seule_ne_touche_pas_le_nouveau_venu_sous_le_nom_de_la_poignee() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = bac("lecture-seule-nouveau-venu");
+        std::fs::write(d.join("a.txt"), b"ouvert").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (s, id, _) = ouvrir(
+            &mut l,
+            "\\a.txt",
+            CreateDisposition::FILE_OPEN,
+            false,
+            false,
+        );
+        assert_eq!(s, NtStatus::SUCCESS);
+        std::fs::rename(d.join("a.txt"), d.join("b.txt")).unwrap();
+        std::fs::write(d.join("a.txt"), b"nouveau venu").unwrap();
+        let ouvert = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(d.join("a.txt"), ouvert.clone()).unwrap();
+        std::fs::set_permissions(d.join("b.txt"), ouvert).unwrap();
+
+        assert_eq!(
+            modifier(
+                &mut l,
+                id,
+                attributs_pousses(FileAttributes::FILE_ATTRIBUTE_READONLY)
+            ),
+            NtStatus::SUCCESS
+        );
+        let mode = |nom: &str| std::fs::metadata(d.join(nom)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode("b.txt"),
+            0o444,
+            "le fichier ouvert, sous son nouveau nom"
+        );
+        assert_eq!(mode("a.txt"), 0o644, "le nouveau venu n'est pas touché");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Quand le descripteur refuse le changement de droits, le chemin de la
+    /// poignée prend le relais (c'est le cas de Windows pour une poignée en
+    /// lecture seule), sauf si la poignée est périmée : son chemin désigne
+    /// alors un autre objet, qu'elle ne doit pas toucher. Le refus du
+    /// descripteur s'obtient ici par `O_PATH`, que `fchmod` n'accepte pas.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn le_chemin_relaie_un_descripteur_qui_refuse_sauf_pour_une_poignee_perimee() {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let d = bac("relais-par-le-chemin");
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        for (nom, perime, attendu) in [("vivante.txt", false, 0o444), ("perimee.txt", true, 0o644)]
+        {
+            let chemin = d.join(nom);
+            std::fs::write(&chemin, b"x").unwrap();
+            std::fs::set_permissions(&chemin, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let fichier = std::fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_PATH)
+                .open(&chemin)
+                .unwrap();
+            let id = l.enregistrer(Ouvert {
+                chemin: PathBuf::from(nom),
+                perime,
+                fichier: Some(fichier),
+                repertoire: false,
+                supprimer: false,
+                enumeration: None,
+            });
+            assert_eq!(
+                modifier(
+                    &mut l,
+                    id,
+                    attributs_pousses(FileAttributes::FILE_ATTRIBUTE_READONLY)
+                ),
+                NtStatus::SUCCESS
+            );
+            let mode = std::fs::metadata(&chemin).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, attendu, "{nom} : {mode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Une allocation égale à la taille du fichier ne le touche pas : Windows
+    /// la pousse à chaque copie, et la date de modification du fichier du
+    /// poste n'a pas à en être réécrite. (Sous Linux, `ftruncate` à la même
+    /// taille change cette date : c'est ce qui rend l'écart visible.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn une_allocation_egale_a_la_taille_ne_reecrit_pas_la_date_du_fichier() {
+        let d = bac("allocation-egale");
+        let chemin = d.join("f.txt");
+        std::fs::write(&chemin, b"0123456789").unwrap();
+        let ancienne = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&chemin)
+            .unwrap()
+            .set_modified(ancienne)
+            .unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (s, id, _) = ouvrir(&mut l, "\\f.txt", CreateDisposition::FILE_OPEN, false, true);
+        assert_eq!(s, NtStatus::SUCCESS);
+        assert_eq!(
+            modifier(
+                &mut l,
+                id,
+                FileInformationClass::Allocation(FileAllocationInformation {
+                    allocation_size: 10
+                }),
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+        let meta = std::fs::metadata(&chemin).unwrap();
+        assert_eq!(meta.len(), 10);
+        assert_eq!(
+            meta.modified().unwrap(),
+            ancienne,
+            "le fichier a été retaillé pour rien"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Renommer en remplaçant un fichier que personne ne tient ouvert aboutit :
+    /// c'est ce que fait un enregistrement « par fichier temporaire puis
+    /// renommage ». Seul un fichier tenu par une autre poignée est protégé.
+    #[test]
+    fn renommer_en_remplacant_un_fichier_que_personne_ne_tient_aboutit() {
+        let d = bac("renommer-remplacer");
+        std::fs::write(d.join("neuf.tmp"), b"neuf").unwrap();
+        std::fs::write(d.join("doc.txt"), b"ancien").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (_, id, _) = ouvrir(
+            &mut l,
+            "\\neuf.tmp",
+            CreateDisposition::FILE_OPEN,
+            false,
+            true,
+        );
+        assert_eq!(renommer(&mut l, id, "\\doc.txt", true), NtStatus::SUCCESS);
+        assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
+        assert_eq!(std::fs::read(d.join("doc.txt")).unwrap(), b"neuf");
+        assert!(!d.join("neuf.tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Chaque erreur du poste garde son statut précis : c'est lui que Windows
+    /// montre à l'utilisateur (« introuvable », « existe déjà », « le dossier
+    /// n'est pas vide »), et un « échec » générique ne lui dirait rien.
+    #[test]
+    fn les_erreurs_du_poste_gardent_leur_statut_precis() {
+        use std::io::ErrorKind as K;
+        for (genre, attendu) in [
+            (K::NotFound, NtStatus::NO_SUCH_FILE),
+            (K::PermissionDenied, NtStatus::ACCESS_DENIED),
+            (K::AlreadyExists, NtStatus::OBJECT_NAME_COLLISION),
+            (K::NotADirectory, NtStatus::NOT_A_DIRECTORY),
+            (K::IsADirectory, NtStatus::from(STATUS_FILE_IS_A_DIRECTORY)),
+            (K::DirectoryNotEmpty, NtStatus::DIRECTORY_NOT_EMPTY),
+            (K::Other, NtStatus::UNSUCCESSFUL),
+        ] {
+            assert_eq!(statut_io(std::io::Error::from(genre)), attendu, "{genre:?}");
+        }
+    }
+
+    /// Les dates servies sont celles du fichier, à la centaine de
+    /// nanosecondes : date d'accès comprise, et la date de création n'est
+    /// remplacée par celle de modification que si le système n'en donne pas.
+    /// L'Explorateur trie et synchronise d'après elles.
+    #[test]
+    fn les_dates_servies_sont_celles_du_fichier() {
+        let seconde = std::time::UNIX_EPOCH + std::time::Duration::new(1, 123_456_700);
+        assert_eq!(
+            heure_windows(Ok(seconde)),
+            116_444_736_000_000_000 + 10_000_000 + 1_234_567
+        );
+
+        let d = bac("dates-du-fichier");
+        let chemin = d.join("f");
+        std::fs::write(&chemin, b"x").unwrap();
+        let lu = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        let ecrit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&chemin)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(lu)
+                    .set_modified(ecrit),
+            )
+            .unwrap();
+        let m = Metadata::from_just_metadata(std::fs::metadata(&chemin).unwrap());
+        let ecrit_windows = 126_444_736_000_000_000;
+        assert_eq!(acces(&m), 131_444_736_000_000_000);
+        assert_eq!(modification(&m), ecrit_windows);
+        // Le fichier vient d'être créé : sa date de création, quand le système
+        // en donne une, n'est pas la date de modification qu'on lui a posée.
+        match m.created() {
+            Ok(cree) => {
+                let cree = heure_windows(Ok(cree.into_std()));
+                assert_eq!(creation(&m), cree);
+                assert_ne!(cree, ecrit_windows);
+            }
+            Err(_) => assert_eq!(creation(&m), ecrit_windows),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Les attributs d'une entrée sont exacts, sans drapeau de trop : un
+    /// fichier ordinaire n'est ni caché ni en lecture seule, `.` et `..` ne
+    /// sont pas cachés (l'Explorateur cacherait le dossier courant), et la
+    /// lecture seule s'ajoute au type au lieu de le remplacer.
+    #[test]
+    fn les_attributs_d_une_entree_sont_exacts() {
+        let d = bac("attributs-exacts");
+        std::fs::write(d.join("f"), b"x").unwrap();
+        let fichier = Metadata::from_just_metadata(std::fs::metadata(d.join("f")).unwrap());
+        let dossier = Metadata::from_just_metadata(std::fs::metadata(&d).unwrap());
+        let archive = FileAttributes::FILE_ATTRIBUTE_ARCHIVE;
+        let repertoire = FileAttributes::FILE_ATTRIBUTE_DIRECTORY;
+        let cache = FileAttributes::FILE_ATTRIBUTE_HIDDEN;
+        assert_eq!(attributs(&fichier, "f"), archive);
+        assert_eq!(
+            attributs(&fichier, ".cache"),
+            archive.clone() | cache.clone()
+        );
+        assert_eq!(attributs(&dossier, "sous"), repertoire);
+        assert_eq!(attributs(&dossier, "."), repertoire);
+        assert_eq!(attributs(&dossier, ".."), repertoire);
+        assert_eq!(attributs(&dossier, ".git"), repertoire | cache);
+
+        let mut droits = std::fs::metadata(d.join("f")).unwrap().permissions();
+        droits.set_readonly(true);
+        std::fs::set_permissions(d.join("f"), droits).unwrap();
+        let fige = Metadata::from_just_metadata(std::fs::metadata(d.join("f")).unwrap());
+        assert_eq!(
+            attributs(&fige, "f"),
+            archive | FileAttributes::FILE_ATTRIBUTE_READONLY
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un nom du poste peut contenir une étoile (Unix le permet) : après un
+    /// littéral manqué, le motif reprend juste après sa propre étoile, sans
+    /// la confondre avec celle du nom.
+    #[test]
+    fn une_etoile_dans_le_nom_ne_trompe_pas_la_reprise_du_motif() {
+        assert!(correspond("*?", "a*"));
+    }
+
+    /// Le numéro de série du volume distingue deux racines et reste le même
+    /// d'une session à l'autre pour une même racine : Windows s'en sert pour
+    /// reconnaître un lecteur, et le même numéro pour tous les confondrait.
+    #[test]
+    fn le_numero_de_serie_distingue_les_racines_et_reste_stable() {
+        let a = serie_du_volume(Path::new("/srv/partage-a"));
+        let b = serie_du_volume(Path::new("/srv/partage-b"));
+        assert_eq!(a, serie_du_volume(Path::new("/srv/partage-a")));
+        assert_ne!(a, b);
     }
 }
