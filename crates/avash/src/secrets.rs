@@ -1162,6 +1162,57 @@ mod tests {
         }
     }
 
+    /// Chaque séparateur de l'identifiant a son code, et chaque code se relit :
+    /// un séparateur laissé nu rendrait deux comptes indiscernables (donc un
+    /// mot de passe partagé), un code non relu ferait perdre l'ancienne entrée
+    /// d'un compte au lieu de la migrer.
+    #[test]
+    fn chaque_separateur_s_encode_et_se_relit() {
+        for (clair, code) in [
+            ("%", "%25"),
+            ("@", "%40"),
+            (":", "%3A"),
+            ("[", "%5B"),
+            ("]", "%5D"),
+        ] {
+            assert_eq!(encoder(clair), code, "encodage de {clair}");
+            assert_eq!(decoder(code).as_deref(), Some(clair), "relecture de {code}");
+        }
+        let brut = "a%b@[2001:db8::1]";
+        assert_eq!(encoder(brut), "a%25b%40%5B2001%3Adb8%3A%3A1%5D");
+        assert_eq!(decoder(&encoder(brut)).as_deref(), Some(brut));
+        // Les crochets d'une IPv6 littérale n'atteignent jamais l'identifiant.
+        assert_eq!(
+            account_id("root", "[::1]", 22),
+            "root@%5B%3A%3A1%5D:22/v2",
+            "identifiant d'une IPv6 entre crochets"
+        );
+        // Un `%` qu'`encoder` n'écrit pas (code inconnu, minuscule, tronqué)
+        // n'est pas relu : l'identifiant n'est pas des nôtres.
+        for etranger in ["%41", "%3a", "%5", "%", "a%zzb"] {
+            assert_eq!(decoder(etranger), None, "{etranger}");
+        }
+    }
+
+    /// L'ancienne entrée d'un compte dont l'utilisateur porte un `%` ou dont
+    /// l'hôte est une IPv6 entre crochets reste retrouvable : son ancien
+    /// identifiant se reconstruit à partir du nouveau.
+    #[test]
+    fn l_ancien_identifiant_se_reconstruit_malgre_les_caracteres_encodes() {
+        assert_eq!(
+            ancien_identifiant(&account_id("a%b", "h", 22)).as_deref(),
+            Some("a%b@h:22")
+        );
+        assert_eq!(
+            ancien_identifiant(&account_id("root", "[2001:db8::1]", 22)).as_deref(),
+            Some("root@[2001:db8::1]:22")
+        );
+        assert_eq!(
+            ancien_identifiant(&account_id_bureau("rdp", "adm", "[::1]", 3389)).as_deref(),
+            Some("rdp:adm@[::1]:3389")
+        );
+    }
+
     /// Une entrée rangée sous l'ancien format d'identifiant, non ambigu, est
     /// retrouvée, puis déplacée sous le nouveau (écrite
     /// d'abord, l'ancienne oubliée ensuite).

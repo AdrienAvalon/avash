@@ -835,6 +835,31 @@ mod tests {
         assert!(e.contains("coupe l'accès"), "{e}");
     }
 
+    /// Une seule moitié déjà présente suffit au refus expliqué : une clé
+    /// privée sans `.pub` (invisible de la liste) ou un `.pub` resté seul ne
+    /// doivent pas mener à une erreur d'écriture brute, qui ne dit ni que le
+    /// nom est pris ni pourquoi on n'écrase pas.
+    #[test]
+    fn generate_refuse_un_nom_dont_une_seule_moitie_existe() {
+        let _h = temp_home();
+        let dir = ssh_dir().unwrap();
+        std::fs::write(dir.join("privee_seule"), b"prive").unwrap();
+        std::fs::write(dir.join("publique_seule.pub"), b"publique").unwrap();
+        for nom in ["privee_seule", "publique_seule"] {
+            let e = generate(nom, "x").unwrap_err().to_string();
+            assert!(e.contains("existe déjà"), "{nom} : {e}");
+            assert!(e.contains("coupe l'accès"), "{nom} : {e}");
+        }
+        // Rien n'a été écrit ni retiré à côté de la moitié trouvée.
+        assert_eq!(std::fs::read(dir.join("privee_seule")).unwrap(), b"prive");
+        assert!(std::fs::symlink_metadata(dir.join("privee_seule.pub")).is_err());
+        assert!(std::fs::symlink_metadata(dir.join("publique_seule")).is_err());
+        assert_eq!(
+            std::fs::read(dir.join("publique_seule.pub")).unwrap(),
+            b"publique"
+        );
+    }
+
     #[test]
     fn list_keys_ne_retient_que_les_paires_completes() {
         let _h = temp_home();
