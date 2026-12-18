@@ -3692,3 +3692,1088 @@ mod tests_abandon_tcp {
         );
     }
 }
+
+#[cfg(test)]
+mod tests_marqueurs_internes {
+    use super::sans_marqueurs_internes;
+
+    /// Un marqueur bien formé disparaît en entier, crochet fermant compris, et
+    /// le texte qui l'entoure reste à l'octet près : un reste (`ANNULE]`, `]`)
+    /// dans le message ferait douter de ce que le serveur a vraiment écrit.
+    #[test]
+    fn un_marqueur_bien_forme_est_retire_en_entier() {
+        assert_eq!(sans_marqueurs_internes("a[AVASH_ANNULE]b"), "ab");
+        // Le tiret bas fait partie du nom d'un marqueur.
+        assert_eq!(sans_marqueurs_internes("x[AVASH_HOST_KEY_CHANGED]y"), "xy");
+        assert_eq!(sans_marqueurs_internes("[AVASH_X]"), "");
+    }
+
+    /// Ce qui suit le préfixe sans être un nom de marqueur n'est pas avalé
+    /// jusqu'au premier crochet fermant : seul le préfixe tombe. Sinon un
+    /// serveur ferait disparaître à l'affichage une partie de son invite.
+    #[test]
+    fn un_prefixe_sans_nom_de_marqueur_ne_fait_tomber_que_lui() {
+        assert_eq!(sans_marqueurs_internes("[AVASH_code] reste"), "code] reste");
+        assert_eq!(sans_marqueurs_internes("[AVASH_ sans fin"), " sans fin");
+    }
+}
+
+#[cfg(test)]
+mod tests_retenue_tunnel {
+    use super::{
+        AvashSession, FinRelais, ForwardCounters, MESSAGE_CLIENT_MUET, RETENUE_MAX_TUNNEL,
+    };
+    use std::pin::Pin;
+    use std::sync::atomic::Ordering;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    /// La retenue vaut quatre fenêtres de canal, et le message montré à
+    /// l'utilisateur annonce la même quantité : une borne plus basse couperait
+    /// des connexions saines, une plus haute laisserait enfler la mémoire.
+    #[test]
+    fn la_retenue_vaut_quatre_fenetres_de_canal_et_le_message_la_dit() {
+        let fenetre = AvashSession::config().window_size as usize;
+        assert_eq!(RETENUE_MAX_TUNNEL, 4 * fenetre);
+        let annonce = format!("({} Mio en attente)", RETENUE_MAX_TUNNEL / (1024 * 1024));
+        assert!(
+            MESSAGE_CLIENT_MUET.contains(&annonce),
+            "{MESSAGE_CLIENT_MUET}"
+        );
+    }
+
+    /// Le côté canal d'un relais : `reste` octets à servir, puis la fin de
+    /// flux, annoncée par `epuisee` au moment où le relais la lit. Ce qu'on lui
+    /// écrit est jeté.
+    struct Source {
+        reste: usize,
+        prochain_bloc: usize,
+        epuisee: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    impl tokio::io::AsyncRead for Source {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            tampon: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.reste == 0 {
+                if let Some(signal) = self.epuisee.take() {
+                    let _ = signal.send(());
+                }
+                return Poll::Ready(Ok(()));
+            }
+            let n = self.reste.min(self.prochain_bloc).min(tampon.remaining());
+            tampon.initialize_unfilled_to(n);
+            tampon.advance(n);
+            self.reste -= n;
+            self.prochain_bloc = usize::MAX;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl tokio::io::AsyncWrite for Source {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            octets: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(octets.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Tampon du côté local, plus petit que le premier bloc servi : la remise
+    /// de ce bloc ne s'achève pas tant que personne ne lit en face, et rien
+    /// n'est donc retranché de la retenue avant ce moment.
+    const TAMPON_LOCAL: usize = 4096;
+
+    /// Relaie `total` octets venus du canal vers un côté local qui ne lit rien
+    /// tant que le canal n'est pas épuisé, puis lit tout. Rend l'issue du
+    /// relais, les octets comptés vers le côté local et ceux qu'il a reçus.
+    async fn relayer_vers_un_lecteur_qui_tarde(
+        total: usize,
+        premier_bloc: usize,
+    ) -> (FinRelais, u64, usize) {
+        assert!(premier_bloc > TAMPON_LOCAL, "le décor : un bloc qui attend");
+        let (epuisee, canal_epuise) = tokio::sync::oneshot::channel();
+        let mut source = Source {
+            reste: total,
+            prochain_bloc: premier_bloc,
+            epuisee: Some(epuisee),
+        };
+        let (mut local, mut en_face) = tokio::io::duplex(TAMPON_LOCAL);
+        let lecteur = tokio::spawn(async move {
+            // Point de synchronisation : le relais a lu tout le canal, ou a
+            // rendu la main (la source tombe alors avec son signal).
+            let _ = canal_epuise.await;
+            let _ = en_face.shutdown().await;
+            let mut recus = 0usize;
+            let mut tampon = vec![0u8; 64 * 1024];
+            while let Ok(n) = en_face.read(&mut tampon).await {
+                if n == 0 {
+                    break;
+                }
+                recus += n;
+            }
+            recus
+        });
+        let compteurs = ForwardCounters::default();
+        let fin = compteurs.relay(&mut local, &mut source, true).await;
+        drop(local);
+        drop(source);
+        let recus = lecteur.await.unwrap();
+        (fin, compteurs.bytes_down.load(Ordering::Relaxed), recus)
+    }
+
+    /// Exactement la retenue permise en attente : la connexion n'est pas
+    /// coupée, et tout arrive une fois le lecteur revenu. Couper à la borne
+    /// même ferait tomber une connexion qui n'a rien dépassé.
+    #[tokio::test]
+    async fn une_retenue_egale_a_la_borne_ne_coupe_pas_la_connexion() {
+        let (fin, comptes, recus) =
+            relayer_vers_un_lecteur_qui_tarde(RETENUE_MAX_TUNNEL, 32 * 1024).await;
+        assert_eq!(fin, FinRelais::Normale);
+        assert_eq!(comptes, RETENUE_MAX_TUNNEL as u64);
+        assert_eq!(recus, RETENUE_MAX_TUNNEL);
+    }
+
+    /// Un octet de plus que la retenue permise : la connexion est coupée, même
+    /// si le total en attente n'est jamais passé par la borne exacte (premier
+    /// bloc impair). Sans cela, un lecteur local arrêté ferait enfler la
+    /// mémoire sans limite.
+    #[tokio::test]
+    async fn un_octet_au_dela_de_la_retenue_coupe_la_connexion() {
+        let (fin, _, _) = relayer_vers_un_lecteur_qui_tarde(RETENUE_MAX_TUNNEL + 1, 5000).await;
+        assert_eq!(fin, FinRelais::ClientMuet);
+    }
+}
+
+#[cfg(test)]
+mod tests_purge_de_la_collecte {
+    use super::{Collecte, PLAFOND_SORTIE};
+
+    const MIO: usize = 1024 * 1024;
+
+    /// Passé le plafond, la lecture continue sans rien garder pendant 64 Mio,
+    /// pour atteindre le vrai code de sortie, et s'arrête là à l'octet près :
+    /// plus tôt, des commandes bavardes perdraient leur code ; plus tard, un
+    /// serveur qui débite sans fin tiendrait la session. Seul ce qui dépasse le
+    /// plafond compte dans ces 64 Mio.
+    #[test]
+    fn la_purge_s_arrete_a_soixante_quatre_mio_au_dela_du_plafond() {
+        let mut c = Collecte::default();
+        assert!(c.recevoir(&vec![b'a'; PLAFOND_SORTIE - 10]));
+        // Le bloc qui franchit le plafond : dix octets gardés, six purgés.
+        assert!(c.recevoir(&[b'b'; 16]));
+        assert!(c.tronquee);
+        assert_eq!(c.purges, 6, "seul le dépassement compte dans la purge");
+        let bloc = vec![0u8; MIO];
+        for i in 0..63 {
+            assert!(c.recevoir(&bloc), "bloc {i} : la purge s'arrête trop tôt");
+        }
+        assert!(
+            c.recevoir(&bloc[..MIO - 7]),
+            "à un octet de la borne, la purge continue"
+        );
+        assert!(!c.recevoir(&[0]), "à 64 Mio purgés, la lecture s'arrête");
+        assert_eq!(c.octets.len(), PLAFOND_SORTIE, "rien de plus n'est gardé");
+    }
+}
+
+#[cfg(test)]
+mod tests_reglages_de_session {
+    use super::{attendre_leve, borne_agent, AvashSession};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    /// Sans keepalive, une session coupée par un NAT resterait ouverte à
+    /// l'écran sans jamais échouer ; avec l'algorithme de Nagle, chaque frappe
+    /// attendrait l'accusé de la précédente.
+    #[test]
+    fn la_configuration_surveille_la_session_et_ne_retient_pas_les_frappes() {
+        let config = AvashSession::config();
+        assert_eq!(config.keepalive_interval, Some(Duration::from_secs(30)));
+        assert_eq!(config.keepalive_max, 3);
+        assert!(config.nodelay);
+        assert_eq!(
+            config.inactivity_timeout, None,
+            "une session calme ne doit pas être fermée d'office"
+        );
+    }
+
+    /// Une commande lancée avec un drapeau d'annulation ne s'interrompt que si
+    /// ce drapeau est levé : sinon toute copie directe d'hôte à hôte serait
+    /// annulée dès son départ.
+    #[tokio::test]
+    async fn une_annulation_non_levee_n_interrompt_rien() {
+        let annulation = crate::sftp::Annulation::default();
+        let attente = attendre_leve(Some(&annulation));
+        tokio::pin!(attente);
+        assert!(
+            futures::poll!(attente.as_mut()).is_pending(),
+            "drapeau baissé : l'attente ne doit pas se résoudre"
+        );
+        annulation.store(true, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(5), attente)
+            .await
+            .expect("drapeau levé : l'attente doit se résoudre");
+
+        let sans_drapeau = attendre_leve(None);
+        tokio::pin!(sans_drapeau);
+        assert!(futures::poll!(sans_drapeau.as_mut()).is_pending());
+    }
+
+    /// La borne posée sur une question à l'agent ne change pas la réponse
+    /// arrivée à temps : sinon un agent chargé passerait pour vide, et le mot
+    /// de passe serait demandé à qui n'en a pas besoin.
+    #[tokio::test]
+    async fn une_reponse_de_l_agent_arrivee_a_temps_est_rendue_telle_quelle() {
+        assert!(borne_agent(async { true }, Duration::from_secs(5)).await);
+        assert!(!borne_agent(async { false }, Duration::from_secs(5)).await);
+    }
+}
+
+#[cfg(test)]
+mod tests_jugement_known_hosts {
+    use super::{
+        apprendre_cle_hote, chemin_known_hosts, forget_host_key, juger_dans_known_hosts,
+        known_hosts_de_l_utilisateur, known_hosts_illisible, lire_known_hosts_global, VerdictCle,
+    };
+
+    /// Hôte réservé aux essais (RFC 2606), qu'aucun fichier commun ne cite.
+    const HOTE: &str = "avash-essai.invalid";
+
+    fn cle() -> russh::keys::PublicKey {
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+            .unwrap()
+            .public_key()
+            .clone()
+    }
+
+    /// Le fichier commun consulté est celui du système, avec son contenu, et
+    /// c'est son chemin que le jugement retient : une clé révoquée ou changée
+    /// par l'administrateur y est cherchée, et le refus nomme ce fichier.
+    #[test]
+    fn le_fichier_commun_lu_est_celui_du_systeme() {
+        let attendu = crate::known_hosts::chemin_global();
+        let (contenu, chemin) = lire_known_hosts_global();
+        assert_eq!(
+            chemin,
+            attendu.as_ref().map_or_default(|c| c.display().to_string())
+        );
+        let sur_disque = attendu
+            .filter(|c| c.is_file())
+            .and_then(|c| std::fs::read_to_string(c).ok())
+            .unwrap_or_default();
+        assert_eq!(contenu, sur_disque);
+        let Ok(jugement) = juger_dans_known_hosts("", HOTE, 22, HOTE, &cle()) else {
+            panic!("un hôte que rien ne cite se juge sans refus")
+        };
+        assert_eq!(jugement.chemin_global, chemin);
+        assert!(!jugement.de_l_utilisateur, "rien n'est enregistré");
+    }
+
+    /// Une clé changée désigne le fichier où l'ancienne est enregistrée : c'est
+    /// la ligne que l'utilisateur ira lire avant de décider. Nommer le fichier
+    /// commun pour une ligne du sien l'enverrait chercher au mauvais endroit.
+    #[test]
+    fn une_cle_changee_designe_le_fichier_de_l_utilisateur() {
+        let contenu = format!("{HOTE} {}\n", cle().to_openssh().unwrap());
+        let Ok(jugement) = juger_dans_known_hosts(&contenu, HOTE, 22, HOTE, &cle()) else {
+            panic!("une clé changée est un verdict, pas un refus de lecture")
+        };
+        assert_eq!(jugement.verdict, VerdictCle::Changee { ligne: 1 });
+        assert_eq!(jugement.ou(1), "ligne 1 de ~/.ssh/known_hosts");
+    }
+
+    /// Un `known_hosts` remplacé par un répertoire ne se lit pas : la connexion
+    /// est refusée en nommant la cause, au lieu de prendre l'hôte pour un
+    /// premier contact.
+    #[test]
+    fn un_known_hosts_devenu_repertoire_est_refuse_en_le_nommant() {
+        let _garde = crate::testutil::temp_home();
+        assert_eq!(known_hosts_illisible(), None, "absent : premier contact");
+        let chemin = chemin_known_hosts().unwrap();
+        std::fs::create_dir_all(&chemin).unwrap();
+        let verdict = known_hosts_illisible().expect("un répertoire n'est pas un known_hosts");
+        assert!(
+            verdict.starts_with("~/.ssh/known_hosts n'est pas un fichier ordinaire"),
+            "{verdict}"
+        );
+        assert_eq!(known_hosts_de_l_utilisateur(), Err(verdict));
+    }
+
+    /// L'oubli demandé par l'interface porte sur le `known_hosts` du profil :
+    /// toutes les clés de l'hôte en sortent, leur nombre est rendu, et les
+    /// autres hôtes restent. Un compte faux ferait dire « rien à oublier »
+    /// alors que la clé changée vient d'être retirée, ou l'inverse.
+    #[test]
+    fn l_oubli_retire_du_profil_toutes_les_cles_de_l_hote_et_les_compte() {
+        let _garde = crate::testutil::temp_home();
+        let chemin = chemin_known_hosts().unwrap();
+        apprendre_cle_hote(&chemin, "oubli.exemple", 22, &cle()).unwrap();
+        apprendre_cle_hote(&chemin, "oubli.exemple", 22, &cle()).unwrap();
+        apprendre_cle_hote(&chemin, "garde.exemple", 22, &cle()).unwrap();
+        assert_eq!(forget_host_key("oubli.exemple", 22).unwrap(), 2);
+        let reste = std::fs::read_to_string(&chemin).unwrap();
+        assert!(!reste.contains("oubli.exemple"), "{reste}");
+        assert!(reste.contains("garde.exemple"), "{reste}");
+        assert_eq!(forget_host_key("oubli.exemple", 22).unwrap(), 0);
+    }
+
+    /// Le répertoire créé pour recevoir `known_hosts` naît fermé aux autres
+    /// comptes, où qu'il soit : il porte l'inventaire des hôtes joints.
+    ///
+    /// `#[cfg(unix)]` : droits POSIX, et masque de création fixé le temps de
+    /// l'appel pour que le défaut (0755) soit le même partout.
+    #[cfg(unix)]
+    #[test]
+    fn le_repertoire_cree_pour_known_hosts_nait_ferme_aux_autres_comptes() {
+        use nix::sys::stat::{umask, Mode};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        /// Rétablit le masque de création d'avant, même si l'appel panique.
+        struct MasqueDAvant(Mode);
+        impl Drop for MasqueDAvant {
+            fn drop(&mut self) {
+                umask(self.0);
+            }
+        }
+
+        let garde = crate::testutil::temp_home();
+        // Hors de `~/.ssh` : rien d'autre ne resserre ce répertoire après coup.
+        let repertoire = garde.dir().join("hotes-ailleurs");
+        let chemin = repertoire.join("known_hosts");
+        let appris = {
+            let _masque = MasqueDAvant(umask(Mode::from_bits_truncate(0o022)));
+            apprendre_cle_hote(&chemin, "srv", 22, &cle())
+        };
+        appris.unwrap();
+        let mode = std::fs::metadata(&repertoire).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+}
+
+#[cfg(test)]
+mod tests_borne_des_premiers_contacts {
+    use super::{
+        changer_cles_a_montrer, chemin_cles_a_montrer, retenir_cle_a_montrer, CLES_A_MONTRER,
+        MAX_CLES_A_MONTRER,
+    };
+    use crate::Verrou as _;
+
+    fn entree(i: usize) -> (String, u16, String) {
+        (format!("h{i}.exemple"), 22, "SHA256:x".to_owned())
+    }
+
+    /// Les hôtes du fichier, ligne à ligne, sans la lecture bornée du cœur.
+    fn hotes_du_fichier() -> Vec<String> {
+        std::fs::read_to_string(chemin_cles_a_montrer().unwrap())
+            .unwrap()
+            .lines()
+            .map(|ligne| ligne.split('\t').next().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    /// Le fichier des premiers contacts ne dépasse jamais sa borne, quel que
+    /// soit le nombre d'entrées ajoutées d'un coup, et ce sont les plus
+    /// anciennes qui sortent : un fichier qui enfle serait relu à chaque
+    /// connexion, et perdre les plus récentes tairait un premier contact.
+    #[test]
+    fn le_fichier_des_premiers_contacts_ne_depasse_jamais_sa_borne() {
+        let _g = crate::testutil::temp_home();
+        CLES_A_MONTRER.verrou().clear();
+        changer_cles_a_montrer(|liste| liste.extend((0..MAX_CLES_A_MONTRER + 5).map(entree)));
+        let hotes = hotes_du_fichier();
+        assert_eq!(hotes.len(), MAX_CLES_A_MONTRER);
+        assert_eq!(hotes[0], "h5.exemple", "les plus anciennes sortent");
+
+        // Le cas de tous les jours : un fichier plein reçoit une clé de plus.
+        retenir_cle_a_montrer("nouveau.exemple", 22, "SHA256:x");
+        CLES_A_MONTRER.verrou().clear();
+        let hotes = hotes_du_fichier();
+        assert_eq!(hotes.len(), MAX_CLES_A_MONTRER);
+        assert_eq!(hotes[0], "h6.exemple");
+        assert_eq!(hotes[MAX_CLES_A_MONTRER - 1], "nouveau.exemple");
+    }
+
+    /// Une liste en mémoire qui aurait débordé revient à sa borne en un seul
+    /// ajout. `retenir_cle_a_montrer` seul ne la fait pas déborder de plus
+    /// d'une entrée ; le test garde le calcul du surplus pour le jour où un
+    /// autre chemin y ajouterait.
+    #[test]
+    fn une_liste_en_memoire_qui_a_deborde_revient_a_sa_borne_en_un_ajout() {
+        let _g = crate::testutil::temp_home();
+        {
+            let mut cles = CLES_A_MONTRER.verrou();
+            cles.clear();
+            cles.extend((0..MAX_CLES_A_MONTRER + 5).map(entree));
+        }
+        retenir_cle_a_montrer("nouveau.exemple", 22, "SHA256:x");
+        let cles = std::mem::take(&mut *CLES_A_MONTRER.verrou());
+        assert_eq!(cles.len(), MAX_CLES_A_MONTRER);
+        assert_eq!(cles[0].0, "h6.exemple", "les plus anciennes sortent");
+        assert_eq!(cles[MAX_CLES_A_MONTRER - 1].0, "nouveau.exemple");
+    }
+}
+
+/// Serveur SSH réduit pour les issues que celui de `testutil` ne joue pas :
+/// refus d'authentification aux méthodes choisies, conversation PAM à
+/// plusieurs tours, canaux ouverts par le serveur vers le poste.
+#[cfg(test)]
+mod serveur_a_scenarios {
+    use russh::server::{Auth, Msg, Server as _, Session};
+    use russh::{Channel, ChannelId, MethodKind, MethodSet};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// Le seul compte dont la clé est acceptée, quelle qu'elle soit.
+    pub(super) const COMPTE_A_CLE: &str = "a-cle";
+    /// La réponse que les conversations PAM attendent.
+    pub(super) const REPONSE_ATTENDUE: &str = "le-bon";
+    /// Commande : le serveur ouvre deux canaux d'agent vers le poste, les garde
+    /// ouverts, et répond `agents:<nombre accepté>`.
+    pub(super) const DEUX_CANAUX_D_AGENT: &str = "deux canaux d'agent";
+    /// Préfixe de commande, suivi d'un port : le serveur y « reçoit » une
+    /// connexion, qu'il présente au poste par un canal `forwarded-tcpip`. Il
+    /// répond `relaye:<écho reçu>` après avoir envoyé `hello`, ou `refus`.
+    pub(super) const CONNEXION_SUR: &str = "connexion sur ";
+
+    /// Ce que le serveur a vu, lisible par le test qui l'a lancé.
+    #[derive(Clone, Default)]
+    pub(super) struct Observe {
+        /// Les réponses reçues à chaque tour de `keyboard-interactive`.
+        pub reponses: Arc<Mutex<Vec<Vec<String>>>>,
+        /// Les annulations d'écoute reçues : adresse et port.
+        pub annulations: Arc<Mutex<Vec<(String, u32)>>>,
+        /// Les canaux d'agent ouverts vers le poste, jamais refermés d'ici.
+        canaux_d_agent: Arc<Mutex<Vec<Channel<Msg>>>>,
+    }
+
+    pub(super) struct ServeurAScenarios {
+        pub port: u16,
+        pub observe: Observe,
+    }
+
+    struct Usine(Observe);
+
+    impl russh::server::Server for Usine {
+        type Handler = Connexion;
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Connexion {
+            Connexion {
+                observe: self.0.clone(),
+                tours: 0,
+                canaux: HashMap::new(),
+            }
+        }
+    }
+
+    struct Connexion {
+        observe: Observe,
+        /// Tours de `keyboard-interactive` déjà joués sur cette connexion.
+        tours: usize,
+        canaux: HashMap<ChannelId, Channel<Msg>>,
+    }
+
+    /// Un refus qui dit ce que le serveur accepte encore.
+    fn refus_vers(methodes: &[MethodKind]) -> Auth {
+        Auth::Reject {
+            proceed_with_methods: Some(MethodSet::from(methodes)),
+            partial_success: false,
+        }
+    }
+
+    /// Un tour de conversation : autant d'invites masquées que de libellés.
+    fn invites(libelles: &[&'static str]) -> Auth {
+        let prompts: Vec<(std::borrow::Cow<'static, str>, bool)> =
+            libelles.iter().map(|l| ((*l).into(), false)).collect();
+        Auth::Partial {
+            name: "PAM".into(),
+            instructions: "".into(),
+            prompts: prompts.into(),
+        }
+    }
+
+    impl russh::server::Handler for Connexion {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            user: &str,
+            _: russh::server::VerifiedPublicKey<'_>,
+        ) -> Result<Auth, Self::Error> {
+            if user == COMPTE_A_CLE {
+                Ok(Auth::Accept)
+            } else {
+                Ok(Auth::reject())
+            }
+        }
+
+        /// Le mot de passe simple est toujours refusé : c'est ce qui mène à la
+        /// conversation. Deux comptes disent en plus ce qu'ils acceptent encore.
+        async fn auth_password(&mut self, user: &str, _: &str) -> Result<Auth, Self::Error> {
+            match user {
+                "dernier-mot" | "invites-sans-fin" => Ok(refus_vers(&[
+                    MethodKind::Password,
+                    MethodKind::KeyboardInteractive,
+                ])),
+                _ => Ok(Auth::reject()),
+            }
+        }
+
+        async fn auth_keyboard_interactive<'a>(
+            &'a mut self,
+            user: &str,
+            _: &str,
+            response: Option<russh::server::Response<'a>>,
+        ) -> Result<Auth, Self::Error> {
+            let recues: Option<Vec<String>> = response.map(|reponses| {
+                reponses
+                    .map(|r| String::from_utf8_lossy(&r).into_owned())
+                    .collect()
+            });
+            let bonne = recues.as_deref() == Some(&[REPONSE_ATTENDUE.to_owned()][..]);
+            if let Some(recues) = recues {
+                self.observe.reponses.lock().unwrap().push(recues);
+            }
+            let tour = self.tours;
+            self.tours += 1;
+            Ok(match (user, tour) {
+                // Après ce refus, le serveur ne prend plus que la clé.
+                ("dernier-mot", _) => refus_vers(&[MethodKind::PublicKey]),
+                // Des tours sans question, sans jamais conclure.
+                ("invites-sans-fin", _) => invites(&[]),
+                // Une seconde invite masquée après la première réponse.
+                ("deux-tours", 0) => invites(&["Password: "]),
+                ("deux-tours", 1) => invites(&["Code : "]),
+                ("deux-tours", _) => Auth::Accept,
+                // Une bannière sans question, puis l'invite du mot de passe.
+                ("banniere", 0) => invites(&[]),
+                ("banniere", 1) => invites(&["Password: "]),
+                ("banniere", _) if bonne => Auth::Accept,
+                _ => Auth::reject(),
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            channel: Channel<Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _: &mut Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            self.canaux.insert(channel.id(), channel);
+            Ok(())
+        }
+
+        async fn agent_request(
+            &mut self,
+            channel: ChannelId,
+            session: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            let _ = session.channel_success(channel);
+            Ok(true)
+        }
+
+        async fn exec_request(
+            &mut self,
+            id: ChannelId,
+            commande: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            let canal = self.canaux.remove(&id);
+            let _ = session.channel_success(id);
+            let commande = String::from_utf8_lossy(commande).into_owned();
+            let poignee = session.handle();
+            let observe = self.observe.clone();
+            // Dans une tâche : ouvrir un canal depuis ce gestionnaire attendrait
+            // une confirmation que la boucle de la session, occupée ici, ne
+            // peut pas lire.
+            tokio::spawn(async move {
+                let sortie = if commande == DEUX_CANAUX_D_AGENT {
+                    let mut acceptes = 0;
+                    for _ in 0..2 {
+                        if let Ok(canal_d_agent) = poignee.channel_open_agent().await {
+                            observe.canaux_d_agent.lock().unwrap().push(canal_d_agent);
+                            acceptes += 1;
+                        }
+                    }
+                    format!("agents:{acceptes}")
+                } else if let Some(port) = commande
+                    .strip_prefix(CONNEXION_SUR)
+                    .and_then(|p| p.parse::<u32>().ok())
+                {
+                    match poignee
+                        .channel_open_forwarded_tcpip("localhost", port, "10.9.8.7", 5555)
+                        .await
+                    {
+                        Ok(mut relaye) => {
+                            let _ = relaye.data(&b"hello"[..]).await;
+                            let mut echo = Vec::new();
+                            while echo.len() < 5 {
+                                match relaye.wait().await {
+                                    Some(russh::ChannelMsg::Data { data }) => {
+                                        echo.extend_from_slice(&data);
+                                    }
+                                    Some(russh::ChannelMsg::Close) | None => break,
+                                    Some(_) => {}
+                                }
+                            }
+                            let _ = relaye.close().await;
+                            format!("relaye:{}", String::from_utf8_lossy(&echo))
+                        }
+                        Err(_) => "refus".to_owned(),
+                    }
+                } else {
+                    format!("inconnue:{commande}")
+                };
+                let _ = poignee.data(id, sortie.into_bytes()).await;
+                let _ = poignee.eof(id).await;
+                let _ = poignee.exit_status_request(id, 0).await;
+                let _ = poignee.close(id).await;
+                drop(canal);
+            });
+            Ok(())
+        }
+
+        /// L'écoute est accordée sans rien écouter : les connexions « reçues »
+        /// viennent de la commande [`CONNEXION_SUR`].
+        async fn tcpip_forward(
+            &mut self,
+            _: &str,
+            _: &mut u32,
+            _: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+
+        async fn cancel_tcpip_forward(
+            &mut self,
+            address: &str,
+            port: u32,
+            _: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            self.observe
+                .annulations
+                .lock()
+                .unwrap()
+                .push((address.to_owned(), port));
+            Ok(true)
+        }
+    }
+
+    /// Démarre le serveur sur un port libre de 127.0.0.1, avec une clé d'hôte
+    /// tirée pour lui.
+    pub(super) async fn lancer() -> ServeurAScenarios {
+        let cle =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+        let config = Arc::new(russh::server::Config {
+            keys: vec![cle],
+            // Un refus ne coûte pas sa seconde d'attente : ces scénarios en
+            // enchaînent plusieurs.
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = ecoute.local_addr().unwrap().port();
+        let observe = Observe::default();
+        let mut usine = Usine(observe.clone());
+        tokio::spawn(async move {
+            let _ = usine.run_on_socket(config, &ecoute).await;
+        });
+        ServeurAScenarios { port, observe }
+    }
+}
+
+#[cfg(test)]
+mod tests_conversation_pam {
+    use super::serveur_a_scenarios::{lancer, REPONSE_ATTENDUE};
+    use super::{AvashSession, ClientAuth, MethodeAuth, PASSWORD_REFUSED};
+
+    /// Tente une connexion par mot de passe seul (ni clé, ni agent du poste)
+    /// sous le profil du garde. Rend l'issue et les réponses que le serveur a
+    /// reçues, tour par tour, pendant la conversation.
+    async fn tenter(
+        garde: &crate::testutil::HomeGuard,
+        compte: &str,
+    ) -> (anyhow::Result<AvashSession>, Vec<Vec<String>>) {
+        garde.poser("SSH_AUTH_SOCK", None);
+        let serveur = lancer().await;
+        let auth = ClientAuth {
+            user: compte.into(),
+            key_path: None,
+            password: Some(zeroize::Zeroizing::new(REPONSE_ATTENDUE.to_owned())),
+        };
+        let issue = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
+        let reponses = serveur.observe.reponses.lock().unwrap().clone();
+        (issue, reponses)
+    }
+
+    /// Quand le refus de la conversation dit autre chose que celui du mot de
+    /// passe, c'est lui qui fait foi : ici le serveur ne prend plus que la clé,
+    /// et redemander un mot de passe le ferait taper en vain.
+    #[tokio::test]
+    async fn la_derniere_reponse_du_serveur_dit_ce_qu_il_accepte_encore() {
+        let garde = crate::testutil::temp_home();
+        let (issue, _) = tenter(&garde, "dernier-mot").await;
+        let Err(e) = issue else {
+            panic!("le refus doit remonter")
+        };
+        let e = format!("{e:#}");
+        assert!(!e.contains("[AVASH_"), "aucune nouvelle saisie : {e}");
+        assert!(
+            e.ends_with("Le serveur propose encore : publickey."),
+            "le message dit ce que le serveur propose en dernier : {e}"
+        );
+    }
+
+    /// Une conversation qui ne conclut jamais est abandonnée sans rien dire de
+    /// ce que le serveur accepte : c'est alors le refus du mot de passe qui
+    /// parle, et la nouvelle saisie reste proposée.
+    #[tokio::test]
+    async fn une_conversation_sans_fin_laisse_parler_le_refus_du_mot_de_passe() {
+        let garde = crate::testutil::temp_home();
+        let (issue, reponses) = tenter(&garde, "invites-sans-fin").await;
+        let Err(e) = issue else {
+            panic!("une conversation sans fin n'ouvre pas de session")
+        };
+        let e = format!("{e:#}");
+        assert!(e.starts_with(PASSWORD_REFUSED), "{e}");
+        assert!(e.contains("keyboard-interactive"), "{e}");
+        assert!(
+            reponses.iter().all(Vec::is_empty),
+            "aucune invite, aucune copie du mot de passe : {reponses:?}"
+        );
+        assert_eq!(reponses.len(), 8, "la conversation est bornée à huit tours");
+    }
+
+    /// Le mot de passe répond à un tour d'invites, pas à deux : un serveur qui
+    /// repose une invite masquée après l'avoir reçu demande autre chose (un
+    /// second facteur), et ne doit pas en recevoir une copie de plus.
+    #[tokio::test]
+    async fn le_mot_de_passe_n_est_pas_renvoye_a_un_second_tour_d_invites() {
+        let garde = crate::testutil::temp_home();
+        let (issue, reponses) = tenter(&garde, "deux-tours").await;
+        let Err(e) = issue else {
+            panic!("le second tour ne doit pas être honoré")
+        };
+        let e = format!("{e:#}");
+        assert!(e.contains("après le mot de passe"), "{e}");
+        assert_eq!(
+            reponses,
+            [[REPONSE_ATTENDUE.to_owned()]],
+            "une seule copie, au premier tour"
+        );
+    }
+
+    /// Un tour sans question (bannière PAM) n'est pas un envoi du mot de
+    /// passe : l'invite qui le suit est honorée, sans quoi un serveur qui
+    /// affiche un avis avant de demander le mot de passe serait injoignable.
+    #[tokio::test]
+    async fn une_banniere_sans_question_ne_compte_pas_pour_un_envoi() {
+        let garde = crate::testutil::temp_home();
+        let (issue, reponses) = tenter(&garde, "banniere").await;
+        let session = match issue {
+            Ok(session) => session,
+            Err(e) => panic!("l'invite après la bannière doit être honorée : {e:#}"),
+        };
+        assert_eq!(
+            session.securite().authentification,
+            Some(MethodeAuth::ClavierInteractif)
+        );
+        assert_eq!(
+            reponses,
+            [Vec::new(), vec![REPONSE_ATTENDUE.to_owned()]],
+            "rien à la bannière, le mot de passe à l'invite"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_redirection_distante {
+    use super::serveur_a_scenarios::{lancer, ServeurAScenarios, COMPTE_A_CLE, CONNEXION_SUR};
+    use super::{AvashSession, ClientAuth, ForwardCounters, MESSAGE_CLIENT_MUET};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    /// Le port que le serveur est prié d'écouter (il n'écoute rien pour de bon).
+    const PORT_DISTANT: u16 = 7022;
+
+    /// Un service du poste qui renvoie ce qu'il reçoit, et raccroche à la fin
+    /// de flux.
+    async fn service_echo() -> u16 {
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = ecoute.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut flux, _)) = ecoute.accept().await {
+                tokio::spawn(async move {
+                    let (mut lecture, mut ecriture) = flux.split();
+                    let _ = tokio::io::copy(&mut lecture, &mut ecriture).await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn session_sur(serveur: &ServeurAScenarios) -> AvashSession {
+        let auth = ClientAuth {
+            user: COMPTE_A_CLE.into(),
+            key_path: Some(crate::testutil::serveur_ssh::temp_key_path()),
+            password: None,
+        };
+        AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .unwrap()
+    }
+
+    /// Une connexion relayée par une redirection distante et qui finit bien
+    /// n'annonce pas de coupure : l'avertissement « lecteur local muet » dans
+    /// le journal enverrait chercher une panne qui n'existe pas.
+    #[test]
+    fn un_relais_distant_qui_finit_bien_n_annonce_aucune_coupure() {
+        let _garde = crate::testutil::temp_home();
+        // Tout le scénario sur ce fil : les avertissements du relais, émis
+        // depuis une tâche, y sont alors captés.
+        let (compteurs, journal) = crate::testutil::avertissements_pendant(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let serveur = lancer().await;
+                    let mut session = session_sur(&serveur).await;
+                    let echo = service_echo().await;
+                    let compteurs = Arc::new(ForwardCounters::default());
+                    session
+                        .remote_forward(
+                            "localhost",
+                            PORT_DISTANT,
+                            "127.0.0.1",
+                            echo,
+                            compteurs.clone(),
+                        )
+                        .await
+                        .unwrap();
+                    let (sortie, _) = session
+                        .run(&format!("{CONNEXION_SUR}{PORT_DISTANT}"))
+                        .await
+                        .unwrap();
+                    assert_eq!(sortie, "relaye:hello");
+                    // Le relais finit après la réponse : on attend son état, sous
+                    // une échéance.
+                    let echeance = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while compteurs.total.load(Ordering::Relaxed) != 1
+                        || compteurs.active.load(Ordering::Relaxed) != 0
+                    {
+                        assert!(
+                            tokio::time::Instant::now() < echeance,
+                            "le relais n'a pas fini : {compteurs:?}"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    compteurs
+                })
+        });
+        // En `-R`, ce qui vient du serveur monte vers le service du poste.
+        assert_eq!(compteurs.bytes_up.load(Ordering::Relaxed), 5);
+        assert_eq!(compteurs.bytes_down.load(Ordering::Relaxed), 5);
+        assert!(
+            !journal.iter().any(|l| l.contains(MESSAGE_CLIENT_MUET)),
+            "une fin ordinaire n'est pas une coupure : {journal:?}"
+        );
+    }
+
+    /// Une redirection annulée l'est des deux côtés : le serveur est prié de
+    /// ne plus écouter, et une connexion qu'il présenterait encore sur ce port
+    /// est refusée au lieu d'atteindre le service du poste.
+    #[tokio::test]
+    async fn une_redirection_annulee_n_est_plus_relayee() {
+        let _garde = crate::testutil::temp_home();
+        let serveur = lancer().await;
+        let mut session = session_sur(&serveur).await;
+        let echo = service_echo().await;
+        let ecoute = session
+            .remote_forward("localhost", PORT_DISTANT, "127.0.0.1", echo, Arc::default())
+            .await
+            .unwrap();
+        assert_eq!(ecoute, PORT_DISTANT);
+        let commande = format!("{CONNEXION_SUR}{PORT_DISTANT}");
+        let (avant, _) = session.run(&commande).await.unwrap();
+        assert_eq!(avant, "relaye:hello", "le décor : la redirection relaie");
+
+        session
+            .cancel_remote_forward("localhost", PORT_DISTANT)
+            .await
+            .unwrap();
+        assert_eq!(
+            *serveur.observe.annulations.lock().unwrap(),
+            [("localhost".to_owned(), u32::from(PORT_DISTANT))]
+        );
+        let (apres, _) = session.run(&commande).await.unwrap();
+        assert_eq!(apres, "refus");
+    }
+}
+
+/// Unix seulement : l'agent du poste s'y joint par le socket que désigne
+/// `SSH_AUTH_SOCK`, que ces tests ouvrent eux-mêmes. Sous Windows il passe par
+/// un tube nommé au nom fixe ou par Pageant, qu'un test ne peut pas tenir.
+#[cfg(test)]
+#[cfg(unix)]
+mod tests_agent_du_poste {
+    use super::serveur_a_scenarios::{lancer, COMPTE_A_CLE, DEUX_CANAUX_D_AGENT};
+    use super::{AvashSession, ClientAuth, MethodeAuth, PASSWORD_REQUIRED};
+    use std::path::Path;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt as _;
+
+    /// Un agent SSH en mémoire à l'écoute sur `chemin`, chargé de `cles` clés
+    /// tirées pour lui.
+    async fn lancer_agent(chemin: &Path, cles: usize) {
+        use russh::keys::agent::client::AgentClient;
+        let ecoute = tokio::net::UnixListener::bind(chemin).unwrap();
+        let connexions = futures::stream::poll_fn(move |cx| {
+            ecoute
+                .poll_accept(cx)
+                .map(|issue| Some(issue.map(|(flux, _)| flux)))
+        });
+        tokio::spawn(async move {
+            let _ = russh::keys::agent::server::serve(connexions, ()).await;
+        });
+        let mut depot = AgentClient::connect_uds(chemin).await.unwrap();
+        for _ in 0..cles {
+            let cle =
+                russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                    .unwrap();
+            depot.add_identity(&cle, &[]).await.unwrap();
+        }
+    }
+
+    /// Ni clé déclarée ni mot de passe : seul l'agent peut authentifier.
+    fn par_l_agent_seul(compte: &str) -> ClientAuth {
+        ClientAuth {
+            user: compte.into(),
+            key_path: None,
+            password: None,
+        }
+    }
+
+    /// La question « l'agent porte-t-il une identité ? » suit ce que l'agent
+    /// détient : un agent chargé évite de réclamer un mot de passe, un agent
+    /// vide ne doit pas le faire croire inutile.
+    #[tokio::test]
+    async fn la_question_des_identites_suit_ce_que_l_agent_detient() {
+        let garde = crate::testutil::temp_home();
+        let charge = garde.dir().join("charge.sock");
+        let vide = garde.dir().join("vide.sock");
+        lancer_agent(&charge, 1).await;
+        lancer_agent(&vide, 0).await;
+        assert!(AvashSession::identites_sur_socket(&charge).await);
+        assert!(!AvashSession::identites_sur_socket(&vide).await);
+
+        garde.poser("SSH_AUTH_SOCK", charge.to_str());
+        assert!(AvashSession::identites_agent().await);
+        assert!(AvashSession::agent_has_identities().await);
+        garde.poser("SSH_AUTH_SOCK", vide.to_str());
+        assert!(!AvashSession::identites_agent().await);
+        assert!(!AvashSession::agent_has_identities().await);
+    }
+
+    /// Une clé détenue par l'agent ouvre la session sans rien saisir, et
+    /// l'état de sécurité dit que c'est l'agent qui a authentifié.
+    #[tokio::test]
+    async fn une_cle_de_l_agent_ouvre_la_session_sans_rien_saisir() {
+        let garde = crate::testutil::temp_home();
+        let agent = garde.dir().join("agent.sock");
+        lancer_agent(&agent, 1).await;
+        garde.poser("SSH_AUTH_SOCK", agent.to_str());
+        let serveur = lancer().await;
+        let session =
+            AvashSession::connect("127.0.0.1", serveur.port, &par_l_agent_seul(COMPTE_A_CLE))
+                .await
+                .expect("l'agent porte une clé que le serveur accepte");
+        assert_eq!(
+            session.securite().authentification,
+            Some(MethodeAuth::Agent)
+        );
+    }
+
+    /// Un agent dont le serveur refuse toutes les clés n'authentifie rien : la
+    /// connexion échoue et réclame le mot de passe, au lieu de rendre une
+    /// session que le serveur n'a pas ouverte.
+    #[tokio::test]
+    async fn un_agent_dont_le_serveur_refuse_les_cles_n_ouvre_rien() {
+        let garde = crate::testutil::temp_home();
+        let agent = garde.dir().join("agent.sock");
+        lancer_agent(&agent, 2).await;
+        garde.poser("SSH_AUTH_SOCK", agent.to_str());
+        let serveur = lancer().await;
+        let issue =
+            AvashSession::connect("127.0.0.1", serveur.port, &par_l_agent_seul("sans-cle")).await;
+        let Err(e) = issue else {
+            panic!("aucune clé de l'agent n'est acceptée : pas de session")
+        };
+        let e = format!("{e:#}");
+        assert!(e.starts_with(PASSWORD_REQUIRED), "{e}");
+    }
+
+    /// Tous les canaux d'agent ouverts par le serveur pendant une commande se
+    /// ferment avec elle, le premier comme le dernier : un canal resté ouvert
+    /// laisserait le serveur faire signer l'agent du poste après la commande.
+    #[tokio::test]
+    async fn les_canaux_d_agent_d_une_commande_se_ferment_tous_avec_elle() {
+        let garde = crate::testutil::temp_home();
+        // Un agent qui ne répond rien, mais dont chaque connexion fermée par
+        // le poste se signale.
+        let chemin = garde.dir().join("agent.sock");
+        let ecoute = tokio::net::UnixListener::bind(&chemin).unwrap();
+        let (fermee, mut fermees) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut flux, _)) = ecoute.accept().await {
+                let fermee = fermee.clone();
+                tokio::spawn(async move {
+                    let mut tampon = [0u8; 64];
+                    while matches!(flux.read(&mut tampon).await, Ok(n) if n > 0) {}
+                    let _ = fermee.send(());
+                });
+            }
+        });
+        garde.poser("SSH_AUTH_SOCK", chemin.to_str());
+        let serveur = lancer().await;
+        // Par la clé : l'agent, muet, n'est pas consulté pour s'authentifier.
+        let auth = ClientAuth {
+            user: COMPTE_A_CLE.into(),
+            key_path: Some(crate::testutil::serveur_ssh::temp_key_path()),
+            password: None,
+        };
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .unwrap();
+
+        let (sortie, _) = session
+            .run_avec_agent(DEUX_CANAUX_D_AGENT, None)
+            .await
+            .unwrap();
+        assert_eq!(sortie, "agents:2", "l'agent est prêté pendant la commande");
+        for rang in 1..=2 {
+            tokio::time::timeout(Duration::from_secs(5), fermees.recv())
+                .await
+                .unwrap_or_else(|_| panic!("canal d'agent {rang} sur 2 encore ouvert"));
+        }
+        assert!(session.relais_agent.lock().unwrap().is_empty());
+    }
+}
