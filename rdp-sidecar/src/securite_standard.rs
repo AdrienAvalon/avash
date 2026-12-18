@@ -1876,6 +1876,360 @@ mod tests {
         assert!(lire_certificat(&vec![0; CERTIFICAT_MAX + 1]).is_err());
     }
 
+    /// Module impair de `taille` octets, octet de poids fort `tete`.
+    fn module_de(taille: usize, tete: u8) -> Vec<u8> {
+        let mut m = vec![0x55; taille];
+        m[taille - 1] = tete;
+        m
+    }
+
+    /// Le message d'un refus est ce que l'utilisateur lit, tel quel ou porté
+    /// par l'erreur d'entrée-sortie du flux : l'afficher ne doit pas le
+    /// perdre.
+    #[test]
+    fn le_refus_s_affiche_avec_son_message() {
+        let r = Refus("clé changée".to_owned());
+        assert_eq!(r.to_string(), "clé changée");
+        assert_eq!(io::Error::other(r).to_string(), "clé changée");
+    }
+
+    /// Les bornes de la clé du serveur, à l'octet près : 512 et 4096 bits
+    /// passent, un octet de moins ou de plus est refusé avec la taille vue.
+    /// Au-delà de la borne haute, un serveur hostile ferait calculer une
+    /// exponentiation démesurée.
+    #[test]
+    fn les_bornes_du_module_rsa_sont_tenues_a_l_octet_pres() {
+        let e = || vec![1, 0, 1];
+        assert_eq!(
+            CleRsa::valider(module_de(MODULE_MIN, 0x80), e())
+                .unwrap()
+                .bits(),
+            512
+        );
+        let r = CleRsa::valider(module_de(MODULE_MIN - 1, 0x80), e());
+        assert!(r.unwrap_err().0.contains("clé RSA de 504 bits"));
+        let grande = CleRsa::valider(module_de(MODULE_MAX, 0x80), e()).unwrap();
+        assert_eq!(grande.module.len(), 512);
+        assert_eq!(grande.bits(), 4096);
+        let r = CleRsa::valider(module_de(MODULE_MAX + 1, 0x80), e());
+        assert!(r.unwrap_err().0.contains("clé RSA de 4104 bits"));
+        let r = CleRsa::valider(module_de(MODULE_MAX + 2, 0x80), e());
+        assert!(r.unwrap_err().0.contains("clé RSA de 4112 bits"));
+        // Les zéros de remplissage ne comptent pas dans la taille : ni pour
+        // refuser une clé à la borne, ni pour en accepter une trop courte.
+        let mut remplie = module_de(MODULE_MAX, 0x80);
+        remplie.extend_from_slice(&[0; 8]);
+        let cle = CleRsa::valider(remplie, vec![1, 0, 1, 0]).unwrap();
+        assert_eq!(cle.module, module_de(MODULE_MAX, 0x80));
+        assert_eq!(cle.exposant, [1, 0, 1]);
+        let mut courte = module_de(MODULE_MIN - 1, 0x80);
+        courte.push(0);
+        assert!(CleRsa::valider(courte, e()).is_err());
+    }
+
+    /// L'exposant public : impair et d'au moins 3. Un exposant de 1 renverrait
+    /// l'aléa, donc toutes les clés de session, en clair ; un exposant pair
+    /// n'est pas inversible. 3 est un exposant légitime, il passe.
+    #[test]
+    fn l_exposant_rsa_doit_etre_impair_et_d_au_moins_trois() {
+        let valide = |exposant: &[u8]| CleRsa::valider(MODULE_SPEC.to_vec(), exposant.to_vec());
+        assert_eq!(valide(&[3]).unwrap().exposant, [3]);
+        assert_eq!(valide(&[5]).unwrap().exposant, [5]);
+        assert_eq!(valide(&[1, 1]).unwrap().exposant, [1, 1]);
+        assert_eq!(valide(&[3, 0, 0, 0]).unwrap().exposant, [3]);
+        assert!(valide(&[1, 0, 0, 0, 0, 0, 0, 1]).is_ok(), "huit octets");
+        for refuse in [
+            &[][..],
+            &[0, 0, 0, 0],
+            &[1],
+            &[1, 0, 0, 0],
+            &[2],
+            &[4],
+            // Pairs dont l'octet de poids faible est nul : 256 et 65536.
+            &[0, 1],
+            &[0, 0, 1],
+            &[2, 0, 1],
+            // Neuf octets.
+            &[1, 0, 0, 0, 0, 0, 0, 0, 1],
+        ] {
+            let r = valide(refuse);
+            assert!(
+                r.is_err_and(|e| e.0.contains("clé RSA invalide")),
+                "exposant {refuse:?}"
+            );
+        }
+        // Les mêmes, vus à travers un certificat.
+        let cle = lire_certificat(&certificat_proprietaire(&MODULE_SPEC, 3)).unwrap();
+        assert_eq!(cle.exposant, [3]);
+        assert!(lire_certificat(&certificat_proprietaire(&MODULE_SPEC, 0x100)).is_err());
+        assert!(lire_certificat(&certificat_proprietaire(&MODULE_SPEC, 0)).is_err());
+    }
+
+    /// La taille annoncée à l'utilisateur (et retenue avec l'épinglage) est
+    /// celle du module au bit près, pas celle de ses octets.
+    #[test]
+    fn la_taille_de_la_cle_se_compte_au_bit_pres() {
+        let bits = |tete: u8| {
+            CleRsa::valider(module_de(64, tete), vec![1, 0, 1])
+                .unwrap()
+                .bits()
+        };
+        assert_eq!(bits(0xFF), 512);
+        assert_eq!(bits(0x80), 512);
+        assert_eq!(bits(0x7F), 511);
+        assert_eq!(bits(0x05), 507);
+        assert_eq!(bits(0x01), 505);
+    }
+
+    /// Le lecteur borné rend exactement ce qui reste quand on le lui demande,
+    /// refuse un octet de plus, et un refus ne consomme rien.
+    #[test]
+    fn le_lecteur_borne_lit_jusqu_au_dernier_octet_et_pas_au_dela() {
+        let mut l = Lecteur(&[1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(l.u16().unwrap(), 0x0201);
+        assert_eq!(l.u32().unwrap(), 0x0605_0403);
+        assert!(l.u16().is_err(), "un seul octet reste");
+        assert_eq!(l.octets(1).unwrap(), [7]);
+        assert_eq!(l.octets(0).unwrap(), [0u8; 0]);
+        assert!(l.octets(1).is_err());
+        let mut l = Lecteur(&[0x10, 0x20, 0x00, 0x00]);
+        assert_eq!(l.taille().unwrap(), 0x2010);
+        assert!(l.taille().is_err());
+    }
+
+    /// Le certificat propriétaire se lit jusqu'à la fin de son bloc de clé :
+    /// la signature qui suit n'est pas lue, son absence ne gêne pas ; mais un
+    /// bloc de clé amputé d'un seul octet est refusé.
+    #[test]
+    fn le_certificat_proprietaire_se_lit_jusqu_a_la_fin_du_bloc_de_cle() {
+        let c = certificat_proprietaire(&MODULE_SPEC, 0x0001_0001);
+        // Version, algorithmes, type et taille du bloc, puis le bloc : magie,
+        // trois longueurs, exposant, module et huit octets nuls.
+        let fin_du_bloc = 16 + 20 + MODULE_SPEC.len() + 8;
+        assert_eq!(lire_certificat(&c[..fin_du_bloc]).unwrap(), cle_spec());
+        for n in 100..fin_du_bloc {
+            let r = lire_certificat(&c[..n]);
+            assert!(r.is_err_and(|e| e.0.contains("tronqué")), "{n} octets");
+        }
+        // Le module peut finir avec le bloc (pas d'octets nuls derrière lui).
+        let mut sans_reste = c[..fin_du_bloc - 8].to_vec();
+        let taille_bloc = u16::try_from(20 + MODULE_SPEC.len()).unwrap();
+        sans_reste[14..16].copy_from_slice(&taille_bloc.to_le_bytes());
+        assert_eq!(lire_certificat(&sans_reste).unwrap(), cle_spec());
+    }
+
+    /// La borne de taille du certificat, à l'octet près : à la borne il est
+    /// lu (et refusé ici pour sa forme), un octet au-delà il est écarté sans
+    /// être lu.
+    #[test]
+    fn un_certificat_n_est_demesure_qu_au_dela_de_la_borne() {
+        let message = |taille: usize| lire_certificat(&vec![0; taille]).unwrap_err().0;
+        assert!(message(CERTIFICAT_MAX).contains("forme inconnue (version 0)"));
+        assert!(message(CERTIFICAT_MAX + 1).contains("démesuré"));
+        assert!(message(CERTIFICAT_MAX + 2).contains("démesuré"));
+        assert_eq!(CERTIFICAT_MAX, 16384);
+    }
+
+    /// Dernier certificat (DER) de la chaîne X.509 de test : celui du serveur.
+    fn certificat_x509_de_test() -> Vec<u8> {
+        let chaine = include_bytes!("securite_standard_chaine_x509_test.bin");
+        let nombre = u32::from_le_bytes(chaine[4..8].try_into().unwrap());
+        let mut reste = &chaine[8..];
+        let mut dernier: &[u8] = &[];
+        for _ in 0..nombre {
+            let taille = u32::from_le_bytes(reste[..4].try_into().unwrap()) as usize;
+            dernier = &reste[4..4 + taille];
+            reste = &reste[4 + taille..];
+        }
+        dernier.to_vec()
+    }
+
+    /// `X509_CERTIFICATE_CHAIN` (version 2) autour des certificats donnés.
+    fn chaine_x509(certificats: &[&[u8]]) -> Vec<u8> {
+        let mut c = 2u32.to_le_bytes().to_vec();
+        c.extend_from_slice(&u32::try_from(certificats.len()).unwrap().to_le_bytes());
+        for certificat in certificats {
+            c.extend_from_slice(&u32::try_from(certificat.len()).unwrap().to_le_bytes());
+            c.extend_from_slice(certificat);
+        }
+        c
+    }
+
+    /// Le nombre de certificats d'une chaîne X.509 est borné : de un à seize.
+    /// Zéro et dix-sept sont refusés pour ce qu'ils sont, avant toute lecture
+    /// de certificat.
+    #[test]
+    fn la_chaine_x509_porte_de_un_a_seize_certificats() {
+        let serveur = certificat_x509_de_test();
+        let attendue =
+            lire_certificat(include_bytes!("securite_standard_chaine_x509_test.bin")).unwrap();
+        let chaine_de = |nombre: usize| {
+            let mut certificats: Vec<&[u8]> = vec![&[]; nombre - 1];
+            certificats.push(&serveur);
+            chaine_x509(&certificats)
+        };
+        assert_eq!(lire_certificat(&chaine_de(1)).unwrap(), attendue);
+        assert_eq!(lire_certificat(&chaine_de(16)).unwrap(), attendue);
+        for nombre in [17, 18] {
+            let r = lire_certificat(&chaine_de(nombre));
+            assert!(
+                r.is_err_and(|e| e
+                    .0
+                    .contains("chaîne de certificats du serveur est invalide")),
+                "{nombre} certificats"
+            );
+        }
+        let r = lire_certificat(&chaine_x509(&[]));
+        assert!(r.is_err_and(|e| e
+            .0
+            .contains("chaîne de certificats du serveur est invalide")));
+        // Le dernier certificat est celui qui compte : s'il est illisible, la
+        // chaîne l'est, quoi que portent les précédents.
+        let r = lire_certificat(&chaine_x509(&[&serveur, b"pas un certificat"]));
+        assert!(r.is_err_and(|e| e.0.contains("illisible")));
+        // Une taille de certificat qui dépasse ce qui suit.
+        let mut amputee = chaine_de(1);
+        amputee.pop();
+        assert!(lire_certificat(&amputee).is_err_and(|e| e.0.contains("tronqué")));
+    }
+
+    /// Lecture DER, forme courte : la longueur tient sur l'octet qui suit
+    /// l'étiquette, jusqu'à 127.
+    #[test]
+    fn un_element_der_a_longueur_courte_rend_son_contenu_et_la_suite() {
+        assert_eq!(
+            element_der(&[0x02, 0x03, 1, 2, 3, 9, 8], 0x02),
+            Some((&[1u8, 2, 3][..], &[9u8, 8][..]))
+        );
+        // Contenu qui finit avec l'entrée, contenu vide.
+        assert_eq!(
+            element_der(&[0x02, 0x02, 1, 2], 0x02),
+            Some((&[1u8, 2][..], &[][..]))
+        );
+        assert_eq!(element_der(&[0x30, 0x00], 0x30), Some((&[][..], &[][..])));
+        let mut o = vec![0x04, 0x7F];
+        o.extend_from_slice(&[0xAB; 127]);
+        o.push(0xCD);
+        assert_eq!(element_der(&o, 0x04), Some((&[0xAB; 127][..], &[0xCD][..])));
+    }
+
+    /// Lecture DER, forme longue sur un octet de longueur (`0x81`).
+    #[test]
+    fn un_element_der_a_longueur_longue_sur_un_octet_est_lu() {
+        let mut o = vec![0x02, 0x81, 0x80];
+        o.extend_from_slice(&[0x11; 128]);
+        o.extend_from_slice(&[7, 7]);
+        assert_eq!(
+            element_der(&o, 0x02),
+            Some((&[0x11; 128][..], &[7u8, 7][..]))
+        );
+        // L'octet de longueur est le dernier de l'entrée : contenu vide.
+        assert_eq!(
+            element_der(&[0x02, 0x81, 0x00], 0x02),
+            Some((&[][..], &[][..]))
+        );
+        assert_eq!(
+            element_der(&[0x02, 0x81, 0x01, 0x2A], 0x02),
+            Some((&[0x2A][..], &[][..]))
+        );
+    }
+
+    /// Lecture DER, forme longue sur deux octets de longueur (`0x82`), gros
+    /// boutien : c'est celle d'un module RSA.
+    #[test]
+    fn un_element_der_a_longueur_longue_sur_deux_octets_est_lu() {
+        let mut o = vec![0x30, 0x82, 0x01, 0x02];
+        o.extend_from_slice(&[0x22; 0x0102]);
+        o.push(0x33);
+        assert_eq!(
+            element_der(&o, 0x30),
+            Some((&[0x22; 0x0102][..], &[0x33][..]))
+        );
+        // Deux octets de longueur dont les bits se recouvrent (0x0303) : la
+        // longueur n'est ni leur somme ni leur OU.
+        let mut o = vec![0x30, 0x82, 0x03, 0x03];
+        o.extend_from_slice(&[0x44; 0x0303]);
+        assert_eq!(element_der(&o, 0x30), Some((&[0x44; 0x0303][..], &[][..])));
+        assert_eq!(
+            element_der(&[0x02, 0x82, 0x00, 0x00], 0x02),
+            Some((&[][..], &[][..]))
+        );
+        assert_eq!(
+            element_der(&[0x02, 0x82, 0x00, 0x01, 0x2A, 0x2B], 0x02),
+            Some((&[0x2A][..], &[0x2B][..]))
+        );
+    }
+
+    /// Lecture DER, entrées hostiles : une longueur qui dépasse ce qui suit,
+    /// des octets de longueur absents, une longueur indéfinie ou sur plus de
+    /// deux octets, une étiquette qui n'est pas celle attendue. Tout est
+    /// refusé, sans panique ni lecture hors de l'entrée.
+    #[test]
+    fn un_element_der_malforme_est_refuse_sans_panique() {
+        // Longueur qui dépasse, d'un octet ou de beaucoup.
+        assert_eq!(element_der(&[0x02, 0x03, 1, 2], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x7F, 1, 2], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x81, 0x03, 1, 2], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x82, 0x00, 0x03, 1, 2], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x82, 0xFF, 0xFF, 1, 2], 0x02), None);
+        // Entrée qui s'arrête avant la longueur, ou au milieu d'elle.
+        assert_eq!(element_der(&[], 0x02), None);
+        assert_eq!(element_der(&[0x02], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x81], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x82], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x82, 0x00], 0x02), None);
+        // Longueur indéfinie (BER, pas DER), même suivie d'assez d'octets
+        // pour passer pour un contenu.
+        let mut indefinie = vec![0x02, 0x80];
+        indefinie.extend_from_slice(&[0; 200]);
+        assert_eq!(element_der(&indefinie, 0x02), None);
+        // Longueur sur trois ou quatre octets : hors de ce qu'une clé RSA
+        // bornée à 4096 bits demande.
+        assert_eq!(element_der(&[0x02, 0x83, 0, 0, 1, 0x2A], 0x02), None);
+        assert_eq!(element_der(&[0x02, 0x84, 0, 0, 0, 1, 0x2A], 0x02), None);
+        let mut longue = vec![0x02, 0xFF];
+        longue.extend_from_slice(&[0; 200]);
+        assert_eq!(element_der(&longue, 0x02), None);
+        // Étiquette fausse.
+        assert_eq!(element_der(&[0x03, 0x01, 0x2A], 0x02), None);
+        assert_eq!(element_der(&[0x30, 0x01, 0x2A], 0x02), None);
+    }
+
+    /// `RSAPublicKey` PKCS#1 : une séquence de deux entiers, module puis
+    /// exposant, rendus dans cet ordre ; toute autre forme est refusée.
+    #[test]
+    fn la_cle_pkcs1_est_une_sequence_de_deux_entiers() {
+        let cle = [0x30, 0x09, 0x02, 0x02, 0xB3, 0x0F, 0x02, 0x03, 1, 0, 1];
+        assert_eq!(
+            lire_rsa_pkcs1(&cle),
+            Some((&[0xB3u8, 0x0F][..], &[1u8, 0, 1][..]))
+        );
+        // Ce qui suit la séquence est ignoré.
+        let mut suivie = cle.to_vec();
+        suivie.extend_from_slice(&[0xEE; 4]);
+        assert_eq!(lire_rsa_pkcs1(&suivie), lire_rsa_pkcs1(&cle));
+        // Pas une séquence ; premier ou second élément qui n'est pas un
+        // entier ; exposant absent ; exposant qui déborde de la séquence.
+        assert_eq!(
+            lire_rsa_pkcs1(&[0x31, 0x09, 0x02, 0x02, 0xB3, 0x0F, 0x02, 0x03, 1, 0, 1]),
+            None
+        );
+        assert_eq!(
+            lire_rsa_pkcs1(&[0x30, 0x09, 0x04, 0x02, 0xB3, 0x0F, 0x02, 0x03, 1, 0, 1]),
+            None
+        );
+        assert_eq!(
+            lire_rsa_pkcs1(&[0x30, 0x09, 0x02, 0x02, 0xB3, 0x0F, 0x04, 0x03, 1, 0, 1]),
+            None
+        );
+        assert_eq!(lire_rsa_pkcs1(&[0x30, 0x04, 0x02, 0x02, 0xB3, 0x0F]), None);
+        assert_eq!(
+            lire_rsa_pkcs1(&[0x30, 0x08, 0x02, 0x02, 0xB3, 0x0F, 0x02, 0x03, 1, 0, 1]),
+            None
+        );
+        assert_eq!(lire_rsa_pkcs1(&[]), None);
+    }
+
     // ---- jugement du chiffrement ----
 
     #[test]
@@ -2107,6 +2461,72 @@ mod tests {
         }
     }
 
+    /// Les PDU du serveur qu'IronRDP attend avec leur en-tête de sécurité,
+    /// même sous TLS (licence, détection du réseau, battement de cœur) : il
+    /// lui est rendu, sans les drapeaux de chiffrement. Un drapeau oublié et
+    /// IronRDP lirait le contenu à la place de l'en-tête.
+    #[test]
+    fn les_pdu_du_serveur_a_en_tete_le_gardent_sans_les_drapeaux_de_chiffrement() {
+        assert_eq!(ENTETE_GARDE_SERVEUR, 0x5082);
+        let clair = b"contenu du PDU a en-tete";
+        // Un contenu qui, sans en-tête, passerait pour une redirection (type
+        // de PDU de partage 0x0A) : sous ces drapeaux, ce n'en est pas une.
+        let faux_partage = [0x12, 0x00, 0x1A, 0x00, 0xEA, 0x03, 0, 0, 1, 2, 3, 4];
+        for d in [
+            drapeau::LICENSE_PKT,
+            drapeau::TRANSPORT_REQ,
+            drapeau::AUTODETECT_REQ,
+            drapeau::HEARTBEAT,
+        ] {
+            for (sel, contenu) in [
+                (0, &clair[..]),
+                (drapeau::SECURE_CHECKSUM, &clair[..]),
+                (0, &faux_partage[..]),
+            ] {
+                let (mut t, mut serveur) = etablir();
+                let mut recu = Vec::new();
+                t.recevoir(&serveur.indication(CANAL_ES, d | sel, contenu), &mut recu)
+                    .unwrap_or_else(|e| panic!("drapeau {d:#06x} : {e}"));
+                let (canal, rendu) = utile_d_indication(&recu);
+                assert_eq!(canal, CANAL_ES);
+                let mut attendu = d.to_le_bytes().to_vec();
+                attendu.extend_from_slice(&[0, 0]);
+                attendu.extend_from_slice(contenu);
+                assert_eq!(rendu, attendu, "drapeau {d:#06x}");
+            }
+        }
+    }
+
+    /// Les PDU qu'IronRDP émet déjà avec un en-tête de sécurité (informations
+    /// client, réponses de transport et de détection du réseau, battement) :
+    /// l'en-tête est gardé, le drapeau de chiffrement s'y ajoute et seul le
+    /// contenu est chiffré. Un drapeau oublié et l'en-tête partirait chiffré
+    /// avec le contenu, illisible pour le serveur.
+    #[test]
+    fn les_pdu_du_client_a_en_tete_le_gardent_et_y_gagnent_le_chiffrement() {
+        assert_eq!(ENTETE_PRESENT_CLIENT, 0x60C4);
+        let contenu = b"contenu du PDU a en-tete";
+        for d in [
+            drapeau::INFO_PKT,
+            drapeau::TRANSPORT_RSP,
+            drapeau::AUTODETECT_RSP,
+            drapeau::HEARTBEAT,
+        ] {
+            let (mut t, mut serveur) = etablir();
+            let mut clair = d.to_le_bytes().to_vec();
+            clair.extend_from_slice(&[0, 0]);
+            clair.extend_from_slice(contenu);
+            let mut emis = Vec::new();
+            t.emettre(&requete(CANAL_ES, &clair), &mut emis).unwrap();
+            let (canal, utile) = utile_de_requete(&emis);
+            assert_eq!(canal, CANAL_ES);
+            let mut entete = (d | drapeau::ENCRYPT).to_le_bytes().to_vec();
+            entete.extend_from_slice(&[0, 0]);
+            assert_eq!(&utile[..4], &entete[..], "drapeau {d:#06x}");
+            assert_eq!(serveur.lire(&utile[4..]), contenu, "drapeau {d:#06x}");
+        }
+    }
+
     #[test]
     fn le_fast_path_est_transcode_dans_les_deux_sens() {
         let (mut t, mut serveur) = etablir();
@@ -2193,6 +2613,34 @@ mod tests {
             .unwrap_err()
             .0
             .contains("signature fausse"));
+    }
+
+    /// La comparaison des signatures regarde chaque octet : deux écarts qui
+    /// se compensent ne font pas une égalité, une longueur différente non
+    /// plus.
+    #[test]
+    fn la_comparaison_des_signatures_voit_chaque_octet() {
+        assert!(egales(&[1, 2, 3], &[1, 2, 3]));
+        assert!(egales(&[], &[]));
+        assert!(!egales(&[1, 2, 3], &[1, 2, 4]));
+        assert!(!egales(&[1, 1, 7], &[0, 0, 7]), "deux écarts identiques");
+        assert!(!egales(&[0x80, 5, 0], &[0, 5, 0x80]));
+        assert!(!egales(&[1, 2, 3], &[1, 2]));
+        assert!(!egales(&[1, 2], &[1, 2, 3]));
+        assert!(!egales(&[], &[0]));
+    }
+
+    /// Une signature altérée en deux endroits de la même façon est fausse
+    /// comme une autre : la session se ferme.
+    #[test]
+    fn une_signature_alteree_deux_fois_de_la_meme_facon_ferme_la_session() {
+        let (mut t, mut serveur) = etablir();
+        let mut pdu = serveur.fastpath(b"paquet dont la signature est retouchee", false);
+        // La signature suit les deux octets d'en-tête.
+        pdu[2] ^= 0x01;
+        pdu[3] ^= 0x01;
+        let r = t.recevoir(&pdu, &mut Vec::new());
+        assert!(r.is_err_and(|e| e.0.contains("signature fausse")));
     }
 
     #[test]
@@ -2282,6 +2730,314 @@ mod tests {
         assert!(longueur_pdu(&[0x00, 0x01]).is_err());
         assert!(longueur_pdu(&[0x00, 0x80, 0x02]).is_err());
         assert!(longueur_pdu(&[0x01, 0x05]).is_err(), "ni TPKT ni fast-path");
+    }
+
+    /// Les longueurs à la limite : un PDU réduit à son en-tête est valide
+    /// (TPKT de quatre octets, fast-path de deux ou trois), les plus grandes
+    /// longueurs que chaque forme sait écrire sont lues telles quelles. Une
+    /// longueur lue de travers et le flux découpe au mauvais endroit, ou
+    /// attend sans fin des octets qui ne viendront pas.
+    #[test]
+    fn le_decoupage_des_pdu_tient_ses_bornes_a_l_octet_pres() {
+        // TPKT : la longueur compte ses quatre octets d'en-tête.
+        assert_eq!(longueur_pdu(&[0x03, 0, 0, 4]).unwrap(), Some(4));
+        assert_eq!(longueur_pdu(&[0x03, 0, 0, 5, 9]).unwrap(), Some(5));
+        assert_eq!(longueur_pdu(&[0x03, 0, 0xFF, 0xFF]).unwrap(), Some(65535));
+        assert_eq!(longueur_pdu(&[0x03, 0, 0x12, 0x34]).unwrap(), Some(0x1234));
+        for courte in 0..4u8 {
+            let r = longueur_pdu(&[0x03, 0, 0, courte]);
+            assert!(r.is_err_and(|e| e.0.contains("TPKT")), "longueur {courte}");
+        }
+        assert_eq!(longueur_pdu(&[0x03]).unwrap(), None);
+        assert_eq!(longueur_pdu(&[0x03, 0]).unwrap(), None);
+        // Fast-path, longueur sur un octet.
+        assert_eq!(longueur_pdu(&[0x00, 0x02]).unwrap(), Some(2));
+        assert_eq!(longueur_pdu(&[0x00, 0x03, 7]).unwrap(), Some(3));
+        assert_eq!(longueur_pdu(&[0xC4, 0x7F]).unwrap(), Some(127));
+        assert!(longueur_pdu(&[0x00, 0x00]).is_err_and(|e| e.0.contains("fast-path")));
+        assert!(longueur_pdu(&[0x00, 0x01]).is_err_and(|e| e.0.contains("fast-path")));
+        // Fast-path, longueur sur deux octets : sept bits puis huit.
+        assert_eq!(longueur_pdu(&[0x00, 0x80, 0x03]).unwrap(), Some(3));
+        assert_eq!(longueur_pdu(&[0x00, 0x80, 0x04]).unwrap(), Some(4));
+        assert_eq!(longueur_pdu(&[0x00, 0x83, 0x03]).unwrap(), Some(0x0303));
+        assert_eq!(longueur_pdu(&[0x00, 0xFF, 0xFF]).unwrap(), Some(0x7FFF));
+        assert_eq!(longueur_pdu(&[0x00, 0x80]).unwrap(), None);
+        for courte in 0..3u8 {
+            let r = longueur_pdu(&[0x00, 0x80, courte]);
+            assert!(
+                r.is_err_and(|e| e.0.contains("fast-path")),
+                "longueur {courte}"
+            );
+        }
+        // Premier octet : 0x03 est un TPKT ; les deux bits de poids faible
+        // d'un fast-path sont nuls, quels que soient les autres.
+        for premier in [0x01u8, 0x02, 0x07, 0x41, 0x82, 0xFF] {
+            let r = longueur_pdu(&[premier, 0x05, 0, 0, 0]);
+            assert!(
+                r.is_err_and(|e| e.0.contains("en-tête inconnu")),
+                "{premier:#04x}"
+            );
+        }
+        for premier in [0x00u8, 0x04, 0x40, 0x80, 0xC4, 0xFC] {
+            assert_eq!(
+                longueur_pdu(&[premier, 0x05, 0, 0, 0]).unwrap(),
+                Some(5),
+                "{premier:#04x}"
+            );
+        }
+    }
+
+    /// L'en-tête fast-path écrit par le transcodeur, à l'octet près : la
+    /// forme courte jusqu'à 127 octets en tout, la longue ensuite, et un
+    /// refus au-delà de ce que quinze bits savent dire. Un en-tête faux et le
+    /// serveur (ou IronRDP) découpe la suite du flux de travers.
+    #[test]
+    fn l_en_tete_fast_path_ecrit_la_longueur_totale_a_l_octet_pres() {
+        let entete = |corps: usize| {
+            let mut o = vec![0xEE];
+            entete_fastpath(0x84, corps, &mut o).map(|()| o)
+        };
+        assert_eq!(entete(0).unwrap(), [0xEE, 0x84, 0x02]);
+        assert_eq!(entete(10).unwrap(), [0xEE, 0x84, 0x0C]);
+        assert_eq!(entete(125).unwrap(), [0xEE, 0x84, 0x7F]);
+        // 126 octets de contenu : 128 avec l'en-tête court, qui ne les dit
+        // plus ; 129 avec le long.
+        assert_eq!(entete(126).unwrap(), [0xEE, 0x84, 0x80, 0x81]);
+        assert_eq!(entete(252).unwrap(), [0xEE, 0x84, 0x80, 0xFF]);
+        assert_eq!(entete(253).unwrap(), [0xEE, 0x84, 0x81, 0x00]);
+        assert_eq!(entete(300).unwrap(), [0xEE, 0x84, 0x81, 0x2F]);
+        assert_eq!(entete(0x7000).unwrap(), [0xEE, 0x84, 0xF0, 0x03]);
+        assert_eq!(entete(FASTPATH_MAX - 4).unwrap(), [0xEE, 0x84, 0xFF, 0xFE]);
+        assert_eq!(entete(FASTPATH_MAX - 3).unwrap(), [0xEE, 0x84, 0xFF, 0xFF]);
+        assert_eq!(FASTPATH_MAX, 32767);
+        for trop in [FASTPATH_MAX - 2, FASTPATH_MAX - 1, FASTPATH_MAX, 0x1_0000] {
+            let mut o = vec![0xEE];
+            let r = entete_fastpath(0x84, trop, &mut o);
+            assert!(r.is_err_and(|e| e.0.contains("trop long")), "{trop} octets");
+            assert_eq!(o, [0xEE], "rien n'est écrit avant le refus");
+        }
+        // Ce qui est écrit se relit : la longueur annoncée est l'en-tête plus
+        // le contenu.
+        for corps in [0usize, 1, 125, 126, 127, 253, 0x7000, FASTPATH_MAX - 3] {
+            let mut o = Vec::new();
+            entete_fastpath(0x00, corps, &mut o).unwrap();
+            let total = o.len() + corps;
+            assert_eq!(longueur_pdu(&o).unwrap(), Some(total), "{corps} octets");
+        }
+    }
+
+    /// Un PDU fast-path du client trop long pour porter sa signature est
+    /// refusé, pas tronqué ni envoyé sous une longueur fausse ; le plus long
+    /// qui tienne part entier.
+    #[test]
+    fn un_fast_path_sortant_trop_long_est_refuse() {
+        let pdu_de = |contenu: usize| {
+            let mut pdu = Vec::new();
+            entete_fastpath(0x04, contenu, &mut pdu).unwrap();
+            pdu.resize(pdu.len() + contenu, 0x5A);
+            pdu
+        };
+        // Huit octets de signature s'ajoutent au contenu.
+        let limite = FASTPATH_MAX - 3 - 8;
+        let (mut t, mut serveur) = etablir();
+        let mut emis = Vec::new();
+        t.emettre(&pdu_de(limite), &mut emis).unwrap();
+        assert_eq!(emis.len(), FASTPATH_MAX);
+        assert_eq!(&emis[..3], &[0x84, 0xFF, 0xFF]);
+        assert_eq!(serveur.lire(&emis[3..]), vec![0x5A; limite]);
+        let (mut t, _) = etablir();
+        let mut emis = Vec::new();
+        let r = t.emettre(&pdu_de(limite + 1), &mut emis);
+        assert!(r.is_err_and(|e| e.0.contains("trop long")));
+        assert!(emis.is_empty(), "rien ne part");
+    }
+
+    /// Un PDU sans contenu est valide à la longueur juste : un en-tête de
+    /// sécurité seul (quatre octets), un PDU chiffré vide (en-tête et
+    /// signature, douze octets), un fast-path vide (en-tête et signature). Un
+    /// octet de moins, et il est refusé.
+    #[test]
+    fn un_pdu_sans_contenu_est_accepte_a_la_longueur_juste() {
+        let (mut t, mut serveur) = etablir();
+        // Licence en clair, rien derrière l'en-tête.
+        let mut recu = Vec::new();
+        t.recevoir(&indication(CANAL_ES, &[0x80, 0, 0, 0]), &mut recu)
+            .unwrap();
+        assert_eq!(utile_d_indication(&recu), (CANAL_ES, vec![0x80, 0, 0, 0]));
+        // Données chiffrées vides : en-tête et signature, rien d'autre.
+        let mut recu = Vec::new();
+        t.recevoir(&serveur.indication(CANAL_ES, 0, b""), &mut recu)
+            .unwrap();
+        assert_eq!(utile_d_indication(&recu), (CANAL_ES, Vec::new()));
+        // Fast-path vide : il n'en reste que l'en-tête.
+        let mut recu = Vec::new();
+        t.recevoir(&serveur.fastpath(b"", false), &mut recu)
+            .unwrap();
+        assert_eq!(recu, [0x00, 0x02]);
+
+        let trop_courts = [
+            indication(CANAL_ES, &[0x80, 0, 0]),
+            indication(CANAL_ES, &[0x08, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7]),
+            vec![0x80, 0x09, 1, 2, 3, 4, 5, 6, 7],
+        ];
+        for pdu in &trop_courts {
+            let (mut t, _) = etablir();
+            let r = t.recevoir(pdu, &mut Vec::new());
+            assert!(r.is_err_and(|e| e.0.contains("illisible")), "{pdu:?}");
+        }
+    }
+
+    /// Les PDU de licence du client ne sont chiffrés que si le serveur l'a
+    /// demandé dans un PDU de licence. Ni une licence sans la demande, ni le
+    /// bit de la demande sur un PDU qui n'est pas de licence ne l'enclenchent :
+    /// chiffrer d'office casserait les serveurs qui ne savent pas lire.
+    #[test]
+    fn la_licence_du_client_n_est_chiffree_que_sur_demande_du_serveur() {
+        let mut licence = vec![0x80, 0, 0, 0];
+        licence.extend_from_slice(b"reponse de licence");
+        let pdu = requete(CANAL_ES, &licence);
+        let emise = |t: &mut Transcodeur| {
+            let mut emis = Vec::new();
+            t.emettre(&pdu, &mut emis).unwrap();
+            emis
+        };
+        // Licence du serveur en clair, sans la demande.
+        let (mut t, _) = etablir();
+        let claire = indication(CANAL_ES, &[0x80, 0, 0, 0, 0xFF, 0x03, 0x10, 0, 7, 0, 0, 0]);
+        t.recevoir(&claire, &mut Vec::new()).unwrap();
+        assert_eq!(emise(&mut t), pdu, "licence en clair sans la demande");
+        // Licence du serveur chiffrée, sans la demande.
+        let (mut t, mut serveur) = etablir();
+        let chiffree = serveur.indication(CANAL_ES, drapeau::LICENSE_PKT, b"licence");
+        t.recevoir(&chiffree, &mut Vec::new()).unwrap();
+        assert_eq!(emise(&mut t), pdu, "licence chiffrée sans la demande");
+        // Le bit de la demande sur des données ordinaires.
+        let (mut t, mut serveur) = etablir();
+        let donnees = serveur.indication(CANAL_ES, drapeau::LICENSE_ENCRYPT_CS, b"donnees");
+        t.recevoir(&donnees, &mut Vec::new()).unwrap();
+        assert_eq!(emise(&mut t), pdu, "demande hors d'un PDU de licence");
+        // La demande, dans une licence chiffrée : désormais le client chiffre.
+        let (mut t, mut serveur) = etablir();
+        let demande = serveur.indication(
+            CANAL_ES,
+            drapeau::LICENSE_PKT | drapeau::LICENSE_ENCRYPT_CS,
+            b"licence",
+        );
+        t.recevoir(&demande, &mut Vec::new()).unwrap();
+        let (_, utile) = utile_de_requete(&emise(&mut t));
+        assert_eq!(
+            &utile[..4],
+            &[0x88, 0, 0, 0],
+            "SEC_LICENSE_PKT | SEC_ENCRYPT"
+        );
+        assert_eq!(serveur.lire(&utile[4..]), b"reponse de licence");
+    }
+
+    /// Sur le canal d'entrée-sortie, quatre octets ne sont un en-tête de
+    /// sécurité que s'ils portent un drapeau qu'IronRDP pose lui-même : un mot
+    /// inconnu suivi de deux octets nuls est du contenu, chiffré en entier
+    /// sous un en-tête neuf. Et un en-tête qui porterait déjà le drapeau de
+    /// chiffrement le garde.
+    #[test]
+    fn seuls_les_drapeaux_d_ironrdp_font_un_en_tete_du_client() {
+        let (mut t, mut serveur) = etablir();
+        let contenu = [0x10, 0x01, 0, 0, 1, 2, 3, 4];
+        let mut emis = Vec::new();
+        t.emettre(&requete(CANAL_ES, &contenu), &mut emis).unwrap();
+        let (_, utile) = utile_de_requete(&emis);
+        assert_eq!(&utile[..4], &[0x08, 0, 0, 0], "SEC_ENCRYPT seul");
+        assert_eq!(serveur.lire(&utile[4..]), contenu);
+
+        let deja_marque = [0x48, 0, 0, 0, 9, 8, 7];
+        let mut emis = Vec::new();
+        t.emettre(&requete(CANAL_ES, &deja_marque), &mut emis)
+            .unwrap();
+        let (_, utile) = utile_de_requete(&emis);
+        assert_eq!(&utile[..4], &[0x48, 0, 0, 0], "SEC_INFO_PKT | SEC_ENCRYPT");
+        assert_eq!(serveur.lire(&utile[4..]), [9, 8, 7]);
+    }
+
+    /// Entrée fast-path du client, aux limites : sans contenu elle part quand
+    /// même (en-tête et signature) ; plus courte que son propre en-tête, ou
+    /// déjà marquée chiffrée ou signée, elle est refusée sans panique et rien
+    /// ne part.
+    #[test]
+    fn un_fast_path_sortant_malforme_est_refuse_sans_panique() {
+        let (mut t, mut serveur) = etablir();
+        let mut emis = Vec::new();
+        t.emettre(&[0x04, 0x02], &mut emis).unwrap();
+        assert_eq!(emis.len(), 2 + 8, "en-tête et signature");
+        assert_eq!(&emis[..2], &[0x84, 0x0A]);
+        assert_eq!(serveur.lire(&emis[2..]), b"");
+        let malformes: [&[u8]; 5] = [
+            &[0x04],
+            &[0x04, 0x80],
+            &[0x84, 0x03, 1],
+            &[0x44, 0x03, 1],
+            &[0xC4, 0x03, 1],
+        ];
+        for malforme in malformes {
+            let (mut t, _) = etablir();
+            let mut emis = Vec::new();
+            let r = t.emettre(malforme, &mut emis);
+            assert!(
+                r.is_err_and(|e| e.0.contains("fast-path sortant illisible")),
+                "{malforme:?}"
+            );
+            assert!(emis.is_empty(), "{malforme:?}");
+        }
+    }
+
+    /// La trace des renouvellements de clé (`AVASH_RDP_STANDARD_TRACE`) dit
+    /// chaque renouvellement une fois, avec le rang du paquet, et ne dit rien
+    /// sans la variable : la conformité s'en sert comme preuve contre un vrai
+    /// serveur, et le journal d'une session ordinaire n'en porte pas. Elle
+    /// part sur l'erreur standard : le test se relance lui-même pour la lire.
+    #[test]
+    fn la_trace_des_renouvellements_ne_parle_que_sur_demande() {
+        const CAS: &str = "AVASH_ESSAI_TRACE_DES_RENOUVELLEMENTS";
+        const TRACE: &str = "AVASH_RDP_STANDARD_TRACE";
+        if std::env::var_os(CAS).is_some() {
+            let (mut t, mut serveur) = etablir();
+            for n in 0..4200u32 {
+                t.recevoir(&serveur.fastpath(&n.to_le_bytes(), false), &mut Vec::new())
+                    .unwrap();
+                let mut emis = Vec::new();
+                t.emettre(&[0x04, 0x06, 1, 2, 3, 4], &mut emis).unwrap();
+                serveur.lire(&emis[2..]);
+            }
+            return;
+        }
+        // Le nom du test pour libtest : le chemin du module sans le crate.
+        let nom = format!(
+            "{}::la_trace_des_renouvellements_ne_parle_que_sur_demande",
+            module_path!().split_once("::").unwrap().1
+        );
+        let jouer = |trace: bool| {
+            let mut commande = std::process::Command::new(std::env::current_exe().unwrap());
+            commande
+                .args(["--exact", &nom, "--nocapture", "--test-threads=1"])
+                .env(CAS, "1");
+            if trace {
+                commande.env(TRACE, "1");
+            } else {
+                commande.env_remove(TRACE);
+            }
+            let sortie = commande.output().unwrap();
+            let journal = String::from_utf8_lossy(&sortie.stderr).into_owned();
+            assert!(sortie.status.success(), "{journal}");
+            journal
+        };
+        let muet = jouer(false);
+        assert!(!muet.contains("renouvelée"), "{muet}");
+        let bavard = jouer(true);
+        for attendu in [
+            "clé d'émission renouvelée au paquet 4097",
+            "clé de réception renouvelée au paquet 4097",
+        ] {
+            assert_eq!(bavard.matches(attendu).count(), 1, "{attendu} : {bavard}");
+        }
+        assert_eq!(bavard.matches("renouvelée").count(), 2, "{bavard}");
     }
 
     // ---- graines de la cible de fuzzing ----
@@ -2437,5 +3193,166 @@ mod tests {
         assert!(refus.0.contains("40 bits"));
         assert!(flux.read(&mut [0u8; 64]).await.is_err());
         assert!(flux.write_all(&infos_client()).await.is_err());
+    }
+
+    /// Face à un serveur qui ne lit plus, le flux garde en attente au plus
+    /// `EMISSION_EN_ATTENTE_MAX` octets, plus le PDU qui fait franchir la
+    /// borne, puis fait patienter l'appelant : la mémoire reste bornée. Dès
+    /// que le serveur relit, le vidage pousse tout, dans l'ordre.
+    #[tokio::test]
+    async fn le_flux_borne_ce_qu_il_garde_en_attente_d_emission() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        const PDU: usize = 1024;
+        const TUBE: usize = 1000;
+        assert_eq!(EMISSION_EN_ATTENTE_MAX, 262_144);
+        // Tant que personne ne lit, le tube ne prend que ses mille octets.
+        let (cote_client, mut cote_serveur) = tokio::io::duplex(TUBE);
+        let mut flux = FluxStandard::nouveau(cote_client, transcodeur());
+        // Avant la réponse du serveur, un TPKT passe tel quel : ce qui est
+        // écrit est ce qui attend. Le premier PDU remplit le tube et laisse
+        // un PDU ordinaire en attente ; les suivants s'y ajoutent.
+        let pdu = |taille: usize, octet: u8| {
+            let longueur = u16::try_from(taille).unwrap().to_be_bytes();
+            let mut pdu = vec![0x03, 0, longueur[0], longueur[1]];
+            pdu.resize(taille, octet);
+            pdu
+        };
+        let mut ecrit = Vec::new();
+        let mut acceptes = 0usize;
+        loop {
+            let taille = if acceptes == 0 { TUBE + PDU } else { PDU };
+            let suivant = pdu(taille, u8::try_from(acceptes % 251).unwrap());
+            let issue = std::future::poll_fn(|cx| {
+                Poll::Ready(Pin::new(&mut flux).poll_write(cx, &suivant))
+            })
+            .await;
+            match issue {
+                Poll::Ready(n) => assert_eq!(n.unwrap(), taille),
+                Poll::Pending => break,
+            }
+            ecrit.extend_from_slice(&suivant);
+            acceptes += 1;
+            assert!(acceptes < 4096, "le flux accepte sans borne");
+        }
+        // Le premier PDU, puis un PDU par kibioctet de la borne : le dernier
+        // accepté trouve exactement la borne en attente, le suivant patiente.
+        assert_eq!(acceptes, 1 + EMISSION_EN_ATTENTE_MAX / PDU);
+
+        let serveur = tokio::spawn(async move {
+            let mut recu = Vec::new();
+            cote_serveur.read_to_end(&mut recu).await.map(|_| recu)
+        });
+        flux.flush().await.unwrap();
+        // Vidé : tout est dans le tube ou déjà lu, la fin du flux peut suivre.
+        drop(flux);
+        let recu = serveur.await.unwrap().unwrap();
+        assert_eq!(recu.len(), ecrit.len());
+        assert!(recu == ecrit, "octets perdus ou déplacés par le vidage");
+    }
+
+    /// Une socket rompue se voit à l'écriture suivante, telle quelle : l'erreur
+    /// rendue est la sienne, et les octets présentés ne sont pas traités
+    /// (ici, ils vaudraient un refus définitif à la place de l'erreur).
+    #[tokio::test]
+    async fn une_erreur_de_la_socket_est_rendue_avant_tout_traitement() {
+        use tokio::io::AsyncWriteExt as _;
+        let (cote_client, cote_serveur) = tokio::io::duplex(8);
+        let mut flux = FluxStandard::nouveau(cote_client, transcodeur());
+        // Un PDU plus grand que le tube : sa fin reste en attente.
+        let pdu = hexa("0300000c02f0800400010001");
+        flux.write_all(&pdu).await.unwrap();
+        drop(cote_serveur);
+        let e = flux.write(&[0x01, 0x02]).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe, "{e}");
+        let e = flux.write(&pdu).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe, "{e}");
+    }
+
+    /// Le flux rend un PDU à la mesure du tampon de l'appelant : ce qui n'a
+    /// pas tenu attend la lecture suivante, sans perte ni débordement.
+    #[tokio::test]
+    async fn le_flux_rend_un_pdu_par_morceaux_sans_rien_perdre() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (cote_client, mut cote_serveur) = tokio::io::duplex(4096);
+        let mut flux = FluxStandard::nouveau(cote_client, transcodeur());
+        let reponse = reponse_ordinaire();
+        cote_serveur.write_all(&reponse).await.unwrap();
+        // Plus rien ne viendra : une lecture qui retournerait à la socket
+        // verrait la fin du flux au lieu d'attendre.
+        drop(cote_serveur);
+        let mut debut = [0u8; 5];
+        assert_eq!(flux.read(&mut debut).await.unwrap(), 5);
+        let mut milieu = [0u8; 7];
+        assert_eq!(flux.read(&mut milieu).await.unwrap(), 7);
+        let mut fin = vec![0u8; 4096];
+        let n = flux.read(&mut fin).await.unwrap();
+        assert_eq!(n, reponse.len() - 12);
+        assert_eq!([&debut[..], &milieu[..], &fin[..n]].concat(), reponse);
+        assert_eq!(flux.read(&mut fin).await.unwrap(), 0, "fin de flux");
+    }
+
+    /// Un PDU arrivé en deux fois n'est traité qu'une fois entier : tant qu'il
+    /// manque des octets, la lecture attend sans rien rendre, et sans lire
+    /// au-delà de ce qui est arrivé.
+    #[tokio::test]
+    async fn le_flux_attend_la_fin_d_un_pdu_avant_de_le_traiter() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let reponse = reponse_ordinaire();
+        for coupe in [1, 3, 4, 5, reponse.len() - 1] {
+            let (cote_client, mut cote_serveur) = tokio::io::duplex(4096);
+            let mut flux = FluxStandard::nouveau(cote_client, transcodeur());
+            cote_serveur.write_all(&reponse[..coupe]).await.unwrap();
+            let mut tampon = vec![0u8; 4096];
+            let mut lecture = ReadBuf::new(&mut tampon);
+            let attente = std::future::poll_fn(|cx| {
+                Poll::Ready(Pin::new(&mut flux).poll_read(cx, &mut lecture))
+            })
+            .await;
+            assert!(attente.is_pending(), "coupe à {coupe} octets");
+            assert!(lecture.filled().is_empty(), "coupe à {coupe} octets");
+            cote_serveur.write_all(&reponse[coupe..]).await.unwrap();
+            let mut lu = vec![0u8; reponse.len()];
+            flux.read_exact(&mut lu).await.unwrap();
+            assert_eq!(lu, reponse, "coupe à {coupe} octets");
+        }
+    }
+
+    /// Fermer le flux ferme la socket après avoir poussé ce qui attendait : le
+    /// serveur reçoit la fin du flux, et plus rien ne part derrière.
+    #[tokio::test]
+    async fn la_fermeture_du_flux_ferme_la_socket() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (cote_client, mut cote_serveur) = tokio::io::duplex(4096);
+        let mut flux = FluxStandard::nouveau(cote_client, transcodeur());
+        let pdu = hexa("0300000c02f0800400010001");
+        flux.write_all(&pdu).await.unwrap();
+        flux.shutdown().await.unwrap();
+        assert!(
+            flux.write_all(&pdu).await.is_err(),
+            "une écriture est partie après la fermeture"
+        );
+        let mut recu = Vec::new();
+        cote_serveur.read_to_end(&mut recu).await.unwrap();
+        assert_eq!(recu, pdu);
+    }
+
+    /// Après un refus, le vidage le rend lui aussi : l'appelant qui écrit puis
+    /// vide apprend que la session est fermée, et pourquoi.
+    #[tokio::test]
+    async fn le_vidage_rend_le_refus_pose() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (cote_client, mut cote_serveur) = tokio::io::duplex(4096);
+        let mut flux = FluxStandard::nouveau(cote_client, transcodeur());
+        let faible = reponse_mcs(
+            EncryptionMethod::BIT_40,
+            EncryptionLevel::Low,
+            Some(aleas().1),
+            certificat_proprietaire(&MODULE_SPEC, 0x0001_0001),
+        );
+        cote_serveur.write_all(&faible).await.unwrap();
+        assert!(flux.read(&mut [0u8; 64]).await.is_err());
+        let e = flux.flush().await.unwrap_err();
+        let refus = e.get_ref().and_then(|i| i.downcast_ref::<Refus>()).unwrap();
+        assert!(refus.0.contains("40 bits"), "{refus}");
     }
 }
