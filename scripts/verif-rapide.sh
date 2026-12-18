@@ -49,6 +49,13 @@ run() { # run <libellé> <répertoire> <commande...>
   rm -f "$sortie"
 }
 
+# Une référence qui ne se résout pas ne donne aucune liste de fichiers : sans
+# ce contrôle, le palier dirait « rien à vérifier » sur une faute de frappe.
+if ! git -C "$ROOT" rev-parse --verify --quiet "$DEPUIS^{commit}" >/dev/null; then
+  echo "palier rapide : la référence « $DEPUIS » ne désigne aucun commit." >&2
+  exit 2
+fi
+
 # Les fichiers changés : différences suivies contre la référence, plus les
 # fichiers nouveaux hors .gitignore.
 changes="$(cd "$ROOT" && { git diff --name-only "$DEPUIS" -- 2>/dev/null; git ls-files --others --exclude-standard; } | sort -u)"

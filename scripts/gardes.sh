@@ -214,6 +214,9 @@ gardes_autres() {
   # Le hook accepte le témoin de check.sh et rejoue tout dès que l'arbre a bougé :
   # la porte ne tourne pas deux fois.
   run "hook : accepte le témoin de check.sh" "$ROOT" ./scripts/tests/hook-pre-commit-temoin-check.sh
+  # Le palier rapide ne dit pas « rien à vérifier » sur une référence qui ne
+  # désigne aucun commit.
+  run "palier rapide : référence inconnue refusée" "$ROOT" ./scripts/tests/verif-rapide-reference-inconnue.sh
   # Un port de serveur de test par scénario : deux scénarios sur le même port se
   # le voleraient au premier SIGTERM.
   run "e2e : aucun scénario ne sort sans rien affirmer" "$ROOT" ./scripts/tests/e2e-pas-de-return-silencieux.sh
