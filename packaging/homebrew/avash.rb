@@ -3,8 +3,8 @@
 # SHA256SUMS de la release GitHub. `livecheck` suit les releases pour
 # `brew bump-cask-pr`.
 cask "avash" do
-  version "0.24.0"
-  sha256 "8a106bb552e863fad9415893807a31dad18b87b93080e11d3e0bf63fa5e36c5c"
+  version "0.24.1"
+  sha256 "a1b3147f534f2ebce2d18ddd8a0986658730292f1171781ec565d6e2bc1c7f19"
 
   url "https://github.com/AdrienAvalon/avash/releases/download/v#{version}/Avash_#{version}_aarch64.dmg",
       verified: "github.com/AdrienAvalon/avash/"
