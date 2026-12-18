@@ -445,11 +445,12 @@ Une vulnérabilité se signale en privé, comme le décrit [SECURITY.md](SECURIT
 - Dependabot ouvre les montées de version. Les majeures se traitent en lot et
   à la main quand elles vont ensemble (les trois étapes de codeql-action) ;
   les refus sont notés dans `.github/dependabot.yml` avec leur raison.
-- Une montée de dépendance périme trois produits dérivés que la CI exige à
-  jour, et Dependabot ne les régénère pas : l'avis de licences, les verrous
-  des cibles de fuzzing et les sources hors ligne du manifeste Flathub.
-  `scripts/apres-montee-dependances.sh` les régénère et rejoue leurs gardes ;
-  il ne commite rien.
+- Une montée de dépendance périme trois produits dérivés, et Dependabot ne
+  les régénère pas : l'avis de licences et les verrous des cibles de fuzzing,
+  que la CI exige à jour, et les sources hors ligne du manifeste Flathub,
+  attendues à la publication. `scripts/apres-montee-dependances.sh` les
+  régénère (après `npm ci` dans `web/`) et rejoue leurs gardes ; il ne
+  commite rien.
 - Les paquets `@tauri-apps/*` du front gardent la mineure de leur crate Rust
   (`@tauri-apps/api` et `tauri`, `@tauri-apps/plugin-X` et `tauri-plugin-X`) :
   une montée côté npm attend que le crate suive (garde

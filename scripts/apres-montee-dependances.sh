@@ -3,19 +3,20 @@
 #
 # Une version montée dans un manifeste ou un verrou (à la main, ou reprise
 # d'une PR Dependabot, qui ne régénère rien) laisse en retard trois produits
-# dérivés que la CI exige à jour :
+# dérivés. La CI exige les deux premiers à jour, la publication le troisième :
 #   1. THIRD_PARTY_LICENSES (scripts/avis-licences.py) : le script lit les
-#      textes de licence hors ligne, dans le cache de cargo ; `cargo fetch`
-#      passe donc d'abord, pour l'espace de travail et le processus RDP ;
+#      textes de licence hors ligne, dans le cache de cargo et dans
+#      web/node_modules ; `cargo fetch` et `npm ci` passent donc d'abord ;
 #   2. les verrous de fuzz/ et fuzz/rdp/, hors espace de travail
 #      (scripts/tests/verrous-fuzz-a-jour.sh) : resynchronisés au plus juste,
 #      sans monter ce que les manifestes ne demandent pas ;
 #   3. les sources hors ligne du manifeste Flathub (scripts/flathub-sources.sh),
-#      qui demandent Python 3 avec aiohttp et tomlkit.
+#      qui demandent Python 3 avec aiohttp et tomlkit. Leur garde ne fait
+#      échouer la porte sur une source périmée qu'à la demande (STRICT=1).
 #
 # Usage : scripts/apres-montee-dependances.sh [--sans-flathub]
 #   --sans-flathub  ne régénère pas les sources Flathub (à faire alors avant la
-#                   prochaine version : la garde de cohérence le rappellera).
+#                   prochaine version, comme le demande RELEASE.md).
 #
 # Ne commite rien : relire `git diff`, puis lancer ./check.sh.
 set -euo pipefail
@@ -44,6 +45,13 @@ etape "Cache de cargo (les trois cibles publiées)"
 # de cargo, plutôt que de voir le verrou réécrit en silence.
 cargo fetch --locked
 cargo fetch --locked --manifest-path rdp-sidecar/Cargo.toml
+
+etape "Dépendances du front (web/node_modules au verrou)"
+# L'avis de licences prend le numéro de version dans web/package-lock.json
+# mais le texte dans web/node_modules : un dossier resté à l'ancienne version
+# écrirait l'ancien texte sous le nouveau numéro, et le contrôle plus bas,
+# qui relit le même dossier, ne le verrait pas.
+(cd web && npm ci --no-audit --no-fund)
 
 etape "Avis de licence des dépendances"
 python3 scripts/avis-licences.py
