@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Rassemble les tranches d'une campagne de mutation en un score par groupe.
 
-Usage : scripts/mutation-bilan.py <dossier des artefacts>
+Usage : scripts/mutation-bilan.py, depuis le dossier qui porte `tranches/`
 
-Le dossier porte un sous-dossier par tranche, nommé comme son artefact
+`tranches/` porte un sous-dossier par tranche, nommé comme son artefact
 (`mutants-<groupe>-<k>-sur-<n>`), avec le `outcomes.json` de cargo-mutants.
 Écrit en Markdown, pour le résumé du job : par groupe, les mutants attrapés,
 manqués, en délai dépassé et non viables, le score (attrapés sur attrapés plus
@@ -22,6 +22,9 @@ import os
 import re
 import sys
 
+# Là où le job de bilan dépose les artefacts. Un nom fixe : le script ne lit
+# aucun chemin venu de sa ligne de commande.
+DOSSIER = "tranches"
 NOM = re.compile(r"^mutants-(?P<groupe>.+)-(?P<k>\d+)-sur-(?P<n>\d+)$")
 LIBELLES = [
     ("CaughtMutant", "attrapés"),
@@ -43,18 +46,19 @@ def groupe_vide(attendues):
     return {"attendues": attendues, "recues": set(), "comptes": collections.Counter(), "survivants": []}
 
 
-def lire(dossier):
+def lire():
     groupes = collections.OrderedDict()
     plan = os.environ.get("MUTATION_PLAN")
     if plan:
         for ligne in json.loads(plan)["include"]:
             groupes.setdefault(ligne["nom"], groupe_vide(int(ligne["tranche"].split("/")[1])))
-    for nom in sorted(os.listdir(dossier)):
+    presents = sorted(os.listdir(DOSSIER)) if os.path.isdir(DOSSIER) else []
+    for nom in presents:
         trouve = NOM.match(nom)
         if not trouve:
             continue
         groupe = groupes.setdefault(trouve["groupe"], groupe_vide(int(trouve["n"])))
-        chemin = os.path.join(dossier, nom, "outcomes.json")
+        chemin = os.path.join(DOSSIER, nom, "outcomes.json")
         if not os.path.isfile(chemin):
             continue
         groupe["recues"].add(int(trouve["k"]))
@@ -70,9 +74,9 @@ def lire(dossier):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 1:
         sys.exit(__doc__)
-    groupes = lire(sys.argv[1])
+    groupes = lire()
     if not groupes:
         sys.exit("mutation-bilan : aucune tranche trouvée, aucun score.")
     incomplets = []

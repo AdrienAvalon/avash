@@ -276,8 +276,7 @@ jobs:
           MUTATION_PLAN: ${{ needs.mutation-plan.outputs.matrice }}
         run: |
           code=0
-          mkdir -p tranches
-          python3 scripts/mutation-bilan.py tranches > bilan.md || code=$?
+          python3 scripts/mutation-bilan.py > bilan.md || code=$?
           cat bilan.md
           cat bilan.md >> "$GITHUB_STEP_SUMMARY"
           exit "$code"

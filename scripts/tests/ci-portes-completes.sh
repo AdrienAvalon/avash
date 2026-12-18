@@ -150,14 +150,15 @@ def bilan(tranches, plan=None):
     """Joue le bilan sur des tranches {nom d'artefact: issues}."""
     with tempfile.TemporaryDirectory() as d:
         for nom, issues in tranches.items():
-            os.makedirs(f"{d}/{nom}")
-            with open(f"{d}/{nom}/outcomes.json", "w") as f:
+            os.makedirs(f"{d}/tranches/{nom}")
+            with open(f"{d}/tranches/{nom}/outcomes.json", "w") as f:
                 json.dump({"outcomes": [{"scenario": "Baseline", "summary": "Success"}] + issues}, f)
         env = dict(os.environ)
         env.pop("MUTATION_PLAN", None)
         if plan is not None:
             env["MUTATION_PLAN"] = json.dumps({"include": plan})
-        r = subprocess.run([sys.executable, "scripts/mutation-bilan.py", d], capture_output=True, text=True, env=env)
+        r = subprocess.run([sys.executable, os.path.abspath("scripts/mutation-bilan.py")], cwd=d,
+                           capture_output=True, text=True, env=env)
         return r.returncode, r.stdout
 
 
