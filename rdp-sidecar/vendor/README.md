@@ -821,3 +821,28 @@ sur le type absent).
 Les deux sections d'`ironrdp-pdu` ci-dessus disparaissent avec sa montée à
 0.11.1 ou plus.
 
+## `ironrdp-session` : une tuile RemoteFX placée hors de la plage des coordonnées
+
+Report partiel d'un correctif amont (`ironrdp-session` 0.14.0), dans
+`src/rfx.rs` (`tiles_to_rectangles`, `process_frame`). Le rectangle d'une
+tuile se calculait en `u16` sans contrôle (`destination.left + x × 64`) : un
+index de tuile au-delà de 1 023, ou une destination qui pousse la tuile
+au-delà de 65 535, faisait paniquer la multiplication sous `overflow-checks`
+et posait la tuile ailleurs en release. Une tuile qui commence hors de la
+plage est désormais ignorée, avec une trace `debug`, et celle qui la chevauche
+est coupée à sa fin. Le saut est dans la boucle de recopie de notre décodage
+par lots : la tuile ignorée est décodée, bornée par le lot, puis laissée.
+
+Trois tests ajoutés (`tests_tuiles_hors_plage`), sur une vraie trame : une
+tuile valide garde sa place, un index hors plage est ignoré, une destination
+qui pousse la tuile hors plage aussi.
+
+Deux pièces du même correctif amont ne sont pas reprises, parce qu'elles
+changent le rendu d'une entrée valide : les rectangles de découpe
+(`clipping_rectangles`, dont l'amont déplace la butée quand la destination
+n'est pas à l'origine) et la destination des Surface Bits (`fast_path.rs`, que
+l'amont remplace par le coin haut-gauche plus la taille du bitmap). Leur
+soustraction sur un rectangle nul panique encore sous `overflow-checks` ; en
+release, la garde `rect_fits` écarte le rectangle (section « Débordement sur
+un rectangle dégénéré »).
+

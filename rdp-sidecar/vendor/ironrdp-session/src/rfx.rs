@@ -7,7 +7,7 @@ use ironrdp_graphics::{dwt, quantization, rlgr, subband_reconstruction};
 use ironrdp_pdu::codecs::rfx::{self, EntropyAlgorithm, Quant, RfxRectangle, Tile};
 use ironrdp_pdu::geometry::{InclusiveRectangle, Rectangle as _};
 use ironrdp_pdu::{decode_cursor, Decode as _, ReadCursor};
-use tracing::{instrument, trace};
+use tracing::{debug, instrument, trace};
 
 use crate::image::DecodedImage;
 use crate::{custom_err, general_err, reason_err, SessionResult};
@@ -176,13 +176,14 @@ impl DecodingContext {
         // La recopie s'arrête à la première tuile en erreur, comme la
         // boucle d'origine : l'image garde les tuiles d'avant, et l'erreur
         // rendue est la même.
-        let rectangles: Vec<InclusiveRectangle> =
+        let rectangles: Vec<Option<InclusiveRectangle>> =
             tiles_to_rectangles(tile_set.tiles.as_slice(), destination).collect();
         let donnees = map_tiles_data(tile_set.tiles.as_slice(), tile_set.quants.as_slice())?;
         let fils = fils_de_decodage();
-        for (lot_rectangles, lot_donnees) in rectangles
+        for ((lot_rectangles, lot_donnees), lot_tuiles) in rectangles
             .chunks(LOT_TUILES)
             .zip(donnees.chunks(LOT_TUILES))
+            .zip(tile_set.tiles.chunks(LOT_TUILES))
         {
             self.decoding_tiles
                 .lot
@@ -193,9 +194,18 @@ impl DecodingContext {
                 &mut self.decoding_tiles,
                 fils,
             );
-            for (i, (update_rectangle, resultat)) in
-                lot_rectangles.iter().zip(resultats).enumerate()
+            for (i, ((update_rectangle, resultat), tile)) in
+                lot_rectangles.iter().zip(resultats).zip(lot_tuiles).enumerate()
             {
+                let Some(update_rectangle) = update_rectangle else {
+                    debug!(
+                        x = tile.x,
+                        y = tile.y,
+                        "Skipping tile placed past the u16 coordinate range"
+                    );
+                    continue;
+                };
+
                 resultat?;
                 let current_update_rectangle = image.apply_tile(
                     &self.decoding_tiles.lot[i * TUILE_RGBA..(i + 1) * TUILE_RGBA],
@@ -400,15 +410,22 @@ fn clipping_rectangles(
     clipping_rectangles
 }
 
+/// Returns `None` for a tile that starts past the u16 range, since no clipping rectangle can reach it.
+/// A tile crossing the end of the range is cut there, like the clipping rectangles.
 fn tiles_to_rectangles<'a>(
     tiles: &'a [Tile<'_>],
     destination: &'a InclusiveRectangle,
-) -> impl Iterator<Item = InclusiveRectangle> + 'a {
-    tiles.iter().map(|t| InclusiveRectangle {
-        left: destination.left + t.x * TILE_SIZE,
-        top: destination.top + t.y * TILE_SIZE,
-        right: destination.left + t.x * TILE_SIZE + TILE_SIZE - 1,
-        bottom: destination.top + t.y * TILE_SIZE + TILE_SIZE - 1,
+) -> impl Iterator<Item = Option<InclusiveRectangle>> + 'a {
+    tiles.iter().map(|t| {
+        let left = t.x.checked_mul(TILE_SIZE)?.checked_add(destination.left)?;
+        let top = t.y.checked_mul(TILE_SIZE)?.checked_add(destination.top)?;
+
+        Some(InclusiveRectangle {
+            left,
+            top,
+            right: left.saturating_add(TILE_SIZE - 1),
+            bottom: top.saturating_add(TILE_SIZE - 1),
+        })
     })
 }
 
@@ -595,5 +612,112 @@ mod tests_decodage_parallele {
             decoder_lot(&tuiles, EntropyAlgorithm::Rlgr1, &mut ctx, 8).len(),
             1
         );
+    }
+}
+
+// Tests ajoutés par Avash : l'amont borne ces rectangles sans les tester dans ce fichier.
+#[cfg(test)]
+mod tests_tuiles_hors_plage {
+    use ironrdp_core::encode_vec;
+
+    use super::*;
+
+    /// Une composante RLGR1 de coefficients tous nuls : la tuile décodée est un gris uni, opaque.
+    const COMPOSANTE_NULLE: [u8; 4] = [0; 4];
+
+    /// Décode une trame de tuiles de 64×64 posées en `positions` (en tuiles), sur un canal carré de
+    /// `cote` pixels et une destination d'origine `origine`, puis rend le rectangle englobant des
+    /// pixels peints : (gauche, haut, droite, bas), bords compris.
+    fn zone_peinte(positions: &[(u16, u16)], origine: (u16, u16), cote: u16) -> Option<(usize, usize, usize, usize)> {
+        let mut contexte = DecodingContext::new();
+        let cote_du_canal = i16::try_from(cote).expect("canal de test");
+        contexte.channels = rfx::ChannelsPdu(vec![rfx::RfxChannel {
+            width: cote_du_canal,
+            height: cote_du_canal,
+        }]);
+
+        let tiles = positions
+            .iter()
+            .map(|&(x, y)| Tile {
+                y_quant_index: 0,
+                cb_quant_index: 0,
+                cr_quant_index: 0,
+                x,
+                y,
+                y_data: &COMPOSANTE_NULLE,
+                cb_data: &COMPOSANTE_NULLE,
+                cr_data: &COMPOSANTE_NULLE,
+            })
+            .collect();
+        let blocs = [
+            rfx::CodecChannel::Region(rfx::RegionPdu { rectangles: Vec::new() }),
+            rfx::CodecChannel::TileSet(rfx::TileSetPdu {
+                entropy_algorithm: EntropyAlgorithm::Rlgr1,
+                quants: vec![Quant::default()],
+                tiles,
+            }),
+            rfx::CodecChannel::FrameEnd(rfx::FrameEndPdu),
+        ];
+        let mut flux = Vec::new();
+        for bloc in blocs {
+            flux.extend(encode_vec(&rfx::Block::CodecChannel(bloc)).expect("bloc RemoteFX"));
+        }
+
+        let mut image = DecodedImage::new(PixelFormat::RgbA32, cote, cote);
+        let destination = InclusiveRectangle {
+            left: origine.0,
+            top: origine.1,
+            right: origine.0,
+            bottom: origine.1,
+        };
+        contexte
+            .process_frame(
+                rfx::FrameBeginPdu {
+                    index: 0,
+                    number_of_regions: 1,
+                },
+                &mut ReadCursor::new(&flux),
+                &mut image,
+                &destination,
+            )
+            .expect("la trame se décode");
+
+        let cote = usize::from(cote);
+        image
+            .data()
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel.iter().any(|&octet| octet != 0))
+            .map(|(i, _)| (i % cote, i / cote))
+            .fold(None, |zone, (x, y)| {
+                let (gauche, haut, droite, bas) = zone.unwrap_or((x, y, x, y));
+                Some((gauche.min(x), haut.min(y), droite.max(x), bas.max(y)))
+            })
+    }
+
+    /// Témoin : une tuile valide garde sa place, à l'origine comme derrière une destination décalée.
+    #[test]
+    fn une_tuile_valide_garde_sa_place() {
+        assert_eq!(zone_peinte(&[(1, 1)], (0, 0), 192), Some((64, 64, 127, 127)));
+        assert_eq!(zone_peinte(&[(1, 0)], (10, 20), 192), Some((74, 20, 137, 83)));
+    }
+
+    /// Une tuile dont l'index porte au-delà de 65 535 pixels est ignorée, et celles qui la précèdent
+    /// sont peintes : sans le contrôle, la multiplication déborde (panique sous `overflow-checks`,
+    /// tuile posée ailleurs sinon).
+    #[test]
+    fn une_tuile_d_index_hors_plage_est_ignoree() {
+        assert_eq!(zone_peinte(&[(0, 0), (1024, 0)], (0, 0), 64), Some((0, 0, 63, 63)));
+        assert_eq!(zone_peinte(&[(0, 0), (0, 1024)], (0, 0), 64), Some((0, 0, 63, 63)));
+        assert_eq!(zone_peinte(&[(u16::MAX, u16::MAX)], (0, 0), 64), None);
+    }
+
+    /// Même refus quand c'est l'origine de la destination qui pousse la tuile hors de la plage, et
+    /// une tuile à cheval sur la fin de la plage ne fait plus déborder son bord droit.
+    #[test]
+    fn une_tuile_que_la_destination_pousse_hors_plage_est_ignoree() {
+        assert_eq!(zone_peinte(&[(1023, 0)], (64, 0), 64), None);
+        assert_eq!(zone_peinte(&[(0, 1023)], (0, 64), 64), None);
+        assert_eq!(zone_peinte(&[(1023, 1023)], (0, 0), 64), None);
     }
 }
