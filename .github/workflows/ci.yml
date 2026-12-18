@@ -373,7 +373,11 @@ jobs:
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
         run: npm ci --ignore-scripts && npx --no-install vite build
+      # `shell: bash` : sous PowerShell, shell par défaut de l'exécuteur
+      # Windows, seule la dernière commande d'une étape décide de son verdict ;
+      # un clippy rouge suivi de tests verts passerait pour un succès.
       - name: cargo check et clippy (crate avash)
+        shell: bash
         run: |
           cargo check --locked -p avash --all-targets
           cargo clippy --locked -p avash --all-targets -- -D warnings
@@ -389,6 +393,7 @@ jobs:
       # l'identité de test telle qu'il la fournit (il se dit « non joué »).
       - name: "Processus RDP : compilation, clippy et tests"
         working-directory: rdp-sidecar
+        shell: bash
         run: |
           cargo check --locked --all-targets
           cargo clippy --locked --all-targets -- -D warnings
@@ -402,6 +407,8 @@ jobs:
       - name: "Interface : compilation et tests (dont le code Windows)"
         shell: pwsh
         run: |
+          # Une commande en échec arrête l'étape, où qu'elle soit dans le script.
+          $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force -Path crates/avash-ui/binaries | Out-Null
           New-Item -ItemType File -Force -Path crates/avash-ui/binaries/avash-rdp-x86_64-pc-windows-msvc.exe | Out-Null
           cargo check --locked -p avash-ui --all-targets
@@ -492,6 +499,8 @@ jobs:
       - name: Serveurs RDP et VNC de test
         shell: pwsh
         run: |
+          # Une commande en échec arrête l'étape, où qu'elle soit dans le script.
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --release --manifest-path test-rdp-server/Cargo.toml
           cargo build --locked --release --manifest-path test-vnc-server/Cargo.toml
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" `

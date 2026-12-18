@@ -18,7 +18,13 @@
 #      (scripts/mutation-plan.py) compte de zéro comme cargo-mutants ;
 #   4. le bilan de la campagne (scripts/mutation-bilan.py) compte un mutant
 #      sans fonction englobante au lieu de planter, et rougit quand une
-#      tranche attendue manque, groupe entier compris.
+#      tranche attendue manque, groupe entier compris ;
+#   5. sous Windows, aucune étape n'enchaîne plusieurs commandes de
+#      construction ou de test sous PowerShell sans s'arrêter à la première
+#      qui échoue : PowerShell est le shell par défaut de ces exécuteurs et
+#      ne rend que le code de la dernière commande, si bien qu'un clippy
+#      rouge suivi de tests verts passait pour un succès. L'étape tourne
+#      sous bash, ou pose `$PSNativeCommandUseErrorActionPreference`.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -191,6 +197,27 @@ if bilan({"mutants-g-1-sur-1": [ATTRAPE]}, COMPTE)[0] == 0:
     echecs.append("mutation-bilan.py : reste vert quand un groupe a jugé moins de mutants que le plan n'en compte")
 if bilan({"mutants-g-1-sur-1": [ATTRAPE, ATTRAPE]}, COMPTE)[0] != 0:
     echecs.append("mutation-bilan.py : rougit alors que le groupe a jugé tous les mutants du plan")
+
+# 5. Sous Windows, un échec au milieu d'une étape l'arrête.
+NATIVE = re.compile(r"^\s*(cargo|npm|npx|node|openssl)\b")
+for chemin in sorted(os.listdir(".github/workflows")):
+    if not chemin.endswith((".yml", ".yaml")):
+        continue
+    flux = yaml.safe_load(open(f".github/workflows/{chemin}", encoding="utf-8"))
+    for nom, job in (flux.get("jobs") or {}).items():
+        sur_windows = "windows" in str(job.get("runs-on"))
+        for e in job.get("steps") or []:
+            script = str(e.get("run", ""))
+            shell = e.get("shell")
+            # Hors d'un job Windows, seule une étape qui demande PowerShell est visée.
+            if shell == "bash" or not (sur_windows or shell in ("pwsh", "powershell")):
+                continue
+            natives = [l for l in script.splitlines() if NATIVE.match(l)]
+            if len(natives) > 1 and "$PSNativeCommandUseErrorActionPreference = $true" not in script:
+                echecs.append(
+                    f"{chemin}:{nom} : l'étape « {e.get('name')} » enchaîne {len(natives)} commandes sous "
+                    "PowerShell sans s'arrêter à la première qui échoue"
+                )
 
 if echecs:
     for e in echecs:
