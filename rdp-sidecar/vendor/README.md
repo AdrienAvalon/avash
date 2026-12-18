@@ -846,3 +846,22 @@ soustraction sur un rectangle nul panique encore sous `overflow-checks` ; en
 release, la garde `rect_fits` écarte le rectangle (section « Débordement sur
 un rectangle dégénéré »).
 
+## Écart avec l'amont
+
+Les copies sont celles de la façade `ironrdp` 0.17 : connector 0.10.0,
+session 0.11.0, pdu 0.9.0, graphics 0.9.0, svc 0.8.0, dvc 0.8.0, rdpdr 0.7.0.
+L'amont a publié depuis (relevé de décembre 2026) connector 0.13.0, session
+0.14.1, pdu 0.11.1, graphics 0.11.2, svc 0.10.1, dvc 0.10.1 et rdpdr 0.9.1.
+Ces sept paquets ne montent qu'ensemble : `ironrdp-core` et `ironrdp-pdu`
+changent de version majeure, tous les autres en dépendent, et la façade
+n'accepte que les versions de sa série. La montée est donc une migration, avec la session, le
+connecteur et le décodage progressif à réécrire contre de nouvelles API ; le
+job « Paquets portés » du workflow Qualité signale l'écart à chaque passage.
+
+En attendant, les correctifs de sécurité de l'amont qui ne refusent que des
+entrées hostiles sont reportés un à un (sections « Report » ci-dessus). Ceux
+qui changent le dialogue avec un serveur ou le rendu d'une entrée valide
+attendent la migration : le rapprochement de chaque fragment d'un canal
+statique avec la longueur annoncée (`ironrdp-svc` 0.10.1 ; notre plafond de
+16 Mio borne déjà la mémoire), et les deux pièces d'`ironrdp-session` nommées
+plus haut.
