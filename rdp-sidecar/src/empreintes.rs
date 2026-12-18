@@ -482,4 +482,76 @@ mod tests_fichier_empreintes {
             );
         }
     }
+
+    /// Un fichier de confiance illisible n'est pas « rien de mémorisé » : seule
+    /// son absence l'est. Le réduire à un premier contact ferait accepter et
+    /// épingler l'empreinte présentée. Un dossier à la place du fichier donne,
+    /// sur toutes les plateformes, une erreur de lecture qui n'est pas
+    /// « introuvable ».
+    #[test]
+    fn un_fichier_de_confiance_illisible_refuse_au_lieu_de_desarmer_le_tofu() {
+        use super::{empreinte_memorisee, memoriser_empreinte};
+        let _bac = super::BacAvashHome::poser("rdp-illisible");
+        // Absent : aucun contact mémorisé, et ce n'est pas une erreur.
+        assert_eq!(empreinte_memorisee("srv.exemple:3389").unwrap(), None);
+
+        let chemin = super::chemin_empreintes().expect("un chemin");
+        std::fs::create_dir_all(&chemin).unwrap();
+        let lu = empreinte_memorisee("srv.exemple:3389");
+        assert!(
+            lu.is_err(),
+            "une lecture en échec doit être une erreur, pas Ok(None) : {lu:?}"
+        );
+
+        // La mémorisation s'arrête à la lecture : elle n'ouvre pas en écriture
+        // un fichier qu'elle n'a pas su relire.
+        let ecrit = memoriser_empreinte("srv.exemple:3389", "aaaa")
+            .expect_err("on ne mémorise pas dans un fichier illisible");
+        assert!(
+            format!("{ecrit:#}").contains("lecture de"),
+            "l'échec doit venir de la relecture, pas de l'ouverture : {ecrit:#}"
+        );
+    }
+
+    /// Une empreinte ajoutée tient sur sa propre ligne, sans ligne vide en
+    /// trop : collée à la précédente, elle en changerait l'empreinte lue et
+    /// resterait elle-même introuvable, deux serveurs redevenant des premiers
+    /// contacts.
+    #[test]
+    fn une_empreinte_ajoutee_tient_sur_sa_propre_ligne() {
+        use super::memoriser_empreinte;
+        let _bac = super::BacAvashHome::poser("rdp-saut");
+        let chemin = super::chemin_empreintes().expect("un chemin");
+        std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+        for (existant, attendu) in [
+            ("", "b:3389 bbbb\n"),
+            ("a:3389 aaaa", "a:3389 aaaa\nb:3389 bbbb\n"),
+            ("a:3389 aaaa\n", "a:3389 aaaa\nb:3389 bbbb\n"),
+        ] {
+            std::fs::write(&chemin, existant).unwrap();
+            memoriser_empreinte("b:3389", "bbbb").unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&chemin).unwrap(),
+                attendu,
+                "fichier de départ : {existant:?}"
+            );
+        }
+    }
+
+    /// Le registre des serveurs sans autre voie que le canal graphique suit
+    /// `AVASH_HOME`, comme le fichier de confiance : ailleurs, un test écrirait
+    /// dans la configuration de l'utilisateur.
+    #[test]
+    fn le_registre_du_canal_graphique_suit_avash_home() {
+        let bac = super::BacAvashHome::poser("rdp-canal");
+        assert_eq!(
+            super::chemin_canal_graphique(),
+            Some(
+                bac.chemin()
+                    .join(".config")
+                    .join("avash")
+                    .join("rdp_canal_graphique")
+            )
+        );
+    }
 }
