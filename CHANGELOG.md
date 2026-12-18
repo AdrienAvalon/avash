@@ -18,6 +18,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - RDP : un certificat de licence au module RSA nul ou trop court est
   refusé ; un module nul arrêtait la connexion.
 
+- Les traces de diagnostic RDP (`AVASH_RDP_TRACE`) ne contiennent plus les
+  secrets de l'échange de licence ni le cookie de reconnexion automatique :
+  elles n'en gardent que la longueur.
+
 ## [0.24.0] - 2026-12-15
 
 ### Modifié

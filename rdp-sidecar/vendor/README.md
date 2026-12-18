@@ -791,3 +791,33 @@ Quatre tests ajoutés (`tests_module_hostile`) : le module nul, seul puis
 arrivé dans un certificat propriétaire, un module de 511 bits, et un module de
 512 bits qui chiffre toujours.
 
+## `ironrdp-pdu` : les secrets de l'échange de licence sortaient par `Debug`
+
+Report de correctifs amont (`ironrdp-pdu` 0.10.0 et 0.11.1), dans
+`src/rdp/server_license/` (`mod.rs` et les modules de chaque message),
+`src/rdp/session_info/logon_extended.rs` et `src/rdp/client_info.rs`. Le
+`Debug` dérivé des messages de licence, de `LicenseEncryptionData` et du
+cookie de reconnexion automatique imprimait leurs octets : secret prémaître,
+clés de licence et de MAC, aléas, licence, vérificateur de reconnexion
+partaient dans toute trace qui les décrit, celles du connecteur comprises
+(`license_exchange.rs`).
+
+Ces types écrivent désormais leur `Debug` à la main : un champ sensible n'y
+laisse que sa longueur (`<48 bytes withheld>`). Les noms d'utilisateur et de
+machine de la demande de licence, la chaîne de certificats, le module et la
+signature du serveur suivent la même règle, comme chez l'amont. Aucun
+encodage ni décodage ne change.
+
+Écart avec l'amont : son `Debug` d'`ExtendedClientOptionalInfo` montre aussi
+`auto_reconnect`, la forme analysée du cookie, absente de cette version ; la
+ligne n'est pas reprise. Tests : les deux de l'amont
+(`debug_output_withholds_keying_material_and_licenses`,
+`auto_reconnect_random_is_redacted_from_debug_output`) et un ajouté
+(`le_cookie_de_reconnexion_ne_sort_pas_du_debug`, celui de l'amont s'appuyant
+sur le type absent).
+
+### À retirer quand l'amont sera repris
+
+Les deux sections d'`ironrdp-pdu` ci-dessus disparaissent avec sa montée à
+0.11.1 ou plus.
+

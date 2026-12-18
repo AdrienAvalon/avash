@@ -275,7 +275,7 @@ impl ExtendedClientInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct ExtendedClientOptionalInfo {
     timezone: Option<TimezoneInfo>,
@@ -283,6 +283,20 @@ pub struct ExtendedClientOptionalInfo {
     performance_flags: Option<PerformanceFlags>,
     reconnect_cookie: Option<[u8; RECONNECT_COOKIE_LEN]>,
     // other fields are read by RdpVersion::Ten+
+}
+
+impl fmt::Debug for ExtendedClientOptionalInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // NOTE: do not show secret (raw auto-reconnect cookie)
+        //
+        // Avash : l'amont montre aussi `auto_reconnect`, la forme analysée du
+        // cookie, qui n'existe pas dans cette version.
+        f.debug_struct("ExtendedClientOptionalInfo")
+            .field("timezone", &self.timezone)
+            .field("session_id", &self.session_id)
+            .field("performance_flags", &self.performance_flags)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ExtendedClientOptionalInfo {
@@ -867,5 +881,30 @@ pub mod builder {
                 _phantom_data: Default::default(),
             }
         }
+    }
+}
+
+// Test ajouté par Avash : celui de l'amont s'appuie sur `ClientAutoReconnect`, absent de cette version.
+#[cfg(test)]
+mod tests_cookie_de_reconnexion {
+    use super::{ExtendedClientOptionalInfo, PerformanceFlags, RECONNECT_COOKIE_LEN, TimezoneInfo};
+
+    /// Le cookie de reconnexion automatique porte le vérificateur qui reprend la session : il ne
+    /// doit pas sortir par `Debug`, ni seul ni dans le `ClientInfoPdu` que le connecteur trace.
+    #[test]
+    fn le_cookie_de_reconnexion_ne_sort_pas_du_debug() {
+        let infos = ExtendedClientOptionalInfo {
+            timezone: Some(TimezoneInfo::default()),
+            session_id: Some(42),
+            performance_flags: Some(PerformanceFlags::default()),
+            reconnect_cookie: Some([0xA5; RECONNECT_COOKIE_LEN]),
+        };
+
+        let rendu = format!("{infos:?}");
+
+        // 0xA5 se lit « 165 » dans le rendu dérivé d'un tableau d'octets.
+        assert!(!rendu.contains("165"), "le cookie sort en clair : {rendu}");
+        // L'identifiant de session n'est pas un secret et reste lisible.
+        assert!(rendu.contains("42"), "{rendu}");
     }
 }
