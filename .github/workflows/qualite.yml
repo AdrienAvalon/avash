@@ -199,6 +199,8 @@ jobs:
           FILTRES: ${{ matrix.filtres }}
           TITRE: ${{ matrix.titre }}
           TRANCHE: ${{ matrix.tranche }}
+          # `--shard` se compte de zéro : la tranche 1 est l'éclat 0.
+          ECLAT: ${{ matrix.eclat }}
           # Un mutant peut faire croître la mémoire sans fin (une longueur de
           # PDU rendue nulle, lue en boucle) : sans plafond, il emporte
           # l'exécuteur et la campagne avec lui. Le plafond ne porte que sur
@@ -210,7 +212,7 @@ jobs:
           code=0
           # shellcheck disable=SC2086 # découpage voulu : options de la matrice
           cargo mutants $CIBLE --in-place --timeout 300 --cargo-arg=--locked \
-            ${TRANCHE:+--shard "$TRANCHE"} \
+            ${ECLAT:+--shard "$ECLAT"} \
             $FILTRES -o mutants || code=$?
           case "$code" in
             0|2|3) ;;

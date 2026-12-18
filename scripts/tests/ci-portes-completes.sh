@@ -13,7 +13,9 @@
 #      bout ;
 #   3. l'étape de mutation de qualite.yml, jouée avec un faux `cargo`, rougit
 #      quand cargo-mutants rend un code autre que 0, 2 ou 3, et quand aucun
-#      mutant n'a été joué ; elle reste verte sur des survivants ;
+#      mutant n'a été joué ; elle reste verte sur des survivants ; elle
+#      passe à `--shard` l'éclat de la matrice, que le plan
+#      (scripts/mutation-plan.py) compte de zéro comme cargo-mutants ;
 #   4. le bilan de la campagne (scripts/mutation-bilan.py) compte un mutant
 #      sans fonction englobante au lieu de planter, et rougit quand une
 #      tranche attendue manque, groupe entier compris.
@@ -21,6 +23,7 @@ set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 python3 - <<'PY'
+import importlib.util
 import json
 import os
 import re
@@ -88,17 +91,22 @@ MUTANT = {"scenario": {"Mutant": {"file": "a.rs", "function": {"function_name": 
           "summary": "MissedMutant"}
 
 
+ARGUMENTS = []
+
+
 def jouer(code, mutants):
     with tempfile.TemporaryDirectory() as d:
         os.makedirs(f"{d}/bin")
         sortie = {"outcomes": [{"scenario": "Baseline", "summary": "Success"}] + [MUTANT] * mutants}
         with open(f"{d}/bin/cargo", "w") as f:
-            f.write("#!/usr/bin/env bash\nmkdir -p mutants/mutants.out\n"
+            f.write("#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > arguments\nmkdir -p mutants/mutants.out\n"
                     f"printf '%s' '{json.dumps(sortie)}' > mutants/mutants.out/outcomes.json\nexit {code}\n")
         os.chmod(f"{d}/bin/cargo", 0o755)
         r = subprocess.run(["bash", "-e", "-c", run], cwd=d, capture_output=True, text=True,
                            env={"PATH": f"{d}/bin:" + os.environ["PATH"], "CIBLE": "-p avash", "FILTRES": "-f a.rs",
-                                "TITRE": "essai", "TRANCHE": "1/2", "GITHUB_STEP_SUMMARY": f"{d}/resume"})
+                                "TITRE": "essai", "TRANCHE": "1/2", "ECLAT": "0/2", "GITHUB_STEP_SUMMARY": f"{d}/resume"})
+        with open(f"{d}/arguments", encoding="utf-8") as f:
+            ARGUMENTS.append(f.read())
         return r.returncode
 
 
@@ -109,6 +117,27 @@ for code in (1, 4, 70):
         echecs.append(f"qualite.yml : l'étape de mutation reste verte quand cargo-mutants rend {code}")
 if jouer(0, 0) == 0:
     echecs.append("qualite.yml : l'étape de mutation reste verte sans aucun mutant joué")
+
+# cargo-mutants compte les éclats de 0 à n-1 : la tranche 1 sur 2 est
+# l'éclat 0/2. Passer la tranche à `--shard` perd le premier éclat et fait
+# refuser le dernier.
+if not all("--shard 0/2" in a for a in ARGUMENTS):
+    echecs.append("qualite.yml : l'étape de mutation ne passe pas l'éclat de la matrice à --shard")
+etape = next(e for e in qualite["steps"] if e.get("name") == "Mutants")
+if etape["env"].get("ECLAT") != "${{ matrix.eclat }}":
+    echecs.append("qualite.yml : ECLAT ne vient pas de matrix.eclat")
+spec = importlib.util.spec_from_file_location("mutation_plan", "scripts/mutation-plan.py")
+mutation_plan = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mutation_plan)
+GROUPE = {"nom": "g", "titre": "g", "cible": "-p g", "fichiers": ["a.rs"], "par_tranche": 100}
+for nombre, attendus in ((1, ["0/1"]), (100, ["0/1"]), (101, ["0/2", "1/2"]), (250, ["0/3", "1/3", "2/3"])):
+    lignes = mutation_plan.decouper(GROUPE, nombre)
+    if [l["eclat"] for l in lignes] != attendus:
+        echecs.append(f"mutation-plan.py : {nombre} mutants par tranches de 100 ne donnent pas les éclats {attendus}")
+    if [l["tranche"] for l in lignes] != [f"{k}/{len(attendus)}" for k in range(1, len(attendus) + 1)]:
+        echecs.append(f"mutation-plan.py : les tranches de {nombre} mutants ne se lisent pas de 1 à {len(attendus)}")
+    if [l["artefact"] for l in lignes] != [f"mutants-g-{k}-sur-{len(attendus)}" for k in range(1, len(attendus) + 1)]:
+        echecs.append(f"mutation-plan.py : les artefacts de {nombre} mutants ne suivent pas le nom que lit le bilan")
 
 # 4. Le bilan de la campagne.
 SANS_FONCTION = {"scenario": {"Mutant": {"file": "b.rs", "function": None,

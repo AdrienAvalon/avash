@@ -5,7 +5,7 @@ Usage : scripts/mutation-plan.py [--liste]
 
 Chaque groupe de modules compte ses mutants (`cargo mutants --list`) et se
 découpe en tranches d'au plus `par_tranche` mutants : un job de mutation joue
-une tranche (`--shard k/n`). Le découpage se recalcule à chaque passage : un
+une tranche (`--shard`, compté de zéro). Le découpage se recalcule à chaque passage : un
 module qui grossit prend une tranche de plus, au lieu de dépasser la limite de
 temps de son job sans rendre de mesure.
 
@@ -114,23 +114,30 @@ def compter(groupe):
     return nombre
 
 
+def decouper(groupe, nombre):
+    """Les jobs d'un groupe de `nombre` mutants. `tranche` se lit de 1 à n
+    (titre du job, nom de l'artefact) ; `eclat` est ce que lit `--shard`, que
+    cargo-mutants compte de 0 à n-1."""
+    tranches = math.ceil(nombre / groupe["par_tranche"])
+    return [
+        {
+            "nom": groupe["nom"],
+            "titre": groupe["titre"],
+            "cible": groupe["cible"],
+            "filtres": filtres(groupe),
+            "tranche": f"{k}/{tranches}",
+            "eclat": f"{k - 1}/{tranches}",
+            "artefact": f"mutants-{groupe['nom']}-{k}-sur-{tranches}",
+            "mutants": nombre,
+        }
+        for k in range(1, tranches + 1)
+    ]
+
+
 def plan():
     lignes = []
     for groupe in GROUPES:
-        nombre = compter(groupe)
-        tranches = math.ceil(nombre / groupe["par_tranche"])
-        for k in range(1, tranches + 1):
-            lignes.append(
-                {
-                    "nom": groupe["nom"],
-                    "titre": groupe["titre"],
-                    "cible": groupe["cible"],
-                    "filtres": filtres(groupe),
-                    "tranche": f"{k}/{tranches}",
-                    "artefact": f"mutants-{groupe['nom']}-{k}-sur-{tranches}",
-                    "mutants": nombre,
-                }
-            )
+        lignes.extend(decouper(groupe, compter(groupe)))
     return lignes
 
 
