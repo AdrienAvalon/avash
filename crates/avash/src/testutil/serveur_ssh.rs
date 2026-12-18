@@ -1889,10 +1889,19 @@ pub async fn spawn_test_sshd_inondation() -> (u16, EtatInondation) {
 /// `HOME` seul n'isole rien sous Windows, où `dirs::home_dir()` interroge le
 /// dossier de profil du système : on pose aussi `AVASH_HOME`, que le cœur
 /// honore partout, dans le répertoire temporaire de la plateforme.
+///
+/// Le dossier porte le numéro du processus et se vide à sa première demande :
+/// un numéro resservi retrouverait sinon le `known_hosts` d'un ancien passage,
+/// dont la clé d'hôte, tirée à chaque processus, n'est plus la bonne.
 pub fn virtual_home() -> std::path::PathBuf {
-    let home = std::env::temp_dir().join(format!("avash-it-home-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
-    home
+    static FOYER: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
+        let home = std::env::temp_dir().join(format!("avash-it-home-{}", std::process::id()));
+        // Absent la plupart du temps : seul un reste d'un autre passage gêne.
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    });
+    FOYER.clone()
 }
 
 /// Clé éphémère pour l'auth, générée UNE fois par processus.
