@@ -48,7 +48,8 @@ macro_rules! try_split_bits {
 ///
 /// # Errors
 ///
-/// Comme l'original : tuile vide, ou magnitude hors des bornes d'un `i16`.
+/// Comme l'original : tuile vide, ou magnitude hors des bornes d'un `i16` ;
+/// en plus, tuile de plus de 65 535 octets (voir `rlgr::decode`).
 pub fn decode(mode: EntropyAlgorithm, tile: &[u8], mut output: &mut [i16]) -> Result<(), RlgrError> {
     #![expect(
         clippy::as_conversions,
@@ -58,6 +59,11 @@ pub fn decode(mode: EntropyAlgorithm, tile: &[u8], mut output: &mut [i16]) -> Re
 
     if tile.is_empty() {
         return Err(RlgrError::EmptyTile);
+    }
+    // Une tuile annonce sa longueur sur 16 bits ; au-delà d'environ 600 Ko de
+    // zéros, la somme de `count_run` déborderait d'un `u32`.
+    if tile.len() > usize::from(u16::MAX) {
+        return Err(RlgrError::TileTooLarge);
     }
 
     let mut k: u32 = 1;

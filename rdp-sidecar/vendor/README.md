@@ -353,6 +353,12 @@ le tour ; ce tour est explicite (`wrapping_sub`, `wrapping_add`), et
 le verdict reste celui du binaire publié. Les deux flux sont des graines de la
 cible et un test du crate.
 
+Les deux décodeurs refusent aussi une tuile de plus de 65 535 octets
+(`TileTooLarge`) : au-delà d'environ 600 Ko de zéros, la somme de
+`count_run` déborderait d'un `u32`. Une tuile annonce sa longueur sur 16 bits,
+ce flux n'arrive donc pas par le réseau ; la borne ne dépend plus de
+l'appelant, et un test du crate la vérifie.
+
 L'encodeur, que le client n'utilise pas, avait aussi un défaut : en RLGR1,
 après un zéro en mode Golomb-Rice, il augmentait son paramètre de `UP_GR` au
 lieu de `UQ_GR` (MS-RDPRFX 3.1.8.1.7.3, et ce que fait le décodeur), et se

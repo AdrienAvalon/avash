@@ -274,6 +274,11 @@ pub fn decode(mode: EntropyAlgorithm, tile: &[u8], mut output: &mut [i16]) -> Re
     if tile.is_empty() {
         return Err(RlgrError::EmptyTile);
     }
+    // Une tuile annonce sa longueur sur 16 bits ; au-delà d'environ 600 Ko de
+    // zéros, la somme de `count_run` déborderait d'un `u32`.
+    if tile.len() > usize::from(u16::MAX) {
+        return Err(RlgrError::TileTooLarge);
+    }
 
     let mut k: u32 = 1;
     let mut kr: u32 = 1;
@@ -469,6 +474,7 @@ pub enum RlgrError {
     Io(io::Error),
     Yuv(YuvError),
     EmptyTile,
+    TileTooLarge,
     InvalidIntegralConversion(&'static str),
 }
 
@@ -478,6 +484,7 @@ impl core::fmt::Display for RlgrError {
             Self::Io(_) => write!(f, "IO error"),
             Self::Yuv(_) => write!(f, "YUV error"),
             Self::EmptyTile => write!(f, "the input tile is empty"),
+            Self::TileTooLarge => write!(f, "the input tile is longer than 65535 bytes"),
             Self::InvalidIntegralConversion(s) => write!(f, "invalid `{s}`: out of range integral type conversion"),
         }
     }
@@ -488,7 +495,7 @@ impl core::error::Error for RlgrError {
         match self {
             Self::Io(error) => Some(error),
             Self::Yuv(error) => Some(error),
-            Self::EmptyTile => None,
+            Self::EmptyTile | Self::TileTooLarge => None,
             Self::InvalidIntegralConversion(_) => None,
         }
     }
@@ -666,6 +673,35 @@ mod tests {
             decode(EntropyAlgorithm::Rlgr1, &[], &mut sortie),
             Err(RlgrError::EmptyTile)
         ));
+    }
+
+    #[test]
+    fn une_tuile_de_plus_de_65_535_octets_est_refusee() {
+        // Des zéros puis un un : `count_run` aurait sommé la série entière.
+        let mut sortie = [0i16; 4];
+        for (nom, decodeur) in [
+            (
+                "rapide",
+                decode as fn(EntropyAlgorithm, &[u8], &mut [i16]) -> Result<(), RlgrError>,
+            ),
+            ("origine", crate::rlgr_reference::decode),
+        ] {
+            let mut au_plus = vec![0u8; usize::from(u16::MAX) - 1];
+            au_plus.push(0xff);
+            assert!(
+                decodeur(EntropyAlgorithm::Rlgr1, &au_plus, &mut sortie).is_ok(),
+                "{nom}"
+            );
+            let mut trop = vec![0u8; 600_000];
+            trop.push(0xff);
+            assert!(
+                matches!(
+                    decodeur(EntropyAlgorithm::Rlgr1, &trop, &mut sortie),
+                    Err(RlgrError::TileTooLarge)
+                ),
+                "{nom}"
+            );
+        }
     }
 
     /// `cargo test --release -p ironrdp-graphics -- --ignored --nocapture
