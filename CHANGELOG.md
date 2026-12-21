@@ -7,6 +7,22 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- **Gérer plusieurs hôtes à la fois.** `Ctrl+clic`, `Maj+clic` ou `Ctrl+A`
+  choisissent des hôtes et des bureaux ; ils se déplacent ou se suppriment
+  ensemble, par la barre qui apparaît, le clic droit, `Suppr` ou le
+  glisser-déposer.
+
+- **Annuler** une suppression ou un déplacement : le fichier de configuration
+  et les mots de passe reviennent comme avant.
+
+- « + hôte » ajoute un hôte ou un bureau sans s'y connecter, y compris depuis
+  le menu d'un dossier ; `F2` ouvre la fiche de l'hôte.
+
+- Un dossier se range dans un autre, et se supprime au choix avec ou sans ses
+  hôtes.
+
 ### Sécurité
 
 - **Documents générés : davantage de secrets affichés sont masqués.** Les

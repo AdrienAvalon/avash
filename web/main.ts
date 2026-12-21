@@ -18,7 +18,9 @@ import { ouvrirGenerationDoc } from "./journal-doc";
 import { estWindows } from "./vnc-clavier";
 import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
 import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseChargee, etatsSessionsParHote, renderTagBar, terminalTheme } from "./theme";
-import { MENUS_CONTEXTUELS, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
+import { MENUS_CONTEXTUELS, modifierHote, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
+import { majSelection, rangerHotes, supprimerDepuis } from "./gestion-hotes";
+import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
 import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers } from "./rdp";
 import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
@@ -144,6 +146,13 @@ function rendreAtteignableAuClavier(
     majTabulation(el);
   });
   el.addEventListener("keydown", (e) => {
+    // Ctrl+Espace choisit sans ouvrir, comme Ctrl+clic.
+    if (e.key === " " && e.ctrlKey && estHote(cle)) {
+      e.preventDefault();
+      cliquer(cle, { ctrlKey: true, metaKey: false, shiftKey: false }, []);
+      majSelection();
+      return;
+    }
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       agir();
@@ -160,6 +169,24 @@ function rendreAtteignableAuClavier(
       return;
     }
     const lignes = lignesBarre();
+    const cles = lignes.map((l) => l.dataset.cle ?? "");
+    if (e.ctrlKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      toutChoisir(cles);
+      majSelection();
+      return;
+    }
+    if (e.key === "Escape" && choisis.size > 0) {
+      viderSelection();
+      majSelection();
+      return;
+    }
+    if (estHote(cle) && (e.key === "Delete" || e.key === "F2")) {
+      e.preventDefault();
+      if (e.key === "Delete") supprimerDepuis(cle);
+      else modifierHote(cle);
+      return;
+    }
     const i = lignes.indexOf(el);
     const vise =
       e.key === "ArrowDown" ? i + 1
@@ -247,7 +274,10 @@ function sshHostElement(h: Host, ctx: ContexteLignes): HTMLElement {
     el.title = `${detail} — ${gestesLigne()}`;
   };
   maj(ctx);
-  el.addEventListener("click", () => {
+  el.addEventListener("click", (e) => {
+    const surSelection = cliquer(cle, e, lignesBarre().map((l) => l.dataset.cle ?? ""));
+    majSelection();
+    if (surSelection) return;
     state.pickedAlias = h.alias;
     state.pickedRdp = null;
     for (const n of $("host-list").querySelectorAll(".host.picked")) n.classList.remove("picked");
@@ -260,7 +290,7 @@ function sshHostElement(h: Host, ctx: ContexteLignes): HTMLElement {
   });
   rendreAtteignableAuClavier(el, cle, () => void openSession(h), (p) =>
     openHostMenu(h, p as MouseEvent));
-  makeHostDraggable(el, "ssh", h.alias);
+  makeHostDraggable(el, cle);
   lignes.set(cle, { el, maj });
   return el;
 }
@@ -288,7 +318,10 @@ function rdpHostElement(h: RdpHostT, ctx: ContexteLignes): HTMLElement {
   remplirMeta(el.querySelector(".meta")!, sansPort, h.port);
   el.title = `${h.name} · ${meta} — ${gestesLigne()}`;
   if (h.id === state.pickedRdp) el.classList.add("picked");
-  el.addEventListener("click", () => {
+  el.addEventListener("click", (e) => {
+    const surSelection = cliquer(cle, e, lignesBarre().map((l) => l.dataset.cle ?? ""));
+    majSelection();
+    if (surSelection) return;
     state.pickedRdp = h.id;
     state.pickedAlias = null;
     for (const n of $("host-list").querySelectorAll(".host.picked")) n.classList.remove("picked");
@@ -301,37 +334,19 @@ function rdpHostElement(h: RdpHostT, ctx: ContexteLignes): HTMLElement {
   });
   rendreAtteignableAuClavier(el, cle, () => void connectRdpSaved(h), (p) =>
     openRdpMenu(h, p as MouseEvent));
-  makeHostDraggable(el, "rdp", h.id);
+  makeHostDraggable(el, cle);
   lignes.set(cle, { el, maj });
   return el;
 }
 
-function makeHostDraggable(el: HTMLElement, kind: "ssh" | "rdp", id: string) {
+function makeHostDraggable(el: HTMLElement, cle: string) {
   el.draggable = true;
   el.addEventListener("dragstart", (e) => {
     el.classList.add("dragging");
-    e.dataTransfer?.setData("text/avash-host", JSON.stringify({ kind, id }));
+    e.dataTransfer?.setData("text/avash-host", JSON.stringify(cibles(cle)));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
   });
   el.addEventListener("dragend", () => el.classList.remove("dragging"));
-}
-
-/** Déplace un hôte (SSH ou RDP) dans un dossier, puis recharge. */
-export async function moveHostTo(kind: string, id: string, folder: string) {
-  // Redéposer un hôte dans son propre dossier ne réécrit pas ~/.ssh/config.
-  // (Le dépôt racine sur une ligne se règle dans setupFolderDrop.)
-  const actuel =
-    kind === "ssh"
-      ? (state.hosts.find((h) => h.alias === id)?.folder ?? "")
-      : (state.rdpHosts.find((h) => h.id === id)?.folder ?? "");
-  if (actuel === folder) return;
-  try {
-    if (kind === "ssh") await invoke("host_set_folder", { alias: id, folder });
-    else await invoke("rdp_host_set_folder", { id, folder });
-    await loadHosts();
-  } catch (e) {
-    notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));
-  }
 }
 
 /** Rend un élément « cible de dépôt » pour ranger un hôte dans `folder`. */
@@ -360,8 +375,8 @@ export function setupFolderDrop(el: HTMLElement, folder: string, hover = true) {
     const raw = e.dataTransfer?.getData("text/avash-host");
     if (!raw) return;
     try {
-      const { kind, id } = JSON.parse(raw) as { kind: string; id: string };
-      void moveHostTo(kind, id, folder);
+      const cles = JSON.parse(raw) as unknown;
+      if (Array.isArray(cles)) void rangerHotes(cles.filter((c): c is string => typeof c === "string" && estHote(c)), folder);
     } catch {
       /* charge utile invalide */
     }
@@ -526,6 +541,11 @@ export function renderHosts() {
     list.querySelector<HTMLElement>(`[data-cle="${CSS.escape(focalisee)}"]`)?.focus();
   }
   majTabulation();
+  // Un hôte masqué par le filtre reste choisi ; un hôte disparu, non.
+  garderExistants((cle) => cle.startsWith("rdp:")
+    ? state.rdpHosts.some((h) => h.id === cle.slice(4))
+    : state.hosts.some((h) => h.alias === cle.slice(4)));
+  majSelection();
 }
 
 type SessionState = "connecting" | "live" | "closed";

@@ -98,7 +98,7 @@ describe("déplacer un hôte", () => {
   it("nomme l'hôte, marque son dossier actuel et n'active « Créer et déplacer » qu'avec un nom", () => {
     etat.state.hosts = [{ alias: "bastion", hostname: "203.0.113.10", user: "ops", port: 22, folder: "prod" } as never];
     etat.state.folders = ["prod", "lab"];
-    dossiers.openMoveModal("ssh", "bastion");
+    dossiers.openMoveModal(["ssh:bastion"]);
     expect($id("move-modal-title").textContent).toBe(i18n.tTexte("deplacer-hote-vers", { nom: "bastion" }));
     const lignes = [...document.querySelectorAll<HTMLButtonElement>("#move-list .move-row")];
     const actuelle = lignes.filter((l) => l.disabled);

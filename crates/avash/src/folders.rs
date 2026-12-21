@@ -263,6 +263,46 @@ pub fn rename_core(
     rename_in(reg, &from, &to)
 }
 
+/// Range des hôtes SSH (par alias) et des bureaux (par identifiant) dans
+/// `dossier`, enregistré au besoin ; vide, ils sortent des dossiers.
+///
+/// # Errors
+/// Si un fichier est illisible ou inscriptible, ou si un hôte ne se range pas
+/// (introuvable, déclaré par un `Include`, bloc à plusieurs noms). L'appelant
+/// passe par [`crate::annulation::avec_copie`] : rien ne reste alors à moitié.
+pub fn ranger(
+    ssh: &Path,
+    rdp: &Path,
+    reg: &Path,
+    alias: &[String],
+    bureaux: &[String],
+    dossier: &str,
+) -> Result<()> {
+    let dossier = normalize(dossier);
+    if !bureaux.is_empty() {
+        let mut hotes = crate::rdphost::load_hosts_brut_from(rdp)?;
+        for h in hotes.iter_mut().filter(|h| bureaux.contains(&h.id)) {
+            h.folder.clone_from(&dossier);
+        }
+        crate::rdphost::save_hosts_to(rdp, &hotes)?;
+    }
+    if !alias.is_empty() {
+        let changements: Vec<(String, String)> =
+            alias.iter().map(|a| (a.clone(), dossier.clone())).collect();
+        let manquants = crate::ranger_hotes_at(ssh, &changements)?;
+        if !manquants.is_empty() {
+            anyhow::bail!(
+                "À ranger à la main (déclaré ailleurs, ou plusieurs noms sur un bloc) : {}.",
+                manquants.join(", ")
+            );
+        }
+    }
+    if !dossier.is_empty() {
+        create_in(reg, &dossier)?;
+    }
+    Ok(())
+}
+
 /// Applique `changements` à `~/.ssh/config` en une écriture, puis signale les
 /// hôtes introuvables, hors blocs à alias multiples (ignorés exprès).
 fn recaler(ssh: &Path, content: &str, changements: &[(String, String)], quoi: &str) -> Result<()> {
@@ -860,6 +900,56 @@ mod tests {
         let hosts = crate::parse_config_str(&std::fs::read_to_string(&ssh).unwrap());
         assert_eq!(hosts.len(), 50);
         assert!(hosts.iter().all(|h| h.folder == "production"), "{hosts:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Ranger plusieurs hôtes et bureaux d'un coup, dossier neuf compris ; un
+    /// hôte impossible à ranger annule tout le lot.
+    #[test]
+    fn ranger_un_lot_passe_entier_ou_pas_du_tout() {
+        let d = std::env::temp_dir().join(format!("avash-ranger-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (ssh, rdp, reg) = (d.join("config"), d.join("rdp.yaml"), d.join("folders.yaml"));
+        let depart = "Host a\n    HostName 10.0.0.1\n\nHost b\n    HostName 10.0.0.2\n\nHost c d\n    User x\n";
+        std::fs::write(&ssh, depart).unwrap();
+        let mut bureau = crate::rdphost::RdpHost::new("w", "10.0.0.3", 3389, "u", 800, 600);
+        bureau.id = "r1".into();
+        crate::rdphost::save_hosts_to(&rdp, &[bureau]).unwrap();
+        let tous = [ssh.clone(), rdp.clone(), reg.clone()];
+        let noms = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+
+        let ((), copie) = crate::annulation::avec_copie(&tous, || {
+            ranger(
+                &ssh,
+                &rdp,
+                &reg,
+                &noms(&["a", "b"]),
+                &noms(&["r1"]),
+                " prod / web ",
+            )
+        })
+        .unwrap();
+        let hotes = crate::parse_config_str(&std::fs::read_to_string(&ssh).unwrap());
+        assert_eq!(hotes[0].folder, "prod/web");
+        assert_eq!(hotes[1].folder, "prod/web");
+        assert_eq!(
+            crate::rdphost::load_hosts_brut_from(&rdp).unwrap()[0].folder,
+            "prod/web"
+        );
+        assert_eq!(load_from(&reg).unwrap(), ["prod", "prod/web"]);
+        copie.defaire().unwrap();
+        assert_eq!(std::fs::read_to_string(&ssh).unwrap(), depart);
+        assert!(!reg.exists());
+
+        // `c` partage son bloc avec `d` : rien ne bouge, bureau compris.
+        let avant = std::fs::read(&rdp).unwrap();
+        let r = crate::annulation::avec_copie(&tous, || {
+            ranger(&ssh, &rdp, &reg, &noms(&["a", "c"]), &noms(&["r1"]), "prod")
+        });
+        assert!(r.is_err_and(|e| format!("{e:#}").contains(": c.")));
+        assert_eq!(std::fs::read_to_string(&ssh).unwrap(), depart);
+        assert_eq!(std::fs::read(&rdp).unwrap(), avant);
+        assert!(!reg.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

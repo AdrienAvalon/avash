@@ -37,6 +37,8 @@ French).
 | `Ctrl+Shift+B` | File panel (SFTP) |
 | `Ctrl+Shift+E` | Split view: two tabs side by side; the pane you click becomes the active tab (accent line) |
 | `↑` `↓` `Enter` `Shift+F10` | The whole sidebar from the keyboard |
+| `Ctrl+click` · `Shift+click` · `Ctrl+A` | Select several hosts in the sidebar; `Esc` clears the selection |
+| `F2` · `Delete` | Edit the host; delete the host or the selection |
 
 Outside a terminal, `Ctrl+K` and `Ctrl+B` are enough; inside one, they stay
 with the remote shell (tmux prefix, readline's kill to end of line).
@@ -49,6 +51,11 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   the settings or the palette, or `AVASH_LANGUE=fr|en`.
 - **Dark or light**: the theme switches with one click at the top of the
   sidebar. Fonts are bundled, the interface loads nothing from the network.
+- **Organising hosts**: “+ host” adds one without connecting to it, “+ folder”
+  creates a folder. A selection is moved or deleted at once, from the bar that
+  appears, the right-click menu or by drag and drop; a folder goes into another
+  from its menu. After a deletion or a move, “Undo” puts everything back,
+  passwords included.
 - **Host health**: one TCP probe per host, on demand or at start-up, a light on
   each row.
 - **Asciicast recording** of a session (asciicast v2, terminal menu “Record the

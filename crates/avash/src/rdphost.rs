@@ -199,7 +199,7 @@ pub fn load_hosts() -> Result<Vec<RdpHost>> {
 /// fichier absent n'est pas une erreur : c'est l'etat initial.
 ///
 /// Les ÉCRIVAINS (`upsert_host_in`, `remove_host_in`, `folders::remap_rdp`,
-/// `rdp_host_set_folder`, `rdp_host_set_sans_nla`) relisent par ici : filtrer à
+/// `folders::ranger`, `rdp_host_set_sans_nla`) relisent par ici : filtrer à
 /// la lecture détruirait les entrées invalides à la réécriture suivante, et
 /// laisserait leur mot de passe orphelin dans le trousseau. L'affichage passe
 /// par `load_hosts_from`, qui les écarte.
@@ -248,11 +248,20 @@ pub fn upsert_host_in(path: &Path, host: RdpHost) -> Result<Vec<RdpHost>> {
 }
 
 pub fn remove_host_in(path: &Path, id: &str) -> Result<Vec<RdpHost>> {
+    remove_hosts_in(path, &[id])
+}
+
+/// Retire plusieurs bureaux en une écriture, et rend ceux qui restent.
+pub fn remove_hosts_in<A: AsRef<str>>(path: &Path, ids: &[A]) -> Result<Vec<RdpHost>> {
     // Liste brute : retirer un bureau ne doit pas emporter au passage les
     // autres entrées invalides.
     let mut all = load_hosts_brut_from(path)?;
-    all.retain(|h| h.id != id);
-    save_hosts_to(path, &all)?;
+    let avant = all.len();
+    all.retain(|h| !ids.iter().any(|id| id.as_ref() == h.id));
+    // Rien à retirer : ne pas créer ni réécrire le fichier pour autant.
+    if all.len() != avant {
+        save_hosts_to(path, &all)?;
+    }
     Ok(all)
 }
 

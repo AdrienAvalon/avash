@@ -149,13 +149,14 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (114 scénarios, 46 fichiers)
+## Couverture (119 scénarios, 47 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
 | `smoke.spec.js`       | démarrage, barre latérale, accueil |
 | `hosts.spec.js`       | rendu des hôtes semés, dossier `prod`, sélection (`.picked`) |
 | `hosts-move.spec.js`  | déplacer un hôte dans un dossier via « Déplacer vers… » |
+| `gestion-hotes.spec.js` | ajouter un hôte sans s'y connecter, le modifier, en supprimer deux puis **annuler** (`~/.ssh/config` rendu à l'octet près), ranger un lot, supprimer un dossier avec ses hôtes |
 | `folders.spec.js`     | cycle de vie complet : créer, sous-dossier, renommer, **supprimer** (modale maison), **annulation respectée** |
 | `snippets.spec.js`    | snippet : créer, lister, **supprimer** (askConfirm) |
 | `tunnels.spec.js`     | tunnel local : créer, lister, **supprimer** (askConfirm) ; **tunnel réellement ouvert** vers le sshd du harnais à travers la session de `test-ssh`, le port local sert la bannière SSH, trafic compté (sauf sous le serveur embarqué, où le compteur tarde parfois sans que le relais soit en cause), arrêt |

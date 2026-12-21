@@ -341,7 +341,7 @@ Avash n'écrit **jamais de lui-même un mot de passe en clair sur le disque**, n
 dans `~/.ssh/config` (qui est en clair et n'a d'ailleurs aucune directive pour
 un mot de passe). Une seule exception, que vous déclenchez : la procédure
 générée depuis le journal des sessions inclut les mots de passe en clair si la
-case « Inclure les mots de passe » est cochée (elle l'est par défaut, et une
+case « Inclure les mots de passe » est cochée (elle ne l'est pas par défaut, et une
 boîte native le fait confirmer à chaque génération ; voir « Les documents tirés
 du journal »). Ceux qu'Avash mémorise sont confiés au **trousseau du
 système** via le crate `keyring` (voir `crates/avash/src/secrets.rs`), et
@@ -353,6 +353,13 @@ distant) : un mot de passe refusé n'est jamais mémorisé :
 - Trousseau sous macOS.
 
 Le déverrouillage, le chiffrement et la révocation sont délégués au système.
+
+**Supprimer un hôte oublie son mot de passe tout de suite**, sauf si un autre
+hôte vise le même compte. Pour que « Annuler » le rende, Avash le garde en
+mémoire trente secondes au plus, jamais sur le disque, puis l'efface ; seule la
+dernière opération s'annule. L'annulation refuse d'agir si `~/.ssh/config`,
+`rdp.yaml` ou `folders.yaml` a changé entre-temps.
+
 Chaque entrée est identifiée de façon lisible (`user@hôte:port/v2`), ce qui
 permet de la retrouver et de la révoquer à la main dans l'outil du système.
 

@@ -37,6 +37,8 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 | `Ctrl+Maj+B` | Panneau de fichiers (SFTP) |
 | `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte ; le volet cliqué devient l'onglet actif (trait d'accent) |
 | `↑` `↓` `Entrée` `Maj+F10` | La barre latérale entière au clavier |
+| `Ctrl+clic` · `Maj+clic` · `Ctrl+A` | Choisir plusieurs hôtes dans la barre latérale ; `Échap` désélectionne |
+| `F2` · `Suppr` | Modifier l'hôte ; supprimer l'hôte ou la sélection |
 
 Hors d'un terminal, `Ctrl+K` et `Ctrl+B` suffisent ; dans un terminal, ils
 restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
@@ -50,6 +52,11 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   paramètres ou la palette, ou `AVASH_LANGUE=fr|en`.
 - **Sombre ou clair** : le thème se change d'un clic en haut de la barre
   latérale. Les polices sont embarquées, l'interface ne charge rien du réseau.
+- **Ranger ses hôtes** : « + hôte » en ajoute un sans s'y connecter, « + dossier »
+  crée un dossier. Une sélection se déplace ou se supprime d'un coup, par la
+  barre qui apparaît, le clic droit ou le glisser-déposer ; un dossier se range
+  dans un autre par son menu. Après une suppression ou un déplacement,
+  « Annuler » remet tout comme avant, mots de passe compris.
 - **Santé des hôtes** : une sonde TCP par hôte, à la demande ou au démarrage,
   voyant sur chaque ligne.
 - **Enregistrement asciicast** d'une session (format asciicast v2, menu du

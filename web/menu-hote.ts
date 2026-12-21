@@ -3,8 +3,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type Host } from "./filters";
 import { $, deplacerOs, state } from "./etat";
-import { MODALES_AU_DESSUS, askConfirm } from "./dialogues";
-import { closeEditRdp } from "./rdp";
+import { MODALES_AU_DESSUS } from "./dialogues";
+import { closeEditRdp, openEditRdp } from "./rdp";
+import { supprimerHotes } from "./gestion-hotes";
+import { cibles } from "./selection";
 import { closeMoveModal, openMoveModal } from "./dossiers";
 import { loadHosts, openSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
@@ -144,7 +146,7 @@ $("host-context").addEventListener("click", async (e) => {
   } else if (act === "edit") {
     await openEditHost(alias);
   } else if (act === "move") {
-    openMoveModal("ssh", alias);
+    openMoveModal(cibles(`ssh:${alias}`));
   } else if (act === "tunnels") {
     await tunnelsOpen(alias);
   } else if (act === "journal") {
@@ -154,19 +156,7 @@ $("host-context").addEventListener("click", async (e) => {
   } else if (act === "jsess") {
     await basculerEnregistrementHote(alias);
   } else if (act === "delete") {
-    const ok = await askConfirm(
-      tTexte("hote-supprimer-question", { alias }),
-      { ok: t("supprimer") },
-    );
-    if (!ok) return;
-    try {
-      await invoke("host_delete", { alias });
-      deplacerExceptionJournal(alias, null);
-      deplacerOs(alias, null);
-      await loadHosts();
-    } catch (err) {
-      notifyErreur(tTexte("suppression-impossible", { e: String(err) }));
-    }
+    await supprimerHotes(cibles(`ssh:${alias}`));
   } else if (act === "forget") {
     // Succès comme échec se disent : un échec (trousseau verrouillé, D-Bus
     // absent) ne doit pas laisser croire le secret effacé.
@@ -186,9 +176,48 @@ $("host-context").addEventListener("click", async (e) => {
 
 // ---------- Modifier un hôte ----------
 
+/** Le formulaire sert à modifier et à créer : `e-old` vide dit « créer ». */
+function preparerFiche(creer: boolean, dossier: string): void {
+  $("edit-modal-title").textContent = t(creer ? "nouvel-hote" : "modifier-l-hote");
+  $("e-type-ligne").hidden = !creer;
+  ($("e-type") as HTMLSelectElement).value = "ssh";
+  $("e-error").hidden = true;
+  ($("edit-form") as HTMLFormElement).dataset.folder = dossier;
+  $("edit-modal").classList.add("open");
+}
+
+/** Ajoute un hôte sans s'y connecter. */
+export function nouvelHote(dossier: string): void {
+  for (const id of ["e-old", "e-alias", "e-addr", "e-port", "e-user", "e-key", "e-jump", "e-tags"]) {
+    ($(id) as HTMLInputElement).value = "";
+  }
+  preparerFiche(true, dossier);
+  setTimeout(() => ($("e-alias") as HTMLInputElement).focus(), 30);
+}
+$("new-host-btn").addEventListener("click", () => nouvelHote(""));
+// Un bureau a sa propre fiche : elle prend la suite, dans le même dossier.
+$("e-type").addEventListener("change", () => {
+  const protocole = ($("e-type") as HTMLSelectElement).value;
+  if (protocole !== "rdp" && protocole !== "vnc") return;
+  closeEditHost();
+  openEditRdp({
+    id: "", name: ($("e-alias") as HTMLInputElement).value.trim(), host: ($("e-addr") as HTMLInputElement).value.trim(),
+    port: protocole === "vnc" ? 5900 : 3389, user: ($("e-user") as HTMLInputElement).value.trim(),
+    folder: ($("edit-form") as HTMLFormElement).dataset.folder ?? "", protocole, width: 0, height: 0,
+  });
+});
+
+/** F2 : la fiche de l'hôte ou du bureau. */
+export function modifierHote(cle: string): void {
+  if (cle.startsWith("ssh:")) {
+    void openEditHost(cle.slice(4));
+    return;
+  }
+  const h = state.rdpHosts.find((x) => x.id === cle.slice(4));
+  if (h) openEditRdp(h);
+}
+
 async function openEditHost(alias: string) {
-  const err = $("e-error");
-  err.hidden = true;
   try {
     const h = await invoke<Host>("host_get", { alias });
     ($("e-old") as HTMLInputElement).value = h.alias;
@@ -199,8 +228,7 @@ async function openEditHost(alias: string) {
     ($("e-key") as HTMLInputElement).value = h.identity_file ?? "";
     ($("e-jump") as HTMLInputElement).value = h.proxy_jump ?? "";
     ($("e-tags") as HTMLInputElement).value = h.tags.join(", ");
-    ($("edit-form") as HTMLFormElement).dataset.folder = h.folder ?? "";
-    $("edit-modal").classList.add("open");
+    preparerFiche(false, h.folder ?? "");
     setTimeout(() => ($("e-alias") as HTMLInputElement).focus(), 30);
   } catch (e) {
     notifyErreur(tTexte("hote-chargement-impossible", { e: String(e) }));
@@ -232,8 +260,19 @@ $("edit-form").addEventListener("submit", async (e) => {
   const submit = $("e-submit") as HTMLButtonElement;
   submit.disabled = true;
   try {
+    const ancien = val("e-old");
+    const folder = ($("edit-form") as HTMLFormElement).dataset.folder ?? null;
+    if (!ancien) {
+      await invoke("host_save", {
+        alias: val("e-alias"), addr: val("e-addr"), port: portRaw ? Number(portRaw) : null, user: val("e-user"),
+        keyPath: val("e-key") || null, proxyJump: val("e-jump") || null, tags: val("e-tags") || null, folder,
+      });
+      closeEditHost();
+      await loadHosts();
+      return;
+    }
     await invoke("host_update", {
-      oldAlias: val("e-old"),
+      oldAlias: ancien,
       alias: val("e-alias"),
       addr: val("e-addr"),
       port: portRaw ? Number(portRaw) : null,
@@ -241,14 +280,14 @@ $("edit-form").addEventListener("submit", async (e) => {
       keyPath: val("e-key") || null,
       proxyJump: val("e-jump") || null,
       tags: val("e-tags") || null,
-      folder: ($("edit-form") as HTMLFormElement).dataset.folder ?? null,
+      folder,
       // Si l'adresse change, le natif demande dans une boîte native, dans
       // cette langue, si le mot de passe mémorisé doit suivre.
       anglais: langue() === "en",
     });
     // Les réglages rangés par alias suivent l'hôte renommé.
-    deplacerExceptionJournal(val("e-old"), val("e-alias"));
-    deplacerOs(val("e-old"), val("e-alias"));
+    deplacerExceptionJournal(ancien, val("e-alias"));
+    deplacerOs(ancien, val("e-alias"));
     majReperesJournal();
     closeEditHost();
     await loadHosts();

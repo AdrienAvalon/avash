@@ -372,6 +372,17 @@
       transition: color var(--t-fast), border-color var(--t-fast);
     }
     .mini-btn:hover { color: var(--text); border-color: var(--accent-line); }
+    .mini-btn.danger { color: var(--err-text); }
+
+    /* Actions sur plusieurs hôtes : visible dès qu'un hôte est choisi. */
+    .selection-barre {
+      display: flex; align-items: center; gap: 6px; margin: 0 12px 6px; padding: 5px 8px;
+      border: 1px solid var(--accent-line); border-radius: var(--r-md); background: var(--accent-tint); font-size: 12px;
+    }
+    .selection-barre[hidden] { display: none; }
+    .selection-barre > span { flex: 1; font-weight: 600; }
+    .host.choisi { background: var(--accent-tint); border-color: var(--accent-line); }
+    .toast .avis-action { display: block; margin-top: 8px; }
 
     /* Compacité « arborescence » : les hôtes sont des lignes uniques, à la même
        hauteur que les dossiers : petite icône (sans cadre), alias + méta grisée. */
@@ -1415,8 +1426,14 @@
         <input id="search" class="search" placeholder="Filtrer les hôtes…" data-i18n-placeholder="filtrer-les-hotes" aria-label="Filtrer les hôtes…" data-i18n-aria="filtrer-les-hotes" autocomplete="off" />
         <kbd data-i18n="ctrl-k">Ctrl K</kbd>
       </div>
-      <div class="section-title"><span data-i18n="hotes">Hôtes</span><span class="st-right"><button id="new-folder-btn" class="mini-btn" type="button" title="Nouveau dossier" data-i18n-title="nouveau-dossier-2" aria-label="Nouveau dossier" data-i18n-aria="nouveau-dossier-2" data-i18n="dossier">+ dossier</button><span id="host-count">—</span></span></div>
+      <div class="section-title"><span data-i18n="hotes">Hôtes</span><span class="st-right"><button id="new-host-btn" class="mini-btn" type="button" title="Nouvel hôte" data-i18n-title="nouvel-hote" aria-label="Nouvel hôte" data-i18n-aria="nouvel-hote" data-i18n="plus-hote">+ hôte</button><button id="new-folder-btn" class="mini-btn" type="button" title="Nouveau dossier" data-i18n-title="nouveau-dossier-2" aria-label="Nouveau dossier" data-i18n-aria="nouveau-dossier-2" data-i18n="dossier">+ dossier</button><span id="host-count">—</span></span></div>
       <div class="tag-bar" id="tag-bar" hidden></div>
+      <div class="selection-barre" id="selection-barre" role="group" aria-labelledby="selection-compte" hidden>
+        <span id="selection-compte" role="status"></span>
+        <button class="mini-btn" id="selection-deplacer" type="button" data-i18n="deplacer-action">Déplacer…</button>
+        <button class="mini-btn danger" id="selection-supprimer" type="button" data-i18n="supprimer">Supprimer</button>
+        <button class="mini-btn" id="selection-vider" type="button" title="Tout désélectionner (Échap)" data-i18n-title="selection-vider" aria-label="Tout désélectionner (Échap)" data-i18n-aria="selection-vider">✕</button>
+      </div>
       <div id="host-list" class="host-list"></div>
       <div class="side-actions">
         <button id="manual-btn" class="manual-btn" type="button" data-icon="plus" data-i18n="connexion-directe">Connexion directe</button>
@@ -2155,6 +2172,13 @@
       <form id="edit-form" autocomplete="off">
         <h2 id="edit-modal-title" data-i18n="modifier-l-hote">Modifier l'hôte</h2>
         <input type="hidden" id="e-old" />
+        <label id="e-type-ligne" hidden><span data-i18n="protocole">Protocole</span>
+          <select id="e-type">
+            <option value="ssh">SSH</option>
+            <option value="rdp">RDP</option>
+            <option value="vnc">VNC</option>
+          </select>
+        </label>
         <label data-i18n="nom-alias">Nom (alias)
           <input id="e-alias" required />
         </label>
@@ -2237,10 +2261,13 @@
       </div>
     </div>
     <div class="ctx-menu" role="menu" id="folder-context">
+      <div class="ctx-item" role="menuitem" data-act="host" data-i18n="nouvel-hote-ici">Nouvel hôte ici…</div>
       <div class="ctx-item" role="menuitem" data-act="new" data-i18n="nouveau-sous-dossier">Nouveau sous-dossier…</div>
       <div class="ctx-item" role="menuitem" data-act="rename" data-i18n="renommer">Renommer…</div>
+      <div class="ctx-item" role="menuitem" data-act="move" data-i18n="deplacer-action">Déplacer…</div>
       <div class="ctx-sep" role="separator"></div>
       <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer-le-dossier">Supprimer le dossier</div>
+      <div class="ctx-item danger" role="menuitem" data-act="delete-all" data-i18n="supprimer-dossier-et-hotes">Supprimer le dossier et ses hôtes…</div>
     </div>
     <div class="modal-backdrop" id="move-modal">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="move-modal-title">

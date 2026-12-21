@@ -291,7 +291,7 @@ s'en accommodent. La fonctionnalité `webdriver` n'entre jamais dans un binaire
 publié.
 
 Voir `e2e/README.md` pour les prérequis (`tauri-driver`, `webkit2gtk-driver`)
-et le détail des 114 scénarios.
+et le détail des 119 scénarios.
 
 ### Fuzzing (nightly, optionnel)
 

@@ -14,6 +14,8 @@ import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trame
 import { pluriel, langue, tTexte } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
+import { supprimerHotes } from "./gestion-hotes";
+import { cibles } from "./selection";
 import { $, type RdpHostT, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { majMemoireOnglets } from "./onglets-restauration";
@@ -1608,24 +1610,20 @@ $("rdp-context").addEventListener("click", async (e) => {
   if (!act || !h) return;
   if (act === "connect") void connectRdpSaved(h);
   else if (act === "edit") openEditRdp(h);
-  else if (act === "move") openMoveModal("rdp", h.id);
+  else if (act === "move") openMoveModal(cibles(`rdp:${h.id}`));
   else if (act === "forget") {
     // cf. le volet SSH : une action muette ne se distingue pas d'un clic raté.
     await invoke("rdp_password_forget", { host: h.host, port: h.port, user: h.user, protocole: protocoleDe(h) })
       .then(() => notify(tTexte("hote-mdp-oublie", { alias: h.name }), "succes"))
       .catch((err) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(err) })));
   } else if (act === "delete") {
-    if (!(await askConfirm(tTexte("rdp-supprimer-question", { nom: h.name }), { ok: t("supprimer") }))) return;
-    // Bureau supprimé mais mot de passe resté au trousseau : le natif le dit.
-    await invoke<string | null>("rdp_host_delete", { id: h.id })
-      .then((avertissement) => { if (avertissement) notifyErreur(avertissement); })
-      .catch((err) => notifyErreur(tTexte("suppression-impossible", { e: String(err) })));
-    await loadHosts();
+    await supprimerHotes(cibles(`rdp:${h.id}`));
   }
 });
 
-/** Ouvre la modale d'édition d'un bureau RDP enregistré, pré-remplie. */
-function openEditRdp(h: RdpHostT) {
+/** Ouvre la fiche d'un bureau, pré-remplie ; sans identifiant, elle en crée un. */
+export function openEditRdp(h: RdpHostT) {
+  $("rdp-edit-modal-title").textContent = t(h.id ? "modifier-le-bureau-rdp" : "nouvel-hote");
   $("re-error").hidden = true;
   const f = $("rdp-edit-form") as HTMLFormElement;
   f.dataset.oldHost = h.host;
@@ -1728,7 +1726,7 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
     // fiche qu'il tient ; vers un autre serveur, seulement après l'accord
     // donné dans une boîte native. Un mot de passe saisi ici le remplace.
     const enregistre = await invoke<{ avertissement?: string | null }>("rdp_host_save", {
-      id: val("re-id"), name, host, port, user, width: 0, height: 0,
+      id: val("re-id") || null, name, host, port, user, width: 0, height: 0,
       folder: ($("rdp-edit-form") as HTMLFormElement).dataset.folder ?? null, protocole,
       partage: protocole === "vnc" ? null : (val("re-partage") || null),
       reprendreMotDePasse: !pw, anglais: langue() === "en",

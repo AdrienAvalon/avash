@@ -7,6 +7,7 @@
 #[doc(hidden)]
 pub mod testutil;
 
+pub mod annulation;
 pub mod donnees_locales;
 pub mod enregistrement;
 pub mod folders;
@@ -1191,14 +1192,42 @@ fn vider_tampon<'a>(out: &mut Vec<&'a str>, tampon: &mut Vec<&'a str>) {
 /// prochain `Host`/`Match` ou la fin du fichier. Les commentaires et les
 /// autres hôtes de l'utilisateur restent intacts.
 pub fn remove_host(alias: &str) -> anyhow::Result<()> {
-    let alias = alias.trim();
+    remove_hosts(&[alias])
+}
+
+/// Supprime plusieurs hôtes de `~/.ssh/config` en UNE réécriture atomique :
+/// tous partent, ou aucun (alias introuvable, déclaré par un `Include`, ou dans
+/// un bloc à plusieurs noms).
+///
+/// # Errors
+/// Si le fichier est illisible ou inscriptible, ou un alias non supprimable.
+pub fn remove_hosts<A: AsRef<str>>(alias: &[A]) -> anyhow::Result<()> {
     if alias.is_empty() {
-        return Err(anyhow::anyhow!("Nom d'hôte vide."));
+        return Ok(());
     }
     let path = ssh_config_path();
-    let content = std::fs::read_to_string(&path)
+    let mut content = std::fs::read_to_string(&path)
         .map_err(|e| anyhow::anyhow!("Lecture de {} : {e}", path.display()))?;
+    for a in alias {
+        let a = a.as_ref().trim();
+        if a.is_empty() {
+            return Err(anyhow::anyhow!("Nom d'hôte vide."));
+        }
+        content =
+            sans_hote(&content, a).ok_or_else(|| erreur_alias_non_editable(&content, a, &path))?;
+    }
+    ecrire_atomiquement(&path, content.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
 
+/// `content` sans le bloc de `alias`, ou `None` si aucun bloc ne porte ce seul
+/// nom.
+fn sans_hote(content: &str, alias: &str) -> Option<String> {
     // Chaque ligne garde SA fin de ligne (`split_inclusive`) et le fichier se
     // réécrit morceau par morceau : les lignes conservées restent à l'octet
     // près, fichier mixte LF/CRLF ou sans saut de ligne final compris.
@@ -1269,17 +1298,7 @@ pub fn remove_host(alias: &str) -> anyhow::Result<()> {
         vider_tampon(&mut out, &mut tampon);
     }
 
-    if !removed {
-        return Err(erreur_alias_non_editable(&content, alias, &path));
-    }
-    let sortie = out.concat();
-    ecrire_atomiquement(&path, sortie.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    removed.then(|| out.concat())
 }
 
 /// Émet pour `update_host` le bloc cible régénéré (commentaires de fin de

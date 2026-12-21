@@ -1,6 +1,6 @@
 //! Mots de passe mémorisés, hôtes déclarés, verrous clavier, ouverture externe.
 
-use super::{find_host, Target};
+use super::find_host;
 use avash::secrets::Zeroizing;
 use avash::SshHost;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +30,7 @@ pub(crate) fn effective_user(user: Option<String>) -> String {
 /// effacer le mot de passe de l'autre.
 ///
 /// `conf` est la configuration déjà lue par l'appelant : la relire pour
-/// chaque alias coûterait O(n²) sur `host_delete` et `host_update`.
+/// chaque alias coûterait O(n²) sur `hotes_supprimer` et `host_update`.
 #[must_use]
 pub(crate) fn identifiant_encore_utilise(
     conf: &str,
@@ -207,38 +207,6 @@ fn ouvrir_url(url: &str) -> Result<(), String> {
         return Err(format!("Schéma d'URL non autorisé : {url}"));
     }
     open::that(url).map_err(|e| format!("Ouverture impossible : {e}"))
-}
-
-/// Supprime un hôte de `~/.ssh/config` et oublie son mot de passe mémorisé.
-#[tauri::command]
-pub async fn host_delete(alias: String) -> Result<(), String> {
-    bloquant(move || supprimer_hote(&alias)).await
-}
-
-fn supprimer_hote(alias: &str) -> Result<(), String> {
-    // On résout la cible AVANT de supprimer (après, l'hôte n'existe plus et on
-    // ne saurait plus quel identifiant du trousseau oublier), mais on n'oublie
-    // le secret qu'APRÈS le succès de la suppression : un hôte déclaré via
-    // `Include`, que remove_host ne sait pas retirer, garde son mot de passe.
-    let identifiant = avash::configuration_resolue()
-        .ok()
-        .and_then(|conf| Target::identifiant(&conf, alias));
-    avash::remove_host(alias).map_err(|e| format!("{e:#}"))?;
-    if let Some(id) = identifiant {
-        // Un autre alias peut résoudre vers le même identifiant de trousseau
-        // (deux alias vers user@hôte:port partagent l'entrée). On ne l'oublie
-        // que si plus aucun alias ne le réclame.
-        let conf = avash::configuration_resolue().unwrap_or_default();
-        let hotes = avash::parse_config_str(&conf);
-        if !identifiant_encore_utilise(&conf, &hotes, alias, &id) {
-            if let Err(e) = avash::secrets::forget(&id) {
-                // L'hôte est supprimé ; le secret orphelin reste au trousseau.
-                // Le journal le garde.
-                tracing::warn!("secret orphelin non oublié après suppression d'un hôte : {e:#}");
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Renvoie les champs d'un hôte pour pré-remplir le formulaire d'édition.

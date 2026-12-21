@@ -66,6 +66,7 @@ pub async fn key_deploy(
 /// L'hôte devient alors utilisable avec `ssh`, `scp`, `rsync`, pas seulement
 /// dans Avash. Le mot de passe n'est jamais écrit : ce fichier est en clair.
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub fn host_save(
     alias: String,
     addr: String,
@@ -74,6 +75,7 @@ pub fn host_save(
     key_path: Option<String>,
     proxy_jump: Option<String>,
     tags: Option<String>,
+    folder: Option<String>,
 ) -> Result<SshHost, String> {
     let host = SshHost {
         alias: alias.trim().to_string(),
@@ -92,8 +94,11 @@ pub fn host_save(
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .collect(),
-        folder: String::new(),
+        folder: avash::folders::normalize(&folder.unwrap_or_default()),
     };
     avash::append_host(&host).map_err(|e| format!("{e:#}"))?;
+    if !host.folder.is_empty() {
+        avash::folders::create(&host.folder).map_err(|e| format!("{e:#}"))?;
+    }
     Ok(host)
 }

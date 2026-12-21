@@ -2148,12 +2148,16 @@ async fn supprimer_un_hote_oublie_son_secret_seulement_s_il_est_orphelin() {
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    host_delete("web-via-bastion".into()).await.unwrap();
+    hotes_supprimer(vec!["web-via-bastion".into()], Vec::new())
+        .await
+        .unwrap();
     assert!(
         connu(&app, "10.0.0.1", None, "deploy").await,
         "web le partage encore"
     );
-    host_delete("web".into()).await.unwrap();
+    hotes_supprimer(vec!["web".into()], Vec::new())
+        .await
+        .unwrap();
     assert!(!connu(&app, "10.0.0.1", None, "deploy").await);
     assert!(avash::parse_ssh_config().unwrap().is_empty());
 }
@@ -2165,7 +2169,9 @@ async fn supprimer_un_hote_inconnu_ne_touche_pas_au_trousseau() {
     password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
         .await
         .unwrap();
-    assert!(host_delete("absent".into()).await.is_err());
+    assert!(hotes_supprimer(vec!["absent".into()], Vec::new())
+        .await
+        .is_err());
     assert!(connu(&app, "10.0.0.1", None, "deploy").await);
 }
 
@@ -2525,9 +2531,12 @@ fn host_save_rogne_analyse_les_etiquettes_et_ecrit_dans_la_config() {
         Some("  ".into()),
         Some(" bastion ".into()),
         Some("a, ,b ,".into()),
+        Some(" prod / web ".into()),
     )
     .unwrap();
     assert_eq!(h.alias, "web");
+    assert_eq!(h.folder, "prod/web");
+    assert_eq!(avash::folders::list().unwrap(), ["prod", "prod/web"]);
     assert_eq!(h.identity_file, None);
     assert_eq!(h.tags, ["a", "b"]);
     assert_eq!(h.proxy_jump.as_deref(), Some("bastion"));
@@ -2548,6 +2557,7 @@ fn host_save_refuse_un_alias_deja_declare() {
             "10.0.0.1".into(),
             None,
             "deploy".into(),
+            None,
             None,
             None,
             None,

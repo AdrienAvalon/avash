@@ -1,0 +1,153 @@
+// Supprimer, ranger, annuler : les gestes sur un ou plusieurs hôtes.
+//
+// Le natif fait passer chaque lot entier ou pas du tout, et garde de quoi le
+// défaire trente secondes. Le bandeau « Annuler » dure moins longtemps que lui.
+
+import { invoke } from "@tauri-apps/api/core";
+import { $, deplacerOs, state } from "./etat";
+import { askConfirm } from "./dialogues";
+import { closeAllContextMenus } from "./menu-hote";
+import { loadHosts } from "./main";
+import { notify, notifyErreur } from "./notifications";
+import { deplacerExceptionJournal } from "./prefs";
+import { choisis, cibles, viderSelection } from "./selection";
+import { openMoveModal } from "./dossiers";
+import { pluriel, t, tTexte } from "./i18n";
+
+/** Reflet de `commands::gestion::Operation`. */
+type Operation = { id: number | null; avis: string | null };
+
+const DUREE_ANNULER = 15000;
+/** Noms cités dans une demande de suppression ; au-delà, leur nombre. */
+const NOMS_CITES = 8;
+
+const separer = (cles: readonly string[]) => ({
+  alias: cles.filter((c) => c.startsWith("ssh:")).map((c) => c.slice(4)),
+  bureaux: cles.filter((c) => c.startsWith("rdp:")).map((c) => c.slice(4)),
+});
+
+/** Le nom qu'affiche la barre latérale pour cette clé. */
+export function nomDe(cle: string): string {
+  const id = cle.slice(4);
+  return cle.startsWith("rdp:") ? (state.rdpHosts.find((h) => h.id === id)?.name ?? id) : id;
+}
+
+const dossierDe = (cle: string): string => {
+  const id = cle.slice(4);
+  const h = cle.startsWith("rdp:") ? state.rdpHosts.find((x) => x.id === id) : state.hosts.find((x) => x.alias === id);
+  return h?.folder ?? "";
+};
+
+/** Les noms d'un lot, abrégés au-delà de [`NOMS_CITES`]. */
+function citer(cles: readonly string[]): string {
+  const noms = cles.slice(0, NOMS_CITES).map(nomDe).join(", ");
+  return cles.length > NOMS_CITES ? tTexte("hotes-et-autres", { noms, n: cles.length - NOMS_CITES }) : noms;
+}
+
+/** Annonce une opération et propose de la défaire. `definitif` se joue si le
+ *  bandeau s'en va sans que rien n'ait été annulé. */
+function annoncer(op: Operation, message: string, definitif: () => void = () => {}): void {
+  if (op.avis) notify(op.avis, "attention");
+  const { id } = op;
+  if (id === null) {
+    definitif();
+    return;
+  }
+  notify(message, "succes", {
+    duree: DUREE_ANNULER,
+    action: {
+      libelle: t("annuler"),
+      agir: () => void invoke("operation_annuler", { id })
+        .then(() => notify(t("operation-annulee"), "succes"))
+        .catch((e) => notifyErreur(tTexte("annulation-impossible", { e: String(e) })))
+        .finally(() => void loadHosts()),
+    },
+    sansAction: definitif,
+  });
+}
+
+/** Supprime des hôtes, après confirmation. */
+export async function supprimerHotes(cles: string[]): Promise<void> {
+  if (cles.length === 0) return;
+  // Les noms se lisent avant : après, les bureaux n'ont plus que leur identifiant.
+  const quoi = citer(cles);
+  const question = cles.length === 1
+    ? tTexte(cles[0].startsWith("rdp:") ? "rdp-supprimer-question" : "hote-supprimer-question", { alias: quoi, nom: quoi })
+    : tTexte("hotes-supprimer-question", { n: cles.length, noms: quoi });
+  if (!(await askConfirm(question, { ok: t("supprimer") }))) return;
+  const { alias, bureaux } = separer(cles);
+  try {
+    const op = await invoke<Operation>("hotes_supprimer", { alias, bureaux });
+    viderSelection();
+    await loadHosts();
+    // Les réglages rangés par alias ne partent que si la suppression tient.
+    annoncer(op, tTexte("avis-supprime", { quoi }), () => {
+      for (const a of alias) {
+        if (state.hosts.some((h) => h.alias === a)) continue; // recréé depuis
+        deplacerExceptionJournal(a, null);
+        deplacerOs(a, null);
+      }
+    });
+  } catch (e) {
+    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
+  }
+}
+
+/** Range des hôtes dans `dossier` (vide : hors des dossiers). */
+export async function rangerHotes(cles: string[], dossier: string): Promise<void> {
+  // Redéposer un hôte dans son dossier ne réécrit pas ~/.ssh/config.
+  const bougent = cles.filter((c) => dossierDe(c) !== dossier);
+  if (bougent.length === 0) return;
+  try {
+    const op = await invoke<Operation>("hotes_ranger", { ...separer(bougent), dossier });
+    viderSelection();
+    await loadHosts();
+    annoncer(op, tTexte(dossier ? "avis-deplace" : "avis-sorti", { quoi: citer(bougent), dossier }));
+  } catch (e) {
+    notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));
+  }
+}
+
+/** Supprime un dossier, avec ses hôtes ou en les rendant à la racine. */
+export async function supprimerDossier(chemin: string, avecHotes: boolean): Promise<void> {
+  const dedans = [...state.hosts, ...state.rdpHosts]
+    .filter((h) => (h.folder ?? "") === chemin || (h.folder ?? "").startsWith(`${chemin}/`)).length;
+  const question = avecHotes
+    ? tTexte("dossier-et-hotes-question", { chemin, n: dedans })
+    : tTexte("dossiers-supprimer-question", { chemin });
+  if (!(await askConfirm(question, { ok: t("supprimer") }))) return;
+  try {
+    const op = await invoke<Operation>("dossier_supprimer", { chemin, avecHotes });
+    viderSelection();
+    await loadHosts();
+    annoncer(op, tTexte("avis-supprime", { quoi: chemin }));
+  } catch (e) {
+    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
+  }
+}
+
+/** Marque les lignes choisies et montre la barre d'actions. */
+export function majSelection(): void {
+  for (const el of $("host-list").querySelectorAll<HTMLElement>(".host[data-cle]")) {
+    const oui = choisis.has(el.dataset.cle ?? "");
+    el.classList.toggle("choisi", oui);
+    if (oui) el.setAttribute("aria-pressed", "true");
+    else el.removeAttribute("aria-pressed");
+  }
+  const n = choisis.size;
+  $("selection-barre").hidden = n === 0;
+  $("selection-compte").textContent = n === 0 ? "" : tTexte(pluriel(n) ? "hotes-choisis" : "hote-choisi", { n });
+}
+
+$("selection-deplacer").addEventListener("click", () => openMoveModal([...choisis]));
+$("selection-supprimer").addEventListener("click", () => void supprimerHotes([...choisis]));
+$("selection-vider").addEventListener("click", () => {
+  viderSelection();
+  majSelection();
+});
+
+/** Suppr depuis une ligne : la sélection si la ligne en fait partie. */
+export function supprimerDepuis(cle: string): void {
+  closeAllContextMenus();
+  void supprimerHotes(cibles(cle));
+}

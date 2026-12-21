@@ -84,6 +84,8 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     `lecture` → `modele` → `nettoyage` → `masquage` → `anonymisation` →
     `bandeau` → `rendu` → `sortie`, détaillée plus bas, et `commandes.rs`
     (les commandes des sessions pour la fenêtre du journal des commandes) ;
+  - `annulation.rs` : contenu des fichiers d'hôtes avant et après une
+    opération, pour la défaire ou la faire passer entière ;
   - `folders.rs` : arborescence de dossiers (annotations `#Folder:`) ;
   - `secrets.rs` : stockage des mots de passe dans le trousseau (`keyring`),
     et sa sonde pour le diagnostic ;
@@ -100,7 +102,8 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     `enregistrement`, `journal` (noter, relire, purger, exporter le journal
     des commandes, dont la fenêtre lit aussi les journaux de session),
     `journal_doc` (« Générer un document » : sessions d'une période, aperçu de
-    relecture, génération), `cles`, `secrets`, `dossiers`, `import`, `sante`,
+    relecture, génération), `cles`, `secrets`, `dossiers`, `gestion` (supprimer ou ranger un lot
+    d'hôtes, annuler), `import`, `sante`,
     `serie` (une session série est une session du magasin comme les autres,
     sans SFTP ni commande à distance), `onglets` (la mémoire de ce qui était
     ouvert, `onglets.json` : alias, bureaux, et connexions directes par hôte,
@@ -162,7 +165,8 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   entrées, presse-papiers, bureaux enregistrés), `tunnels.ts`, `snippets.ts`,
   `dialogues.ts` (saisie, confirmation, mot de passe, piège de focus),
   `notifications.ts`, `connexion-directe.ts`, `cles.ts`, `menu-hote.ts`,
-  `dossiers.ts`, `raccourcis.ts`, `terminal-outils.ts` (zoom, recherche, menu
+  `dossiers.ts`, `selection.ts` (hôtes choisis, sans DOM), `gestion-hotes.ts`
+  (supprimer, ranger, annuler), `raccourcis.ts`, `terminal-outils.ts` (zoom, recherche, menu
   clic droit), `verrous.ts`, `titre.ts`, `maj.ts`, `panneaux.ts`, `import.ts`
   (import PuTTY et MobaXterm), `enregistrements.ts` (liste des enregistrements
   asciicast), `journal-capteur.ts` (relève la ligne de commande à l'écran quand
@@ -617,6 +621,7 @@ tapée, est compté et dit en tête des documents.
 | Lecture de `known_hosts` (règles d'OpenSSH) | `crates/avash/src/known_hosts.rs` |
 | Secrets (trousseau) | `crates/avash/src/secrets.rs` |
 | Dossiers | `crates/avash/src/folders.rs` |
+| Gestion de plusieurs hôtes, annulation | `crates/avash/src/annulation.rs`, `crates/avash-ui/src/commands/gestion.rs`, `web/selection.ts`, `web/gestion-hotes.ts` |
 | Commandes Tauri (un fichier par domaine) | `crates/avash-ui/src/commands/` |
 | Lancement du sidecar RDP | `crates/avash-ui/src/rdp.rs` |
 | Consentement natif à la sécurité RDP standard (question née du refus du sidecar, boîte native, accord à usage unique, inscription « toujours » sur session ouverte) | `crates/avash-ui/src/rdp_standard.rs` |

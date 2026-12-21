@@ -53,7 +53,7 @@ function shimsNavigateur(): void {
 }
 
 /** Un DragEvent minimal : jsdom n'implémente pas DataTransfer. */
-function evenementGlisser(type: string, payload: { kind: string; id: string }): Event {
+function evenementGlisser(type: string, payload: string[]): Event {
   const dt = {
     types: ["text/avash-host"],
     dropEffect: "",
@@ -71,9 +71,9 @@ function hote(alias: string, folder: string): Host {
 }
 
 let renderHosts: () => void;
-let moveHostTo: (kind: string, id: string, folder: string) => Promise<void>;
+let rangerHotes: (cles: string[], dossier: string) => Promise<void>;
 
-const appelsSetFolder = () => invoke.mock.calls.filter((c) => c[0] === "host_set_folder");
+const appelsSetFolder = () => invoke.mock.calls.filter((c) => c[0] === "hotes_ranger");
 
 beforeAll(async () => {
   shimsNavigateur();
@@ -81,7 +81,7 @@ beforeAll(async () => {
   invoke.mockResolvedValue([]);
   const main = await import("./main");
   renderHosts = main.renderHosts;
-  moveHostTo = main.moveHostTo;
+  ({ rangerHotes } = await import("./gestion-hotes"));
 });
 
 beforeEach(() => {
@@ -100,22 +100,22 @@ describe("glisser un hôte à la racine", () => {
     // Deux lignes rendues, dans le dossier « prod ».
     expect(lignes.length).toBe(2);
     // On relâche db-1 sur la ligne web-1 (ou sur lui-même : même remontée).
-    lignes[0].dispatchEvent(evenementGlisser("drop", { kind: "ssh", id: "db-1" }));
+    lignes[0].dispatchEvent(evenementGlisser("drop", ["ssh:db-1"]));
     expect(appelsSetFolder()).toHaveLength(0);
   });
 
   it("range à la racine un dépôt sur la zone vide de la liste", () => {
     const list = document.getElementById("host-list")!;
-    list.dispatchEvent(evenementGlisser("drop", { kind: "ssh", id: "db-1" }));
+    list.dispatchEvent(evenementGlisser("drop", ["ssh:db-1"]));
     const appels = appelsSetFolder();
     expect(appels).toHaveLength(1);
-    expect(appels[0][1]).toEqual({ alias: "db-1", folder: "" });
+    expect(appels[0][1]).toEqual({ alias: ["db-1"], bureaux: [], dossier: "" });
   });
 });
 
-describe("moveHostTo", () => {
-  it("ne réécrit rien si le dossier cible est déjà celui de l'hôte", async () => {
-    await moveHostTo("ssh", "db-1", "prod");
+describe("rangerHotes", () => {
+  it("ne réécrit rien si le dossier cible est déjà celui des hôtes", async () => {
+    await rangerHotes(["ssh:db-1", "ssh:web-1"], "prod");
     expect(appelsSetFolder()).toHaveLength(0);
   });
 });

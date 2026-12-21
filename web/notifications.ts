@@ -30,7 +30,15 @@ export function notifyErreur(message: string): void {
  *  rafale d'avertissements ne recouvre pas la fenêtre). */
 export const AVIS_MAX = 5;
 
-export function notify(message: string, nature: NatureAvis = "info"): void {
+/** Un geste proposé dans le bandeau (« Annuler »). */
+type OptionsAvis = {
+  duree?: number;
+  action?: { libelle: string; agir: () => void };
+  /** Le bandeau est parti (délai, clic, Échap) sans que l'action serve. */
+  sansAction?: () => void;
+};
+
+export function notify(message: string, nature: NatureAvis = "info", options: OptionsAvis = {}): void {
   const zone = $("toasts");
   const insistant = nature === "erreur" || nature === "attention";
   zone.setAttribute("aria-live", insistant ? "assertive" : "polite");
@@ -47,10 +55,31 @@ export function notify(message: string, nature: NatureAvis = "info"): void {
   aide.className = "fermer";
   aide.textContent = t("notif-cliquer-fermer");
   el.append(titre, corps, aide);
+  let agi = false;
+  const { action } = options;
+  if (action) {
+    const bouton = document.createElement("button");
+    bouton.type = "button";
+    bouton.className = "btn-ghost avis-action";
+    bouton.textContent = action.libelle;
+    // Entrée et Espace activent le bouton : sans cela, la touche remonterait
+    // au bandeau, qui se fermerait.
+    bouton.addEventListener("keydown", (e) => { if (e.key !== "Escape") e.stopPropagation(); });
+    bouton.addEventListener("click", (e) => {
+      e.stopPropagation();
+      agi = true;
+      retirer();
+      action.agir();
+    });
+    corps.after(bouton);
+  }
 
+  let parti = false;
   const retirer = () => {
     window.clearTimeout(minuteur);
     el.remove();
+    if (!parti && !agi) options.sansAction?.();
+    parti = true;
     if (zone.children.length === 0) zone.setAttribute("aria-live", "polite");
   };
   el.addEventListener("click", retirer);
@@ -65,7 +94,7 @@ export function notify(message: string, nature: NatureAvis = "info"): void {
       retirer();
     }
   });
-  const duree = insistant ? 9000 : 4500;
+  const duree = options.duree ?? (insistant ? 9000 : 4500);
   let minuteur = 0;
   let survole = false;
   let focalise = false;

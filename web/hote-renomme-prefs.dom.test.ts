@@ -96,6 +96,8 @@ describe("réglages par alias et renommage", () => {
   });
 
   it("supprimer un hôte oublie son exclusion", async () => {
+    // Rien à annuler : l'oubli est immédiat.
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "hotes_supprimer" ? { id: null, avis: null } : []));
     prefs.setJournalGlobal(true);
     prefs.basculerJournalPour("coffre");
     etat.state.hosts = [{ alias: "coffre", hostname: "10.0.0.5", user: "ops", port: 22, folder: "" } as never];
@@ -104,7 +106,7 @@ describe("réglages par alias et renommage", () => {
     menu.querySelector<HTMLElement>('[data-act="delete"]')!.click();
     await vi.waitFor(() => expect(document.getElementById("confirm-modal")!.classList.contains("open")).toBe(true));
     document.getElementById("confirm-ok")!.click();
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("host_delete", { alias: "coffre" }));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("hotes_supprimer", { alias: ["coffre"], bureaux: [] }));
     await vi.waitFor(() => expect(prefs.exceptionJournal("coffre")).toBeNull());
   });
 });

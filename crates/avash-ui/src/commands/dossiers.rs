@@ -13,19 +13,6 @@ pub fn folder_create(path: String) -> Result<Vec<String>, String> {
     avash::folders::create(&path).map_err(|e| format!("{e:#}"))
 }
 
-/// Supprime un dossier : ses hôtes (et ceux des sous-dossiers) reviennent à la
-/// racine, puis le dossier et ses descendants sont retirés du registre.
-#[tauri::command(async)]
-pub fn folder_delete(path: String) -> Result<Vec<String>, String> {
-    avash::folders::delete_core(
-        &avash::ssh_config_path(),
-        &avash::rdphost::hosts_path(),
-        &avash::folders::folders_path(),
-        &path,
-    )
-    .map_err(|e| format!("{e:#}"))
-}
-
 /// Renomme un dossier et remappe ses hôtes (et sous-dossiers).
 #[tauri::command(async)]
 pub fn folder_rename(from: String, to: String) -> Result<Vec<String>, String> {
@@ -37,18 +24,6 @@ pub fn folder_rename(from: String, to: String) -> Result<Vec<String>, String> {
         &to,
     )
     .map_err(|e| format!("{e:#}"))
-}
-
-/// Range un hôte SSH dans un dossier (déplacement). Le dossier cible est
-/// enregistré s'il est nouveau.
-#[tauri::command(async)]
-pub fn host_set_folder(alias: String, folder: String) -> Result<(), String> {
-    let norm = avash::folders::normalize(&folder);
-    avash::set_host_folder(alias.trim(), &norm).map_err(|e| format!("{e:#}"))?;
-    if !norm.is_empty() {
-        avash::folders::create(&norm).map_err(|e| format!("{e:#}"))?;
-    }
-    Ok(())
 }
 
 /// État des verrous clavier du poste : bit 1 = numérique, 2 = majuscules,

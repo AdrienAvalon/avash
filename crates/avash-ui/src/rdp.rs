@@ -1826,66 +1826,6 @@ fn mot_de_passe_non_deplace(e: &dyn std::fmt::Display) -> String {
     format!("Bureau enregistré, mais le mot de passe mémorisé n'a pas pu être déplacé : {e:#}")
 }
 
-/// Range un bureau RDP dans un dossier (déplacement).
-#[tauri::command(async)]
-pub fn rdp_host_set_folder(id: String, folder: String) -> Result<(), String> {
-    // Liste brute : ranger un bureau ne doit pas effacer du fichier les autres
-    // entrées invalides. `rdp_open` revalide, donc
-    // toucher une entrée invalide existante est sans danger.
-    let mut all =
-        rdphost::load_hosts_brut_from(&rdphost::hosts_path()).map_err(|e| e.to_string())?;
-    let norm = avash::folders::normalize(&folder);
-    let h = all
-        .iter_mut()
-        .find(|h| h.id == id)
-        .ok_or("Bureau RDP introuvable.")?;
-    h.folder.clone_from(&norm);
-    rdphost::save_hosts_to(&rdphost::hosts_path(), &all).map_err(|e| e.to_string())?;
-    if !norm.is_empty() {
-        avash::folders::create(&norm).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// Supprime une connexion enregistrée et oublie son mot de passe. Rend un
-/// avertissement si le bureau est supprimé mais que son mot de passe n'a pas
-/// pu être oublié.
-#[tauri::command]
-pub async fn rdp_host_delete(id: String) -> Result<Option<String>, String> {
-    crate::commands::bloquant(move || supprimer_bureau(&id)).await
-}
-
-fn supprimer_bureau(id: &str) -> Result<Option<String>, String> {
-    // Compte du trousseau AVANT suppression : après, le bureau n'existe plus et
-    // on ne saurait plus lequel oublier.
-    let compte = rdphost::load_hosts().ok().and_then(|hosts| {
-        hosts
-            .iter()
-            .find(|h| h.id == id)
-            .map(RdpHost::compte_trousseau)
-    });
-    // On supprime d'abord, on n'oublie le secret qu'après le succès (comme côté
-    // SSH : dans l'autre ordre, un échec perdrait quand même le mot de passe),
-    // et seulement si aucun autre bureau vers le même user@host:port ne
-    // partage ce compte.
-    let restants =
-        rdphost::remove_host_in(&rdphost::hosts_path(), id).map_err(|e| e.to_string())?;
-    if let Some(compte) = compte {
-        if !compte_encore_utilise(&restants, id, &compte) {
-            // Le bureau est supprimé ; un trousseau qui refuse l'oubli laisse
-            // le secret en place, ce que l'utilisateur doit savoir : un bureau
-            // recréé vers la même cible le retrouverait.
-            if let Err(e) = avash::secrets::forget(&compte) {
-                tracing::warn!("secret non oublié après suppression d'un bureau : {e:#}");
-                return Ok(Some(format!(
-                    "Bureau supprimé, mais son mot de passe mémorisé n'a pas pu être oublié : {e:#}"
-                )));
-            }
-        }
-    }
-    Ok(None)
-}
-
 /// Le compte du trousseau d'un bureau, d'après le protocole que le front
 /// nomme (« rdp » par défaut, « vnc »).
 fn compte(protocole: Option<&str>, user: &str, host: &str, port: u16) -> String {
@@ -2837,11 +2777,11 @@ mod tests_placement_attributs {
 mod tests_sidecar_factice {
     use super::{
         accorder, enregistrer_fiche, lot_en_attente, ouvrir_avec, prendre_lot, rdp_close,
-        rdp_diagnostic, rdp_host_delete, rdp_ouvrir_dossier, rdp_password_forget,
-        rdp_password_known, rdp_password_save, Demande, Options, RdpStore, CONNEXION_ANNULEE,
+        rdp_diagnostic, rdp_ouvrir_dossier, rdp_password_forget, rdp_password_known,
+        rdp_password_save, Demande, Options, RdpStore, CONNEXION_ANNULEE,
     };
     use crate::commands::tests::{app_de_test, with_ssh_config};
-    use crate::commands::ChoixLocaux;
+    use crate::commands::{hotes_supprimer, ChoixLocaux};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use tauri::Manager as _;
@@ -4518,7 +4458,10 @@ mod tests_sidecar_factice {
         let app = app_de_test();
         fiche(&app, "a", "srv");
         crate::commands::tests::poser_variable("AVASH_TROUSSEAU", Some("panne".as_ref()));
-        let avertissement = rdp_host_delete("a".into()).await.unwrap();
+        let avertissement = hotes_supprimer(Vec::new(), vec!["a".into()])
+            .await
+            .unwrap()
+            .avis;
         assert!(
             avertissement.is_some_and(|a| a.contains("n'a pas pu être oublié")),
             "oubli du secret échoué en silence"
@@ -4699,9 +4642,9 @@ mod tests_sidecar_factice {
         rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
             .await
             .unwrap();
-        rdp_host_delete("a".into()).await.unwrap();
+        hotes_supprimer(Vec::new(), vec!["a".into()]).await.unwrap();
         assert!(connu(&app, "srv").await);
-        rdp_host_delete("b".into()).await.unwrap();
+        hotes_supprimer(Vec::new(), vec!["b".into()]).await.unwrap();
         assert!(!connu(&app, "srv").await);
     }
 

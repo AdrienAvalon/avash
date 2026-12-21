@@ -3,9 +3,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { allFolderPaths } from "./filters";
 import { $, collapsedFolders, saveCollapsed, state } from "./etat";
-import { askConfirm, askText } from "./dialogues";
+import { askText } from "./dialogues";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
-import { loadHosts, moveHostTo, setupFolderDrop } from "./main";
+import { loadHosts, setupFolderDrop } from "./main";
+import { nomDe, rangerHotes, supprimerDossier } from "./gestion-hotes";
+import { nouvelHote } from "./menu-hote";
 import { notifyErreur } from "./notifications";
 import { t, tTexte } from "./i18n";
 
@@ -67,31 +69,31 @@ $("folder-context").addEventListener("click", async (e) => {
     } catch (ex) {
       notifyErreur(tTexte("dossiers-renommage-impossible", { e: String(ex) }));
     }
-  } else if (act === "delete") {
-    if (!(await askConfirm(tTexte("dossiers-supprimer-question", { chemin: path }), { ok: t("supprimer") }))) return;
-    try {
-      await invoke("folder_delete", { path });
-      await loadHosts();
-    } catch (ex) {
-      notifyErreur(tTexte("suppression-impossible", { e: String(ex) }));
-    }
+  } else if (act === "host") {
+    nouvelHote(path);
+  } else if (act === "move") {
+    openMoveFolder(path);
+  } else if (act === "delete" || act === "delete-all") {
+    await supprimerDossier(path, act === "delete-all");
   }
 });
 
-let moveTarget: { kind: string; id: string } | null = null;
-export function openMoveModal(kind: string, id: string) {
-  moveTarget = { kind, id };
+/** Ce que la fenêtre « Déplacer » déplace : des hôtes, ou un dossier. */
+let deplacer: ((dossier: string) => Promise<void>) | null = null;
+
+/** Ouvre la fenêtre « Déplacer ». `actuel` est marqué et désactivé (y déplacer
+ *  ne ferait rien) ; `interdit` écarte un dossier de la liste. */
+function ouvrirDeplacer(
+  titre: string,
+  actuel: string | null,
+  interdit: (dossier: string) => boolean,
+  agir: (dossier: string) => Promise<void>,
+) {
+  deplacer = agir;
   $("move-error").hidden = true;
   ($("move-new") as HTMLInputElement).value = "";
   ($("move-submit") as HTMLButtonElement).disabled = true;
-  // Le titre nomme l'hôte déplacé, et son dossier actuel est marqué (et
-  // désactivé : y « déplacer » ne ferait rien).
-  const hote = kind === "ssh"
-    ? state.hosts.find((h) => h.alias === id)
-    : state.rdpHosts.find((h) => h.id === id);
-  const nom = hote ? ("alias" in hote ? hote.alias : hote.name) : id;
-  const actuel = hote?.folder ?? "";
-  $("move-modal-title").textContent = tTexte("deplacer-hote-vers", { nom });
+  $("move-modal-title").textContent = titre;
   const listEl = $("move-list");
   listEl.innerHTML = "";
   const addRow = (label: string, folder: string) => {
@@ -106,18 +108,60 @@ export function openMoveModal(kind: string, id: string) {
     listEl.appendChild(row);
   };
   addRow(t("dossiers-racine"), "");
-  for (const f of allFolders()) addRow(f, f);
+  for (const f of allFolders()) if (!interdit(f)) addRow(f, f);
   $("move-modal").classList.add("open");
   setTimeout(() => ($("move-new") as HTMLInputElement).focus(), 30);
 }
 export function closeMoveModal() {
   $("move-modal").classList.remove("open");
-  moveTarget = null;
+  deplacer = null;
 }
 async function doMove(folder: string) {
-  if (!moveTarget) return;
-  await moveHostTo(moveTarget.kind, moveTarget.id, folder);
+  const agir = deplacer;
+  if (!agir) return;
   closeMoveModal();
+  await agir(folder);
+}
+
+/** Déplacer des hôtes (clés `ssh:alias`, `rdp:id`) : un seul est nommé. */
+export function openMoveModal(cles: string[]) {
+  if (cles.length === 0) return;
+  const dossiers = new Set(cles.map((c) => (c.startsWith("rdp:")
+    ? state.rdpHosts.find((h) => h.id === c.slice(4))
+    : state.hosts.find((h) => h.alias === c.slice(4)))?.folder ?? ""));
+  ouvrirDeplacer(
+    cles.length === 1 ? tTexte("deplacer-hote-vers", { nom: nomDe(cles[0]) }) : tTexte("deplacer-hotes-vers", { n: cles.length }),
+    dossiers.size === 1 ? [...dossiers][0] : null,
+    () => false,
+    (dossier) => rangerHotes(cles, dossier),
+  );
+}
+
+/** Ranger un dossier dans un autre : le même renommage, chemin compris. */
+function openMoveFolder(chemin: string) {
+  const nom = chemin.split("/").pop() ?? chemin;
+  const parent = chemin.includes("/") ? chemin.slice(0, chemin.lastIndexOf("/")) : "";
+  ouvrirDeplacer(
+    tTexte("deplacer-dossier-vers", { nom }),
+    parent,
+    // Ni dans lui-même, ni dans un de ses sous-dossiers.
+    (f) => f === chemin || f.startsWith(`${chemin}/`),
+    async (dossier) => {
+      const vers = dossier ? `${dossier}/${nom}` : nom;
+      if (vers === chemin) return;
+      // Le renommage natif fusionnerait deux dossiers du même nom.
+      if (allFolders().includes(vers)) {
+        notifyErreur(tTexte("dossier-existe-deja", { chemin: vers }));
+        return;
+      }
+      try {
+        await invoke("folder_rename", { from: chemin, to: vers });
+        await loadHosts();
+      } catch (e) {
+        notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));
+      }
+    },
+  );
 }
 $("move-cancel").addEventListener("click", closeMoveModal);
 // « Créer et déplacer » n'a rien à créer tant que le champ est vide.
