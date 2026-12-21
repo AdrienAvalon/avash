@@ -570,7 +570,7 @@ tinystr 0.8.5 (Unicode-3.0)
 tinyvec 1.13.3 (Zlib OR Apache-2.0 OR MIT)
 tls_codec 0.4.2 (Apache-2.0 OR MIT)
 tls_codec_derive 0.4.2 (Apache-2.0 OR MIT)
-tokio 1.54.1 (MIT)
+tokio 1.54.2 (MIT)
 tokio-macros 2.7.2 (MIT)
 tokio-native-tls 0.3.1 (MIT)
 tokio-rustls 0.26.6 (MIT OR Apache-2.0)
@@ -21208,7 +21208,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[356] tokio 1.54.1, tokio-stream 0.1.19, tokio-util 0.7.20
+[356] tokio 1.54.2, tokio-stream 0.1.19, tokio-util 0.7.20
 ------------------------------------------------------------------------------
 
 MIT License
