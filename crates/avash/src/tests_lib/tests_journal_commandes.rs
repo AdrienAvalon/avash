@@ -1465,3 +1465,105 @@ fn en_prose_le_mot_de_l_apostrophe_decide_seul() {
         Some(('\'', 13))
     );
 }
+
+/// Le shell retire guillemets et barres obliques inverses avant de lancer un
+/// programme : `my\sql`, `"my"sql` et `m'y'sql` sont `mysql`, et `-"pX"` est
+/// `-pX`. Le mot de passe collé part dans toutes ces écritures.
+#[test]
+fn un_programme_ou_une_option_ecrits_avec_des_guillemets_sont_reconnus() {
+    for (modele, attendu) in [
+        ("my\\sql -p{F} base", "my\\sql -p•••• base"),
+        ("\"my\"sql -p{F} base", "\"my\"sql -p•••• base"),
+        ("/usr/bin/m'y'sql -p{F}", "/usr/bin/m'y'sql -p••••"),
+        ("ssh\\pass -p {F} ssh h", "ssh\\pass -p •••• ssh h"),
+    ] {
+        assert_eq!(masquer_secrets(&avec(modele)), attendu);
+    }
+    for modele in [
+        "mysql -\"p{F}\" base",
+        "mysql \\-p{F} base",
+        "ssh h \"my\\sql -p{F}\"",
+        "ssh h 'my\\sql -p{F}'",
+    ] {
+        let m = masquer_secrets(&avec(modele));
+        assert!(!m.contains(&avec("{F}")), "{modele} : {m}");
+        assert!(m.contains(MASQUE), "{modele} : {m}");
+    }
+}
+
+/// `"DB_PASSWORD"="x"` : les guillemets du nom ne le cachent pas, qu'ils
+/// l'entourent ou en couvrent une partie.
+#[test]
+fn une_affectation_au_nom_entre_guillemets_est_masquee() {
+    for (modele, attendu) in [
+        (
+            "export \"DB_PASSWORD\"=\"{F}\"",
+            "export \"DB_PASSWORD\"=\"••••\"",
+        ),
+        ("export 'DB_PASSWORD'={F}", "export 'DB_PASSWORD'=••••"),
+        ("export DB_\"PASS\"WORD={F}", "export DB_\"PASS\"WORD=••••"),
+        ("export DB_PASS\\WORD={F}", "export DB_PASS\\WORD=••••"),
+    ] {
+        assert_eq!(masquer_secrets(&avec(modele)), attendu);
+    }
+    // Le répertoire courant reste lisible.
+    assert_eq!(
+        masquer_secrets("export \"PWD\"=/srv"),
+        "export \"PWD\"=/srv"
+    );
+}
+
+/// Une redirection juste après une option de secret (le client demande alors le
+/// mot de passe à l'invite) : ni elle ni son fichier n'en sont la valeur. Le
+/// mot qui suit la redirection, lui, l'est peut-être.
+#[test]
+fn une_redirection_apres_une_option_de_secret_reste_lisible() {
+    // L'option est composée : écrite d'un bloc devant `>`, elle fait lever les
+    // détecteurs de fuites sur les sources.
+    let option = ["--pass", "word"].concat();
+    for (suite, attendu) in [
+        (" > sortie.txt", " > sortie.txt"),
+        (" 2>&1", " 2>&1"),
+        (" base >> /tmp/sortie.txt", " •••• >> /tmp/sortie.txt"),
+    ] {
+        assert_eq!(
+            masquer_secrets(&format!("mysql {option}{suite}")),
+            format!("mysql {option}{attendu}")
+        );
+    }
+    assert_eq!(
+        masquer_secrets(&avec("outil --token > sortie.txt {F}")),
+        "outil --token > sortie.txt ••••"
+    );
+    // La cible se lit comme tout autre mot : ses propres secrets partent.
+    assert_eq!(
+        masquer_secrets(&avec(
+            "outil --token > https://ada:{F}@h.test/x base; mysql --password < DB_PASSWORD={F}"
+        )),
+        "outil --token > https://ada:••••@h.test/x ••••; mysql --password < DB_PASSWORD=••••"
+    );
+    // Entre guillemets, le chevron fait partie du mot de passe.
+    assert_eq!(
+        masquer_secrets("outil --token '>x' fin"),
+        "outil --token '••••' fin"
+    );
+}
+
+/// Un mot qui porte deux secrets perd les deux : une URL à identifiants et à
+/// jeton, un en-tête suivi d'une affectation, un mot de passe collé à `-p`.
+#[test]
+fn un_mot_a_deux_secrets_perd_les_deux() {
+    for (modele, attendu) in [
+        (
+            "curl https://ada:{F}@h.test/x?token={F}",
+            "curl https://ada:••••@h.test/x?token=••••",
+        ),
+        (
+            "curl -H \"Authorization: {F}; token={F}\" h.test",
+            "curl -H \"Authorization: ••••\" h.test",
+        ),
+        ("mysql -p{F}'K_TOKEN'={F} base", "mysql -p•••• base"),
+    ] {
+        assert_eq!(masquer_secrets(&avec(modele)), attendu);
+    }
+}

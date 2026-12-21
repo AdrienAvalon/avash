@@ -6,15 +6,15 @@ unitaires (juge d'accessibilité extérieur, rejeu d'enregistrements de sessions
 conformité RDP contre des serveurs xrdp en conteneur, banc de performance,
 couverture et mutations).
 
-**4053 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
+**4063 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
 Windows et macOS en jouent une partie (voir « Par plateforme » plus bas) :
 
 | Niveau | Nombre | En une phrase |
 |---|---|---|
-| Cœur (`crates/avash`) | 1135 | parseurs, import, journaux, documents, secrets, tunnels |
+| Cœur (`crates/avash`) | 1143 | parseurs, import, journaux, documents, secrets, tunnels |
 | Intégration | 154 | contre un vrai serveur SSH : authentification, PTY, SFTP, tunnels, rebonds |
 | Interface (`crates/avash-ui`) | 419 | commandes Tauri, journal des onglets, magasin de sessions |
-| Processus RDP | 483 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
+| Processus RDP | 485 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
 | Serveurs de test | 35 | serveur VNC (6), suspension de la mire RDP (1) et côté serveur RDPDR (`test-rdp-server/src/rdpdr/`, 28) |
 | Copies vendorisées d'IronRDP et vnc-rs | 697 | nos correctifs et les tests amont |
 | Interface web (Vitest) | 1016 | logique pure et traductions |
@@ -209,8 +209,8 @@ réécrivent donc le profil chaque seconde. Le front se mesure à part, par
 Vitest, sur les modules que ses tests chargent (le reste du front est du DOM,
 exercé par la suite).
 
-Le relevé ci-dessous est celui du passage du 17 décembre 2026 (version
-0.24.0), tests unitaires et suite bout en bout confondus. Le rapport compte
+Le relevé ci-dessous est celui du passage du 19 décembre 2026 (version
+0.24.1), tests unitaires et suite bout en bout confondus. Le rapport compte
 tout le code compilé avec les tests, modules de tests compris, ce qui le
 place un peu au-dessus d'un relevé du seul code livré. L'interface web n'a
 qu'une mesure, celle de Vitest sur les modules que ses tests chargent : la
@@ -220,10 +220,10 @@ reporter ici à chaque version.
 
 | Périmètre | Lignes | Fonctions | Régions |
 |---|---:|---:|---:|
-| Espace de travail (cœur et interface) | **93,7 %** (46 167/49 276) | 89,4 % | 93,2 % |
-| dont cœur (`crates/avash`) | **95,2 %** (31 468/33 065) | 93,9 % | 94,5 % |
-| dont interface Tauri (`crates/avash-ui`) | **90,7 %** (14 699/16 211) | 81,7 % | 90,3 % |
-| Processus RDP | **89,8 %** (12 932/14 407) | 89,6 % | 90,0 % |
+| Espace de travail (cœur et interface) | **94,3 %** (49 257/52 262) | 90,2 % | 93,8 % |
+| dont cœur (`crates/avash`) | **96,0 %** (34 606/36 051) | 95,0 % | 95,4 % |
+| dont interface Tauri (`crates/avash-ui`) | **90,4 %** (14 651/16 211) | 81,1 % | 90,1 % |
+| Processus RDP | **92,1 %** (15 399/16 721) | 91,5 % | 92,2 % |
 | Interface web (Vitest seul, modules chargés par les tests) | **83,9 %** | 77,7 % | branches 73,6 % |
 
 Le cœur, où vit la logique, et l'interface sont traversés à plus de neuf
@@ -245,8 +245,5 @@ viables) est dans le résumé de chaque passage du workflow « Qualité ». Les
 survivants connus ont leur test (plafond de sortie d'une commande, déconnexion,
 marqueur `@revoked` de `known_hosts`, redirection distante en port 0, cas
 d'écriture de `~/.ssh/config`). Restent sans test : les fonctions qui
-n'existent que pour Windows, l'agent SSH (à
-couvrir par un agent servi par `russh::keys::agent::server` sur un socket
-temporaire) et les réglages de la session russh (keepalive, à couvrir par un
-intervalle injecté en test seulement, comme `connect_borne` le fait pour le
-délai de connexion).
+n'existent que pour Windows et l'effet du keepalive sur une session muette
+(ses réglages, eux, sont vérifiés).

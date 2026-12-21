@@ -7,6 +7,31 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- **Documents générés : davantage de secrets affichés sont masqués.** Les
+  étiquettes de plusieurs mots (`Unseal Key 1:` de Vault, `Password for
+  ada:`, `New password (again):`, `Clé de chiffrement :`) et les mots
+  courants d'autres langues (`contraseña:`) perdent leur valeur, comme les
+  mots de passe à espaces d'un fichier de variables (`db_pwd=…`).
+
+- **Journal des commandes : un secret écrit avec des guillemets ou des
+  barres obliques inverses est masqué** : `my\sql -p…`, `mysql -"p…"`,
+  `export "DB_PASSWORD"="…"`. Les commandes déjà notées ne sont pas
+  réécrites.
+
+### Corrigé
+
+- Journal et documents : une redirection juste après une option de mot de
+  passe garde le nom de son fichier, et une ligne citée par un compilateur ou `grep -n`
+  (`auth.go:42: …`) reste lisible.
+
+- Lecteur partagé RDP : un fichier dont le nom commence par `*` n'est plus
+  absent de la liste.
+
+- Sécurité RDP standard : un envoi trop long pour le protocole est refusé au
+  lieu de partir sous une longueur fausse.
+
 ## [0.24.1] - 2026-12-18
 
 ### Sécurité

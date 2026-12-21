@@ -682,7 +682,18 @@ fn masquer_netrc(ligne: &str, netrc: bool) -> String {
         || ligne
             .split_whitespace()
             .any(|m| matches!(m, "machine" | "default"));
-    if !actif && !matches!(premier.as_str(), "password" | "passwd" | "account") {
+    if !actif
+        && (!matches!(premier.as_str(), "password" | "passwd" | "account")
+            // `Password for ada: …` est une étiquette : son masquage vient
+            // avec les affectations, et `for` n'est pas un mot de passe.
+            || ligne.split_once(':').is_some_and(|(nom, valeur)| {
+                let nom = nom.to_lowercase();
+                let mots: Vec<&str> = mots_d_etiquette(&nom).take(6).collect();
+                mots.len() > 1
+                    && (!valeur.trim().is_empty() || LIAISONS.contains(&mots[1]))
+                    && nomme_un_mot_de_passe(&mots[1..])
+            }))
+    {
         return ligne.to_owned();
     }
     let mut sortie = String::with_capacity(ligne.len());
@@ -886,6 +897,150 @@ fn nom_secret(nom: &str, liste: &[&str]) -> bool {
     liste.iter().any(|f| n.contains(f))
 }
 
+/// Les mots qui, à eux seuls, annoncent un mot de passe dans une étiquette.
+const MOTS_DE_PASSE: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "passcode",
+    "passwort",
+    "kennwort",
+    "contraseña",
+    "clave",
+    "senha",
+    "parola",
+    "wachtwoord",
+];
+/// Ce qui peut suivre le mot de passe dans son étiquette, avant un nom
+/// (`Password for ada:`, `Mot de passe de l'utilisateur ada :`).
+const LIAISONS: &[&str] = &["for", "of", "pour", "de", "du", "para", "für", "von", "per"];
+/// `Password 2:`, `New password (again):`.
+const REPRISES: &[&str] = &["again", "repeat", "confirmation", "encore", "bis"];
+/// Ce qui, devant `key` ou `code`, en fait un secret (`Unseal Key 1:`).
+const CLES_SECRETES: &[&str] = &[
+    "unseal",
+    "recovery",
+    "backup",
+    "root",
+    "secret",
+    "private",
+    "access",
+    "api",
+    "encryption",
+    "master",
+    "shared",
+    "license",
+];
+/// Ce qui, derrière « clé » ou « clé de », en fait un secret.
+const CLES_SECRETES_FR: &[&str] = &[
+    "privée",
+    "secrète",
+    "partagée",
+    "prépartagée",
+    "maître",
+    "api",
+    "accès",
+    "chiffrement",
+    "déchiffrement",
+    "descellement",
+    "récupération",
+    "secours",
+    "licence",
+];
+/// Ce qu'on lit d'une étiquette, en octets avant ses deux-points : elle est
+/// courte, et relire tout le début de la ligne à chaque `:` rendrait le
+/// masquage quadratique.
+const ETIQUETTE_MAX: usize = 96;
+
+/// Les mots d'une étiquette (en minuscules), sans leurs parenthèses, crochets
+/// et guillemets.
+fn mots_d_etiquette(bas: &str) -> impl Iterator<Item = &str> {
+    bas.split_whitespace()
+        .map(|m| m.trim_matches(['(', ')', '[', ']', '"', '\'']))
+        .filter(|m| !m.is_empty())
+}
+
+/// Le numéro d'une étiquette (`Unseal Key 1`) : deux chiffres au plus, un
+/// nombre plus long est peut-être un code.
+fn est_un_numero(mot: &str) -> bool {
+    mot.len() <= 2 && mot.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// `suite`, les mots entre `password` et les deux-points, laisse-t-elle la
+/// valeur être ce mot de passe ? (`for ada`, `(again)`, `2`, rien ; mais pas
+/// `expires` ni `change`.)
+fn nomme_un_mot_de_passe(suite: &[&str]) -> bool {
+    (suite.len() <= 3 && suite.first().is_some_and(|m| LIAISONS.contains(m)))
+        || suite
+            .iter()
+            .all(|m| est_un_numero(m) || REPRISES.contains(m))
+}
+
+/// Le texte qui précède des deux-points finit-il par l'étiquette d'un secret ?
+/// Le mot collé aux deux-points ne suffit pas : `Unseal Key 1`, `Password for
+/// ada`, `Clé de chiffrement`. Une étiquette qui parle d'un secret sans le
+/// donner (`Last password change`, `Clé publique`) n'en est pas une.
+fn etiquette_secrete(avant: &str) -> bool {
+    let mut debut = avant.len().saturating_sub(ETIQUETTE_MAX);
+    while !avant.is_char_boundary(debut) {
+        debut += 1;
+    }
+    let bas = avant[debut..].to_lowercase();
+    let mots: Vec<&str> = mots_d_etiquette(&bas).collect();
+    let passe = mots.iter().enumerate().rposition(|(i, m)| {
+        MOTS_DE_PASSE.contains(m) || (*m == "passe" && i > 0 && mots[i - 1] == "de")
+    });
+    if passe.is_some_and(|p| nomme_un_mot_de_passe(&mots[p + 1..])) {
+        return true;
+    }
+    let sans_numero = match mots.split_last() {
+        Some((dernier, reste)) if est_un_numero(dernier) => reste,
+        _ => &mots[..],
+    };
+    match sans_numero {
+        [.., genre, "key" | "code"] => CLES_SECRETES.contains(genre),
+        [.., "clé" | "clef", quoi] | [.., "clé" | "clef", "de", quoi] => {
+            let quoi = quoi
+                .strip_prefix("d'")
+                .or_else(|| quoi.strip_prefix("d’"))
+                .unwrap_or(quoi);
+            CLES_SECRETES_FR.contains(&quoi)
+        }
+        _ => false,
+    }
+}
+
+/// Les extensions dont le nom, suivi d'un numéro de ligne, est un fichier
+/// cité par un compilateur ou par `grep -n`.
+const EXTENSIONS_CITEES: &[&str] = &[
+    "c", "cc", "cfg", "conf", "cpp", "cs", "css", "env", "go", "h", "hpp", "html", "ini", "java",
+    "js", "json", "jsx", "kt", "log", "lua", "md", "php", "pl", "py", "rb", "rs", "sh", "sql",
+    "swift", "tf", "toml", "ts", "tsx", "txt", "xml", "yaml", "yml",
+];
+
+/// `auth.go:42:` : un nom de fichier, puis un numéro de ligne collé et suivi
+/// de deux-points ou de la fin.
+fn cite_une_ligne(nom: &str, apres: &[u8]) -> bool {
+    let chiffres = apres.iter().take_while(|c| c.is_ascii_digit()).count();
+    nom.rsplit_once('.')
+        .is_some_and(|(_, e)| EXTENSIONS_CITEES.contains(&e))
+        && (1..=7).contains(&chiffres)
+        && matches!(apres.get(chiffres), None | Some(b':'))
+}
+
+/// `DB_PASSWORD=correct horse` seul sur sa ligne (ou après `export`) : un
+/// fichier de variables, dont la valeur a des espaces et pas de guillemets.
+/// `reste` suit le premier mot de la valeur. Une option, un chemin, une autre
+/// affectation, un opérateur ou un commentaire y disent plutôt une commande
+/// (`PGPASSWORD=… psql -h db`) : seul le premier mot est alors la valeur.
+fn valeur_a_espaces(avant: &str, reste: &str) -> bool {
+    matches!(avant.trim(), "" | "export")
+        && !reste.trim().is_empty()
+        && reste.split_whitespace().all(|m| {
+            !m.starts_with(['-', '#']) && !m.contains(['=', '/', ';', '&', '|', '<', '>', '$'])
+        })
+}
+
 /// Où finit la valeur qui commence en `debut`, et sa guillemet (`true` si elle
 /// est fermée). Entre guillemets : à la guillemet fermante, sans compter celles
 /// qu'une barre oblique protège. Sinon : à la fin de la ligne si `longue` (un
@@ -990,10 +1145,13 @@ fn masquer_affectations(ligne: &str) -> String {
         // quadratique sur une longue ligne).
         let public =
             || debut_nom >= 7 && oct[debut_nom - 7..debut_nom].eq_ignore_ascii_case(b"public ");
-        if debut_nom == fin_nom
-            || !nom_secret(nom, NOMS_SECRETS)
-            || (sep == b':' && (NOMS_JAMAIS.contains(&nom) || (nom == "key" && public())))
-        {
+        let nom_simple = debut_nom < fin_nom
+            && nom_secret(nom, NOMS_SECRETS)
+            && !(sep == b':'
+                && (NOMS_JAMAIS.contains(&nom)
+                    || (nom == "key" && public())
+                    || cite_une_ligne(nom, &oct[pos + 1..])));
+        if !(nom_simple || sep == b':' && etiquette_secrete(&ligne[copie..pos])) {
             pos += 1;
             continue;
         }
@@ -1028,12 +1186,18 @@ fn masquer_affectations(ligne: &str) -> String {
             continue;
         }
         let espace_autour = espace_avant || debut_val > pos + 1;
-        let (fin, guillemet) = fin_de_valeur(
+        let (mut fin, guillemet) = fin_de_valeur(
             oct,
             debut_val,
             sep == b':' || espace_autour,
             nom_entre_guillemets,
         );
+        if sep == b'='
+            && !matches!(oct[debut_val], b'"' | b'\'')
+            && valeur_a_espaces(&ligne[..debut_nom], &ligne[fin.min(oct.len())..])
+        {
+            fin = oct.len();
+        }
         sortie.push_str(&ligne[copie..debut_val]);
         match guillemet {
             Some((guil, true)) => {

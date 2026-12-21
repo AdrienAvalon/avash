@@ -998,6 +998,11 @@ impl Transcodeur {
     /// que le serveur ait été jugé.
     pub fn emettre(&mut self, pdu: &[u8], sortie: &mut Vec<u8>) -> Result<(), Refus> {
         const ILLISIBLE: &str = "PDU sortant illisible (défaut interne).";
+        const TROP_LONG: &str = "PDU trop long pour être chiffré.";
+        // La longueur PER d'une requête MCS tient sur quinze bits.
+        const REQUETE_MAX: usize = 0x7FFF;
+        // TPKT (4), X.224 (3), requête MCS (6) et sa longueur (2).
+        const ENTETES_REQUETE_MAX: usize = 15;
         if pdu.first() != Some(&0x03) {
             return self.emettre_fastpath(pdu, sortie);
         }
@@ -1043,6 +1048,11 @@ impl Transcodeur {
             return refus(ILLISIBLE);
         };
         let brut = donnees.user_data.as_ref();
+        // Une longueur qui déborde ses quinze bits se relit trop petite : le
+        // PDU porte alors plus d'octets que son en-tête n'en annonce.
+        if pdu.len() > brut.len() + ENTETES_REQUETE_MAX {
+            return refus(TROP_LONG);
+        }
         // IronRDP pose déjà un en-tête de sécurité sur quelques PDU (infos
         // client, licence), comme sous TLS ; partout ailleurs il n'y en a
         // pas. Sur le canal d'entrée-sortie, les deux se distinguent sans
@@ -1072,6 +1082,9 @@ impl Transcodeur {
             sortie.extend_from_slice(pdu);
             return Ok(());
         }
+        if clair.len() + 12 > REQUETE_MAX {
+            return refus(TROP_LONG);
+        }
         let mut utile = Vec::with_capacity(clair.len() + 12);
         utile.extend_from_slice(&(drapeaux | drapeau::ENCRYPT).to_le_bytes());
         utile.extend_from_slice(&0u16.to_le_bytes());
@@ -1081,10 +1094,7 @@ impl Transcodeur {
             channel_id: donnees.channel_id,
             user_data: Cow::Owned(utile),
         }))
-        .or_else(|_| refus("PDU trop long pour être chiffré."))?;
-        if rendu.len() > usize::from(u16::MAX) {
-            return refus("PDU trop long pour être chiffré.");
-        }
+        .or_else(|_| refus(TROP_LONG))?;
         sortie.extend_from_slice(&rendu);
         Ok(())
     }
@@ -2850,6 +2860,35 @@ mod tests {
         let r = t.emettre(&pdu_de(limite + 1), &mut emis);
         assert!(r.is_err_and(|e| e.0.contains("trop long")));
         assert!(emis.is_empty(), "rien ne part");
+    }
+
+    /// La longueur d'une requête MCS tient sur quinze bits : au-delà, elle se
+    /// relirait tronquée. Le plus long contenu qui tienne part entier, le
+    /// suivant est refusé sans que rien ne parte.
+    #[test]
+    fn une_requete_sortante_trop_longue_est_refusee() {
+        // En-tête de sécurité (4 octets) et signature (8).
+        let limite = 0x7FFF - 12;
+        let (mut t, mut serveur) = etablir();
+        let mut emis = Vec::new();
+        t.emettre(&requete(CANAL_VIRTUEL, &vec![0x5A; limite]), &mut emis)
+            .unwrap();
+        let (canal, utile) = utile_de_requete(&emis);
+        assert_eq!(canal, CANAL_VIRTUEL);
+        assert_eq!(serveur.lire(&utile[4..]), vec![0x5A; limite]);
+
+        let (mut t, _) = etablir();
+        // Le chiffrement déborde, puis la requête en clair elle-même (sa
+        // longueur se relit alors 0, puis 1).
+        for contenu in [limite + 1, 0x7FFF, 0x8000, 0x8001] {
+            let mut emis = Vec::new();
+            let r = t.emettre(&requete(CANAL_VIRTUEL, &vec![0x5A; contenu]), &mut emis);
+            assert!(
+                r.is_err_and(|e| e.0.contains("trop long")),
+                "{contenu} octets"
+            );
+            assert!(emis.is_empty(), "rien ne part");
+        }
     }
 
     /// Un PDU sans contenu est valide à la longueur juste : un en-tête de

@@ -568,7 +568,10 @@ fn redirection(mot: &str) -> Option<bool> {
 /// guillemets, la valeur court jusqu'à la fin du mot (`PASS=a'b c'` part
 /// entier) ; dans une chaîne, jusqu'au blanc ou au guillemet qui la ferme.
 /// Rend le mot, valeurs masquées, ou `None` s'il n'y avait rien à masquer.
-fn affectation_secrete(mot: &str, _brut: &str) -> Option<String> {
+///
+/// Le nom peut porter des guillemets ou des barres obliques inverses
+/// (`"DB_PASSWORD"=…`, `DB_PASS\WORD=…`) : le shell les retire.
+fn affectation_secrete(mot: &str) -> Option<String> {
     let octets = mot.as_bytes();
     let mut sortie = String::new();
     let mut recopie = 0;
@@ -583,9 +586,13 @@ fn affectation_secrete(mot: &str, _brut: &str) -> Option<String> {
                 let debut_nom = mot[..i]
                     .char_indices()
                     .rev()
-                    .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+                    .find(|&(_, c)| {
+                        !(c.is_ascii_alphanumeric()
+                            || matches!(c, '_' | '.' | '-' | '"' | '\'' | '\\'))
+                    })
                     .map_or(0, |(k, c)| k + c.len_utf8());
-                let nom = mot[debut_nom..i].trim_start_matches('-');
+                let nom = mot[debut_nom..i].replace(['"', '\'', '\\'], "");
+                let nom = nom.trim_start_matches('-');
                 let debut = i + 1;
                 let fin = match guillemet {
                     // Dans une chaîne : jusqu'au blanc ou à son guillemet.
@@ -912,16 +919,29 @@ pub fn guillemet_ouvert(ligne: &str) -> Option<GuillemetOuvert> {
                     en_prose: lecture == Lecture::Prose,
                 });
             }
-            pousser_programme(&mut segment, nu(mot));
+            pousser_programme(&mut segment, mot);
         }
     }
     None
 }
 
-/// Note le programme que nomme `brut` dans le segment : un mot qui n'est ni
+/// Note le programme que nomme `mot` dans le segment : un mot qui n'est ni
 /// une option ni une affectation, ou le programme derrière l'affectation
-/// d'un chemin en tête de segment.
-fn pousser_programme(segment: &mut Segment, brut: &str) {
+/// d'un chemin en tête de segment. Un mot qui porte des guillemets ou des
+/// barres obliques inverses est noté aussi sous sa valeur pour le shell :
+/// `my\sql` et `"my"sql` lancent `mysql`.
+fn pousser_programme(segment: &mut Segment, mot: &str) {
+    let brut = nu(mot);
+    if mot.contains(['"', '\'', '\\']) {
+        let valeur = valeur_shell(mot);
+        if valeur != brut {
+            noter_programme(segment, &valeur);
+        }
+    }
+    noter_programme(segment, brut);
+}
+
+fn noter_programme(segment: &mut Segment, brut: &str) {
     if brut.starts_with('-') {
         return;
     }
@@ -1042,7 +1062,7 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
     let mut union: Option<Vec<Plage>> = None;
     for texte in std::iter::once(commande).chain(sans.as_deref()) {
         for &lecture in lectures {
-            let autre = plages_masquees(texte, lecture, profondeur);
+            let autre = plages_masquees(texte, lecture, prose, profondeur);
             union = Some(match union {
                 Some(u) if u == autre => u,
                 Some(u) => union_des_plages(u, autre),
@@ -1146,7 +1166,13 @@ fn plages_de_ssh(commande: &str, prose: bool, profondeur: usize) -> Vec<Plage> {
 }
 
 /// Les plages de `commande` à remplacer, et leur remplacement, dans l'ordre.
-fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<Plage> {
+/// `sortie` : le texte est affiché par le serveur, pas tapé.
+fn plages_masquees(
+    commande: &str,
+    lecture: Lecture,
+    sortie: bool,
+    profondeur: usize,
+) -> Vec<Plage> {
     let prose = lecture != Lecture::Shell;
     let positions = mots(commande, lecture);
     let textes: Vec<&str> = positions.iter().map(|&(d, f)| &commande[d..f]).collect();
@@ -1161,6 +1187,9 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
     // Le second booléen : la valeur est obligatoire (`sshpass -p`, `curl -u`),
     // le mot suivant l'est même s'il commence par `-`.
     let mut valeur_suivante: Option<(bool, bool)> = None;
+    // La même attente, reportée au-delà de la cible d'une redirection : le
+    // rang du mot où elle reprend.
+    let mut reportee: Option<(usize, (bool, bool))> = None;
     // `htpasswd -b fichier utilisateur SECRET` : le mot de passe est le
     // dernier argument du segment, connu seulement à sa fin.
     let mut htpasswd = Htpasswd::default();
@@ -1170,6 +1199,7 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
         // est un argument, pas une fin de commande.
         if matches!(*mot, "|" | ";" | ";;" | "&&" | "||" | "&" | "|&") {
             valeur_suivante = None;
+            reportee = None;
             segment.vider();
             std::mem::take(&mut htpasswd).masquer(&textes, &mut remplacements);
             continue;
@@ -1177,7 +1207,19 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
         // Avant tout `continue` : `htpasswd` compte ses arguments par rang,
         // un mot sauté décalerait le mot de passe.
         htpasswd.voir(mot, brut, i);
+        if let Some((_, attente)) = reportee.take_if(|r| r.0 == i) {
+            valeur_suivante = Some(attente);
+        }
         if let Some((utilisateur_lisible, obligatoire)) = valeur_suivante.take() {
+            // Une redirection juste après l'option : ni elle ni son
+            // fichier (lu comme tout autre mot) ne sont la valeur, qui peut
+            // encore venir après eux. Dans une sortie, rien ne dit que `>`
+            // soit un opérateur : il peut y ouvrir un mot de passe.
+            if let Some(nue) = redirection(mot).filter(|_| !sortie) {
+                let rang = i + if nue { 2 } else { 1 };
+                reportee = Some((rang, (utilisateur_lisible, obligatoire)));
+                continue;
+            }
             // Une option qui suit n'est pas la valeur attendue (`mysql
             // --password -h db` demande le mot de passe à l'invite), sauf si
             // la valeur est obligatoire : `sshpass -p -{|x` passe `-{|x`. Un
@@ -1188,6 +1230,9 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
                     Some((user, _)) if utilisateur_lisible => format!("{user}:{MASQUE}"),
                     _ => masquer_valeur(mot),
                 });
+                // La valeur supposée est peut-être un programme (`outil
+                // --token > f mysql -pX`) : ses options se masquent aussi.
+                pousser_programme(&mut segment, mot);
                 continue;
             }
         }
@@ -1195,24 +1240,18 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
             remplacements[i] = Some(m);
             continue;
         }
-        if let Some(m) = affectation_secrete(mot, brut) {
-            remplacements[i] = Some(m);
+        if let Some(m) = affectation_secrete(mot) {
+            remplacements[i] = Some(masquer_le_reste(&segment, mot, m));
             continue;
         }
-        pousser_programme(&mut segment, brut);
+        pousser_programme(&mut segment, mot);
         let curl = dans(&segment, &["curl"]);
         // Options longues : `--password=x`, `--password x`, `--user u:p`.
         if let Some(option) = brut.strip_prefix("--") {
             match option.split_once('=') {
                 Some(("user" | "proxy-user", valeur)) if curl => {
-                    if let Some((user, _)) = valeur.split_once(':') {
-                        let pos = mot.find('=').map_or(0, |p| p + 1);
-                        let q = if mot.ends_with(['"', '\'']) {
-                            &mot[mot.len() - 1..]
-                        } else {
-                            ""
-                        };
-                        remplacements[i] = Some(format!("{}{user}:{MASQUE}{q}", &mot[..pos]));
+                    if valeur.contains(':') {
+                        remplacements[i] = Some(masquer_user_de_curl(mot, valeur));
                     }
                     continue;
                 }
@@ -1233,10 +1272,7 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
                 _ => {}
             }
         }
-        let (mysql, sshpass) = (dans(&segment, CLIENTS_MYSQL), dans(&segment, &["sshpass"]));
-        let courte = option_du_programme(&segment, brut)
-            .or_else(|| option_courte(brut, mysql, sshpass, curl));
-        match courte {
+        match option_courte_du_mot(&segment, mot) {
             Some(Courte::Masquer(r)) => {
                 remplacements[i] = Some(r);
                 continue;
@@ -1261,6 +1297,45 @@ fn plages_masquees(commande: &str, lecture: Lecture, profondeur: usize) -> Vec<P
         .zip(remplacements)
         .filter_map(|((d, f), r)| r.map(|r| (d, f, r)))
         .collect()
+}
+
+/// Un mot dont une affectation est déjà masquée (`masque`) peut en cacher
+/// une seconde ailleurs : `-pSECRET"NOM"=…` d'un client MySQL, `"Authorization:
+/// …; token=…"`, `https://ada:SECRET@h/?token=…`.
+fn masquer_le_reste(segment: &Segment, mot: &str, masque: String) -> String {
+    if let Some(Courte::Masquer(r)) = option_courte_du_mot(segment, mot) {
+        return r;
+    }
+    let m = masquer_entete(&masque).unwrap_or(masque);
+    masquer_url(&m).unwrap_or(m)
+}
+
+/// `--user=ada:SECRET` de `curl` : l'utilisateur et le guillemet fermant
+/// restent.
+fn masquer_user_de_curl(mot: &str, valeur: &str) -> String {
+    let user = valeur.split_once(':').map_or("", |(u, _)| u);
+    let pos = mot.find('=').map_or(0, |p| p + 1);
+    let q = if mot.ends_with(['"', '\'']) {
+        &mot[mot.len() - 1..]
+    } else {
+        ""
+    };
+    format!("{}{user}:{MASQUE}{q}", &mot[..pos])
+}
+
+/// L'option courte secrète que porte `mot`, tel qu'il est écrit, puis tel que
+/// le programme le reçoit (`mysql -"pX"`, `\-pX`).
+fn option_courte_du_mot(segment: &Segment, mot: &str) -> Option<Courte> {
+    let mysql = segment.contient(CLIENTS_MYSQL);
+    let (sshpass, curl) = (segment.contient(&["sshpass"]), segment.contient(&["curl"]));
+    let lire = |texte: &str| {
+        option_du_programme(segment, texte).or_else(|| option_courte(texte, mysql, sshpass, curl))
+    };
+    lire(nu(mot)).or_else(|| {
+        mot.contains(['"', '\'', '\\'])
+            .then(|| valeur_shell(mot))
+            .and_then(|v| lire(&v))
+    })
 }
 
 /// Les clients dont une option courte porte le mot de passe, hors MySQL,

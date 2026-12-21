@@ -956,9 +956,7 @@ fn observer_sftp(
 /// octets reçus sont datés et rendus à leur échéance, sans attendre ceux
 /// d'avant : un aller-retour coûte `2 × delai`, quel que soit le volume en vol.
 pub async fn relais_a_latence(port_cible: u16, delai: std::time::Duration) -> u16 {
-    let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let ecoute = ecouter_sur_un_port_neuf().await;
     let port = ecoute.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((client, _)) = ecoute.accept().await {
@@ -1795,6 +1793,28 @@ pub static CLE_HOTE: std::sync::LazyLock<PrivateKey> = std::sync::LazyLock::new(
     PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap()
 });
 
+/// Écoute sur un port de 127.0.0.1 qu'aucun serveur de ce processus n'a eu.
+///
+/// Un test fini rend son port, et le système peut le redonner : la clé d'hôte
+/// commune y serait déjà dans le `known_hosts` partagé, et un test qui attend
+/// un premier contact trouverait un hôte connu.
+async fn ecouter_sur_un_port_neuf() -> tokio::net::TcpListener {
+    static DEJA_SERVIS: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    // Gardés ouverts le temps de la recherche : le système n'en redonne aucun.
+    let mut ecartes = Vec::new();
+    loop {
+        let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = ecoute.local_addr().unwrap().port();
+        if DEJA_SERVIS.lock().unwrap().insert(port) {
+            return ecoute;
+        }
+        ecartes.push(ecoute);
+    }
+}
+
 /// Démarre le serveur SSH de test sur un port libre, retourne le port.
 pub async fn spawn_test_sshd() -> u16 {
     spawn_test_sshd_compte().await.0
@@ -1842,9 +1862,7 @@ async fn lancer_serveur_avec(preferred: russh::Preferred) -> ServeurDeTest {
         ..Default::default()
     });
     let mut server = TestSshServer::default();
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = ecouter_sur_un_port_neuf().await;
     let observe = ServeurDeTest {
         port: listener.local_addr().unwrap().port(),
         connexions: server.connexions.clone(),

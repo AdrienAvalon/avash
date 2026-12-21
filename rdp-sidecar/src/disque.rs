@@ -1410,13 +1410,15 @@ fn correspond_en_minuscules(m: &[char], nom: &str) -> bool {
     // Dernière `*` rencontrée et position dans le nom où reprendre après elle.
     let (mut derniere_etoile, mut reprise) = (None, 0);
     while j < n.len() {
-        if i < m.len() && (m[i] == '?' || m[i].eq_ignore_ascii_case(&n[j])) {
-            i += 1;
-            j += 1;
-        } else if i < m.len() && m[i] == '*' {
+        // L'étoile du motif d'abord : comparée comme un littéral, elle
+        // correspondrait à un `*` du nom et n'absorberait plus rien.
+        if i < m.len() && m[i] == '*' {
             derniere_etoile = Some(i);
             reprise = j;
             i += 1;
+        } else if i < m.len() && (m[i] == '?' || m[i].eq_ignore_ascii_case(&n[j])) {
+            i += 1;
+            j += 1;
         } else if let Some(e) = derniere_etoile {
             // Le littéral qui suivait la `*` a échoué : l'étoile absorbe un
             // caractère de plus et on repart de juste après elle.
@@ -2319,6 +2321,18 @@ mod tests {
         // Plusieurs étoiles concordantes doivent toujours passer.
         assert!(correspond("a**b", "axyzb"));
         assert!(correspond("**", "n'importe"));
+    }
+
+    /// Un fichier dont le nom commence par `*` (permis ailleurs que sous
+    /// Windows) reste dans l'énumération : l'étoile du motif n'est pas prise
+    /// pour celle du nom.
+    #[test]
+    fn une_etoile_dans_le_nom_ne_consomme_pas_celle_du_motif() {
+        assert!(correspond("*", "*notes.txt"));
+        assert!(correspond("*.txt", "*notes.txt"));
+        assert!(correspond("*", "a*b"));
+        assert!(correspond("a*b", "a*xb"));
+        assert!(!correspond("*.md", "*notes.txt"));
     }
 
     /// Un motif à plusieurs étoiles suivi d'un littéral absent (`********z`)

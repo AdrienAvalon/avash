@@ -1563,9 +1563,14 @@ pub(crate) fn longueur_reponse_terminal(s: &[u8]) -> Option<usize> {
                 }
             }
             b'0' if s.get(3) == Some(&b'n') => Some(4),
+            // La fenêtre, ou l'état du mode 4, 6 ou 8 (`CSI 4;2$y`).
             b'4' | b'6' | b'8' if s.get(3) == Some(&b';') => {
                 let j = parametres(4)?;
-                (s.get(j) == Some(&b't')).then_some(j + 1)
+                match s.get(j)? {
+                    b't' => Some(j + 1),
+                    b'$' => (s.get(j + 1) == Some(&b'y')).then_some(j + 2),
+                    _ => None,
+                }
             }
             _ => {
                 let j = parametres(2)?;
@@ -4464,6 +4469,8 @@ mod tests {
         for avalee in [
             "\x1b[12345678~".to_owned(),
             "\x1b[12;2$y".to_owned(),
+            "\x1b[4;2$y".to_owned(),
+            "\x1b[8;24;80t".to_owned(),
             format!("\x1b[?{vingt_quatre}c"),
             "\x1b]4;255;rgb:1/2/3\x07".to_owned(),
             "\x1b]11;rgb:ffff/ffff/ffff\x07".to_owned(),

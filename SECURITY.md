@@ -1176,7 +1176,9 @@ passe, ou utilisateur et mot de passe avec `-n` ; redirections et leur cible
 ignorées, opérateurs du shell collés à un mot coupés comme le fait bash), et
 ce qui précède dans une commande passée entre guillemets à un programme qui
 l'exécute (`ssh hôte '…'`, `sh -c '…'`, `bash -c`, `su -c`, `sudo sh -c`),
-masquée comme une commande.
+masquée comme une commande. Guillemets et barres obliques inverses n'y
+changent rien : `my\sql -pSECRET` et `export "DB_PASSWORD"="…"` se lisent
+comme le shell les lit.
 C'est une heuristique, et elle a des limites : un secret passé sans nom qui le
 désigne (argument positionnel, `echo motdepasse | sudo -S …`) ressemble à
 n'importe quel mot et reste dans le journal, comme il reste déjà dans
@@ -1777,7 +1779,9 @@ passe**, fermé par défaut (chaque étape retirée est comptée dans l'en-tête
   garde le texte, la commande qui le montre part toujours, où qu'elle soit ;
 - les secrets écrits dans une commande (règles du journal des commandes,
   plus haut) et ceux qu'une sortie affiche : `NOM=valeur` et `nom: valeur`
-  quand le nom évoque un secret, jetons au format connu (GitHub, GitLab,
+  quand le nom évoque un secret, étiquettes de plusieurs mots (`Unseal Key
+  1: …`, `Password for ada: …`, `Clé de chiffrement : …`, et les mots
+  courants d'autres langues), jetons au format connu (GitHub, GitLab,
   AWS, Slack, Stripe, Google, Vault, JWT…), blocs de clé privée PEM,
   OpenSSH et PuTTY, en-têtes `Authorization`, mot de passe d'une URL,
   `.netrc`, `.pgpass`, scalaires YAML d'un nom secret, y compris coupés par

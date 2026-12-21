@@ -1868,3 +1868,127 @@ fn key_n_est_publique_que_derriere_public() {
         "  public key: ssh-ed25519 AAAA"
     );
 }
+
+/// Une étiquette de plusieurs mots : le mot secret n'est pas forcément collé
+/// aux deux-points (`Unseal Key 1:` de Vault, `Password for ada:`), ni écrit
+/// en anglais.
+#[test]
+fn une_etiquette_de_plusieurs_mots_perd_sa_valeur() {
+    let f = "Qz7factice";
+    for etiquette in [
+        "Unseal Key 1",
+        "Recovery Key 2",
+        "Recovery code 3",
+        "Password for ada",
+        "Password for user ada",
+        "New password (again)",
+        "Password 2",
+        "Mot de passe pour ada",
+        "Mot de passe de ada",
+        "Clé de chiffrement",
+        "Clé privée",
+        "Clé d'API",
+        "Clé de récupération 2",
+        "contraseña",
+        "Contraseña para ada",
+        "Kennwort",
+        "Passphrase for deploy",
+        "[sudo] password for ada",
+    ] {
+        assert_eq!(
+            un(&format!("{etiquette}: {f} fin")),
+            format!("{etiquette}: {MASQUE}")
+        );
+        assert_eq!(
+            un(&format!("  {etiquette} : {f}")),
+            format!("  {etiquette} : {MASQUE}")
+        );
+    }
+    // `password` en tête de ligne sans liaison : la forme `.netrc` demeure.
+    assert_eq!(
+        un(&format!("password {f} password: x")),
+        format!("password {MASQUE} password: {MASQUE}")
+    );
+    // Une étiquette plus loin dans la ligne, après une première valeur.
+    assert_eq!(
+        un(&format!("hôte: db, Unseal Key 1: {f}")),
+        format!("hôte: db, Unseal Key 1: {MASQUE}")
+    );
+}
+
+/// Ce qui parle d'un mot de passe ou d'une clé sans en donner la valeur reste
+/// lisible.
+#[test]
+fn une_etiquette_qui_parle_d_un_secret_sans_le_donner_reste_lisible() {
+    for l in [
+        "Last password change : Dec 01, 2026",
+        "Minimum number of days between password change : 0",
+        "Clé publique : AAAAB3NzaC1",
+        "Clé d'hôte : ssh-ed25519",
+        "Disque 1: 40 Go",
+        "Password for ada:",
+        "Enter passphrase for key '/home/ada/.ssh/id_ed25519':",
+        "Changing password for ada.",
+    ] {
+        assert_eq!(un(l), l);
+    }
+}
+
+/// Dans un fichier de variables, une valeur sans guillemets peut avoir des
+/// espaces : toute la suite part. Une commande lancée avec la variable, un
+/// commentaire ou une autre affectation gardent leur texte.
+#[test]
+fn une_valeur_a_espaces_d_un_fichier_de_variables_part_entiere() {
+    assert_eq!(
+        un("db_pwd=correct horse battery"),
+        format!("db_pwd={MASQUE}")
+    );
+    assert_eq!(
+        un("export DB_PASSWORD=correct horse"),
+        format!("export DB_PASSWORD={MASQUE}")
+    );
+    for (l, attendu) in [
+        (
+            "PGPASSWORD=Qz7factice psql -h db",
+            format!("PGPASSWORD={MASQUE} psql -h db"),
+        ),
+        (
+            "DB_PASSWORD=Qz7factice # base de test",
+            format!("DB_PASSWORD={MASQUE} # base de test"),
+        ),
+        (
+            "token=Qz7factice user=ada",
+            format!("token={MASQUE} user=ada"),
+        ),
+        (
+            "+ PGPASSWORD=Qz7factice pg_dump base",
+            format!("+ PGPASSWORD={MASQUE} pg_dump base"),
+        ),
+    ] {
+        assert_eq!(un(l), attendu);
+    }
+}
+
+/// `auth.go:42: …` d'un compilateur ou de `grep -n` : un nom de fichier et un
+/// numéro de ligne, pas un secret. Ce que la ligne citée affecte reste masqué.
+#[test]
+fn un_numero_de_ligne_apres_un_nom_de_fichier_n_est_pas_un_secret() {
+    for l in [
+        "auth.go:42: func Ouvrir(ctx Contexte) error {",
+        "src/token.rs:7:12",
+        "api/secret_test.py:118: AssertionError",
+    ] {
+        assert_eq!(un(l), l);
+    }
+    assert_eq!(
+        un("auth.yaml:42: password: Qz7factice"),
+        format!("auth.yaml:42: password: {MASQUE}")
+    );
+    assert_eq!(
+        un("auth.yaml:42:DB_PASSWORD=Qz7factice"),
+        format!("auth.yaml:42:DB_PASSWORD={MASQUE}")
+    );
+    // Sans nom de fichier, ou sans numéro de ligne, c'est une valeur.
+    assert_eq!(un("auth:42:x"), format!("auth:{MASQUE}"));
+    assert_eq!(un("auth.yaml: 42"), format!("auth.yaml: {MASQUE}"));
+}
