@@ -307,8 +307,15 @@ coupe la session de pilotage embarquée (la page ne répond plus, `ECONNRESET`).
 ## Dépendances : les `overrides` de `package.json`
 
 Quatre `overrides` restent. C'est du code de test, jamais embarqué, et
-`npm audit` n'y bloque que sur « critique » pour cette raison ; il n'y trouve
-aujourd'hui aucun avis.
+`npm audit` n'y bloque que sur « critique » pour cette raison.
+
+Il y signale aujourd'hui `domutils` 3 (GHSA-42h4-gpjh-8xhf et avis voisins :
+lenteur ou pile épuisée sur un document très imbriqué), corrigé à partir de la
+4.1.0. Il n'est pas forcé : la 4 ne donne plus `isTag`, que `cheerio-select` 2
+y prend, et cheerio échoue dès le chargement. Seul `getHTML` de WebdriverIO
+charge cheerio, et aucun scénario ne l'appelle. À reprendre dès que cheerio
+demandera la 4.1 ou plus. `web/`, où l'audit bloque sur « élevé », la force :
+`postcss-html` n'en emploie que `getFeed`, qui y est toujours.
 
 Deux sont pour mocha, que WebdriverIO 10 tire en version 12 : il demande
 `minimatch` `^10.2.2` et `glob` `^13.0.0`, des lignes visées par des avis que

@@ -41,5 +41,8 @@
     "ignore": [
       "doom/moteur.d.ts"
     ]
+  },
+  "overrides": {
+    "domutils": "^4.1.2"
   }
 }
