@@ -21,6 +21,15 @@ const ouvrirReglages = async () => {
   await choisirAuMenu("folder-context", "settings");
   await $("#folder-settings-modal").waitForDisplayed({ timeout: 5000 });
 };
+// Le bandeau s'affiche un peu après l'écriture du fichier : on l'attend, puis on
+// y clique, sur « Annuler » ou sur lui-même pour le fermer.
+const cliquerAvisRegle = (cible) =>
+  browser.waitUntil(() => browser.execute((c) => {
+    const avis = [...document.querySelectorAll("#toasts .toast")].find((b) => b.textContent.includes("Réglages SSH enregistrés"));
+    const element = c ? avis?.querySelector(c) : avis;
+    element?.click();
+    return Boolean(element);
+  }, cible), { timeout: 5000, timeoutMsg: "le bandeau des réglages ne s'affiche pas" });
 const BLOC = "# Avash-Folder-Settings: labo\nHost test-ssh\n";
 
 describe("Réglages SSH d'un dossier", () => {
@@ -46,6 +55,8 @@ describe("Réglages SSH d'un dossier", () => {
     expect(await $("#fr-portee").getText()).toContain("1 hôte SSH");
     await remplir("folder-settings-form", { "fr-key": cle });
     await attendre(() => config().includes(BLOC) && config().includes(cle), "le bloc du dossier n'est pas écrit");
+    // Fermé ici : même texte que celui du retrait, il n'annulerait plus rien.
+    await cliquerAvisRegle(null);
     await doubleCliquerHote("test-ssh");
     await attendreSessionLive();
     await $(".tab .close").click();
@@ -70,14 +81,7 @@ describe("Réglages SSH d'un dossier", () => {
     expect(config()).toBe(avant);
     await remplir("folder-settings-form", { "fr-user": "", "fr-key": "" });
     await attendre(() => !config().includes("Avash-Folder-Settings"), "le bloc vidé reste");
-    // Les bandeaux des gestes précédents peuvent être encore là : le dernier
-    // est celui de ce retrait.
-    await browser.waitUntil(() => browser.execute(() => {
-      const dernier = [...document.querySelectorAll("#toasts .toast")].at(-1);
-      const bouton = dernier?.textContent.includes("Réglages SSH enregistrés") && dernier.querySelector(".avis-action");
-      if (bouton) bouton.click();
-      return Boolean(bouton);
-    }), { timeout: 5000, timeoutMsg: "le retrait ne propose pas d'annuler" });
+    await cliquerAvisRegle(".avis-action");
     await attendre(() => config() === avant, "« Annuler » n'a pas rendu le fichier");
   });
 });
