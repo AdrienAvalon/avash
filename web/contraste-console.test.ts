@@ -53,7 +53,7 @@ const COUPLES: [string, string][] = [
   ["text", "card-hover"], ["text-dim", "card-hover"], ["text", "panel"], ["text-dim", "panel"],
   ["text", "choix"], ["text-dim", "choix"],
   ["inverse-encre", "inverse"], ["touches-encre", "touches"],
-  ["accent-ink", "accent"], ["err-ink", "err"],
+  ["touches-encre", "touches-survol"], ["accent-ink", "accent"], ["err-ink", "err"], ["warn-ink", "warn"],
 ];
 
 describe("habillage Console : contraste AA", () => {
@@ -69,6 +69,12 @@ describe("habillage Console : contraste AA", () => {
       .map(([encre, fond]) => ({ couple: `${encre} sur ${fond}`, c: contraste(j[encre], j[fond]) }))
       .filter(({ c }) => !(c >= 4.5));
     expect(faibles).toEqual([]);
+  });
+
+  /** Une encre écrite en dur ne suit pas le thème : elle se perd dans l'un. */
+  it("aucune règle n'écrit une encre en dur", () => {
+    const enDur = [...consoleCss.matchAll(/[{;]\s*color:\s*(#[\da-f]+)/gi)].map((m) => m[1]);
+    expect(enDur).toEqual([]);
   });
 
   it.each(themes)("%s : l'étiquette d'un dossier se lit, sa couleur se voit", (_nom, j) => {
