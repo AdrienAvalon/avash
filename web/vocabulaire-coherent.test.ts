@@ -22,7 +22,9 @@ describe("vocabulaire de l'interface", () => {
   });
 
   it("l'ordinateur de l'utilisateur est « cet ordinateur » ou « votre ordinateur »", () => {
-    expect(fautifs(FR, /\bpostes?\b|\b(cette|votre) machine\b/i)).toEqual([]);
+    // Un nom d'hôte dans une invite ou un chemin n'est pas de la prose.
+    const nomsDHote = ["invite-qui", "chemin-poste"];
+    expect(fautifs(FR, /\bpostes?\b|\b(cette|votre) machine\b/i).filter((k) => !nomsDHote.includes(k))).toEqual([]);
     expect(fautifs(EN, /\b(this|your) machine\b/i)).toEqual([]);
   });
 

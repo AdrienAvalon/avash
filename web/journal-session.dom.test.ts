@@ -518,7 +518,7 @@ describe("phrase de passe au lancement", () => {
     annoncer({ id: 61, etat: "ephemere", detail: null });
     expect(avis.notify).toHaveBeenCalledTimes(1);
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("clé éphémère"), "attention");
-    expect(avis.notify.mock.calls[0][0]).toContain("Paramètres › Journal des sessions");
+    expect(avis.notify.mock.calls[0][0]).toContain("Réglages › Journal des sessions");
     expect(dialogues.askPassword).not.toHaveBeenCalled();
     // Ni l'onglet suivant, ni une nouvelle annonce du même onglet.
     const b = onglet();

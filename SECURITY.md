@@ -99,7 +99,7 @@ correctifs de sécurité passent avant les autres travaux.
 
 Les correctifs de sécurité sont publiés pour la **dernière version publiée** sur
 la [page des releases](https://github.com/AdrienAvalon/avash/releases) ; toute
-version antérieure se met à jour par la mise à jour intégrée (Paramètres, ou
+version antérieure se met à jour par la mise à jour intégrée (Réglages, ou
 clic sur la pastille de version) ou depuis cette page. La politique ne cite
 aucun numéro : elle suit la dernière release. Le [CHANGELOG](CHANGELOG.md)
 signale les correctifs de sécurité de chaque version publiée.
@@ -407,7 +407,8 @@ trousseau et ne le reçoit jamais : elle interroge seulement son existence.
 
 L'écran des hôtes retient, dans le stockage de l'interface, la date de la
 dernière session de chaque hôte (clé `avash.usages`) : l'alias ou
-l'identifiant du bureau, et une date, rien d'autre. Elle part avec l'hôte
+l'identifiant du bureau, et une date, rien d'autre. Les hôtes épinglés y sont
+retenus de même (`avash.epingles`), sans date. Les deux partent avec l'hôte
 supprimé.
 
 Au lancement, l'accueil propose de rouvrir les onglets de la dernière fois
@@ -1232,7 +1233,7 @@ Avash peut enregistrer chaque session **SSH et série** sur la machine, pour
 relire une période passée et en tirer une procédure, un compte rendu ou un
 audit (voir « Les documents tirés du journal » ci-dessous). L'enregistrement
 est **coupé par défaut** : rien n'est écrit tant que vous ne l'avez pas activé
-dans les Paramètres. Chaque onglet porte un voyant qui dit s'il est
+dans les Réglages. Chaque onglet porte un voyant qui dit s'il est
 enregistré. Les bureaux RDP et VNC ne sont pas enregistrés.
 
 Un journal qui existait avant ce défaut garde les siens : si des sessions
@@ -1243,7 +1244,7 @@ ne coupe pas un enregistrement en place et ne purge rien de plus.
 #### Activer et couper l'enregistrement
 
 L'enregistrement s'active et se coupe pour toutes les sessions (case
-« Enregistrer les sessions SSH et série » des Paramètres) ; activé, il se
+« Enregistrer les sessions SSH et série » des Réglages) ; activé, il se
 coupe aussi pour un hôte (son menu, « Ne pas enregistrer les sessions de cet
 hôte »). Coupé, **rien** de la session n'est
 écrit, pas même son ouverture, et le voyant de l'onglet devient un trait :
@@ -1364,7 +1365,7 @@ un identifiant tiré au hasard : ni l'hôte ni l'utilisateur. À la racine :
 l'index (`index.avj` et ses prédécesseurs `index-AAAAMMJJ.avj`), le verrou
 d'instance (`journal.lock`), les réglages (`journal.yaml`) et, sans trousseau
 seulement, `keys.avk`. La conservation est de **30 jours** par défaut, réglable
-dans les Paramètres jusqu'à 10 ans ; la purge passe peu après le lancement puis toutes les
+dans les Réglages jusqu'à 10 ans ; la purge passe peu après le lancement puis toutes les
 24 heures, et ne retire que des sessions que l'index connaît, à l'âge qu'il a
 noté à leur ouverture, jamais une session encore en cours d'écriture.
 
@@ -1408,7 +1409,7 @@ Avash propose une **phrase de passe du journal** (12 caractères au moins,
 saisie deux fois) et range le jeu dans `keys.avk`, au même format, en 0600 ;
 la phrase reste en mémoire le temps du lancement. Tant qu'aucune phrase
 n'existe, rien n'est demandé au lancement : elle se définit dans
-Paramètres › Journal des sessions, et la première session enregistrée le
+Réglages › Journal des sessions, et la première session enregistrée le
 rappelle par un avis. Aux lancements suivants, Avash demande la phrase de
 `keys.avk` à l'ouverture. Un jeu né sous phrase
 pendant une panne du trousseau se fusionne au retour de celui-ci
@@ -1428,7 +1429,7 @@ retirés au lancement.
 
 #### Ce que l'intégrité garantit
 
-« Vérifier l'intégrité » (Paramètres ›
+« Vérifier l'intégrité » (Réglages ›
 Journal des sessions) classe chaque session :
 
 - **intacte** : close par un `end` dont la chaîne et le compte concordent ;
@@ -1684,7 +1685,7 @@ sont aussitôt tenues dans des tampons effacés côté natif.
 
 ### Les documents tirés du journal : procédure, compte rendu, audit
 
-La fenêtre « Générer un document » (Paramètres › Journal des sessions, ou la
+La fenêtre « Générer un document » (Réglages › Journal des sessions, ou la
 palette) tire des sessions choisies sur une période trois documents en
 Markdown, sans intelligence artificielle et sans rien envoyer hors de la
 machine.
@@ -2080,7 +2081,7 @@ Avash **ne collecte et n'envoie aucune donnée d'usage**. Les seules connexions
 réseau sont celles que vous initiez (SSH, RDP, VNC, SFTP, tunnels) et la
 vérification de mise à jour, qui lit le manifeste publié sur GitHub
 (`latest.json` de la dernière release, dont les artefacts sont signés) : elle part quand vous cliquez sur la
-pastille de version ou sur « Vérifier les mises à jour » des Paramètres, et
+pastille de version ou sur « Vérifier les mises à jour » des Réglages, et
 une seule fois au lancement si vous avez reporté une mise à jour au prochain
 lancement (Windows), pour l'installer. La sonde de santé des hôtes ouvre une
 connexion TCP vers chaque hôte enregistré quand vous la demandez, et à chaque

@@ -12,7 +12,8 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
   Avash n'applique pas les directives, et un `Include` écrit sous un bloc
   `Host`, que `ssh` n'applique qu'à l'hôte de ce bloc (placez-le en tête du
   fichier).
-- **Lisible.** Sous chaque terminal, une ligne dit ce que la connexion a
+- **Lisible.** En tête, le chemin va de votre ordinateur au serveur, rebond par
+  rebond, avec le verdict de chaque clé. En bas, une ligne dit ce que la connexion a
   réellement négocié : clé d'hôte déjà connue ou apprise à l'instant, empreinte,
   échange de clés, chiffrement, méthode d'authentification. Rien n'est déduit
   de la configuration.
@@ -21,11 +22,11 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 
 1. Vos hôtes de `~/.ssh/config` sont déjà dans la barre latérale ; **double-clic**
    pour ouvrir un terminal, `Ctrl+Maj+B` pour le panneau de fichiers.
-2. **Connexion directe** pour un serveur SSH, un bureau RDP ou VNC, ou un
+2. **Connexion directe** (« + nouvelle ») pour un serveur SSH, un bureau RDP ou VNC, ou un
    port série qui n'y est pas encore ; cochez « enregistrer » et un hôte SSH
    (au format d'OpenSSH) ou un bureau y reste. Un port série ne s'enregistre pas.
 3. `Ctrl+Maj+K` pour tout le reste : hôtes, bureaux, langue, santé des hôtes,
-   enregistrements, journal, diagnostic, paramètres. Le mot de passe, une seule fois : il va au trousseau.
+   enregistrements, journal, diagnostic, réglages. Le mot de passe, une seule fois : il va au trousseau.
 
 ## Au quotidien
 
@@ -36,27 +37,34 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 | `Ctrl+Maj+C` · `Ctrl+Maj+V` | Copier, coller dans un terminal ; sous Windows, `Ctrl+C` (avec une sélection) et `Ctrl+V` aussi, comme dans Windows Terminal |
 | `Ctrl+Maj+B` | Panneau de fichiers (SFTP) |
 | `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte ; le volet cliqué devient l'onglet actif (trait d'accent) |
-| `↑` `↓` `Entrée` `Maj+F10` | La barre latérale entière au clavier |
+| `↑` `↓` `Entrée` `Maj+F10` | La barre latérale entière au clavier : sessions, épinglés, dossiers |
 | `Ctrl+clic` · `Maj+clic` · `Ctrl+A` | Choisir plusieurs hôtes dans la barre latérale ; `Échap` désélectionne |
 | `F2` · `Suppr` | Modifier l'hôte ; supprimer l'hôte ou la sélection |
+| `F5` · `F6` · `F7` · `F8` | Écran des hôtes : vérifier leur état, déplacer, nouveau dossier, supprimer |
 
 Hors d'un terminal, `Ctrl+K` et `Ctrl+B` suffisent ; dans un terminal, ils
 restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
+La barre du bas rappelle les touches de l'écran affiché ; dans une session, les
+touches de fonction vont au serveur.
 
-- **Paramètres** : la roue crantée en haut de la barre latérale réunit tous les
-  réglages (langue, thème, taille du texte, `Ctrl+C`/`Ctrl+V`, presse-papiers
-  et son des bureaux distants, journal des commandes, journal des sessions) ;
+- **Réglages** : en bas de la barre latérale, une seule fenêtre pour la langue,
+  l'habillage, le thème, la taille du texte, `Ctrl+C`/`Ctrl+V`, le presse-papiers
+  et le son des bureaux distants, le journal des commandes et celui des sessions ;
   la palette les garde aussi. On y vérifie les mises à jour, comme d'un clic
   sur le numéro de version.
 - Interface en **français** et en **anglais** : suit la locale, se change dans les
-  paramètres ou la palette, ou `AVASH_LANGUE=fr|en`.
-- **Sombre ou clair** : le thème se change d'un clic en haut de la barre
-  latérale. Les polices sont embarquées, l'interface ne charge rien du réseau.
+  réglages ou la palette, ou `AVASH_LANGUE=fr|en`.
+- **Habillage** : « Console », dans l'esprit d'un terminal Linux, ou « Encre »,
+  au choix dans les réglages ; chacun en **sombre ou clair**, d'un clic en bas
+  de la barre latérale. Les polices sont embarquées, l'interface ne charge rien du réseau.
 - **Trouver un hôte** : l'écran des hôtes cherche plusieurs mots à la fois dans
   le nom, l'adresse, le dossier et les étiquettes. `Entrée` ouvre le premier
   trouvé ; `↓` descend dans le tableau, où `Entrée` ouvre, `Espace` choisit,
   `F2` modifie, `Suppr` supprime et `/` revient à la recherche.
-- **Ranger ses hôtes** : « + hôte » en ajoute un sans s'y connecter, « + dossier »
+- **Sessions et épinglés** : les sessions ouvertes sont en haut de la barre
+  latérale, à la couleur de leur dossier. « Épingler », dans le menu d'un hôte,
+  le garde juste en dessous.
+- **Ranger ses hôtes** : « Nouvel hôte » en ajoute un sans s'y connecter, « + dossier »
   crée un dossier. Une sélection se déplace ou se supprime d'un coup, par la
   barre qui apparaît, le clic droit ou le glisser-déposer ; un dossier se range
   dans un autre par son menu. Après une suppression ou un déplacement,
@@ -77,14 +85,14 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   marqueurs OSC 133 du shell distant, quand il les envoie, ajoutent le code
   de retour.
 - **Journal des sessions**, coupé par défaut (case « Enregistrer les
-  sessions SSH et série » des Paramètres) : activé, chaque session
+  sessions SSH et série » des Réglages) : activé, chaque session
   SSH et série est enregistrée sur votre ordinateur, sorties, frappes (sans
   les mots de passe repérés à la frappe, qui ne sont pas écrits),
   commandes et codes de retour, dans un fichier **chiffré** (AES-256-GCM) et
   chaîné, dont la clé vit dans le trousseau du système. « Vérifier
   l'intégrité » dit de chaque session si elle est intacte, tronquée ou
   altérée ; un voyant sur chaque onglet dit s'il est enregistré. Il se coupe
-  pour toutes les sessions (Paramètres) ou pour un hôte (son menu) ; le
+  pour toutes les sessions (Réglages) ou pour un hôte (son menu) ; le
   reprendre se confirme dans une boîte du système, et le changement vaut pour
   les sessions ouvertes ensuite. La clé
   s'exporte et s'importe sous phrase de passe, la conservation se règle (30
@@ -191,7 +199,7 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   ([SECURITY.md](../SECURITY.md)).
 - Aucune télémétrie. En dehors de vos connexions, seule la vérification de
   mise à jour contacte GitHub : quand vous la demandez (pastille de version
-  ou Paramètres), et une fois au lancement si vous avez reporté une mise à
+  ou Réglages), et une fois au lancement si vous avez reporté une mise à
   jour au prochain lancement (Windows).
 - **Chaîne d'approvisionnement tenue** : aucune alerte de dépendance ne reste
   ouverte sans justification écrite, les actions de la chaîne d'intégration

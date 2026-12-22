@@ -108,7 +108,6 @@ export const state = {
   rdpHosts: [] as RdpHostT[],
   /** Taille de police partagée par tous les terminaux (Ctrl +/−). */
   terminalFontSize: 14,
-  filter: "",
   nextId: 1,
   active: null as number | null,
   sessions: new Map<number, Session>(),
@@ -186,4 +185,26 @@ export const THEME_LIGHT = {
   brightBlack: "#7a8296", brightRed: "#e0555d", brightGreen: "#28b26a",
   brightYellow: "#b3841f", brightBlue: "#4a76e8", brightMagenta: "#9a5fe0",
   brightCyan: "#1596b0", brightWhite: "#1f2430",
+};
+
+/** Terminal de l'habillage « Console » : la palette Tango, celle du terminal
+ *  GNOME, éclaircie là où elle manquait de contraste sur ce fond. */
+export const THEME_CONSOLE_DARK = {
+  background: "#14171a", foreground: "#e6e8e3", cursor: "#8ae234", cursorAccent: "#14171a",
+  selectionBackground: "rgba(130, 180, 238, .35)", selectionForeground: "#ffffff",
+  black: "#2e3436", red: "#ff6b63", green: "#8ae234", yellow: "#e9c62b",
+  blue: "#82b4ee", magenta: "#c49fd8", cyan: "#4fd0d0", white: "#d3d7cf",
+  brightBlack: "#8a9088", brightRed: "#ff8f88", brightGreen: "#a5ec60",
+  brightYellow: "#fce94f", brightBlue: "#a5cbf5", brightMagenta: "#d9bbe8",
+  brightCyan: "#7ee6e6", brightWhite: "#ffffff",
+};
+
+export const THEME_CONSOLE_LIGHT = {
+  background: "#fdfdfb", foreground: "#1d2023", cursor: "#3a6b0a", cursorAccent: "#fdfdfb",
+  selectionBackground: "rgba(31, 85, 145, .22)", selectionForeground: "#0b0d0e",
+  black: "#2e3436", red: "#b3261e", green: "#3a6b0a", yellow: "#7a5600",
+  blue: "#1f5591", magenta: "#75507b", cyan: "#056668", white: "#51574f",
+  brightBlack: "#5b6158", brightRed: "#c83a31", brightGreen: "#46800d",
+  brightYellow: "#8f6500", brightBlue: "#2a69ae", brightMagenta: "#8a5f91",
+  brightCyan: "#067779", brightWhite: "#1d2023",
 };

@@ -1,6 +1,7 @@
 // L'écran des hôtes sur la vraie application : recherche, clavier, session
-// ouverte depuis le tableau, retour par « Hôtes ».
+// ouverte depuis le tableau, retour par « Tous ».
 import { attendreSessionLive, confirmerFermeture } from "./helpers.js";
+import { EMBARQUE, HOTES_SEMES, LOCAL_SERVERS } from "../wdio.conf.js";
 
 const noms = () =>
   browser.execute(() => [...document.querySelectorAll("#hotes-corps tr th")].map((n) => n.textContent));
@@ -13,18 +14,45 @@ const attendreNoms = async (voulus) => {
     .catch((e) => { throw new Error(`${e.message} : ${JSON.stringify(vus)}`, { cause: e }); });
 };
 const focus = () => browser.execute(() => document.activeElement?.dataset?.cle ?? document.activeElement?.id ?? "");
+/** Le pilote rend la main avant que la page ait traité la touche : on attend. */
+const attendreFocus = (juste, quoi) => browser.waitUntil(async () => juste(await focus()), { timeout: 5000, timeoutMsg: quoi });
+
+/** Le serveur WebDriver embarqué ne traduit pas Origine : on y forge la touche. */
+const origine = () => EMBARQUE
+  ? browser.execute(() => { document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", code: "Home", bubbles: true, cancelable: true })); })
+  : browser.keys("Home");
 
 describe("Écran des hôtes", () => {
+  it("la liste des dossiers défile seule : les sessions restent en vue", async () => {
+    const vue = await browser.execute(() => {
+      const liste = document.getElementById("host-list");
+      const gabarit = liste.firstElementChild;
+      const ajouts = Array.from({ length: 60 }, () => liste.appendChild(gabarit.cloneNode(true)));
+      liste.scrollTop = 400;
+      const haut = document.getElementById("titre-sessions").getBoundingClientRect().top;
+      const outils = document.getElementById("keys-btn").getBoundingClientRect().bottom;
+      const defile = liste.scrollTop;
+      ajouts.forEach((a) => a.remove());
+      return { defile, haut, outils, fenetre: window.innerHeight };
+    });
+    expect(vue.defile).toBeGreaterThan(100);
+    expect(vue.haut).toBeGreaterThan(0);
+    expect(vue.outils).toBeLessThan(vue.fenetre);
+  });
+
   it("remplace l'accueil et montre les hôtes semés", async () => {
     await expect($("#ecran-hotes")).toBeDisplayed();
     await expect($("#empty-connect")).not.toBeDisplayed();
-    expect((await noms()).sort()).toEqual(["db-1", "test-ssh", "web-1"]);
+    expect((await noms()).sort()).toEqual(HOTES_SEMES);
   });
 
   it("cherche dans le nom, l'adresse et le dossier à la fois", async () => {
     await $("#hotes-q").setValue("web prod");
     await attendreNoms(["web-1"]);
-    expect(await $("#hotes-corps mark").getText()).toBe("web");
+    // « we » suffit déjà à ne garder que lui : la marque dit que toute la
+    // saisie est passée.
+    await browser.waitUntil(async () => browser.execute(() => document.querySelector("#hotes-corps mark")?.textContent === "web"),
+      { timeout: 8000, timeoutMsg: "le texte cherché n'est pas marqué" });
   });
 
   it("se parcourt aux flèches depuis la recherche", async () => {
@@ -32,13 +60,14 @@ describe("Écran des hôtes", () => {
     await browser.waitUntil(async () => (await noms()).length >= 2, { timeout: 8000 });
     await $("#hotes-q").click();
     await browser.keys("ArrowDown");
+    await attendreFocus((f) => f.startsWith("ssh:"), "↓ ne descend pas dans le tableau");
     const premiere = await focus();
-    expect(premiere).toMatch(/^ssh:/);
     await browser.keys("ArrowDown");
-    expect(await focus()).not.toBe(premiere);
-    await browser.keys("Home");
+    await attendreFocus((f) => f.startsWith("ssh:") && f !== premiere, "↓ ne passe pas à la ligne suivante");
+    await origine();
+    await attendreFocus((f) => f === premiere, "Début ne revient pas à la première ligne");
     await browser.keys("ArrowUp");
-    expect(await focus()).toBe("hotes-q");
+    await attendreFocus((f) => f === "hotes-q", "↑ ne remonte pas à la recherche");
   });
 
   it("une adresse inconnue ouvre la connexion directe déjà remplie", async () => {
@@ -52,7 +81,9 @@ describe("Écran des hôtes", () => {
     await $("#m-cancel").click();
   });
 
-  it("Entrée dans la recherche ouvre l'hôte trouvé, qui passe en tête ensuite", async () => {
+  it("Entrée dans la recherche ouvre l'hôte trouvé, qui passe en tête ensuite", async function () {
+    // Sans serveur local, `test-ssh` n'est pas semé.
+    if (!LOCAL_SERVERS) this.skip();
     await $("#hotes-q").setValue("test-ssh");
     await attendreNoms(["test-ssh"]);
     await $("#hotes-q").click();
@@ -60,7 +91,7 @@ describe("Écran des hôtes", () => {
     await attendreSessionLive();
     await expect($("#ecran-hotes")).not.toBeDisplayed();
 
-    // « Hôtes » ramène le tableau sans fermer la session ; l'onglet la reprend.
+    // « Tous » ramène le tableau sans fermer la session ; l'onglet la reprend.
     await $("#hotes-btn").click();
     await expect($("#ecran-hotes")).toBeDisplayed();
     expect(await $("#hotes-q").getValue()).toBe("");

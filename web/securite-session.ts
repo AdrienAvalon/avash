@@ -106,7 +106,7 @@ function morceau(classe: string, texte: string, titre?: string): HTMLElement {
  * lignes, sous les yeux de l'utilisateur.
  */
 export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void {
-  barre.classList.remove("non-chiffre");
+  barre.classList.remove("non-chiffre", "cle-connue");
   if (!s || s.serie) {
     barre.hidden = true;
     barre.replaceChildren();
@@ -145,6 +145,8 @@ export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void
     aide = t("securite-cle-indeterminee-aide");
   }
   barre.classList.toggle("premier-contact", premier || rebonds.length > 0);
+  // Le chemin, en tête, le dit déjà : l'habillage Console peut l'y laisser.
+  barre.classList.toggle("cle-connue", libelle === t("securite-cle-connue"));
   const cle = morceau("bs-cle", libelle, aide);
   cle.prepend(bouclier());
   enfants.push(cle);
@@ -156,7 +158,7 @@ export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void
   }
   if (e.echange_de_cles) enfants.push(morceau("bs-mono", e.echange_de_cles, t("securite-echange")));
   if (e.chiffrement) enfants.push(morceau("bs-mono", e.chiffrement, t("securite-chiffrement")));
-  if (e.integrite) enfants.push(morceau("bs-mono", e.integrite, t("securite-integrite")));
+  if (e.integrite) enfants.push(morceau("bs-mono bs-mac", e.integrite, t("securite-integrite")));
   if (e.authentification) enfants.push(morceau("bs-auth", t(`securite-auth-${e.authentification}`)));
   enfants.push(boutonDeplier(barre));
   barre.classList.toggle("deplie", depliee);

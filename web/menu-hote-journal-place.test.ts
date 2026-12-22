@@ -18,6 +18,6 @@ describe("menus contextuels : chaque entrée vit dans le menu qui la traite", ()
   });
 
   it("le menu d'un bureau ne propose que ce que rdp.ts sait faire", () => {
-    expect(actions("rdp-context").sort()).toEqual(["connect", "delete", "edit", "forget", "move"]);
+    expect(actions("rdp-context").sort()).toEqual(["connect", "delete", "edit", "forget", "move", "pin"]);
   });
 });

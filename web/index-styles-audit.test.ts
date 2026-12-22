@@ -122,7 +122,7 @@ function contraste(a: string, b: string): number {
 
 describe("encre sur fond rouge plein", () => {
   it("les_boutons_et_croix_destructifs_ecrivent_en_err_ink_sur_err", () => {
-    for (const sel of [".btn-danger", ".ctx-item.danger:hover", ".tab .close:hover", ".tb-close:hover"]) {
+    for (const sel of [".btn-danger", ".ctx-item.danger:is(:hover, :focus-visible)", ".tab .close:hover", ".tb-close:hover"]) {
       const corps = regle(sel);
       expect(corps, sel).toMatch(/background\s*:\s*var\(--err\)/);
       expect(corps, sel).toMatch(/(?:^|[;\s])color\s*:\s*var\(--err-ink\)/);

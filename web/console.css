@@ -1,0 +1,254 @@
+/* Habillage « Console » : l'esprit d'un terminal Linux.
+   Chasse fixe, panneaux encadrés dont le titre coupe la bordure, couleurs du
+   terminal GNOME (palette Tango), barre de touches en bas. Il ne change que
+   l'apparence : la structure est commune aux deux habillages, et `data-look`
+   sur <html> choisit. */
+
+:root[data-look="console"] {
+  --bg: #14171a;
+  --bg-soft: #1a1d21;
+  --panel: #22262c;
+  --card: #1a1d21;
+  --card-hover: #272c33;
+  --border: #454c55;
+  --border-soft: #343a42;
+  --text: #e6e8e3;
+  --text-dim: #a9afa6;
+  --text-faint: #979e94;
+  --accent: #8ae234;
+  --accent-soft: #8ae234;
+  --accent-sur-teinte: #a5ec60;
+  --accent-hover: #a5ec60;
+  --accent-ink: #10200a;
+  --accent-glow: rgb(138 226 52 / 18%);
+  --accent-line: rgb(138 226 52 / 55%);
+  --accent-tint: rgb(138 226 52 / 12%);
+  --ok: #8ae234;
+  --warn: #fce94f;
+  --err: #ff8078;
+  --err-text: #ff9d96;
+  --ok-text: #a5ec60;
+  --err-ink: #1c0503;
+  --term-bg: #14171a;
+  --scroll-thumb: #454c55;
+  --scroll-thumb-hover: #5b636d;
+  --lien: #82b4ee;
+
+  /* Vidéo inverse de la ligne courante, comme dans tmux ou mc. */
+  --inverse: #e6e8e3;
+  --inverse-encre: #14171a;
+  --choix: #2b4059;
+  --visee: var(--inverse);
+  --visee-encre: var(--inverse-encre);
+  --touches: #0a9a9c;
+  --touches-encre: #071214;
+  --sftp-w: 350px;
+  --sans: var(--mono);
+  --titre: var(--mono);
+  --r-sm: 2px;
+  --r-md: 2px;
+  --r-lg: 2px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-look="console"]:not([data-theme="dark"]) {
+    --bg: #fdfdfb;
+    --bg-soft: #f1f2ee;
+    --panel: #fff;
+    --card: #fdfdfb;
+    --card-hover: #e6e8e2;
+    --border: #a3a99e;
+    --border-soft: #cdd1c8;
+    --text: #1d2023;
+    --text-dim: #51574f;
+    --text-faint: #5b6158;
+    --accent: #3a6b0a;
+    --accent-soft: #3a6b0a;
+    --accent-sur-teinte: #315c08;
+    --accent-hover: #315c08;
+    --accent-ink: #fff;
+    --accent-glow: rgb(58 107 10 / 16%);
+    --accent-line: rgb(58 107 10 / 50%);
+    --accent-tint: rgb(58 107 10 / 10%);
+    --ok: #3a6b0a;
+    --warn: #7a5600;
+    --err: #b3261e;
+    --err-text: #9d211a;
+    --ok-text: #315c08;
+    --err-ink: #fff;
+    --term-bg: #fdfdfb;
+    --scroll-thumb: #b9beb4;
+    --scroll-thumb-hover: #9aa095;
+    --lien: #1f5591;
+    --inverse: #1d2023;
+    --inverse-encre: #fdfdfb;
+    --choix: #cfe0f3;
+    --touches: #0b7476;
+    --touches-encre: #fff;
+  }
+}
+
+:root[data-look="console"][data-theme="light"] {
+  --bg: #fdfdfb;
+  --bg-soft: #f1f2ee;
+  --panel: #fff;
+  --card: #fdfdfb;
+  --card-hover: #e6e8e2;
+  --border: #a3a99e;
+  --border-soft: #cdd1c8;
+  --text: #1d2023;
+  --text-dim: #51574f;
+  --text-faint: #5b6158;
+  --accent: #3a6b0a;
+  --accent-soft: #3a6b0a;
+  --accent-sur-teinte: #315c08;
+  --accent-hover: #315c08;
+  --accent-ink: #fff;
+  --accent-glow: rgb(58 107 10 / 16%);
+  --accent-line: rgb(58 107 10 / 50%);
+  --accent-tint: rgb(58 107 10 / 10%);
+  --ok: #3a6b0a;
+  --warn: #7a5600;
+  --err: #b3261e;
+  --err-text: #9d211a;
+  --ok-text: #315c08;
+  --err-ink: #fff;
+  --term-bg: #fdfdfb;
+  --scroll-thumb: #b9beb4;
+  --scroll-thumb-hover: #9aa095;
+  --lien: #1f5591;
+  --inverse: #1d2023;
+  --inverse-encre: #fdfdfb;
+  --choix: #cfe0f3;
+  --touches: #0b7476;
+  --touches-encre: #fff;
+}
+
+[data-look="console"] body { font-size: 13px; }
+
+[data-look="console"] :is(button, input, select, textarea, kbd) { font-family: var(--mono); }
+
+/* --- Panneaux : le titre coupe la bordure --- */
+[data-look="console"] .cote { gap: 17px; padding-top: 13px; }
+[data-look="console"] .panneau { border: 1px solid var(--border); padding: 11px 3px 4px; }
+
+[data-look="console"] .panneau h2 {
+  position: absolute; top: -10px; left: 9px; height: 18px; padding: 0 6px;
+  font-size: 13px; font-weight: 700; color: var(--text); background: var(--bg-soft);
+}
+[data-look="console"] .panneau-action { top: -11px; right: 7px; height: 20px; background: var(--bg-soft); font-size: 13px; }
+[data-look="console"] .panneau-action:hover { background: var(--bg-soft); color: var(--accent); }
+
+/* --- Ligne courante en vidéo inverse --- */
+[data-look="console"] .tab.active { background: var(--inverse); color: var(--inverse-encre); }
+[data-look="console"] .tab.active :is(.mot, .close) { color: var(--inverse-encre); }
+[data-look="console"] .tab .state { width: 10px; height: 10px; border-radius: 2px; box-shadow: none; background: var(--teinte); }
+[data-look="console"] .tab .state.connecting { background: var(--warn); }
+[data-look="console"] .tab.dead .label { font-style: normal; }
+[data-look="console"] .tab:not(.active) .mot { color: var(--text-dim); }
+
+/* --- Dossiers en arborescence --- */
+[data-look="console"] .folder-row { height: 28px; padding: 0 8px 0 11px; margin-left: 0; gap: 8px; border-radius: 2px; }
+[data-look="console"] .folder-row :is(.chev, .fic) { display: none; }
+[data-look="console"] .folder-row .branche { display: inline; flex: none; white-space: pre; color: var(--teinte); }
+[data-look="console"] .folder-row .fname { font-weight: 400; color: var(--text); }
+[data-look="console"] .folder-row .fname::after { content: "/"; }
+
+[data-look="console"] .host.picked { background: var(--choix); border-color: transparent; }
+
+/* --- Recherche : une invite de commande --- */
+[data-look="console"] .hotes-recherche { background: var(--bg); }
+[data-look="console"] .hotes-recherche:focus-within { border-color: var(--text-dim); box-shadow: none; }
+[data-look="console"] .hotes-recherche .invite { display: inline; font-size: 14px; color: var(--text); white-space: pre; }
+[data-look="console"] .invite b { color: var(--accent); }
+[data-look="console"] .invite i { font-style: normal; font-weight: 700; color: var(--lien); }
+[data-look="console"] .hotes-recherche input { caret-color: var(--text); font-size: 14px; }
+
+/* Le bloc du terminal, tant que rien n'est écrit. */
+[data-look="console"] .hotes-recherche:has(input:placeholder-shown) .curseur { display: block; width: 10px; height: 20px; background: var(--text); }
+[data-look="console"] .hotes-recherche input:placeholder-shown { caret-color: transparent; }
+[data-look="console"] .hotes-table tbody tr[aria-selected="true"] { background: var(--choix); }
+[data-look="console"] .hotes-table tbody tr:focus-visible { outline-width: 1px; }
+[data-look="console"] .hotes-genres .tag-pill { height: 30px; padding: 0 12px; font-size: 13px; color: var(--text); background: none; border-color: var(--border); }
+[data-look="console"] .hotes-entete h1 { font-size: 19px; font-weight: 700; }
+[data-look="console"] :is(.tabbar, .hotes-genres) .tabbar-btn { border-color: transparent; background: none; }
+[data-look="console"] :is(.tabbar, .hotes-genres) .tabbar-btn:hover { color: var(--text); background: var(--card-hover); }
+[data-look="console"] .sur-hotes :is(#hotes-btn, .folder-row)[aria-current="true"] { background: var(--choix); }
+
+/* --- Barre de touches, comme htop --- */
+[data-look="console"] .bas { border-top: 0; background: var(--touches); }
+[data-look="console"] .touche { gap: 0; padding: 0; font-size: 13px; }
+[data-look="console"] .touche kbd { height: 26px; min-width: 0; display: flex; align-items: center; padding: 0 5px 0 9px; border: 0; font-size: 13px; color: var(--text); background: var(--bg); }
+[data-look="console"] .touche span { height: 26px; display: flex; align-items: center; padding: 0 9px; color: var(--touches-encre); background: var(--touches); }
+[data-look="console"] .touche:hover { background: none; }
+[data-look="console"] .touche:hover span { background: color-mix(in srgb, var(--touches) 78%, #fff); }
+[data-look="console"] .bas .barre-securite { background: var(--touches); }
+[data-look="console"] .bas .barre-securite :is(.bs-cle, .bs-mono, .bs-auth, .bs-etat, .bs-detail, .bs-deplier) { color: var(--touches-encre); }
+
+/* Sur une ligne, l'utile du moment : l'empreinte tant que la clé n'est pas
+   connue, puisque c'est elle qu'on compare ; les algorithmes ensuite. */
+[data-look="console"] .bas .barre-securite.cle-connue:not(.deplie) :is(.bs-empreinte, .bs-mac) { display: none; }
+[data-look="console"] .bas .barre-securite:not(.cle-connue, .deplie) .bs-mono:not(.bs-empreinte) { display: none; }
+[data-look="console"] .bas .barre-securite.cle-connue:not(.deplie) .bs-cle { display: none; }
+[data-look="console"] .bas .barre-securite:not(.deplie) { height: 26px; justify-content: flex-end; }
+[data-look="console"] .bas .barre-securite .bs-auth { margin-left: 0; }
+[data-look="console"] .bas .barre-securite.premier-contact { background: var(--warn); }
+[data-look="console"] .bas .barre-securite.premier-contact :is(.bs-cle, .bs-mono, .bs-auth, .bs-deplier) { color: #14171a; }
+[data-look="console"] .bas .barre-securite.non-chiffre { background: var(--err); }
+[data-look="console"] .bas .barre-securite.non-chiffre :is(.bs-cle, .bs-detail) { color: var(--err-ink); }
+[data-look="console"] .barre-securite .bs-deplier { border-color: currentcolor; background: none; }
+
+/* --- Barre du haut et cadres --- */
+[data-look="console"] .tabbar { border-bottom: 0; }
+[data-look="console"] .sidebar { border-right: 0; }
+[data-look="console"] .terminal-zone { border: 1px solid var(--border); border-bottom: 0; }
+
+/* --- Fichiers distants, comme ls -l --color --- */
+
+/* Fermé, le panneau n'a aucune largeur : des marges en rogneraient l'écran. */
+[data-look="console"] .sftp-panel.open { padding: 12px 10px 8px; }
+[data-look="console"] .sftp-head { position: relative; z-index: 1; margin-bottom: -15px; padding: 0 8px; border: 0; }
+[data-look="console"] .sftp-head :is(.sftp-path, .sftp-ib) { background: var(--bg-soft); }
+[data-look="console"] .sftp-path { height: 24px; padding: 0 6px; border-color: transparent; font-size: 13px; font-weight: 700; color: var(--text); }
+[data-look="console"] .sftp-list { padding: 18px 4px 6px; border: 1px solid var(--border); }
+[data-look="console"] .sftp-entry { grid-template-columns: auto 5ch 7ch 1fr; gap: 9px; padding: 4px 8px; font-size: 13px; border-radius: 2px; }
+[data-look="console"] .sftp-entry :is(.ic, .sz) { display: none; }
+[data-look="console"] .sftp-entry :is(.dr, .tl, .da) { display: block; order: -1; font-size: 11.5px; color: var(--text-dim); }
+[data-look="console"] .sftp-entry .tl { text-align: right; }
+[data-look="console"] .sftp-entry.up { grid-template-columns: 1fr; }
+[data-look="console"] .sftp-entry.dir .nm { color: var(--lien); font-weight: 700; }
+[data-look="console"] .sftp-entry.dir:not(.up) .nm::after { content: "/"; }
+[data-look="console"] .sftp-entry.exe .nm { color: var(--accent); font-weight: 700; }
+[data-look="console"] .sftp-entry.exe .nm::after { content: "*"; }
+[data-look="console"] .sftp-foot { border: 0; padding: 8px 0; }
+[data-look="console"] .sftp-transferts { margin: 0; padding: 4px; border: 1px solid var(--border); }
+[data-look="console"] .sftp-transfert { background: none; }
+
+[data-look="console"] .sftp-transfert .barre {
+  height: 14px; border-radius: 0;
+  background: repeating-linear-gradient(90deg, var(--border) 0 1px, transparent 1px 3px);
+}
+
+/* --- Fenêtres, menus et notifications : un cadre, pas d'ombre portée --- */
+[data-look="console"] :is(.modal, .palette, .ctx-menu, .toast) { border: 1px solid var(--border); box-shadow: 0 0 0 1px var(--bg); }
+[data-look="console"] .toast { border-left-width: 4px; }
+[data-look="console"] :is(.modal-backdrop, .palette-backdrop) { background: rgb(0 0 0 / 55%); backdrop-filter: none; }
+[data-look="console"] .modal h2 { font-weight: 700; }
+[data-look="console"] .ctx-menu { padding: 3px; }
+[data-look="console"] .ctx-item { padding: 5px 10px; }
+[data-look="console"] .ctx-sep { margin: 3px 0; background: var(--border); }
+[data-look="console"] .btn-primary { box-shadow: none; }
+[data-look="console"] .btn-ghost { color: var(--text); }
+
+/* La chasse fixe est plus large : les rangées de boutons gardent une ligne. */
+[data-look="console"] .modal { width: min(480px, calc(100vw - 32px)); }
+[data-look="console"] .modal-wide { width: min(600px, calc(100vw - 32px)); }
+[data-look="console"] #journal-modal .modal-wide { width: min(740px, calc(100vw - 32px)); }
+[data-look="console"] .modal.jdoc { width: min(700px, calc(100vw - 32px)); }
+
+/* Dans une fenêtre, une section est un panneau : le titre coupe la bordure. */
+[data-look="console"] .param-section { border-color: var(--border); }
+[data-look="console"] .param-section legend { font-size: 13px; font-weight: 700; color: var(--text); }
+[data-look="console"] .auth-switch .radio:has(input:checked) { background: var(--visee); color: var(--visee-encre); box-shadow: none; }
+[data-look="console"] .auth-switch .radio:has(input:checked) code { color: var(--visee-encre); }
+[data-look="console"] :is(.auth-switch, .auth-switch .radio, .modal code, input[type="checkbox"]) { border-radius: 2px; }

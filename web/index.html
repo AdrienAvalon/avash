@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-look="console">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -74,6 +74,13 @@
       --accent-glow: rgb(74,222,159,.22);
       --accent-line: rgb(74,222,159,.5);
       --accent-tint: rgb(74,222,159,.1);
+      --dossier-1: #ff968e;
+      --dossier-2: #bcaaff;
+      --dossier-3: #d8c08c;
+      --dossier-4: #8fc0e8;
+      --dossier-5: #7fd1b9;
+      --dossier-6: #e6a3d0;
+      --dossier-encre: #14171a;
       --ok: #4ad295; --warn: #e8b765; --err: #ef6b73;
 
       /* Texte des messages de modale (erreur/succès) : distinct de --err/--ok
@@ -93,6 +100,7 @@
       --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
       --titre: "Avash Titre", system-ui, -apple-system, "Segoe UI", sans-serif;
       --r-sm: 6px; --r-md: 9px; --r-lg: 14px;
+      --visee: var(--accent); --visee-encre: var(--accent-ink);
       --shadow-soft: 0 1px 2px rgb(0,0,0,.35), 0 6px 18px rgb(0,0,0,.22);
       --shadow-pop: 0 18px 50px rgb(0,0,0,.55), 0 0 0 1px rgb(255,255,255,.03) inset;
       --t-fast: .12s; --t-base: .16s;
@@ -123,6 +131,13 @@
          active, badge tunnel d'un hôte, statuts SFTP, boutons de tunnel…).
          Assombris ici pour l'AA (4,5:1) sur les fonds clairs ; ils restent
          lisibles comme voyants, bordures et fonds. */
+      --dossier-1: #b3261e;
+      --dossier-2: #6b4fc4;
+      --dossier-3: #7a5a10;
+      --dossier-4: #1f5f96;
+      --dossier-5: #0d6b56;
+      --dossier-6: #96397c;
+      --dossier-encre: #fff;
       --ok: #146b40; --warn: #8a5d0f; --err: #c1303f;
 
       /* Sur fond clair, les teintes pâles sombres deviennent illisibles :
@@ -149,6 +164,13 @@
          active, badge tunnel d'un hôte, statuts SFTP, boutons de tunnel…).
          Assombris ici pour l'AA (4,5:1) sur les fonds clairs ; ils restent
          lisibles comme voyants, bordures et fonds. */
+      --dossier-1: #b3261e;
+      --dossier-2: #6b4fc4;
+      --dossier-3: #7a5a10;
+      --dossier-4: #1f5f96;
+      --dossier-5: #0d6b56;
+      --dossier-6: #96397c;
+      --dossier-encre: #fff;
       --ok: #146b40; --warn: #8a5d0f; --err: #c1303f;
 
       /* Sur fond clair, les teintes pâles sombres deviennent illisibles :
@@ -194,7 +216,7 @@
     /* Barres de défilement fines partout (WebKit). */
     ::-webkit-scrollbar { width: 9px; height: 9px; }
     ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+    ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: var(--r-sm); border: 2px solid transparent; background-clip: padding-box; }
     ::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); background-clip: padding-box; border: 2px solid transparent; }
 
     /* Champs nombre sans molette native : elle ne va avec rien. */
@@ -207,7 +229,7 @@
     kbd {
       display: inline-block; min-width: 18px; text-align: center;
       background: var(--card); border: 1px solid var(--border); border-bottom-width: 2px;
-      border-radius: 5px; padding: 0 5px; font-family: var(--sans); font-size: 10.5px;
+      border-radius: var(--r-sm); padding: 0 5px; font-family: var(--sans); font-size: 11px;
       line-height: 17px; color: var(--text-dim);
     }
 
@@ -222,17 +244,6 @@
     .rh-se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: nwse-resize; }
     .rh-sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
 
-    .titlebar {
-      height: 34px; flex: none; display: flex; align-items: center;
-      background: var(--bg-soft); border-bottom: 1px solid var(--border-soft);
-      user-select: none; -webkit-user-select: none;
-    }
-
-    .tb-title {
-      flex: 1; display: flex; align-items: center; gap: 8px; padding-left: 12px;
-      font-size: 12.5px; font-weight: 600; color: var(--text-dim); letter-spacing: .2px;
-    }
-    .tb-mascot { width: 16px; height: 16px; vertical-align: middle; }
     .tb-controls { display: flex; height: 100%; }
 
     .tb-btn {
@@ -243,7 +254,8 @@
     .tb-btn .ic-svg { width: 15px; height: 15px; }
     .tb-btn:hover { background: var(--card-hover); color: var(--text); }
     .tb-close:hover { background: var(--err); color: var(--err-ink); }
-    .app { display: flex; height: calc(100vh - 34px); }
+    .app { display: flex; flex: 1; min-height: 0; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
     /* ===== Barre latérale ===== */
     .sidebar {
@@ -270,69 +282,95 @@
     /* Pas de transition pendant un glissement (évite la latence). */
     body.resizing .sidebar, body.resizing .sftp-panel { transition: none !important; }
 
-    .brand {
-      padding: 14px 16px 12px; display: flex; align-items: center; gap: 10px;
-      font-family: var(--titre); font-weight: 600; font-size: 17px; letter-spacing: -.1px;
-    }
+    .brand { height: 46px; flex: none; display: flex; align-items: center; gap: 9px; padding: 0 10px 0 16px; }
+    .tb-mascot { width: 20px; height: 20px; flex: none; }
+    .brand-nom { flex: 1; font-family: var(--titre); font-size: 14px; font-weight: 600; }
 
-    .brand .ver {
-      /* <button> pour être atteignable au clavier : font/border remettent
-         l'apparence de la pastille par-dessus le style bouton natif. font:inherit d'abord, puis font-size/weight le
-         redéfinissent (le raccourci écraserait sinon la taille voulue). */
-      margin-right: auto; font: inherit; font-size: 10px; font-weight: 600; letter-spacing: .4px;
-      color: var(--accent-sur-teinte); background: var(--accent-tint);
-      padding: 2px 7px; border: none; border-radius: 20px; cursor: pointer;
+    .palette-btn {
+      display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; font-size: 12px;
+      color: var(--text-dim); background: var(--panel); border: 1px solid transparent; border-radius: var(--r-md);
     }
-    .brand .ver:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+    .palette-btn svg { width: 14px; height: 14px; }
+    .palette-btn:hover { color: var(--text); border-color: var(--border); }
+
+    /* Colonne de gauche : trois panneaux, le titre et son action en tête. Seules
+       les listes défilent : les sessions restent en vue. */
+    .cote { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 4px 8px 8px; }
+    .panneau { position: relative; flex: none; }
+    .panneau-dossiers { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    #epingles { max-height: 22vh; overflow-y: auto; }
+    .panneau h2 { padding: 0 11px; height: 26px; display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+    .panneau h2 .compte:empty { display: none; }
+    .panneau h2 .compte { font-weight: 400; color: var(--text-faint); }
+
+    .panneau-action {
+      position: absolute; top: 1px; right: 4px; height: 24px; padding: 0 6px; font-size: 12px;
+      color: var(--text-dim); background: none; border: 0; border-radius: var(--r-sm);
+    }
+    .panneau-action:hover { color: var(--text); background: var(--card-hover); }
+
+    .ligne-cote {
+      width: 100%; height: 28px; display: flex; align-items: center; gap: 10px; padding: 0 11px;
+      font-size: 13px; text-align: left; background: none; border: 0; border-radius: var(--r-sm);
+    }
+    .ligne-cote:hover { background: var(--card-hover); }
+    .libelle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* La couleur du dossier de premier niveau. */
+    .teinte-0 { --teinte: var(--text-faint); }
+    .teinte-1 { --teinte: var(--dossier-1); }
+    .teinte-2 { --teinte: var(--dossier-2); }
+    .teinte-3 { --teinte: var(--dossier-3); }
+    .teinte-4 { --teinte: var(--dossier-4); }
+    .teinte-5 { --teinte: var(--dossier-5); }
+    .teinte-6 { --teinte: var(--dossier-6); }
+    #hotes-btn .compte { margin-left: auto; font-size: 12px; color: var(--text-dim); }
+    #hotes-btn .ic-svg { width: 14px; height: 14px; color: var(--text-dim); }
+    .sur-hotes :is(#hotes-btn, .folder-row)[aria-current="true"] { background: var(--accent-tint); color: var(--text); }
+    .marque { display: inline-block; width: 9px; height: 9px; flex: none; border-radius: 2px; background: var(--teinte); }
+    .hotes-table .marque { margin-right: 9px; }
+    .folder-row .branche { display: none; }
+    .folder-row .fmal { margin-left: auto; font-size: 12px; color: var(--err-text); }
+    .folder-row .fmal + .fcount { margin-left: 8px; }
+
+    .side-actions { flex: none; display: flex; margin: 0 8px; padding: 6px 0 2px; border-top: 1px solid var(--border-soft); }
+
+    .dock-btn {
+      flex: auto; height: 44px; padding: 0 2px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      font-size: 11px; color: var(--text-dim); background: none; border: 0; border-radius: var(--r-sm);
+    }
+    .dock-btn:hover { color: var(--text); background: var(--card-hover); }
+
+    .ver {
+      font: inherit; font-size: 11px; color: var(--text-dim); background: none; border: none; padding: 4px 6px; border-radius: var(--r-sm); cursor: pointer;
+    }
 
     /* Le numéro de version vérifie les mises à jour : souligné au survol
        comme au focus clavier pour le dire ; l'anneau de focus reste celui
        de :focus-visible. */
-    .brand .ver:hover, .brand .ver:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+    .ver:hover, .ver:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
 
     .theme-toggle {
-      width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent;
+      width: 28px; height: 28px; border-radius: var(--r-md); border: 1px solid transparent;
       background: transparent; color: var(--text-dim); display: grid; place-items: center;
       transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
     }
     .theme-toggle:hover { background: var(--card-hover); color: var(--text); border-color: var(--border-soft); }
     .theme-toggle .ic-svg { width: 16px; height: 16px; }
-    .search-wrap { padding: 2px 12px 8px; position: relative; }
-
-    .search-wrap svg {
-      position: absolute; left: 22px; top: 11px; width: 14px; height: 14px;
-      color: var(--text-faint); pointer-events: none;
-    }
-    .search-wrap kbd { position: absolute; right: 21px; top: 9px; pointer-events: none; }
-
-    .search {
-      width: 100%; padding: 8px 46px 8px 32px; height: 34px;
-      background: var(--card); border: 1px solid var(--border-soft);
-      border-radius: var(--r-md); outline: none;
-      transition: border-color var(--t-base), box-shadow var(--t-base);
-    }
-    .search::placeholder { color: var(--text-faint); }
-    .search:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-glow); }
-
-    .section-title {
-      padding: 8px 20px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .9px;
-      text-transform: uppercase; color: var(--text-faint);
-      display: flex; justify-content: space-between;
-    }
     .tag-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 12px 8px; }
 
     /* <button> pour être atteignables au clavier : la police et l'alignement
        ne s'héritent pas d'un bouton. 24 px de haut au moins (WCAG 2.5.8). */
     .tag-pill {
-      font: inherit; font-size: 10.5px; line-height: 1.5; padding: 3px 9px; min-height: 24px;
-      border-radius: 20px; cursor: pointer;
+      font: inherit; font-size: 11px; line-height: 1.5; padding: 3px 9px; min-height: 24px;
+      border-radius: var(--r-lg); cursor: pointer;
       background: var(--card); border: 1px solid var(--border-soft); color: var(--text-dim);
       transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
     }
     .tag-pill:hover { color: var(--text); border-color: var(--accent-line); }
     .tag-pill.on { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-soft); }
     .tag-pill.clear { color: var(--text-faint); }
-    .host-list { flex: 1; overflow-y: auto; padding: 2px 8px 8px; }
+    .host-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 2px 0 4px; }
 
     .host {
       position: relative; padding: 7px 10px; border-radius: var(--r-md);
@@ -348,9 +386,9 @@
     .host.picked { background: var(--card-hover); border-color: var(--accent-line); }
 
     .host .avatar {
-      position: relative; flex: none; width: 30px; height: 30px; border-radius: 8px;
+      position: relative; flex: none; width: 30px; height: 30px; border-radius: var(--r-md);
       display: grid; place-items: center; font-family: var(--mono); font-weight: 700;
-      font-size: 11.5px; letter-spacing: .3px; color: var(--text);
+      font-size: 12px; letter-spacing: .3px; color: var(--text);
       background: color-mix(in srgb, var(--hue, var(--accent)) 22%, var(--card));
       border: 1px solid color-mix(in srgb, var(--hue, var(--accent)) 35%, transparent);
     }
@@ -367,7 +405,7 @@
     .st-right { display: inline-flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; }
 
     .mini-btn {
-      font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 12px; cursor: pointer;
+      font-size: 12px; min-height: 26px; padding: 0 9px; border-radius: var(--r-sm); cursor: pointer;
       background: var(--card); border: 1px solid var(--border-soft); color: var(--text-dim);
       transition: color var(--t-fast), border-color var(--t-fast);
     }
@@ -391,7 +429,7 @@
     .host { padding: 4px 8px; gap: 7px; margin-left: calc(var(--depth, 0) * 13px); }
 
     .host .avatar {
-      width: 16px; height: 16px; border-radius: 4px; background: transparent; border: none;
+      width: 16px; height: 16px; border-radius: var(--r-sm); background: transparent; border: none;
     }
     .host .avatar .logo { font-size: 13px; }
 
@@ -410,15 +448,15 @@
       display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
       padding: 4px 8px; border-radius: var(--r-md); margin: 1px 0;
       margin-left: calc(var(--depth, 0) * 13px);
-      color: var(--text-dim); font-size: 12.5px; border: 1px solid transparent;
+      color: var(--text-dim); font-size: 13px; border: 1px solid transparent;
       transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
     }
     .folder-row:hover { background: var(--card-hover); color: var(--text); }
-    .folder-row .chev { width: 12px; flex: none; text-align: center; font-size: 10px; color: var(--text-faint); }
+    .folder-row .chev { width: 12px; flex: none; text-align: center; font-size: 11px; color: var(--text-faint); }
     .folder-row .fic { display: inline-flex; color: var(--accent-soft); }
     .folder-row .fic .ic-svg { width: 15px; height: 15px; }
     .folder-row .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .folder-row .fcount { font-size: 10px; color: var(--text-faint); }
+    .folder-row .fcount { font-size: 11px; color: var(--text-faint); }
     .folder-row.drop-hover { background: var(--accent-tint); border-color: var(--accent-line); color: var(--text); }
     .host.dragging { opacity: .45; }
     .move-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; margin: 6px 0 10px; }
@@ -448,34 +486,34 @@
     /* min-width : sans plancher, les badges (flex:none) réduiraient l'alias à
        quelques caractères. L'adresse cède la place la première ; elle reste
        dans l'infobulle. */
-    .host .alias { flex: 0 1 auto; min-width: 7ch; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .host .alias { flex: 0 1 auto; min-width: 7ch; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
     /* L'adresse se cale à droite, en colonne. Le port a sa propre boîte :
        c'est l'utilisateur et l'hôte qui se tronquent, jamais le port. */
-    .host .meta { margin-left: auto; display: flex; font-size: 10.5px; color: var(--text-faint); font-family: var(--mono); white-space: nowrap; min-width: 0; }
+    .host .meta { flex: 1 1 0; overflow: hidden; justify-content: flex-end; display: flex; font-size: 11px; color: var(--text-faint); font-family: var(--mono); white-space: nowrap; min-width: 0; }
     .host .meta-cible { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .host .meta-port { flex: none; }
 
     .host .jumptag {
-      flex: none; font-size: 10px; color: var(--accent-soft);
+      flex: none; font-size: 11px; color: var(--accent-soft);
       font-family: var(--mono); border: 1px solid var(--accent-soft);
 
       /* Pas d'atténuation : une opacité réduite ferait tomber le badge sous
          l'AA en thème clair. */
-      border-radius: 6px; padding: 0 5px;
+      border-radius: var(--r-sm); padding: 0 5px;
     }
 
     .host .tun {
-      flex: none; font-size: 10.5px; font-family: var(--mono); font-weight: 600;
+      flex: none; font-size: 11px; font-family: var(--mono); font-weight: 600;
       color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent);
-      padding: 1px 6px; border-radius: 6px;
+      padding: 1px 6px; border-radius: var(--r-sm);
     }
     .host:focus-visible, .folder-row:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
 
     .rdp-closed-diag {
       margin: 6px 0 0; padding: 8px 10px; max-height: 8em; user-select: text;
       overflow: auto; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
-      font-family: var(--mono); font-size: 10.5px; color: var(--text-dim);
+      font-family: var(--mono); font-size: 11px; color: var(--text-dim);
       background: var(--card); border: 1px solid var(--border-soft); border-radius: var(--r-md);
     }
     .host-empty { padding: 14px 12px; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
@@ -484,18 +522,12 @@
 
     /* Configuration illisible : dit pourquoi la liste est vide ou incomplète. */
     .host-empty.host-erreur { color: var(--err-text); }
-    .host-empty code { background: var(--card); padding: 1px 5px; border-radius: 4px; }
+    .host-empty code { background: var(--card); padding: 1px 5px; border-radius: var(--r-sm); }
 
     /* Une action nommée (la connexion directe), les quatre autres en icônes
        sur une ligne. Le libellé des quatre reste dans le bouton, masqué à
        l'œil seulement : il en demeure le nom accessible, et une bulle le
        montre au survol et au focus (voir plus bas). */
-    .side-actions {
-      padding: 8px 10px 6px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 4px; border-top: 1px solid var(--border-soft);
-    }
-    .side-actions #manual-btn { grid-column: 1 / -1; }
-    .side-actions .manual-btn:not(#manual-btn) { justify-content: center; padding: 6px 0; }
 
     /* Annonces aux lecteurs d'écran : présentes, invisibles. */
     #annonces {
@@ -503,45 +535,8 @@
       clip-path: inset(50%); white-space: nowrap;
     }
 
-    .side-actions .manual-btn:not(#manual-btn) > span:not(.ic) {
-      position: absolute; width: 1px; height: 1px; overflow: hidden;
-      clip-path: inset(50%); white-space: nowrap;
-    }
-
-    /* L'infobulle native tarde et ne vient pas au clavier : le libellé déjà
-       présent dans le bouton s'affiche en bulle au survol et au focus. */
-    .side-actions .manual-btn:not(#manual-btn) { position: relative; }
-
-    .side-actions .manual-btn:not(#manual-btn):hover > span:not(.ic),
-    .side-actions .manual-btn:not(#manual-btn):focus-visible > span:not(.ic) {
-      width: auto; height: auto; overflow: visible; clip-path: none; z-index: 5;
-      bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
-      padding: 4px 8px; border-radius: 6px; font-size: 11.5px; color: var(--text);
-      background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow-pop);
-      pointer-events: none;
-    }
-    .side-actions #keys-btn:is(:hover, :focus-visible) > span:not(.ic) { left: 0; transform: none; }
-    .side-actions #import-btn:is(:hover, :focus-visible) > span:not(.ic) { left: auto; right: 0; transform: none; }
-
-    .manual-btn {
-      display: flex; align-items: center; gap: 10px; width: 100%;
-      padding: 7px 10px; border-radius: var(--r-md); text-align: left;
-      background: transparent; border: 1px solid transparent; color: var(--text-dim);
-      transition: background var(--t-fast), color var(--t-fast);
-    }
-
-    .manual-btn .ic {
-      width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center;
-      background: var(--card); border: 1px solid var(--border-soft); color: var(--text-dim);
-      transition: color var(--t-fast), border-color var(--t-fast);
-    }
-    .manual-btn:hover { background: var(--card-hover); color: var(--text); }
-    .manual-btn:hover .ic { color: var(--accent-soft); border-color: var(--accent-line); }
-
-    .footer {
-      padding: 8px 16px 10px; font-size: 11px; color: var(--text-faint);
-      display: flex; justify-content: space-between;
-    }
+    .footer { flex: none; height: 28px; padding: 0 10px 4px; display: flex; align-items: center; justify-content: space-between; }
+    .footer .theme-toggle { width: 24px; height: 24px; }
 
     /* ===== Zone principale ===== */
     .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -549,46 +544,44 @@
     .tabbar {
       display: flex; align-items: stretch; gap: 6px;
       background: var(--bg-soft); border-bottom: 1px solid var(--border-soft);
-      padding: 0 8px; height: 40px; min-height: 40px;
+      padding: 0 0 0 8px; height: 46px; min-height: 46px;
     }
 
-    .tabs {
-      flex: 1; min-width: 0; display: flex; align-items: stretch; gap: 2px;
-      overflow-x: auto; scrollbar-width: none;
-    }
+    .tabs { display: flex; flex-direction: column; gap: 1px; max-height: 32vh; overflow-y: auto; }
+    .tabs > * { flex-shrink: 0; }
 
     .tabbar-btn {
       flex: none; align-self: center; display: flex; align-items: center; gap: 7px;
-      height: 28px; padding: 0 11px 0 9px; border-radius: 8px;
+      height: 28px; padding: 0 11px 0 9px; border-radius: var(--r-md);
       background: transparent; border: 1px solid var(--border-soft); color: var(--text-dim);
-      font-size: 12.5px; transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+      font-size: 13px; transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
     }
     .tabbar-btn svg { width: 15px; height: 15px; }
     .tabbar-btn:hover:not(:disabled) { background: var(--card-hover); color: var(--text); }
     .tabbar-btn:disabled { opacity: .4; }
     .tabbar-btn.active { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-soft); }
+    .chemin { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0 8px; overflow: hidden; white-space: nowrap; font-size: 13px; }
+    .chemin .maillon { overflow: hidden; text-overflow: ellipsis; }
+    .chemin .fort { font-weight: 700; }
+    .chemin .fleche { color: var(--text-faint); }
+    .chemin .connu { color: var(--ok); }
+    .chemin .a-verifier { color: var(--warn); }
+    .chemin .dossier { flex: none; padding: 1px 8px; font-size: 12px; font-weight: 700; color: var(--dossier-encre); background: var(--teinte); border-radius: var(--r-sm); }
     .tabbar-btn.tb-icon { padding: 0 8px; }
     .tabbar-btn.tb-icon svg { width: 16px; height: 16px; }
-    .tabs::-webkit-scrollbar { display: none; }
-    .tabs .no-session { align-self: center; padding-left: 8px; font-size: 12px; color: var(--text-faint); }
+    .tabs .no-session { padding: 5px 11px; font-size: 12px; color: var(--text-faint); }
     .sftp-entry.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 0 0 0 1px var(--accent-line); }
 
+    /* Les sessions sont une liste : une ligne chacune, la courante marquée. */
     .tab {
-      position: relative; padding: 0 10px 0 12px; font-size: 12.5px;
-      color: var(--text-dim); cursor: pointer; white-space: nowrap;
-      display: flex; align-items: center; gap: 8px; max-width: 220px;
-      border-bottom: 2px solid transparent; margin-bottom: -1px;
-      transition: color var(--t-fast), background var(--t-fast);
+      position: relative; display: flex; align-items: center; gap: 9px; height: 28px; padding: 0 6px 0 11px;
+      font-size: 13px; color: var(--text); cursor: pointer; white-space: nowrap; border-radius: var(--r-sm);
     }
-
-    .tab::before {
-      content: ""; position: absolute; inset: 6px 0; border-radius: var(--r-sm);
-      background: transparent; z-index: -1; transition: background var(--t-fast);
-    }
-    .tab:hover { color: var(--text); }
-    .tab:hover::before { background: var(--card-hover); }
-    .tab.active { color: var(--text); border-bottom-color: var(--accent); }
-    .tab .label { overflow: hidden; text-overflow: ellipsis; }
+    .tab:hover { background: var(--card-hover); }
+    .tab.active { background: var(--accent-tint); font-weight: 600; }
+    .tab .mot { flex: none; font-size: 12px; font-weight: 400; color: var(--text-dim); }
+    .tab .mot:empty { display: none; }
+    .tab .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .tab .state { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-faint); }
     .tab .state.connecting { background: var(--warn); animation: pulse 1.1s ease-in-out infinite; }
     .tab .state.live { background: var(--ok); box-shadow: 0 0 6px rgb(74,210,149,.6); }
@@ -601,7 +594,7 @@
     /* Session en sécurité RDP standard (RC4, serveur non authentifié) : la
        marque reste sur l'onglet tant que la session vit. */
     .tab .rdp-securite-faible {
-      flex: none; padding: 2px 4px; border: 1px solid var(--err); border-radius: 4px;
+      flex: none; padding: 2px 4px; border: 1px solid var(--err); border-radius: var(--r-sm);
       font: 700 9px/1 ui-monospace, "Cascadia Code", monospace; letter-spacing: .04em; color: var(--err);
     }
     .tab.rec .label::before { content: "●"; color: var(--err); margin-right: 5px; font-size: 9px; vertical-align: 1px; animation: pulse 1.4s ease-in-out infinite; }
@@ -613,7 +606,7 @@
        l'activer. */
     .tab .close {
       opacity: .35; font-size: 12px; line-height: 1; width: 24px; height: 24px; margin-right: -6px;
-      border-radius: 5px; display: inline-flex; align-items: center; justify-content: center;
+      border-radius: var(--r-sm); display: inline-flex; align-items: center; justify-content: center;
       transition: opacity var(--t-fast), background var(--t-fast), color var(--t-fast);
     }
     .tab:hover .close, .tab.active .close { opacity: .55; }
@@ -632,10 +625,19 @@
          d'algorithmes se tronquent (leur texte complet reste en infobulle).
          `flex: none` : la barre ne cède pas sa hauteur à la zone du terminal. */
       flex: none; display: flex; align-items: center; gap: 18px;
-      padding: 0 14px; height: 28px; font-size: 11.5px; white-space: nowrap; overflow: hidden;
+      padding: 0 14px; height: 28px; font-size: 12px; white-space: nowrap; overflow: hidden;
       background: var(--bg-soft); border-top: 1px solid var(--border-soft); color: var(--text-dim);
     }
     .barre-securite[hidden] { display: none; }
+
+    /* La barre du bas : les touches, puis ce que la session a négocié. */
+    .bas { flex: none; display: flex; flex-wrap: wrap; align-items: stretch; background: var(--bg-soft); border-top: 1px solid var(--border-soft); }
+    .bas .barre-securite { flex: 1 1 420px; min-width: 0; border-top: 0; }
+    .touches { display: flex; flex-wrap: wrap; }
+    .touches:empty { display: none; }
+    .touche { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; font-size: 12px; color: var(--text-dim); background: none; border: 0; }
+    .touche:hover { color: var(--text); background: var(--card-hover); }
+    .hotes-recherche :is(.invite, .curseur) { display: none; }
 
     .barre-securite .bs-cle {
       flex: none; display: inline-flex; align-items: center; gap: 6px;
@@ -682,14 +684,15 @@
       content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
       background: var(--accent); z-index: 2; pointer-events: none;
     }
-    .xterm-container { display: block; border-radius: 6px; }
+    .xterm-container { display: block; border-radius: var(--r-sm); }
     .rdp-container { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
 
-    body.rdp-full .titlebar,
-    body.rdp-full .sidebar,
+        body.rdp-full .sidebar,
     body.rdp-full .tabbar,
     body.rdp-full .side-resize { display: none !important; }
-    body.rdp-full .app { height: 100vh; }
+
+    body.rdp-full .touches,
+    body.rdp-full .bas:has(#barre-securite[hidden]) { display: none; }
     .rdp-container canvas { width: 100%; height: 100%; object-fit: contain; outline: none; }
 
     /* .rdp-connexion : incrustation pendant la connexion ou une reprise, au
@@ -698,7 +701,7 @@
     .rdp-connexion { position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; background: rgb(0, 0, 0, .55); }
 
     .rdp-connexion .rdp-closed-box {
-      background: var(--bg-soft); border: 1px solid var(--border-soft); border-radius: 12px;
+      background: var(--bg-soft); border: 1px solid var(--border-soft); border-radius: var(--r-lg);
       padding: 22px 26px; text-align: center; box-shadow: 0 8px 30px rgb(0, 0, 0, .4);
     }
     .rdp-connexion .rdp-closed-box p { margin: 0 0 14px; color: var(--text); font-size: 14px; }
@@ -743,7 +746,7 @@
     .rdp-hud { position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
       z-index: 5; pointer-events: auto; cursor: pointer; user-select: none;
       font: 11px/1.35 ui-monospace, "Cascadia Code", monospace;
-      padding: 3px 10px; border-radius: 0 0 8px 8px; color: #e4e8f0; letter-spacing: .02em;
+      padding: 3px 10px; border-radius: 0 0 var(--r-md) var(--r-md); color: #e4e8f0; letter-spacing: .02em;
       background: rgb(16, 18, 24, .88);
       box-shadow: 0 2px 8px rgb(0,0,0,.35); transition: opacity .2s; }
     .rdp-hud:empty { display: none; }
@@ -809,7 +812,7 @@
     .carte-principale { border-color: var(--accent-line); }
     .carte-principale .carte-icone { background: var(--accent); color: var(--accent-ink); }
     .carte-texte { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    .carte-texte strong { font-size: 13.5px; font-weight: 600; }
+    .carte-texte strong { font-size: 14px; font-weight: 600; }
     .carte-texte small { font-size: 12px; color: var(--text-dim); }
 
     /* --- Écran des hôtes : il prend la place de l'accueil dès qu'un hôte
@@ -818,7 +821,12 @@
     .avec-hotes .accueil { width: 100%; height: 100%; box-sizing: border-box; padding: 16px 20px 0; gap: 12px; animation: none; }
     .avec-hotes .accueil-tete, .avec-hotes .empty-actions, .avec-hotes .accueil-raccourcis { display: none; }
     .avec-hotes .ecran-hotes { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; color: var(--text); }
-    .hotes-entete { display: flex; align-items: center; gap: 8px; }
+
+    /* Dans la barre du haut : le titre du tableau, ou le chemin de la session. */
+    .hotes-entete { display: none; flex: 1; min-width: 0; align-items: center; gap: 8px; padding-left: 8px; }
+    .sur-hotes .hotes-entete { display: flex; }
+    .sur-hotes :is(.chemin, #sftp-toggle, .barre-securite) { display: none; }
+    #sftp-toggle:disabled { display: none; }
     .hotes-entete h1 { margin: 0; font-family: var(--titre); font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .hotes-espace { flex: 1; }
 
@@ -828,13 +836,14 @@
     }
     .hotes-recherche:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
     .hotes-recherche input { flex: 1; min-width: 0; height: 42px; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 14px; }
+    .hotes-recherche input::placeholder { color: var(--text-dim); opacity: 1; }
     .hotes-recherche span { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
-    .hotes-genres { display: flex; flex-wrap: wrap; gap: 6px; }
+    .hotes-genres { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .hotes-genres [aria-pressed="true"] { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-sur-teinte); }
     .hotes-defile { flex: 1; min-height: 0; overflow-y: auto; }
     .hotes-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
 
-    .hotes-table thead th {
+    .hotes-table thead :is(th, td) {
       position: sticky; top: 0; z-index: 1; padding: 0 10px; height: 32px; text-align: left;
       background: var(--bg); box-shadow: inset 0 -1px var(--border); font-size: 12px; font-weight: 600; color: var(--text-dim);
     }
@@ -842,12 +851,21 @@
     .hotes-table thead button:hover { color: var(--text); }
     .hotes-table [aria-sort="ascending"] button::after { content: " ↑"; }
     .hotes-table [aria-sort="descending"] button::after { content: " ↓"; }
-    .col-nom { width: 24%; }
-    .col-adresse { width: 28%; }
-    .col-dossier { width: 18%; }
-    .col-proto { width: 7%; }
-    .col-vu { width: 13%; }
-    .col-etat { width: 10%; }
+    .col-choix { width: 38px; }
+    .col-nom { width: 18%; }
+    .col-adresse { width: 25%; }
+    .col-dossier { width: 20%; }
+    .col-proto { width: 8%; }
+    .col-vu { width: 17%; }
+    .col-etat { width: 12%; }
+    .col-menu { width: 40px; }
+
+    /* La case dit ce qu'aria-selected dit déjà ; elle s'offre à la souris. */
+    .hotes-table .case { display: inline-block; vertical-align: -3px; width: 15px; height: 15px; border: 1px solid var(--border); border-radius: 3px; background: var(--card); }
+    .hotes-table [aria-selected="true"] .case { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); }
+    .hotes-table tbody .col-menu { padding: 0; text-align: center; }
+    .hotes-table .plus { color: var(--text-dim); letter-spacing: 1px; cursor: pointer; }
+    .hotes-table .plus:hover { color: var(--text); }
 
     /* Une ligne hors de l'écran ne se met pas en page : des milliers d'hôtes
        défilent sans à-coup. */
@@ -855,7 +873,7 @@
     .hotes-table tbody th, .hotes-table tbody td { height: 30px; padding: 0 10px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .hotes-table tbody th { font-weight: 600; }
     .hotes-table .attenue { color: var(--text-dim); }
-    .hotes-table .etat, .hotes-table .col-etat { text-align: right; color: var(--text-dim); }
+    .hotes-table .etat, .hotes-table thead .col-etat { text-align: right; color: var(--text-dim); }
     .hotes-table .injoignable { color: var(--err-text); }
     .hotes-table tbody tr:hover { background: var(--card-hover); }
     .hotes-table tbody tr[aria-selected="true"] { background: var(--accent-tint); }
@@ -865,8 +883,7 @@
     .hotes-vide p { margin: 0 0 14px; }
 
     .accueil-raccourcis h2 {
-      margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .08em;
-      text-transform: uppercase; color: var(--text-faint);
+      margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--text-dim);
     }
 
     /* Proposition de rouvrir les onglets de la dernière fois.
@@ -930,8 +947,8 @@
     .toast {
       pointer-events: auto; cursor: pointer;
       background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--accent);
-      border-radius: 8px; padding: 10px 14px; box-shadow: 0 8px 30px rgb(0,0,0,.4);
-      font-size: 13.5px; line-height: 1.45; color: var(--text);
+      border-radius: var(--r-md); padding: 10px 14px; box-shadow: 0 8px 30px rgb(0,0,0,.4);
+      font-size: 14px; line-height: 1.45; color: var(--text);
       animation: pop .16s var(--ease); overflow-wrap: anywhere;
     }
     .toast.erreur  { border-left-color: var(--err); }
@@ -948,7 +965,7 @@
     }
 
     .btn-mini {
-      flex: 1; padding: 6px 0; border-radius: 7px; border: 1px solid var(--border-soft);
+      flex: 1; min-height: 28px; padding: 0 9px; border-radius: var(--r-sm); border: 1px solid var(--border-soft);
       background: var(--card); font-size: 12px; color: var(--text);
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       transition: border-color var(--t-fast), background var(--t-fast);
@@ -958,7 +975,7 @@
 
     .tbtn {
       border: 1px solid var(--border-soft); background: transparent; color: var(--text-dim);
-      border-radius: 7px; padding: 5px 9px; font-size: 12px;
+      border-radius: var(--r-sm); min-height: 26px; padding: 0 9px; font-size: 12px;
       transition: border-color var(--t-fast), color var(--t-fast), background var(--t-fast);
     }
     .tbtn:hover { color: var(--text); border-color: var(--border); background: var(--card-hover); }
@@ -976,7 +993,7 @@
     .palette-backdrop.open { display: flex; }
 
     .palette {
-      width: min(580px, 90vw); background: var(--panel); border: 1px solid var(--border);
+      width: min(700px, 90vw); background: var(--panel); border: 1px solid var(--border);
       border-radius: var(--r-lg); box-shadow: var(--shadow-pop); overflow: hidden;
       animation: pop .14s var(--ease);
     }
@@ -985,17 +1002,19 @@
 
     .palette input {
       width: 100%; padding: 15px 18px; background: transparent; border: none; outline: none;
-      font-size: 15px; border-bottom: 1px solid var(--border-soft);
+      font-size: 14px; border-bottom: 1px solid var(--border-soft);
     }
     .palette input::placeholder { color: var(--text-faint); }
     .palette .results { max-height: 340px; overflow-y: auto; padding: 6px; }
 
     .palette .item {
       padding: 9px 12px; border-radius: var(--r-md); cursor: pointer;
-      display: flex; align-items: center; gap: 10px; font-size: 13.5px;
+      display: flex; align-items: center; gap: 10px; font-size: 14px;
     }
-    .palette .item:hover, .palette .item.hl { background: var(--accent-tint); }
-    .palette .item .sub { margin-left: auto; font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
+    .palette .item:hover, .palette .item.hl { background: var(--visee); color: var(--visee-encre); }
+    .palette :is(.item:hover, .item.hl) :is(.sub, .pico) { color: inherit; }
+    .palette .item .name { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .palette .item .sub { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
     .palette .empty { padding: 18px; text-align: center; color: var(--text-dim); font-size: 13px; }
 
     /* ===== Modales ===== */
@@ -1054,7 +1073,7 @@
     .modal label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-dim); }
 
     .modal input:not([type="checkbox"], [type="radio"]), .modal select {
-      background: var(--bg); border: 1px solid var(--border-soft); border-radius: 8px;
+      background: var(--bg); border: 1px solid var(--border-soft); border-radius: var(--r-md);
       padding: 8px 11px; height: 36px; color: var(--text); font-size: 13px;
       transition: border-color var(--t-base), box-shadow var(--t-base);
     }
@@ -1081,7 +1100,7 @@
 
     /* --bg et non --card : en clair, --card est le fond même de la boîte, et
        le retrait du code passait pour une espace avant la ponctuation. */
-    .modal code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+    .modal code { background: var(--bg); padding: 1px 5px; border-radius: var(--r-sm); font-size: 12px; }
 
     /* Interrupteur segmenté : les radios deviennent des pastilles. */
     .auth-switch {
@@ -1095,8 +1114,8 @@
 
     .auth-switch .radio {
       flex: 1; flex-direction: row; align-items: center; justify-content: center; gap: 6px;
-      padding: 6px 8px; border-radius: 7px; cursor: pointer; color: var(--text-dim);
-      font-size: 12.5px; transition: background var(--t-fast), color var(--t-fast);
+      padding: 6px 8px; border-radius: var(--r-sm); cursor: pointer; color: var(--text-dim);
+      font-size: 13px; transition: background var(--t-fast), color var(--t-fast);
     }
     .auth-switch .radio input { position: absolute; opacity: 0; width: 0; height: 0; }
 
@@ -1112,8 +1131,8 @@
 
     /* Fenêtre des paramètres : une section par domaine. */
 
-    .param-section { border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 14px 12px; margin: 0 0 12px; display: flex; flex-direction: column; gap: 10px; }
-    .param-section legend { padding: 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: var(--text-faint); }
+    .param-section { border: 1px solid var(--border-soft); border-radius: var(--r-md); padding: 10px 14px 12px; margin: 0 0 12px; display: flex; flex-direction: column; gap: 10px; }
+    .param-section legend { padding: 0 6px; font-size: 12px; font-weight: 600; color: var(--text-dim); }
     .param-section input[type="number"] { width: 90px; }
     .jsess-ligne { display: flex; justify-content: space-between; gap: 12px; margin: 0; font-size: 13px; color: var(--text-dim); }
     .jsess-ligne > span:last-child { color: var(--text); text-align: right; }
@@ -1142,10 +1161,10 @@
     .jdoc-session-etat.tronquee { color: var(--warn); }
     .jdoc-session-etat.alteree { color: var(--err); }
     .modal .check.jdoc-retrait { margin-left: 24px; }
-    .jdoc-etat { margin: 0; min-height: 1.2em; font-size: 12.5px; color: var(--text-dim); }
+    .jdoc-etat { margin: 0; min-height: 1.2em; font-size: 13px; color: var(--text-dim); }
     .jdoc-etat[aria-busy="true"] { color: var(--accent-soft); }
     .jdoc-relecture { margin: 0; padding: 0; list-style: none; max-height: 52vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
-    .jdoc-element { border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .jdoc-element { border: 1px solid var(--border-soft); border-radius: var(--r-md); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
     .jdoc-element.retire { opacity: .5; }
     .jdoc-element.retire pre, .jdoc-element.retire .jdoc-element-repere, .jdoc-element.retire .jdoc-element-cwd { text-decoration: line-through; }
     .jdoc-element-cwd { margin: 0; font-family: var(--mono); font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
@@ -1153,7 +1172,7 @@
     .jdoc-element-tete { overflow-wrap: anywhere; }
     .jdoc-element-retirer { margin-left: auto; color: var(--text-faint); }
     .jdoc-element-repere { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-    .jdoc-element pre { margin: 0; padding: 6px 8px; background: var(--bg); border-radius: 6px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
+    .jdoc-element pre { margin: 0; padding: 6px 8px; background: var(--bg); border-radius: var(--r-sm); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
     .modal .check input { width: 15px; height: 15px; margin: 0; }
     .field-hint { font-size: 11px; color: var(--text-faint); }
 
@@ -1162,8 +1181,8 @@
     .champ-et-bouton > input { flex: 1; min-width: 0; }
 
     .modal textarea {
-      background: var(--bg); border: 1px solid var(--border-soft); border-radius: 8px;
-      padding: 9px 11px; color: var(--text); font-family: var(--mono); font-size: 12.5px;
+      background: var(--bg); border: 1px solid var(--border-soft); border-radius: var(--r-md);
+      padding: 9px 11px; color: var(--text); font-family: var(--mono); font-size: 13px;
       resize: vertical; min-height: 64px; transition: border-color var(--t-base), box-shadow var(--t-base);
     }
     .modal textarea:focus { outline: none; border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-glow); }
@@ -1174,38 +1193,38 @@
     .snippet-row {
       display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center;
       padding: 9px 12px; border-radius: var(--r-md); background: var(--card);
-      border: 1px solid var(--border-soft); font-size: 12.5px;
+      border: 1px solid var(--border-soft); font-size: 13px;
     }
     .snippet-row .smain { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
     .snippet-row .sname { font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 7px; }
-    .snippet-row .svar { font-size: 10px; font-weight: 600; color: var(--accent-soft); background: var(--accent-tint); padding: 1px 6px; border-radius: 5px; }
+    .snippet-row .svar { font-size: 11px; font-weight: 600; color: var(--accent-soft); background: var(--accent-tint); padding: 1px 6px; border-radius: var(--r-sm); }
     .snippet-row .scmd { font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .snippet-row .sacts { display: flex; gap: 4px; }
 
     .send-preview {
-      margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg);
+      margin: 0; padding: 10px 12px; border-radius: var(--r-md); background: var(--bg);
       border: 1px solid var(--border-soft); font-family: var(--mono); font-size: 12px;
       color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow-y: auto;
     }
-    .send-section { font-size: 11px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; color: var(--text-faint); margin-bottom: 6px; }
+    .send-section { font-size: 12px; font-weight: 600; color: var(--text-dim); margin-bottom: 6px; }
     #send-vars { display: flex; flex-direction: column; gap: 8px; }
     #send-vars:empty { display: none; }
     .send-targets { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; }
 
     .send-targets label {
-      flex-direction: row; align-items: center; gap: 9px; padding: 6px 9px; border-radius: 7px;
-      background: var(--card); border: 1px solid var(--border-soft); color: var(--text); cursor: pointer; font-size: 12.5px;
+      flex-direction: row; align-items: center; gap: 9px; padding: 6px 9px; border-radius: var(--r-sm);
+      background: var(--card); border: 1px solid var(--border-soft); color: var(--text); cursor: pointer; font-size: 13px;
     }
     .send-targets label:has(input:checked) { border-color: var(--accent-line); background: var(--accent-tint); }
     .send-targets input { margin: 0; }
 
     .modal-error {
-      margin: 0; padding: 8px 10px; border-radius: 7px; font-size: 12px; white-space: pre-wrap; line-height: 1.45;
+      margin: 0; padding: 8px 10px; border-radius: var(--r-sm); font-size: 12px; white-space: pre-wrap; line-height: 1.45;
       background: color-mix(in srgb, var(--err) 12%, transparent); border: 1px solid color-mix(in srgb, var(--err) 40%, transparent); color: var(--err-text);
     }
 
     .modal-ok {
-      margin: 0; padding: 8px 10px; border-radius: 7px; font-size: 12px;
+      margin: 0; padding: 8px 10px; border-radius: var(--r-sm); font-size: 12px;
       background: color-mix(in srgb, var(--ok) 12%, transparent); border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); color: var(--ok-text);
     }
 
@@ -1226,16 +1245,16 @@
     /* Listes dans les modales (clés, tunnels) */
     .key-list, .tunnel-list { display: flex; flex-direction: column; gap: 6px; }
     .import-list { display: flex; flex-direction: column; gap: 6px; max-height: 42vh; overflow: auto; }
-    .import-row { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+    .import-row { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card); }
     .import-row.doublon { opacity: .7; }
     .import-row .import-alias { font-weight: 600; }
     .import-row .import-alias input { width: 14em; font: inherit; padding: 2px 6px; }
     .import-row .import-detail { grid-column: 2; font-size: 12px; color: var(--text-dim); }
-    .import-row .import-source { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--accent-soft); margin-left: 8px; }
+    .import-row .import-source { font-size: 12px; color: var(--accent-soft); margin-left: 8px; }
     .import-row .import-remarque { grid-column: 2; font-size: 12px; color: var(--warn, #e8b765); }
     .modal-actions-spacer { flex: 1; }
     .enregistrements-liste { display: flex; flex-direction: column; gap: 6px; max-height: 42vh; overflow: auto; }
-    .enregistrement-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+    .enregistrement-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card); }
     .enregistrement-row .nom { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
     .enregistrement-row .meta { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
 
@@ -1244,7 +1263,7 @@
     .journal-etat-ligne { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; font-size: 13px; color: var(--text-dim); }
     .journal-filtre { width: 100%; margin-bottom: 8px; }
     .journal-liste { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow: auto; }
-    .journal-row { display: flex; flex-direction: column; gap: 4px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+    .journal-row { display: flex; flex-direction: column; gap: 4px; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card); }
     .journal-tete { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-dim); }
     .journal-tete .code.echec { color: var(--err); }
     .journal-row .cwd { font-size: 11px; color: var(--text-dim); overflow-wrap: anywhere; }
@@ -1292,7 +1311,7 @@
     .tunnel-row {
       display: grid; grid-template-columns: 8px 1fr auto; gap: 10px; align-items: center;
       padding: 9px 12px; border-radius: var(--r-md); background: var(--card);
-      border: 1px solid var(--border-soft); font-size: 12.5px;
+      border: 1px solid var(--border-soft); font-size: 13px;
     }
     .tunnel-row.alive { border-color: color-mix(in srgb, var(--ok) 35%, var(--border-soft)); }
     .tunnel-row.dead { border-color: color-mix(in srgb, var(--err) 45%, var(--border-soft)); }
@@ -1303,7 +1322,7 @@
     .tunnel-row .ttitle { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
     .tunnel-row .tflag {
-      font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+      font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: var(--r-sm);
       background: var(--accent-tint); color: var(--accent-soft); flex-shrink: 0;
     }
     .tunnel-row .tdesc, .tunnel-row .tstats { font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1333,7 +1352,7 @@
     .sftp-head { padding: 8px; display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border-soft); }
 
     .sftp-ib {
-      flex: none; width: 28px; height: 28px; border-radius: 7px; border: 1px solid transparent;
+      flex: none; width: 28px; height: 28px; border-radius: var(--r-sm); border: 1px solid transparent;
       background: transparent; color: var(--text-dim); font-size: 14px;
       transition: background var(--t-fast), color var(--t-fast);
     }
@@ -1348,23 +1367,24 @@
     #ask-form, #edit-form, #rdp-edit-form, #move-form { display: contents; }
 
     .sftp-path {
-      flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 7px;
+      flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: var(--r-sm);
       background: var(--card); border: 1px solid var(--border-soft); outline: none;
-      font-family: var(--mono); font-size: 11.5px; color: var(--text-dim);
+      font-family: var(--mono); font-size: 12px; color: var(--text-dim);
       transition: border-color var(--t-base), color var(--t-base);
     }
     .sftp-path:focus { border-color: var(--accent-line); color: var(--text); }
     .sftp-list { flex: 1; overflow-y: auto; padding: 6px; }
 
     .sftp-entry {
-      padding: 6px 8px; border-radius: 7px; cursor: pointer; font-size: 12.5px;
+      padding: 6px 8px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px;
       display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: center;
       white-space: nowrap; overflow: hidden;
     }
     .sftp-entry:hover, .sftp-entry.hl { background: var(--accent-tint); }
+    .sftp-entry :is(.dr, .tl, .da) { display: none; }
     .sftp-entry .ic { font-size: 13px; text-align: center; }
     .sftp-entry .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .sftp-entry .sz { font-size: 10.5px; color: var(--text-faint); font-family: var(--mono); text-align: right; }
+    .sftp-entry .sz { font-size: 11px; color: var(--text-faint); font-family: var(--mono); text-align: right; }
     .sftp-entry.dir .nm { color: var(--accent-soft); font-weight: 600; }
     .sftp-entry.up .nm { color: var(--text-dim); font-weight: 400; }
     .sftp-foot { padding: 8px 10px; border-top: 1px solid var(--border-soft); display: flex; gap: 8px; }
@@ -1375,7 +1395,7 @@
 
     .sftp-transfert {
       display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center;
-      padding: 6px 8px; border-radius: 8px; background: var(--card); font-size: 12px;
+      padding: 6px 8px; border-radius: var(--r-md); background: var(--card); font-size: 12px;
     }
 
     .sftp-transfert .nm { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -1392,7 +1412,7 @@
 
 
     .sftp-status {
-      padding: 6px 12px 8px; font-size: 10.5px; color: var(--text-dim); font-family: var(--mono);
+      padding: 6px 12px 8px; font-size: 11px; color: var(--text-dim); font-family: var(--mono);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .sftp-status.err { color: var(--err); white-space: normal; }
@@ -1400,7 +1420,7 @@
 
     .sftp-drop {
       position: absolute; inset: 8px; z-index: 5; display: none; flex-direction: column;
-      align-items: center; justify-content: center; gap: 6px; border-radius: 12px;
+      align-items: center; justify-content: center; gap: 6px; border-radius: var(--r-lg);
       border: 2px dashed var(--accent-line); background: rgb(12,15,20,.82);
 
       /* Le voile est toujours sombre (les deux thèmes), l'encre doit donc rester
@@ -1417,9 +1437,9 @@
       background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-md); padding: 5px 6px; box-shadow: var(--shadow-soft);
     }
     .term-search.open { display: flex; }
-    .term-search input { background: var(--bg); border: 1px solid var(--border-soft); border-radius: 6px; padding: 5px 9px; font-size: 12.5px; width: 190px; outline: none; }
+    .term-search input { background: var(--bg); border: 1px solid var(--border-soft); border-radius: var(--r-sm); padding: 5px 9px; font-size: 13px; width: 190px; outline: none; }
     .term-search input:focus { border-color: var(--accent-line); }
-    .term-search button { background: transparent; border: none; color: var(--text-dim); font-size: 13px; width: 24px; height: 24px; border-radius: 6px; transition: background var(--t-fast), color var(--t-fast); }
+    .term-search button { background: transparent; border: none; color: var(--text-dim); font-size: 13px; width: 24px; height: 24px; border-radius: var(--r-sm); transition: background var(--t-fast), color var(--t-fast); }
     .term-search button:hover { background: var(--card-hover); color: var(--text); }
 
     /* ===== Menu contextuel ===== */
@@ -1428,19 +1448,19 @@
       border-radius: var(--r-md); padding: 5px; min-width: 200px; box-shadow: var(--shadow-pop); animation: pop .1s var(--ease);
     }
     .ctx-menu.open { display: block; }
-    .ctx-item { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; color: var(--text); }
-    .ctx-item:hover { background: var(--accent); color: var(--accent-ink); }
+    .ctx-item { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 7px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px; color: var(--text); }
+    .ctx-item:hover, .ctx-item:focus-visible { background: var(--visee); color: var(--visee-encre); outline: none; }
 
-    /* Au survol, le fond passe à --accent et le libellé à --accent-ink : le
-       raccourci doit suivre la même encre. --accent-ink plein tient l'AA dans
-       les deux thèmes ; une encre codée en dur ou translucide tomberait sous
-       4,5:1 en clair. */
-    .ctx-item:hover .ctx-key { color: var(--accent-ink); }
+    /* Le raccourci suit l'encre de la ligne visée : une encre codée en dur ou
+       translucide tomberait sous 4,5:1 en clair. */
+    .ctx-item:is(:hover, :focus-visible) .ctx-key { color: var(--visee-encre); }
     .ctx-item.disabled { opacity: .4; pointer-events: none; }
     .ctx-key { font-size: 11px; color: var(--text-faint); font-family: var(--mono); }
     .ctx-sep { height: 1px; background: var(--border-soft); margin: 4px 6px; }
-    .ctx-item.danger { color: var(--err); }
-    .ctx-item.danger:hover { background: var(--err); color: var(--err-ink); }
+    .ctx-item.danger { color: var(--err-text); }
+
+    .ctx-item.danger:is(:hover, :focus-visible) { background: var(--err); color: var(--err-ink); }
+    .ctx-item.danger:is(:hover, :focus-visible) .ctx-key { color: var(--err-ink); }
     </style>
 </head>
 <body>
@@ -1458,60 +1478,77 @@
   <!-- Notifications (voir notify() dans main.ts) -->
   <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
   <div class="resize-handles" id="resize-handles"></div>
-  <div class="titlebar" data-tauri-drag-region>
-    <div class="tb-title" data-tauri-drag-region><svg class="tb-mascot"><use href="#avash-mark"/></svg><span id="tb-name">Avash</span></div>
-    <div class="tb-controls">
-      <button class="tb-btn" id="win-min" title="Réduire" data-i18n-title="reduire" type="button" aria-label="Réduire" data-i18n-aria="reduire"></button>
-      <button class="tb-btn" id="win-max" title="Agrandir" data-i18n-title="agrandir" type="button" aria-label="Agrandir" data-i18n-aria="agrandir"></button>
-      <button class="tb-btn tb-close" id="win-close" title="Fermer" data-i18n-title="fermer" type="button" aria-label="Fermer" data-i18n-aria="fermer"></button>
-    </div>
-  </div>
   <div class="app">
     <aside class="sidebar">
-      <div class="brand">
-        <!-- Ni logo ni nom ici : la barre de titre, juste au-dessus, les porte
-             déjà. -->
-        <button type="button" class="ver" id="app-version" title="Vérifier les mises à jour" data-i18n-title="verifier-les-mises-a-jour">…</button>
-        <button id="parametres-btn" class="theme-toggle" type="button" data-icon="reglages" title="Paramètres" data-i18n-title="parametres" aria-label="Paramètres" data-i18n-aria="parametres"></button>
-        <button id="theme-toggle" class="theme-toggle" type="button" title="Thème" data-i18n-title="theme" aria-label="Thème" data-i18n-aria="theme"></button>
+      <div class="brand" data-tauri-drag-region>
+        <svg class="tb-mascot" aria-hidden="true"><use href="#avash-mark"/></svg><span class="brand-nom" data-tauri-drag-region>Avash</span>
+        <!-- Lu par les lecteurs d'écran : l'onglet actif, que l'œil lit ailleurs. -->
+        <span class="sr" id="tb-name">Avash</span>
+        <button type="button" class="palette-btn" id="palette-btn" title="Chercher un hôte ou une action" data-i18n-title="palette-ouvrir" aria-label="Chercher un hôte ou une action, Ctrl K" data-i18n-aria="palette-ouvrir-aria">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span data-i18n="ctrl-k">Ctrl K</span>
+        </button>
       </div>
-      <div class="search-wrap">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="search" class="search" placeholder="Filtrer les hôtes…" data-i18n-placeholder="filtrer-les-hotes" aria-label="Filtrer les hôtes…" data-i18n-aria="filtrer-les-hotes" autocomplete="off" />
-        <kbd data-i18n="ctrl-k">Ctrl K</kbd>
-      </div>
-      <div class="section-title"><span data-i18n="hotes">Hôtes</span><span class="st-right"><button id="new-host-btn" class="mini-btn" type="button" title="Nouvel hôte" data-i18n-title="nouvel-hote" aria-label="Nouvel hôte" data-i18n-aria="nouvel-hote" data-i18n="plus-hote">+ hôte</button><button id="new-folder-btn" class="mini-btn" type="button" title="Nouveau dossier" data-i18n-title="nouveau-dossier-2" aria-label="Nouveau dossier" data-i18n-aria="nouveau-dossier-2" data-i18n="dossier">+ dossier</button><span id="host-count">—</span></span></div>
-      <div class="tag-bar" id="tag-bar" hidden></div>
+      <div class="cote">
+        <section class="panneau" aria-labelledby="titre-sessions">
+          <h2 id="titre-sessions"><span data-i18n="sessions">Sessions</span> <span class="compte" id="sessions-compte"></span></h2>
+          <button id="manual-btn" class="panneau-action" type="button" title="Connexion directe : SSH, RDP, VNC ou port série" data-i18n-title="connexion-directe-titre" data-i18n="session-nouvelle">+ nouvelle</button>
+          <div class="tabs" id="tabs" role="tablist" aria-label="Sessions" data-i18n-aria="sessions"><span class="no-session" data-i18n="aucune-session">Aucune session</span></div>
+        </section>
+        <section class="panneau" id="panneau-epingles" aria-labelledby="titre-epingles" hidden>
+          <h2 id="titre-epingles" data-i18n="epingles">Épinglés</h2>
+          <div id="epingles"></div>
+        </section>
+        <section class="panneau panneau-dossiers" aria-labelledby="titre-dossiers">
+          <h2 id="titre-dossiers" data-i18n="dossiers">Dossiers</h2>
+          <button id="new-folder-btn" class="panneau-action" type="button" title="Nouveau dossier" data-i18n-title="nouveau-dossier-2" data-i18n="dossier">+ dossier</button>
+          <button class="ligne-cote" id="hotes-btn" type="button" title="Tous les hôtes" data-i18n-title="hotes-tous"><span class="libelle" data-i18n="dossiers-tous">Tous</span><span class="compte" id="host-count">—</span></button>
+          <div class="tag-bar" id="tag-bar" hidden></div>
       <div class="selection-barre" id="selection-barre" role="group" aria-labelledby="selection-compte" hidden>
         <span id="selection-compte" role="status"></span>
         <button class="mini-btn" id="selection-deplacer" type="button" data-i18n="deplacer-action">Déplacer…</button>
         <button class="mini-btn danger" id="selection-supprimer" type="button" data-i18n="supprimer">Supprimer</button>
         <button class="mini-btn" id="selection-vider" type="button" title="Tout désélectionner (Échap)" data-i18n-title="selection-vider" aria-label="Tout désélectionner (Échap)" data-i18n-aria="selection-vider">✕</button>
       </div>
-      <div id="host-list" class="host-list"></div>
-      <div class="side-actions">
-        <button id="manual-btn" class="manual-btn" type="button" data-icon="plus" data-i18n="connexion-directe">Connexion directe</button>
-        <button id="keys-btn" class="manual-btn" type="button" data-icon="key" data-i18n="mes-cles-ssh">Mes clés SSH</button>
-        <button id="tunnels-btn" class="manual-btn" type="button" data-icon="tunnel" data-i18n="tunnels">Tunnels</button>
-        <button id="snippets-btn" class="manual-btn" type="button" data-icon="zap" data-i18n="snippets">Snippets</button>
-        <button id="import-btn" class="manual-btn" type="button" data-icon="download" data-i18n="importer-des-sessions">Importer des hôtes</button>
+          <div id="host-list" class="host-list"></div>
+        </section>
       </div>
-      <div class="footer"><span data-i18n="ssh-config">~/.ssh/config</span></div>
+      <div class="side-actions">
+        <button id="keys-btn" class="dock-btn" type="button" data-icon="key" data-i18n="dock-cles">Clés</button>
+        <button id="tunnels-btn" class="dock-btn" type="button" data-icon="tunnel" data-i18n="tunnels">Tunnels</button>
+        <button id="snippets-btn" class="dock-btn" type="button" data-icon="zap" data-i18n="snippets">Snippets</button>
+        <button id="import-btn" class="dock-btn" type="button" data-icon="download" data-i18n="dock-import">Import</button>
+        <button id="parametres-btn" class="dock-btn" type="button" data-icon="reglages" data-i18n="dock-reglages">Réglages</button>
+      </div>
+      <div class="footer">
+        <button type="button" class="ver" id="app-version" title="Vérifier les mises à jour" data-i18n-title="verifier-les-mises-a-jour">…</button>
+        <button id="theme-toggle" class="theme-toggle" type="button" title="Thème" data-i18n-title="theme" aria-label="Thème" data-i18n-aria="theme"></button>
+      </div>
       <div class="side-resize" id="side-resize"></div>
     </aside>
 
     <section class="main">
-      <div class="tabbar">
+      <div class="tabbar" data-tauri-drag-region>
         <button class="tabbar-btn tb-icon" id="side-toggle" type="button" title="Réduire/afficher la barre latérale (Ctrl+.)" data-i18n-title="reduire-afficher-la-barre-laterale-ctrl" aria-label="Réduire/afficher la barre latérale (Ctrl+.)" data-i18n-aria="reduire-afficher-la-barre-laterale-ctrl">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
-        <button class="tabbar-btn" id="hotes-btn" type="button" title="Tous les hôtes" data-i18n-title="hotes-tous"><span data-i18n="hotes">Hôtes</span></button>
         <div id="annonces" role="status" aria-live="polite"></div>
-        <div class="tabs" id="tabs" role="tablist" aria-label="Sessions" data-i18n-aria="sessions"><span class="no-session" data-i18n="aucune-session">Aucune session</span></div>
+        <div class="hotes-entete" data-tauri-drag-region>
+          <h1 id="hotes-titre" data-tauri-drag-region data-i18n="hotes-tous">Tous les hôtes</h1>
+          <button class="mini-btn" id="hotes-hors-dossier" type="button" data-i18n="hotes-voir-tous" hidden>Voir tous les hôtes</button>
+          <span class="hotes-espace" data-tauri-drag-region></span>
+          <button class="tabbar-btn" id="hotes-nouveau" type="button"><span class="ic" data-icon="plus"></span><span data-i18n="nouvel-hote">Nouvel hôte</span></button>
+        </div>
+        <div class="chemin" id="chemin" data-tauri-drag-region></div>
         <button class="tabbar-btn" id="sftp-toggle" type="button" title="Fichiers distants (SFTP) : Ctrl+B, ou Ctrl+Maj+B depuis un terminal" data-i18n-title="fichiers-distants-sftp-ctrl-b" disabled aria-label="Fichiers distants (SFTP)" data-i18n-aria="fichiers-distants-sftp">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
           <span data-i18n="fichiers">Fichiers</span>
         </button>
+        <div class="tb-controls">
+          <button class="tb-btn" id="win-min" title="Réduire" data-i18n-title="reduire" type="button" aria-label="Réduire" data-i18n-aria="reduire"></button>
+          <button class="tb-btn" id="win-max" title="Agrandir" data-i18n-title="agrandir" type="button" aria-label="Agrandir" data-i18n-aria="agrandir"></button>
+          <button class="tb-btn tb-close" id="win-close" title="Fermer" data-i18n-title="fermer" type="button" aria-label="Fermer" data-i18n-aria="fermer"></button>
+        </div>
       </div>
       <div class="terminal-zone">
         <div class="terminal-empty" id="terminal-empty">
@@ -1530,15 +1567,9 @@
               <button class="btn-ghost" id="restaurer-non" type="button" data-i18n="restaurer-non">Ignorer</button>
             </div>
             <section class="ecran-hotes" id="ecran-hotes" aria-labelledby="hotes-titre">
-              <div class="hotes-entete">
-                <h1 id="hotes-titre" data-i18n="hotes-tous">Tous les hôtes</h1>
-                <button class="mini-btn" id="hotes-hors-dossier" type="button" data-i18n="hotes-voir-tous" hidden>Voir tous les hôtes</button>
-                <span class="hotes-espace"></span>
-                <button class="btn-ghost" id="hotes-verifier" type="button" data-i18n="hotes-verifier">Vérifier leur état</button>
-                <button class="btn-ghost" id="hotes-nouveau" type="button" data-i18n="nouvel-hote">Nouvel hôte</button>
-              </div>
               <div class="hotes-recherche">
-                <input id="hotes-q" type="text" autocomplete="off" spellcheck="false" placeholder="Chercher un hôte, ou saisir une adresse pour s'y connecter" data-i18n-placeholder="hotes-chercher" aria-label="Chercher un hôte, ou saisir une adresse pour s'y connecter" data-i18n-aria="hotes-chercher" aria-controls="hotes-table" />
+                <span class="invite" aria-hidden="true"><b data-i18n="invite-qui">vous@poste</b>:<i>~</i>$ ssh</span><span class="curseur" aria-hidden="true"></span>
+                <input id="hotes-q" type="text" autocomplete="off" spellcheck="false" placeholder="hôte, dossier ou adresse" data-i18n-placeholder="hotes-invite" aria-label="Chercher un hôte, ou saisir une adresse pour s'y connecter" data-i18n-aria="hotes-chercher" aria-controls="hotes-table" />
                 <span id="hotes-compte" role="status"></span>
               </div>
               <div class="hotes-genres" id="hotes-genres" role="group" aria-label="Filtrer" data-i18n-aria="hotes-filtrer">
@@ -1546,16 +1577,20 @@
                 <button class="tag-pill" type="button" data-genre="ssh" aria-pressed="false">SSH</button>
                 <button class="tag-pill" type="button" data-genre="bureaux" aria-pressed="false" data-i18n="hotes-bureaux">Bureaux</button>
                 <button class="tag-pill" type="button" data-genre="injoignables" aria-pressed="false" data-i18n="hotes-injoignables">Injoignables</button>
+                <span class="hotes-espace"></span>
+                <button class="tabbar-btn" id="hotes-verifier" type="button"><span class="ic" data-icon="pouls"></span><span data-i18n="hotes-verifier">Vérifier leur état</span></button>
               </div>
               <div class="hotes-defile" id="hotes-defile">
                 <table class="hotes-table" id="hotes-table" role="grid" aria-multiselectable="true" aria-labelledby="hotes-titre">
                   <thead><tr role="row">
+                    <td class="col-choix"></td>
                     <th scope="col" role="columnheader" id="hotes-th-nom" class="col-nom" aria-sort="none"><button type="button" data-i18n="nom">Nom</button></th>
                     <th scope="col" role="columnheader" id="hotes-th-adresse" class="col-adresse" aria-sort="none"><button type="button" data-i18n="hotes-adresse">Adresse</button></th>
                     <th scope="col" role="columnheader" id="hotes-th-dossier" class="col-dossier" aria-sort="none"><button type="button" data-i18n="hotes-dossier">Dossier</button></th>
                     <th scope="col" role="columnheader" id="hotes-th-proto" class="col-proto" aria-sort="none"><button type="button" data-i18n="hotes-type">Type</button></th>
                     <th scope="col" role="columnheader" id="hotes-th-vu" class="col-vu" aria-sort="none"><button type="button" data-i18n="hotes-utilise">Utilisé</button></th>
                     <th scope="col" role="columnheader" class="col-etat" data-i18n="hotes-etat">État</th>
+                    <td class="col-menu"></td>
                   </tr></thead>
                   <tbody id="hotes-corps"></tbody>
                 </table>
@@ -1613,7 +1648,7 @@
           <div class="ctx-item" role="menuitem" data-act="record" data-i18n="enregistrer-la-session">Enregistrer la session (asciinema)</div>
           <div class="ctx-item" role="menuitem" data-act="record-stop" data-i18n="arreter-l-enregistrement" hidden>Arrêter l'enregistrement</div>
           <div class="ctx-item" role="menuitem" data-act="export-cast" data-i18n="jsess-cast-menu">Exporter en asciicast…</div>
-          <div class="ctx-item" role="menuitem" data-act="export-cast-frappes" data-i18n="jsess-cast-menu-frappes">Exporter en asciicast, avec les frappes (archive chiffrée)…</div>
+          <div class="ctx-item" role="menuitem" data-act="export-cast-frappes" data-i18n="jsess-cast-menu-frappes">Exporter avec les frappes (chiffré)…</div>
         </div>
         <aside class="sftp-panel" id="sftp-panel">
           <div class="sftp-resize" id="sftp-resize"></div>
@@ -1667,9 +1702,12 @@
           <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer">Supprimer</div>
         </div>
       </div>
-      <div class="barre-securite" id="barre-securite" role="status" aria-label="Sécurité de la session" data-i18n-aria="securite-barre" hidden></div>
     </section>
   </div>
+  <footer class="bas">
+    <div class="touches" id="touches" role="toolbar" aria-label="Actions" data-i18n-aria="touches"></div>
+    <div class="barre-securite" id="barre-securite" role="status" aria-label="Sécurité de la session" data-i18n-aria="securite-barre" hidden></div>
+  </footer>
 
   <div class="palette-backdrop" id="palette">
     <div class="palette">
@@ -1782,7 +1820,7 @@
       <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="journal-modal-title">
         <h2 id="journal-modal-title" data-i18n="journal-commandes">Journal des commandes</h2>
         <div class="modal-corps">
-          <p class="modal-hint" data-i18n="journal-hint">Les commandes passées dans les sessions SSH, lues dans les journaux de session (à activer dans les Paramètres) et dans les fichiers du journal des commandes en clair. Ce qui ne s'affiche pas (un mot de passe tapé à une invite) n'est jamais montré, ni une commande qui touche un secret ; les secrets écrits dans une commande sont masqués.</p>
+          <p class="modal-hint" data-i18n="journal-hint">Les commandes passées dans les sessions SSH, lues dans les journaux de session (à activer dans les Réglages) et dans les fichiers du journal des commandes en clair. Ce qui ne s'affiche pas (un mot de passe tapé à une invite) n'est jamais montré, ni une commande qui touche un secret ; les secrets écrits dans une commande sont masqués.</p>
           <div class="journal-etat-ligne" id="journal-etat-ligne">
             <span id="journal-etat" aria-live="polite"></span>
             <button type="button" class="btn-ghost" id="journal-bascule"></button>
@@ -1811,7 +1849,7 @@
 
     <div class="modal-backdrop" id="parametres-modal">
       <div class="modal modal-wide parametres" role="dialog" aria-modal="true" aria-labelledby="parametres-modal-title">
-        <h2 id="parametres-modal-title" data-i18n="parametres">Paramètres</h2>
+        <h2 id="parametres-modal-title" data-i18n="parametres">Réglages</h2>
         <div class="modal-corps">
 
           <fieldset class="param-section">
@@ -1820,6 +1858,12 @@
               <select id="param-langue">
                 <option value="fr" lang="fr" translate="no">Français</option>
                 <option value="en" lang="en" translate="no">English</option>
+              </select>
+            </label>
+            <label><span data-i18n="param-look">Habillage</span>
+              <select id="param-habillage">
+                <option value="console" data-i18n="habillage-console">Console</option>
+                <option value="encre" data-i18n="habillage-encre">Encre</option>
               </select>
             </label>
             <label><span data-i18n="theme">Thème</span>
@@ -2109,23 +2153,29 @@
     </div>
 
     <div class="ctx-menu" role="menu" id="rdp-context">
-      <div class="ctx-item" role="menuitem" data-act="connect" data-i18n="se-connecter">Se connecter</div>
-      <div class="ctx-item" role="menuitem" data-act="edit" data-i18n="modifier">Modifier…</div>
-      <div class="ctx-item" role="menuitem" data-act="move" data-i18n="deplacer-vers">Déplacer vers…</div>
+      <div class="ctx-item" role="menuitem" data-act="connect" data-i18n="se-connecter">Se connecter<span class="ctx-key" data-i18n="touche-entree">Entrée</span></div>
+      <div class="ctx-sep" role="separator"></div>
+      <div class="ctx-item" role="menuitem" data-act="edit" data-i18n="modifier">Modifier…<span class="ctx-key">F2</span></div>
+      <div class="ctx-item" role="menuitem" data-act="move" data-i18n="deplacer-action">Déplacer…</div>
+      <div class="ctx-item" role="menuitem" data-act="pin" id="rdp-context-pin" data-i18n="epingle-poser">Épingler</div>
+      <div class="ctx-sep" role="separator"></div>
       <div class="ctx-item" role="menuitem" data-act="forget" data-i18n="oublier-le-mot-de-passe">Oublier le mot de passe</div>
       <div class="ctx-sep" role="separator"></div>
-      <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer">Supprimer</div>
+      <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer">Supprimer<span class="ctx-key" data-i18n="touche-suppr">Suppr</span></div>
     </div>
     <div class="ctx-menu" role="menu" id="host-context">
-      <div class="ctx-item" role="menuitem" data-act="connect" data-i18n="se-connecter">Se connecter</div>
-      <div class="ctx-item" role="menuitem" data-act="edit" data-i18n="modifier">Modifier…</div>
-      <div class="ctx-item" role="menuitem" data-act="move" data-i18n="deplacer-vers">Déplacer vers…</div>
+      <div class="ctx-item" role="menuitem" data-act="connect" data-i18n="se-connecter">Se connecter<span class="ctx-key" data-i18n="touche-entree">Entrée</span></div>
       <div class="ctx-item" role="menuitem" data-act="tunnels" data-i18n="tunnels-2">Tunnels…</div>
+      <div class="ctx-sep" role="separator"></div>
+      <div class="ctx-item" role="menuitem" data-act="edit" data-i18n="modifier">Modifier…<span class="ctx-key">F2</span></div>
+      <div class="ctx-item" role="menuitem" data-act="move" data-i18n="deplacer-action">Déplacer…</div>
+      <div class="ctx-item" role="menuitem" data-act="pin" id="host-context-pin" data-i18n="epingle-poser">Épingler</div>
+      <div class="ctx-sep" role="separator"></div>
       <div class="ctx-item" role="menuitem" data-act="journal" id="host-context-journal" data-i18n="hote-journal-on">Journaliser les commandes de cette connexion</div>
       <div class="ctx-item" role="menuitem" data-act="jsess" id="host-context-jsess" data-i18n="hote-jsess-off">Ne pas enregistrer les sessions de cet hôte</div>
       <div class="ctx-item" role="menuitem" data-act="forget" data-i18n="oublier-le-mot-de-passe">Oublier le mot de passe</div>
       <div class="ctx-sep" role="separator"></div>
-      <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer-l-hote">Supprimer l'hôte</div>
+      <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer">Supprimer<span class="ctx-key" data-i18n="touche-suppr">Suppr</span></div>
     </div>
     <div class="modal-backdrop" id="tunnels-modal">
       <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="tunnels-modal-title">
@@ -2354,6 +2404,7 @@
     <div class="ctx-menu" role="menu" id="folder-context">
       <div class="ctx-item" role="menuitem" data-act="host" data-i18n="nouvel-hote-ici">Nouvel hôte ici…</div>
       <div class="ctx-item" role="menuitem" data-act="new" data-i18n="nouveau-sous-dossier">Nouveau sous-dossier…</div>
+      <div class="ctx-sep" role="separator"></div>
       <div class="ctx-item" role="menuitem" data-act="rename" data-i18n="renommer">Renommer…</div>
       <div class="ctx-item" role="menuitem" data-act="move" data-i18n="deplacer-action">Déplacer…</div>
       <div class="ctx-sep" role="separator"></div>

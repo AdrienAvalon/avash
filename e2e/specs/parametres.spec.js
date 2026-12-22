@@ -56,7 +56,7 @@ describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
     );
     // L'avis le dit et renvoie aux Paramètres, sans boîte.
     await browser.waitUntil(
-      () => browser.execute(() => [...document.querySelectorAll("#toasts .toast")].some((t) => t.textContent.includes("clé éphémère") && t.textContent.includes("Paramètres › Journal des sessions"))),
+      () => browser.execute(() => [...document.querySelectorAll("#toasts .toast")].some((t) => t.textContent.includes("clé éphémère") && t.textContent.includes("Réglages › Journal des sessions"))),
       { timeout: 5000, timeoutMsg: "la première session éphémère n'a pas été signalée" },
     );
     expect(await $("#pass-modal.open").isExisting()).toBe(false);
@@ -66,7 +66,7 @@ describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
   it("la roue crantée ouvre les paramètres, et la case active Ctrl+C / Ctrl+V", async () => {
     await $("#parametres-btn").click();
     await $("#parametres-modal").waitForDisplayed({ timeout: 5000 });
-    expect(await $("#parametres-modal-title").getText()).toBe("Paramètres");
+    expect(await $("#parametres-modal-title").getText()).toBe("Réglages");
     // Les avis du lancement s'empilent en bas à droite, où la fenêtre descend :
     // le clic sur « Fermer » tomberait sur un avis. Le scénario les retire.
     await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));

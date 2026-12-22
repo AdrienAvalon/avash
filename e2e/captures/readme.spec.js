@@ -26,11 +26,12 @@ async function cadre(fois = 1) {
 // été rechargée depuis.
 async function cacherCompteur() {
   await browser.execute(() => {
-    if (!document.getElementById("captures-sans-compteur")) {
-      const style = document.createElement("style");
-      style.id = "captures-sans-compteur";
-      style.textContent = ".rdp-hud { display: none !important; }";
-      document.head.appendChild(style);
+    if (!window.__capturesSansCompteur) {
+      // Une feuille construite : la CSP refuse un <style> en ligne.
+      const feuille = new CSSStyleSheet();
+      feuille.replaceSync(".rdp-hud { display: none !important; }");
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, feuille];
+      window.__capturesSansCompteur = true;
     }
     for (const el of document.querySelectorAll(".rdp-hud")) el.style.setProperty("display", "none", "important");
   });
@@ -48,6 +49,19 @@ describe("captures du README", () => {
   before(async () => {
     if (!DOSSIER) throw new Error("CAPTURES_DOSSIER absent : passer par scripts/captures-readme.sh");
     try { await browser.setWindowSize(1280, 800); } catch { /* pilote sans redimensionnement */ }
+    // Une interface qui a déjà servi : des hôtes épinglés, d'autres ouverts
+    // récemment. Des durées relatives, donc aucune date dans l'image.
+    await browser.execute(() => {
+      const ilYA = (minutes) => Date.now() - minutes * 60_000;
+      localStorage.setItem("avash.epingles", JSON.stringify(["ssh:bastion", "ssh:pg-primaire", "ssh:fw-siege"]));
+      localStorage.setItem("avash.usages", JSON.stringify([
+        ["ssh:app", ilYA(5)], ["ssh:pg-primaire", ilYA(62)], ["ssh:web-1", ilYA(185)],
+        ["rdp:rdp-win-01", ilYA(1500)], ["ssh:sw-coeur-1", ilYA(1560)], ["ssh:build", ilYA(5900)],
+      ]));
+      location.reload();
+    });
+    await pause(1500);
+    await browser.waitUntil(async () => (await $$("#hotes-corps tr")).length > 10, { timeout: 10000 });
     await theme("dark");
     await pause(600);
   });

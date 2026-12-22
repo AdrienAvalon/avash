@@ -34,7 +34,7 @@ function monterSession(id: number): void {
 beforeEach(() => {
   // `appliquerVue` repeint aussi la barre de titre intégrée : le nœud doit
   // exister, sinon `setTitlebar` lève sur un DOM partiel.
-  document.body.innerHTML = `<div id="terminal"></div><div id="terminal-empty"></div><span id="tb-name">Avash</span>`;
+  document.body.innerHTML = `<div id="terminal"></div><div id="terminal-empty"></div><span id="tb-name">Avash</span><div id="chemin"></div><div id="touches"></div>`;
   state.sessions.clear();
   state.active = 1;
   monterSession(1);

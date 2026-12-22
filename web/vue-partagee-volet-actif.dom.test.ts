@@ -33,7 +33,7 @@ function monterSession(id: number): HTMLElement {
 let saisies: HTMLElement[] = [];
 
 beforeEach(() => {
-  document.body.innerHTML = `<div id="terminal"></div><div id="terminal-empty"></div><span id="tb-name">Avash</span>`;
+  document.body.innerHTML = `<div id="terminal"></div><div id="terminal-empty"></div><span id="tb-name">Avash</span><div id="chemin"></div><div id="touches"></div>`;
   state.sessions.clear();
   state.active = 1;
   saisies = [monterSession(1), monterSession(2)];

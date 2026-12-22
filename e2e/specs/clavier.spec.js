@@ -40,7 +40,7 @@ describe("Navigation au clavier", () => {
     await input.setValue("Switch to English");
     await $("#palette-results .item.hl").waitForExist({ timeout: 5000 });
     await browser.keys("Enter");
-    await browser.waitUntil(async () => (await texte("#manual-btn")) === "Direct connection", {
+    await browser.waitUntil(async () => (await texte("#manual-btn")) === "+ new", {
       timeout: 5000, timeoutMsg: "Entrée n'a pas validé la commande de langue surlignée",
     });
 
@@ -52,7 +52,7 @@ describe("Navigation au clavier", () => {
     await retour.setValue("Passer en français");
     await $("#palette-results .item.hl").waitForExist({ timeout: 5000 });
     await browser.keys("Enter");
-    await browser.waitUntil(async () => (await texte("#manual-btn")) === "Connexion directe", {
+    await browser.waitUntil(async () => (await texte("#manual-btn")) === "+ nouvelle", {
       timeout: 5000, timeoutMsg: "le retour au français n'a pas pris",
     });
   });

@@ -8,6 +8,7 @@ import { closeEditRdp, openEditRdp } from "./rdp";
 import { supprimerHotes } from "./gestion-hotes";
 import { cibles } from "./selection";
 import { deplacerUsage } from "./usages";
+import { basculerEpingle, deplacerEpingle, libelleEpingle } from "./epingles";
 import { closeMoveModal, openMoveModal } from "./dossiers";
 import { loadHosts, openSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
@@ -120,6 +121,7 @@ export function openHostMenu(h: Host, e: MouseEvent) {
   closeAllContextMenus();
   const m = $("host-context");
   m.dataset.alias = h.alias;
+  $("host-context-pin").textContent = libelleEpingle(`ssh:${h.alias}`);
   // L'entrée du journal dit ce qu'elle fera pour cette connexion.
   $("host-context-journal").textContent = t(journalActifPour(h.alias) ? "hote-journal-off" : "hote-journal-on");
   // L'enregistrement des sessions se lit dans le cœur : l'entrée suit dès
@@ -146,6 +148,8 @@ $("host-context").addEventListener("click", async (e) => {
     void openSession(h);
   } else if (act === "edit") {
     await openEditHost(alias);
+  } else if (act === "pin") {
+    basculerEpingle(`ssh:${alias}`);
   } else if (act === "move") {
     openMoveModal(cibles(`ssh:${alias}`));
   } else if (act === "tunnels") {
@@ -195,7 +199,6 @@ export function nouvelHote(dossier: string): void {
   preparerFiche(true, dossier);
   setTimeout(() => ($("e-alias") as HTMLInputElement).focus(), 30);
 }
-$("new-host-btn").addEventListener("click", () => nouvelHote(""));
 // Un bureau a sa propre fiche : elle prend la suite, dans le même dossier.
 $("e-type").addEventListener("change", () => {
   const protocole = ($("e-type") as HTMLSelectElement).value;
@@ -290,6 +293,7 @@ $("edit-form").addEventListener("submit", async (e) => {
     deplacerExceptionJournal(ancien, val("e-alias"));
     deplacerOs(ancien, val("e-alias"));
     deplacerUsage(`ssh:${ancien}`, `ssh:${val("e-alias")}`);
+    deplacerEpingle(`ssh:${ancien}`, `ssh:${val("e-alias")}`);
     majReperesJournal();
     closeEditHost();
     await loadHosts();

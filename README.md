@@ -18,7 +18,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![SonarCloud](https://img.shields.io/badge/SonarCloud-analys%C3%A9-informational)](https://sonarcloud.io/project/overview?id=AdrienAvalon_avash)
-[![Tests](https://img.shields.io/badge/tests-4120-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-4160-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-niveau%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-conforme-brightgreen)](REUSE.toml)
@@ -166,9 +166,9 @@ suffisent ; les étapes sont dans [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <div align="center">
 <img src="docs/captures/bureau-rdp.png" alt="Un bureau Linux (XFCE) affiché dans Avash par RDP, la liste des hôtes à gauche" width="880">
-<img src="docs/captures/terminal-ssh.png" alt="Une session SSH dans Avash ; en bas, la barre d'état de sécurité signale un premier contact et donne l'empreinte de la clé d'hôte et les algorithmes négociés" width="880">
+<img src="docs/captures/terminal-ssh.png" alt="Une session SSH dans Avash ; en bas, la barre d'état de sécurité signale un premier contact et donne l'empreinte de la clé d'hôte" width="880">
 <img src="docs/captures/sftp.png" alt="Le panneau SFTP à côté du terminal : un dossier de sauvegardes, un transfert terminé dans la file" width="880">
-<img src="docs/captures/accueil.png" alt="L'accueil d'Avash en thème sombre : hôtes rangés par dossiers, raccourcis" width="49%">
+<img src="docs/captures/accueil.png" alt="L'accueil d'Avash en thème sombre : tableau des hôtes, épinglés et dossiers à gauche, touches en bas" width="49%">
 <img src="docs/captures/accueil-clair.png" alt="Le même accueil en thème clair" width="49%">
 </div>
 
@@ -194,7 +194,7 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**4120 tests** à chaque commit, tous sous Linux, une large partie sous
+**4160 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
@@ -204,8 +204,8 @@ Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 | Processus RDP | 485 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
 | Serveurs de test | 35 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Copies vendorisées d'IronRDP et vnc-rs | 697 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Interface web (Vitest) | 1054 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 124 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Interface web (Vitest) | 1093 | logique pure, keysyms VNC, traductions |
+| Bout en bout (WebdriverIO) | 125 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,

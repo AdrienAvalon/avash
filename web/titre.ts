@@ -1,6 +1,8 @@
 // Barre de titre intégrée (fenêtre sans décorations).
 
 import { majBarreSecurite } from "./securite-session";
+import { rendreChemin } from "./chemin";
+import { majTouches } from "./touches";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ic } from "./icons";
 import { $, state } from "./etat";
@@ -81,6 +83,8 @@ export function setTitlebar() {
   // La barre d'état de sécurité suit l'onglet actif et son état, comme le
   // titre : ce point de passage voit tous les changements des deux.
   majBarreSecurite();
+  rendreChemin();
+  majTouches();
 }
 
 function nomOngletActif(): string | null {

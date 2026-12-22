@@ -48,8 +48,8 @@ describe("La vérification des mises à jour est atteignable au clavier", () => 
     // font/border neutralisent la police système et le liseré du <button> pour
     // que la pastille garde son apparence ; sans quoi convertir le span aurait
     // changé le rendu de la barre latérale.
-    const regle = css().match(/\.brand\s+\.ver\s*\{([^}]*)\}/);
-    expect(regle, ".brand .ver introuvable").not.toBeNull();
+    const regle = css().match(/^\s*\.ver\s*\{([^}]*)\}/m);
+    expect(regle, ".ver introuvable").not.toBeNull();
     expect(regle![1]).toMatch(/font:\s*inherit/);
     expect(regle![1]).toMatch(/border:\s*none/);
   });
@@ -57,11 +57,11 @@ describe("La vérification des mises à jour est atteignable au clavier", () => 
   it("la pastille se lit comme cliquable : curseur, soulignement au survol et au focus", () => {
     // Le soulignement signale l'action au survol comme au focus clavier, et
     // la règle ne retire pas l'anneau de focus global.
-    const regle = css().match(/\.brand\s+\.ver\s*\{([^}]*)\}/)![1];
+    const regle = css().match(/^\s*\.ver\s*\{([^}]*)\}/m)![1];
     expect(regle).toMatch(/cursor:\s*pointer/);
     expect(regle).not.toMatch(/outline:\s*(none|0)/);
-    const survol = css().match(/\.brand\s+\.ver:hover\s*,\s*\.brand\s+\.ver:focus-visible\s*\{([^}]*)\}/);
-    expect(survol, "règle .brand .ver:hover, .brand .ver:focus-visible introuvable").not.toBeNull();
+    const survol = css().match(/\.ver:hover\s*,\s*\.ver:focus-visible\s*\{([^}]*)\}/);
+    expect(survol, "règle .ver:hover, .ver:focus-visible introuvable").not.toBeNull();
     expect(survol![1]).toMatch(/text-decoration:\s*underline/);
   });
 });

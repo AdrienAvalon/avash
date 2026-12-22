@@ -4,7 +4,7 @@
 // boutons et erreurs de tunnel. axe ne voit pas ces états, d'où ces tests.
 // Couplages à respecter : --accent-soft sert aussi d'encre claire sur le voile
 // sombre de .sftp-drop ; une opacité sur .host .jumptag redilue le badge ;
-// .ctx-item:hover .ctx-key ne doit pas coder une encre en dur. Les tests lisent
+// le raccourci d'une ligne de menu visée ne doit pas coder une encre en dur. Les tests lisent
 // le CSS de index.html et exigent l'AA (4,5:1) dans les DEUX blocs clairs
 // (@media prefers-color-scheme:light ET :root[data-theme="light"]).
 import { describe, it, expect } from "vitest";
@@ -122,7 +122,7 @@ describe("Contraste de l'encre des teintes vives en thème clair", () => {
     });
 
     it(`${nom} : le raccourci du menu contextuel survolé passe l'AA`, () => {
-      // .ctx-item:hover peint le fond en --accent et le libellé en --accent-ink ;
+      // La ligne visée peint le fond en --accent et le libellé en --accent-ink ;
       // .ctx-key doit suivre la même encre pour rester lisible.
       const bloc = corpsRegle(source, sel);
       const accent = hexVersRgb(jeton(bloc, "accent"));
@@ -144,9 +144,10 @@ describe("Contraste de l'encre des teintes vives en thème clair", () => {
     }
   });
 
-  it(".ctx-item:hover .ctx-key suit --accent-ink au lieu d'une encre sombre figée", () => {
-    const corps = corpsRegle(source, "\\.ctx-item:hover \\.ctx-key");
-    expect(corps).toMatch(/color:\s*var\(--accent-ink\)/);
+  it("le raccourci d'une ligne de menu visée suit son encre au lieu d'une encre sombre figée", () => {
+    const corps = corpsRegle(source, "\\.ctx-item:is\\(:hover, :focus-visible\\) \\.ctx-key");
+    expect(corps).toMatch(/color:\s*var\(--visee-encre\)/);
+    expect(source).toMatch(/--visee: var\(--accent\); --visee-encre: var\(--accent-ink\);/);
     // Une encre sombre codée en dur (pensée pour le thème sombre) tomberait à
     // 2,8:1 sur l'accent en thème clair.
     expect(corps).not.toMatch(/rgb\(\s*20\s*,\s*16\s*,\s*31/);

@@ -168,7 +168,9 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   `dossiers.ts`, `selection.ts` (hôtes choisis, sans DOM), `gestion-hotes.ts`
   (supprimer, ranger, annuler), `table-hotes.ts` (recherche, filtres et tri du
   tableau, sans DOM), `ecran-hotes.ts` (son affichage et son clavier),
-  `usages.ts` (date de dernière session de chaque hôte), `raccourcis.ts`, `terminal-outils.ts` (zoom, recherche, menu
+  `usages.ts` (date de dernière session de chaque hôte), `epingles.ts`,
+  `chemin.ts` (du poste à la cible, avec le verdict de chaque clé),
+  `touches.ts` (barre du bas), `teinte-dossier.ts`, `raccourcis.ts`, `terminal-outils.ts` (zoom, recherche, menu
   clic droit), `verrous.ts`, `titre.ts`, `maj.ts`, `panneaux.ts`, `import.ts`
   (import PuTTY et MobaXterm), `enregistrements.ts` (liste des enregistrements
   asciicast), `journal-capteur.ts` (relève la ligne de commande à l'écran quand
@@ -190,7 +192,9 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
 - **`prefs.ts`** : les réglages retenus d'un lancement à l'autre, isolés du
   module d'entrée pour être testés unitairement, parce qu'ils décident de ce
   qui sort de la machine ;
-- **`index.html`**, `icons.ts` : interface et icônes.
+- **`index.html`**, `icons.ts` : interface et icônes. La structure et l'habillage
+  « Encre » y vivent ; **`console.css`** porte l'habillage « Console », sous
+  `data-look="console"` sur `<html>`, et ne change que l'apparence.
 
 Des composants tiers embarqués (recensés dans `THIRD_PARTY_NOTICES.md`)
 tournent dans un worker isolé : JavaScript pur, sans WebAssembly, sous la

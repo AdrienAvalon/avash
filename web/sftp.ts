@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { messageSftp } from "./erreurs-connexion";
 import { ic, fileIconName } from "./icons";
-import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, commandeCd, validFileName, type SftpEntry } from "./filters";
+import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, dateLs, droitsLs, tailleLs, commandeCd, validFileName, type SftpEntry } from "./filters";
 import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
 import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
@@ -241,7 +241,7 @@ async function sftpNavigate(path: string) {
     // préparées, on assemble hors document, et les écouteurs sont délégués au
     // conteneur.
     const gabarit = document.createElement("div");
-    gabarit.innerHTML = `<span class="ic"></span><span class="nm"></span><span class="sz"></span>`;
+    gabarit.innerHTML = `<span class="ic"></span><span class="dr"></span><span class="nm"></span><span class="sz"></span><span class="tl"></span><span class="da"></span>`;
     const icones = new Map<string, Node>();
     const icone = (nom: string): Node => {
       let n = icones.get(nom);
@@ -258,10 +258,12 @@ async function sftpNavigate(path: string) {
     // pour tout le lot, pas par entrée.
     const maintenant = new Date();
     const lang = langue();
+    const jourMois = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short" });
     const gestes = ` — ${t("gestes-ligne")}`;
     sorted.forEach((e, i) => {
       const el = gabarit.cloneNode(true) as HTMLElement;
-      el.className = "sftp-entry" + (e.is_dir ? " dir" : "");
+      const executable = !e.is_dir && ((e.mode ?? 0) & 0o111) !== 0;
+      el.className = "sftp-entry" + (e.is_dir ? " dir" : executable ? " exe" : "");
       el.dataset.i = String(i); // retrouve l'entrée depuis le conteneur
       // Chaque entrée est un bouton focalisable (tabindex glissant plus bas) et
       // annoncé par son nom, pour que le clavier atteigne dossiers et fichiers.
@@ -275,6 +277,10 @@ async function sftpNavigate(path: string) {
       const date = shortDate(e.modified, maintenant, lang);
       const taille = e.is_dir ? "" : humanSize(e.size, lang);
       el.querySelector(".sz")!.textContent = e.is_dir ? date : taille;
+      // Les colonnes de `ls -l`, que seul l'habillage Console montre.
+      el.querySelector(".dr")!.textContent = droitsLs(e.mode);
+      el.querySelector(".tl")!.textContent = e.is_dir ? "" : tailleLs(e.size, lang);
+      el.querySelector(".da")!.textContent = dateLs(e.modified, maintenant, jourMois);
       // Les gestes clavier sont rappelés dans l'infobulle, seul endroit où les découvrir.
       el.title = (e.is_dir
         ? tTexte("sftp-titre-dossier", { nom, date: date || "?" })

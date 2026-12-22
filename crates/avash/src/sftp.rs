@@ -310,6 +310,8 @@ pub struct SftpEntry {
     pub is_file: bool,
     pub size: u64,
     pub modified: Option<u64>,
+    /// Type et droits POSIX (`st_mode`), si le serveur les donne.
+    pub mode: Option<u32>,
 }
 
 /// Handle SFTP vivant : le front liste et transfère via ces commandes.
@@ -505,6 +507,7 @@ impl SftpHandle {
                     is_file: e.file_type().is_file(),
                     size: m.len(),
                     modified: m.mtime.map(u64::from),
+                    mode: m.permissions,
                 }
             })
             .collect())

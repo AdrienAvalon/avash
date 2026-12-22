@@ -27,21 +27,21 @@ describe("Langue de l'interface", () => {
   });
 
   it("passe en anglais depuis la palette : page, infobulles et accueil suivent", async () => {
-    expect(await texte("#manual-btn")).toBe("Connexion directe");
+    expect(await texte("#manual-btn")).toBe("+ nouvelle");
     await commandePalette("Switch to English");
-    await browser.waitUntil(async () => (await texte("#manual-btn")) === "Direct connection", {
+    await browser.waitUntil(async () => (await texte("#manual-btn")) === "+ new", {
       timeout: 5000, timeoutMsg: "la barre latérale n'est pas passée en anglais",
     });
     expect(await browser.execute(() => document.documentElement.lang)).toBe("en");
-    expect(await texte("#keys-btn")).toBe("My SSH keys");
+    expect(await texte("#keys-btn")).toBe("Keys");
     expect(await texte("#empty-keys small")).toBe("Create a key and install it on a server");
-    expect(await browser.execute(() => document.querySelector("#search").placeholder)).toBe("Filter hosts…");
+    expect(await browser.execute(() => document.querySelector("#hotes-q").placeholder)).toBe("host, folder or address");
     expect(await browser.execute(() => localStorage.getItem("avash.langue"))).toBe("en");
   });
 
   it("revient au français, et le choix est mémorisé", async () => {
     await commandePalette("Passer en français");
-    await browser.waitUntil(async () => (await texte("#manual-btn")) === "Connexion directe", { timeout: 5000 });
+    await browser.waitUntil(async () => (await texte("#manual-btn")) === "+ nouvelle", { timeout: 5000 });
     expect(await texte("#empty-keys small")).toBe("Créer une clé et l'installer sur un serveur");
     expect(await browser.execute(() => localStorage.getItem("avash.langue"))).toBe("fr");
   });

@@ -9,11 +9,29 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Ajouté
 
+- **Une nouvelle interface, « Console »**, dans l'esprit d'un terminal Linux.
+  Les sessions ouvertes passent à gauche, au-dessus des hôtes épinglés et des
+  dossiers, chacun à sa couleur. « Encre », l'habillage d'avant, reste au
+  choix dans les réglages, en sombre comme en clair.
+
+- **Le chemin de la session, en tête** : de votre ordinateur au serveur, rebond
+  par rebond, avec le verdict de chaque clé.
+
+- **Une barre de touches** rappelle en bas ce que fait l'écran affiché ; dans
+  une session, les touches de fonction restent au serveur.
+
+- **Épingler** un hôte le garde sous la main dans la barre latérale.
+
+- **Menus et fenêtres harmonisés** : mêmes mots, même ordre et touches rappelées
+  d'un menu à l'autre ; mêmes boutons, titres et tailles de texte partout.
+
+- Le panneau de fichiers se lit comme `ls -l` : droits, taille, date, couleurs.
+
 - **Un écran des hôtes, tenu pour des centaines de serveurs.** Il remplace
   l'accueil : une recherche sur le nom, l'adresse, le dossier et les
   étiquettes à la fois (« web prod »), des filtres, un tri par colonne, les
   derniers utilisés en tête. Une adresse inconnue s'y joint directement. Tout
-  se fait au clavier, et « Hôtes » le ramène pendant une session.
+  se fait au clavier, et « Tous » le ramène pendant une session.
 
 - **Gérer plusieurs hôtes à la fois.** `Ctrl+clic`, `Maj+clic` ou `Ctrl+A`
   choisissent des hôtes et des bureaux ; ils se déplacent ou se suppriment
@@ -23,7 +41,7 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Annuler** une suppression ou un déplacement : le fichier de configuration
   et les mots de passe reviennent comme avant.
 
-- « + hôte » ajoute un hôte ou un bureau sans s'y connecter, y compris depuis
+- « Nouvel hôte » ajoute un hôte ou un bureau sans s'y connecter, y compris depuis
   le menu d'un dossier ; `F2` ouvre la fiche de l'hôte.
 
 - Un dossier se range dans un autre, et se supprime au choix avec ou sans ses

@@ -4,7 +4,7 @@
 // modules, qui posent la classe `active`. Plutôt que d'instrumenter chacun, on
 // observe la barre : chaque onglet reçoit `role="tab"`, `aria-selected` suit
 // la classe, et seul l'onglet actif est dans l'ordre de tabulation (tabindex
-// glissant). Au clavier : flèches gauche et droite, Début et Fin d'un onglet
+// glissant). Au clavier : flèches, Début et Fin d'un onglet
 // à l'autre, Entrée ou Espace pour l'activer, Suppr pour le fermer. La croix
 // est nommée pour le lecteur d'écran.
 
@@ -34,6 +34,7 @@ const nomsMisDeCote = new WeakMap<HTMLElement, { cle?: string; texte: string }>(
  *  sans `tab` est une erreur pour les lecteurs d'écran. */
 function majBarre(barre: HTMLElement, aDesOnglets: boolean): void {
   if (aDesOnglets) {
+    barre.setAttribute("aria-orientation", "vertical");
     if (barre.getAttribute("role") !== "tablist") barre.setAttribute("role", "tablist");
     const nom = nomsMisDeCote.get(barre);
     if (nom) {
@@ -44,6 +45,7 @@ function majBarre(barre: HTMLElement, aDesOnglets: boolean): void {
     return;
   }
   barre.removeAttribute("role");
+  barre.removeAttribute("aria-orientation");
   const texte = barre.getAttribute("aria-label");
   if (texte !== null) {
     nomsMisDeCote.set(barre, { cle: barre.dataset.i18nAria, texte });
@@ -57,6 +59,8 @@ function majOngletsAria(barre: HTMLElement): void {
   const tabs = barre.querySelectorAll<HTMLElement>(":scope > .tab");
   majBarre(barre, tabs.length > 0);
   for (const tab of tabs) majOnglet(tab);
+  const compte = document.getElementById("sessions-compte");
+  if (compte) compte.textContent = tabs.length > 0 ? String(tabs.length) : "";
 }
 
 /** Pose les rôles, observe la barre et branche son clavier. */
@@ -74,8 +78,8 @@ export function brancherOngletsAria(barre: HTMLElement): void {
     const tous = [...barre.querySelectorAll<HTMLElement>(":scope > .tab")];
     const i = tous.indexOf(tab);
     let cible: HTMLElement | undefined;
-    if (e.key === "ArrowRight") cible = tous[(i + 1) % tous.length];
-    else if (e.key === "ArrowLeft") cible = tous[(i - 1 + tous.length) % tous.length];
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") cible = tous[(i + 1) % tous.length];
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") cible = tous[(i - 1 + tous.length) % tous.length];
     else if (e.key === "Home") cible = tous[0];
     else if (e.key === "End") cible = tous.at(-1);
     else if (e.key === "Enter" || e.key === " ") {

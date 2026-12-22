@@ -65,9 +65,9 @@ describe("Onglets mixtes SSH + RDP", () => {
     expect(await $(".rdp-closed").isExisting()).toBe(false);
   });
 
-  // Un onglet SSH pose sous le terminal une barre de sécurité de 28 px qu'un
-  // bureau n'a pas. Si le bureau mesure sa zone pendant que la barre est
-  // encore là, il négocie 28 px de moins puis redemande la bonne taille ([5]) :
+  // Dans une fenêtre étroite, ou dépliée, la barre de sécurité d'un onglet SSH
+  // prend au terminal des lignes qu'un bureau garde. Si le bureau mesure sa
+  // zone pendant qu'elle est encore là, il négocie moins puis redemande la bonne taille ([5]) :
   // une renégociation inutile, que certains xrdp supportent mal (écran figé,
   // session fermée sur la mire de connexion).
   it("un onglet SSH actif ne fausse ni la taille demandée au retour, ni celle d'un bureau qu'on ouvre", async () => {
@@ -96,13 +96,20 @@ describe("Onglets mixtes SSH + RDP", () => {
       return [l - (l % 2), Math.round(r.height * window.devicePixelRatio)];
     });
     const attendue = await zone();
+    // Fermé, le panneau de fichiers ne garde que son trait de bordure.
+    expect(await browser.execute(() => document.getElementById("sftp-panel").offsetWidth)).toBeLessThanOrEqual(1);
 
-    // Un onglet SSH par-dessus : sa barre de sécurité rogne la zone.
+    // Un onglet SSH par-dessus : sa barre de sécurité passe à la ligne.
     await doubleCliquer(await findHostRow("test-ssh"));
     await browser.waitUntil(async () => (await $$(".tab")).length === 2, { timeout: 20000, timeoutMsg: "onglet SSH absent" });
     await browser.waitUntil(async () => browser.execute(() => !document.getElementById("barre-securite").hidden),
       { timeout: 8000, timeoutMsg: "la barre de sécurité SSH ne s'est pas affichée" });
-    expect((await zone())[1]).toBeLessThan(attendue[1] - 8);
+    // Sur une ligne, elle tient dans la barre du bas : la zone ne bouge pas.
+    expect(Math.abs((await zone())[1] - attendue[1])).toBeLessThan(8);
+    // Sa propre ligne, comme dans une fenêtre étroite, quelle que soit la nôtre.
+    await browser.execute(() => { document.getElementById("barre-securite").style.flexBasis = "100%"; });
+    await browser.waitUntil(async () => (await zone())[1] < attendue[1] - 8,
+      { timeout: 8000, timeoutMsg: "la barre sur sa propre ligne ne rogne pas la zone" });
 
     // Retour au bureau : le serveur de test garde sa taille, donc le bureau
     // redemande la sienne toutes les trois secondes ; ce doit toujours être

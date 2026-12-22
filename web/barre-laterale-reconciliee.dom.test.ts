@@ -77,7 +77,6 @@ beforeEach(() => {
   invoke.mockResolvedValue([]);
   state.sessions.clear();
   state.sante.clear();
-  state.filter = "";
   state.tagFilter = null;
   state.rdpHosts = [];
   state.folders = ["f0", "f1", "f2", "f3", "f4", "f5", "f6"];
@@ -113,8 +112,9 @@ describe("barre latérale : rendu réconcilié", () => {
   });
 
   it("changer_de_filtre_reconstruit_la_liste", () => {
-    // Garde du chemin complet (il n'a pas changé) : srv-1, srv-10..19, srv-100..199.
-    state.filter = "srv-1";
+    // Garde du chemin complet (il n'a pas changé) : seul le tag filtre ici.
+    state.hosts.forEach((h, i) => { h.tags = i < 111 ? ["choisi"] : []; });
+    state.tagFilter = "choisi";
     renderHosts();
     expect(list().querySelectorAll(".host").length).toBe(111);
     expect(document.getElementById("host-count")!.textContent).toBe("111");

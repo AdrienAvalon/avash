@@ -17,6 +17,8 @@ import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
 import { rendreEcranHotes } from "./ecran-hotes";
 import { noterUsage } from "./usages";
+import { basculerEpingle, libelleEpingle } from "./epingles";
+import { teinteDossier } from "./teinte-dossier";
 import { cibles } from "./selection";
 import { $, type RdpHostT, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
@@ -211,6 +213,8 @@ function poserEtat(id: number, etat: "connecting" | "live" | "closed"): void {
     st.title =
       etat === "connecting" ? t("session-connexion-en-cours") : etat === "live" ? t("session-connectee") : t("session-terminee");
   }
+  const mot = s.tab.querySelector(".mot");
+  if (mot) mot.textContent = etat === "closed" ? t("session-mot-terminee") : "";
   // La marque de sécurité RDP standard ne vaut que pour une session ouverte :
   // une reprise ou une reconnexion peut aboutir en TLS. Même règle pour celle
   // du VNC en clair (même classe), et pour la barre de sécurité qui la redit.
@@ -419,7 +423,7 @@ export async function openRdp(cible: RdpTarget) {
   tabs.querySelector(".no-session")?.remove();
   const tab = document.createElement("div");
   tab.className = "tab active";
-  tab.innerHTML = `<span class="state connecting"></span><span class="label"></span><span class="close"></span>`;
+  tab.innerHTML = `<span class="state connecting"></span><span class="label"></span><span class="mot"></span><span class="close"></span>`;
   // Même règle que les onglets SSH : le nom de l'hôte enregistré, et à défaut
   // « utilisateur@adresse » pour une connexion directe. Les deux protocoles se
   // lisent ainsi de la même façon dans la barre d'onglets.
@@ -428,6 +432,7 @@ export async function openRdp(cible: RdpTarget) {
   const libelle = cible.name !== undefined ? libelleSur(cible.name) : libelleOnglet(cible, cible.vnc ? "vnc" : "rdp");
   tab.querySelector(".label")!.textContent = libelle;
   tab.querySelector(".close")!.innerHTML = ic("x");
+  tab.classList.add(teinteDossier(state.rdpHosts.find((h) => h.id === cible.hostId)?.folder ?? ""));
   tabs.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
   tabs.appendChild(tab);
 
@@ -1607,6 +1612,7 @@ export function openRdpMenu(h: RdpHostT, e: MouseEvent) {
   closeAllContextMenus();
   const m = $("rdp-context");
   m.dataset.id = h.id;
+  $("rdp-context-pin").textContent = libelleEpingle(`rdp:${h.id}`);
   placerMenu(m, e);
   m.classList.add("open");
 }
@@ -1619,6 +1625,7 @@ $("rdp-context").addEventListener("click", async (e) => {
   if (!act || !h) return;
   if (act === "connect") void connectRdpSaved(h);
   else if (act === "edit") openEditRdp(h);
+  else if (act === "pin") basculerEpingle(`rdp:${h.id}`);
   else if (act === "move") openMoveModal(cibles(`rdp:${h.id}`));
   else if (act === "forget") {
     // cf. le volet SSH : une action muette ne se distingue pas d'un clic raté.
@@ -1780,7 +1787,7 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
 });
 
 /** Plein écran du bureau RDP : fenêtre en plein écran + châssis masqué. */
-async function toggleRdpFullscreen() {
+export async function toggleRdpFullscreen() {
   // N'a de sens que sur un onglet RDP.
   if (state.active === null || !rdpSessions.has(state.active)) return;
   const full = !document.body.classList.contains("rdp-full");

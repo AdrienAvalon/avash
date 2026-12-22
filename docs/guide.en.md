@@ -12,7 +12,8 @@ French).
   note under the host list: `Match` blocks, whose directives Avash does not
   apply, and an `Include` written under a `Host` block, which `ssh` applies
   only to that block's host (put it at the top of the file).
-- **Transparent.** Under every terminal, one line states what the connection
+- **Transparent.** At the top, the path runs from your computer to the server,
+  jump by jump, with the verdict on each key. At the bottom, one line states what the connection
   really negotiated: host key already known or learned just now, fingerprint,
   key exchange, cipher, authentication method. Nothing is inferred from the
   configuration.
@@ -21,7 +22,7 @@ French).
 
 1. Your hosts from `~/.ssh/config` are already in the sidebar; **double-click**
    to open a terminal, `Ctrl+Shift+B` for the file panel.
-2. **Direct connection** for an SSH server, an RDP or VNC desktop, or a
+2. **Direct connection** (“+ new”) for an SSH server, an RDP or VNC desktop, or a
    serial port that is not there yet; check “save” and an SSH host (in OpenSSH's
    own format) or a desktop stays. A serial port is not saved.
 3. `Ctrl+Shift+K` for everything else: hosts, desktops, language, host health,
@@ -36,26 +37,32 @@ French).
 | `Ctrl+Shift+C` · `Ctrl+Shift+V` | Copy, paste in a terminal; on Windows, `Ctrl+C` (with a selection) and `Ctrl+V` too, as in Windows Terminal |
 | `Ctrl+Shift+B` | File panel (SFTP) |
 | `Ctrl+Shift+E` | Split view: two tabs side by side; the pane you click becomes the active tab (accent line) |
-| `↑` `↓` `Enter` `Shift+F10` | The whole sidebar from the keyboard |
+| `↑` `↓` `Enter` `Shift+F10` | The whole sidebar from the keyboard: sessions, pinned hosts, folders |
 | `Ctrl+click` · `Shift+click` · `Ctrl+A` | Select several hosts in the sidebar; `Esc` clears the selection |
 | `F2` · `Delete` | Edit the host; delete the host or the selection |
+| `F5` · `F6` · `F7` · `F8` | Hosts screen: check their status, move, new folder, delete |
 
 Outside a terminal, `Ctrl+K` and `Ctrl+B` are enough; inside one, they stay
 with the remote shell (tmux prefix, readline's kill to end of line).
+The bottom bar recalls the keys of the current screen; in a session, function
+keys go to the server.
 
-- **Settings**: the gear at the top of the sidebar gathers every setting
-  (language, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and
+- **Settings**: “Settings”, at the bottom of the sidebar, gathers every setting
+  (language, look, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and
   sound, command log, session log); the palette keeps them too. It also checks
   for updates, like a click on the version number.
 - Interface in **French** and **English**: follows the locale, switchable from
   the settings or the palette, or `AVASH_LANGUE=fr|en`.
-- **Dark or light**: the theme switches with one click at the top of the
+- **Look**: “Console”, in the spirit of a Linux terminal, or “Ink”, chosen in
+  the settings; each one **dark or light**, with one click at the bottom of the
   sidebar. Fonts are bundled, the interface loads nothing from the network.
 - **Finding a host**: the hosts screen searches several words at once in the
   name, address, folder and tags. `Enter` opens the first match; `↓` moves into
   the table, where `Enter` opens, `Space` selects, `F2` edits, `Delete` deletes
   and `/` goes back to the search.
-- **Organising hosts**: “+ host” adds one without connecting to it, “+ folder”
+- **Sessions and pinned hosts**: open sessions sit at the top of the sidebar, in
+  the colour of their folder. “Pin”, in a host's menu, keeps it just below.
+- **Organising hosts**: “New host” adds one without connecting to it, “+ folder”
   creates a folder. A selection is moved or deleted at once, from the bar that
   appears, the right-click menu or by drag and drop; a folder goes into another
   from its menu. After a deletion or a move, “Undo” puts everything back,

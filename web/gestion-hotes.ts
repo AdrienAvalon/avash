@@ -12,6 +12,7 @@ import { notify, notifyErreur } from "./notifications";
 import { deplacerExceptionJournal } from "./prefs";
 import { choisis, cibles, viderSelection } from "./selection";
 import { deplacerUsage } from "./usages";
+import { deplacerEpingle } from "./epingles";
 import { openMoveModal } from "./dossiers";
 import { pluriel, t, tTexte } from "./i18n";
 
@@ -88,8 +89,12 @@ export async function supprimerHotes(cles: string[]): Promise<void> {
         deplacerExceptionJournal(a, null);
         deplacerOs(a, null);
         deplacerUsage(`ssh:${a}`, null);
+        deplacerEpingle(`ssh:${a}`, null);
       }
-      for (const b of bureaux) deplacerUsage(`rdp:${b}`, null);
+      for (const b of bureaux) {
+        deplacerUsage(`rdp:${b}`, null);
+        deplacerEpingle(`rdp:${b}`, null);
+      }
     });
   } catch (e) {
     notifyErreur(tTexte("suppression-impossible", { e: String(e) }));

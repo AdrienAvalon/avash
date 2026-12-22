@@ -2,7 +2,7 @@
 
 import { ic } from "./icons";
 import { allTags } from "./filters";
-import { $, THEME_DARK, THEME_LIGHT, state } from "./etat";
+import { $, THEME_CONSOLE_DARK, THEME_CONSOLE_LIGHT, THEME_DARK, THEME_LIGHT, state } from "./etat";
 import { renderHosts } from "./main";
 import { t, tTexte } from "./i18n";
 
@@ -26,13 +26,30 @@ function isDark(): boolean {
   return themePref === "dark" || (themePref === "system" && systemDark.matches);
 }
 
+/** L'habillage de l'interface : « Console » d'office, « Encre » au choix. */
+export type Habillage = "console" | "encre";
+const HABILLAGE_KEY = "avash.habillage";
+let habillage: Habillage = (() => {
+  try { return localStorage.getItem(HABILLAGE_KEY) === "encre" ? "encre" : "console"; } catch { return "console"; }
+})();
+
+export const habillageChoisi = (): Habillage => habillage;
+
+export function choisirHabillage(h: Habillage): void {
+  habillage = h;
+  try { localStorage.setItem(HABILLAGE_KEY, h); } catch { /* stockage indispo */ }
+  applyTheme();
+}
+
 export function terminalTheme() {
-  return isDark() ? THEME_DARK : THEME_LIGHT;
+  if (habillage === "encre") return isDark() ? THEME_DARK : THEME_LIGHT;
+  return isDark() ? THEME_CONSOLE_DARK : THEME_CONSOLE_LIGHT;
 }
 
 /** Applique la préférence : attribut racine, terminaux ouverts, bouton. */
 export function applyTheme() {
   const root = document.documentElement;
+  root.dataset.look = habillage;
   if (themePref === "system") root.removeAttribute("data-theme");
   else root.setAttribute("data-theme", themePref);
   const th = terminalTheme();

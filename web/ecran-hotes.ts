@@ -1,6 +1,6 @@
 // L'écran des hôtes : un tableau qui se cherche, se filtre et se trie, tenu
 // pour des centaines d'hôtes. Il remplace l'accueil dès qu'un hôte existe, et
-// revient par le bouton « Hôtes » quand des sessions sont ouvertes.
+// revient par la ligne « Tous » quand des sessions sont ouvertes.
 
 import { $, type RdpHostT, state } from "./etat";
 import { ilYA, type Host } from "./filters";
@@ -8,6 +8,8 @@ import { langue, pluriel, t, tTexte } from "./i18n";
 import { ic } from "./icons";
 import { TRI_INITIAL, adresseSaisie, decouper, filtrer, lignesHotes, trier, type Colonne, type Genre, type LigneHote, type Tri } from "./table-hotes";
 import { choisis, cibles, cliquer, toutChoisir, viderSelection } from "./selection";
+import { teinteDossier } from "./teinte-dossier";
+import { majTouches } from "./touches";
 import { usages } from "./usages";
 
 /** Ce que l'écran demande au reste de l'interface. */
@@ -15,6 +17,8 @@ type Gestes = {
   ouvrir: (cle: string) => void;
   modifier: (cle: string) => void;
   supprimer: (cle: string) => void;
+  deplacer: (cle: string) => void;
+  dossier: () => void;
   menu: (cle: string, e: MouseEvent) => void;
   selection: () => void;
   joindre: (cible: { user: string; addr: string; port: number | null }) => void;
@@ -42,6 +46,28 @@ const cellule = (texte: string, classe = ""): HTMLElement => {
   return td;
 };
 
+/** La case et les trois points s'offrent à la souris ; le clavier a Espace et
+ *  Maj+F10, et `aria-selected` dit le choix : ils se taisent donc ailleurs. */
+function signe(classe: string, texte: string): HTMLElement {
+  const s = document.createElement("span");
+  s.className = classe;
+  s.textContent = texte;
+  s.setAttribute("aria-hidden", "true");
+  return s;
+}
+
+/** Le dossier et la couleur de sa racine ; le chemin entier en infobulle. */
+function celluleDossier(dossier: string): HTMLElement {
+  const td = cellule("");
+  if (!dossier) return td;
+  td.title = dossier;
+  const marque = document.createElement("span");
+  marque.className = `marque ${teinteDossier(dossier)}`;
+  marque.setAttribute("aria-hidden", "true");
+  td.append(marque, dossier.split("/").pop() ?? dossier);
+  return td;
+}
+
 function etatDe(cle: string): string {
   const s = state.sante.get(cle);
   if (!s) return "";
@@ -65,27 +91,37 @@ function rangee(l: LigneHote, maintenant: number): HTMLElement {
     marque.textContent = trouve;
     nom.append(marque, apres);
   }
+  const choix = cellule("", "col-choix");
+  choix.append(signe("case", ""));
+  const plus = cellule("", "col-menu");
+  plus.append(signe("plus", "···"));
   tr.append(
+    choix,
     nom,
     cellule(l.adresse, "attenue"),
-    cellule(l.dossier),
+    celluleDossier(l.dossier),
     cellule(l.proto, "attenue"),
-    cellule(l.vu === null ? "" : ilYA(maintenant - l.vu, langue()), "attenue"),
+    cellule(l.vu === null ? "" : maintenant - l.vu < 60_000 ? t("hotes-instant") : ilYA(maintenant - l.vu, langue()), "attenue"),
     cellule(etatDe(l.cle), injoignable(l.cle) ? "etat injoignable" : "etat"),
+    plus,
   );
   return tr;
 }
 
-/** Redessine le tableau : liste, filtre, tri, langue ou santé ont changé. */
-export function rendreEcranHotes(): void {
+/** Redessine le tableau : liste, filtre, tri, langue ou santé ont changé.
+ *  `dossier` le restreint à un dossier. */
+export function rendreEcranHotes(dossier?: string): void {
+  if (dossier !== undefined) filtre.dossier = dossier;
   const toutes = lignesHotes(state.hosts, state.rdpHosts, usages);
   $("terminal-empty").classList.toggle("avec-hotes", toutes.length > 0);
+  majTouches();
   if (filtre.dossier && !toutes.some((l) => l.dossier === filtre.dossier || l.dossier.startsWith(`${filtre.dossier}/`))) filtre.dossier = "";
   const lignes = trier(filtrer(toutes, filtre, injoignable), tri);
   const focalisee = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#hotes-corps tr[data-cle]")?.dataset.cle;
   const maintenant = Date.now();
   corps().replaceChildren(...lignes.map((l) => rangee(l, maintenant)));
   $("hotes-titre").textContent = filtre.dossier || t("hotes-tous");
+  marquerDossier();
   $("hotes-hors-dossier").hidden = filtre.dossier === "";
   $("hotes-compte").textContent = tTexte(pluriel(lignes.length) ? "hotes-compte-pluriel" : "hotes-compte", { n: lignes.length });
   for (const c of COLONNES) {
@@ -99,6 +135,14 @@ export function rendreEcranHotes(): void {
   rendreVide(lignes.length === 0);
   arret(rangees().find((r) => r.dataset.cle === focalisee));
   if (focalisee !== undefined) rangees().find((r) => r.dataset.cle === focalisee)?.focus();
+}
+
+/** La ligne de la colonne de gauche que montre le tableau. */
+export function marquerDossier(): void {
+  $("hotes-btn").setAttribute("aria-current", String(filtre.dossier === ""));
+  for (const r of document.querySelectorAll<HTMLElement>("#host-list .folder-row")) {
+    r.setAttribute("aria-current", String(r.dataset.cle === `dossier:${filtre.dossier}`));
+  }
 }
 
 /** Rien ne correspond : une adresse se joint directement, le reste se dit. */
@@ -126,8 +170,7 @@ function chercher(texte: string): void {
 }
 
 /** Montre l'écran par-dessus les sessions ; un onglet cliqué le referme. */
-function montrerHotes(dossier?: string): void {
-  if (dossier !== undefined) filtre.dossier = dossier;
+function montrerHotes(): void {
   $("terminal-empty").style.display = "flex";
   rendreEcranHotes();
   champ().focus();
@@ -164,6 +207,10 @@ function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
     },
     F2: () => gestes?.modifier(cle),
     Delete: () => gestes?.supprimer(cle),
+    F5: () => gestes?.verifier(),
+    F6: () => gestes?.deplacer(cle),
+    F7: () => gestes?.dossier(),
+    F8: () => gestes?.supprimer(cle),
     "/": () => champ().focus(),
     Escape: () => {
       viderSelection();
@@ -181,6 +228,17 @@ function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
   } else if (e.key in actions && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     actions[e.key]();
+  }
+}
+
+/** Une touche de la barre du bas : elle agit sur la ligne courante, celle que
+ *  Tab atteindrait. */
+export function agirSurCourante(touche: string): void {
+  if (touche === "F5") gestes?.verifier();
+  else if (touche === "F7") gestes?.dossier();
+  else {
+    const r = rangees().find((x) => x.tabIndex === 0);
+    r?.dispatchEvent(new KeyboardEvent("keydown", { key: touche, bubbles: true, cancelable: true }));
   }
 }
 
@@ -225,7 +283,10 @@ export function brancherEcranHotes(g: Gestes): void {
   });
   $("hotes-nouveau").addEventListener("click", () => g.nouveau(filtre.dossier));
   $("hotes-verifier").addEventListener("click", () => g.verifier());
-  $("hotes-btn").addEventListener("click", () => montrerHotes());
+  $("hotes-btn").addEventListener("click", () => {
+    filtre.dossier = "";
+    montrerHotes();
+  });
   $("hotes-genres").addEventListener("click", (e) => {
     const genre = (e.target as HTMLElement).closest<HTMLElement>("[data-genre]")?.dataset.genre as Genre | undefined;
     if (!genre) return;
@@ -244,13 +305,20 @@ export function brancherEcranHotes(g: Gestes): void {
   table.addEventListener("click", (e) => {
     const r = visee(e);
     if (!r) return;
-    cliquer(r.dataset.cle ?? "", e, ordre());
+    const cle = r.dataset.cle ?? "";
+    if ((e.target as HTMLElement).closest(".plus")) {
+      g.menu(cle, e);
+      return;
+    }
+    // La cellule entière vaut la case : on ne vise pas quinze pixels.
+    const parCase = (e.target as HTMLElement).closest(".col-choix") !== null && !e.shiftKey;
+    cliquer(cle, parCase ? { ctrlKey: true, metaKey: false, shiftKey: false } : e, ordre());
     g.selection();
     r.focus();
   });
   table.addEventListener("dblclick", (e) => {
     const cle = visee(e)?.dataset.cle;
-    if (cle) g.ouvrir(cle);
+    if (cle && !(e.target as HTMLElement).closest(".col-choix, .plus")) g.ouvrir(cle);
   });
   table.addEventListener("contextmenu", (e) => {
     const cle = visee(e)?.dataset.cle;

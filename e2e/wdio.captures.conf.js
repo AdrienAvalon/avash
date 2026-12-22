@@ -35,7 +35,15 @@ export const config = {
         "Host api-1", "    HostName 10.0.0.3", "    User deploy", "    #Folder: prod", "",
         "Host build", "    HostName 198.51.100.7", "    User ci", "    #Folder: lab", "",
         "Host app", `    HostName ${process.env.CAPTURES_SSH_HOTE}`, `    Port ${process.env.CAPTURES_SSH_PORT}`,
-        `    User ${process.env.CAPTURES_SSH_UTILISATEUR}`, `    IdentityFile ${cle}`, "",
+        `    User ${process.env.CAPTURES_SSH_UTILISATEUR}`, `    IdentityFile ${cle}`, "    #Folder: prod", "",
+        ...[
+          ["api-2", "10.0.0.4", "deploy", "prod"], ["pg-primaire", "10.0.4.10", "postgres", "prod/bases"],
+          ["pg-replica", "10.0.4.11", "postgres", "prod/bases"], ["cache-1", "10.0.0.8", "ops", "prod"],
+          ["pre-web-1", "10.20.0.2", "deploy", "preprod"], ["pre-api-1", "10.20.0.3", "deploy", "preprod"],
+          ["fw-siege", "192.0.2.1", "netadmin", "reseau"], ["sw-coeur-1", "192.0.2.10", "netadmin", "reseau"],
+          ["nas", "198.51.100.20", "ada", "lab"], ["runner-1", "198.51.100.8", "ci", "lab"],
+        ].flatMap(([nom, adresse, compte, dossier]) =>
+          [`Host ${nom}`, `    HostName ${adresse}`, `    User ${compte}`, `    #Folder: ${dossier}`, ""]),
       ].join("\n") + "\n",
     );
     // Un bureau RDP dans la liste : le fichier des hôtes RDP de l'application.

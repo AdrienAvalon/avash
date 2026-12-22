@@ -30,7 +30,7 @@ import { basculerJournal, journalOpen, majReperesJournal } from "./journal-comma
 import { changerDureeJournal, libelleDuree } from "./conservation-journal";
 import { brancherJournalSession, majJournalSession, majVoyants, rendreJournalSession } from "./journal-session";
 import { brancherGenerationDoc, ouvrirGenerationDoc } from "./journal-doc";
-import { choisirTheme, themeChoisi, type ThemePref } from "./theme";
+import { choisirTheme, themeChoisi, type ThemePref, type Habillage, choisirHabillage, habillageChoisi } from "./theme";
 import { setFontSize } from "./terminal-outils";
 import { estWindows } from "./vnc-clavier";
 
@@ -47,6 +47,7 @@ let apresLangue: () => void = () => {};
 function rendre(): void {
   choix("param-langue").value = langue();
   choix("param-theme").value = themeChoisi();
+  choix("param-habillage").value = habillageChoisi();
   caseA("param-fermeture").checked = confirmerFermetureOnglet();
   caseA("param-sante").checked = sondeAuDemarrage();
   ($("param-taille") as HTMLInputElement).value = String(state.terminalFontSize);
@@ -94,6 +95,7 @@ export function brancherParametres(apres: { langue: () => void }): void {
     majVoyants();
     majJournalSession();
   });
+  choix("param-habillage").addEventListener("change", () => choisirHabillage(choix("param-habillage").value as Habillage));
   choix("param-theme").addEventListener("change", () => choisirTheme(choix("param-theme").value as ThemePref));
   caseA("param-fermeture").addEventListener("change", () => setConfirmerFermetureOnglet(caseA("param-fermeture").checked));
   caseA("param-sante").addEventListener("change", () => setSondeAuDemarrage(caseA("param-sante").checked));

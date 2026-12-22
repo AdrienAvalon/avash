@@ -183,7 +183,7 @@ describe("nouvel hôte", () => {
   });
 
   it("un bureau passe à sa propre fiche, adresse et dossier gardés", () => {
-    $id("new-host-btn").click();
+    $id("hotes-nouveau").click();
     ($id("e-addr") as HTMLInputElement).value = "10.0.0.8";
     const type = $id("e-type") as HTMLSelectElement;
     type.value = "vnc";

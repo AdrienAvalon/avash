@@ -3,6 +3,7 @@
 // En premier, avant xterm.js : repère de mesure du démarrage (voir le module).
 import "./mesure-demarrage";
 import "@xterm/xterm/css/xterm.css";
+import "./console.css";
 import type { Terminal } from "@xterm/xterm";
 import { chargerXterm } from "./xterm-charge";
 import { invoke } from "@tauri-apps/api/core";
@@ -20,18 +21,22 @@ import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
 import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseChargee, etatsSessionsParHote, renderTagBar, terminalTheme } from "./theme";
 import { MENUS_CONTEXTUELS, modifierHote, nouvelHote, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { majSelection, rangerHotes, supprimerDepuis } from "./gestion-hotes";
-import { brancherEcranHotes, rendreEcranHotes, trouver } from "./ecran-hotes";
+import { agirSurCourante, brancherEcranHotes, marquerDossier, rendreEcranHotes, trouver } from "./ecran-hotes";
 import { manualOpenAvec } from "./connexion-directe";
 import { noterUsage } from "./usages";
+import { brancherEpingles, rendreEpingles } from "./epingles";
+import { rendreChemin } from "./chemin";
+import { brancherTouches } from "./touches";
+import { teinteDossier } from "./teinte-dossier";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
-import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers } from "./rdp";
+import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers, toggleRdpFullscreen } from "./rdp";
 import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
 import { activerLien, texteAffiche } from "./lien-terminal";
 import { annoncer, brancherOngletsAria } from "./onglets-aria";
 import { fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
 import { notify, notifyErreur } from "./notifications";
-import { openFolderMenu } from "./dossiers";
+import { openFolderMenu, openMoveModal } from "./dossiers";
 import { openTermSearch, setFontSize } from "./terminal-outils";
 import { setTitlebar, setupWindowControls } from "./titre";
 import { majBarreSecurite, type SecuriteSession } from "./securite-session";
@@ -387,21 +392,28 @@ export function setupFolderDrop(el: HTMLElement, folder: string, hover = true) {
 }
 
 /** En-tête de dossier (chevron, icône, nom, compteur), repliable, cible de dépôt. */
-function folderRow(node: TreeNode, depth: number): HTMLElement {
+function folderRow(node: TreeNode, depth: number, branche: string): HTMLElement {
   const row = document.createElement("div");
   row.className = "folder-row";
   row.style.setProperty("--depth", String(depth));
   const collapsed = collapsedFolders.has(node.path);
-  row.innerHTML = `<span class="chev"></span><span class="fic">${ic("folder")}</span><span class="fname"></span><span class="fcount"></span>`;
+  row.innerHTML = `<span class="branche" aria-hidden="true"></span><span class="chev"></span><span class="fic">${ic("folder")}</span><span class="fname"></span><span class="fmal"></span><span class="fcount"></span>`;
+  row.querySelector(".branche")!.textContent = branche;
+  row.classList.add(teinteDossier(node.path));
   row.querySelector(".chev")!.textContent = collapsed ? "▸" : "▾";
   row.querySelector(".fname")!.textContent = node.name;
   row.querySelector(".fcount")!.textContent = String(folderNodeCount(node));
   row.title = `${node.path} — ${t("dossier-gestes")}`;
-  row.addEventListener("click", () => {
+  const deplier = () => {
     if (collapsedFolders.has(node.path)) collapsedFolders.delete(node.path);
     else collapsedFolders.add(node.path);
     saveCollapsed();
     renderHosts();
+  };
+  row.addEventListener("click", () => {
+    deplier();
+    // Le tableau, s'il est affiché, suit le dossier choisi.
+    if ($("terminal-empty").style.display !== "none") rendreEcranHotes(node.path);
   });
   row.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -410,19 +422,23 @@ function folderRow(node: TreeNode, depth: number): HTMLElement {
   rendreAtteignableAuClavier(
     row,
     `dossier:${node.path}`,
-    () => {
-      if (collapsedFolders.has(node.path)) collapsedFolders.delete(node.path);
-      else collapsedFolders.add(node.path);
-      saveCollapsed();
-      renderHosts();
-    },
+    () => row.click(),
     (p) => openFolderMenu(node.path, p as MouseEvent),
   );
   row.setAttribute("aria-expanded", String(!collapsed));
   setupFolderDrop(row, node.path);
-  // Rien n'y varie hors changement de structure (le compte suit la liste) :
-  // la clé est tenue pour que `rafraichirLignes` connaisse toutes les lignes.
-  lignes.set(`dossier:${node.path}`, { el: row, maj: () => {} });
+  // Seul le nombre d'injoignables varie sans que la liste change.
+  const maj = () => {
+    const n = [
+      ...state.hosts.map((h) => [`ssh:${h.alias}`, h.folder ?? ""]),
+      ...state.rdpHosts.map((h) => [`rdp:${h.id}`, h.folder ?? ""]),
+    ].filter(([cle, d]) => (d === node.path || d.startsWith(`${node.path}/`)) && state.sante.get(cle)?.etat === "injoignable").length;
+    const mal = row.querySelector<HTMLElement>(".fmal")!;
+    mal.textContent = n > 0 ? `${n} ✗` : "";
+    mal.title = n > 0 ? tTexte(pluriel(n) ? "dossier-injoignables" : "dossier-injoignable", { n }) : "";
+  };
+  maj();
+  lignes.set(`dossier:${node.path}`, { el: row, maj });
   return row;
 }
 
@@ -431,11 +447,12 @@ function itemName(it: TreeItem): string {
 }
 
 /** Rend récursivement un nœud : sous-dossiers (triés) puis hôtes. */
-function renderNode(node: TreeNode, container: HTMLElement, depth: number, ctx: ContexteLignes) {
+function renderNode(node: TreeNode, container: HTMLElement, depth: number, ctx: ContexteLignes, amont = "") {
   const subs = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name));
-  for (const sub of subs) {
-    container.appendChild(folderRow(sub, depth));
-    if (!collapsedFolders.has(sub.path)) renderNode(sub, container, depth + 1, ctx);
+  for (const [i, sub] of subs.entries()) {
+    const dernier = i === subs.length - 1 && node.items.length === 0;
+    container.appendChild(folderRow(sub, depth, `${amont}${dernier ? "└─" : "├─"}`));
+    if (!collapsedFolders.has(sub.path)) renderNode(sub, container, depth + 1, ctx, `${amont}${dernier ? "  " : "│ "}`);
   }
   const items = [...node.items].sort((a, b) => itemName(a).localeCompare(itemName(b)));
   for (const it of items) {
@@ -477,14 +494,11 @@ export function renderHosts() {
     list.appendChild(bandeau);
   }
   renderTagBar();
-  const q = state.filter.trim().toLowerCase();
-  const filtering = q !== "" || state.tagFilter !== null;
-  const sshShown = filterHosts(state.hosts, state.filter, state.tagFilter);
+  const filtering = state.tagFilter !== null;
+  const sshShown = filterHosts(state.hosts, "", state.tagFilter);
   // Un bureau RDP ne porte pas de tag : filtrer par tag les écarte tous, de la
   // liste comme du compteur.
-  const rdpShown = state.tagFilter !== null ? [] : state.rdpHosts.filter(
-    (h) => !q || h.name.toLowerCase().includes(q) || h.host.toLowerCase().includes(q) || h.user.toLowerCase().includes(q),
-  );
+  const rdpShown = filtering ? [] : state.rdpHosts;
   $("host-count").textContent = String(sshShown.length + rdpShown.length);
 
   if (filtering) {
@@ -505,9 +519,7 @@ export function renderHosts() {
   } else if (filtering && sshShown.length + rdpShown.length === 0) {
     const empty = document.createElement("div");
     empty.className = "host-empty";
-    // Le critère cité est celui qui filtre réellement (le tag seul, sinon le
-    // texte cherché).
-    const critere = q !== "" ? state.filter : `${t("hotes-tag")} ${state.tagFilter ?? ""}`;
+    const critere = `${t("hotes-tag")} ${state.tagFilter ?? ""}`;
     // textContent : le critère s'affiche tel quel, sans être interprété en HTML.
     const p = document.createElement("p");
     p.textContent = tTexte("hotes-aucun-correspond", { critere });
@@ -549,6 +561,7 @@ export function renderHosts() {
     ? state.rdpHosts.some((h) => h.id === cle.slice(4))
     : state.hosts.some((h) => h.alias === cle.slice(4)));
   majSelection();
+  marquerDossier();
 }
 
 type SessionState = "connecting" | "live" | "closed";
@@ -577,6 +590,7 @@ function setSessionState(id: number, st: SessionState) {
       st === "connecting" ? t("session-connexion-en-cours") : st === "live" ? t("session-connectee") : t("session-terminee");
   }
   s.tab.classList.toggle("dead", st === "closed");
+  poserMot(s.tab, st === "closed" ? t("session-mot-terminee") : "");
   if (st === "live" && state.hosts.some((h) => h.alias === s.alias)) {
     noterUsage(`ssh:${s.alias}`);
     rendreEcranHotes();
@@ -589,6 +603,13 @@ function setSessionState(id: number, st: SessionState) {
   rafraichirLignes([`ssh:${s.alias}`]);
   sftpSyncButton();
   setTitlebar();
+}
+
+/** Ce qu'une session demande de savoir, en un mot dans la liste : rien quand
+ *  tout va bien. */
+function poserMot(tab: HTMLElement, mot: string): void {
+  const el = tab.querySelector(".mot");
+  if (el) el.textContent = mot;
 }
 
 /** Le terminal a pu changer de taille pendant la connexion : son premier
@@ -611,7 +632,10 @@ async function releverSecurite(s: Session): Promise<void> {
   } catch {
     s.securite = null;
   }
+  const premier = s.securite?.cle_hote === "premier-contact" || (s.securite?.rebonds_premier_contact?.length ?? 0) > 0;
+  if (s.etat === "live") poserMot(s.tab, premier ? t("session-mot-a-verifier") : "");
   majBarreSecurite();
+  rendreChemin();
 }
 
 /** Une fenêtre modale ou la palette est-elle ouverte par-dessus la vue ? */
@@ -704,7 +728,8 @@ async function newSessionShell(label: string) {
   tabs.querySelector(".no-session")?.remove();
   const tab = document.createElement("div");
   tab.className = "tab active";
-  tab.innerHTML = `<span class="state" title="${t("session-connexion")}"></span><span class="label"></span><span class="close">✕</span>`;
+  tab.innerHTML = `<span class="state" title="${t("session-connexion")}"></span><span class="label"></span><span class="mot"></span><span class="close">✕</span>`;
+  tab.classList.add(teinteDossier(state.hosts.find((h) => h.alias === label)?.folder ?? ""));
   // Sans contrôle de direction : un alias portant U+202E réordonnerait le
   // libellé.
   tab.querySelector(".label")!.textContent = libelleSur(label);
@@ -1423,21 +1448,27 @@ export async function loadHosts() {
     blocs_match: avertissements?.blocs_match === true,
     include_sous_un_hote: avertissements?.include_sous_un_hote === true,
   };
+  replierParDefaut();
   renderHosts();
   rendreEcranHotes();
+  rendreEpingles();
   refreshEmptyHint();
 }
 
-// Search sidebar
-const searchEl = $("search") as HTMLInputElement;
-// Un rendu complet par frappe coûte cher sur une longue liste : on regroupe
-// les frappes d'une même rafale, ce qui reste imperceptible à la saisie.
-let rechercheEnAttente: number | undefined;
-searchEl.addEventListener("input", () => {
-  state.filter = searchEl.value;
-  window.clearTimeout(rechercheEnAttente);
-  rechercheEnAttente = window.setTimeout(renderHosts, 50);
-});
+/** Au-delà, l'arborescence s'ouvre repliée : des centaines de lignes ne se
+ *  parcourent pas, le tableau s'en charge. En deçà, tout se voit d'un coup. */
+const HOTES_DEPLIES_MAX = 30;
+/** Une seule fois, et jamais contre un choix déjà fait. */
+function replierParDefaut(): void {
+  let choisi = true;
+  try { choisi = localStorage.getItem("avash.folders.collapsed") !== null; } catch { /* stockage indisponible */ }
+  if (choisi || state.hosts.length + state.rdpHosts.length <= HOTES_DEPLIES_MAX) return;
+  for (const h of [...state.hosts, ...state.rdpHosts]) {
+    const parts = (h.folder ?? "").split("/").filter(Boolean);
+    parts.forEach((_, i) => collapsedFolders.add(parts.slice(0, i + 1).join("/")));
+  }
+  saveCollapsed();
+}
 
 // Palette
 const paletteEl = $("palette") as HTMLDivElement;
@@ -1717,6 +1748,7 @@ function renderPalette() {
     item.innerHTML = `<span class="pico">${ic(e.icone)}</span><span class="name"></span><span class="sub"></span>`;
     item.querySelector(".name")!.textContent = e.nom;
     item.querySelector(".sub")!.textContent = e.detail;
+    item.title = e.detail; // la ligne le coupe s'il est long
     item.addEventListener("click", () => { paletteClose(); e.ouvrir(); });
     res.appendChild(item);
   });
@@ -1797,23 +1829,51 @@ $("theme-toggle").addEventListener("click", cycleTheme);
 // La taille du texte retenue, avant le premier terminal.
 state.terminalFontSize = tailleTexte();
 brancherParametres({ langue: () => { renderHosts(); rendreEcranHotes(); } });
+const ouvrirCle = (cle: string) => {
+  const h = trouver(cle);
+  if (h) void ("ssh" in h ? openSession(h.ssh) : connectRdpSaved(h.bureau));
+};
+const menuCle = (cle: string, e: MouseEvent) => {
+  const h = trouver(cle);
+  if (!h) return;
+  if ("ssh" in h) openHostMenu(h.ssh, e);
+  else openRdpMenu(h.bureau, e);
+};
 brancherEcranHotes({
-  ouvrir: (cle) => {
-    const h = trouver(cle);
-    if (h) void ("ssh" in h ? openSession(h.ssh) : connectRdpSaved(h.bureau));
-  },
+  ouvrir: ouvrirCle,
   modifier: modifierHote,
   supprimer: supprimerDepuis,
-  menu: (cle, e) => {
-    const h = trouver(cle);
-    if (!h) return;
-    if ("ssh" in h) openHostMenu(h.ssh, e);
-    else openRdpMenu(h.bureau, e);
-  },
+  deplacer: (cle) => openMoveModal(cibles(cle)),
+  dossier: () => $("new-folder-btn").click(),
+  menu: menuCle,
   selection: majSelection,
   joindre: manualOpenAvec,
   nouveau: nouvelHote,
   verifier: () => void verifierSante(),
+});
+brancherEpingles({ ouvrir: ouvrirCle, menu: menuCle });
+$("palette-btn").addEventListener("click", paletteOpen);
+brancherTouches({
+  hotes: [
+    { touche: "touche-entree", libelle: "touche-ouvrir", agir: () => agirSurCourante("Enter") },
+    { touche: "touche-espace", libelle: "touche-choisir", agir: () => agirSurCourante(" ") },
+    { touche: "F2", libelle: "touche-modifier", agir: () => agirSurCourante("F2") },
+    { touche: "F5", libelle: "touche-verifier", agir: () => agirSurCourante("F5") },
+    { touche: "F6", libelle: "touche-deplacer", agir: () => agirSurCourante("F6") },
+    { touche: "F7", libelle: "touche-dossier", agir: () => agirSurCourante("F7") },
+    { touche: "F8", libelle: "touche-supprimer", agir: () => agirSurCourante("F8") },
+  ],
+  bureau: [
+    { touche: "touche-palette", libelle: "touche-hotes", agir: () => paletteOpen() },
+    { touche: "F11", libelle: "touche-plein-ecran", agir: () => void toggleRdpFullscreen() },
+  ],
+  session: [
+    { touche: "touche-palette", libelle: "touche-hotes", agir: () => paletteOpen() },
+    { touche: "touche-fichiers", libelle: "fichiers", agir: () => $("sftp-toggle").click() },
+    { touche: "touche-chercher", libelle: "touche-rechercher", agir: () => {
+      if (state.active !== null && state.sessions.has(state.active)) openTermSearch(state.active);
+    } },
+  ],
 });
 applyTheme();
 void setupWindowControls();

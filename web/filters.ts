@@ -511,7 +511,47 @@ export function osBadge(os: OsInfo): { glyph: string; color: string } {
 
 // ---------- SFTP ----------
 
-export type SftpEntry = { name: string; is_dir: boolean; size: number; modified: number | null };
+export type SftpEntry = { name: string; is_dir: boolean; size: number; modified: number | null; mode?: number | null };
+
+/** Les droits comme `ls -l` les écrit (`drwxr-xr-x`) ; vide si le serveur ne
+ *  les donne pas. */
+export function droitsLs(mode: number | null | undefined): string {
+  if (mode === null || mode === undefined) return "";
+  const types: Record<number, string> = { 0o4: "d", 0o12: "l", 0o14: "s", 0o1: "p", 0o2: "c", 0o6: "b" };
+  const rwx = [..."rwxrwxrwx"].map((c, i) => (mode & (0o400 >> i) ? c : "-"));
+  // setuid, setgid et « sticky » remplacent le x ; la majuscule dit qu'il manque.
+  for (const [bit, place, lettre] of [[0o4000, 2, "s"], [0o2000, 5, "s"], [0o1000, 8, "t"]] as const) {
+    if (mode & bit) rwx[place] = rwx[place] === "x" ? lettre : lettre.toUpperCase();
+  }
+  return (types[(mode >> 12) & 0o17] ?? "-") + rwx.join("");
+}
+
+/** La taille comme `ls -h` l'écrit : `812`, `2,1K`, `239M`. */
+export function tailleLs(octets: number, langue: "fr" | "en" = "fr"): string {
+  let v = octets;
+  let rang = 0;
+  while (v >= 1024 && rang < 5) {
+    v /= 1024;
+    rang++;
+  }
+  // `ls -h` arrondit au-dessus : 1023,5K passe à l'unité suivante.
+  if (rang > 0 && rang < 5 && Math.ceil(v) >= 1024) {
+    v = 1;
+    rang++;
+  }
+  if (rang === 0) return String(v);
+  const nombre = v < 9.95 ? (Math.ceil(v * 10) / 10).toFixed(1) : String(Math.ceil(v));
+  return (langue === "fr" ? nombre.replace(".", ",") : nombre) + "KMGTP"[rang - 1];
+}
+
+/** La date comme `ls` l'abrège : l'heure le jour même, le jour et le mois
+ *  dans l'année, l'année au-delà. */
+export function dateLs(epochSec: number | null, maintenant: Date, jourMois: Intl.DateTimeFormat): string {
+  if (!epochSec) return "";
+  const d = new Date(epochSec * 1000);
+  if (d.toDateString() === maintenant.toDateString()) return shortDate(epochSec, maintenant);
+  return d.getFullYear() === maintenant.getFullYear() ? jourMois.format(d) : String(d.getFullYear());
+}
 
 /** Comparateur de noms réutilisé : `localeCompare` reconstruit ses règles à
  *  chaque comparaison (~130 000 fois pour trier 10 000 entrées) ; `numeric`

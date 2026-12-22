@@ -68,7 +68,8 @@ async function palette(recherche) {
   // Le meilleur résultat est le premier ; d'autres peuvent suivre.
   await browser.waitUntil(async () => (await $$("#palette-results .item")).length > 0, { timeout: 5000 });
   const [premier] = await $$("#palette-results .item");
-  const nom = await premier.getText();
+  // Le pilote rend vide un texte qui peut se couper (`overflow: hidden`).
+  const nom = await premier.$(".name").getProperty("textContent");
   if (!nom.toLowerCase().includes(recherche.toLowerCase())) {
     throw new Error(`palette : « ${recherche} » donne d'abord « ${nom} »`);
   }
