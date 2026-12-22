@@ -2304,9 +2304,8 @@ publication. `scripts/tests/mutations-chaine.sh` vérifie que chaque
 neutralisation connue de la chaîne fait rougir sa garde.
 
 **Pré-versions.** Plusieurs dépendances livrées sont des versions
-candidates : `ssh-key`, `ssh-cipher` et `ssh-encoding` (lecture des clés SSH,
-tirées par russh) dans l'espace de travail, picky, `rsa` et les courbes
-elliptiques de RustCrypto dans le processus RDP. Une pré-version reçoit
+candidates, toutes dans le processus RDP : picky, `rsa` et les courbes
+elliptiques de RustCrypto. Une pré-version reçoit
 rarement un avis RustSec : un défaut corrigé entre deux candidates n'est
 signalé ni par `cargo audit` ni par `cargo deny`. La liste,
 `scripts/pre-versions-acceptees.txt`, dit ce qui se suit à la main jusqu'à

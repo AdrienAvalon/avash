@@ -306,7 +306,7 @@ coupe la session de pilotage embarquée (la page ne répond plus, `ECONNRESET`).
 
 ## Dépendances : les `overrides` de `package.json`
 
-Trois `overrides` restent. C'est du code de test, jamais embarqué, et
+Quatre `overrides` restent. C'est du code de test, jamais embarqué, et
 `npm audit` n'y bloque que sur « critique » pour cette raison ; il n'y trouve
 aujourd'hui aucun avis.
 
@@ -324,10 +324,15 @@ ces deux paquets en emploient (`parse`, `isTraversal`, `SelectorType`,
 `AttributeAction`) y est toujours. La 8 est un module ES, que Node 22 charge
 aussi par `require`.
 
+Le quatrième est pour `parse5`, l'analyseur HTML de cheerio, qui le demande en
+`^7.3.0`, une ligne visée par GHSA-wp8c-jm64-5g84 (déni de service), corrigé à
+partir de la 8.1.1. Il est forcé en `^8.1.1`.
+
 Conditions de retrait : retirer ceux de mocha dès qu'il exigera lui-même
 `minimatch` 11 ou `glob` 14, ou plus ; retirer celui de `css-what` dès que
 `css-select` et `cheerio-select`, tels que WebdriverIO les tire, demanderont
-la 8.1 ou plus.
+la 8.1 ou plus ; retirer celui de `parse5` dès que cheerio demandera la 8.1.1
+ou plus.
 
 Trois versions minimales sont tenues sans `overrides`, par les dépendances
 elles-mêmes : WebdriverIO 10 exige `deepmerge-ts` 8 (la 7 épuise la pile sur

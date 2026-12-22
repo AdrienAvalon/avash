@@ -7,12 +7,6 @@
 #
 # Format : <verrou> <paquet>  # raison
 
-# Espace de travail : lecture et déchiffrement des clés SSH de l'utilisateur,
-# tirés par russh.
-Cargo.lock ssh-key  # russh : lecture des clés privées OpenSSH et PuTTY
-Cargo.lock ssh-cipher  # russh, ssh-key : chiffrement des clés privées
-Cargo.lock ssh-encoding  # russh, ssh-key : encodage des clés
-
 # Processus RDP : tirés par picky (CredSSP, X.509) et IronRDP.
 rdp-sidecar/Cargo.lock picky  # IronRDP : CredSSP, certificats
 rdp-sidecar/Cargo.lock rsa  # picky : clés RSA des certificats (avis Marvin accepté, voir deny.toml)
