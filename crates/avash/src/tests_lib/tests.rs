@@ -193,6 +193,9 @@ fn tags_hors_bloc_host_ignores() {
 
 #[test]
 fn split_proxy_jump_decoupe_une_chaine() {
+    let v = split_proxy_jump("ada@domaine@bastion");
+    assert_eq!(v[0].user.as_deref(), Some("ada@domaine"));
+    assert_eq!(v[0].host, "bastion");
     let v = split_proxy_jump("bastion, deploy@10.0.0.1:2222");
     assert_eq!(v.len(), 2);
     assert_eq!(
@@ -985,6 +988,10 @@ fn les_rebonds_se_resolvent_comme_ssh() {
     assert_eq!(hops[0].auth.key_path.as_ref(), Some(&cle));
     assert_eq!((hops[1].addr.as_str(), hops[1].port), ("autre", 22));
     assert!(rebonds_dans(conf, None, None).unwrap().is_empty());
+    // Après un premier saut, `ssh` joint « relais » par `-J` : son propre
+    // mandataire ne compte plus. C'est la chaîne que conseille le refus.
+    let chaine = rebonds_dans(conf, Some("bastion,relais"), None).unwrap();
+    assert_eq!(chaine.len(), 2);
     let e = rebonds_dans(conf, Some("relais"), None).err().unwrap();
     assert!(e.contains("ProxyCommand"), "{e}");
 }

@@ -9,6 +9,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Ajouté
 
+- **Un dossier porte ses réglages SSH.** Utilisateur, clé et rebond se donnent
+  une fois, par « Réglages SSH… » dans le menu du dossier ; ses hôtes les
+  reprennent quand leur fiche les laisse vides. Ils sont écrits dans
+  `~/.ssh/config` : `ssh`, `scp` et `git` les suivent aussi.
+
 - **La production se protège.** Un dossier nommé « prod » ou « production »,
   ou celui que vous choisissez, donne à ses sessions un cadre rouge et le mot
   « protégé ». Avash y demande confirmation, serveur nommé, avant de coller
@@ -66,6 +71,25 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   réécrites.
 
 ### Corrigé
+
+- **Un rebond à plusieurs sauts ne rend plus `~/.ssh/config` illisible.** Saisi
+  comme l'exemple de la fiche, « bastion, relais:2200 », il était écrit avec
+  l'espace, et `ssh` refusait alors tout le fichier. Il s'écrit sans ; un port
+  impossible ou un maillon incomplet est refusé. Pour un hôte déjà enregistré
+  ainsi, ouvrez sa fiche et enregistrez-la.
+
+- Un compte qui contient `@` (`ada@domaine@bastion`) est lu en entier dans un
+  rebond, et `ProxyCommand none` écarte le rebond qui le suit, comme avec `ssh`.
+
+- Une chaîne de rebonds dont le deuxième maillon a son propre rebond est
+  acceptée : `ssh` la suit de la même façon.
+
+- Un hôte ajouté à un `~/.ssh/config` qui finit par `Host *` s'écrit avant ce
+  bloc : après lui, son utilisateur, son port et sa clé étaient ignorés.
+
+- La liste des hôtes montre l'utilisateur et le port que donne un bloc à motif
+  (`Host *`), et un mot de passe tapé pour un tel hôte se retrouve à la
+  connexion suivante.
 
 - Journal et documents : une redirection juste après une option de mot de
   passe garde le nom de son fichier, et une ligne citée par un compilateur ou `grep -n`

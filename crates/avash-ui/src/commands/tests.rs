@@ -602,7 +602,7 @@ fn modifier_un_alias_ne_perd_pas_le_secret_d_un_alias_jumeau() {
     assert_eq!(plan_deplacement(false, false), (true, true));
 }
 
-// ---------- resolve_jumps ----------
+// ---------- rebonds ----------
 
 /// Un maillon nu est un alias de `~/.ssh/config` : on reprend son adresse,
 /// son port, son utilisateur et sa clé.

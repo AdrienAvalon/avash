@@ -10,6 +10,7 @@ import { cibles } from "./selection";
 import { deplacerUsage } from "./usages";
 import { basculerEpingle, deplacerEpingle, libelleEpingle } from "./epingles";
 import { closeMoveModal, openMoveModal } from "./dossiers";
+import { fermerReglagesDossier, montrerHeritage } from "./reglages-dossier";
 import { loadHosts, openSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
 import { snippetsClose, snippetsModal } from "./snippets";
@@ -188,6 +189,7 @@ function preparerFiche(creer: boolean, dossier: string): void {
   ($("e-type") as HTMLSelectElement).value = "ssh";
   $("e-error").hidden = true;
   ($("edit-form") as HTMLFormElement).dataset.folder = dossier;
+  void montrerHeritage(dossier, creer ? "" : ($("e-old") as HTMLInputElement).value);
   $("edit-modal").classList.add("open");
 }
 
@@ -252,6 +254,7 @@ window.addEventListener("keydown", (e) => {
   if ($("edit-modal").classList.contains("open")) { closeEditHost(); return; }
   if ($("rdp-edit-modal").classList.contains("open")) { closeEditRdp(); return; }
   if ($("move-modal").classList.contains("open")) { closeMoveModal(); return; }
+  if ($("folder-settings-modal").classList.contains("open")) { fermerReglagesDossier(); return; }
   if ($("tunnels-modal").classList.contains("open")) { tunnelsClose(); return; }
   if (snippetsModal().classList.contains("open")) { snippetsClose(); return; }
 });

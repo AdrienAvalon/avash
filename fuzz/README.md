@@ -12,7 +12,7 @@ fuzzing va plus loin, plus longtemps.
 
 | Cible | Entrée | Ce qui doit tenir |
 |---|---|---|
-| `config_ssh` | `~/.ssh/config` | aucune panique ; alias jamais vide ni multiligne, port jamais nul, rebonds rognés ; tout bloc rendu par `render_host_block` se relit avec le même alias |
+| `config_ssh` | `~/.ssh/config` | aucune panique ; alias jamais vide ni multiligne, port jamais nul, rebonds rognés ; tout bloc rendu par `render_host_block` se relit avec le même alias ; remettre à jour les blocs de réglages de dossier garde les hôtes et se stabilise tout de suite |
 | `glob_match_pur` | motif et nom d'un `Include` (`~/.ssh/config`), séparés par un octet NUL | aucune panique, aucun retour arrière exponentiel sous `-timeout` ; un motif sans joker correspond à lui-même |
 | `putty_session` | un fichier de `~/.putty/sessions/` et son nom encodé `%XX` | aucune panique ; une session acceptée a un alias, un hôte, un port non nul |
 | `reg_query` | la sortie de `reg query` (registre Windows) | idem |

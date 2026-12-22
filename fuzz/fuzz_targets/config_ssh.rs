@@ -8,6 +8,19 @@ use libfuzzer_sys::fuzz_target;
 fuzz_target!(|data: &[u8]| {
     // Le parseur reçoit ce que `read_to_string` aurait rendu.
     let contenu = String::from_utf8_lossy(data);
+    // Les blocs de réglages de dossier : les remettre à jour garde les hôtes et
+    // se stabilise tout de suite.
+    let recompose = avash::reglages_dossier::recomposer(&contenu);
+    assert_eq!(
+        avash::reglages_dossier::recomposer(&recompose),
+        recompose,
+        "recomposition instable"
+    );
+    assert_eq!(
+        format!("{:?}", avash::parse_config_str(&recompose)),
+        format!("{:?}", avash::parse_config_str(&contenu)),
+        "hôtes changés par la recomposition"
+    );
     for h in avash::parse_config_str(&contenu) {
         assert!(!h.alias.is_empty(), "alias vide");
         assert!(!h.alias.contains(['\n', '\r']), "alias multiligne");

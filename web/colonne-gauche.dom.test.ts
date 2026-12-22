@@ -95,6 +95,7 @@ describe("chemin de la session", () => {
 
   it("nomme un rebond quelle que soit son écriture", () => {
     expect(nomRebond("ada@porte:2222")).toBe("porte");
+    expect(nomRebond("ada@domaine@porte")).toBe("porte");
     expect(nomRebond("porte")).toBe("porte");
     expect(nomRebond("ada@[2001:db8::1]:22")).toBe("2001:db8::1");
     expect(nomRebond("2001:db8::1")).toBe("2001:db8::1");

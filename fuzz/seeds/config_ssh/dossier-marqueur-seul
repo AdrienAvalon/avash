@@ -1,0 +1,10 @@
+# Avash-Folder-Settings: Lab
+
+Host a
+    HostName x
+
+# Avash-Folder-Settings: Lab
+Host a
+    User u" # c
+    # note
+    ProxyJump none

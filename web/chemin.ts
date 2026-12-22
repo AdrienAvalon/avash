@@ -17,7 +17,7 @@ const morceau = (classe: string, texte: string): HTMLElement => {
 
 /** Le nom d'un maillon de `ProxyJump` (`ada@porte:2222` → `porte`). */
 export function nomRebond(maillon: string): string {
-  const sansUser = maillon.trim().replace(/^[^@]*@/, "");
+  const sansUser = maillon.trim().replace(/^.*@/, "");
   const crochets = /^\[([^\]]+)\]/.exec(sansUser);
   if (crochets) return crochets[1];
   return sansUser.split(":").length === 2 ? sansUser.split(":")[0] : sansUser;

@@ -1,0 +1,25 @@
+Host bastion
+    HostName 192.0.2.1
+    #Folder: Production
+
+Host web-1
+    HostName 192.0.2.2
+    #Folder: Production/Web
+
+# Avash-Folder-Settings: Production/Web
+Host web-1
+    User web
+
+# Avash-Folder-Settings: Production
+Host web-1
+    User deploy
+    IdentityFile ~/.ssh/prod
+    ProxyJump bastion
+    ForwardAgent yes
+
+# Avash-Folder-Settings: Vide
+Host !*
+    User personne
+
+Host *
+    ServerAliveInterval 30

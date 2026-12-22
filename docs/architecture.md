@@ -87,6 +87,9 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
   - `annulation.rs` : contenu des fichiers d'hôtes avant et après une
     opération, pour la défaire ou la faire passer entière ;
   - `folders.rs` : arborescence de dossiers (annotations `#Folder:`) ;
+  - `reglages_dossier.rs` : réglages SSH d'un dossier, dans un bloc de
+    `~/.ssh/config` dérivé des `#Folder:`. Toute réécriture du fichier retire
+    ces blocs, puis les repose à jour, en une écriture atomique ;
   - `secrets.rs` : stockage des mots de passe dans le trousseau (`keyring`),
     et sa sonde pour le diagnostic ;
   - `rdphost.rs` : hôtes RDP enregistrés ;
@@ -103,7 +106,7 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     des commandes, dont la fenêtre lit aussi les journaux de session),
     `journal_doc` (« Générer un document » : sessions d'une période, aperçu de
     relecture, génération), `cles`, `secrets`, `dossiers`, `gestion` (supprimer ou ranger un lot
-    d'hôtes, annuler), `import`, `sante`,
+    d'hôtes, régler un dossier, annuler), `import`, `sante`,
     `serie` (une session série est une session du magasin comme les autres,
     sans SFTP ni commande à distance), `onglets` (la mémoire de ce qui était
     ouvert, `onglets.json` : alias, bureaux, et connexions directes par hôte,
@@ -166,7 +169,7 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   `dialogues.ts` (saisie, confirmation, mot de passe, piège de focus),
   `notifications.ts`, `connexion-directe.ts`, `cles.ts`, `menu-hote.ts`,
   `dossiers.ts`, `selection.ts` (hôtes choisis, sans DOM), `gestion-hotes.ts`
-  (supprimer, ranger, annuler), `table-hotes.ts` (recherche, filtres et tri du
+  (supprimer, ranger, annuler), `reglages-dossier.ts`, `table-hotes.ts` (recherche, filtres et tri du
   tableau, sans DOM), `ecran-hotes.ts` (son affichage et son clavier),
   `usages.ts` (date de dernière session de chaque hôte), `epingles.ts`,
   `chemin.ts` (du poste à la cible, avec le verdict de chaque clé),
@@ -627,7 +630,7 @@ tapée, est compté et dit en tête des documents.
 | Connexion SSH, TOFU, redirections | `crates/avash/src/ssh.rs` |
 | Lecture de `known_hosts` (règles d'OpenSSH) | `crates/avash/src/known_hosts.rs` |
 | Secrets (trousseau) | `crates/avash/src/secrets.rs` |
-| Dossiers | `crates/avash/src/folders.rs` |
+| Dossiers, leurs réglages SSH | `crates/avash/src/folders.rs`, `crates/avash/src/reglages_dossier.rs`, `web/reglages-dossier.ts` |
 | Gestion de plusieurs hôtes, annulation | `crates/avash/src/annulation.rs`, `crates/avash-ui/src/commands/gestion.rs`, `web/selection.ts`, `web/gestion-hotes.ts` |
 | Commandes Tauri (un fichier par domaine) | `crates/avash-ui/src/commands/` |
 | Lancement du sidecar RDP | `crates/avash-ui/src/rdp.rs` |

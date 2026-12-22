@@ -141,6 +141,39 @@ fn aucun_fichier_mute_ne_fait_paniquer_le_parseur() {
     );
 }
 
+/// Remettre à jour les blocs de dossier d'un fichier abîmé ne perd ni n'invente
+/// d'hôte, ne change rien hors de ces blocs, et se stabilise tout de suite.
+#[test]
+fn recomposer_un_fichier_mute_garde_ses_hotes() {
+    use crate::reglages_dossier::{extraire, recomposer};
+    let souche = SOUCHE.replace(
+        "Match host",
+        "\n# Avash-Folder-Settings: equipes\nHost prod\n  User commun\n  ForwardAgent yes\n\nMatch host",
+    );
+    let mut graine = Graine(0x5eed_0022_1226);
+    let mut regles = 0usize;
+    for _ in 0..4_000 {
+        let contenu = muter(&mut graine, &souche);
+        let une_fois = recomposer(&contenu);
+        assert_eq!(recomposer(&une_fois), une_fois, "instable :\n{contenu}");
+        assert_eq!(
+            format!("{:?}", parse_config_str(&une_fois)),
+            format!("{:?}", parse_config_str(&contenu)),
+            "hôtes changés :\n{contenu}"
+        );
+        let (nu, reglages) = extraire(&contenu);
+        regles += reglages.len();
+        assert_eq!(extraire(&nu).1, [], "un bloc échappe à l'extraction");
+        for ligne in nu.lines().filter(|l| !l.trim().is_empty()) {
+            assert!(une_fois.contains(ligne), "ligne perdue : {ligne:?}");
+        }
+    }
+    assert!(
+        regles > 1_000,
+        "trop peu de blocs mis à l'épreuve : {regles}"
+    );
+}
+
 /// OpenSSH refuse « Port 0 » (cas trouvé par cargo-fuzz) : un port nul n'est
 /// pas un port, ni pour l'hôte ni pour un rebond.
 #[test]

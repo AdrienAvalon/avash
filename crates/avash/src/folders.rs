@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::reglages_dossier;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -257,7 +258,9 @@ pub fn rename_core(
             .into_iter()
             .filter_map(|h| remap(&h.folder, &from, &to).map(|nf| (h.alias, nf)))
             .collect();
-        recaler(ssh, &content, &changements, "déplacés")?;
+        recaler(ssh, &content, &changements, "déplacés", |r, h| {
+            reglages_dossier::renommer(r, &from, &to, h);
+        })?;
     }
     remap_rdp(rdp, hosts_rdp, |f| remap(f, &from, &to))?;
     rename_in(reg, &from, &to)
@@ -289,7 +292,7 @@ pub fn ranger(
     if !alias.is_empty() {
         let changements: Vec<(String, String)> =
             alias.iter().map(|a| (a.clone(), dossier.clone())).collect();
-        let manquants = crate::ranger_hotes_at(ssh, &changements)?;
+        let manquants = crate::ranger_hotes_at(ssh, &changements, |_, _| {})?;
         if !manquants.is_empty() {
             anyhow::bail!(
                 "À ranger à la main (déclaré ailleurs, ou plusieurs noms sur un bloc) : {}.",
@@ -305,12 +308,21 @@ pub fn ranger(
 
 /// Applique `changements` à `~/.ssh/config` en une écriture, puis signale les
 /// hôtes introuvables, hors blocs à alias multiples (ignorés exprès).
-fn recaler(ssh: &Path, content: &str, changements: &[(String, String)], quoi: &str) -> Result<()> {
-    if changements.is_empty() {
+fn recaler(
+    ssh: &Path,
+    content: &str,
+    changements: &[(String, String)],
+    quoi: &str,
+    regler: impl FnOnce(&mut Vec<reglages_dossier::Reglages>, &[crate::SshHost]),
+) -> Result<()> {
+    let (nu, reglages) = reglages_dossier::extraire(content);
+    if changements.is_empty() && reglages.is_empty() {
         return Ok(());
     }
-    let multiples = alias_a_alias_multiples(content);
-    let manquants = crate::ranger_hotes_at(ssh, changements).map_err(|e| {
+    // Les blocs de réglages nomment plusieurs hôtes sans être des blocs à
+    // alias multiples : on cherche ceux-ci dans le texte qui ne les a plus.
+    let multiples = alias_a_alias_multiples(&nu);
+    let manquants = crate::ranger_hotes_at(ssh, changements, regler).map_err(|e| {
         let alias: Vec<&str> = changements.iter().map(|(a, _)| a.as_str()).collect();
         anyhow::anyhow!(
             "{} hôte(s) n'ont pas pu être {quoi} : {}. Vérifiez que ~/.ssh/config est \
@@ -427,7 +439,15 @@ pub fn delete_core(ssh: &Path, rdp: &Path, reg: &Path, path: &str) -> Result<Vec
             .filter(|h| is_under(&h.folder, &norm))
             .map(|h| (h.alias, String::new()))
             .collect();
-        recaler(ssh, &content, &changements, "ramenés à la racine")?;
+        recaler(
+            ssh,
+            &content,
+            &changements,
+            "ramenés à la racine",
+            |r, h| {
+                reglages_dossier::oublier(r, &norm, h);
+            },
+        )?;
     }
     remap_rdp(rdp, hosts_rdp, |f| is_under(f, &norm).then(String::new))?;
     remove_in(reg, &norm)

@@ -400,6 +400,8 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::hotes_supprimer,
         commands::hotes_ranger,
         commands::dossier_supprimer,
+        commands::dossier_reglages,
+        commands::dossier_regler,
         commands::operation_annuler,
         commands::folders_list,
         commands::folder_create,

@@ -187,7 +187,7 @@ impl Target {
                 Err(e) => (None, Some(format!("{e:#}"))),
             };
         let key_path = host.identity_file.as_deref().map(avash::developper_tilde);
-        let jumps = resolve_jumps(&conf, host.proxy_jump.as_deref(), key_path.as_ref())?;
+        let jumps = avash::rebonds_dans(&conf, host.proxy_jump.as_deref(), key_path.as_ref())?;
         let t = Self {
             port,
             user,
@@ -284,62 +284,6 @@ pub(crate) fn cible_de(h: &SshHost) -> (String, u16, String) {
     )
 }
 
-/// Résout une chaîne `ProxyJump` en rebonds concrets.
-///
-/// Chaque maillon `[user@]hote[:port]` est traité comme OpenSSH le fait : une
-/// destination `ssh -l user -p port hote`, où `hote` se cherche dans
-/// `~/.ssh/config` (on reprend alors son hostname/user/port/clé) et où
-/// l'utilisateur et le port explicites du maillon priment sur ceux du bloc.
-/// Faute de clé propre, un rebond réutilise la clé de la cible (cas courant :
-/// même clé sur le bastion et le serveur). Les rebonds n'ont pas de mot de
-/// passe : ils s'appuient sur une clé. `conf` est la configuration déjà lue
-/// par l'appelant.
-fn resolve_jumps(
-    conf: &str,
-    proxy_jump: Option<&str>,
-    fallback_key: Option<&std::path::PathBuf>,
-) -> Result<Vec<avash::ssh::Hop>, String> {
-    let Some(spec) = proxy_jump else {
-        return Ok(Vec::new());
-    };
-    avash::split_proxy_jump(spec)
-        .into_iter()
-        .map(|hop| {
-            // Un maillon qui a son propre mandataire passe, chez OpenSSH, par ce mandataire ; Avash ne sait
-            // pas encore chaîner ainsi, et joindre son adresse en direct serait
-            // une autre route, peut-être vers une autre machine. On refuse.
-            if let Some(directive) = avash::mandataire_dans(conf, &hop.host) {
-                return Err(format!(
-                    "Le rebond « {} » a lui-même un {directive} dans ~/.ssh/config : \
-                     Avash ne sait pas encore passer par le mandataire d'un rebond, et ne \
-                     le joindra pas en direct par une autre route. Mettez ce mandataire dans \
-                     la chaîne ProxyJump de l'hôte, avant ce rebond.",
-                    hop.host
-                ));
-            }
-            // Comme OpenSSH, `moi@bastion:2200` devient `ssh -l moi -p 2200
-            // bastion` : l'alias se résout, blocs à motif compris même sans
-            // bloc littéral, et le port comme l'utilisateur explicites gagnent.
-            let h = avash::resoudre_maillon_dans(conf, &hop.host);
-            let (addr, port, user) = cible_de(&h);
-            let key_path = h
-                .identity_file
-                .as_deref()
-                .map(avash::developper_tilde)
-                .or_else(|| fallback_key.cloned());
-            Ok(avash::ssh::Hop {
-                addr,
-                port: hop.port.unwrap_or(port),
-                auth: avash::ssh::ClientAuth {
-                    user: hop.user.clone().unwrap_or(user),
-                    key_path,
-                    password: None,
-                },
-            })
-        })
-        .collect()
-}
-
 pub(crate) fn find_host(alias: &str) -> Result<SshHost, String> {
     parse_ssh_config()
         .map_err(|e| e.to_string())?
@@ -348,13 +292,17 @@ pub(crate) fn find_host(alias: &str) -> Result<SshHost, String> {
         .ok_or_else(|| format!("Hôte introuvable : {alias}"))
 }
 
-/// Liste les hôtes de ~/.ssh/config.
+/// Liste les hôtes de ~/.ssh/config, avec les réglages qu'emploiera la
+/// connexion : ceux du bloc, puis du dossier et des motifs. `host_get` rend les
+/// seules valeurs propres à l'hôte, pour sa fiche.
 ///
 /// Hors du fil principal : sur un disque lent ou distant, la lecture de la
 /// configuration et de ses `Include` gèlerait la fenêtre au démarrage.
 #[tauri::command(async)]
 pub fn list_hosts() -> Result<Vec<SshHost>, String> {
-    parse_ssh_config().map_err(|e| e.to_string())
+    avash::configuration_resolue()
+        .map(|c| avash::hotes_resolus(&c))
+        .map_err(|e| e.to_string())
 }
 
 /// Ce que l'interface signale sous la liste des hôtes : les dispositions de

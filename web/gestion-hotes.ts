@@ -18,7 +18,7 @@ import { openMoveModal } from "./dossiers";
 import { pluriel, t, tTexte } from "./i18n";
 
 /** Reflet de `commands::gestion::Operation`. */
-type Operation = { id: number | null; avis: string | null };
+export type Operation = { id: number | null; avis: string | null };
 
 const DUREE_ANNULER = 15000;
 /** Noms cités dans une demande de suppression ; au-delà, leur nombre. */
@@ -49,7 +49,7 @@ function citer(cles: readonly string[]): string {
 
 /** Annonce une opération et propose de la défaire. `definitif` se joue si le
  *  bandeau s'en va sans que rien n'ait été annulé. */
-function annoncer(op: Operation, message: string, definitif: () => void = () => {}): void {
+export function annoncer(op: Operation, message: string, definitif: () => void = () => {}): void {
   if (op.avis) notify(op.avis, "attention");
   const { id } = op;
   if (id === null) {

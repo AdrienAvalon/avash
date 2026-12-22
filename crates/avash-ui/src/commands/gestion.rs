@@ -104,6 +104,7 @@ fn supprimer(
         avash::remove_hosts(alias)?;
         if let Some(d) = dossier {
             avash::folders::remove_in(&avash::folders::folders_path(), d)?;
+            avash::reglages_dossier::oublier_at(&avash::ssh_config_path(), d)?;
         }
         Ok(())
     })
@@ -204,6 +205,40 @@ pub async fn dossier_supprimer(chemin: String, avec_hotes: bool) -> Result<Opera
         })
     })
     .await
+}
+
+/// Les réglages SSH d'un dossier, ce qu'il tient de ses parents et les hôtes
+/// concernés.
+#[tauri::command]
+pub async fn dossier_reglages(chemin: String) -> Result<avash::reglages_dossier::Etat, String> {
+    bloquant(move || {
+        avash::reglages_dossier::etat_at(&avash::ssh_config_path(), &chemin)
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+}
+
+/// Définit les réglages SSH d'un dossier ; une valeur vide les retire. Aucun
+/// mot de passe mémorisé ne bouge : il reste celui du compte qui l'a reçu.
+#[tauri::command]
+pub async fn dossier_regler(
+    chemin: String,
+    user: String,
+    key_path: String,
+    proxy_jump: String,
+) -> Result<Operation, String> {
+    bloquant(move || regler(&chemin, &user, &key_path, &proxy_jump)).await
+}
+
+fn regler(chemin: &str, user: &str, cle: &str, rebond: &str) -> Result<Operation, String> {
+    let ((), copie) = avec_copie(&fichiers(), || {
+        avash::reglages_dossier::regler_at(&avash::ssh_config_path(), chemin, user, cle, rebond)
+    })
+    .map_err(|e| format!("{e:#}"))?;
+    Ok(Operation {
+        id: retenir(copie, Vec::new()),
+        avis: None,
+    })
 }
 
 /// Défait l'opération `id`, si c'est encore la dernière.

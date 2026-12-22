@@ -69,6 +69,13 @@ touches de fonction vont au serveur.
   barre qui apparaît, le clic droit ou le glisser-déposer ; un dossier se range
   dans un autre par son menu. Après une suppression ou un déplacement,
   « Annuler » remet tout comme avant, mots de passe compris.
+- **Régler un dossier entier** : « Réglages SSH… », dans le menu d'un dossier,
+  donne à ses hôtes un utilisateur, une clé et un rebond. La fiche d'un hôte
+  l'emporte, puis le sous-dossier, puis son parent ; l'hôte qui sert de rebond
+  est laissé de côté. Avash écrit ces réglages dans un bloc de `~/.ssh/config`,
+  que `ssh` suit aussi, et en refait la ligne `Host` à chaque changement ; vos
+  autres lignes y restent. Après une retouche de `#Folder:` à la main, elle se
+  met à jour au prochain changement fait dans Avash.
 - **Protéger la production** : un dossier nommé « prod » ou « production » est
   protégé d'office ; « Protéger » et « Ne plus protéger », dans le menu d'un
   dossier, en décident autrement, sous-dossiers compris. Ses sessions portent

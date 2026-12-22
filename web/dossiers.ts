@@ -10,6 +10,7 @@ import { basculerProtection, deplacerProtection, dossierProtege } from "./protec
 import { setTitlebar } from "./titre";
 import { nomDe, rangerHotes, supprimerDossier } from "./gestion-hotes";
 import { nouvelHote } from "./menu-hote";
+import { ouvrirReglagesDossier } from "./reglages-dossier";
 import { notifyErreur } from "./notifications";
 import { t, tTexte } from "./i18n";
 
@@ -77,6 +78,8 @@ $("folder-context").addEventListener("click", async (e) => {
     nouvelHote(path);
   } else if (act === "move") {
     openMoveFolder(path);
+  } else if (act === "settings") {
+    await ouvrirReglagesDossier(path);
   } else if (act === "protect") {
     basculerProtection(path);
     renderHosts();

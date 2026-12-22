@@ -231,8 +231,8 @@ fn append_host_enregistre_un_rebond_a_plusieurs_sauts() {
     let relu = parse_ssh_config().unwrap();
     assert_eq!(
         relu[0].proxy_jump.as_deref(),
-        Some("bastion, relais:2200"),
-        "le rebond doit se relire tel quel"
+        Some("bastion,relais:2200"),
+        "ssh refuse l'espace après la virgule, et tout le fichier avec elle"
     );
 }
 
@@ -1604,15 +1604,19 @@ fn ranger_des_hotes_tous_introuvables_ne_reecrit_pas_le_fichier() {
     std::fs::write(&path, "Host a\n  HostName x\n").unwrap();
     let inode = std::fs::metadata(&path).unwrap().ino();
     let absent = ("absent".to_owned(), "dossier".to_owned());
-    let manquants = ranger_hotes_at(&path, std::slice::from_ref(&absent)).unwrap();
+    let manquants = ranger_hotes_at(&path, std::slice::from_ref(&absent), |_, _| {}).unwrap();
     assert_eq!(manquants, vec!["absent".to_owned()]);
     assert_eq!(
         std::fs::metadata(&path).unwrap().ino(),
         inode,
         "fichier remplacé alors que rien n'a changé"
     );
-    let manquants =
-        ranger_hotes_at(&path, &[absent, ("a".to_owned(), "dossier".to_owned())]).unwrap();
+    let manquants = ranger_hotes_at(
+        &path,
+        &[absent, ("a".to_owned(), "dossier".to_owned())],
+        |_, _| {},
+    )
+    .unwrap();
     assert_eq!(manquants, vec!["absent".to_owned()]);
     let texte = std::fs::read_to_string(&path).unwrap();
     assert!(texte.contains("#Folder: dossier"), "{texte}");
@@ -1628,4 +1632,46 @@ fn valider_hote_refuse_ce_que_l_ecriture_refuserait() {
     assert!(valider_hote(&injection).is_err());
     assert!(valider_hote(&host("deux mots")).is_err());
     assert!(valider_hote(&host("")).is_err());
+}
+
+/// OpenSSH garde la première valeur lue : ajouté après `Host *`, un hôte
+/// perdrait son propre utilisateur au profit de celui du motif.
+#[test]
+fn un_hote_ajoute_passe_avant_les_motifs_de_fin() {
+    let _h = crate::testutil::temp_home();
+    let path = ssh_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let hote = SshHost {
+        alias: "neuf".into(),
+        hostname: Some("h".into()),
+        user: Some("alice".into()),
+        ..SshHost::default()
+    };
+    let bloc = "Host neuf\n    HostName h\n    User alice\n";
+    for (avant, apres) in [
+        (
+            "Host a\n    HostName x\n\n# Pour tous\nHost *\n    User root\n",
+            format!("Host a\n    HostName x\n\n{bloc}\n# Pour tous\nHost *\n    User root\n"),
+        ),
+        (
+            "Host a\n    HostName x\nMatch all\n    User root",
+            format!("Host a\n    HostName x\n\n{bloc}\nMatch all\n    User root"),
+        ),
+        (
+            "Host *\r\n    User root\r\n",
+            format!("{bloc}\nHost *\n    User root\n").replace('\n', "\r\n"),
+        ),
+        // Des motifs suivis d'hôtes : l'ordre voulu par l'utilisateur reste.
+        (
+            "Host *\n    Port 2\n\nHost a\n    HostName x\n",
+            format!("Host *\n    Port 2\n\nHost a\n    HostName x\n\n{bloc}"),
+        ),
+    ] {
+        std::fs::write(&path, avant).unwrap();
+        append_host(&hote).unwrap();
+        let lu = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(lu, apres);
+        let resolu = resoudre_hote_dans(&lu, "neuf").unwrap();
+        assert_eq!(resolu.user.as_deref(), Some("alice"));
+    }
 }

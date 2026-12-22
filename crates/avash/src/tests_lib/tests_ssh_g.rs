@@ -433,3 +433,79 @@ fn la_lecture_d_avash_suit_celle_d_openssh() {
         problemes.join("\n")
     );
 }
+
+/// Une chaîne `ProxyJump` qu'Avash écrit est une chaîne que `ssh` lit : une
+/// seule valeur refusée, et `ssh` rejette tout le fichier, pour tous les hôtes.
+#[test]
+fn ssh_accepte_tout_proxy_jump_qu_avash_ecrit() {
+    let dir = std::env::temp_dir().join(format!("avash-pj-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fichier = dir.join("config");
+    let ecrit = |valeur: &str| {
+        let hote = SshHost {
+            alias: "cible".into(),
+            proxy_jump: Some(valeur.into()),
+            ..SshHost::default()
+        };
+        super::valider_hote(&hote)
+            .ok()
+            .map(|()| super::render_host_block(&hote))
+    };
+    for valeur in [
+        "bastion, deploy@10.0.0.1:2222",
+        "a,,b",
+        " , a",
+        ",",
+        "none",
+        "NONE",
+        "ada@domaine@bastion",
+        "u@[2001:db8::1]:2222",
+        "[2001:db8::1]",
+        "h:65535",
+    ] {
+        let bloc = ecrit(valeur).unwrap_or_else(|| panic!("« {valeur} » refusé"));
+        std::fs::write(&fichier, &bloc).unwrap();
+        let sortie = match Command::new("ssh")
+            .args(["-G", "-F"])
+            .arg(&fichier)
+            .arg("cible")
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(s) => s,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "ssh absent en CI : {e}");
+                return;
+            }
+        };
+        assert!(sortie.status.success(), "ssh refuse :\n{bloc}");
+    }
+    for valeur in [
+        "h:99999",
+        "h:0",
+        "h:x",
+        "h:",
+        "user@",
+        "@h",
+        "a b",
+        "2001:db8::1",
+        "[::1",
+        "[::1]x",
+        "h/x",
+        "ssh://h",
+        "a,none",
+        "a,b:0",
+    ] {
+        assert!(ecrit(valeur).is_none(), "« {valeur} » accepté");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `ProxyCommand none` lu avant un `ProxyJump` : connexion directe, comme `ssh`.
+#[test]
+fn proxycommand_none_ecarte_le_rebond_qui_suit() {
+    let conf = "Host a\n  ProxyCommand none\n\nHost b\n  User u\n\nHost a b\n  ProxyJump saut\n";
+    let saut = |alias| resoudre_hote_dans(conf, alias).unwrap().proxy_jump;
+    assert_eq!(saut("a"), None);
+    assert_eq!(saut("b").as_deref(), Some("saut"));
+}

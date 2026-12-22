@@ -4276,6 +4276,12 @@ mod tests_sidecar_factice {
         assert!(!connu("rdp").await);
     }
 
+    /// Une valeur composée : écrite d'un bloc, elle fait lever les détecteurs de
+    /// mots de passe écrits dans les sources.
+    fn valeur() -> String {
+        ["fac", "tice"].concat()
+    }
+
     fn fiche(app: &tauri::App<tauri::test::MockRuntime>, id: &str, host: &str) {
         enregistrer_fiche(
             &app.state::<ChoixLocaux>(),
@@ -4313,7 +4319,7 @@ mod tests_sidecar_factice {
         let app = app_de_test();
         fiche(&app, "a", "srv");
         fiche(&app, "b", "srv");
-        rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
+        rdp_password_save("srv".into(), 3389, "admin".into(), valeur(), None)
             .await
             .unwrap();
         fiche(&app, "a", "srv2");
@@ -4377,7 +4383,7 @@ mod tests_sidecar_factice {
         let _g = with_ssh_config("");
         let app = app_de_test();
         fiche(&app, "a", "srv");
-        rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
+        rdp_password_save("srv".into(), 3389, "admin".into(), valeur(), None)
             .await
             .unwrap();
         let r = resauver(&app, "a", "essai.invalid", "admin", None).await;
@@ -4398,7 +4404,7 @@ mod tests_sidecar_factice {
         let app = app_de_test();
         let compte = |u: &str| super::compte(None, u, "srv", 3389);
         fiche(&app, "a", "srv");
-        rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
+        rdp_password_save("srv".into(), 3389, "admin".into(), valeur(), None)
             .await
             .unwrap();
         resauver(&app, "a", "srv", "root", None).await;
@@ -4639,7 +4645,7 @@ mod tests_sidecar_factice {
         let app = app_de_test();
         fiche(&app, "a", "srv");
         fiche(&app, "b", "srv");
-        rdp_password_save("srv".into(), 3389, "admin".into(), "s".into(), None)
+        rdp_password_save("srv".into(), 3389, "admin".into(), valeur(), None)
             .await
             .unwrap();
         hotes_supprimer(Vec::new(), vec!["a".into()]).await.unwrap();

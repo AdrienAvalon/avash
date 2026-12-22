@@ -1373,7 +1373,7 @@
        « form » (axe-core, aria-allowed-role) : toutes les modales-formulaires
        suivent le gabarit div/form de #manual-modal, d'où cette liste. */
     #manual-form, #sftp-copier-form, #pass-form, #send-form,
-    #ask-form, #edit-form, #rdp-edit-form, #move-form { display: contents; }
+    #ask-form, #edit-form, #rdp-edit-form, #move-form, #folder-settings-form { display: contents; }
 
     .sftp-path {
       flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: var(--r-sm);
@@ -2416,10 +2416,34 @@
       <div class="ctx-sep" role="separator"></div>
       <div class="ctx-item" role="menuitem" data-act="rename" data-i18n="renommer">Renommer…</div>
       <div class="ctx-item" role="menuitem" data-act="move" data-i18n="deplacer-action">Déplacer…</div>
+      <div class="ctx-item" role="menuitem" data-act="settings" data-i18n="dossier-reglages">Réglages SSH…</div>
       <div class="ctx-item" role="menuitem" data-act="protect" data-i18n="dossier-proteger">Protéger</div>
       <div class="ctx-sep" role="separator"></div>
       <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer-le-dossier">Supprimer le dossier</div>
       <div class="ctx-item danger" role="menuitem" data-act="delete-all" data-i18n="supprimer-dossier-et-hotes">Supprimer le dossier et ses hôtes…</div>
+    </div>
+    <div class="modal-backdrop" id="folder-settings-modal">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fr-modal-title">
+      <form id="folder-settings-form" autocomplete="off">
+        <h2 id="fr-modal-title" data-i18n="dossier-reglages">Réglages SSH…</h2>
+        <p class="modal-hint" data-i18n="dossier-reglages-aide">Les hôtes du dossier reprennent ces valeurs quand leur fiche les laisse vides. Elles sont écrites dans ~/.ssh/config : la commande ssh les suit aussi.</p>
+        <label data-i18n="utilisateur">Utilisateur
+          <input id="fr-user" />
+        </label>
+        <label><span data-i18n="chemin-de-la-cle-privee">Chemin de la clé privée</span>
+          <input id="fr-key" />
+        </label>
+        <label><span data-i18n="rebond-proxyjump">Rebond ProxyJump</span>
+          <input id="fr-jump" />
+        </label>
+        <p class="field-hint" id="fr-portee"></p>
+        <p class="modal-error" id="fr-error" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="fr-cancel" data-i18n="annuler">Annuler</button>
+          <button type="submit" class="btn-primary" id="fr-submit" data-i18n="enregistrer">Enregistrer</button>
+        </div>
+      </form>
+      </div>
     </div>
     <div class="modal-backdrop" id="move-modal">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="move-modal-title">

@@ -18,7 +18,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![SonarCloud](https://img.shields.io/badge/SonarCloud-analys%C3%A9-informational)](https://sonarcloud.io/project/overview?id=AdrienAvalon_avash)
-[![Tests](https://img.shields.io/badge/tests-4191-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-4221-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-niveau%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-conforme-brightgreen)](REUSE.toml)
@@ -50,7 +50,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 | **SFTP** | panneau de fichiers sur la session du terminal, dossiers entiers, reprise d'un transfert coupé, copie d'un hôte à l'autre |
 | **Série** | console d'un commutateur, d'un routeur ou d'une carte dans un onglet |
 | **Tunnels** | locaux (`-L`), distants (`-R`) et SOCKS (`-D`), avec leur état en direct |
-| **Organisation** | dossiers, étiquettes, recherche, palette de commandes, snippets, santé des hôtes, dossiers de production protégés |
+| **Organisation** | dossiers, étiquettes, recherche, palette de commandes, snippets, santé des hôtes, réglages SSH par dossier, dossiers de production protégés |
 | **Traçabilité** | enregistrement asciicast, journal des commandes, journal des sessions chiffré, procédure et compte rendu générés localement |
 | **Import** | PuTTY (fichiers ou registre) et MobaXterm, bureaux RDP et dossiers compris |
 
@@ -194,18 +194,18 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**4191 tests** à chaque commit, tous sous Linux, une large partie sous
+**4221 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 1302 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 423 | commandes, magasin de sessions, clavier |
+| Cœur Rust et intégration contre un vrai sshd | 1322 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 425 | commandes, magasin de sessions, clavier |
 | Processus RDP | 485 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
 | Serveurs de test | 35 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Copies vendorisées d'IronRDP et vnc-rs | 697 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Interface web (Vitest) | 1121 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 128 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Interface web (Vitest) | 1126 | logique pure, keysyms VNC, traductions |
+| Bout en bout (WebdriverIO) | 131 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,

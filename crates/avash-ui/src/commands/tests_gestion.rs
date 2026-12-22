@@ -97,3 +97,24 @@ async fn supprimer_un_dossier_avec_ou_sans_ses_hotes() {
     assert_eq!(config(), CONF);
     assert_eq!(avash::folders::list().unwrap(), ["prod", "prod/base"]);
 }
+
+#[test]
+fn regler_un_dossier_puis_annuler_rend_le_fichier() {
+    let _g = with_ssh_config(CONF);
+    let op = regler("prod", "", "~/.ssh/prod", "").unwrap();
+    assert!(config().contains("Host web db\n    IdentityFile ~/.ssh/prod\n"));
+    annuler(op.id.unwrap()).unwrap();
+    assert_eq!(config(), CONF);
+
+    let op = regler("prod", "", "", "").unwrap();
+    assert!(op.id.is_none(), "rien n'a changé : rien à annuler");
+    assert!(regler("prod", "a b", "", "").is_err());
+}
+
+#[test]
+fn supprimer_un_dossier_et_ses_hotes_retire_ses_reglages() {
+    let _g = with_ssh_config(CONF);
+    regler("prod", "", "~/.ssh/prod", "").unwrap();
+    supprimer(&noms(&["web", "db"]), &[], Some("prod")).unwrap();
+    assert!(!config().contains("Settings"), "{}", config());
+}

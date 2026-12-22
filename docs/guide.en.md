@@ -67,6 +67,13 @@ keys go to the server.
   appears, the right-click menu or by drag and drop; a folder goes into another
   from its menu. After a deletion or a move, “Undo” puts everything back,
   passwords included.
+- **Setting up a whole folder**: “SSH settings…”, in a folder's menu, gives its
+  hosts a user, a key and a jump host. The host's own form wins, then the
+  subfolder, then its parent; the host used as the jump is left out. Avash
+  writes these settings to a block of `~/.ssh/config`, which `ssh` follows too,
+  and rewrites its `Host` line at each change; your other lines stay. After
+  editing `#Folder:` by hand, that line catches up at the next change made in
+  Avash.
 - **Protecting production**: a folder named “prod” or “production” is
   protected by default; “Protect” and “Stop protecting”, in a folder's menu,
   decide otherwise, subfolders included. Its sessions carry a red frame and

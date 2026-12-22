@@ -629,8 +629,10 @@ hôte sont validés (voir `validate_host` / `validate_config_value` dans
   fenêtre réécrit, presse-papiers manipulé par OSC 52). Le message d'erreur
   nomme le point de code fautif ;
 - le nom d'hôte ne peut contenir ni espace, ni joker (`*`, `?`, `!`), qui
-  s'appliqueraient à d'autres connexions. `ProxyJump` tolère l'espace entre ses
-  maillons (« bastion, relais:2200 »), jamais à l'intérieur d'un maillon ;
+  s'appliqueraient à d'autres connexions. L'espace entre les maillons d'un
+  `ProxyJump` (« bastion, relais:2200 ») se retire à l'écriture : `ssh` la
+  refuse, et tout le fichier avec elle. Un maillon qui n'est pas de la forme
+  `[utilisateur@]hôte[:port]` est refusé ;
 - **aucune valeur écrite ne fait rejeter le fichier par `ssh`** : une
   apostrophe ou un guillemet ouvre, pour OpenSSH (`argv_split`), une citation
   qui doit se refermer, sinon `ssh`, `scp`, `git` et `rsync` refusent **tout**
@@ -649,6 +651,14 @@ hôte sont validés (voir `validate_host` / `validate_config_value` dans
 
 Les noms de dossiers sont normalisés de la même façon (segment portant un
 caractère de contrôle retiré, voir `crates/avash/src/folders.rs`).
+
+Les réglages SSH d'un dossier (utilisateur, chemin de clé, rebond) passent par
+les mêmes règles, puis sont écrits dans un bloc qu'annonce la ligne
+`# Avash-Folder-Settings: <dossier>`. Avash tient ce bloc à jour et n'en crée
+aucun tant qu'aucun dossier n'est réglé. Un bloc qui porte un `HostName` n'est
+jamais pris pour le sien : c'est un hôte, qu'il garde. Aucun secret n'y entre,
+et régler un dossier ne déplace ni n'efface aucun mot de passe mémorisé : un
+hôte dont le compte change redemande le sien.
 
 Durcir la seule écriture ne suffit pas : rien ne garantit que le
 `~/.ssh/config` relu vienne d'Avash (import maison, éditeur, dotfiles
