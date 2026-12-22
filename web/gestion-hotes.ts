@@ -11,6 +11,7 @@ import { loadHosts } from "./main";
 import { notify, notifyErreur } from "./notifications";
 import { deplacerExceptionJournal } from "./prefs";
 import { choisis, cibles, viderSelection } from "./selection";
+import { deplacerUsage } from "./usages";
 import { openMoveModal } from "./dossiers";
 import { pluriel, t, tTexte } from "./i18n";
 
@@ -86,7 +87,9 @@ export async function supprimerHotes(cles: string[]): Promise<void> {
         if (state.hosts.some((h) => h.alias === a)) continue; // recréé depuis
         deplacerExceptionJournal(a, null);
         deplacerOs(a, null);
+        deplacerUsage(`ssh:${a}`, null);
       }
+      for (const b of bureaux) deplacerUsage(`rdp:${b}`, null);
     });
   } catch (e) {
     notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
@@ -126,6 +129,15 @@ export async function supprimerDossier(chemin: string, avecHotes: boolean): Prom
   }
 }
 
+/** La barre d'actions suit ce qu'on regarde : au-dessus du tableau quand il
+ *  est affiché, au-dessus de la liste de la barre latérale sinon. */
+export function placerBarre(): void {
+  const accueil = $("terminal-empty");
+  const tableau = accueil.classList.contains("avec-hotes") && accueil.style.display !== "none";
+  const avant = $(tableau ? "hotes-defile" : "host-list");
+  if (avant.previousElementSibling !== $("selection-barre")) avant.before($("selection-barre"));
+}
+
 /** Marque les lignes choisies et montre la barre d'actions. */
 export function majSelection(): void {
   for (const el of $("host-list").querySelectorAll<HTMLElement>(".host[data-cle]")) {
@@ -134,6 +146,10 @@ export function majSelection(): void {
     if (oui) el.setAttribute("aria-pressed", "true");
     else el.removeAttribute("aria-pressed");
   }
+  for (const el of $("hotes-corps").querySelectorAll<HTMLElement>("tr[data-cle]")) {
+    el.setAttribute("aria-selected", String(choisis.has(el.dataset.cle ?? "")));
+  }
+  placerBarre();
   const n = choisis.size;
   $("selection-barre").hidden = n === 0;
   $("selection-compte").textContent = n === 0 ? "" : tTexte(pluriel(n) ? "hotes-choisis" : "hote-choisi", { n });

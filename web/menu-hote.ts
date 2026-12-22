@@ -7,6 +7,7 @@ import { MODALES_AU_DESSUS } from "./dialogues";
 import { closeEditRdp, openEditRdp } from "./rdp";
 import { supprimerHotes } from "./gestion-hotes";
 import { cibles } from "./selection";
+import { deplacerUsage } from "./usages";
 import { closeMoveModal, openMoveModal } from "./dossiers";
 import { loadHosts, openSession } from "./main";
 import { notify, notifyErreur } from "./notifications";
@@ -288,6 +289,7 @@ $("edit-form").addEventListener("submit", async (e) => {
     // Les réglages rangés par alias suivent l'hôte renommé.
     deplacerExceptionJournal(ancien, val("e-alias"));
     deplacerOs(ancien, val("e-alias"));
+    deplacerUsage(`ssh:${ancien}`, `ssh:${val("e-alias")}`);
     majReperesJournal();
     closeEditHost();
     await loadHosts();

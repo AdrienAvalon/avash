@@ -51,6 +51,10 @@ with the remote shell (tmux prefix, readline's kill to end of line).
   the settings or the palette, or `AVASH_LANGUE=fr|en`.
 - **Dark or light**: the theme switches with one click at the top of the
   sidebar. Fonts are bundled, the interface loads nothing from the network.
+- **Finding a host**: the hosts screen searches several words at once in the
+  name, address, folder and tags. `Enter` opens the first match; `↓` moves into
+  the table, where `Enter` opens, `Space` selects, `F2` edits, `Delete` deletes
+  and `/` goes back to the search.
 - **Organising hosts**: “+ host” adds one without connecting to it, “+ folder”
   creates a folder. A selection is moved or deleted at once, from the bar that
   appears, the right-click menu or by drag and drop; a folder goes into another

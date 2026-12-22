@@ -52,6 +52,10 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
   paramètres ou la palette, ou `AVASH_LANGUE=fr|en`.
 - **Sombre ou clair** : le thème se change d'un clic en haut de la barre
   latérale. Les polices sont embarquées, l'interface ne charge rien du réseau.
+- **Trouver un hôte** : l'écran des hôtes cherche plusieurs mots à la fois dans
+  le nom, l'adresse, le dossier et les étiquettes. `Entrée` ouvre le premier
+  trouvé ; `↓` descend dans le tableau, où `Entrée` ouvre, `Espace` choisit,
+  `F2` modifie, `Suppr` supprime et `/` revient à la recherche.
 - **Ranger ses hôtes** : « + hôte » en ajoute un sans s'y connecter, « + dossier »
   crée un dossier. Une sélection se déplace ou se supprime d'un coup, par la
   barre qui apparaît, le clic droit ou le glisser-déposer ; un dossier se range

@@ -149,13 +149,14 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (119 scénarios, 47 fichiers)
+## Couverture (124 scénarios, 48 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
 | `smoke.spec.js`       | démarrage, barre latérale, accueil |
 | `hosts.spec.js`       | rendu des hôtes semés, dossier `prod`, sélection (`.picked`) |
 | `hosts-move.spec.js`  | déplacer un hôte dans un dossier via « Déplacer vers… » |
+| `ecran-hotes.spec.js` | écran des hôtes : recherche sur plusieurs mots, parcours aux flèches, adresse inconnue jointe directement, hôte ouvert à l'Entrée puis remonté en tête, retour par « Hôtes » |
 | `gestion-hotes.spec.js` | ajouter un hôte sans s'y connecter, le modifier, en supprimer deux puis **annuler** (`~/.ssh/config` rendu à l'octet près), ranger un lot, supprimer un dossier avec ses hôtes |
 | `folders.spec.js`     | cycle de vie complet : créer, sous-dossier, renommer, **supprimer** (modale maison), **annulation respectée** |
 | `snippets.spec.js`    | snippet : créer, lister, **supprimer** (askConfirm) |

@@ -1,0 +1,283 @@
+// L'écran des hôtes : un tableau qui se cherche, se filtre et se trie, tenu
+// pour des centaines d'hôtes. Il remplace l'accueil dès qu'un hôte existe, et
+// revient par le bouton « Hôtes » quand des sessions sont ouvertes.
+
+import { $, type RdpHostT, state } from "./etat";
+import { ilYA, type Host } from "./filters";
+import { langue, pluriel, t, tTexte } from "./i18n";
+import { ic } from "./icons";
+import { TRI_INITIAL, adresseSaisie, decouper, filtrer, lignesHotes, trier, type Colonne, type Genre, type LigneHote, type Tri } from "./table-hotes";
+import { choisis, cibles, cliquer, toutChoisir, viderSelection } from "./selection";
+import { usages } from "./usages";
+
+/** Ce que l'écran demande au reste de l'interface. */
+type Gestes = {
+  ouvrir: (cle: string) => void;
+  modifier: (cle: string) => void;
+  supprimer: (cle: string) => void;
+  menu: (cle: string, e: MouseEvent) => void;
+  selection: () => void;
+  joindre: (cible: { user: string; addr: string; port: number | null }) => void;
+  nouveau: (dossier: string) => void;
+  verifier: () => void;
+};
+let gestes: Gestes | null = null;
+
+const filtre = { texte: "", dossier: "", genre: "tous" as Genre };
+let tri: Tri = TRI_INITIAL;
+const COLONNES: Colonne[] = ["nom", "adresse", "dossier", "proto", "vu"];
+
+const champ = () => $("hotes-q") as HTMLInputElement;
+const corps = () => $("hotes-corps");
+const rangees = () => [...corps().querySelectorAll<HTMLElement>("tr[data-cle]")];
+const ordre = () => rangees().map((r) => r.dataset.cle ?? "");
+const injoignable = (cle: string) => state.sante.get(cle)?.etat === "injoignable";
+
+const cellule = (texte: string, classe = ""): HTMLElement => {
+  const td = document.createElement("td");
+  td.setAttribute("role", "gridcell");
+  td.className = classe;
+  td.textContent = texte;
+  if (texte) td.title = texte;
+  return td;
+};
+
+function etatDe(cle: string): string {
+  const s = state.sante.get(cle);
+  if (!s) return "";
+  return s.etat === "joignable" ? `${s.latence_ms} ms` : t(s.etat === "inconnu" ? "hotes-etat-inconnu" : "hotes-etat-injoignable");
+}
+
+function rangee(l: LigneHote, maintenant: number): HTMLElement {
+  const tr = document.createElement("tr");
+  tr.dataset.cle = l.cle;
+  tr.tabIndex = -1;
+  tr.draggable = true;
+  tr.setAttribute("aria-selected", String(choisis.has(l.cle)));
+  const nom = document.createElement("th");
+  nom.scope = "row";
+  nom.setAttribute("role", "rowheader");
+  nom.title = [l.nom, l.rebond && tTexte("hote-passe-par", { rebond: l.rebond }), l.etiquettes.join(", ")].filter(Boolean).join(" · ");
+  const [avant, trouve, apres] = decouper(l.nom, filtre.texte);
+  nom.append(avant);
+  if (trouve) {
+    const marque = document.createElement("mark");
+    marque.textContent = trouve;
+    nom.append(marque, apres);
+  }
+  tr.append(
+    nom,
+    cellule(l.adresse, "attenue"),
+    cellule(l.dossier),
+    cellule(l.proto, "attenue"),
+    cellule(l.vu === null ? "" : ilYA(maintenant - l.vu, langue()), "attenue"),
+    cellule(etatDe(l.cle), injoignable(l.cle) ? "etat injoignable" : "etat"),
+  );
+  return tr;
+}
+
+/** Redessine le tableau : liste, filtre, tri, langue ou santé ont changé. */
+export function rendreEcranHotes(): void {
+  const toutes = lignesHotes(state.hosts, state.rdpHosts, usages);
+  $("terminal-empty").classList.toggle("avec-hotes", toutes.length > 0);
+  if (filtre.dossier && !toutes.some((l) => l.dossier === filtre.dossier || l.dossier.startsWith(`${filtre.dossier}/`))) filtre.dossier = "";
+  const lignes = trier(filtrer(toutes, filtre, injoignable), tri);
+  const focalisee = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#hotes-corps tr[data-cle]")?.dataset.cle;
+  const maintenant = Date.now();
+  corps().replaceChildren(...lignes.map((l) => rangee(l, maintenant)));
+  $("hotes-titre").textContent = filtre.dossier || t("hotes-tous");
+  $("hotes-hors-dossier").hidden = filtre.dossier === "";
+  $("hotes-compte").textContent = tTexte(pluriel(lignes.length) ? "hotes-compte-pluriel" : "hotes-compte", { n: lignes.length });
+  for (const c of COLONNES) {
+    const th = $(`hotes-th-${c}`);
+    th.setAttribute("aria-sort", c !== tri.colonne ? "none" : tri.croissant ? "ascending" : "descending");
+  }
+  for (const b of document.querySelectorAll<HTMLElement>("#hotes-genres [data-genre]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.genre === filtre.genre));
+  }
+  $("hotes-table").hidden = lignes.length === 0;
+  rendreVide(lignes.length === 0);
+  arret(rangees().find((r) => r.dataset.cle === focalisee));
+  if (focalisee !== undefined) rangees().find((r) => r.dataset.cle === focalisee)?.focus();
+}
+
+/** Rien ne correspond : une adresse se joint directement, le reste se dit. */
+function rendreVide(vide: boolean): void {
+  $("hotes-vide").hidden = !vide;
+  if (!vide) return;
+  const cible = adresseSaisie(filtre.texte);
+  $("hotes-vide-texte").textContent = filtre.texte.trim()
+    ? tTexte("hotes-aucun-correspond", { critere: filtre.texte.trim() })
+    : t("hotes-aucun-ici");
+  $("hotes-joindre").hidden = cible === null;
+  if (cible) $("hotes-joindre").textContent = tTexte("hotes-joindre", { adresse: filtre.texte.trim() });
+}
+
+/** Un seul arrêt de tabulation pour tout le tableau. */
+function arret(courante?: HTMLElement): void {
+  const toutes = rangees();
+  const cible = courante ?? toutes[0];
+  for (const r of toutes) r.tabIndex = r === cible ? 0 : -1;
+}
+
+function chercher(texte: string): void {
+  filtre.texte = texte;
+  rendreEcranHotes();
+}
+
+/** Montre l'écran par-dessus les sessions ; un onglet cliqué le referme. */
+function montrerHotes(dossier?: string): void {
+  if (dossier !== undefined) filtre.dossier = dossier;
+  $("terminal-empty").style.display = "flex";
+  rendreEcranHotes();
+  champ().focus();
+}
+
+function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
+  const cle = r.dataset.cle ?? "";
+  const toutes = rangees();
+  const i = toutes.indexOf(r);
+  const page = Math.max(1, Math.floor($("hotes-defile").clientHeight / Math.max(1, r.offsetHeight)) - 1);
+  const pas: Record<string, number> = {
+    ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: toutes.length - 1, PageDown: i + page, PageUp: i - page,
+  };
+  if (e.key in pas) {
+    e.preventDefault();
+    if (e.key === "ArrowUp" && i === 0) {
+      champ().focus();
+      return;
+    }
+    const vise = toutes[Math.max(0, Math.min(pas[e.key], toutes.length - 1))];
+    if (e.shiftKey) {
+      choisis.add(cle);
+      choisis.add(vise.dataset.cle ?? cle);
+      gestes?.selection();
+    }
+    vise.focus();
+    return;
+  }
+  const actions: Record<string, () => void> = {
+    Enter: () => gestes?.ouvrir(cle),
+    " ": () => {
+      cliquer(cle, { ctrlKey: true, metaKey: false, shiftKey: false }, []);
+      gestes?.selection();
+    },
+    F2: () => gestes?.modifier(cle),
+    Delete: () => gestes?.supprimer(cle),
+    "/": () => champ().focus(),
+    Escape: () => {
+      viderSelection();
+      gestes?.selection();
+    },
+  };
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    toutChoisir(ordre());
+    gestes?.selection();
+  } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+    e.preventDefault();
+    const b = r.getBoundingClientRect();
+    gestes?.menu(cle, { clientX: b.left + 24, clientY: b.bottom - 4 } as MouseEvent);
+  } else if (e.key in actions && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    actions[e.key]();
+  }
+}
+
+export function brancherEcranHotes(g: Gestes): void {
+  gestes = g;
+  $("hotes-btn").insertAdjacentHTML("afterbegin", ic("monitor"));
+  let attente = 0;
+  champ().addEventListener("input", () => {
+    window.clearTimeout(attente);
+    attente = window.setTimeout(() => chercher(champ().value), 40);
+  });
+  champ().addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      rangees()[0]?.focus();
+    } else if (e.key === "Escape" && champ().value) {
+      e.stopPropagation();
+      champ().value = "";
+      chercher("");
+    } else if (e.key === "Enter") {
+      // La frappe encore en attente d'abord : Entrée ouvre ce qu'on vient
+      // d'écrire, pas le résultat d'avant.
+      window.clearTimeout(attente);
+      chercher(champ().value);
+      const premiere = rangees()[0]?.dataset.cle;
+      const cible = adresseSaisie(champ().value);
+      if (premiere !== undefined && champ().value.trim()) {
+        // La recherche a servi : au retour, le tableau est entier.
+        champ().value = "";
+        chercher("");
+        g.ouvrir(premiere);
+      } else if (cible) g.joindre(cible);
+    }
+  });
+  $("hotes-joindre").addEventListener("click", () => {
+    const cible = adresseSaisie(filtre.texte);
+    if (cible) g.joindre(cible);
+  });
+  $("hotes-hors-dossier").addEventListener("click", () => {
+    filtre.dossier = "";
+    rendreEcranHotes();
+  });
+  $("hotes-nouveau").addEventListener("click", () => g.nouveau(filtre.dossier));
+  $("hotes-verifier").addEventListener("click", () => g.verifier());
+  $("hotes-btn").addEventListener("click", () => montrerHotes());
+  $("hotes-genres").addEventListener("click", (e) => {
+    const genre = (e.target as HTMLElement).closest<HTMLElement>("[data-genre]")?.dataset.genre as Genre | undefined;
+    if (!genre) return;
+    filtre.genre = filtre.genre === genre ? "tous" : genre;
+    rendreEcranHotes();
+  });
+  for (const c of COLONNES) {
+    $(`hotes-th-${c}`).querySelector("button")!.addEventListener("click", () => {
+      // « Utilisé » s'ouvre sur le plus récent, les autres de A à Z.
+      tri = { colonne: c, croissant: tri.colonne === c ? !tri.croissant : c !== "vu" };
+      rendreEcranHotes();
+    });
+  }
+  const table = corps();
+  const visee = (e: Event) => (e.target as HTMLElement).closest<HTMLElement>("tr[data-cle]");
+  table.addEventListener("click", (e) => {
+    const r = visee(e);
+    if (!r) return;
+    cliquer(r.dataset.cle ?? "", e, ordre());
+    g.selection();
+    r.focus();
+  });
+  table.addEventListener("dblclick", (e) => {
+    const cle = visee(e)?.dataset.cle;
+    if (cle) g.ouvrir(cle);
+  });
+  table.addEventListener("contextmenu", (e) => {
+    const cle = visee(e)?.dataset.cle;
+    if (!cle) return;
+    e.preventDefault();
+    g.menu(cle, e);
+  });
+  table.addEventListener("focusin", (e) => arret(visee(e) ?? undefined));
+  table.addEventListener("keydown", (e) => {
+    const r = visee(e);
+    if (r) toucheRangee(e, r);
+  });
+  table.addEventListener("dragstart", (e) => {
+    const cle = visee(e)?.dataset.cle;
+    if (!cle || !e.dataTransfer) return;
+    e.dataTransfer.setData("text/avash-host", JSON.stringify(cibles(cle)));
+    e.dataTransfer.effectAllowed = "move";
+  });
+}
+
+/** L'hôte ou le bureau d'une clé de ligne. */
+export function trouver(cle: string): { ssh: Host } | { bureau: RdpHostT } | null {
+  const id = cle.slice(4);
+  if (cle.startsWith("rdp:")) {
+    const bureau = state.rdpHosts.find((h) => h.id === id);
+    return bureau ? { bureau } : null;
+  }
+  const ssh = state.hosts.find((h) => h.alias === id);
+  return ssh ? { ssh } : null;
+}

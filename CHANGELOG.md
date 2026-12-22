@@ -9,6 +9,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Ajouté
 
+- **Un écran des hôtes, tenu pour des centaines de serveurs.** Il remplace
+  l'accueil : une recherche sur le nom, l'adresse, le dossier et les
+  étiquettes à la fois (« web prod »), des filtres, un tri par colonne, les
+  derniers utilisés en tête. Une adresse inconnue s'y joint directement. Tout
+  se fait au clavier, et « Hôtes » le ramène pendant une session.
+
 - **Gérer plusieurs hôtes à la fois.** `Ctrl+clic`, `Maj+clic` ou `Ctrl+A`
   choisissent des hôtes et des bureaux ; ils se déplacent ou se suppriment
   ensemble, par la barre qui apparaît, le clic droit, `Suppr` ou le

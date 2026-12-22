@@ -32,6 +32,14 @@ export function manualOpen() {
   void listerPortsSerie();
 }
 
+/** La fenêtre de connexion, l'adresse déjà remplie. */
+export function manualOpenAvec(cible: { user: string; addr: string; port: number | null }) {
+  manualOpen();
+  ($("m-addr") as HTMLInputElement).value = cible.addr;
+  ($("m-port") as HTMLInputElement).value = cible.port === null ? "" : String(cible.port);
+  ($("m-user") as HTMLInputElement).value = cible.user;
+}
+
 /** Les ports série du poste, proposés dans la liste du champ. */
 async function listerPortsSerie(): Promise<void> {
   const liste = $("m-serie-ports") as HTMLDataListElement;

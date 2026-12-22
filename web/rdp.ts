@@ -15,6 +15,8 @@ import { pluriel, langue, tTexte } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
+import { rendreEcranHotes } from "./ecran-hotes";
+import { noterUsage } from "./usages";
 import { cibles } from "./selection";
 import { $, type RdpHostT, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
@@ -839,7 +841,14 @@ export async function openRdp(cible: RdpTarget) {
           if (snap) ctx.drawImage(snap, 0, 0, rdpW, rdpH);
           // Onglet « live », incrustation retirée, pastille de l'hôte allumée
           // en place, titre : `poserEtat`.
+          const premiere = rdpSessions.get(id)?.etat !== "live";
           poserEtat(id, "live");
+          // Une fois par session : cette trame revient à chaque changement de
+          // taille du bureau.
+          if (premiere && cible.hostId) {
+            noterUsage(`rdp:${cible.hostId}`);
+            rendreEcranHotes();
+          }
           memoriserApresConnexion(id);
           // Un tour de connexion qui aboutit annule une fin annoncée au tour
           // précédent (reprise après une fin sans image).

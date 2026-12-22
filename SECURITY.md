@@ -405,6 +405,11 @@ trousseau et ne le reçoit jamais : elle interroge seulement son existence.
 
 ### La mémoire des onglets ne garde aucun secret
 
+L'écran des hôtes retient, dans le stockage de l'interface, la date de la
+dernière session de chaque hôte (clé `avash.usages`) : l'alias ou
+l'identifiant du bureau, et une date, rien d'autre. Elle part avec l'hôte
+supprimé.
+
 Au lancement, l'accueil propose de rouvrir les onglets de la dernière fois
 (`<config>/avash/onglets.json`, écrit atomiquement en 0600). Un hôte déclaré y
 figure par son alias, un bureau enregistré par son identifiant, une connexion

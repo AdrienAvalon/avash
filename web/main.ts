@@ -18,8 +18,11 @@ import { ouvrirGenerationDoc } from "./journal-doc";
 import { estWindows } from "./vnc-clavier";
 import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
 import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseChargee, etatsSessionsParHote, renderTagBar, terminalTheme } from "./theme";
-import { MENUS_CONTEXTUELS, modifierHote, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
+import { MENUS_CONTEXTUELS, modifierHote, nouvelHote, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { majSelection, rangerHotes, supprimerDepuis } from "./gestion-hotes";
+import { brancherEcranHotes, rendreEcranHotes, trouver } from "./ecran-hotes";
+import { manualOpenAvec } from "./connexion-directe";
+import { noterUsage } from "./usages";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
 import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers } from "./rdp";
@@ -574,6 +577,10 @@ function setSessionState(id: number, st: SessionState) {
       st === "connecting" ? t("session-connexion-en-cours") : st === "live" ? t("session-connectee") : t("session-terminee");
   }
   s.tab.classList.toggle("dead", st === "closed");
+  if (st === "live" && state.hosts.some((h) => h.alias === s.alias)) {
+    noterUsage(`ssh:${s.alias}`);
+    rendreEcranHotes();
+  }
   if (st === "live" && !s.serie) {
     void releverSecurite(s);
     envoyerTailleManquee(s);
@@ -1417,6 +1424,7 @@ export async function loadHosts() {
     include_sous_un_hote: avertissements?.include_sous_un_hote === true,
   };
   renderHosts();
+  rendreEcranHotes();
   refreshEmptyHint();
 }
 
@@ -1508,6 +1516,7 @@ async function verifierSante(silencieux = false) {
       /* stockage indisponible : les voyants vivent le temps de la session */
     }
     rafraichirLignes();
+    rendreEcranHotes();
     const up = r.filter((x) => x.sante.etat === "joignable").length;
     if (!silencieux) notify(tTexte("sante-bilan", { up, down: r.length - up }), up === r.length ? "succes" : "info");
   } catch (e) {
@@ -1787,7 +1796,25 @@ hydrateIcons();
 $("theme-toggle").addEventListener("click", cycleTheme);
 // La taille du texte retenue, avant le premier terminal.
 state.terminalFontSize = tailleTexte();
-brancherParametres({ langue: () => renderHosts() });
+brancherParametres({ langue: () => { renderHosts(); rendreEcranHotes(); } });
+brancherEcranHotes({
+  ouvrir: (cle) => {
+    const h = trouver(cle);
+    if (h) void ("ssh" in h ? openSession(h.ssh) : connectRdpSaved(h.bureau));
+  },
+  modifier: modifierHote,
+  supprimer: supprimerDepuis,
+  menu: (cle, e) => {
+    const h = trouver(cle);
+    if (!h) return;
+    if ("ssh" in h) openHostMenu(h.ssh, e);
+    else openRdpMenu(h.bureau, e);
+  },
+  selection: majSelection,
+  joindre: manualOpenAvec,
+  nouveau: nouvelHote,
+  verifier: () => void verifierSante(),
+});
 applyTheme();
 void setupWindowControls();
 

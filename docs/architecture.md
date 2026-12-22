@@ -166,7 +166,9 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   `dialogues.ts` (saisie, confirmation, mot de passe, piège de focus),
   `notifications.ts`, `connexion-directe.ts`, `cles.ts`, `menu-hote.ts`,
   `dossiers.ts`, `selection.ts` (hôtes choisis, sans DOM), `gestion-hotes.ts`
-  (supprimer, ranger, annuler), `raccourcis.ts`, `terminal-outils.ts` (zoom, recherche, menu
+  (supprimer, ranger, annuler), `table-hotes.ts` (recherche, filtres et tri du
+  tableau, sans DOM), `ecran-hotes.ts` (son affichage et son clavier),
+  `usages.ts` (date de dernière session de chaque hôte), `raccourcis.ts`, `terminal-outils.ts` (zoom, recherche, menu
   clic droit), `verrous.ts`, `titre.ts`, `maj.ts`, `panneaux.ts`, `import.ts`
   (import PuTTY et MobaXterm), `enregistrements.ts` (liste des enregistrements
   asciicast), `journal-capteur.ts` (relève la ligne de commande à l'écran quand
