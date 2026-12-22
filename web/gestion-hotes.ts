@@ -13,6 +13,7 @@ import { deplacerExceptionJournal } from "./prefs";
 import { choisis, cibles, viderSelection } from "./selection";
 import { deplacerUsage } from "./usages";
 import { deplacerEpingle } from "./epingles";
+import { oublierProtection } from "./protection";
 import { openMoveModal } from "./dossiers";
 import { pluriel, t, tTexte } from "./i18n";
 
@@ -128,7 +129,9 @@ export async function supprimerDossier(chemin: string, avecHotes: boolean): Prom
     const op = await invoke<Operation>("dossier_supprimer", { chemin, avecHotes });
     viderSelection();
     await loadHosts();
-    annoncer(op, tTexte("avis-supprime", { quoi: chemin }));
+    annoncer(op, tTexte("avis-supprime", { quoi: chemin }), () => {
+      if (!state.folders.includes(chemin)) oublierProtection(chemin); // sinon recréé depuis
+    });
   } catch (e) {
     notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
   }

@@ -25,8 +25,8 @@ import { agirSurCourante, brancherEcranHotes, marquerDossier, rendreEcranHotes, 
 import { manualOpenAvec } from "./connexion-directe";
 import { noterUsage } from "./usages";
 import { brancherEpingles, rendreEpingles } from "./epingles";
-import { rendreChemin } from "./chemin";
 import { brancherTouches } from "./touches";
+import { dossierProtege } from "./protection";
 import { teinteDossier } from "./teinte-dossier";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
@@ -39,7 +39,7 @@ import { notify, notifyErreur } from "./notifications";
 import { openFolderMenu, openMoveModal } from "./dossiers";
 import { openTermSearch, setFontSize } from "./terminal-outils";
 import { setTitlebar, setupWindowControls } from "./titre";
-import { majBarreSecurite, type SecuriteSession } from "./securite-session";
+import type { SecuriteSession } from "./securite-session";
 import { sftp, sftpOpenAt, sftpSyncButton, sftpAppliquerVue } from "./sftp";
 import { tunnels } from "./tunnels";
 import "./import";
@@ -397,13 +397,21 @@ function folderRow(node: TreeNode, depth: number, branche: string): HTMLElement 
   row.className = "folder-row";
   row.style.setProperty("--depth", String(depth));
   const collapsed = collapsedFolders.has(node.path);
-  row.innerHTML = `<span class="branche" aria-hidden="true"></span><span class="chev"></span><span class="fic">${ic("folder")}</span><span class="fname"></span><span class="fmal"></span><span class="fcount"></span>`;
+  row.innerHTML = `<span class="branche" aria-hidden="true"></span><span class="chev"></span><span class="fic">${ic("folder")}</span><span class="fname"></span><span class="fprot" hidden></span><span class="fmal"></span><span class="fcount"></span>`;
   row.querySelector(".branche")!.textContent = branche;
   row.classList.add(teinteDossier(node.path));
   row.querySelector(".chev")!.textContent = collapsed ? "▸" : "▾";
   row.querySelector(".fname")!.textContent = node.name;
   row.querySelector(".fcount")!.textContent = String(folderNodeCount(node));
   row.title = `${node.path} — ${t("dossier-gestes")}`;
+  if (dossierProtege(node.path)) {
+    const marque = row.querySelector<HTMLElement>(".fprot")!;
+    marque.hidden = false;
+    marque.innerHTML = ic("cadenas");
+    marque.title = t("dossier-protege");
+    marque.setAttribute("role", "img");
+    marque.setAttribute("aria-label", t("dossier-protege"));
+  }
   const deplier = () => {
     if (collapsedFolders.has(node.path)) collapsedFolders.delete(node.path);
     else collapsedFolders.add(node.path);
@@ -634,8 +642,7 @@ async function releverSecurite(s: Session): Promise<void> {
   }
   const premier = s.securite?.cle_hote === "premier-contact" || (s.securite?.rebonds_premier_contact?.length ?? 0) > 0;
   if (s.etat === "live") poserMot(s.tab, premier ? t("session-mot-a-verifier") : "");
-  majBarreSecurite();
-  rendreChemin();
+  setTitlebar();
 }
 
 /** Une fenêtre modale ou la palette est-elle ouverte par-dessus la vue ? */
@@ -917,6 +924,7 @@ async function newSessionShell(label: string) {
       (e) => term.write(`\r\n⚠️ ${nettoyerPourTerminal(tTexte("ecriture-impossible", { e: String(e) }))}\r\n`),
     ) };
   s.capteur = brancherJournal(s, term);
+  s.dossier = state.hosts.find((h) => h.alias === label)?.folder;
   state.sessions.set(id, s);
   // Le nouvel onglet prend la place de l'actif (ou son volet, en vue
   // partagée) ; la vue cache le reste, bureaux RDP compris : leur conteneur
@@ -1452,6 +1460,8 @@ export async function loadHosts() {
   renderHosts();
   rendreEcranHotes();
   rendreEpingles();
+  // Un hôte rangé ailleurs change de cadre, session ouverte ou non.
+  setTitlebar();
   refreshEmptyHint();
 }
 

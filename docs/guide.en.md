@@ -67,6 +67,12 @@ keys go to the server.
   appears, the right-click menu or by drag and drop; a folder goes into another
   from its menu. After a deletion or a move, “Undo” puts everything back,
   passwords included.
+- **Protecting production**: a folder named “prod” or “production” is
+  protected by default; “Protect” and “Stop protecting”, in a folder's menu,
+  decide otherwise, subfolders included. Its sessions carry a red frame and
+  the word “protected”. Pasting several lines there names the target server; a
+  snippet asks first if it has several lines or runs in several sessions at
+  once.
 - **Host health**: one TCP probe per host, on demand or at start-up, a light on
   each row.
 - **Asciicast recording** of a session (asciicast v2, terminal menu “Record the

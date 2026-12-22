@@ -432,7 +432,7 @@ export const config = {
         "./specs/onglets-mixtes.spec.js", "./specs/enregistrer-et-connecter.spec.js",
         "./specs/enregistrement.spec.js", "./specs/journal-commandes.spec.js", "./specs/journal-doc.spec.js", "./specs/sante.spec.js",
         "./specs/restauration.spec.js", "./specs/vue-partagee.spec.js", "./specs/serie.spec.js",
-        "./specs/collage.spec.js", "./specs/parametres.spec.js",
+        "./specs/collage.spec.js", "./specs/protection.spec.js", "./specs/parametres.spec.js",
       ],
   maxInstances: 1,
   // Régression visuelle, chargée seulement avec VISUEL=1 (elle multiplie par

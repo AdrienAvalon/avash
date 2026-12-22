@@ -5,6 +5,7 @@
 import { $, state } from "./etat";
 import { libelleSur } from "./filters";
 import { t } from "./i18n";
+import { dossierProtege, dossierSession } from "./protection";
 import { teinteDossier } from "./teinte-dossier";
 
 const morceau = (classe: string, texte: string): HTMLElement => {
@@ -30,11 +31,21 @@ const vientDEtreAppris = (nom: string, appris: readonly string[]): boolean => {
   return appris.some((a) => noms.some((n) => a.toLowerCase().startsWith(`${n}:`)));
 };
 
-export function rendreChemin(): void {
+/** Le dossier en pastille, suivi du mot « protégé » quand il l'est. */
+const etiquettes = (dossier: string): HTMLElement[] => {
+  const racine = dossier.split("/")[0];
+  if (!racine) return [];
+  const pastille = morceau(`dossier ${teinteDossier(racine)}`, racine);
+  return dossierProtege(dossier) ? [pastille, morceau("protege", t("dossier-protege"))] : [pastille];
+};
+
+/** `bureau` : le dossier du bureau distant actif, s'il est protégé. Un bureau
+ *  n'a pas de chemin à montrer, seulement cette mise en garde. */
+export function rendreChemin(bureau: string | null = null): void {
   const zone = $("chemin");
   const s = state.active === null ? undefined : state.sessions.get(state.active);
   if (!s || s.serie || s.closed) {
-    zone.replaceChildren();
+    zone.replaceChildren(...(bureau === null ? [] : etiquettes(bureau)));
     return;
   }
   const h = state.hosts.find((x) => x.alias === s.alias);
@@ -57,7 +68,5 @@ export function rendreChemin(): void {
   enfants.push(fleche(), morceau("maillon fort", libelleSur(s.alias)));
   if (e?.cle_hote === "connue" || e?.cle_hote === "premier-contact") enfants.push(badge(e.cle_hote === "premier-contact"));
   else if (s.etat === "connecting") enfants.push(morceau("badge a-verifier", `[${t("chemin-en-cours")}]`));
-  const dossier = h?.folder.split("/")[0];
-  if (dossier) enfants.push(morceau(`dossier ${teinteDossier(dossier)}`, dossier));
-  zone.replaceChildren(...enfants);
+  zone.replaceChildren(...enfants, ...etiquettes(dossierSession(s)));
 }

@@ -5,8 +5,10 @@ import { getVersion } from "@tauri-apps/api/app";
 import { apercuCollage, effectuerCollage } from "./collage";
 import { avecReessais } from "./collage-rdp";
 import { readText as lirePressePapiers, writeText as ecrirePressePapiers } from "@tauri-apps/plugin-clipboard-manager";
-import { $ } from "./etat";
+import { $, state } from "./etat";
+import { libelleSur } from "./filters";
 import { pluriel, t, tTexte } from "./i18n";
+import { sessionProtegee } from "./protection";
 
 // Focus différé de 30 ms, le temps que la modale s'affiche, et annulé si elle
 // se referme avant : sinon le focus partirait vers un champ déjà caché, et le
@@ -146,8 +148,14 @@ export function collerDansTerminal(term: Pick<Terminal, "paste" | "focus">, text
       const apercu = apercuCollage(texte);
       const reste = apercu.reste === 0 ? "" :
         "\n" + tTexte(pluriel(apercu.reste) ? "collage-apercu-reste-pluriel" : "collage-apercu-reste", { n: apercu.reste });
+      // Sur un serveur protégé, la question nomme la cible : c'est elle qu'on
+      // vérifie, pas le nombre de lignes.
+      const cible = [...state.sessions.values()].find((s) => s.term === term);
+      const question = cible && sessionProtegee(cible)
+        ? tTexte(pluriel(n) ? "collage-protege-pluriel" : "collage-protege", { n, nom: libelleSur(cible.alias) })
+        : tTexte(pluriel(n) ? "collage-question-pluriel" : "collage-question", { n });
       return askConfirm(
-        tTexte(pluriel(n) ? "collage-question-pluriel" : "collage-question", { n }) + "\n\n" + t("collage-avertissement"),
+        question + "\n\n" + t("collage-avertissement"),
         { ok: t("coller"), danger: true, apercu: apercu.texte + reste },
       );
     },

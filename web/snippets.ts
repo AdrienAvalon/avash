@@ -2,10 +2,12 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { ic } from "./icons";
-import { snippetPreview, snippetVars, renderSnippet, resultatEnvoi, type Snippet } from "./filters";
+import { libelleSur, snippetPreview, snippetVars, renderSnippet, resultatEnvoi, type Snippet } from "./filters";
 import { $, state } from "./etat";
 import { askConfirm } from "./dialogues";
 import { focusSession } from "./main";
+import { sessionProtegee } from "./protection";
+import { collageAValider } from "./collage";
 import { notify, notifyErreur } from "./notifications";
 import { pluriel, t, tTexte } from "./i18n";
 
@@ -202,6 +204,12 @@ async function snippetSendFlow(sn: Snippet) {
       const nom = document.createElement("span");
       nom.textContent = se.label;
       label.append(coche, nom);
+      if (cibleProtegee(se.id)) {
+        const marque = document.createElement("span");
+        marque.className = "protege";
+        marque.textContent = t("dossier-protege");
+        label.append(marque);
+      }
       targets.appendChild(label);
     }
   } else {
@@ -239,6 +247,31 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+const cibleProtegee = (id: number): boolean => {
+  const s = state.sessions.get(id);
+  return s !== undefined && sessionProtegee(s);
+};
+
+/** Un envoi qui s'exécute sur plusieurs serveurs, ou en plusieurs lignes, se
+ *  confirme dès qu'un serveur protégé en fait partie. */
+async function envoiConfirme(ids: number[], commande: string, executer: boolean): Promise<boolean> {
+  const proteges = ids.filter(cibleProtegee).map((id) => libelleSur(state.sessions.get(id)!.alias));
+  const lignes = collageAValider(commande);
+  if (proteges.length === 0 || !(lignes || (executer && ids.length > 1))) return true;
+  return askConfirm(
+    ids.length === 1
+      ? t("envoi-protege-lignes")
+      : tTexte(pluriel(proteges.length) ? "envoi-proteges-noms" : "envoi-protege-nom", { noms: proteges.join(", ") }),
+    {
+      titre: ids.length === 1
+        ? tTexte("envoi-protege-question", { nom: proteges[0] })
+        : tTexte("envoi-multiple-question", { n: ids.length }),
+      ok: t("envoyer-2"),
+      apercu: commande,
+    },
+  );
+}
+
 /** Un envoi à la fois : deux soumissions rapprochées (double-clic, Entrée)
  *  lanceraient la commande deux fois sur chaque serveur. */
 let envoiEnCours = false;
@@ -263,6 +296,7 @@ $("send-form").addEventListener("submit", async (e) => {
   const bouton = $("send-submit") as HTMLButtonElement;
   bouton.disabled = true;
   try {
+    if (!(await envoiConfirme(ids, command, run))) return;
     const n = await invoke<number>("snippet_send", { sessionIds: ids, command, run });
     // `snippet_send` ignore sans erreur une cible fermée entre-temps et rend le
     // compte réellement atteint : un envoi nul ou partiel doit se dire.

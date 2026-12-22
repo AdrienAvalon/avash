@@ -104,14 +104,14 @@ describe("chemin de la session", () => {
     state.sessions.set(1, session({ securite: { cle_hote: "connue", rebonds_premier_contact: ["bastion:2222"] } as Session["securite"] }));
     state.active = 1;
     rendreChemin();
-    expect(texte()).toEqual(["poste", "──>", "bastion", "[première connexion]", "──>", "app", "[clé connue]", "Production"]);
+    expect(texte()).toEqual(["poste", "──>", "bastion", "[première connexion]", "──>", "app", "[clé connue]", "Production", "protégé"]);
   });
 
   it("n'annonce aucune clé que la poignée de main n'a pas établie", () => {
     state.sessions.set(1, session({ etat: "connecting", securite: undefined }));
     state.active = 1;
     rendreChemin();
-    expect(texte()).toEqual(["poste", "──>", "bastion", "──>", "app", "[en cours]", "Production"]);
+    expect(texte()).toEqual(["poste", "──>", "bastion", "──>", "app", "[en cours]", "Production", "protégé"]);
   });
 
   it("se vide sans session, ou pour une session terminée", () => {

@@ -32,11 +32,15 @@ describe("Écran des hôtes", () => {
       const haut = document.getElementById("titre-sessions").getBoundingClientRect().top;
       const outils = document.getElementById("keys-btn").getBoundingClientRect().bottom;
       const defile = liste.scrollTop;
+      const tous = document.getElementById("hotes-btn").getBoundingClientRect();
+      const entiere = tous.height >= 28 && liste.getBoundingClientRect().top >= tous.bottom;
       ajouts.forEach((a) => a.remove());
-      return { defile, haut, outils, fenetre: window.innerHeight };
+      return { defile, haut, outils, entiere, fenetre: window.innerHeight };
     });
     expect(vue.defile).toBeGreaterThan(100);
     expect(vue.haut).toBeGreaterThan(0);
+    // « Tous » garde sa hauteur : la liste ne l'écrase ni ne la recouvre.
+    expect(vue.entiere).toBe(true);
     expect(vue.outils).toBeLessThan(vue.fenetre);
   });
 

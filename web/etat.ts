@@ -62,6 +62,8 @@ export type Session = {
   /** Cible d'une connexion directe, pour la mémoire des onglets :
    *  hôte, port, utilisateur, jamais le mot de passe. */
   directe?: import("./onglets-memoire").ConnexionDirecte;
+  /** Le dossier de l'hôte à l'ouverture, s'il en avait un (voir `protection.ts`). */
+  dossier?: string;
   /** Port série du poste : ni SFTP, ni sonde d'OS, ni copie vers un hôte. */
   serie?: boolean;
   /** Ce que la poignée de main SSH a établi, relevé quand la session devient

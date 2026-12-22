@@ -69,6 +69,12 @@ touches de fonction vont au serveur.
   barre qui apparaît, le clic droit ou le glisser-déposer ; un dossier se range
   dans un autre par son menu. Après une suppression ou un déplacement,
   « Annuler » remet tout comme avant, mots de passe compris.
+- **Protéger la production** : un dossier nommé « prod » ou « production » est
+  protégé d'office ; « Protéger » et « Ne plus protéger », dans le menu d'un
+  dossier, en décident autrement, sous-dossiers compris. Ses sessions portent
+  un cadre rouge et le mot « protégé ». Coller plusieurs lignes y nomme le
+  serveur visé ; un snippet s'y confirme s'il a plusieurs lignes ou s'exécute
+  sur plusieurs sessions à la fois.
 - **Santé des hôtes** : une sonde TCP par hôte, à la demande ou au démarrage,
   voyant sur chaque ligne.
 - **Enregistrement asciicast** d'une session (format asciicast v2, menu du

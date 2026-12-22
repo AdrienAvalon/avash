@@ -5,7 +5,9 @@ import { allFolderPaths } from "./filters";
 import { $, collapsedFolders, saveCollapsed, state } from "./etat";
 import { askText } from "./dialogues";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
-import { loadHosts, setupFolderDrop } from "./main";
+import { loadHosts, renderHosts, setupFolderDrop } from "./main";
+import { basculerProtection, deplacerProtection, dossierProtege } from "./protection";
+import { setTitlebar } from "./titre";
 import { nomDe, rangerHotes, supprimerDossier } from "./gestion-hotes";
 import { nouvelHote } from "./menu-hote";
 import { notifyErreur } from "./notifications";
@@ -46,6 +48,7 @@ export function openFolderMenu(path: string, e: MouseEvent) {
   closeAllContextMenus();
   const m = $("folder-context");
   m.dataset.path = path;
+  m.querySelector('[data-act="protect"]')!.textContent = t(dossierProtege(path) ? "dossier-ne-plus-proteger" : "dossier-proteger");
   placerMenu(m, e);
   m.classList.add("open");
 }
@@ -65,6 +68,7 @@ $("folder-context").addEventListener("click", async (e) => {
     const to = parent ? `${parent}/${name.trim()}` : name.trim();
     try {
       await invoke("folder_rename", { from: path, to });
+      deplacerProtection(path, to);
       await loadHosts();
     } catch (ex) {
       notifyErreur(tTexte("dossiers-renommage-impossible", { e: String(ex) }));
@@ -73,6 +77,10 @@ $("folder-context").addEventListener("click", async (e) => {
     nouvelHote(path);
   } else if (act === "move") {
     openMoveFolder(path);
+  } else if (act === "protect") {
+    basculerProtection(path);
+    renderHosts();
+    setTitlebar();
   } else if (act === "delete" || act === "delete-all") {
     await supprimerDossier(path, act === "delete-all");
   }
@@ -156,6 +164,7 @@ function openMoveFolder(chemin: string) {
       }
       try {
         await invoke("folder_rename", { from: chemin, to: vers });
+        deplacerProtection(chemin, vers);
         await loadHosts();
       } catch (e) {
         notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));

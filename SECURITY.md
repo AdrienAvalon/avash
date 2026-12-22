@@ -285,7 +285,9 @@ répondent.
   un jeton d'une seule vie et un contrôle d'origine ; le mot de passe RDP passe
   par l'entrée standard, jamais par la ligne de commande visible de tous.
 - **Du contenu hostile arrivant dans le terminal ou le presse-papiers.** Un
-  collage de plusieurs lignes est montré avant d'être envoyé ; un lien du
+  collage de plusieurs lignes est montré avant d'être envoyé, et nomme le
+  serveur quand son dossier est protégé (un garde-fou contre la mauvaise
+  fenêtre, pas un contrôle d'accès) ; un lien du
   terminal (OSC 8) dont le texte n'est pas l'adresse montre sa destination et
   demande avant de l'ouvrir ; la webview
   n'exécute que le code embarqué (`default-src 'self'`, pas de contenu distant),
@@ -409,7 +411,8 @@ L'écran des hôtes retient, dans le stockage de l'interface, la date de la
 dernière session de chaque hôte (clé `avash.usages`) : l'alias ou
 l'identifiant du bureau, et une date, rien d'autre. Les hôtes épinglés y sont
 retenus de même (`avash.epingles`), sans date. Les deux partent avec l'hôte
-supprimé.
+supprimé. Les dossiers que l'on choisit de protéger, ou de ne plus protéger, y
+sont retenus par leur nom (`avash.protection`).
 
 Au lancement, l'accueil propose de rouvrir les onglets de la dernière fois
 (`<config>/avash/onglets.json`, écrit atomiquement en 0600). Un hôte déclaré y

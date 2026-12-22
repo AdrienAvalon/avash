@@ -170,8 +170,9 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   tableau, sans DOM), `ecran-hotes.ts` (son affichage et son clavier),
   `usages.ts` (date de dernière session de chaque hôte), `epingles.ts`,
   `chemin.ts` (du poste à la cible, avec le verdict de chaque clé),
-  `touches.ts` (barre du bas), `teinte-dossier.ts`, `raccourcis.ts`, `terminal-outils.ts` (zoom, recherche, menu
-  clic droit), `verrous.ts`, `titre.ts`, `maj.ts`, `panneaux.ts`, `import.ts`
+  `touches.ts` (barre du bas), `teinte-dossier.ts`, `protection.ts` et
+  `cadre-protege.ts` (dossiers protégés), `raccourcis.ts`,
+  `terminal-outils.ts` (zoom, recherche, menu clic droit), `verrous.ts`, `titre.ts`, `maj.ts`, `panneaux.ts`, `import.ts`
   (import PuTTY et MobaXterm), `enregistrements.ts` (liste des enregistrements
   asciicast), `journal-capteur.ts` (relève la ligne de commande à l'écran quand
   elle part, ou par les marqueurs OSC 133 ; jamais les frappes) et

@@ -9,6 +9,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Ajouté
 
+- **La production se protège.** Un dossier nommé « prod » ou « production »,
+  ou celui que vous choisissez, donne à ses sessions un cadre rouge et le mot
+  « protégé ». Avash y demande confirmation, serveur nommé, avant de coller
+  plusieurs lignes ou d'envoyer une commande à plusieurs sessions.
+
 - **Une nouvelle interface, « Console »**, dans l'esprit d'un terminal Linux.
   Les sessions ouvertes passent à gauche, au-dessus des hôtes épinglés et des
   dossiers, chacun à sa couleur. « Encre », l'habillage d'avant, reste au

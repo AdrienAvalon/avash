@@ -42,7 +42,7 @@
   --visee-encre: var(--inverse-encre);
   --touches: #0a9a9c;
   --touches-encre: #071214;
-  --sftp-w: 350px;
+  --sftp-w: min(410px, 36vw);
   --sans: var(--mono);
   --titre: var(--mono);
   --r-sm: 2px;
