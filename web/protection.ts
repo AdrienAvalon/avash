@@ -7,7 +7,7 @@ import { type Session, state } from "./etat";
 const CLE = "avash.protection";
 
 /** Un dossier de production se reconnaît à son nom ; « produits » n'en est pas un. */
-const PRODUCTION = /^prod(uction)?s?(?!\p{L})/iu;
+export const PRODUCTION = /^prod(uction)?s?(?!\p{L})/iu;
 
 /** Les choix faits à la main, par chemin de dossier ; ils priment sur le nom. */
 const choix = new Map<string, boolean>(lire());
@@ -77,5 +77,6 @@ export const dossierSession = (s: Pick<Session, "alias" | "dossier">): string =>
 
 export const sessionProtegee = (s: Pick<Session, "alias" | "dossier">): boolean => dossierProtege(dossierSession(s));
 
-export const dossierBureau = (hostId: string | undefined): string =>
-  state.rdpHosts.find((h) => h.id === hostId)?.folder ?? "";
+/** Celui d'un bureau, de même. */
+export const dossierBureau = (r: { hostId?: string; dossier?: string }): string =>
+  state.rdpHosts.find((h) => h.id === r.hostId)?.folder ?? r.dossier ?? "";

@@ -12,14 +12,14 @@ import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus,
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal, lecteurEcran } from "./prefs";
-import { filterHosts, relanceMotDePasse, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
+import { allTags, filterHosts, relanceMotDePasse, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirGenerationDoc } from "./journal-doc";
 import { estWindows } from "./vnc-clavier";
 import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
 import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseChargee, etatsSessionsParHote, renderTagBar, terminalTheme } from "./theme";
-import { MENUS_CONTEXTUELS, modifierHote, nouvelHote, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
+import { focaliserMenuOuvert, modifierHote, nouvelHote, openHostMenu } from "./menu-hote";
 import { majSelection, rangerHotes, supprimerDepuis } from "./gestion-hotes";
 import { agirSurCourante, brancherEcranHotes, marquerDossier, montrerVue, rendreEcranHotes, trouver } from "./ecran-hotes";
 import { manualOpenAvec } from "./connexion-directe";
@@ -32,6 +32,7 @@ import { teinteDossier } from "./teinte-dossier";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
 import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers, toggleRdpFullscreen } from "./rdp";
+import { calqueOuvert } from "./calque";
 import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
 import { activerLien, texteAffiche } from "./lien-terminal";
 import { annoncer, brancherOngletsAria } from "./onglets-aria";
@@ -173,8 +174,7 @@ function rendreAtteignableAuClavier(
       // Le menu s'ouvre au bord de la ligne ; `placerMenu` le recadre s'il
       // sort de la fenêtre (dernier hôte de la liste).
       menu({ clientX: r.left + 16, clientY: r.bottom - 4 });
-      const ouvert = MENUS_CONTEXTUELS.map((id) => $(id)).find((m) => m.classList.contains("open"));
-      if (ouvert) ouvrirMenuAuClavier(ouvert, el);
+      focaliserMenuOuvert(el);
       return;
     }
     const lignes = lignesBarre();
@@ -502,6 +502,8 @@ export function renderHosts() {
     bandeau.appendChild(p);
     list.appendChild(bandeau);
   }
+  // L'étiquette qui filtrait n'existe plus : sa barre a pu disparaître avec elle.
+  if (state.tagFilter !== null && !allTags(state.hosts).includes(state.tagFilter)) state.tagFilter = null;
   renderTagBar();
   const filtering = state.tagFilter !== null;
   const sshShown = filterHosts(state.hosts, "", state.tagFilter);
@@ -645,11 +647,6 @@ async function releverSecurite(s: Session): Promise<void> {
   const premier = s.securite?.cle_hote === "premier-contact" || (s.securite?.rebonds_premier_contact?.length ?? 0) > 0;
   if (s.etat === "live") poserMot(s.tab, premier ? t("session-mot-a-verifier") : "");
   setTitlebar();
-}
-
-/** Une fenêtre modale ou la palette est-elle ouverte par-dessus la vue ? */
-function calqueOuvert(): boolean {
-  return document.querySelector(".modal-backdrop.open, .palette-backdrop.open") !== null;
 }
 
 /** Retient le moteur de rendu du terminal et le confie au diagnostic.
@@ -1040,7 +1037,9 @@ export async function openSession(h: Host) {
   await ensureFontLoaded();
   const { session } = await newSessionShell(h.alias);
   warnIfDeaf(session.term);
-  session.reconnect = () => connectByAlias(session, h);
+  // La fiche a pu changer depuis : la boîte de mot de passe et le trousseau
+  // suivent celle d'aujourd'hui, comme le natif qui relit la configuration.
+  session.reconnect = () => connectByAlias(session, state.hosts.find((x) => x.alias === h.alias) ?? h);
   await connectByAlias(session, h);
 }
 
@@ -1714,6 +1713,7 @@ function commandesPalette(): EntreePalette[] {
         // Les textes produits par le code se retraduisent au prochain rendu :
         // on en provoque un tout de suite pour la barre latérale.
         renderHosts();
+        rendreEcranHotes();
         majReperesJournal();
         notify(t("langue-changee"), "succes");
       },
@@ -1857,11 +1857,14 @@ const ouvrirCle = (cle: string) => {
   const h = trouver(cle);
   if (h) void ("ssh" in h ? openSession(h.ssh) : connectRdpSaved(h.bureau));
 };
-const menuCle = (cle: string, e: MouseEvent) => {
+/** Le menu d'un hôte. `origine` : la ligne d'où il s'ouvre au clavier, à qui le
+ *  focus revient. */
+const menuCle = (cle: string, e: MouseEvent, origine?: HTMLElement) => {
   const h = trouver(cle);
   if (!h) return;
   if ("ssh" in h) openHostMenu(h.ssh, e);
   else openRdpMenu(h.bureau, e);
+  if (origine) focaliserMenuOuvert(origine);
 };
 brancherEcranHotes({
   ouvrir: ouvrirCle,

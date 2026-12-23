@@ -17,6 +17,7 @@ import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
 import { rendreEcranHotes } from "./ecran-hotes";
 import { horodatage } from "./fin-session";
+import { calqueOuvert, sessionCouverte } from "./calque";
 import { noterUsage } from "./usages";
 import { basculerEpingle, libelleEpingle } from "./epingles";
 import { teinteDossier } from "./teinte-dossier";
@@ -35,6 +36,7 @@ import { openMoveModal } from "./dossiers";
 import { sftp, sftpAppliquerVue } from "./sftp";
 import { noterBureauEnClair, rendreBarreSecurite } from "./securite-session";
 import { t } from "./i18n";
+import { dossierBureau } from "./protection";
 
 // ---------- RDP (bureau distant, via le sidecar avash-rdp) ----------
 
@@ -64,6 +66,10 @@ const RDP_ACK = new Uint8Array([6]); // accusé de rendu (cadencement adaptatif)
 // les moments où il part). Message [8].
 let lastClipText = "";
 
+/** La molette : ce que vaut une ligne, et à partir de combien part un cran. */
+const PIXELS_PAR_LIGNE = 16;
+const PIXELS_PAR_CRAN = 40;
+
 async function pushLocalClipboard(force = false, id: number | null = state.active): Promise<void> {
   // `id` : le bureau du geste (vue partagée : pas forcément l'actif au moment
   // où l'événement du canevas part) ; à défaut, l'onglet actif.
@@ -77,8 +83,11 @@ async function pushLocalClipboard(force = false, id: number | null = state.activ
   }
   if (!text) return;
   if (!force && text === lastClipText) return; // au switch d'onglet, on renvoie quand même
-  lastClipText = text;
   const s = rdpSessions.get(id);
+  // Le bureau l'a déjà : le lui réannoncer lui ferait oublier ce qu'on vient d'y
+  // copier (un fichier, une image, un tableau). En VNC, [8] n'annonce rien.
+  if (s && !s.target?.vnc && text === s.texteDistant) return;
+  lastClipText = text;
   if (s?.ws && s.ws.readyState === WebSocket.OPEN) {
     envoyerTextePoste(s.ws, text);
     s.texteDistant = text;
@@ -151,7 +160,7 @@ export function pousseAuGeste(vnc: boolean, evenement: "focus" | "mousedown" | "
  *  `texteDistant` : le dernier texte que ce bureau a dans son presse-papiers à
  *  notre connaissance (copié par lui, ou annoncé par nous), pour ne pas le
  *  réannoncer à chaque Ctrl+V. */
-export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio; finVolontaire?: boolean }>();
+export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; dossier?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio; finVolontaire?: boolean }>();
 
 /** État d'un bureau enregistré pour sa pastille : `live` si l'une de ses
  *  sessions est connectée, `connecting` si l'une se connecte, rien sinon.
@@ -305,6 +314,8 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
   if (b.sens === "offre") {
     if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-offre-impossible", { e: b.erreurs.join(" · ") }));
     else notify(tTexte(pluriel(b.fichiers) ? "rdp-fichiers-offerts-pluriel" : "rdp-fichiers-offerts", { n: b.fichiers, taille: humanSize(b.octets, langue()) }), "succes");
+    const n = b.ecartes ?? 0;
+    if (n > 0) notifyErreur(tTexte(pluriel(n) ? "rdp-fichiers-ecartes-pluriel" : "rdp-fichiers-ecartes", { n }));
     return;
   }
   s.reception = false;
@@ -497,7 +508,7 @@ export async function openRdp(cible: RdpTarget) {
   // les rectangles que le serveur renvoie : le reste resterait NOIR. On ne
   // fait que des putImageData : le chemin logiciel est le bon de toute façon.
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-  rdpSessions.set(id, { canvas, tab, ws: null, etat: "connecting", hostId: cible.hostId, target: cible, badge, fichiers: null });
+  rdpSessions.set(id, { canvas, tab, ws: null, etat: "connecting", hostId: cible.hostId, dossier: dossierBureau({ hostId: cible.hostId }), target: cible, badge, fichiers: null });
   majMemoireOnglets();
   state.active = id;
   montrerConnexion(id, tTexte("connexion-a", { cible: libelle }));
@@ -554,10 +565,16 @@ export async function openRdp(cible: RdpTarget) {
   // Le rect bouge avec la fenêtre et le défilement de la page ; on l'oublie alors.
   window.addEventListener("resize", invaliderRect);
   window.addEventListener("scroll", invaliderRect, true);
+  const surRelache = (e: MouseEvent) => {
+    if (!boutonsTenus.delete(e.button)) return;
+    const [x, y] = pos(e);
+    send([2, e.button, 0, ...le16(x), ...le16(y)]);
+  };
   // Retirés à la fermeture de l'onglet : sans quoi ils s'accumuleraient à chaque
   // bureau ouvert puis fermé.
   let detacherDpr: (() => void) | null = null; // watcher HiDPI, armé plus bas
   const detachRect = () => {
+    window.removeEventListener("mouseup", surRelache, true);
     window.removeEventListener("resize", invaliderRect);
     window.removeEventListener("scroll", invaliderRect, true);
     document.removeEventListener("visibilitychange", surVisibiliteCachee);
@@ -582,11 +599,24 @@ export async function openRdp(cible: RdpTarget) {
     // dont le sidecar n'a pas encore reçu ce texte. Cf. `pousseAuGeste`.
     if (pousseAuGeste(cible.vnc === true, "mousedown")) void pushLocalClipboard(true, id);
   });
-  canvas.addEventListener("mouseup", (e) => { const [x, y] = pos(e); boutonsTenus.delete(e.button); send([2, e.button, 0, ...le16(x), ...le16(y)]); });
+  // Le relâchement s'écoute sur la fenêtre : un glissé qui déborde du bureau
+  // (barre d'onglets, colonne de gauche) le laisserait sinon en cours là-bas.
+  window.addEventListener("mouseup", surRelache, true);
   // Clic droit : uniquement pour le bureau distant. On empêche le menu du
   // navigateur ET la remontée vers #terminal (qui ouvrirait le menu d'Avash).
   canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
-  canvas.addEventListener("wheel", (e) => { e.preventDefault(); const d = e.deltaY > 0 ? -120 : 120; send([3, ...le16(d & 0xffff), 0, 0, 0, 0]); });
+  // Un cran par événement au plus. Un pavé tactile envoie des miettes : elles se
+  // cumulent. Un geste horizontal (deltaY nul) ne fait rien.
+  let roule = 0;
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const dy = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * PIXELS_PAR_LIGNE;
+    if (dy === 0) return;
+    roule = Math.sign(dy) === Math.sign(roule) ? roule + dy : dy;
+    if (Math.abs(roule) < PIXELS_PAR_CRAN) return;
+    send([3, ...le16((roule > 0 ? -120 : 120) & 0xffff), 0, 0, 0, 0]);
+    roule = 0;
+  });
   // Traitement VNC réel d'une touche (keysym, suivi des tenues, envoi). Passé au
   // filtre Ctrl/AltGr pour qu'il puisse différer ou abandonner un keydown.
   // Le relâchement vise le keysym envoyé à l'appui de la même touche
@@ -634,6 +664,7 @@ export async function openRdp(cible: RdpTarget) {
   const estCollageVnc = (e: KeyboardEvent): boolean =>
     cible.vnc === true && ((e.ctrlKey && e.code === "KeyV") || (e.shiftKey && e.code === "Insert"));
   canvas.addEventListener("keydown", (e) => {
+    if (calqueOuvert()) return; // la frappe est pour la boîte
     if (e.code === "F11") { e.preventDefault(); return; } // géré globalement (plein écran)
     e.preventDefault();
     // Bureau fermé : Entrée reconnecte, comme dans un terminal SSH terminé.
@@ -1066,7 +1097,8 @@ export async function openRdp(cible: RdpTarget) {
     // notification en plus, une erreur n'a qu'une surface.
     void showRdpClosed(id, String(e));
   }
-  focusRdp(id);
+  // Des secondes ont pu passer : si l'on regarde un autre onglet, on y reste.
+  if (state.active === id) focusRdp(id);
 }
 
 /** Les phrases du processus RDP (en français) qui accompagnent le marqueur
@@ -1283,10 +1315,11 @@ function suivreFenetre(): void {
  *  (une boîte de dialogue ouverte, par exemple), et le lui arracher serait pire.
  */
 function donnerLeFocusAuBureau(canvas: HTMLCanvasElement): void {
+  if (calqueOuvert()) return;
   canvas.focus();
   if (document.activeElement === canvas) return;
   requestAnimationFrame(() => {
-    if (canvas.isConnected && document.activeElement !== canvas) canvas.focus();
+    if (canvas.isConnected && !calqueOuvert() && document.activeElement !== canvas) canvas.focus();
   });
 }
 
@@ -1468,7 +1501,12 @@ function memoriserApresConnexion(id: number): void {
 function reconnecter(id: number): void {
   const cible = rdpSessions.get(id)?.target;
   closeRdp(id);
-  if (cible) void openRdp(cible);
+  if (!cible) return;
+  // La fiche a pu être corrigée depuis : c'est elle qu'on rejoint.
+  const fiche = state.rdpHosts.find((h) => h.id === cible.hostId);
+  const changee = fiche !== undefined
+    && (fiche.host !== cible.host || fiche.port !== cible.port || fiche.user !== cible.user);
+  void (changee ? connectRdpSaved(fiche) : openRdp(cible));
 }
 
 /** Fin voulue par l'utilisateur (fermeture de session, déconnexion) : pas
@@ -1777,7 +1815,9 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
     if (pw) {
       await invoke("rdp_password_save", { host, port, user, password: pw, protocole })
         .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
-      if (accountChanged) {
+      // À la création, l'« ancien » compte n'est que la saisie d'avant : il peut
+      // être celui d'un autre bureau.
+      if (accountChanged && val("re-id")) {
         await invoke("rdp_password_forget", { host: oldHost, port: oldPort, user: oldUser, protocole: oldProtocole })
           .catch((ex) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(ex) })));
       }
@@ -1813,7 +1853,7 @@ window.addEventListener("keydown", (e) => {
 // panneau SFTP a son propre écouteur, qui ne réagit que sur un onglet SSH.
 getCurrentWebview()
   .onDragDropEvent((ev) => {
-    if (ev.payload.type !== "drop") return;
+    if (ev.payload.type !== "drop" || sessionCouverte()) return;
     const id = bureauActif();
     if (id === null) return;
     offrirFichiers(id, ev.payload.paths);

@@ -579,6 +579,7 @@ pub async fn executer(
                                                 "fichiers": o.fichiers.len(),
                                                 "octets": o.taille_totale(),
                                                 "erreurs": Vec::<String>::new(),
+                                                "ecartes": o.ecartes,
                                             })
                                         );
                                         offre = Some(o);
@@ -678,6 +679,7 @@ pub async fn executer(
                                     "fichiers": o.fichiers.len(),
                                     "octets": o.taille_totale(),
                                     "erreurs": Vec::<String>::new(),
+                                    "ecartes": o.ecartes,
                                 })
                             );
                             offre = Some(o);

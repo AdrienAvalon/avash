@@ -42,7 +42,7 @@ export function deplacerEpingle(ancienne: string, nouvelle: string | null): void
   garder();
 }
 
-type Gestes = { ouvrir: (cle: string) => void; menu: (cle: string, e: MouseEvent) => void };
+type Gestes = { ouvrir: (cle: string) => void; menu: (cle: string, e: MouseEvent, origine?: HTMLElement) => void };
 let gestes: Gestes | null = null;
 
 export function brancherEpingles(g: Gestes): void {
@@ -56,6 +56,14 @@ export function brancherEpingles(g: Gestes): void {
     if (!cle) return;
     e.preventDefault();
     gestes?.menu(cle, e);
+  });
+  $("epingles").addEventListener("keydown", (e) => {
+    if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return;
+    const ligne = (e.target as HTMLElement).closest<HTMLElement>("[data-epingle]");
+    if (!ligne) return;
+    e.preventDefault();
+    const b = ligne.getBoundingClientRect();
+    gestes?.menu(ligne.dataset.epingle ?? "", { clientX: b.left + 16, clientY: b.bottom - 4 } as MouseEvent, ligne);
   });
 }
 

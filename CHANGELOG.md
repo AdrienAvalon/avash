@@ -36,6 +36,31 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   porte qu'une clé RSA ou ECDSA d'un serveur qui en offre aussi une Ed25519.
 - Une session quittée par `exit` ne se dit plus « coupée » si le serveur ferme
   la connexion sans fermer d'abord le terminal.
+- **Un mot de passe tapé reste dans sa boîte.** Un bureau distant qui finit de
+  se connecter derrière elle ne prend plus le clavier, et l'onglet affiché ne
+  change plus sous vos doigts.
+- **L'envoi d'un snippet nomme toujours sa cible**, « protégé » compris, même
+  quand une seule session est ouverte ; il ne la coche que si vous la regardez.
+- **Bureau distant : ce que vous y copiez y reste.** Un clic n'y réannonce plus
+  le texte du poste s'il n'a pas changé.
+- **Des fichiers envoyés à un bureau RDP gardent leur contenu.** Un chemin de
+  plus de 259 caractères décalait tous les suivants ; il est écarté, et Avash le
+  dit.
+- **Vos fichiers vont où vous regardiez.** « Envoyer… » garde la session du
+  clic même si vous changez d'onglet ; un fichier déposé sur l'écran des hôtes ou
+  sur une boîte ne part plus vers la session cachée derrière.
+- **Écran des hôtes** : les touches du bas agissent sur la sélection, même après
+  un tri ; Maj+F10 donne le clavier au menu, épinglés compris ; après une
+  suppression, le clavier passe à la ligne voisine.
+- **Renommer un dossier** du nom d'un autre est refusé au lieu de les mêler, et
+  sa protection le suit toujours.
+- « Se reconnecter » suit la fiche corrigée entre-temps. Créer un bureau n'oublie
+  plus le mot de passe d'un autre.
+- Un bureau dont la fiche est supprimée garde son cadre rouge ; « Produits »
+  n'est plus peint en rouge de production.
+- Un envoi SFTP terminé n'efface plus le chemin que vous tapez.
+- Un glissé relâché hors du bureau distant s'y termine aussi ; la molette compte
+  des crans, et un défilement horizontal ne fait plus monter la page.
 - Un équipement qui refuse un second canal ne retient plus le panneau SFTP.
 - Les `Include` entre guillemets, à motif de répertoire ou écrits dans un
   fichier inclus se lisent comme `ssh` les lit.

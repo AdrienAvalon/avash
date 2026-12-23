@@ -23,7 +23,7 @@ import { rangerSeparateurs } from "./separateurs-menu";
 
 // ---------- Menu contextuel d'un hôte ----------
 
-export const MENUS_CONTEXTUELS = ["host-context", "rdp-context", "folder-context", "vue-context", "sftp-context"];
+const MENUS_CONTEXTUELS = ["host-context", "rdp-context", "folder-context", "vue-context", "sftp-context"];
 
 export function closeAllContextMenus() {
   for (const id of MENUS_CONTEXTUELS) $(id).classList.remove("open");
@@ -48,6 +48,12 @@ function fermerMenuSurEchap(e: KeyboardEvent): void {
   for (const m of ouverts) m.classList.remove("open");
 }
 window.addEventListener("keydown", fermerMenuSurEchap, true);
+
+/** Donne le clavier au menu contextuel ouvert, depuis la ligne `origine`. */
+export function focaliserMenuOuvert(origine: HTMLElement): void {
+  const ouvert = MENUS_CONTEXTUELS.map((id) => $(id)).find((m) => m.classList.contains("open"));
+  if (ouvert) ouvrirMenuAuClavier(ouvert, origine);
+}
 
 /** Rend un menu contextuel utilisable au clavier, après Maj+F10.
  *

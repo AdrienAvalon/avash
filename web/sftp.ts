@@ -10,6 +10,7 @@ import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
 import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
+import { sessionCouverte } from "./calque";
 import {
   aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic,
   messageCopie, nomAffichable, nouveauTransfert, pourcentage, type CopieFaite, type Progression, type SorteTransfert,
@@ -73,7 +74,7 @@ function planifier(): void {
 function terminer(x: Transfert): void {
   rendreTransferts();
   // La liste du panneau reflète ce qui vient d'arriver ou de partir.
-  if (sftpSession() === x.session && (x.kind === "upload" || x.kind === "copie") && x.etat === "fini") void sftpNavigate(x.session.sftpPath || ".");
+  if (sftpSession() === x.session && (x.kind === "upload" || x.kind === "copie") && x.etat === "fini") void sftpNavigate(x.session.sftpPath || ".", true);
   if (x.etat === "fini") {
     sftpStatus(`✅ ${nomAffichable(x.nom)} : ${x.message}`, "ok");
     window.setTimeout(() => { if (x.etat === "fini") retirerTransfert(x); }, 8000);
@@ -211,17 +212,21 @@ function sftpStatus(msg: string, kind: "" | "ok" | "err" = "") {
   el.className = "sftp-status" + (kind ? ` ${kind}` : "");
 }
 
-async function sftpNavigate(path: string) {
+/** Montre un dossier distant. `relecture` : le même, relu parce qu'un transfert
+ *  s'est fini ; le chemin en cours de saisie et la ligne visée restent. */
+async function sftpNavigate(path: string, relecture = false) {
   const s = sftpSession();
   if (!s) return;
   s.sftpPath = path;
-  ($("sftp-path") as HTMLInputElement).value = path;
+  const champ = $("sftp-path") as HTMLInputElement;
+  if (!relecture || document.activeElement !== champ) champ.value = path;
   const list = $("sftp-list");
-  list.innerHTML = `<div class="sftp-status">${t("chargement")}</div>`;
+  if (!relecture) list.innerHTML = `<div class="sftp-status">${t("chargement")}</div>`;
   try {
     const entries = await invoke<SftpEntry[]>("sftp_list", { id: s.id, path });
     // La reponse peut arriver apres un changement d'onglet.
     if (sftpSession() !== s || s.sftpPath !== path) return;
+    const visee = list.contains(document.activeElement) ? document.activeElement!.getAttribute("aria-label") : null;
     list.innerHTML = "";
     const sorted = sortSftpEntries(entries);
     if (path !== "/") {
@@ -296,8 +301,11 @@ async function sftpNavigate(path: string) {
     // Tabindex glissant : une seule entrée reçoit l'arrêt de tabulation, on
     // entre dans la liste d'un Tab puis on s'y déplace aux flèches. Poser
     // tabindex=0 partout aurait exigé des milliers de Tab sur /usr/bin.
-    const premier = list.querySelector<HTMLElement>(".sftp-entry");
+    const retrouvee = visee === null ? undefined
+      : [...list.querySelectorAll<HTMLElement>(".sftp-entry")].find((el) => el.getAttribute("aria-label") === visee);
+    const premier = retrouvee ?? list.querySelector<HTMLElement>(".sftp-entry");
     if (premier) premier.tabIndex = 0;
+    if (visee !== null) premier?.focus();
     navClavier.focalisable = premier;
     navClavier.surlignee = null;
     sftpStatus(tTexte(cleElements(entries.length), { n: entries.length }));
@@ -491,10 +499,8 @@ function sftpDownload(remote: string, name: string, isDir = false) {
 
 /** Envoie des fichiers ou dossiers locaux (chemins absolus) dans le dossier
  *  courant, chacun sur sa ligne de la file. */
-function sftpUploadPaths(paths: string[]) {
-  const s = sftpSession();
+function sftpUploadPaths(paths: string[], s = sftpSession(), dir = s?.sftpPath || ".") {
   if (!s || paths.length === 0) return;
-  const dir = s.sftpPath || ".";
   for (const local of paths) {
     const name = local.split(/[\\/]/).pop() ?? local;
     ajouterTransfert("upload", name, s, (transfert) => invoke<string>("sftp_upload", { id: s.id, transfert, local, remoteDir: dir }));
@@ -575,7 +581,10 @@ window.addEventListener("keydown", (e) => {
 });
 
 async function sftpPickAndUpload() {
-  if (!sftpSession()) return;
+  // Retenus au clic : l'onglet peut changer pendant que la boîte est ouverte.
+  const s = sftpSession();
+  if (!s) return;
+  const dir = s.sftpPath || ".";
   // La boîte de sélection est ouverte par le natif, qui retient les chemins
   // choisis : seuls ceux-là sont ensuite acceptés à l'envoi (voir
   // `commands::choix_locaux`).
@@ -587,7 +596,7 @@ async function sftpPickAndUpload() {
     return;
   }
   if (picked.length === 0) return;
-  sftpUploadPaths(picked);
+  sftpUploadPaths(picked, s, dir);
 }
 
 async function sftpMkdir(dir: string) {
@@ -751,14 +760,14 @@ getCurrentWebview()
     const panel = $("sftp-panel");
     const t = ev.payload.type;
     if (t === "enter" || t === "over") {
-      if (!sftpSession()) return;
+      if (!sftpSession() || sessionCouverte()) return;
       if (!sftp.open) sftpToggle();
       panel.classList.add("dragging");
     } else if (t === "leave") {
       panel.classList.remove("dragging");
     } else if (t === "drop") {
       panel.classList.remove("dragging");
-      void sftpUploadPaths(ev.payload.paths);
+      if (!sessionCouverte()) sftpUploadPaths(ev.payload.paths);
     }
   })
   .catch(() => { /* hors Tauri (tests) : pas de glisser-deposer */ });

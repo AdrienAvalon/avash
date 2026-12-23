@@ -1308,6 +1308,9 @@ pub fn designation_depuis_ligne(ligne: &str) -> Option<PathBuf> {
 #[derive(Debug, Clone)]
 pub(crate) struct Offre {
     pub(crate) fichiers: Vec<(PathBuf, FileDescriptor)>,
+    /// Éléments que le presse-papiers distant ne sait pas porter (voir
+    /// [`offrable`]).
+    pub(crate) ecartes: usize,
 }
 
 /// Heure de modification en FILETIME (centaines de nanosecondes depuis 1601),
@@ -1331,16 +1334,36 @@ fn filetime(m: &std::fs::Metadata) -> Option<u64> {
 /// La garde est juste avant chaque ajout, racines comprises : les liens et
 /// fichiers spéciaux jamais offerts ne comptent pas, et le verdict ne dépend
 /// pas de l'ordre du répertoire.
-fn pousser(
-    fichiers: &mut Vec<(PathBuf, FileDescriptor)>,
-    element: (PathBuf, FileDescriptor),
-) -> Result<()> {
+fn pousser(offre: &mut Offre, element: (PathBuf, FileDescriptor)) -> Result<()> {
     anyhow::ensure!(
-        fichiers.len() < FICHIERS_MAX,
+        offre.fichiers.len() + offre.ecartes < FICHIERS_MAX,
         "plus de {FICHIERS_MAX} fichiers : trop pour un presse-papiers"
     );
-    fichiers.push(element);
+    if offrable(&element.1) {
+        offre.fichiers.push(element);
+    } else {
+        offre.ecartes += 1;
+    }
     Ok(())
+}
+
+/// La liste de fichiers (MS-RDPECLIP 2.2.5.2.3.1) porte-t-elle ce nom ?
+///
+/// `initiate_file_copy` écarte sans le dire un nom de plus de 259 caractères ou
+/// absolu, et le distant demande ensuite les fichiers par leur rang dans la
+/// liste raccourcie : tous les suivants recevraient le contenu d'un voisin. On
+/// écarte donc d'avance. La mesure est en unités UTF-16, celles du champ : un
+/// nom plus court en caractères mais pas en unités ferait échouer l'encodage de
+/// la liste, et tomber la session.
+fn offrable(d: &FileDescriptor) -> bool {
+    const NOM_MAX: usize = 259;
+    let chemin = d.relative_path.as_deref().filter(|p| !p.is_empty());
+    let unites = |s: &str| s.encode_utf16().count();
+    let tete = chemin.unwrap_or(&d.name);
+    let absolu = tete.starts_with(['\\', '/']) || tete.as_bytes().get(1) == Some(&b':');
+    !d.name.is_empty()
+        && !absolu
+        && chemin.map_or(0, |p| unites(p) + 1) + unites(&d.name) <= NOM_MAX
 }
 
 /// Ce qu'on accorde à une désignation encore en route. Le parent l'écrit sur
@@ -1374,7 +1397,10 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    let mut fichiers = Vec::new();
+    let mut offre = Offre {
+        fichiers: Vec::new(),
+        ecartes: 0,
+    };
     for racine in chemins {
         let nom = racine
             .file_name()
@@ -1386,7 +1412,7 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
             .with_context(|| format!("lecture de {}", racine.display()))?;
         if m.is_dir() {
             pousser(
-                &mut fichiers,
+                &mut offre,
                 (
                     racine.clone(),
                     FileDescriptor::new(nom.clone())
@@ -1404,7 +1430,7 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
                     if m.is_dir() {
                         let rel_enfant = format!("{rel}\\{nom}");
                         pousser(
-                            &mut fichiers,
+                            &mut offre,
                             (
                                 e.path(),
                                 FileDescriptor::new(nom)
@@ -1421,7 +1447,7 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
                         if let Some(t) = filetime(&m) {
                             d = d.with_last_write_time(t);
                         }
-                        pousser(&mut fichiers, (e.path(), d))?;
+                        pousser(&mut offre, (e.path(), d))?;
                     }
                     // Liens et fichiers spéciaux : ignorés.
                 }
@@ -1433,13 +1459,17 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
             if let Some(t) = filetime(&m) {
                 d = d.with_last_write_time(t);
             }
-            pousser(&mut fichiers, (racine.clone(), d))?;
+            pousser(&mut offre, (racine.clone(), d))?;
         } else {
             anyhow::bail!("{} n'est ni un fichier ni un dossier", racine.display());
         }
     }
-    anyhow::ensure!(!fichiers.is_empty(), "aucun fichier à offrir");
-    Ok(Offre { fichiers })
+    anyhow::ensure!(
+        offre.ecartes == 0 || !offre.fichiers.is_empty(),
+        "nom trop long pour le presse-papiers distant (259 caractères au plus, dossiers compris)"
+    );
+    anyhow::ensure!(!offre.fichiers.is_empty(), "aucun fichier à offrir");
+    Ok(offre)
 }
 
 impl Offre {
@@ -2240,6 +2270,57 @@ mod tests {
             "le refus dit pourquoi : {err:#}"
         );
     }
+    /// Le canal écarte de la liste les noms de plus de 259 caractères, et le
+    /// distant demande ensuite les fichiers par leur rang dans SA liste : l'offre
+    /// les écarte d'avance, sans quoi chaque nom recevrait le contenu du voisin.
+    #[tokio::test]
+    async fn un_nom_trop_long_ne_decale_pas_les_fichiers_offerts() {
+        let d = temp("offre-longue");
+        let doc = d.join("doc");
+        let long = doc.join("d".repeat(200)).join("e".repeat(100));
+        crate::fichiers::dossier_de_test(&long);
+        std::fs::write(long.join("perdu.txt"), b"perdu").unwrap();
+        // 130 caractères, mais 260 unités UTF-16 : la liste ne s'encoderait pas.
+        let _ = std::fs::write(doc.join("\u{1f600}".repeat(60)), b"court en octets");
+        for i in 0..6 {
+            std::fs::write(doc.join(format!("f{i}.txt")), format!("contenu {i}")).unwrap();
+        }
+        let offre = preparer_offre(
+            std::slice::from_ref(&doc),
+            &designe_tout(std::slice::from_ref(&doc)),
+        )
+        .await
+        .unwrap();
+        // `e…` et `perdu.txt` : le dossier trop long part avec ce qu'il contient.
+        assert_eq!(offre.ecartes, 2);
+        let descripteurs = offre.descripteurs();
+        for (i, f) in descripteurs.iter().enumerate() {
+            let nom = f
+                .relative_path
+                .as_ref()
+                .map_or_else(|| f.name.clone(), |r| format!("{r}\\{}", f.name));
+            assert!(nom.encode_utf16().count() <= 259, "{nom}");
+            if let Some(n) = f
+                .name
+                .strip_prefix('f')
+                .and_then(|n| n.strip_suffix(".txt"))
+            {
+                let rep = offre
+                    .servir(&FileContentsRequest {
+                        stream_id: 1,
+                        index: i32::try_from(i).unwrap(),
+                        flags: FileContentsFlags::RANGE,
+                        position: 0,
+                        requested_size: 100,
+                        data_id: None,
+                    })
+                    .await;
+                assert_eq!(rep.data(), format!("contenu {n}").as_bytes());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// L'offre parcourt les dossiers et sert les plages ; une plage au-delà
     /// du fichier rend ce qui reste, un index inconnu une erreur.
     #[tokio::test]
@@ -2634,6 +2715,7 @@ mod tests_bornes_reception {
     #[test]
     fn le_total_d_une_offre_sature_au_lieu_de_deborder() {
         let offre = |tailles: &[u64]| super::Offre {
+            ecartes: 0,
             fichiers: tailles
                 .iter()
                 .map(|t| (PathBuf::from("/x"), fichier("x", *t)))

@@ -65,6 +65,8 @@ beforeAll(async () => {
   invoke.mockResolvedValue([]);
   await import("./main");
   (await import("./i18n")).setLangue("fr");
+  // La session visée est celle qu'on regarde : elle est cochée d'avance.
+  (await import("./etat")).state.active = 5;
 });
 
 describe("substitution des variables d'un snippet", () => {

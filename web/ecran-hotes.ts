@@ -20,7 +20,8 @@ type Gestes = {
   supprimer: (cle: string) => void;
   deplacer: (cle: string) => void;
   dossier: () => void;
-  menu: (cle: string, e: MouseEvent) => void;
+  /** `origine` : la ligne, quand le menu s'ouvre au clavier. */
+  menu: (cle: string, e: MouseEvent, origine?: HTMLElement) => void;
   selection: () => void;
   joindre: (cible: { user: string; addr: string; port: number | null }) => void;
   nouveau: (dossier: string) => void;
@@ -123,7 +124,8 @@ export function rendreEcranHotes(dossier?: string): void {
   // la ferait mentir.
   if (filtre.dossier && !vueDe(filtre) && !toutes.some((l) => l.dossier === filtre.dossier || l.dossier.startsWith(`${filtre.dossier}/`))) filtre.dossier = "";
   const lignes = trier(filtrer(toutes, filtre, injoignable), tri);
-  const focalisee = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#hotes-corps tr[data-cle]")?.dataset.cle;
+  const ligneVisee = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#hotes-corps tr[data-cle]");
+  const rang = ligneVisee ? rangees().indexOf(ligneVisee) : -1;
   const maintenant = Date.now();
   corps().replaceChildren(...lignes.map((l) => rangee(l, maintenant)));
   const vue = vueDe(filtre);
@@ -142,8 +144,12 @@ export function rendreEcranHotes(dossier?: string): void {
   }
   $("hotes-table").hidden = lignes.length === 0;
   rendreVide(lignes.length === 0);
-  arret(rangees().find((r) => r.dataset.cle === focalisee));
-  if (focalisee !== undefined) rangees().find((r) => r.dataset.cle === focalisee)?.focus();
+  const nouvelles = rangees();
+  const retrouvee = nouvelles.find((r) => r.dataset.cle === courante);
+  // La ligne au clavier a disparu (supprimée) : sa voisine prend la suite.
+  const visee = retrouvee ?? (ligneVisee ? nouvelles[Math.min(rang, nouvelles.length - 1)] : undefined);
+  arret(visee);
+  if (ligneVisee) visee?.focus();
 }
 
 /** La ligne de la colonne de gauche que montre le tableau. */
@@ -167,11 +173,21 @@ function rendreVide(vide: boolean): void {
   if (cible) $("hotes-joindre").textContent = tTexte("hotes-joindre", { adresse: filtre.texte.trim() });
 }
 
+/** La dernière ligne visée, au clic ou au clavier : elle le reste quand un tri
+ *  ou un filtre redessine le tableau. */
+let courante: string | undefined;
+
 /** Un seul arrêt de tabulation pour tout le tableau. */
-function arret(courante?: HTMLElement): void {
+function arret(visee?: HTMLElement): void {
   const toutes = rangees();
-  const cible = courante ?? toutes[0];
+  const cible = visee ?? toutes[0];
+  if (visee) courante = visee.dataset.cle;
   for (const r of toutes) r.tabIndex = r === cible ? 0 : -1;
+}
+
+/** Un dossier renommé ou déplacé reste celui que montre le tableau. */
+export function deplacerFiltre(de: string, vers: string): void {
+  if (filtre.dossier === de || filtre.dossier.startsWith(`${de}/`)) filtre.dossier = vers + filtre.dossier.slice(de.length);
 }
 
 function chercher(texte: string): void {
@@ -251,18 +267,21 @@ function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
   } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
     e.preventDefault();
     const b = r.getBoundingClientRect();
-    gestes?.menu(cle, { clientX: b.left + 24, clientY: b.bottom - 4 } as MouseEvent);
+    gestes?.menu(cle, { clientX: b.left + 24, clientY: b.bottom - 4 } as MouseEvent, r);
   } else if (e.key in actions && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     actions[e.key]();
   }
 }
 
-/** Une touche de la barre du bas : elle agit sur la ligne courante, celle que
- *  Tab atteindrait. */
+/** Une touche de la barre du bas : déplacer et supprimer portent sur la
+ *  sélection s'il y en a une ; sinon, comme les autres, sur la ligne courante,
+ *  celle que Tab atteindrait. */
 export function agirSurCourante(touche: string): void {
   if (touche === "F5") gestes?.verifier();
   else if (touche === "F7") gestes?.dossier();
+  else if (touche === "F6" && choisis.size > 0) gestes?.deplacer([...choisis][0]);
+  else if (touche === "F8" && choisis.size > 0) gestes?.supprimer([...choisis][0]);
   else {
     const r = rangees().find((x) => x.tabIndex === 0);
     r?.dispatchEvent(new KeyboardEvent("keydown", { key: touche, bubbles: true, cancelable: true }));

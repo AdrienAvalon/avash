@@ -1083,3 +1083,116 @@ describe("pause d'un bureau que personne ne regarde", () => {
     }
   });
 });
+
+describe("gestes dans un bureau", () => {
+  /** Une boîte de dialogue ouverte, avec son champ focalisé. */
+  function boiteOuverte(): HTMLInputElement {
+    document.getElementById("pass-modal")!.classList.add("open");
+    const champ = document.getElementById("pass-input") as HTMLInputElement;
+    champ.focus();
+    expect(document.activeElement).toBe(champ);
+    return champ;
+  }
+  const fermerBoite = () => document.getElementById("pass-modal")!.classList.remove("open");
+  const de = (ws: FauxWebSocket, code: number) => ws.envoyes.filter((m) => m[0] === code);
+
+  it("un_bureau_qui_aboutit_ne_prend_pas_le_focus_d_une_boite", async () => {
+    // La fin d'un mot de passe tapé partirait sinon sur ce bureau.
+    let repondre: (v: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "rdp_open" ? new Promise((r) => { repondre = r; }) : Promise.resolve(undefined));
+    const ouverture = rdp.openRdp({ host: "10.0.0.9", port: 3389, user: "moi", password: "", hostId: "f1", name: "lent" });
+    const id = [...rdp.rdpSessions.keys()].at(-1)!;
+    const champ = boiteOuverte();
+    try {
+      repondre({ port: 4000, token: "jeton" });
+      await ouverture;
+      await pause(40);
+      expect(document.activeElement).toBe(champ);
+      const ws = FauxWebSocket.toutes.at(-1)!;
+      ws.recoit(1, ...u16(1280), ...u16(800));
+      rdp.rdpSessions.get(id)!.canvas.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyA", key: "a" }));
+      await pause();
+      expect(de(ws, 4)).toEqual([]);
+    } finally {
+      fermerBoite();
+    }
+  });
+
+  it("un_bureau_qui_aboutit_en_arriere_plan_y_reste", async () => {
+    let repondre: (v: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "rdp_open" ? new Promise((r) => { repondre = r; }) : Promise.resolve(undefined));
+    const lent = rdp.openRdp({ host: "10.0.0.9", port: 3389, user: "moi", password: "", hostId: "f2", name: "lent" });
+    const repondreLent = repondre;
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_open" ? { port: 4001, token: "jeton" } : undefined));
+    const { id } = await ouvrir("f3");
+    repondreLent({ port: 4000, token: "jeton" });
+    await lent;
+    expect(state.active).toBe(id);
+  });
+
+  it("un_clic_n_annonce_qu_une_fois_le_meme_texte", async () => {
+    // Réannoncé à chaque clic, il effacerait ce qu'on vient de copier là-bas.
+    const { id, ws } = await ouvrir("c1");
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    const canvas = rdp.rdpSessions.get(id)!.canvas;
+    const clic = async () => { canvas.dispatchEvent(new MouseEvent("mousedown", { button: 0 })); await pause(5); };
+    presse.readText.mockResolvedValue("bonjour");
+    try {
+      await clic();
+      await clic();
+      expect(de(ws, 8)).toHaveLength(1);
+      // Un texte copié là-bas arrive au poste : le clic ne le renvoie pas.
+      ws.recoit(8, ...new TextEncoder().encode("de là-bas"));
+      presse.readText.mockResolvedValue("de là-bas");
+      await clic();
+      expect(de(ws, 8)).toHaveLength(1);
+      // Un texte différent, copié sur le poste, part.
+      presse.readText.mockResolvedValue("bonjour");
+      await clic();
+      expect(de(ws, 8)).toHaveLength(2);
+    } finally {
+      presse.readText.mockResolvedValue("");
+    }
+  });
+
+  it("un_bouton_relache_hors_du_bureau_s_y_relache_aussi", async () => {
+    const { id, ws } = await ouvrir("s1");
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    const canvas = rdp.rdpSessions.get(id)!.canvas;
+    canvas.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+    expect(de(ws, 2).map((m) => [m[1], m[2]])).toEqual([[0, 1], [0, 0]]);
+    // Sur le canevas, un seul relâchement part ; ailleurs sans appui, aucun.
+    canvas.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+    expect(de(ws, 2)).toHaveLength(4);
+  });
+
+  it("la_molette_compte_des_crans_et_ignore_l_horizontale", async () => {
+    const { id, ws } = await ouvrir("m1");
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    const canvas = rdp.rdpSessions.get(id)!.canvas;
+    const rouler = (o: WheelEventInit) => canvas.dispatchEvent(new WheelEvent("wheel", { cancelable: true, ...o }));
+    const crans = () => de(ws, 3).map((m) => new DataView(m.buffer).getInt16(1, true));
+    rouler({ deltaX: 50, deltaY: 0 });
+    expect(crans()).toEqual([]);
+    rouler({ deltaY: 100 });
+    rouler({ deltaY: -100 });
+    expect(crans()).toEqual([-120, 120]);
+    // Un pavé tactile envoie des miettes : elles se cumulent jusqu'au cran.
+    for (let i = 0; i < 4; i++) rouler({ deltaY: 10 });
+    expect(crans()).toEqual([-120, 120, -120]);
+    // Une molette comptée en lignes : trois lignes font un cran.
+    rouler({ deltaY: 3, deltaMode: 1 });
+    expect(crans()).toHaveLength(4);
+  });
+
+  it("des_fichiers_ecartes_d_une_offre_se_disent", async () => {
+    const { ws } = await ouvrir("o1");
+    ws.recoitJson(18, { sens: "offre", fichiers: 2, octets: 10, erreurs: [], ecartes: 3 });
+    await pause();
+    expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("2 éléments"), "succes");
+    expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("3 éléments écartés"));
+  });
+});

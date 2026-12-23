@@ -19,7 +19,7 @@ export function majCadres(): void {
     if (id === state.active) active = protege;
   }
   for (const [id, r] of rdpSessions) {
-    const protege = dossierProtege(dossierBureau(r.hostId));
+    const protege = dossierProtege(dossierBureau(r));
     poser(r.canvas.parentElement, protege);
     if (id === state.active) active = protege;
   }
@@ -30,6 +30,6 @@ export function majCadres(): void {
 export function bureauProtegeActif(): string | null {
   const r = state.active === null ? undefined : rdpSessions.get(state.active);
   if (!r || r.etat === "closed") return null;
-  const dossier = dossierBureau(r.hostId);
+  const dossier = dossierBureau(r);
   return dossierProtege(dossier) ? dossier : null;
 }

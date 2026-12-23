@@ -1,11 +1,13 @@
 // Une couleur par dossier de premier niveau : on reconnaît d'où vient une
 // session sans lire. Les sous-dossiers prennent celle de leur parent.
 
+import { PRODUCTION } from "./protection";
+
 /** Les dossiers que leur nom suffit à situer : la production en rouge, ce qui
  *  la précède en violet, les essais en bleu. */
 const CONNUES: [RegExp, string][] = [
   [/^(pre-?prod|pré-?prod|staging|recette|uat)/, "teinte-2"],
-  [/^prod/, "teinte-1"],
+  [PRODUCTION, "teinte-1"],
   [/^(lab|dev|test|essai|bac)/, "teinte-4"],
 ];
 /** Celles que se partagent les autres dossiers. */

@@ -14,6 +14,7 @@ import { nouvelHote } from "./menu-hote";
 import { ouvrirReglagesDossier } from "./reglages-dossier";
 import { notifyErreur } from "./notifications";
 import { t, tTexte } from "./i18n";
+import { deplacerFiltre } from "./ecran-hotes";
 
 // ---------- Gestion des dossiers (création, menu, déplacement) ----------
 
@@ -67,15 +68,7 @@ $("folder-context").addEventListener("click", async (e) => {
     const name = await askText(t("dossiers-renommer"), tTexte("dossiers-nouveau-nom", { nom: leaf }), leaf, t("renommer-action"));
     if (!name || !name.trim() || name.trim() === leaf) return;
     const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    const to = parent ? `${parent}/${name.trim()}` : name.trim();
-    try {
-      await invoke("folder_rename", { from: path, to });
-      deplacerProtection(path, to);
-      deplacerVues(path, to);
-      await loadHosts();
-    } catch (ex) {
-      notifyErreur(tTexte("dossiers-renommage-impossible", { e: String(ex) }));
-    }
+    await renommerDossier(path, `${parent}/${name}`, "dossiers-renommage-impossible");
   } else if (act === "host") {
     nouvelHote(path);
   } else if (act === "move") {
@@ -90,6 +83,32 @@ $("folder-context").addEventListener("click", async (e) => {
     await supprimerDossier(path, act === "delete-all");
   }
 });
+
+/** Un chemin de dossier tel que le natif le garde (`folders::normalize`) : la
+ *  protection, les vues et le filtre se rangent sous le même nom que lui. */
+const normaliser = (chemin: string): string =>
+  chemin.split("/").map((s) => s.trim()).filter((s) => s !== "" && s !== "." && s !== ".." && !/\p{Cc}/u.test(s)).join("/");
+
+/** Renomme ou déplace un dossier, avec tout ce qui le cite. */
+async function renommerDossier(de: string, voulu: string, echec: "dossiers-renommage-impossible" | "deplacement-impossible"): Promise<void> {
+  const vers = normaliser(voulu);
+  if (!vers || vers === de) return;
+  // Le renommage natif fusionnerait deux dossiers du même nom, et le choix de
+  // protection de l'un passerait à l'autre.
+  if (allFolders().includes(vers)) {
+    notifyErreur(tTexte("dossier-existe-deja", { chemin: vers }));
+    return;
+  }
+  try {
+    await invoke("folder_rename", { from: de, to: vers });
+    deplacerProtection(de, vers);
+    deplacerVues(de, vers);
+    deplacerFiltre(de, vers);
+    await loadHosts();
+  } catch (e) {
+    notifyErreur(tTexte(echec, { e: String(e) }));
+  }
+}
 
 /** Ce que la fenêtre « Déplacer » déplace : des hôtes, ou un dossier. */
 let deplacer: ((dossier: string) => Promise<void>) | null = null;
@@ -160,21 +179,7 @@ function openMoveFolder(chemin: string) {
     // Ni dans lui-même, ni dans un de ses sous-dossiers.
     (f) => f === chemin || f.startsWith(`${chemin}/`),
     async (dossier) => {
-      const vers = dossier ? `${dossier}/${nom}` : nom;
-      if (vers === chemin) return;
-      // Le renommage natif fusionnerait deux dossiers du même nom.
-      if (allFolders().includes(vers)) {
-        notifyErreur(tTexte("dossier-existe-deja", { chemin: vers }));
-        return;
-      }
-      try {
-        await invoke("folder_rename", { from: chemin, to: vers });
-        deplacerProtection(chemin, vers);
-        deplacerVues(chemin, vers);
-        await loadHosts();
-      } catch (e) {
-        notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));
-      }
+      await renommerDossier(chemin, `${dossier}/${nom}`, "deplacement-impossible");
     },
   );
 }

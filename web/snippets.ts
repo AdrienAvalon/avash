@@ -189,31 +189,26 @@ async function snippetSendFlow(sn: Snippet) {
     varsBox.appendChild(label);
   }
 
-  // Cibles : cases a cocher si plusieurs sessions ; l'active pre-cochee.
-  const wrap = $("send-targets-wrap");
+  // Cibles : toujours nommées, même seules, et seule l'active est cochée. Une
+  // session unique peut être derrière un onglet terminé ou un bureau.
   const targets = $("send-targets");
   targets.innerHTML = "";
-  if (sessions.length > 1) {
-    wrap.hidden = false;
-    for (const se of sessions) {
-      const label = document.createElement("label");
-      const coche = document.createElement("input");
-      coche.type = "checkbox";
-      coche.dataset.sid = String(se.id);
-      coche.checked = se.id === state.active;
-      const nom = document.createElement("span");
-      nom.textContent = se.label;
-      label.append(coche, nom);
-      if (cibleProtegee(se.id)) {
-        const marque = document.createElement("span");
-        marque.className = "protege";
-        marque.textContent = t("dossier-protege");
-        label.append(marque);
-      }
-      targets.appendChild(label);
+  for (const se of sessions) {
+    const label = document.createElement("label");
+    const coche = document.createElement("input");
+    coche.type = "checkbox";
+    coche.dataset.sid = String(se.id);
+    coche.checked = se.id === state.active;
+    const nom = document.createElement("span");
+    nom.textContent = se.label;
+    label.append(coche, nom);
+    if (cibleProtegee(se.id)) {
+      const marque = document.createElement("span");
+      marque.className = "protege";
+      marque.textContent = t("dossier-protege");
+      label.append(marque);
     }
-  } else {
-    wrap.hidden = true;
+    targets.appendChild(label);
   }
 
   updateSendPreview();
@@ -281,16 +276,11 @@ $("send-form").addEventListener("submit", async (e) => {
   if (!sendCtx || envoiEnCours) return;
   const command = renderSnippet(sendCtx.snippet.command, currentVars());
   const run = ($("send-run") as HTMLInputElement).checked;
-  let ids: number[];
-  if (sendCtx.sessions.length > 1) {
-    ids = [...$("send-targets").querySelectorAll<HTMLInputElement>("input:checked")].map((i) => Number(i.dataset.sid));
-    if (ids.length === 0) {
-      $("send-error").textContent = t("snippets-session-requise");
-      $("send-error").hidden = false;
-      return;
-    }
-  } else {
-    ids = [sendCtx.sessions[0].id];
+  const ids = [...$("send-targets").querySelectorAll<HTMLInputElement>("input:checked")].map((i) => Number(i.dataset.sid));
+  if (ids.length === 0) {
+    $("send-error").textContent = t("snippets-session-requise");
+    $("send-error").hidden = false;
+    return;
   }
   envoiEnCours = true;
   const bouton = $("send-submit") as HTMLButtonElement;

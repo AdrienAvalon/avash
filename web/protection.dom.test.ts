@@ -219,6 +219,31 @@ describe("les confirmations", () => {
     await attendre();
   }
 
+  it("la seule session vivante se nomme, et ne se coche que si on la regarde", async () => {
+    LISTES.snippet_list = [{ id: "s1", name: "Relancer", command: "uptime", run: true, category: "" }];
+    LISTES.open_sessions = [{ id: 1, label: "app" }];
+    ouvrir(1, "app");
+    const fenetreEnvoi = async (actif: number) => {
+      etat.state.active = actif;
+      $id("snippets-btn").click();
+      await attendre();
+      $id("snippet-list").querySelector<HTMLElement>('[data-act="send"]')!.click();
+      await attendre();
+      return $id("send-targets").querySelector<HTMLInputElement>("input")!;
+    };
+    invoke.mockClear();
+    const coche = await fenetreEnvoi(99);
+    expect($id("send-targets-wrap").hidden).toBe(false);
+    expect($id("send-targets").textContent).toContain("app");
+    expect($id("send-targets").querySelectorAll(".protege")).toHaveLength(1);
+    expect(coche.checked).toBe(false);
+    $id("send-form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await attendre();
+    expect(envois()).toEqual([]);
+    expect($id("send-error").hidden).toBe(false);
+    expect((await fenetreEnvoi(1)).checked).toBe(true);
+  });
+
   it("un envoi à plusieurs serveurs dont un protégé attend l'accord", async () => {
     ouvrir(1, "app");
     ouvrir(2, "nas");

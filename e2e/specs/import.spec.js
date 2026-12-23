@@ -22,7 +22,7 @@ describe("Import de sessions", () => {
     expect(texte).toContain("alice@10.0.0.7:2222");
     expect(texte).toContain(".ppk");
     const bilan = await browser.execute(() => document.querySelector("#import-bilan").textContent);
-    expect(bilan).toContain("1 session d'un autre protocole");
+    expect(bilan).toContain("1 session laissée de côté");
   });
 
   it("écrit l'hôte, qui apparaît dans la liste", async () => {
