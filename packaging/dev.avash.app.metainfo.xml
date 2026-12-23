@@ -31,8 +31,8 @@
     </p>
     <p xml:lang="fr">Tunnels SSH locaux, distants et SOCKS, VNC chiffré par VeNCrypt quand le serveur l'offre (certificat épinglé au premier contact) et sans chiffrement seulement sur accord explicite, dossiers, étiquettes, palette de commandes, snippets, santé des hôtes, enregistrement de session, interface en français et en anglais.</p>
     <p>Local, remote and SOCKS tunnels, VNC encrypted with VeNCrypt when the server offers it (certificate pinned on first contact) and unencrypted only with explicit consent, folders, tags, command palette, snippets, host health, session recording, interface in French and English.</p>
-    <p xml:lang="fr">Les sessions SSH et série sont toujours journalisées, frappes et mots de passe tapés compris, dans un journal des sessions chiffré sur le disque ; la procédure qu'on en tire inclut par défaut les mots de passe en clair (case décochable, confirmée à chaque génération).</p>
-    <p>SSH and serial sessions are always logged, keystrokes and typed passwords included, in a session log encrypted on disk; the procedure drawn from it includes passwords in clear text by default (the option can be unchecked and is confirmed at each generation).</p>
+    <p xml:lang="fr">Si vous l'activez, les sessions SSH et série s'enregistrent dans un journal chiffré sur le disque, sans les mots de passe repérés à la frappe ; la procédure qu'on en tire ne garde les secrets en clair que si vous cochez l'option, confirmée à chaque génération.</p>
+    <p>If you turn it on, SSH and serial sessions are recorded in a log encrypted on disk, without the passwords recognized as you type them; the procedure drawn from it keeps secrets in clear text only if you check the option, confirmed at each generation.</p>
   </description>
   <launchable type="desktop-id">avash.desktop</launchable>
   <url type="homepage">https://github.com/AdrienAvalon/avash</url>

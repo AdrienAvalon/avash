@@ -114,6 +114,11 @@ gardes_chaine() {
 # Les autres gardes : front, documentation, emballage, suite bout en bout.
 gardes_autres() {
   run "garde"              "$ROOT" ./scripts/guard.sh
+  # L'épinglage d'un bureau ne vaut que si la poignée de main TLS prouve la
+  # possession de la clé : un seul montage TLS, qui vérifie la signature.
+  run "TLS des bureaux : signature vérifiée" "$ROOT" ./scripts/tests/rdp-tls-signature-verifiee.sh
+  # Une garde que rien n'appelle à distance ne garde rien.
+  run "chaque garde est appelée en CI" "$ROOT" ./scripts/tests/gardes-toutes-appelees.sh
   # La garde front proscrit les dialogues natifs sous toutes leurs formes, y
   # compris préfixées (window.confirm(, globalThis.prompt(, self.alert().
   run "garde : dialogues natifs préfixés proscrits" "$ROOT" ./scripts/tests/guard-dialogues-natifs-globaux.sh

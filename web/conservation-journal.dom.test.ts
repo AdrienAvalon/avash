@@ -58,6 +58,26 @@ describe("purge au démarrage", () => {
     expect(purges()).toEqual([]);
   });
 
+  it("un_journal_allume_sans_duree_choisie_suit_celle_qu_affichent_les_reglages", () => {
+    stockage.setItem("avash.journal.commandes", "1");
+    mod.purgerJournalAuDemarrage();
+    expect(purges()).toEqual([{ jours: 90 }]);
+    expect(stockage.getItem(CLE)).toBe("90");
+  });
+
+  it("une_exception_allumee_suffit", () => {
+    stockage.setItem("avash.journal.commandes.hotes", JSON.stringify({ web: true }));
+    mod.purgerJournalAuDemarrage();
+    expect(purges()).toEqual([{ jours: 90 }]);
+  });
+
+  it("une_duree_abimee_ne_purge_rien", () => {
+    stockage.setItem("avash.journal.commandes", "1");
+    stockage.setItem(CLE, "abc");
+    mod.purgerJournalAuDemarrage();
+    expect(purges()).toEqual([]);
+  });
+
   it("la_duree_choisie_relue_purge_selon_elle", () => {
     stockage.setItem(CLE, "730");
     mod.purgerJournalAuDemarrage();

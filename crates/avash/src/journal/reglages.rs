@@ -80,6 +80,17 @@ impl Reglages {
             Self::default()
         }
     }
+
+    /// Un `journal.yaml` présent mais illisible ne dit plus si l'enregistrement
+    /// était coupé, ni pour quels hôtes : rien ne s'enregistre tant qu'il n'est
+    /// pas réparé, ou réglé de nouveau. La conservation, elle, ne se raccourcit
+    /// pas.
+    fn illisible(dir: &Path) -> Self {
+        Self {
+            enregistrer: false,
+            ..Self::sans_fichier(dir)
+        }
+    }
 }
 
 impl Reglages {
@@ -144,17 +155,18 @@ fn borner(jours: i64) -> u32 {
     u32::try_from(borne).unwrap_or(RETENTION_DEFAUT)
 }
 
-/// Lit les réglages de `dir` (la racine du journal). Absents ou illisibles,
-/// ce sont les réglages par défaut, ceux d'avant si le journal porte déjà des
-/// sessions : la purge ne doit jamais se raccourcir parce que le fichier
-/// manque ou est abîmé.
+/// Lit les réglages de `dir` (la racine du journal). Absents, ce sont les
+/// réglages par défaut, ceux d'avant si le journal porte déjà des sessions ;
+/// illisibles, de même, l'enregistrement coupé. La purge ne doit jamais se
+/// raccourcir parce que le fichier manque ou est abîmé, ni l'enregistrement se
+/// rallumer.
 #[must_use]
 pub fn lire(dir: &Path) -> Reglages {
     lire_et_dire(dir).0
 }
 
-/// [`lire`], et si `journal.yaml` dit lui-même tout ce qui a un défaut
-/// (rien à figer alors).
+/// [`lire`], et s'il n'y a rien à figer : `journal.yaml` dit lui-même tout ce
+/// qui a un défaut, ou il est abîmé et l'écraser perdrait ce qu'il disait.
 fn lire_et_dire(dir: &Path) -> (Reglages, bool) {
     let chemin = dir.join(FICHIER_REGLAGES);
     let texte = match std::fs::read_to_string(&chemin) {
@@ -164,7 +176,7 @@ fn lire_et_dire(dir: &Path) -> (Reglages, bool) {
         }
         Err(e) => {
             tracing::warn!("journal : {} illisible : {e}", chemin.display());
-            return (Reglages::sans_fichier(dir), false);
+            return (Reglages::illisible(dir), true);
         }
     };
     match serde_saphyr::from_str::<Fichier>(&texte) {
@@ -180,7 +192,7 @@ fn lire_et_dire(dir: &Path) -> (Reglages, bool) {
         ),
         Err(e) => {
             tracing::warn!("journal : {} illisible : {e}", chemin.display());
-            (Reglages::sans_fichier(dir), false)
+            (Reglages::illisible(dir), true)
         }
     }
 }

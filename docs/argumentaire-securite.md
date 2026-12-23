@@ -33,7 +33,7 @@ une session ouverte.
 | Frontière | Ce qui la traverse | Comment elle est tenue |
 |---|---|---|
 | Réseau, vers Avash | réponses des serveurs SSH, RDP, VNC, SFTP | identité du serveur vérifiée au premier contact puis à chaque connexion, refus au changement ; canal chiffré ; toute réponse traitée comme entrée non fiable (tailles bornées, décodeurs exercés par fuzzing) |
-| Page de l'interface, vers le cœur natif | appels de commandes | seules les commandes enregistrées et les permissions déclarées sont accessibles ; politique de contenu `default-src 'self'` ; les consentements se donnent dans des boîtes natives que la page ne peut pas accepter |
+| Page de l'interface, vers le cœur natif | appels de commandes | seules les commandes enregistrées et les permissions déclarées sont accessibles ; politique de contenu `default-src 'self'` ; les consentements qui prêtent l'agent, reçoivent des fichiers, oublient une clé d'hôte ou acceptent un canal faible se donnent dans des boîtes natives que la page ne peut pas accepter ; « sans NLA » et « TLS hérité » se demandent encore dans la page |
 | Cœur, vers le processus de bureau distant | ordres et identifiants | processus séparé, sans accès au trousseau ; canal local avec jeton à usage unique et contrôle d'origine ; mot de passe par l'entrée standard |
 | Avash, vers le disque et les autres comptes | état, clés, journaux | fichiers en 0600 dans un dossier en 0700, créations exclusives, écritures atomiques ; journal des sessions chiffré (AES-256-GCM) et chaîné |
 | Sources, vers les binaires publiés | code et dépendances | versions épinglées et auditées ; construction sans secret ; signature dans un job séparé soumis à approbation ; attestations de provenance vérifiables ([chaîne d'approvisionnement](../SECURITY.md#chaîne-dapprovisionnement)) |
@@ -47,12 +47,14 @@ une session ouverte.
   processus de bureau distant ne détient pas le trousseau ; les jobs de CI
   lisent seulement, et seul le job de publication écrit.
 - **Médiation complète.** L'empreinte du serveur est revérifiée à chaque
-  connexion ; chaque prêt d'agent SSH, réception de fichiers ou mode dégradé
-  passe par une décision prise côté natif.
+  connexion ; chaque prêt d'agent SSH, réception de fichiers, VNC en clair ou
+  sécurité RDP standard passe par une décision prise côté natif.
 - **Séparation des privilèges.** La publication exige une approbation ; la clé
   de signature des mises à jour n'est lue que par la commande qui signe.
 - **Économie de mécanisme.** La cryptographie vient de bibliothèques éprouvées
-  (russh, rustls, RustCrypto) ; Avash n'implémente aucune primitive.
+  (russh, rustls, RustCrypto). Seule exception : le RC4 de la sécurité RDP
+  standard, un mode ancien que ces bibliothèques ne fournissent pas, refusé par
+  défaut.
 - **Conception ouverte.** Le code est public ; aucune protection ne repose sur
   le secret de sa conception.
 - **Acceptabilité.** Chaque boîte de consentement dit ce qui circule, ce que le
@@ -62,8 +64,8 @@ une session ouverte.
 
 | Faiblesse | Parade | Vérification |
 |---|---|---|
-| Corruption mémoire (CWE-787, CWE-125) | code en Rust ; décodeurs des bureaux distants isolés dans un processus séparé | fuzzing de chaque parseur à chaque pull request |
-| Injection de commande ou de directive (CWE-78, CWE-77) | le parseur de `~/.ssh/config` refuse toute injection ; aucun chemin distant ne passe par un shell | tests unitaires et fuzzing |
+| Corruption mémoire (CWE-787, CWE-125) | code en Rust ; décodeurs des bureaux distants isolés dans un processus séparé | cibles de fuzzing compilées à chaque pull request, jouées sur `main` et avant chaque publication |
+| Injection de commande ou de directive (CWE-78, CWE-77) | le parseur de `~/.ssh/config` refuse toute injection ; aucun chemin distant ne passe par le shell de la cible ; la copie directe d'un hôte à l'autre lance `scp` chez la source, chemins cités | tests unitaires et fuzzing |
 | Traversée de chemin (CWE-22) | noms de fichiers distants revalidés composant par composant ; écritures relatives à un descripteur ouvert | tests unitaires |
 | Consommation de ressources sans limite (CWE-400, CWE-770) | tailles, nombres et durées bornés pour tout ce qui vient du réseau | tests unitaires et fuzzing |
 | Usurpation du serveur (CWE-295) | épinglage SSH, RDP et VNC, refus au changement | tests unitaires et suite bout en bout |
@@ -76,7 +78,7 @@ une session ouverte.
 ## 5. Vérification continue
 
 Chaque pull request passe par la porte `./check.sh` et la CI : Clippy au
-niveau pédant, CodeQL et Semgrep (Rust et TypeScript), fuzzing des parseurs, suites bout
+niveau pédant, CodeQL et Semgrep (Rust et TypeScript), compilation des cibles de fuzzing, suites bout
 en bout sur Linux, Windows et macOS, serveurs de conformité, recherche de
 secrets. Le détail est dans [docs/qualite.md](qualite.md).
 

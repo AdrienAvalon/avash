@@ -139,7 +139,7 @@ jobs:
   fuzz:
     name: Fuzzing des parseurs (cargo-fuzz)
     runs-on: ubuntu-latest
-    # 60 : les vingt-trois campagnes de 45 s prennent dix-sept minutes, et
+    # 60 : les vingt-quatre campagnes de 45 s prennent dix-sept minutes, et
     # les deux crates (dont egfx_progressif, qui tire IronRDP et tokio) se
     # compilent à froid sous nightly quand le cache manque.
     timeout-minutes: 60

@@ -202,6 +202,18 @@ export function dureeJournalChoisie(): number | null {
   }
 }
 
+/** Le journal est allumé, au moins pour une connexion, et sa durée n'a jamais
+ *  été touchée : celle que montrent les réglages vaut choix. Sans quoi rien ne
+ *  s'effacerait jamais, alors que l'écran annonce 90 jours. */
+export function dureeJournalAFixer(): boolean {
+  try {
+    return localStorage.getItem(JOURNAL_JOURS_KEY) === null
+      && (journalGlobal() || Object.values(exceptionsJournal()).includes(true));
+  } catch {
+    return false;
+  }
+}
+
 export function setDureeJournal(jours: number): void {
   try {
     localStorage.setItem(JOURNAL_JOURS_KEY, String(Math.min(3650, Math.max(1, Math.round(jours)))));

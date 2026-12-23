@@ -36,8 +36,8 @@ vérifie chaque serveur avant d'envoyer un identifiant.
   compare la frappe sur chaque PR qui touche du code
   ([qualité](docs/qualite.md#banc-de-performance--mesurer-avant-de-croire)).
 - **Partout** : les mêmes fonctions sur Linux, Windows et macOS.
-- **Traçable** : chaque session SSH et série est journalisée, chiffrée, et
-  peut produire sa procédure ou son compte rendu.
+- **Traçable** : si vous l'activez, chaque session SSH et série est journalisée,
+  chiffrée, et peut produire sa procédure ou son compte rendu.
 - **Ouvert** : licence libre, sans limite d'usage, sans compte, sans télémétrie.
 
 ## Fonctions
@@ -124,8 +124,8 @@ gh attestation verify Avash_x.y.z_amd64.AppImage --repo AdrienAvalon/avash \
   --source-ref refs/tags/vx.y.z --deny-self-hosted-runners            # provenance
 ```
 
-`SHA256SUMS` liste tous les fichiers de la version : `--ignore-missing`
-ne vérifie que ceux que vous avez téléchargés. Sous macOS, la commande est
+`SHA256SUMS` liste les fichiers à installer et leurs rapports ;
+`--ignore-missing` ne vérifie que ceux que vous avez téléchargés. Sous macOS, la commande est
 `shasum -a 256 --ignore-missing -c SHA256SUMS` ; sous Windows (PowerShell),
 `(Get-FileHash .\Avash_x.y.z_x64-setup.exe -Algorithm SHA256).Hash` donne
 l'empreinte, à comparer à la ligne du fichier dans `SHA256SUMS`.
@@ -152,8 +152,8 @@ un exécuteur hébergé par GitHub. Détails dans [SECURITY.md](SECURITY.md).
   dans le trousseau du bureau : `secret-tool clear service avash` (paquet
   `libsecret-tools`).
 - **macOS** : mettre Avash à la corbeille. La configuration et les données
-  restent dans `~/Library/Application Support/avash` ; les mots de passe, dans
-  le trousseau (application Trousseaux d'accès, rechercher « avash »).
+  restent dans `~/Library/Application Support`, dossiers `avash` et
+  `dev.avash.app` ; les mots de passe, dans le trousseau (application Trousseaux d'accès, rechercher « avash »).
 
 Votre configuration OpenSSH (`~/.ssh`) n'est jamais touchée.
 
@@ -209,7 +209,7 @@ Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,
-Semgrep, SonarCloud, gitleaks, l'[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), vingt-trois cibles cargo-fuzz et des serveurs
+Semgrep, SonarCloud, gitleaks, l'[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), vingt-quatre cibles cargo-fuzz et des serveurs
 xrdp en conteneurs. Le détail : [docs/qualite.md](docs/qualite.md).
 
 ## Contribuer

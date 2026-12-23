@@ -1567,3 +1567,87 @@ fn un_mot_a_deux_secrets_perd_les_deux() {
         assert_eq!(masquer_secrets(&avec(modele)), attendu);
     }
 }
+
+/// Un corps JSON passé en argument : la valeur d'un nom de secret est masquée,
+/// le reste se lit encore.
+#[test]
+fn un_secret_nomme_dans_un_corps_json_est_masque() {
+    for (modele, attendu) in [
+        (
+            r#"curl -d '{"user":"ada","password":"{F}"}' https://api.example/login"#,
+            r#"curl -d '{"user":"ada","password":"••••"}' https://api.example/login"#,
+        ),
+        (
+            r#"curl --json '{ "api_key" : "{F}", "n": 3 }' h.test"#,
+            r#"curl --json '{ "api_key" : "••••", "n": 3 }' h.test"#,
+        ),
+        (
+            r#"curl -d "{\"token\":\"{F}\",\"n\":1}" h.test"#,
+            r#"curl -d "{\"token\":\"••••\",\"n\":1}" h.test"#,
+        ),
+        (
+            r#"http post h.test '{"secret":{F},"n":1}'"#,
+            r#"http post h.test '{"secret":••••,"n":1}'"#,
+        ),
+        // Un guillemet échappé fait partie de la valeur.
+        (
+            r#"curl -d '{"password":"a\"{F}","n":1}' h.test"#,
+            r#"curl -d '{"password":"••••","n":1}' h.test"#,
+        ),
+        // Deux secrets, et une valeur jamais refermée.
+        (
+            r#"curl -d '{"token":"{F}","password":"{F}' h.test"#,
+            r#"curl -d '{"token":"••••","password":"•••• h.test"#,
+        ),
+    ] {
+        let lu = masquer_secrets(&avec(modele));
+        assert!(!lu.contains(&avec("{F}")), "{lu}");
+        if !attendu.ends_with("•••• h.test") {
+            assert_eq!(lu, attendu);
+        }
+    }
+    // Rien de secret : rien ne change.
+    for c in [
+        r#"curl -d '{"user":"ada","n":1}' h.test"#,
+        r#"jq '{"nom": .n}' f.json"#,
+        r#"curl -d '{"password_file":"/run/x"}' h.test"#,
+    ] {
+        assert_eq!(masquer_secrets(c), c);
+    }
+}
+
+/// Une option longue à un seul tiret (`keytool`, `openssl`, PowerShell) prend
+/// son secret dans le mot suivant, ou collé par `:` ou `=`.
+#[test]
+fn une_option_longue_a_un_tiret_perd_sa_valeur() {
+    for (modele, attendu) in [
+        (
+            "keytool -list -storepass {F} -alias web",
+            "keytool -list -storepass •••• -alias web",
+        ),
+        (
+            "Connect-X -Password {F} -Port 22",
+            "Connect-X -Password •••• -Port 22",
+        ),
+        (
+            "Connect-X -Password:{F} -Port 22",
+            "Connect-X -Password:•••• -Port 22",
+        ),
+        (
+            "openssl rsa -passin pass:{F} -in k",
+            "openssl rsa -passin •••• -in k",
+        ),
+    ] {
+        assert_eq!(masquer_secrets(&avec(modele)), attendu);
+    }
+    for c in [
+        "tar -xvf a.tar b",
+        "Get-Item x -PassThru | Out-Null",
+        "nginx -passive oui",
+        "keytool -storepass -alias web",
+        "outil -password-file /run/x fin",
+        "mysql -h db base",
+    ] {
+        assert_eq!(masquer_secrets(c), c);
+    }
+}

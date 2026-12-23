@@ -222,6 +222,24 @@ for locale in locales:
             f"Description de {locale} l'ignore : les deux canaux divergent"
         )
 
+# L'enregistrement des sessions est coupé par défaut : tant qu'il l'est, aucun
+# texte de présentation ne le dit permanent.
+reglages = pathlib.Path("crates/avash/src/journal/reglages.rs").read_text(encoding="utf-8")
+defaut = re.search(r"impl Default for Reglages \{.*?enregistrer: (true|false)", reglages, re.S)
+if defaut is None:
+    echecs.append("reglages.rs : valeur par défaut de l'enregistrement introuvable")
+elif defaut.group(1) == "false":
+    permanent = re.compile(
+        r"toujours journalis|always logged|: chaque session SSH et série est journalisée"
+        r"|: every SSH and serial session is logged",
+        re.I,
+    )
+    for nom in (METAINFO, "README.md", "README.en.md", "site/index.html", "site/en/index.html"):
+        texte = " ".join(pathlib.Path(nom).read_text(encoding="utf-8").replace("**", "").split())
+        texte = texte.replace(" :", ":")
+        for trouve in permanent.finditer(texte):
+            echecs.append(f"{nom} dit l'enregistrement permanent (« {trouve.group()} »), il est coupé par défaut")
+
 if echecs:
     for e in echecs:
         print("  ✗", e, file=sys.stderr)

@@ -27,25 +27,49 @@ def lit(nom):
     return pathlib.Path(nom).read_text(encoding="utf-8")
 
 # --- Invariant 1 : les portes obligatoires jouent les deux serveurs ---------
-# On cherche, dans chaque porte, un « cargo test » qui vise chaque serveur,
-# soit nommé explicitement, soit via une boucle « for s in … test-rdp-server
-# test-vnc-server … cargo test --manifest-path "$s/… » (forme qu'emploie un
-# bloc en boucle). Il suffit que le nom du serveur et un
-# `cargo test` cohabitent dans la porte, le serveur alimentant ce test.
+# On cherche, dans chaque porte, une ligne « cargo test » qui vise le serveur :
+# check.sh la lance dans son dossier (`run … "$SERVEUR_RDP" cargo test`), ci.yml
+# par une boucle « for s in … test-rdp-server …; do … cargo test
+# --manifest-path "$s/Cargo.toml" … done ». Le nom et la commande présents
+# ailleurs dans le fichier ne prouvent rien.
+VARIABLES = {"$SERVEUR_RDP": "test-rdp-server", "$SERVEUR_VNC": "test-vnc-server"}
+
+
+def serveurs_testes(texte):
+    testes, boucle = set(), []
+    for ligne in texte.splitlines():
+        nue = ligne.strip()
+        if nue.startswith("#"):
+            continue
+        entete = re.match(r"for (\w+) in (.+?); do$", nue)
+        if entete:
+            boucle = [(entete.group(1), entete.group(2).split())]
+        elif nue == "done":
+            boucle = []
+        if not re.search(r"\bcargo test\b", nue):
+            continue
+        for nom, valeurs in boucle:
+            if f'--manifest-path "${nom}/Cargo.toml"' in nue:
+                testes.update(valeurs)
+        for serveur in SERVEURS:
+            if f"--manifest-path {serveur}/Cargo.toml" in nue:
+                testes.add(serveur)
+        for variable, serveur in VARIABLES.items():
+            if f'"{variable}" cargo test' in nue:
+                testes.add(serveur)
+    return testes
+
+
 portes = {
     "check.sh": lit("check.sh"),
     ".github/workflows/ci.yml": lit(".github/workflows/ci.yml"),
 }
 for porte, texte in portes.items():
-    if "cargo test" not in texte:
-        echecs.append(f"{porte} : aucun `cargo test`")
-        continue
-    for serveur in SERVEURS:
-        if serveur not in texte:
-            echecs.append(
-                f"{porte} : ne mentionne pas {serveur}, la porte obligatoire "
-                f"ne joue plus ses tests"
-            )
+    for serveur in sorted(set(SERVEURS) - serveurs_testes(texte)):
+        echecs.append(
+            f"{porte} : aucun `cargo test` ne vise {serveur}, la porte "
+            f"obligatoire ne joue plus ses tests"
+        )
 
 # --- Invariant 2 : le hook ne doit pas être sur-promis par la règle ----------
 hook = pathlib.Path("scripts/hooks/pre-commit").read_text(encoding="utf-8")

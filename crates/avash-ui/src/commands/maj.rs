@@ -115,13 +115,12 @@ pub(crate) fn mise_a_jour_acceptable<'a>(
         let Some(fichier) = champs().find_map(|c| c.strip_prefix("file:")) else {
             return false;
         };
-        // Un nom sans numéro (l'archive macOS `Avash.app.tar.gz`) ne dit rien
-        // de sa version : il passe, faute de mieux (voir SECURITY.md).
+        // Un nom sans numéro (l'archive macOS d'avant la 0.22.0) ne prouve pas
+        // sa version : refusé, sinon une ancienne archive bien signée passerait
+        // pour la dernière.
         let nom = fichier.rsplit(['/', '\\']).next().unwrap_or(fichier);
-        if let Some(v) = version_du_fichier(nom) {
-            if v != coeur {
-                return false;
-            }
+        if version_du_fichier(nom) != Some(coeur) {
+            return false;
         }
     }
     plus_recente && au_moins_une
@@ -288,7 +287,7 @@ mod tests {
             signature("timestamp:1800000000\tfile:Avash_0.22.0_amd64.AppImage"),
             signature("timestamp:1800000000\tfile:Avash_0.22.0_x64-setup.exe"),
             signature("timestamp:1800000000\tfile:Avash-0.22.0-1.x86_64.rpm"),
-            signature("timestamp:1800000000\tfile:Avash.app.tar.gz"),
+            signature("timestamp:1800000000\tfile:Avash_0.22.0_aarch64.app.tar.gz"),
         ];
         assert!(mise_a_jour_acceptable(
             true,
@@ -316,6 +315,14 @@ mod tests {
             false,
             "0.22.0",
             vraie.iter().map(String::as_str)
+        ));
+        // Une archive d'avant la 0.22.0, au nom sans numéro : sa version ne se
+        // prouve pas.
+        let sans_numero = signature("timestamp:1\tfile:Avash.app.tar.gz");
+        assert!(!mise_a_jour_acceptable(
+            true,
+            "99.0.0",
+            [sans_numero.as_str()]
         ));
         // Un champ `version:` signé prime sur le nom.
         let versionnee = signature("timestamp:1\tfile:x.AppImage\tversion:0.22.0");

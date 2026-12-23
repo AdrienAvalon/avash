@@ -16,7 +16,8 @@
 # Côté scripts (la garde ne doit pas être muette) :
 #   5. durcissement.py refuse un binaire à pile exécutable ;
 #   6. verifier-paquets.py refuse un paquet sans les binaires d'Avash ;
-#   7. virustotal.py, sans clé, dit « non soumis » et ne bloque pas ;
+#   7. virustotal.py, sans clé, dit « non soumis » et ne bloque pas ; une
+#      réponse coupée en route non plus ;
 #   8. rapport-verification.py écrit les trois fichiers, et refuse des
 #      paquets qui ne sont pas ceux de SHA256SUMS.
 set -euo pipefail
@@ -158,6 +159,20 @@ fi
 if ! env -u VIRUSTOTAL_API_KEY python3 "$S/virustotal.py" --json "$tmp/av.json" "$tmp/vide.tar.gz" >/dev/null 2>&1 \
    || ! grep -q '"non soumis"' "$tmp/av.json"; then
   ko "virustotal.py sans clé ne dit pas « non soumis » en code 0"
+fi
+
+# Réponse coupée : une exception de http.client, qui n'est pas une OSError.
+if ! VIRUSTOTAL_API_KEY=x python3 - "$S/virustotal.py" "$tmp/av2.json" "$tmp/vide.tar.gz" >/dev/null 2>&1 <<'PY' \
+   || ! grep -q '"erreur (IncompleteRead)"' "$tmp/av2.json"; then
+import http.client, runpy, sys, urllib.request
+def coupee(*_a, **_k):
+    raise http.client.IncompleteRead(b"")
+urllib.request.urlopen = coupee
+script, sortie, fichier = sys.argv[1:]
+sys.argv = [script, "--json", sortie, fichier]
+runpy.run_path(script, run_name="__main__")
+PY
+  ko "virustotal.py plante sur une réponse coupée au lieu de dire « erreur »"
 fi
 
 # 8. Un rapport cohérent s'écrit ; des empreintes étrangères sont refusées.

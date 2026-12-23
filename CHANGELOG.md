@@ -67,6 +67,17 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Sécurité
 
+- **Le journal des commandes masque deux formes de plus** : un secret nommé dans
+  un corps JSON (`"password":"…"`) et après une option à un seul tiret
+  (`-storepass …`, `-Password …`).
+- **Il s'efface enfin comme annoncé.** Allumé sans que sa durée ait été touchée,
+  il n'effaçait jamais rien ; les 90 jours affichés s'appliquent au prochain
+  lancement.
+- Un `journal.yaml` mal écrit ne rallume plus l'enregistrement des sessions et
+  n'efface plus vos exceptions.
+- Sans dossier de téléchargements, un fichier SFTP va dans `Downloads`, jamais à
+  la racine de votre répertoire personnel.
+- Sous macOS, une ancienne archive signée ne passe plus pour une mise à jour.
 - Une adresse, un compte ou un rebond qu'un shell exécuterait (`x$(…)`) est
   refusé, à la saisie comme à l'import : `ssh` les passe au shell quand un
   `ProxyCommand` emploie `%h` ou `%r`.

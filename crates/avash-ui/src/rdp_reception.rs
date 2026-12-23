@@ -74,34 +74,8 @@ pub(crate) fn base_reception() -> Result<PathBuf, String> {
     } else {
         dirs::download_dir()
     };
-    base_depuis(telechargements, avash::repertoire_personnel())
-}
-
-/// La décision de [`base_reception`], sans lire l'environnement : le dossier
-/// des téléchargements du système, sinon `Téléchargements` ou `Downloads`
-/// sous le répertoire personnel (`Downloads`, créé au besoin, si aucun
-/// n'existe). **Jamais** le répertoire personnel lui-même, ni un de ses
-/// ancêtres, ni un chemin relatif.
-///
-/// `dirs::download_dir()` rend le répertoire personnel quand `user-dirs.dirs`
-/// porte `XDG_DOWNLOAD_DIR="$HOME/"` (réglage courant, qui désactive le
-/// dossier selon XDG) : un serveur hostile pourrait y déposer
-/// `.config/autostart/x.desktop`.
-pub(crate) fn base_depuis(
-    telechargements: Option<PathBuf>,
-    maison: Option<PathBuf>,
-) -> Result<PathBuf, String> {
-    let maison = maison
-        .filter(|m| m.is_absolute())
-        .ok_or("Répertoire personnel introuvable : réception refusée.")?;
-    if let Some(t) = telechargements.filter(|t| t.is_absolute() && !maison.starts_with(t)) {
-        return Ok(t);
-    }
-    Ok(["Téléchargements", "Downloads"]
-        .iter()
-        .map(|n| maison.join(n))
-        .find(|d| d.is_dir())
-        .unwrap_or_else(|| maison.join("Downloads")))
+    avash::sftp::dossier_de_reception(telechargements, avash::repertoire_personnel())
+        .ok_or_else(|| "Répertoire personnel introuvable : réception refusée.".to_owned())
 }
 
 /// Un nom d'hôte réduit à un composant de dossier sûr : lettres et chiffres
@@ -716,13 +690,17 @@ mod tests {
         let maison = PathBuf::from(maison);
         for mauvais in mauvais {
             assert_eq!(
-                super::base_depuis(Some(PathBuf::from(mauvais)), Some(maison.clone())).unwrap(),
+                avash::sftp::dossier_de_reception(
+                    Some(PathBuf::from(mauvais)),
+                    Some(maison.clone())
+                )
+                .unwrap(),
                 maison.join("Downloads"),
                 "{mauvais}"
             );
         }
-        assert!(super::base_depuis(None, Some(PathBuf::from("relatif"))).is_err());
-        assert!(super::base_depuis(None, None).is_err());
+        assert!(avash::sftp::dossier_de_reception(None, Some(PathBuf::from("relatif"))).is_none());
+        assert!(avash::sftp::dossier_de_reception(None, None).is_none());
         let base =
             std::env::temp_dir().join(format!("avash-reception-lots-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

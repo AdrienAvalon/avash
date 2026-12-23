@@ -22,6 +22,7 @@ toutes les 16 secondes.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import sys
@@ -139,7 +140,7 @@ def main(argv):
                 en_cours[corps["data"]["id"]] = f
                 f["etat"] = "analyse en cours"
                 print(f"  envoyé : {f['fichier']}")
-            except (OSError, ValueError, KeyError) as e:
+            except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
                 # Le type seul : un message d'erreur réseau peut citer l'URL.
                 f["etat"] = f"erreur ({type(e).__name__})"
 
@@ -148,7 +149,7 @@ def main(argv):
             for identifiant, f in list(en_cours.items()):
                 try:
                     code, corps = requete(cle, "GET", f"{API}/analyses/{identifiant}")
-                except (OSError, ValueError):
+                except (OSError, ValueError, http.client.HTTPException):
                     continue
                 attributs = (corps or {}).get("data", {}).get("attributes", {})
                 if code == 200 and attributs.get("status") == "completed":

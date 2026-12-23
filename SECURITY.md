@@ -304,8 +304,9 @@ répondent.
   volée, disque prêté, autre système démarré sur la machine). Le journal des
   sessions, qui garde les frappes (sans les mots de passe qu'il repère à la
   frappe, retirés avant l'écriture), n'écrit
-  rien en clair de lui-même (seul l'export asciicast sans les frappes, que
-  vous demandez et qui vous avertit, sort en clair) ; une session modifiée,
+  rien en clair de lui-même (ne sortent en clair que ce que vous demandez :
+  l'export asciicast sans les frappes, la procédure, le compte rendu et l'export
+  des commandes) ; une session modifiée,
   raccourcie, déplacée ou supprimée se lit « altérée », dans les limites que
   décrit la section du journal : avec le trousseau, les événements d'index
   postérieurs à la dernière tête rangée peuvent disparaître sans alerte ;
@@ -387,8 +388,9 @@ majuscule y prend donc un nom cible propre (`%x` suivi de ses octets en
 hexadécimal), moins lisible mais sans collision : `Root@srv` et `root@srv`
 gardent chacun leur entrée.
 
-Les mots de passe que vous **tapez** dans un terminal entrent dans le journal
-des sessions, chiffrés (voir « Le journal des sessions » plus bas).
+Les mots de passe que vous **tapez** dans un terminal n'entrent pas dans le
+journal des sessions quand ils sont repérés à la frappe ; ceux que le repérage
+manque y restent, chiffrés (voir « Le journal des sessions » plus bas).
 
 **Sous Windows, les mots de passe restent sur la machine.** Le magasin
 Windows de `keyring` range par défaut ses identifiants en persistance
@@ -1138,7 +1140,7 @@ commandes en clair ») ; une connexion peut en être exclue, ou être la seule
 journalisée, par son menu. Un onglet journalisé porte un repère. Une console
 série ne l'est jamais.
 
-Sa fenêtre lit **aussi** les commandes des journaux de session, actifs par
+Sa fenêtre lit **aussi** les commandes des journaux de session, coupés par
 défaut et chiffrés (plus bas) : l'interrupteur ne commande que ce journal en
 clair, un fichier par jour, qu'on peut laisser coupé. Ce que la fenêtre tire
 des sessions est déchiffré hors du fil de l'interface et passe par les mêmes
@@ -1196,8 +1198,8 @@ la lance. Une telle ligne faite de touches d'édition (rappel de l'historique
 par les flèches) ne se déduit pas des frappes : elle n'est pas notée, et le
 document de session la compte parmi les commandes lancées sans relevé. Limite assumée : pendant
 qu'une commande tourne, un mot de passe tapé pour elle reste dans la mémoire
-de la page jusque-là (il y passe déjà frappe par frappe, et le journal de
-session l'enregistre chiffré) ; il n'est jamais écrit au journal des
+de la page jusque-là (il y passe déjà frappe par frappe ; le journal de
+session, lui, le retire s'il le repère) ; il n'est jamais écrit au journal des
 commandes. Un serveur qui réafficherait lui-même, après la fin de la commande
 et dans ce délai, le texte exact qu'on vient de lui taper sans écho, puis
 annoncerait un lancement, le ferait noter : c'est le cas déjà dit du programme
@@ -1210,7 +1212,8 @@ l'écriture, par le cœur : `NOM=valeur` quand le nom désigne un secret
 `-Ddb.password=…`, `--env=NOM=…`, `$env:NOM=…`, chaîne de connexion
 `"host=… password=…"`), les jetons au format connu (GitHub, GitLab, Vault,
 AWS, Slack…) où qu'ils soient, les options `--password=…`, `--token …` et
-apparentées, `-pSECRET` des outils MySQL et MariaDB (`mariadb-check`,
+apparentées, à un seul tiret aussi (`-storepass …`, `-Password …`), les valeurs
+d'un corps JSON (`"password":"…"`), `-pSECRET` des outils MySQL et MariaDB (`mariadb-check`,
 `mysqlbinlog`…, noms en `.exe` et chemins Windows compris), `sshpass -p`, `curl -u
 utilisateur:motdepasse`, `-U` et `--proxy-user` (formes collées et groupées
 comprises : `-pSECRET`, `-vpSECRET`, `-su u:p`), les en-têtes `Authorization:`,
@@ -1252,8 +1255,9 @@ Windows : ces fichiers prennent les droits hérités du profil de l'utilisateur
 sans ACL propre à Avash. Les jours au-delà de la durée de conservation
 (90 jours par défaut, réglable de 30 jours à 2 ans dans la fenêtre du journal)
 sont effacés au démarrage ; seuls les fichiers qui portent un nom de jour sont
-touchés. Cette purge ne part que si la durée choisie se relit : un stockage de
-la page perdu ou refusé n'applique pas la durée par défaut à sa place.
+touchés. Cette purge ne part que si la durée se relit : un stockage de la page
+perdu ou refusé n'applique pas la durée par défaut à sa place. Un journal
+allumé sans que la durée ait été touchée suit celle que montrent les réglages.
 Raccourcir la durée se confirme d'abord, en disant ce qui va être effacé. L'export passe par la boîte « Enregistrer sous » native, jamais par un
 chemin venu de la page. Les caractères de contrôle sont retirés avant
 l'écriture, et la fenêtre affiche les commandes en texte : une commande relue
@@ -1271,7 +1275,9 @@ enregistré. Les bureaux RDP et VNC ne sont pas enregistrés.
 Un journal qui existait avant ce défaut garde les siens : si des sessions
 sont déjà enregistrées, l'enregistrement reste actif et la conservation reste
 d'un an, et Avash l'écrit dans `journal.yaml` au lancement. Changer de version
-ne coupe pas un enregistrement en place et ne purge rien de plus.
+ne coupe pas un enregistrement en place et ne purge rien de plus. Un
+`journal.yaml` présent mais illisible ne dit plus ce que vous aviez coupé : rien
+ne s'enregistre, et Avash ne le réécrit pas.
 
 #### Activer et couper l'enregistrement
 
@@ -1436,7 +1442,7 @@ deux passent par les boîtes natives, jamais par un chemin venu de la page.
 Sans la clé, l'historique est illisible : Avash le dit (« chiffrée par une
 clé que cet ordinateur n'a pas ») au lieu d'échouer en silence.
 
-**Sans trousseau** (Linux sans Secret Service, Flatpak, trousseau qui refuse) :
+**Sans trousseau** (Linux sans Secret Service, trousseau qui refuse) :
 Avash propose une **phrase de passe du journal** (12 caractères au moins,
 saisie deux fois) et range le jeu dans `keys.avk`, au même format, en 0600 ;
 la phrase reste en mémoire le temps du lancement. Tant qu'aucune phrase
@@ -2114,8 +2120,8 @@ réseau sont celles que vous initiez (SSH, RDP, VNC, SFTP, tunnels) et la
 vérification de mise à jour, qui lit le manifeste publié sur GitHub
 (`latest.json` de la dernière release, dont les artefacts sont signés) : elle part quand vous cliquez sur la
 pastille de version ou sur « Vérifier les mises à jour » des Réglages, et
-une seule fois au lancement si vous avez reporté une mise à jour au prochain
-lancement (Windows), pour l'installer. La sonde de santé des hôtes ouvre une
+à chaque lancement tant qu'une mise à jour reportée au prochain lancement
+attend (Windows), pour l'installer. La sonde de santé des hôtes ouvre une
 connexion TCP vers chaque hôte enregistré quand vous la demandez, et à chaque
 lancement seulement si vous avez activé ce réglage, coupé par défaut ; un hôte
 derrière un rebond (`ProxyJump`) ou un `ProxyCommand` n'est pas sondé, ce qui
@@ -2390,7 +2396,7 @@ gh attestation verify <fichier> --repo AdrienAvalon/avash \
 
 Avec `--repo` seul, gh vérifie le dépôt inscrit dans le certificat, ni le
 workflow qui a signé ni la référence. Or plusieurs jobs du dépôt peuvent obtenir
-un jeton OIDC (Scorecard, la publication du site, `publier`, entre autres) : le
+un jeton OIDC (Scorecard, la publication du site et `publier`) : le
 chemin hors ligne (`--bundle`, lot `.intoto.jsonl` joint à la release)
 accepterait alors un lot signé par n'importe lequel d'entre eux. Le chemin en
 ligne est mieux tenu (seul `publier` a `attestations: write`), mais la commande

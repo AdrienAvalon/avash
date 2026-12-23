@@ -311,7 +311,7 @@ jobs:
     name: Sécurité avant publication (gardes, gitleaks, fuzz)
     runs-on: ubuntu-24.04
     # 45 : la cible egfx_progressif compile IronRDP et tokio sous nightly, et
-    # les vingt-trois campagnes de 30 s en prennent douze.
+    # les vingt-quatre campagnes de 30 s en prennent douze.
     timeout-minutes: 45
     env:
       # Lue par fuzz/fuzz.sh ; la même que l'étape rust-toolchain ci-dessous.
@@ -758,9 +758,9 @@ jobs:
           fi
           echo "$n fichier(s) conforme(s) aux empreintes de leurs jobs producteurs."
       # Les trois fichiers que la mise à jour intégrée télécharge (latest.json
-      # ne sert que l'AppImage, le setup NSIS et l'archive macOS ; une
-      # installation .deb ou .rpm est mise à jour par son gestionnaire de
-      # paquets, voir crates/avash-ui/src/commands/maj.rs) : un de plus ou de
+      # ne sert que l'AppImage, le setup NSIS et l'archive macOS ; un .deb ou un
+      # .rpm se remplace à la main, aucun dépôt ne les sert, voir
+      # crates/avash-ui/src/commands/maj.rs) : un de plus ou de
       # moins signale un build incomplet. Le mot de passe est toujours posé,
       # fût-il vide : absent, tauri-cli le demanderait à un terminal qui
       # n'existe pas (vérifié avec tauri-cli 2.11.4).
@@ -908,8 +908,8 @@ jobs:
       # commit d'une autre version arrête ici la publication au lieu d'annoncer
       # à toutes les installations une mise à jour introuvable (garde
       # scripts/tests/manifeste-maj.sh). Seuls l'AppImage, le setup NSIS et
-      # l'archive macOS y figurent : les autres paquets sont mis à jour par
-      # leur gestionnaire (crates/avash-ui/src/commands/maj.rs).
+      # l'archive macOS y figurent : les autres paquets se remplacent à la main
+      # (crates/avash-ui/src/commands/maj.rs).
       - name: Manifeste de mise à jour (latest.json)
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -989,7 +989,7 @@ jobs:
       #   gh attestation verify <fichier> --repo AdrienAvalon/avash \
       #     --signer-workflow AdrienAvalon/avash/.github/workflows/release.yml \
       #     --source-ref refs/tags/vX.Y.Z --deny-self-hosted-runners
-      # `--repo` seul n'impose que le dépôt : cinq jobs du dépôt peuvent obtenir
+      # `--repo` seul n'impose que le dépôt : trois jobs du dépôt peuvent obtenir
       # un jeton OIDC, et un lot hors ligne signé par l'un d'eux passerait
       # (voir SECURITY.md).
       # Ce n'est PAS une signature Authenticode : elle ne lève pas
@@ -1067,7 +1067,7 @@ jobs:
             echo
             echo "---"
             echo
-            echo "Vérifier un fichier téléchargé : \`sha256sum --ignore-missing -c SHA256SUMS\` depuis le dossier de téléchargement, et \`gh attestation verify <fichier> --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml --source-ref refs/tags/${GITHUB_REF_NAME} --deny-self-hosted-runners\` pour sa provenance. La nomenclature logicielle (SBOM, SPDX) est jointe et attestée elle aussi. Le rapport de vérification (\`avash-${GITHUB_REF_NAME}-verification.md\`) dit ce qui a été contrôlé sur ces fichiers : durcissement des binaires, avis de sécurité des dépendances, analyse antivirus. Mise à jour intégrée depuis une version installée, à la demande : pastille de version, ou « Vérifier les mises à jour » dans les Paramètres."
+            echo "Vérifier un fichier téléchargé : \`sha256sum --ignore-missing -c SHA256SUMS\` depuis le dossier de téléchargement, et \`gh attestation verify <fichier> --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml --source-ref refs/tags/${GITHUB_REF_NAME} --deny-self-hosted-runners\` pour sa provenance. La nomenclature logicielle (SBOM, SPDX) est jointe et attestée elle aussi. Le rapport de vérification (\`avash-${GITHUB_REF_NAME}-verification.md\`) dit ce qui a été contrôlé sur ces fichiers : durcissement des binaires, avis de sécurité des dépendances, analyse antivirus. Mise à jour intégrée depuis une version installée, à la demande : pastille de version, ou « Vérifier les mises à jour » dans les Réglages."
           } > notes-release.md
           cat notes-release.md
 

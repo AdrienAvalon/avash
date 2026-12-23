@@ -126,7 +126,7 @@
           <div class="chiffre"><b>4241</b><span>tests, du cœur Rust à l'application réelle</span></div>
           <div class="chiffre"><b>7</b><span>workflows d'une chaîne GitHub Actions</span></div>
           <div class="chiffre"><b>3</b><span>systèmes construits et testés</span></div>
-          <div class="chiffre"><b>22</b><span>cibles de fuzzing</span></div>
+          <div class="chiffre"><b>24</b><span>cibles de fuzzing</span></div>
         </div>
         <p class="intro">
           Tests unitaires, d'intégration contre un vrai sshd, bout en bout sur la
@@ -176,7 +176,7 @@ sudo zypper install ./Avash-*.x86_64.rpm    # openSUSE</code></pre>
         <h3>Vérifier ce que vous avez téléchargé</h3>
 <pre><code>sha256sum --ignore-missing -c SHA256SUMS                         # intégrité
 gh attestation verify Avash_x.y.z_amd64.AppImage --repo AdrienAvalon/avash --signer-workflow AdrienAvalon/avash/.github/workflows/release.yml --source-ref refs/tags/vx.y.z --deny-self-hosted-runners   # provenance</code></pre>
-        <p class="note">La seconde commande prouve que le fichier a été attesté (Sigstore) par le workflow de publication de ce dépôt, lancé sur le tag de cette version et sur un exécuteur hébergé par GitHub. Remplacez <code>x.y.z</code> par la version téléchargée. <code>SHA256SUMS</code> liste tous les fichiers de la version : <code>--ignore-missing</code> ne vérifie que ceux que vous avez téléchargés. Sous macOS : <code>shasum -a 256 --ignore-missing -c SHA256SUMS</code> ; sous Windows (PowerShell), <code>(Get-FileHash .\Avash_x.y.z_x64-setup.exe -Algorithm SHA256).Hash</code> donne l'empreinte, à comparer à la ligne du fichier dans <code>SHA256SUMS</code>.</p>
+        <p class="note">La seconde commande prouve que le fichier a été attesté (Sigstore) par le workflow de publication de ce dépôt, lancé sur le tag de cette version et sur un exécuteur hébergé par GitHub. Remplacez <code>x.y.z</code> par la version téléchargée. <code>SHA256SUMS</code> liste les fichiers à installer et leurs rapports ; <code>--ignore-missing</code> ne vérifie que ceux que vous avez téléchargés. Sous macOS : <code>shasum -a 256 --ignore-missing -c SHA256SUMS</code> ; sous Windows (PowerShell), <code>(Get-FileHash .\Avash_x.y.z_x64-setup.exe -Algorithm SHA256).Hash</code> donne l'empreinte, à comparer à la ligne du fichier dans <code>SHA256SUMS</code>.</p>
 
         <h3>Premier lancement, en trois gestes</h3>
         <div class="deux">

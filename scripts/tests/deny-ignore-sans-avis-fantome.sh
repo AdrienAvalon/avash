@@ -19,6 +19,15 @@ fi
 echec=0
 for cible in "." "rdp-sidecar"; do
   sortie="$( (cd "$cible" && cargo deny check advisories) 2>&1 || true)"
+  # Sans son bilan (« advisories ok » ou « advisories FAILED »), cargo-deny n'a
+  # rien contrôlé : base d'avis injoignable, configuration refusée. Le silence
+  # se lirait sinon comme « aucun avis fantôme ».
+  if ! grep -qE 'advisories (ok|FAILED)' <<<"$sortie"; then
+    echo "  ✗ $cible : cargo-deny n'a pas rendu de bilan :" >&2
+    tail -5 <<<"$sortie" | sed 's/^/      /' >&2
+    echec=1
+    continue
+  fi
   # cargo-deny encadre l'entrée fautive : l'identifiant arrive quelques lignes
   # après l'en-tête de l'avertissement, avec le chemin et le numéro de ligne.
   fantomes="$(grep -A6 'advisory-not-detected' <<<"$sortie" | grep -oE 'RUSTSEC-[0-9]{4}-[0-9]{4}' | sort -u || true)"

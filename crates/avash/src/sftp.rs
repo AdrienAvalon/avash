@@ -2733,9 +2733,36 @@ pub fn default_local_dir() -> PathBuf {
                 .unwrap_or(foyer);
         }
     }
-    dirs::download_dir()
-        .or_else(crate::repertoire_personnel)
+    dossier_de_reception(dirs::download_dir(), crate::repertoire_personnel())
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Où écrire ce qu'envoie un serveur : le dossier des téléchargements du
+/// système, sinon `Téléchargements` ou `Downloads` sous le répertoire personnel
+/// (`Downloads`, à créer, si aucun n'existe). **Jamais** le répertoire personnel
+/// lui-même, ni un de ses ancêtres, ni un chemin relatif. `None` sans
+/// répertoire personnel.
+///
+/// `dirs::download_dir()` ne rend rien sans `user-dirs.dirs`, et le répertoire
+/// personnel quand il porte `XDG_DOWNLOAD_DIR="$HOME/"` (réglage courant, qui
+/// désactive le dossier selon XDG) : un serveur y déposerait `.bash_profile` ou
+/// `.config/autostart/x.desktop`.
+#[must_use]
+pub fn dossier_de_reception(
+    telechargements: Option<PathBuf>,
+    maison: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let maison = maison.filter(|m| m.is_absolute())?;
+    if let Some(t) = telechargements.filter(|t| t.is_absolute() && !maison.starts_with(t)) {
+        return Some(t);
+    }
+    Some(
+        ["Téléchargements", "Downloads"]
+            .iter()
+            .map(|n| maison.join(n))
+            .find(|d| d.is_dir())
+            .unwrap_or_else(|| maison.join("Downloads")),
+    )
 }
 
 #[cfg(test)]

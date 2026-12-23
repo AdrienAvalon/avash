@@ -1,15 +1,16 @@
 // Durée de conservation du journal des commandes : changer la durée et purger.
 //
 // La purge efface des fichiers sans retour possible. Elle ne part donc que
-// d'une durée relue telle que l'utilisateur l'a choisie : au démarrage, une
-// préférence absente ou illisible (stockage de la page perdu) ne purge rien,
-// au lieu d'appliquer la durée par défaut. Et raccourcir la durée se confirme
-// d'abord, en disant ce qui va partir.
+// d'une durée relue telle que l'utilisateur la voit : au démarrage, une
+// préférence illisible, ou absente avec tout le reste (stockage de la page
+// perdu), ne purge rien. Un journal allumé sans durée choisie suit celle
+// qu'affichent les réglages. Et raccourcir la durée se confirme d'abord, en
+// disant ce qui va partir.
 
 import { invoke } from "@tauri-apps/api/core";
 import { askConfirm } from "./dialogues";
 import { t, tTexte } from "./i18n";
-import { dureeJournal, dureeJournalChoisie, setDureeJournal } from "./prefs";
+import { dureeJournal, dureeJournalAFixer, dureeJournalChoisie, setDureeJournal } from "./prefs";
 
 const LIBELLES: Record<number, string> = {
   30: "journal-duree-30j",
@@ -31,6 +32,7 @@ function purger(jours: number): void {
 
 /** Au démarrage : purge selon la durée choisie, et seulement si elle se relit. */
 export function purgerJournalAuDemarrage(): void {
+  if (dureeJournalAFixer()) setDureeJournal(dureeJournal());
   const jours = dureeJournalChoisie();
   if (jours !== null) purger(jours);
 }

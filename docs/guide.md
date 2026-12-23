@@ -45,7 +45,8 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 Hors d'un terminal, `Ctrl+K` et `Ctrl+B` suffisent ; dans un terminal, ils
 restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
 La barre du bas rappelle les touches de l'écran affiché ; dans une session, les
-touches de fonction vont au serveur.
+touches de fonction vont au serveur, sauf `F11` sur un bureau distant (plein
+écran).
 
 - **Réglages** : en bas de la barre latérale, une seule fenêtre pour la langue,
   l'habillage, le thème, la taille du texte, `Ctrl+C`/`Ctrl+V`, le presse-papiers
@@ -123,11 +124,11 @@ touches de fonction vont au serveur.
   ou réutilisable sur une autre machine, noms et adresses remplacés par des
   marques), un **compte rendu** relu élément par élément avant d'être écrit,
   et un **audit** complet qui ne sort que dans une archive zip chiffrée. Un
-  repère posé par `Ctrl+Maj+M` ouvre une étape. Par défaut, la procédure
-  garde **tout**, dans l'ordre : sorties entières, fautes de frappe, et
-  **secrets en clair**, jetons des commandes et secrets des sorties
-  (confirmé à chaque génération ; décochez « Inclure les mots de passe »
-  pour une procédure sans eux). Un mot de passe tapé à une invite n'est plus
+  repère posé par `Ctrl+Maj+M` ouvre une étape. La procédure garde **tout**,
+  dans l'ordre : sorties entières et fautes de frappe. Les **secrets**, jetons
+  des commandes et secrets des sorties, n'y figurent que si vous cochez
+  « Inclure les mots de passe » (décoché par défaut, confirmé à chaque
+  génération). Un mot de passe tapé à une invite n'est plus
   écrit dans le journal : les documents disent seulement qu'une saisie a été
   retirée (les sessions enregistrées par une version antérieure le gardent,
   et la procédure le montre alors). Le repérage préfère retirer trop que pas
@@ -220,8 +221,8 @@ touches de fonction vont au serveur.
   ([SECURITY.md](../SECURITY.md)).
 - Aucune télémétrie. En dehors de vos connexions, seule la vérification de
   mise à jour contacte GitHub : quand vous la demandez (pastille de version
-  ou Réglages), et une fois au lancement si vous avez reporté une mise à
-  jour au prochain lancement (Windows).
+  ou Réglages), et à chaque lancement tant qu'une mise à jour reportée au
+  prochain lancement attend (Windows).
 - **Chaîne d'approvisionnement tenue** : aucune alerte de dépendance ne reste
   ouverte sans justification écrite, les actions de la chaîne d'intégration
   sont épinglées sur leur commit, et chaque binaire publié porte une

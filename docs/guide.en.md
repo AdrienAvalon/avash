@@ -46,7 +46,7 @@ French).
 Outside a terminal, `Ctrl+K` and `Ctrl+B` are enough; inside one, they stay
 with the remote shell (tmux prefix, readline's kill to end of line).
 The bottom bar recalls the keys of the current screen; in a session, function
-keys go to the server.
+keys go to the server, except `F11` on a remote desktop (full screen).
 
 - **Settings**: “Settings”, at the bottom of the sidebar, gathers every setting
   (language, look, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and
@@ -117,11 +117,10 @@ keys go to the server.
   reusable on another machine, names and addresses replaced by placeholders),
   a **report** reviewed item by item before it is written, and a full
   **audit** that only leaves in an encrypted zip archive. A marker set with
-  `Ctrl+Shift+M` opens a step. By default, the procedure keeps
-  **everything**, in order: full outputs, typos, and **secrets in clear
-  text**, the tokens in
-  commands and the secrets in outputs (confirmed at every generation; uncheck
-  “Include passwords” for a procedure without them). A password typed at a
+  `Ctrl+Shift+M` opens a step. The procedure keeps **everything**, in order:
+  full outputs and typos. **Secrets**, the tokens in commands and the secrets in
+  outputs, are only there if you check “Include passwords” (unchecked by
+  default, confirmed at every generation). A password typed at a
   prompt is no longer written to the log: documents only say that an input
   was removed (sessions recorded by an earlier version keep it, and the
   procedure then shows it). The detection prefers removing too much to too
@@ -209,8 +208,8 @@ keys go to the server.
   off the disk, and the end of the last launch can vanish without an alert;
   and whoever also holds the key can rewrite everything ([SECURITY.md](../SECURITY.md)).
 - No telemetry. Apart from your connections, only the update check contacts
-  GitHub: when you ask for it (version badge or Settings), and once at launch
-  if you postponed an update to the next launch (Windows).
+  GitHub: when you ask for it (version badge or Settings), and at every launch
+  while an update postponed to the next launch is waiting (Windows).
 - **A supply chain kept in check**: no dependency alert stays open without a
   written justification, CI actions are pinned to their commit, and every
   published binary carries a verifiable provenance attestation.

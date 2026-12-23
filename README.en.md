@@ -40,8 +40,8 @@ application, on Linux, Windows and macOS. It reads and writes your
   compares typing latency on every PR that touches code
   ([quality](docs/qualite.md#banc-de-performance--mesurer-avant-de-croire), in French).
 - **Everywhere**: the same features on Linux, Windows and macOS.
-- **Traceable**: every SSH and serial session is logged, encrypted, and can
-  produce its procedure or report.
+- **Traceable**: if you turn it on, every SSH and serial session is logged,
+  encrypted, and can produce its procedure or report.
 - **Open**: free license, no usage limits, no account, no telemetry.
 
 ## Features
@@ -126,8 +126,8 @@ gh attestation verify Avash_x.y.z_amd64.AppImage --repo AdrienAvalon/avash \
   --source-ref refs/tags/vx.y.z --deny-self-hosted-runners            # provenance
 ```
 
-`SHA256SUMS` lists every file of the release: `--ignore-missing` only
-checks the ones you downloaded. On macOS, the command is
+`SHA256SUMS` lists the files to install and their reports; `--ignore-missing`
+only checks the ones you downloaded. On macOS, the command is
 `shasum -a 256 --ignore-missing -c SHA256SUMS`; on Windows (PowerShell),
 `(Get-FileHash .\Avash_x.y.z_x64-setup.exe -Algorithm SHA256).Hash` gives the
 hash, to compare with the file's line in `SHA256SUMS`.
@@ -153,7 +153,8 @@ runner. Details in [SECURITY.md](SECURITY.md) (in French).
   desktop keyring: `secret-tool clear service avash` (package
   `libsecret-tools`).
 - **macOS**: move Avash to the Trash. The configuration and data stay in
-  `~/Library/Application Support/avash`; passwords stay in the keychain
+  `~/Library/Application Support`, folders `avash` and `dev.avash.app`; passwords
+  stay in the keychain
   (Keychain Access app, search for "avash").
 
 Your OpenSSH configuration (`~/.ssh`) is never touched.
@@ -211,7 +212,7 @@ Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 
 On top of that: strict `clippy`, ESLint, `cargo audit`, `cargo deny`, CodeQL,
-Semgrep, SonarCloud, gitleaks, the [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), twenty-three cargo-fuzz targets and xrdp
+Semgrep, SonarCloud, gitleaks, the [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/AdrienAvalon/avash), twenty-four cargo-fuzz targets and xrdp
 servers in containers. Details: [docs/qualite.md](docs/qualite.md) (in French).
 
 ## Contributing

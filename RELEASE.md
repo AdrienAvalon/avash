@@ -189,7 +189,7 @@ signer `SHA256SUMS` lors d'une construction locale, une **clé GPG**
 
 Avash embarque le plugin updater (Tauri). La vérification se fait à la
 demande : un clic sur la pastille de version, ou « Vérifier les mises à jour »
-dans les Paramètres, lit un manifeste distant et propose d'installer. Rien ne
+dans les Réglages, lit un manifeste distant et propose d'installer. Rien ne
 part en arrière-plan ; seule une mise à jour reportée au prochain lancement
 (Windows, sessions ouvertes) relance la vérification au démarrage suivant,
 pour s'installer.
@@ -275,7 +275,8 @@ télécharge, l'installe après accord et redémarre :
    artefacts de mise à jour (AppImage, setup NSIS, archive macOS) sans rien
    compiler, et `publier` écrit le manifeste, les empreintes, l'attestation et
    la release. Les paquets `.deb` et `.rpm` ne sont pas signés pour la mise à
-   jour intégrée : leur gestionnaire de paquets les met à jour.
+   jour intégrée : aucun dépôt ne les sert encore, la nouvelle version se
+   télécharge et s'installe à la main.
    L'environnement `release` est protégé : `signer` et `publier` attendent
    chacun son approbation.
 

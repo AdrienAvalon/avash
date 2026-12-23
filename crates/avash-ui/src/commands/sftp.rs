@@ -175,7 +175,9 @@ pub(crate) fn local_target(
     // (`10:00`, `CON`, `a\b`) prend sa transcription (`10%3A00`).
     let local =
         avash::sftp::nom_local_telechargeable(name, cfg!(windows)).map_err(|e| format!("{e:#}"))?;
-    let base = avash::sftp::default_local_dir().join(local);
+    let dossier = avash::sftp::default_local_dir();
+    std::fs::create_dir_all(&dossier).map_err(|e| format!("{} : {e}", dossier.display()))?;
+    let base = dossier.join(local);
     let mut en_cours = CIBLES_EN_COURS.verrou();
     let choisi = chemin_local_libre(&base, |p| {
         !en_cours.contains(p) && etat(p) != avash::sftp::EtatCible::Prise

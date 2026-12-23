@@ -9,8 +9,8 @@ l'organisation du code et les choix techniques notables.
 Trois composants : un cœur SSH réutilisable (`crates/avash`), l'application
 Tauri (`crates/avash-ui`), et un processus de bureau distant séparé
 (`rdp-sidecar` : IronRDP pour le RDP, vnc-rs pour le VNC) qui parle à
-l'interface par WebSocket binaire local. Six paquets IronRDP et le client
-VNC sont **vendorisés** : des copies locales des paquets amont, placées dans
+l'interface par WebSocket binaire local. Sept paquets IronRDP et
+`vnc-rs` sont **vendorisés** : des copies locales des paquets amont, placées dans
 `rdp-sidecar/vendor/` et compilées à leur place, qui portent des correctifs
 ciblés, documentés dans
 [rdp-sidecar/vendor/README.md](../rdp-sidecar/vendor/README.md).
@@ -367,7 +367,7 @@ d'appliquer.
 
 ## Le journal de session
 
-Chaque session SSH et série s'écrit, chiffrée, dans
+Quand l'enregistrement est activé, chaque session SSH et série s'écrit, chiffrée, dans
 `<config>/avash/journal-sessions/` (garanties et limites : `SECURITY.md`,
 « Le journal des sessions »).
 
@@ -590,7 +590,7 @@ tapée, est compté et dit en tête des documents.
   liste fixe de chemins du système, jamais dans l'AppImage ni dans
   l'environnement. La variable reste posée ensuite, parce que les processus
   de WebKit en ont besoin eux aussi : les processus lancés par Avash
-  (bureau distant, navigateur, `ProxyCommand`) en héritent, sans effet pour
+  (bureau distant, navigateur) en héritent, sans effet pour
   eux. Hors AppImage, rien ne change.
 - **`--disable-gpu-compositing` sous Windows, en session distante seulement.**
   Dans une session RDP, la composition GPU de WebView2 peut laisser voir des

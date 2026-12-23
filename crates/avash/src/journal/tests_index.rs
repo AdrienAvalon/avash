@@ -837,8 +837,18 @@ fn un_journal_d_avant_sans_fichier_garde_un_an() {
     std::fs::create_dir_all(d.path().join("2026")).unwrap();
     std::fs::write(d.path().join("2026").join("s.avj"), b"x").unwrap();
     assert_eq!(reglages::lire(d.path()), Reglages::d_avant());
-    std::fs::write(d.path().join("journal.yaml"), "retention_days: [oups\n").unwrap();
-    assert_eq!(reglages::lire(d.path()), Reglages::d_avant());
+    // Abîmé, il ne dit plus si l'on avait coupé l'enregistrement, ni pour quels
+    // hôtes : rien ne s'enregistre, et le fichier reste à réparer.
+    let abime = "record_sessions: false\nunrecorded_hosts: prod-db\n";
+    std::fs::write(d.path().join("journal.yaml"), abime).unwrap();
+    let lu = reglages::lire(d.path());
+    assert_eq!(lu.retention_jours, 365);
+    assert!(!lu.enregistre("prod-db") && !lu.enregistre("web"));
+    reglages::figer_l_existant(d.path()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("journal.yaml")).unwrap(),
+        abime
+    );
 }
 
 /// Au lancement, les défauts d'avant d'un journal qui en dépend sont écrits :

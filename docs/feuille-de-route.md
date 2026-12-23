@@ -33,7 +33,7 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 2271 Rust (1169 cœur, 156 intégration, 426 interface, 485 processus RDP, 35 serveurs de test) · 697 dans les copies vendorisées d'IronRDP et vnc-rs · 1140 front · 133 scénarios bout en bout dans 49 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
+| Tests | 2271 Rust (1169 cœur, 156 intégration, 426 interface, 485 processus RDP, 35 serveurs de test) · 697 dans les copies vendorisées d'IronRDP et vnc-rs · 1140 front · 133 scénarios bout en bout dans 50 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
@@ -76,9 +76,9 @@ statique, audit des dépendances, fuzzing, mutation).
   décodeurs du bureau distant. Les cibles tournent dans le workflow Sécurité ;
   chaque nouveau parseur reçoit la sienne.
 - **Force des tests mesurée par mutation** (`cargo mutants`, chaque semaine)
-  en quatre groupes : modules de sécurité du cœur (`ssh.rs`, `keys.rs`,
-  `secrets.rs`, `lib.rs`), `sftp.rs`, `journal_commandes.rs`, et les modules
-  sensibles du processus RDP (voir `docs/qualite.md`).
+  en six groupes : modules de sécurité du cœur, SFTP, journal des commandes,
+  journal des sessions, et deux pour le processus RDP (voir
+  `docs/qualite.md`).
 - **Contrôle des dépendances** : `cargo-audit`, `cargo-deny` (licences,
   jokers, sources hors registre), `npm audit` sur les deux arbres Node,
   Dependabot ; toute exception est justifiée dans `.cargo/audit.toml` ou
@@ -275,7 +275,7 @@ est masquée (`CREATE_NO_WINDOW`) et le sidecar porte son suffixe `.exe`.
 
 ## Axe 4 : Traçable
 
-Chaque session SSH et série est journalisée, toujours, et se documente.
+Chaque session SSH et série peut être journalisée, et se documente.
 
 ### Fait
 
@@ -377,7 +377,7 @@ Ces mesures sont à relever à chaque version :
 
 | Indicateur | Aujourd'hui | Cap |
 |---|---|---|
-| Plateformes prêtes et éprouvées | Linux et Windows construites et testées en CI, à publier ; macOS construite et testée en CI | 3 livrées et éprouvées |
+| Plateformes prêtes et éprouvées | Linux, Windows et macOS construites, testées en CI et publiées | 3 livrées et éprouvées |
 | Scénarios bout en bout | 133 | en hausse à chaque fonctionnalité |
 | Couverture des tests | 94 % des lignes (cœur + interface), 92 % (processus RDP), unitaires et bout en bout confondus (relevé de `docs/qualite.md`) | en hausse à chaque version |
 | Latence à la frappe (SSH local) | 1 ms jusqu'à l'écho, 9 ms jusqu'à l'image (médianes) | < 16 ms, tenue |

@@ -1240,7 +1240,7 @@ fn plages_masquees(
             remplacements[i] = Some(m);
             continue;
         }
-        if let Some(m) = affectation_secrete(mot) {
+        if let Some(m) = masquer_noms(mot, sortie) {
             remplacements[i] = Some(masquer_le_reste(&segment, mot, m));
             continue;
         }
@@ -1272,13 +1272,13 @@ fn plages_masquees(
                 _ => {}
             }
         }
-        match option_courte_du_mot(&segment, mot) {
+        match option_courte_du_mot(&segment, mot).or_else(|| option_longue_a_un_tiret(mot)) {
             Some(Courte::Masquer(r)) => {
                 remplacements[i] = Some(r);
                 continue;
             }
-            Some(Courte::ValeurSuivante(utilisateur_lisible)) => {
-                valeur_suivante = Some((utilisateur_lisible, true));
+            Some(Courte::ValeurSuivante(utilisateur_lisible, obligatoire)) => {
+                valeur_suivante = Some((utilisateur_lisible, obligatoire));
                 continue;
             }
             None => {}
@@ -1297,6 +1297,113 @@ fn plages_masquees(
         .zip(remplacements)
         .filter_map(|((d, f), r)| r.map(|r| (d, f, r)))
         .collect()
+}
+
+/// Les valeurs que leur nom désigne comme secrètes : corps JSON, puis
+/// affectations. Dans une sortie, le JSON a son propre masquage
+/// ([`crate::journal::doc::masquage`]), qui sait qu'il court sur des lignes.
+fn masquer_noms(mot: &str, sortie: bool) -> Option<String> {
+    match masquer_json(mot).filter(|_| !sortie) {
+        Some(m) => Some(affectation_secrete(&m).unwrap_or(m)),
+        None => affectation_secrete(mot),
+    }
+}
+
+/// `-storepass SECRET` (`keytool`), `-passin SECRET` (`openssl`), `-Password
+/// SECRET` ou `-Password:SECRET` (PowerShell) : une option longue à un seul
+/// tiret. Se lit après [`option_courte_du_mot`], qui sait que `mysql -pSECRET`
+/// colle la valeur.
+fn option_longue_a_un_tiret(mot: &str) -> Option<Courte> {
+    let option = nu(mot).strip_prefix('-').filter(|o| !o.starts_with('-'))?;
+    let fin = option
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        .unwrap_or(option.len());
+    let (nom, reste) = option.split_at(fin);
+    let bas = nom.to_ascii_lowercase();
+    // `-PassThru`, `-passive` : pas des mots de passe.
+    if !nom_de_secret(nom)
+        || option_sans_valeur_secrete(nom)
+        || bas.starts_with("passthru")
+        || bas.starts_with("passiv")
+    {
+        return None;
+    }
+    match reste.chars().next() {
+        None => Some(Courte::ValeurSuivante(false, false)),
+        Some(':') if reste.len() > 1 => {
+            let pos = mot.find(':').map_or(mot.len(), |p| p + 1);
+            Some(Courte::Masquer(format!(
+                "{}{}",
+                &mot[..pos],
+                masquer_valeur(&mot[pos..])
+            )))
+        }
+        _ => None,
+    }
+}
+
+/// Les valeurs des noms de secret d'un corps JSON passé en argument
+/// (`curl -d '{"password":"…"}'`), masquées ; `None` s'il n'y en a pas.
+///
+/// Le guillemet du JSON s'écrit `"` dans une chaîne simple et `\"` dans une
+/// chaîne double : la valeur se ferme par celui qui l'ouvre, non échappé. Une
+/// valeur jamais refermée est masquée jusqu'au bout.
+fn masquer_json(mot: &str) -> Option<String> {
+    let mut sortie = String::new();
+    let mut recopie = 0;
+    for (deux_points, _) in mot.match_indices(':') {
+        if deux_points < recopie {
+            continue;
+        }
+        let avant = mot[..deux_points].trim_end();
+        let Some(avant) = avant.strip_suffix('"') else {
+            continue;
+        };
+        let avant = avant.strip_suffix('\\').unwrap_or(avant);
+        let nom = avant.rsplit('"').next().unwrap_or_default();
+        if !nom_de_secret(nom) || option_sans_valeur_secrete(nom) {
+            continue;
+        }
+        let blancs = mot[deux_points + 1..].len() - mot[deux_points + 1..].trim_start().len();
+        let debut = deux_points + 1 + blancs;
+        let valeur = &mot[debut..];
+        let (ouvre, fin) = if let Some(v) = valeur.strip_prefix("\\\"") {
+            (2, fin_de_chaine_json(v, "\\\"").map(|f| f + 2))
+        } else if let Some(v) = valeur.strip_prefix('"') {
+            (1, fin_de_chaine_json(v, "\"").map(|f| f + 1))
+        } else {
+            let nue =
+                valeur.find(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']' | '\''));
+            (0, nue)
+        };
+        let fin = fin.unwrap_or(valeur.len());
+        if fin <= ouvre {
+            continue; // une valeur vide
+        }
+        sortie.push_str(&mot[recopie..debut + ouvre]);
+        sortie.push_str(MASQUE);
+        recopie = debut + fin;
+    }
+    (recopie > 0).then(|| sortie + &mot[recopie..])
+}
+
+/// Où se ferme la chaîne JSON `texte`, ouverte par `guillemet` (`"` ou `\"`).
+fn fin_de_chaine_json(texte: &str, guillemet: &str) -> Option<usize> {
+    let octets = texte.as_bytes();
+    let mut i = 0;
+    while i < octets.len() {
+        if texte.is_char_boundary(i) && texte[i..].starts_with(guillemet) {
+            return Some(i);
+        }
+        // Une barre oblique inverse protège ce qui la suit : `\"` dans une
+        // chaîne simple, `\\\"` dans une chaîne double.
+        i += match octets[i] {
+            b'\\' if guillemet.len() == 2 && octets.get(i + 1) == Some(&b'\\') => 4,
+            b'\\' => 2,
+            _ => 1,
+        };
+    }
+    None
 }
 
 /// Un mot dont une affectation est déjà masquée (`masque`) peut en cacher
@@ -1362,7 +1469,7 @@ fn option_du_programme(segment: &Segment, brut: &str) -> Option<Courte> {
     Some(if pos < brut.len() {
         Courte::Masquer(format!("{}{MASQUE}", &brut[..pos]))
     } else {
-        Courte::ValeurSuivante(false)
+        Courte::ValeurSuivante(false, true)
     })
 }
 
@@ -1433,8 +1540,9 @@ enum Courte {
     /// Le mot entier, secret masqué.
     Masquer(String),
     /// Le mot suivant est la valeur secrète ; `true` quand c'est un
-    /// `utilisateur:motdepasse` dont l'utilisateur reste lisible.
-    ValeurSuivante(bool),
+    /// `utilisateur:motdepasse` dont l'utilisateur reste lisible. Le second
+    /// booléen : la valeur est obligatoire, même si elle commence par `-`.
+    ValeurSuivante(bool, bool),
 }
 
 /// Les options courtes de `curl` qui prennent une valeur : dans un groupe
@@ -1479,14 +1587,14 @@ fn option_courte(brut: &str, mysql: bool, sshpass: bool, curl: bool) -> Option<C
             return Some(if pos < brut.len() {
                 Courte::Masquer(format!("{}{MASQUE}", &brut[..pos]))
             } else {
-                Courte::ValeurSuivante(false)
+                Courte::ValeurSuivante(false, true)
             });
         }
     }
     if curl {
         if let Some(pos) = dans_le_groupe(brut, &['u', 'U'], CURL_AVEC_VALEUR) {
             if pos == brut.len() {
-                return Some(Courte::ValeurSuivante(true));
+                return Some(Courte::ValeurSuivante(true, true));
             }
             if let Some((user, _)) = brut[pos..].split_once(':') {
                 return Some(Courte::Masquer(format!("{}{user}:{MASQUE}", &brut[..pos])));

@@ -15,8 +15,8 @@ et proposer des changements, ainsi que les règles du dépôt.
   via [rustup](https://rustup.rs/), avec les composants `rustfmt` et `clippy`.
 - **Node.js 22 ou plus récent** (le front et l'outillage E2E ciblent cette version).
 - **Dépendances système Tauri** (Linux). Tauri s'appuie sur WebKitGTK et GTK ;
-  le trousseau passe par D-Bus (`libdbus-sys`, qui lie la bibliothèque du
-  système). Sur une machine neuve, il faut aussi le compilateur C, `pkg-config`
+  la fenêtre tire `libdbus-sys`, qui lie la bibliothèque D-Bus du système (le
+  trousseau, lui, passe par `zbus`, sans elle). Sur une machine neuve, il faut aussi le compilateur C, `pkg-config`
   et `curl` (pour rustup) :
 
   ```bash

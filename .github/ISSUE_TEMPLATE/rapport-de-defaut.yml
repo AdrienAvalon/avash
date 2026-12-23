@@ -14,7 +14,7 @@ body:
     id: version
     attributes:
       label: Version d'Avash
-      description: Pastille de version en haut de la barre latérale, ou Paramètres › « À propos ».
+      description: Pastille de version en bas de la barre latérale, ou Réglages › « À propos ».
       placeholder: "x.y.z"
     validations:
       required: true
