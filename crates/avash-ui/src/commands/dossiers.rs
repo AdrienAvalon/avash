@@ -13,17 +13,38 @@ pub fn folder_create(path: String) -> Result<Vec<String>, String> {
     avash::folders::create(&path).map_err(|e| format!("{e:#}"))
 }
 
-/// Renomme un dossier et remappe ses hôtes (et sous-dossiers).
+/// Renomme un dossier et remappe ses hôtes (et sous-dossiers) : tout passe, ou
+/// rien.
 #[tauri::command(async)]
 pub fn folder_rename(from: String, to: String) -> Result<Vec<String>, String> {
-    avash::folders::rename_core(
-        &avash::ssh_config_path(),
-        &avash::rdphost::hosts_path(),
-        &avash::folders::folders_path(),
-        &from,
-        &to,
-    )
+    let (ssh, rdp, registre) = (
+        avash::ssh_config_path(),
+        avash::rdphost::hosts_path(),
+        avash::folders::folders_path(),
+    );
+    avash::annulation::avec_copie(&[ssh.clone(), rdp.clone(), registre.clone()], || {
+        avash::folders::rename_core(&ssh, &rdp, &registre, &from, &to)
+    })
+    .map(|(restants, _)| restants)
     .map_err(|e| format!("{e:#}"))
+}
+
+#[cfg(test)]
+mod tests_renommage {
+    /// Un registre illisible fait échouer le renommage après l'écriture de la
+    /// configuration SSH : elle reprend son contenu, et la protection du
+    /// dossier reste posée sur le bon nom.
+    #[test]
+    fn un_renommage_qui_echoue_ne_laisse_rien_a_moitie() {
+        let avant = "Host web\n    HostName 192.0.2.1\n    #Folder: Agence\n";
+        let _g = crate::commands::tests::with_ssh_config(avant);
+        let ssh = avash::ssh_config_path();
+        let registre = avash::folders::folders_path();
+        std::fs::create_dir_all(registre.parent().unwrap()).unwrap();
+        std::fs::write(&registre, "{ pas une liste").unwrap();
+        super::folder_rename("Agence".into(), "Agence-Nord".into()).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&ssh).unwrap(), avant);
+    }
 }
 
 /// État des verrous clavier du poste : bit 1 = numérique, 2 = majuscules,

@@ -653,7 +653,16 @@ hôte sont validés (voir `validate_host` / `validate_config_value` dans
   tout hôte accepté (`valider_hote`) se rend en lignes aux guillemets
   appariés et se relit tel quel. Les lignes de commentaire (`#Folder:`,
   `#Tags:`), que `ssh` écarte avant d'en lire les guillemets, peuvent porter
-  une apostrophe (dossier `Equipe/O'Brien`).
+  une apostrophe (dossier `Equipe/O'Brien`) ;
+- **ce qu'un shell exécuterait est refusé** dans `HostName`, `User` et
+  `ProxyJump` : `` ` ``, `;`, `&`, `<`, `>`, `|`, parenthèses, accolades et
+  tiret initial, plus `$` et `\` dans une adresse. `ssh` passe ces valeurs au
+  shell quand un `ProxyCommand` emploie `%h` ou `%r` ; il refuse ces caractères
+  sur sa ligne de commande, pas dans le fichier. Un export de sessions piégé ne
+  peut donc rien faire exécuter à un prochain `ssh` ou `git`.
+
+Supprimer un hôte ou un dossier est refusé si son bloc porte un `Include` : le
+message nomme la ligne à déplacer, et rien n'est écrit.
 
 Les noms de dossiers sont normalisés de la même façon (segment portant un
 caractère de contrôle retiré, voir `crates/avash/src/folders.rs`).

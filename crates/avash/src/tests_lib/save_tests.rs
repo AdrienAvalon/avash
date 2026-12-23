@@ -102,15 +102,14 @@ fn le_bloc_rendu_est_relu_a_l_identique() {
 }
 
 #[test]
-fn le_port_par_defaut_n_est_pas_ecrit() {
-    // Écrire « Port 22 » partout alourdit le fichier pour rien.
+fn un_port_non_dit_n_est_pas_ecrit() {
+    // Écrire « Port 22 » partout alourdit le fichier pour rien ; saisi, il
+    // compte : un motif (`Host *`) peut en donner un autre.
     let mut h = host("simple");
+    h.port = None;
+    assert!(!render_host_block(&h).contains("Port"));
     h.port = Some(22);
-    assert!(
-        !render_host_block(&h).contains("Port"),
-        "{}",
-        render_host_block(&h)
-    );
+    assert!(render_host_block(&h).contains("    Port 22\n"));
 }
 
 #[test]

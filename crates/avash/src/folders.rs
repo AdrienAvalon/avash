@@ -434,6 +434,7 @@ pub fn delete_core(ssh: &Path, rdp: &Path, reg: &Path, path: &str) -> Result<Vec
     // resterait sinon dans `prod` alors que l'opération annonce le succès.
     signaler_les_hotes_inclus(&hotes_inclus_affectes(ssh, |f| is_under(f, &norm)))?;
     if let Some(content) = read_optional(ssh)? {
+        reglages_dossier::refuser_un_include(&content, &norm)?;
         let changements: Vec<(String, String)> = crate::parse_config_str(&content)
             .into_iter()
             .filter(|h| is_under(&h.folder, &norm))

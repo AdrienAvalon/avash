@@ -22,6 +22,22 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 - Dans l'écran des hôtes, « Injoignable » n'est plus coupé.
 - Le nom d'une session terminée se lit de nouveau sur la ligne active.
+- **`~/.ssh/config` garde tout ce que vous y avez écrit.** Modifier un hôte ne
+  perd plus ses clés supplémentaires, un `Port 22` explicite, l'ordre d'un
+  `ProxyCommand` et d'un `ProxyJump`, ni un second bloc du même nom. Le ranger
+  puis le supprimer n'emporte plus le commentaire de l'hôte suivant.
+- Supprimer un hôte ou un dossier ne fait plus disparaître les hôtes d'un
+  `Include` écrit dessous : Avash refuse et dit quelle ligne déplacer.
+- Un dossier se renomme entièrement ou pas du tout, et un ajout interrompu ne
+  peut plus laisser une ligne tronquée dans `~/.ssh/config`.
+- Les `Include` entre guillemets, à motif de répertoire ou écrits dans un
+  fichier inclus se lisent comme `ssh` les lit.
+
+### Sécurité
+
+- Une adresse, un compte ou un rebond qu'un shell exécuterait (`x$(…)`) est
+  refusé, à la saisie comme à l'import : `ssh` les passe au shell quand un
+  `ProxyCommand` emploie `%h` ou `%r`.
 
 ## [0.25.0] - 2026-12-23
 

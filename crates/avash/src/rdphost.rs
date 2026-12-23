@@ -237,7 +237,9 @@ pub fn upsert_host_in(path: &Path, host: RdpHost) -> Result<Vec<RdpHost>> {
     // liste BRUTE (entrées invalides comprises), sans quoi la réécriture
     // effacerait un bureau déjà présent et invalide (édition à la main, par
     // exemple) ; et le contrôle d'unicité d'`id` doit porter sur la liste brute.
+    use crate::Verrou as _;
     host.validate()?;
+    let _une_seule = crate::annulation::OPERATION.verrou();
     let mut all = load_hosts_brut_from(path)?;
     match all.iter_mut().find(|h| h.id == host.id) {
         Some(slot) => *slot = host,

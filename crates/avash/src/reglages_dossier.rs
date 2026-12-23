@@ -144,7 +144,7 @@ fn commentaire(ligne: &str) -> bool {
 /// La ligne tient-elle au bloc qu'elle termine ? Un commentaire en retrait, ou
 /// une convention d'Avash (`#Folder:`), oui ; collé à la marge, il annonce la
 /// suite.
-fn utile(ligne: &str) -> bool {
+pub(crate) fn utile(ligne: &str) -> bool {
     !vide(ligne)
         && (!commentaire(ligne)
             || ligne.starts_with([' ', '\t'])
@@ -476,6 +476,22 @@ pub(crate) fn renommer(reglages: &mut Vec<Reglages>, de: &str, vers: &str, hotes
     *reglages = restent;
 }
 
+/// Refuse de supprimer un dossier dont le bloc de réglages porte un `Include`
+/// ajouté à la main (voir `include_emporte`).
+pub(crate) fn refuser_un_include(content: &str, dossier: &str) -> Result<()> {
+    for r in extraire(content).1 {
+        let include = r
+            .autres
+            .iter()
+            .find(|l| decouper_directive(l).0.eq_ignore_ascii_case("include"));
+        if let (true, Some(l)) = (is_under(&r.dossier, dossier), include) {
+            let bloc = format!("# {MARQUEUR} {}", r.dossier);
+            return Err(crate::include_emporte(&bloc, l));
+        }
+    }
+    Ok(())
+}
+
 /// Un dossier supprimé emporte ses réglages et ceux de ses sous-dossiers, sauf
 /// là où un hôte demeure.
 pub(crate) fn oublier(reglages: &mut Vec<Reglages>, dossier: &str, hotes: &[SshHost]) {
@@ -509,7 +525,9 @@ fn modifier_at(path: &Path, modifier: impl FnOnce(&mut Vec<Reglages>, &[SshHost]
 /// # Errors
 /// Si le fichier est illisible ou inscriptible.
 pub fn oublier_at(path: &Path, dossier: &str) -> Result<()> {
-    modifier_at(path, |r, hotes| oublier(r, &normalize(dossier), hotes))
+    let dossier = normalize(dossier);
+    refuser_un_include(&lire(path)?, &dossier)?;
+    modifier_at(path, |r, hotes| oublier(r, &dossier, hotes))
 }
 
 /// Règle un dossier. Une valeur vide n'est pas définie ; toutes vides, le bloc

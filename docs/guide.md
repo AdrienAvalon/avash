@@ -11,7 +11,7 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
   signalée par une note sous la liste des hôtes : les blocs `Match`, dont
   Avash n'applique pas les directives, et un `Include` écrit sous un bloc
   `Host`, que `ssh` n'applique qu'à l'hôte de ce bloc (placez-le en tête du
-  fichier).
+  fichier). Tant qu'il y est, Avash refuse de supprimer cet hôte.
 - **Lisible.** En tête, le chemin va de votre ordinateur au serveur, rebond par
   rebond, avec le verdict de chaque clé. En bas, une ligne dit ce que la connexion a
   réellement négocié : clé d'hôte déjà connue ou apprise à l'instant, empreinte,

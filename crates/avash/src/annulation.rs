@@ -11,8 +11,10 @@ use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
 /// Une opération à la fois : deux copies entrelacées se déferaient l'une
-/// l'autre.
-static OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// l'autre, et deux lectures suivies de deux écritures perdraient la première.
+/// Pris par [`avec_copie`], et par `append_host`, `update_host` et
+/// `rdphost::upsert_host_in`, qui ne s'appellent donc pas sous elle.
+pub(crate) static OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Le contenu d'un fichier, `None` s'il n'existe pas.
 type Contenu = Option<Vec<u8>>;
