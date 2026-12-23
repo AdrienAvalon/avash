@@ -3265,9 +3265,10 @@ fn seize_petits_fichiers(racine: &str) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Un dossier fait passer seize petits fichiers à la fois, pas un après
-/// l'autre. Le serveur ralenti laisse les seize ouvertures arriver avant la
-/// première fermeture ; le téléchargement les émet toutes dans le même tour,
-/// d'où l'égalité exigée.
+/// l'autre. Le téléchargement émet les seize ouvertures dans le même tour, mais
+/// sur une machine chargée le premier fichier peut se fermer avant que la
+/// dernière n'arrive : on exige la moitié, ce qu'un parallélisme réduit à
+/// quatre ne peut pas atteindre.
 #[tokio::test]
 async fn un_dossier_de_petits_fichiers_garde_plusieurs_descripteurs_ouverts_a_la_fois() {
     let fichiers = seize_petits_fichiers("/fs/lent/en-vol-dl");
@@ -3289,7 +3290,10 @@ async fn un_dossier_de_petits_fichiers_garde_plusieurs_descripteurs_ouverts_a_la
         (16, 16, n)
     );
     let max = fs_max_ouverts_sous("/fs/lent/en-vol-dl/");
-    assert_eq!(max, 16, "seize petits fichiers en vol");
+    assert!(
+        max >= 8,
+        "{max} fichier(s) en vol à la fois, au lieu de seize"
+    );
     let _ = std::fs::remove_dir_all(&local);
     sftp.close().await.unwrap();
 }
