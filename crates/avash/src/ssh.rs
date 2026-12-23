@@ -367,6 +367,30 @@ pub struct ClientAuth {
     /// laisserait le mot de passe dans le tas, donc dans un vidage mémoire ou
     /// sur le swap.
     pub password: Option<zeroize::Zeroizing<String>>,
+    pub regles: ReglesSsh,
+}
+
+/// Ce que `~/.ssh/config` dit de la vérification et des clés d'un hôte, au-delà
+/// de sa fiche (voir [`crate::regles_dans`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReglesSsh {
+    /// `HostKeyAlias` : le nom sous lequel `known_hosts` porte la clé.
+    pub nom_de_cle: Option<String>,
+    /// `StrictHostKeyChecking yes` : une clé inconnue se refuse, au lieu d'être
+    /// apprise.
+    pub cle_connue_exigee: bool,
+    /// `IdentitiesOnly yes` : l'agent ne présente que la clé déclarée.
+    pub identites_seules: bool,
+}
+
+impl ReglesSsh {
+    /// Le nom et le port que cherche `known_hosts` pour `hote:port`. Un
+    /// `HostKeyAlias` s'y écrit seul, sans port, comme chez OpenSSH.
+    fn sous(&self, hote: &str, port: u16) -> (String, u16) {
+        self.nom_de_cle
+            .clone()
+            .map_or_else(|| (hote.to_owned(), port), |alias| (alias, 22))
+    }
 }
 
 /// Raison d'un refus de clé d'hôte, partagée entre le handler et l'appelant.
@@ -516,6 +540,8 @@ impl ForwardCounters {
         let arret = tokio::sync::Notify::new();
         let muet = std::sync::atomic::AtomicBool::new(false);
         let retenus = AtomicUsize::new(0);
+        let canal_fini = tokio::sync::Notify::new();
+        let en_ecriture = std::sync::atomic::AtomicBool::new(false);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
 
         let vers_canal = async {
@@ -524,10 +550,12 @@ impl ForwardCounters {
                 match local_r.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        en_ecriture.store(true, Ordering::Relaxed);
                         if canal_w.write_all(&buf[..n]).await.is_err() {
                             arret.notify_one();
                             return;
                         }
+                        en_ecriture.store(false, Ordering::Relaxed);
                         vers_canal_compte.fetch_add(n as u64, Ordering::Relaxed);
                     }
                 }
@@ -554,7 +582,22 @@ impl ForwardCounters {
                     }
                 }
             }
+            canal_fini.notify_one();
             // `tx` tombe ici : l'écrivain local videra la file puis fermera.
+        };
+        // Un client qui se tait après la fin du canal ne gêne personne ; une
+        // écriture qui n'avance plus, si.
+        let ecriture_figee = async {
+            canal_fini.notified().await;
+            loop {
+                let avant = vers_canal_compte.load(Ordering::Relaxed);
+                tokio::time::sleep(DELAI_CANAL_MUET).await;
+                if en_ecriture.load(Ordering::Relaxed)
+                    && vers_canal_compte.load(Ordering::Relaxed) == avant
+                {
+                    return;
+                }
+            }
         };
         let vers_local = async {
             while let Some(octets) = rx.recv().await {
@@ -570,6 +613,7 @@ impl ForwardCounters {
         tokio::select! {
             _ = async { tokio::join!(vers_canal, lecture_canal, vers_local) } => {}
             () = arret.notified() => {}
+            () = ecriture_figee => {}
         }
         self.active.fetch_sub(1, Ordering::Relaxed);
         if muet.load(Ordering::Relaxed) {
@@ -579,6 +623,16 @@ impl ForwardCounters {
         }
     }
 }
+
+/// Une fois que rien ne vient plus du canal, ce qu'on laisse à une écriture vers
+/// lui pour aboutir. russh ne dit pas si l'autre côté a fini d'envoyer ou a tout
+/// fermé : dans le second cas, l'écriture attend une fenêtre qui ne se rouvrira
+/// pas.
+const DELAI_CANAL_MUET: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(30)
+};
 
 /// Message d'une connexion de tunnel coupée faute de lecteur local.
 pub const MESSAGE_CLIENT_MUET: &str = "Une connexion du tunnel a été coupée : son client local ne \
@@ -873,8 +927,11 @@ impl Coupure {
 
 /// Handler d'auth + vérification `known_hosts`.
 struct AvashAuth {
+    /// Le nom et le port sous lesquels la clé se cherche (voir
+    /// [`ReglesSsh::sous`]).
     host: String,
     port: u16,
+    cle_connue_exigee: bool,
     verdict: HostKeyVerdict,
     /// Rempli au fil de la poignée de main, relu par [`AvashSession::securite`].
     securite: SecuritePartagee,
@@ -1054,6 +1111,18 @@ impl russh::client::Handler for AvashAuth {
                     autorite.unwrap_or_default(),
                     self.host,
                     self.port
+                ));
+                Err(russh::Error::UnknownKey)
+            }
+
+            VerdictCle::PremierContact if self.cle_connue_exigee => {
+                *self.verdict.verrou() = Some(format!(
+                    "Aucune clé n'est connue pour {}:{}, et `StrictHostKeyChecking yes` \
+                     demande de refuser dans ce cas. Ajoutez-la à ~/.ssh/known_hosts \
+                     après l'avoir vérifiée. Empreinte présentée :\n{}",
+                    self.host,
+                    self.port,
+                    server_public_key.fingerprint(russh::keys::HashAlg::Sha256)
                 ));
                 Err(russh::Error::UnknownKey)
             }
@@ -1259,6 +1328,28 @@ async fn relayer_vers_le_poste(
     }
 }
 
+/// L'échec d'un rebond, nommé.
+///
+/// Un mot de passe manquant ou refusé y perd son marqueur : l'interface
+/// demanderait celui de la cible, et l'enverrait à la cible. Le rebond prend le
+/// sien dans le trousseau, où une session ouverte sur lui l'a mémorisé.
+fn erreur_de_rebond(rebond: &Hop, e: anyhow::Error) -> anyhow::Error {
+    let texte = format!("{e:#}");
+    let ou = format!("{}@{}:{}", rebond.auth.user, rebond.addr, rebond.port);
+    if texte.contains(PASSWORD_REQUIRED) || texte.contains(PASSWORD_REFUSED) {
+        return anyhow!(
+            "Le rebond {ou} demande un mot de passe{}. Ouvrez d'abord une session sur ce \
+             rebond en mémorisant son mot de passe, puis réessayez.",
+            if rebond.auth.password.is_some() {
+                ", et refuse celui qui est mémorisé"
+            } else {
+                ", et aucun n'est mémorisé"
+            }
+        );
+    }
+    e.context(format!("Rebond {}:{}", rebond.addr, rebond.port))
+}
+
 /// Un rebond (bastion) d'une chaîne `ProxyJump`.
 #[derive(Clone)]
 pub struct Hop {
@@ -1272,6 +1363,7 @@ pub struct AvashSession {
     /// L'hôte et le port joints, tels que `known_hosts` les nomme.
     hote: String,
     port: u16,
+    regles: ReglesSsh,
     securite: SecuritePartagee,
     forwards: RemoteForwards,
     /// Partagé avec le Handler : levé le temps d'un `run_avec_agent`.
@@ -1307,11 +1399,47 @@ where
         .is_ok_and(|ids| !ids.is_empty())
 }
 
+/// La clé publique d'une clé déclarée, même chiffrée : le fichier `.pub` à côté,
+/// sinon l'en-tête du format OpenSSH, qui la porte en clair.
+fn cle_publique_de(chemin: &Path) -> Option<russh::keys::PublicKey> {
+    let mut pub_ = chemin.as_os_str().to_owned();
+    pub_.push(".pub");
+    russh::keys::load_public_key(PathBuf::from(pub_))
+        .ok()
+        .or_else(|| {
+            russh::keys::PrivateKey::read_openssh_file(chemin)
+                .ok()
+                .map(|k| k.public_key().clone())
+        })
+}
+
+/// Les clés de l'agent dans l'ordre où les présenter : celle que l'hôte déclare
+/// d'abord, et elle seule sous `IdentitiesOnly`.
+///
+/// Un serveur coupe après quelques refus (`MaxAuthTries`, 6 chez OpenSSH) : dans
+/// un agent bien garni, la bonne clé n'aurait jamais son tour, ni le mot de passe
+/// après elle. Sans clé déclarée lisible, toutes se présentent.
+fn ordonner_identites(
+    cles: impl Iterator<Item = russh::keys::PublicKey>,
+    designee: Option<&russh::keys::PublicKey>,
+    seules: bool,
+) -> Vec<russh::keys::PublicKey> {
+    let mut cles: Vec<_> = cles.collect();
+    if let Some(d) = designee {
+        let est_elle = |k: &russh::keys::PublicKey| k.key_data() == d.key_data();
+        if seules {
+            cles.retain(est_elle);
+        }
+        cles.sort_by_key(|k| !est_elle(k));
+    }
+    cles
+}
+
 /// Présente chaque identité de l'agent à la session, jusqu'à ce que l'une soit
 /// acceptée. L'agent signe le défi : la clé privée ne quitte jamais l'agent.
 async fn agent_authentifie<S>(
     session: &mut russh::client::Handle<AvashAuth>,
-    user: &str,
+    auth: &ClientAuth,
     agent: &mut russh::keys::agent::client::AgentClient<S>,
 ) -> bool
 where
@@ -1322,15 +1450,17 @@ where
     let Ok(identities) = agent.request_identities().await else {
         return false;
     };
-    for id in identities {
-        // On ne gère que les clés publiques ; les certificats plus tard.
-        let russh::keys::agent::AgentIdentity::PublicKey { key, .. } = id else {
-            continue;
-        };
+    // On ne gère que les clés publiques ; les certificats plus tard.
+    let cles = identities.into_iter().filter_map(|id| match id {
+        russh::keys::agent::AgentIdentity::PublicKey { key, .. } => Some(key),
+        russh::keys::agent::AgentIdentity::Certificate { .. } => None,
+    });
+    let designee = auth.key_path.as_deref().and_then(cle_publique_de);
+    for key in ordonner_identites(cles, designee.as_ref(), auth.regles.identites_seules) {
         let hash = matches!(key.algorithm(), russh::keys::Algorithm::Rsa { .. })
             .then_some(russh::keys::HashAlg::Sha256);
         if let Ok(res) = session
-            .authenticate_publickey_with(user, key, hash, agent)
+            .authenticate_publickey_with(&auth.user, key, hash, agent)
             .await
         {
             if res.success() {
@@ -1644,6 +1774,7 @@ impl AvashSession {
     fn handler(
         host: &str,
         port: u16,
+        cle_connue_exigee: bool,
     ) -> (
         AvashAuth,
         HostKeyVerdict,
@@ -1662,6 +1793,7 @@ impl AvashSession {
         let handler = AvashAuth {
             host: host.to_string(),
             port,
+            cle_connue_exigee,
             verdict: verdict.clone(),
             securite: securite.clone(),
             forwards: forwards.clone(),
@@ -1692,7 +1824,8 @@ impl AvashSession {
     pub fn securite(&self) -> SecuriteSession {
         let mut etat = self.securite.verrou().clone();
         if etat.cle_hote == Some(EtatCleHote::PremierContact) {
-            cle_montree(&self.hote, self.port, &etat.empreinte_cle_hote);
+            let (nom, port) = self.regles.sous(&self.hote, self.port);
+            cle_montree(&nom, port, &etat.empreinte_cle_hote);
         }
         etat.rebonds_premier_contact = self
             .jumps
@@ -1754,9 +1887,10 @@ impl AvashSession {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
+        let (nom_de_cle, port_de_cle) = auth.regles.sous(host, port);
         let (handler, verdict, securite, forwards, agent_redirige, relais_agent, coupure) =
-            Self::handler(host, port);
-        let config = Self::config(&types_de_cle_connus(host, port));
+            Self::handler(&nom_de_cle, port_de_cle, auth.regles.cle_connue_exigee);
+        let config = Self::config(&types_de_cle_connus(&nom_de_cle, port_de_cle));
         let poignee = russh::client::connect_stream(config, flux, handler);
         let mut session = match tokio::time::timeout_at(echeance, poignee).await {
             Ok(Ok(s)) => s,
@@ -1786,6 +1920,7 @@ impl AvashSession {
             session,
             hote: host.to_owned(),
             port,
+            regles: auth.regles.clone(),
             securite,
             forwards,
             agent_redirige,
@@ -1824,12 +1959,12 @@ impl AvashSession {
         let mut chain: Vec<AvashSession> = Vec::new();
         let mut current = Self::connect_borne(&first.addr, first.port, &first.auth, delai)
             .await
-            .with_context(|| format!("Rebond {}:{}", first.addr, first.port))?;
+            .map_err(|e| erreur_de_rebond(first, e))?;
         for hop in rest {
             let next = current
                 .connect_hop(&hop.addr, hop.port, &hop.auth, delai)
                 .await
-                .with_context(|| format!("Rebond {}:{}", hop.addr, hop.port))?;
+                .map_err(|e| erreur_de_rebond(hop, e))?;
             chain.push(current);
             current = next;
         }
@@ -1918,7 +2053,7 @@ impl AvashSession {
         // (ssh-agent, gpg-agent, Pageant/pipe sous Windows via connect_env).
         // Une clé déverrouillée une fois, ou sur jeton matériel, évite de
         // saisir quoi que ce soit.
-        if Self::authenticate_agent(session, &auth.user).await? {
+        if Self::authenticate_agent(session, auth).await? {
             return Ok(MethodeAuth::Agent);
         }
         // Ce que le serveur accepte encore, tel qu'il le dit lui-même : le
@@ -2142,7 +2277,7 @@ impl AvashSession {
     /// l'agent a été acceptée. Une absence d'agent n'est pas une erreur.
     async fn authenticate_agent(
         session: &mut russh::client::Handle<AvashAuth>,
-        user: &str,
+        auth: &ClientAuth,
     ) -> Result<bool> {
         use russh::keys::agent::client::AgentClient;
         #[cfg(unix)]
@@ -2150,19 +2285,19 @@ impl AvashSession {
             let Ok(mut agent) = AgentClient::connect_env().await else {
                 return Ok(false);
             };
-            Ok(agent_authentifie(session, user, &mut agent).await)
+            Ok(agent_authentifie(session, auth, &mut agent).await)
         }
         #[cfg(windows)]
         {
             if let Ok(mut agent) = AgentClient::connect_named_pipe(OPENSSH_AGENT_PIPE).await {
-                if agent_authentifie(session, user, &mut agent).await {
+                if agent_authentifie(session, auth, &mut agent).await {
                     return Ok(true);
                 }
             }
             let Ok(mut agent) = AgentClient::connect_pageant().await else {
                 return Ok(false);
             };
-            Ok(agent_authentifie(session, user, &mut agent).await)
+            Ok(agent_authentifie(session, auth, &mut agent).await)
         }
     }
 
@@ -2863,6 +2998,7 @@ mod tests {
             user: "u".into(),
             key_path: None,
             password: Some(zeroize::Zeroizing::new("s3cr3t".into())),
+            regles: super::ReglesSsh::default(),
         };
         assert_eq!(champ(&a).map(|s| s.as_str()), Some("s3cr3t"));
     }
@@ -3574,6 +3710,7 @@ mod tests_delai {
             user: "u".into(),
             key_path: None,
             password: None,
+            regles: super::ReglesSsh::default(),
         };
         let debut = Instant::now();
         let issue =
@@ -3606,6 +3743,7 @@ mod tests_delai {
             user: "testuser".into(),
             key_path: Some(temp_key_path()),
             password: None,
+            regles: super::ReglesSsh::default(),
         };
         let hop = super::Hop {
             addr: "127.0.0.1".into(),
@@ -3998,6 +4136,63 @@ mod tests_retenue_tunnel {
         drop(source);
         let recus = lecteur.await.unwrap();
         (fin, compteurs.bytes_down.load(Ordering::Relaxed), recus)
+    }
+
+    /// Un canal fermé en face : rien n'en vient plus, et l'écriture, une fois la
+    /// fenêtre épuisée, n'aboutit jamais.
+    struct CanalFerme {
+        fenetre: usize,
+    }
+
+    impl tokio::io::AsyncRead for CanalFerme {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl tokio::io::AsyncWrite for CanalFerme {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let n = buf.len().min(self.fenetre);
+            if n == 0 {
+                return Poll::Pending;
+            }
+            self.fenetre -= n;
+            Poll::Ready(Ok(n))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// La destination meurt pendant un envoi : la connexion locale est coupée
+    /// au lieu de rester bloquée et de garder sa place dans le tunnel.
+    #[tokio::test]
+    async fn un_envoi_vers_un_canal_ferme_ne_bloque_pas_le_client() {
+        let (mut local, mut client) = tokio::io::duplex(TAMPON_LOCAL);
+        let envoi =
+            tokio::spawn(async move { client.write_all(&vec![7u8; 1024 * 1024]).await.is_err() });
+        let compteurs = ForwardCounters::default();
+        let mut canal = CanalFerme { fenetre: 100_000 };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            compteurs.relay(&mut local, &mut canal, true),
+        )
+        .await
+        .expect("le relais ne finit pas");
+        drop(local);
+        assert!(envoi.await.unwrap(), "l'écriture du client doit échouer");
+        assert_eq!(compteurs.active.load(Ordering::Relaxed), 0);
     }
 
     /// Exactement la retenue permise en attente : la connexion n'est pas
@@ -4606,6 +4801,7 @@ mod tests_conversation_pam {
             user: compte.into(),
             key_path: None,
             password: Some(zeroize::Zeroizing::new(REPONSE_ATTENDUE.to_owned())),
+            regles: super::ReglesSsh::default(),
         };
         let issue = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
         let reponses = serveur.observe.reponses.lock().unwrap().clone();
@@ -4725,6 +4921,7 @@ mod tests_redirection_distante {
             user: COMPTE_A_CLE.into(),
             key_path: Some(crate::testutil::serveur_ssh::temp_key_path()),
             password: None,
+            regles: super::ReglesSsh::default(),
         };
         AvashSession::connect("127.0.0.1", serveur.port, &auth)
             .await
@@ -4859,7 +5056,54 @@ mod tests_agent_du_poste {
             user: compte.into(),
             key_path: None,
             password: None,
+            regles: super::ReglesSsh::default(),
         }
+    }
+
+    /// La clé que l'hôte déclare passe devant toutes celles de l'agent, et reste
+    /// seule sous `IdentitiesOnly`, même chiffrée et sans fichier `.pub`.
+    #[test]
+    fn la_cle_declaree_se_presente_en_premier() {
+        use super::{cle_publique_de, ordonner_identites};
+        let cles: Vec<_> = (0..8)
+            .map(|_| {
+                russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                    .unwrap()
+            })
+            .collect();
+        let publiques: Vec<_> = cles.iter().map(|k| k.public_key().clone()).collect();
+        let garde = crate::testutil::temp_home();
+        let chemin = garde.dir().join("id_chiffree");
+        let chiffree = cles[6].encrypt(&mut rand::rng(), "phrase").unwrap();
+        std::fs::write(
+            &chemin,
+            chiffree
+                .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+                .unwrap(),
+        )
+        .unwrap();
+        let designee = cle_publique_de(&chemin).expect("l'en-tête porte la clé publique");
+        let ordre = |d, seules| ordonner_identites(publiques.iter().cloned(), d, seules);
+        let tout = ordre(Some(&designee), false);
+        assert_eq!(tout[0].key_data(), publiques[6].key_data());
+        assert_eq!(tout.len(), 8);
+        assert_eq!(tout[1..7], publiques[..6], "les autres gardent leur ordre");
+        assert_eq!(ordre(Some(&designee), true).len(), 1);
+        // Rien de déclaré, ou illisible : toutes, dans l'ordre de l'agent.
+        assert_eq!(ordre(None, true), publiques);
+        assert!(cle_publique_de(&garde.dir().join("absente")).is_none());
+        // Le `.pub` d'à côté suffit (clé sur jeton, privée absente).
+        std::fs::write(
+            garde.dir().join("jeton.pub"),
+            publiques[2].to_openssh().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cle_publique_de(&garde.dir().join("jeton"))
+                .unwrap()
+                .key_data(),
+            publiques[2].key_data()
+        );
     }
 
     /// La question « l'agent porte-t-il une identité ? » suit ce que l'agent
@@ -4949,6 +5193,7 @@ mod tests_agent_du_poste {
             user: COMPTE_A_CLE.into(),
             key_path: Some(crate::testutil::serveur_ssh::temp_key_path()),
             password: None,
+            regles: super::ReglesSsh::default(),
         };
         let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
             .await

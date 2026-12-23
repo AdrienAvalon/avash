@@ -138,6 +138,8 @@ pub struct Target {
     pub label: String,
     /// Chaîne de rebonds (`ProxyJump`), résolue depuis la config. Vide = direct.
     pub jumps: Vec<avash::ssh::Hop>,
+    /// `HostKeyAlias`, `StrictHostKeyChecking`, `IdentitiesOnly` de l'hôte.
+    pub regles: avash::ssh::ReglesSsh,
 }
 
 /// `Debug` écrit à la main : un `derive` afficherait le mot de passe en clair
@@ -152,6 +154,7 @@ impl std::fmt::Debug for Target {
             .field("password", &self.password.as_ref().map(|_| "<masqué>"))
             .field("label", &self.label)
             .field("jumps", &self.jumps.len())
+            .field("regles", &self.regles)
             .finish()
     }
 }
@@ -190,7 +193,13 @@ impl Target {
                 Err(e) => (None, Some(format!("{e:#}"))),
             };
         let key_path = host.identity_file.as_deref().map(avash::developper_tilde);
-        let jumps = avash::rebonds_dans(&conf, host.proxy_jump.as_deref(), key_path.as_ref())?;
+        let mut jumps = avash::rebonds_dans(&conf, host.proxy_jump.as_deref(), key_path.as_ref())?;
+        // Un rebond à mot de passe prend le sien, mémorisé en ouvrant une session
+        // sur lui. Une panne du trousseau est déjà dite pour la cible.
+        for r in &mut jumps {
+            let compte = avash::secrets::account_id(&r.auth.user, &r.addr, r.port);
+            r.auth.password = avash::secrets::charger(&compte).ok().flatten();
+        }
         let t = Self {
             port,
             user,
@@ -199,6 +208,7 @@ impl Target {
             label: host.alias.clone(),
             addr,
             jumps,
+            regles: avash::regles_dans(&conf, &host.alias),
         };
         Ok((t, panne))
     }
@@ -253,6 +263,7 @@ impl Target {
             key_path,
             password,
             jumps: Vec::new(),
+            regles: avash::ssh::ReglesSsh::default(),
         })
     }
 
@@ -271,6 +282,7 @@ impl Target {
             user: self.user.clone(),
             key_path: self.key_path.clone(),
             password: self.password.clone(),
+            regles: self.regles.clone(),
         }
     }
 }

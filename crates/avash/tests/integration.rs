@@ -64,6 +64,7 @@ fn test_auth() -> avash::ssh::ClientAuth {
         user: "testuser".into(),
         key_path: Some(temp_key_path()),
         password: None,
+        regles: avash::ssh::ReglesSsh::default(),
     }
 }
 
@@ -535,6 +536,7 @@ async fn une_cle_apprise_par_une_tentative_ratee_reste_un_premier_contact() {
         user: "refuse".into(),
         key_path: None,
         password: Some(zeroize::Zeroizing::new("mot-de-passe-faux".to_owned())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     assert!(
         avash::ssh::AvashSession::connect("127.0.0.1", port, &mauvais)
@@ -713,6 +715,67 @@ async fn fermer_pendant_un_collage_bloque_termine_le_terminal() {
     tokio::time::timeout(std::time::Duration::from_secs(5), fin)
         .await
         .expect("la fermeture n'a pas atteint le terminal bloqué");
+}
+
+/// `HostKeyAlias` : la clé se cherche sous ce nom, sans port. Une autre clé
+/// épinglée là se refuse, au lieu d'être prise pour un premier contact.
+#[tokio::test]
+async fn une_cle_epinglee_sous_un_hostkeyalias_est_celle_qui_compte() {
+    let port = spawn_test_sshd().await;
+    std::sync::LazyLock::force(&HOME_POSE);
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    let autre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    for (nom, cle) in [
+        ("alias-connu.invalid", CLE_HOTE.public_key()),
+        ("alias-autre.invalid", autre.public_key()),
+    ] {
+        avash::testutil::memoriser_cle_hote(nom, 22, cle, &known_hosts).unwrap();
+    }
+    let sous = |nom: &str| {
+        let mut auth = test_auth();
+        auth.regles.nom_de_cle = Some(nom.into());
+        auth
+    };
+    let session =
+        avash::ssh::AvashSession::connect("127.0.0.1", port, &sous("alias-connu.invalid"))
+            .await
+            .expect("la clé de l'alias est la bonne");
+    assert_eq!(
+        session.securite().cle_hote,
+        Some(avash::ssh::EtatCleHote::Connue)
+    );
+    let e = avash::ssh::AvashSession::connect("127.0.0.1", port, &sous("alias-autre.invalid"))
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .expect("une autre clé est épinglée sous cet alias");
+    assert!(e.contains("[AVASH_HOST_KEY_CHANGED]"), "{e}");
+    assert!(e.contains("alias-autre.invalid:22"), "{e}");
+}
+
+/// `StrictHostKeyChecking yes` : un hôte inconnu se refuse, et rien ne
+/// s'apprend ; une clé connue passe.
+#[tokio::test]
+async fn un_hote_inconnu_se_refuse_sous_stricthostkeychecking() {
+    let port = spawn_test_sshd().await;
+    let mut auth = test_auth();
+    auth.regles.cle_connue_exigee = true;
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    let connues =
+        || russh::keys::known_hosts::known_host_keys_path("127.0.0.1", port, &known_hosts).unwrap();
+    let e = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .expect("premier contact refusé");
+    assert!(e.contains("StrictHostKeyChecking"), "{e}");
+    assert!(e.contains("SHA256:"), "{e}");
+    assert!(connues().is_empty(), "une clé a été apprise");
+    avash::testutil::memoriser_cle_hote("127.0.0.1", port, CLE_HOTE.public_key(), &known_hosts)
+        .unwrap();
+    avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
+        .await
+        .expect("une clé connue passe");
 }
 
 /// `known_hosts` ne porte que la clé ECDSA d'un serveur qui offre aussi une
@@ -1352,6 +1415,7 @@ async fn un_refus_par_pam_porte_le_marqueur_de_refus() {
         user: "pam-seul".into(),
         key_path: None,
         password: Some(avash::secrets::Zeroizing::new("mauvais".into())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let Err(e) = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await else {
         panic!("un mauvais mot de passe doit remonter")
@@ -1507,6 +1571,7 @@ async fn un_compte_de_domaine_arrive_intact_au_serveur() {
         user: "EXEMPLE\\alice".into(),
         key_path: None,
         password: Some(avash::secrets::Zeroizing::new("secret".into())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
@@ -1533,6 +1598,7 @@ async fn un_serveur_qui_n_accepte_que_pam_est_joignable() {
         user: "pam-seul".into(),
         key_path: None,
         password: Some(avash::secrets::Zeroizing::new("le-bon".into())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
@@ -1549,6 +1615,7 @@ async fn plusieurs_invites_masquees_sont_toutes_honorees() {
         user: "pam-double".into(),
         key_path: None,
         password: Some(avash::secrets::Zeroizing::new("le-bon".into())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     assert!(avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
@@ -1566,6 +1633,7 @@ async fn des_invites_masquees_en_nombre_ne_recoivent_pas_le_mot_de_passe() {
         user: "pam-multiple".into(),
         key_path: None,
         password: Some(avash::secrets::Zeroizing::new("le-bon".into())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let issue = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await;
     let Err(e) = issue else {
@@ -1585,6 +1653,7 @@ async fn une_invite_en_clair_n_est_pas_remplie_avec_le_mot_de_passe() {
         user: "pam-otp".into(),
         key_path: None,
         password: Some(avash::secrets::Zeroizing::new("le-bon".into())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let issue = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await;
     let Err(e) = issue else {
@@ -1629,6 +1698,7 @@ async fn une_cle_chiffree_ne_bloque_pas_le_repli_mot_de_passe() {
         user: "refuse".into(),
         key_path: Some(path.clone()),
         password: Some(avash::secrets::Zeroizing::new("le-bon".into())),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let mut session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
@@ -1643,6 +1713,7 @@ async fn une_cle_chiffree_ne_bloque_pas_le_repli_mot_de_passe() {
         user: "refuse".into(),
         key_path: Some(path.clone()),
         password: None,
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let err = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth_sans)
         .await
@@ -3007,6 +3078,7 @@ async fn run_avec_agent_signale_le_refus_de_redirection_d_agent() {
         user: "sans-agent".into(),
         key_path: Some(temp_key_path()),
         password: None,
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth_refuse)
         .await
@@ -4977,8 +5049,10 @@ async fn une_carte_d_envoi_qui_ne_vaut_plus_ne_fait_sauter_aucun_octet() {
     let (taille, reprise) = (contenu.len() as u64, 128 * 1024u64);
     let d = dossier_temp("carte-envoi-perimee");
     let sftp = sftp_de_test().await;
-    let cas: [Cas; 5] = [
+    let cas: [Cas; 6] = [
         ("valable", |_| {}, taille - reprise),
+        // La carte vaut, mais un autre fichier a pris la place chez le serveur.
+        ("remplace", |_| {}, taille),
         (
             "autre-date",
             |c| c["mtime"] = (c["mtime"].as_u64().unwrap() + 1).into(),
@@ -5004,8 +5078,13 @@ async fn une_carte_d_envoi_qui_ne_vaut_plus_ne_fait_sauter_aucun_octet() {
         let local = d.join(format!("{nom}.bin"));
         let distant = format!("/fs/carte-envoi-perimee/{nom}.bin");
         std::fs::write(&local, &contenu).unwrap();
-        // Chez le serveur, un fichier de même longueur et d'un autre contenu.
-        fs_poser(&distant, &ancien);
+        // Chez le serveur, un fichier de même longueur et d'un autre contenu,
+        // sauf quand la reprise vaut : il porte alors ce qui était parti.
+        let mut en_place = ancien.clone();
+        if nom == "valable" {
+            en_place[..reprise as usize].copy_from_slice(&contenu[..reprise as usize]);
+        }
+        fs_poser(&distant, &en_place);
         let mut carte = serde_json::json!({
             "taille": taille, "mtime": date_locale(&local),
             "faites": [[0, reprise]], "cible": distant,
@@ -5019,16 +5098,100 @@ async fn une_carte_d_envoi_qui_ne_vaut_plus_ne_fait_sauter_aucun_octet() {
             .unwrap();
         assert_eq!(n, taille, "{nom}");
         assert_eq!(fs_octets_ecrits(&distant), a_ecrire, "{nom}");
-        if a_ecrire == taille {
-            assert!(
-                fs_lire(&distant).unwrap() == contenu,
-                "{nom} : le distant garde des octets d'un autre contenu"
-            );
-        }
+        assert!(
+            fs_lire(&distant).unwrap() == contenu,
+            "{nom} : le distant garde des octets d'un autre contenu"
+        );
         assert!(!chemin.exists(), "{nom} : la carte reste après l'envoi");
     }
     let _ = std::fs::remove_dir_all(&d);
     sftp.close().await.unwrap();
+}
+
+/// Un envoi unitaire interrompu, puis un autre fichier déposé au même endroit :
+/// la reprise y grefferait notre fin. Elle est refusée, et ce fichier reste
+/// entier, qu'il soit plus long ou de la même longueur.
+#[tokio::test]
+async fn une_reprise_d_envoi_ne_se_greffe_pas_sur_un_autre_fichier() {
+    let contenu = motif(300 * 1024, 61);
+    let local = dossier_temp("greffe-envoi").join("a.bin");
+    std::fs::write(&local, &contenu).unwrap();
+    let sftp = sftp_de_test().await;
+    for (nom, longueur) in [("pareil", 300 * 1024), ("plus-long", 400 * 1024)] {
+        let distant = format!("/fs/greffe-envoi/{nom}.bin");
+        let autre = motif(longueur, 62);
+        fs_poser(&distant, &autre);
+        poser_carte_d_envoi(
+            &sftp,
+            &local,
+            &distant,
+            &serde_json::json!({
+                "taille": contenu.len(), "mtime": date_locale(&local),
+                "faites": [[0, 128 * 1024]], "cible": distant,
+            }),
+        );
+        let e = sftp
+            .upload_reprise(&local, &distant, true, None, |_, _| {})
+            .await
+            .expect_err("la reprise doit être refusée")
+            .to_string();
+        assert!(e.contains("a changé") && e.contains("reprise"), "{e}");
+        assert!(fs_lire(&distant).unwrap() == autre, "{nom} : touché");
+    }
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Un fichier apparu chez la cible pendant une copie unitaire n'est pas
+/// supprimé à la fin : la copie échoue et dit où sont les octets.
+#[tokio::test]
+async fn un_relais_ne_remplace_pas_un_fichier_apparu_pendant_la_copie() {
+    let source = sftp_de_test().await;
+    let cible = sftp_de_test().await;
+    fs_poser("/fs/relais-course/src.bin", &motif(200 * 1024, 63));
+    let e = source
+        .relayer_vers(
+            "/fs/relais-course/src.bin",
+            &cible,
+            "/fs/relais-course/dst.bin",
+            true,
+            None,
+            |_, _| fs_poser("/fs/relais-course/dst.bin", b"arrive entre-temps"),
+        )
+        .await
+        .expect_err("la copie doit échouer");
+    assert!(format!("{e:#}").contains("dst.bin.avash-part"), "{e:#}");
+    assert_eq!(
+        fs_lire("/fs/relais-course/dst.bin").as_deref(),
+        Some(&b"arrive entre-temps"[..])
+    );
+    assert!(fs_lire("/fs/relais-course/dst.bin.avash-part").is_some());
+    source.close().await.unwrap();
+    cible.close().await.unwrap();
+}
+
+/// Un rebond qui n'accepte qu'un mot de passe : l'erreur le nomme, sans le
+/// marqueur qui ferait demander celui de la cible, à qui il partirait.
+#[tokio::test]
+async fn un_rebond_sans_mot_de_passe_ne_fait_pas_demander_celui_de_la_cible() {
+    let port = spawn_test_sshd().await;
+    for password in [None, Some("mauvais".to_owned().into())] {
+        let mut auth = test_auth();
+        auth.user = "refuse".into();
+        auth.password = password;
+        let hop = avash::ssh::Hop {
+            addr: "127.0.0.1".into(),
+            port,
+            auth,
+        };
+        let e = avash::ssh::AvashSession::connect_via(&[hop], "127.0.0.1", port, &test_auth())
+            .await
+            .err()
+            .map(|e| format!("{e:#}"))
+            .expect("le rebond doit être refusé");
+        assert!(!e.contains("[AVASH_PASSWORD"), "{e}");
+        assert!(e.contains(&format!("refuse@127.0.0.1:{port}")), "{e}");
+    }
 }
 
 /// Une carte qui ne promet aucun octet (envoi annulé avant son premier bloc)

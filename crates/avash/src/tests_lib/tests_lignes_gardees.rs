@@ -328,3 +328,20 @@ fn deux_ecritures_a_la_fois_gardent_leurs_effets() {
     assert_eq!(restent.len(), 40);
     assert!(restent.iter().all(|h| h.alias.starts_with("neuf")));
 }
+
+/// Les trois directives qu'une connexion honore au-delà de la fiche : la première
+/// valeur l'emporte, motifs compris, et un bloc `Match` ne compte pas.
+#[test]
+fn les_regles_de_cle_suivent_la_configuration() {
+    let conf = "Host db\n    HostKeyAlias db-prod\n    IdentitiesOnly yes\n\nHost autre\n    StrictHostKeyChecking no\n\nMatch host db\n    HostKeyAlias non\n\nHost *\n    StrictHostKeyChecking yes\n    HostKeyAlias tous\n";
+    let db = regles_dans(conf, "db");
+    assert_eq!(db.nom_de_cle.as_deref(), Some("db-prod"));
+    assert!(db.cle_connue_exigee && db.identites_seules);
+    let autre = regles_dans(conf, "autre");
+    assert_eq!(autre.nom_de_cle.as_deref(), Some("tous"));
+    assert!(!autre.cle_connue_exigee && !autre.identites_seules);
+    assert_eq!(
+        regles_dans("Host db\n    StrictHostKeyChecking ask\n", "db"),
+        ssh::ReglesSsh::default()
+    );
+}

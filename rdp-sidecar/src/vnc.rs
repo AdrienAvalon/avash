@@ -183,6 +183,29 @@ impl Pointeur {
     }
 }
 
+/// Ce que les CopyRect d'une mise à jour ont déjà fait copier, en pixels. Seize
+/// octets en demandent un plein cadre, 65 535 fois par mise à jour.
+#[derive(Default)]
+struct Copies(usize);
+
+impl Copies {
+    /// Au plus seize fois l'aire de l'écran par mise à jour : aucun défilement
+    /// n'en approche.
+    const PAR_AIRE: usize = 16;
+
+    fn compter(&mut self, image: &DecodedImage, r: Rect) -> anyhow::Result<()> {
+        self.0 = self
+            .0
+            .saturating_add(usize::from(r.width) * usize::from(r.height));
+        let ecran = usize::from(image.width()) * usize::from(image.height());
+        anyhow::ensure!(
+            self.0 <= ecran.saturating_mul(Self::PAR_AIRE),
+            "le serveur demande un travail de copie démesuré"
+        );
+        Ok(())
+    }
+}
+
 /// Copie un rectangle de l'image vers un autre (codage CopyRect). Un
 /// rectangle qui déborde est ignoré : le serveur est une entrée non fiable, et
 /// une copie partielle vaudrait moins qu'aucune.
@@ -541,6 +564,7 @@ pub async fn executer(args: &Args) -> Result<()> {
     // explicite [22] le pousse au serveur (voir presse_papiers_vers_serveur).
     let mut memoire_clip: Option<String> = None;
     let mut dirty: Vec<InclusiveRectangle> = Vec::new();
+    let mut copies = Copies::default();
     let mut awaiting_ack = false;
     let mut en_pause = false;
     let mut last_send = Instant::now();
@@ -693,6 +717,7 @@ pub async fn executer(args: &Args) -> Result<()> {
                             image_recue = true;
                         }
                         VncEvent::Copy(dst, src) => {
+                            copies.compter(&image, dst)?;
                             if copier(&mut image, dst, src) {
                                 ajouter_rect(&mut dirty, &inclusif(dst));
                                 image_recue = true;
@@ -703,7 +728,10 @@ pub async fn executer(args: &Args) -> Result<()> {
                                 sink.send(Message::Binary(m.into())).await.context("envoi presse-papiers")?;
                             }
                         }
-                        VncEvent::UpdateDone => fin_de_maj = true,
+                        VncEvent::UpdateDone => {
+                            copies = Copies::default();
+                            fin_de_maj = true;
+                        }
                         VncEvent::Error(m) => anyhow::bail!("{m}"),
                         // Curseur et JPEG ne sont pas demandés ; cloche,
                         // format de pixel : sans effet.
@@ -943,6 +971,18 @@ mod tests_copie {
         // Hors du bloc, rien n'a bougé.
         assert_eq!(pixel(&i, 0, 0), 0);
         assert_eq!(pixel(&i, 3, 3), 15);
+    }
+
+    /// Une mise à jour copie seize écrans au plus ; la suivante repart de zéro.
+    #[test]
+    fn les_copyrect_d_une_mise_a_jour_sont_bornes() {
+        let i = image_4x4();
+        let mut c = super::Copies::default();
+        for _ in 0..16 {
+            c.compter(&i, r(0, 0, 4, 4)).unwrap();
+        }
+        assert!(c.compter(&i, r(0, 0, 1, 1)).is_err());
+        assert!(super::Copies::default().compter(&i, r(0, 0, 4, 4)).is_ok());
     }
 
     /// Le serveur est une entrée non fiable : un rectangle qui déborde est

@@ -842,11 +842,29 @@ pub fn resoudre_maillon_dans(content: &str, hote: &str) -> SshHost {
 /// prendrait une autre route. Ce repérage permet de refuser plutôt.
 #[must_use]
 pub fn mandataire_dans(content: &str, hote: &str) -> Option<&'static str> {
+    for (cle, valeur) in directives_de(content, hote) {
+        let directive = match cle.as_str() {
+            "proxyjump" => "ProxyJump",
+            "proxycommand" => "ProxyCommand",
+            _ => continue,
+        };
+        return (!valeur.eq_ignore_ascii_case("none")).then_some(directive);
+    }
+    None
+}
+
+/// Les directives qui s'appliquent à `hote`, dans l'ordre du fichier, mots-clés
+/// en minuscules, valeurs vides écartées. La première d'un mot-clé l'emporte. Les
+/// blocs `Match` n'y sont pas : Avash n'évalue pas leurs conditions.
+fn directives_de<'a>(
+    content: &'a str,
+    hote: &'a str,
+) -> impl Iterator<Item = (String, &'a str)> + 'a {
     let mut s_applique = true;
-    for brute in content.lines() {
+    content.lines().filter_map(move |brute| {
         let ligne = brute.trim();
         if ligne.is_empty() || ligne.starts_with('#') {
-            continue;
+            return None;
         }
         let (cle, valeur) = decouper_directive(ligne);
         let cle = cle.to_ascii_lowercase();
@@ -860,24 +878,40 @@ pub fn mandataire_dans(content: &str, hote: &str) -> Option<&'static str> {
                     Contexte::Match => false,
                 };
             }
-            "proxyjump" | "proxycommand" if s_applique => {
+            _ => {
                 let valeur = dequote(valeur);
-                if valeur.is_empty() {
-                    continue;
-                }
-                if valeur.eq_ignore_ascii_case("none") {
-                    return None;
-                }
-                return Some(if cle == "proxyjump" {
-                    "ProxyJump"
-                } else {
-                    "ProxyCommand"
-                });
+                return (s_applique && !valeur.is_empty()).then_some((cle, valeur));
+            }
+        }
+        None
+    })
+}
+
+/// Ce que la configuration dit de la vérification et des clés de `hote` :
+/// `HostKeyAlias`, `StrictHostKeyChecking` et `IdentitiesOnly`.
+#[must_use]
+pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
+    let (mut nom, mut stricte, mut seules) = (None, None, None);
+    for (cle, valeur) in directives_de(content, hote) {
+        let oui = || valeur.eq_ignore_ascii_case("yes") || valeur.eq_ignore_ascii_case("true");
+        match cle.as_str() {
+            "hostkeyalias" => {
+                nom.get_or_insert_with(|| valeur.to_owned());
+            }
+            "stricthostkeychecking" => {
+                stricte.get_or_insert_with(oui);
+            }
+            "identitiesonly" => {
+                seules.get_or_insert_with(oui);
             }
             _ => {}
         }
     }
-    None
+    ssh::ReglesSsh {
+        nom_de_cle: nom,
+        cle_connue_exigee: stricte.unwrap_or(false),
+        identites_seules: seules.unwrap_or(false),
+    }
 }
 
 /// Refus d'une cible qu'Avash ne saurait joindre par la route que `ssh`
@@ -955,6 +989,7 @@ pub fn rebonds_dans(
                     user: maillon.user.clone().unwrap_or(user),
                     key_path,
                     password: None,
+                    regles: regles_dans(content, &maillon.host),
                 },
             })
         })

@@ -8,7 +8,7 @@ use crate::connexion::{connect, erreur_de_session, NLA_INDISPONIBLE};
 use crate::entrees::{input_ops, lock_sync_event};
 use crate::fichiers::{self, Offre, Reception};
 use crate::presse_papiers::{ClipBackend, ClipReq, LocalClip};
-use crate::reactivation::{dessin_precoce, Differees};
+use crate::reactivation::{autre_canal, dessin_precoce, Differees};
 use crate::son::{Son, SonBackend};
 use crate::trames::{nouvelle_taille, TamponTrames, FIN_VOLONTAIRE, REPRISE, SECURITE_STANDARD};
 use crate::verrou::Verrou as _;
@@ -62,8 +62,10 @@ pub enum Suite {
     /// Rien n'a été dessiné : ce serveur n'a probablement que le canal
     /// graphique, qu'il faut lui offrir : donc se reconnecter.
     ReprendreAvecGraphique,
-    /// La session s'est terminée normalement.
+    /// La session s'est terminée normalement, côté serveur.
     Fini,
+    /// L'interface a fermé l'onglet : rien à en déduire sur le serveur.
+    FermeeParInterface,
     /// Le serveur nous renvoie ailleurs ; il faut tout refaire avec ce qu'il donne.
     Rediriger(Box<ironrdp::session::redirection::Redirection>),
 }
@@ -810,6 +812,12 @@ pub async fn executer(
                         // fichiers offerte est caduque. On l'oublie et on efface
                         // la pastille du front, sauf réception en cours (ses
                         // verrous sont gardés en grâce, sa progression reste).
+                        if let Some(r) = reception.as_mut().filter(|r| r.sans_verrou()) {
+                            // Rien ne tient l'ancienne liste chez le distant : la
+                            // suite viendrait des fichiers qu'on vient d'y copier.
+                            r.interrompre("le presse-papiers distant a changé pendant la réception");
+                            suivre_reception!();
+                        }
                         if presse_papiers_distant_a_change(&mut fichiers_distants, reception.is_some()) {
                             // Le parent oublie le lot, les accords en attente
                             // sont effacés.
@@ -966,7 +974,7 @@ pub async fn executer(
                                     let (action, trame) = avant(echeance, framed.read_pdu())
                                         .await?
                                         .map_err(|e| reactivation(e.into()))?;
-                                    if dessin_precoce(action, &trame) {
+                                    if dessin_precoce(action, &trame) || autre_canal(action, &trame, io_channel_id) {
                                         differees.garder(action, &trame).map_err(reactivation)?;
                                         continue;
                                     }
@@ -1026,7 +1034,8 @@ pub async fn executer(
             }
         }
     }
-    Ok(Suite::Fini)
+    // La boucle ne s'arrête d'elle-même que sur la fermeture de l'interface.
+    Ok(Suite::FermeeParInterface)
 }
 
 /// Une erreur de la séquence de réactivation, rendue sous `FermeeParLeServeur`
@@ -1088,7 +1097,8 @@ fn canal_pas_pret(e: &impl std::fmt::Display) -> bool {
 /// période de grâce pour que le téléchargement survive au changement de
 /// presse-papiers (cf. `lib.rs` « Do NOT clear sent_file_contents_requests
 /// here ») ; on ne touche ni la liste ni la pastille de progression tant
-/// qu'elle tourne.
+/// qu'elle tourne. Un serveur sans verrou n'offre pas cette grâce : l'appelant y
+/// interrompt d'abord la réception.
 ///
 /// Rend `true` quand la pastille du front doit être effacée (aucune réception
 /// en cours).

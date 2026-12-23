@@ -43,7 +43,17 @@ pub(crate) fn dessin_precoce(action: Action, trame: &[u8]) -> bool {
     matches!(ctx.pdu, ShareDataPdu::Update(_) | ShareDataPdu::Pointer(_))
 }
 
-/// Les trames de dessin mises de côté pendant une réactivation, dans l'ordre.
+/// Cette trame vient-elle d'un autre canal que celui des entrées-sorties (son,
+/// presse-papiers, lecteur partagé, canaux dynamiques) ? Un serveur n'a pas à
+/// les taire pendant une réactivation, et la séquence, qui lit un en-tête Share
+/// Control sans regarder le canal, fermerait la session dessus.
+pub(crate) fn autre_canal(action: Action, trame: &[u8], entrees_sorties: u16) -> bool {
+    action == Action::X224
+        && ironrdp::pdu::mcs::decode_send_data_indication(trame)
+            .is_ok_and(|ctx| ctx.channel_id != entrees_sorties)
+}
+
+/// Les trames mises de côté pendant une réactivation, dans l'ordre.
 #[derive(Default)]
 pub(crate) struct Differees {
     trames: Vec<(Action, Vec<u8>)>,
@@ -81,6 +91,23 @@ mod tests {
     const UPDATE: u8 = 2;
     const CONTROL: u8 = 20;
     const POINTER: u8 = 27;
+
+    /// Un son ou un morceau de presse-papiers pendant un redimensionnement attend
+    /// son tour ; ce que la séquence attend, sur son canal, lui revient.
+    #[test]
+    fn un_autre_canal_pendant_la_reactivation_attend_son_tour() {
+        let son = encode_vec(&X224(SendDataIndication {
+            initiator_id: 1002,
+            channel_id: 1005,
+            user_data: Cow::Owned(vec![4, 0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0]),
+        }))
+        .expect("indication MCS");
+        assert!(!dessin_precoce(Action::X224, &son));
+        assert!(autre_canal(Action::X224, &son, 1003));
+        let controle = trame_serveur(CONTROL, &[4, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(!autre_canal(Action::X224, &controle, 1003));
+        assert!(!autre_canal(Action::X224, &[3, 0, 0, 4], 1003));
+    }
 
     /// Une trame du serveur sur le canal d'entrées-sorties : en-têtes Share
     /// Control et Share Data écrits à la main (la bibliothèque sait décoder un

@@ -35,6 +35,7 @@ async fn main() -> ExitCode {
         user: user.clone(),
         key_path: None,
         password: Some(mdp.into()),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let hote = std::env::var("CONFORMITE_HOTE").unwrap_or_else(|_| "127.0.0.1".to_owned());
     let r = avash::ssh::AvashSession::connect(&hote, port, &auth).await;

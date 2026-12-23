@@ -1014,6 +1014,18 @@ impl Egfx {
         self.publier(id, &zones);
     }
 
+    /// Un morceau de surface, sa copie comptée au budget : un PDU de 28 octets en
+    /// demande autant qu'il veut, sans rien écrire. `None` une fois le budget
+    /// épuisé.
+    fn extraire_compte(&mut self, id: u16, zone: Zone) -> Option<(Zone, Vec<u8>)> {
+        if self.travail_epuise() {
+            return None;
+        }
+        let morceau = self.surfaces.get(&id)?.extraire(zone)?;
+        self.travail = self.travail.saturating_add(aire(morceau.0));
+        Some(morceau)
+    }
+
     /// Recopie d'une surface vers une autre (MS-RDPEGFX 2.2.2.5).
     fn surface_vers_surface(&mut self, c: &[u8]) {
         let src = u16::from_le_bytes([c[0], c[1]]);
@@ -1021,7 +1033,7 @@ impl Egfx {
         let Some(zone) = Zone::depuis_bords(&c[4..12]) else {
             return;
         };
-        let Some((zone, pixels)) = self.surfaces.get(&src).and_then(|s| s.extraire(zone)) else {
+        let Some((zone, pixels)) = self.extraire_compte(src, zone) else {
             return;
         };
         let n = usize::from(u16::from_le_bytes([c[12], c[13]]));
@@ -1057,7 +1069,7 @@ impl Egfx {
         let Some(zone) = Zone::depuis_bords(&c[12..20]) else {
             return;
         };
-        if let Some((z, pixels)) = self.surfaces.get(&id).and_then(|s| s.extraire(zone)) {
+        if let Some((z, pixels)) = self.extraire_compte(id, zone) {
             self.cache
                 .deposer(emplacement, z.largeur, z.hauteur, pixels);
         }
@@ -1068,9 +1080,16 @@ impl Egfx {
         let emplacement = u16::from_le_bytes([c[0], c[1]]);
         let id = u16::from_le_bytes([c[2], c[3]]);
         let n = usize::from(u16::from_le_bytes([c[4], c[5]]));
+        if self.travail_epuise() {
+            return;
+        }
         let Some((largeur, hauteur, pixels)) = self.cache.lire(emplacement).cloned() else {
             return;
         };
+        // La copie de l'emplacement compte, même sans destination.
+        self.travail = self
+            .travail
+            .saturating_add(usize::from(largeur) * usize::from(hauteur));
         let budget = self.budget_de_travail();
         let Some(surface) = self.surfaces.get_mut(&id) else {
             return;
@@ -2142,6 +2161,41 @@ mod tests {
         );
         drop(remplacant);
         assert!(ecouteur.create(8).is_some());
+    }
+
+    /// Des dépôts au cache et des recopies sans destination ne dessinent rien,
+    /// mais copient : ils épuisent le budget comme un dessin.
+    #[test]
+    fn les_copies_sans_dessin_sont_bornees_en_travail() {
+        let (mut e, _, _) = super::Egfx::nouveau();
+        let mut creer = vec![1, 0];
+        creer.extend_from_slice(&1024u16.to_le_bytes());
+        creer.extend_from_slice(&1024u16.to_le_bytes());
+        creer.push(0x20);
+        e.traiter(&pdu(super::CMD_CREATE_SURFACE, &creer));
+        let bords: Vec<u8> = [0u16, 0, 1024, 1024]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut depot = vec![1, 0]; // surface
+        depot.extend_from_slice(&[0; 8]); // clé du cache
+        depot.extend_from_slice(&1u16.to_le_bytes()); // emplacement
+        depot.extend_from_slice(&bords);
+        let mut recopie = vec![1, 0, 1, 0]; // source, destination
+        recopie.extend_from_slice(&bords);
+        recopie.extend_from_slice(&0u16.to_le_bytes()); // aucune destination
+        let budget = e.budget_de_travail();
+        for (nom, commande, corps) in [
+            ("dépôt", super::CMD_SURFACE_TO_CACHE, &depot),
+            ("recopie", super::CMD_SURFACE_TO_SURFACE, &recopie),
+        ] {
+            e.travail = 0;
+            for _ in 0..200 {
+                e.traiter(&pdu(commande, corps));
+            }
+            assert!(e.travail > budget, "{nom} : rien de compté");
+            assert!(e.travail <= budget + 1024 * 1024, "{nom} : {}", e.travail);
+        }
     }
 
     /// Un `SolidFill` de 65 535 rectangles plein cadre (524 Ko) : le travail

@@ -13,6 +13,7 @@ fn target_with(password: Option<&str>) -> Target {
         password: password.map(|p| avash::secrets::Zeroizing::new(p.to_owned())),
         label: "h".into(),
         jumps: Vec::new(),
+        regles: avash::ssh::ReglesSsh::default(),
     }
 }
 
@@ -448,6 +449,26 @@ fn un_rebond_par_alias_herite_du_host_etoile() {
     assert_eq!(t.jumps.len(), 1);
     assert_eq!(t.jumps[0].auth.user, "global");
     assert_eq!(t.jumps[0].addr, "10.0.0.1");
+}
+
+/// Un rebond à mot de passe prend le sien au trousseau, et les règles de clé de
+/// l'hôte comme du rebond suivent la connexion.
+#[test]
+fn un_rebond_prend_son_mot_de_passe_au_trousseau() {
+    let _g = with_ssh_config(
+        "Host bastion\n  HostName 10.0.0.1\n  User ada\n  HostKeyAlias porte\n\n\
+         Host cible\n  HostName 10.0.0.2\n  ProxyJump bastion\n  IdentitiesOnly yes\n",
+    );
+    let valeur = ["fac", "tice"].concat();
+    avash::secrets::save(&avash::secrets::account_id("ada", "10.0.0.1", 22), &valeur).unwrap();
+    let t = Target::from_alias("cible").unwrap();
+    assert_eq!(
+        t.jumps[0].auth.password.as_ref().map(|p| p.as_str()),
+        Some(valeur.as_str())
+    );
+    assert_eq!(t.jumps[0].auth.regles.nom_de_cle.as_deref(), Some("porte"));
+    assert!(t.password.is_none(), "le sien n'est pas celui de la cible");
+    assert!(t.auth().regles.identites_seules);
 }
 
 #[test]

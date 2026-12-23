@@ -40,7 +40,8 @@ fn main() -> anyhow::Result<()> {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            rt.block_on(cmd_run(host, key_path, jumps, command))
+            let regles = avash::regles_dans(&conf, &host.alias);
+            rt.block_on(cmd_run(host, key_path, regles, jumps, command))
         }
         Some(other) => {
             eprintln!("Commande inconnue : {other}. Usage : avash [list|run ALIAS CMD]");
@@ -108,6 +109,7 @@ fn ligne_hote(h: &avash::SshHost) -> String {
 async fn cmd_run(
     host: avash::SshHost,
     key_path: Option<std::path::PathBuf>,
+    regles: avash::ssh::ReglesSsh,
     jumps: Vec<avash::ssh::Hop>,
     command: String,
 ) -> anyhow::Result<()> {
@@ -116,6 +118,7 @@ async fn cmd_run(
         user,
         key_path,
         password: None,
+        regles,
     };
     let mut session = avash::ssh::AvashSession::connect_via(&jumps, &addr, port, &auth).await?;
     let resultat = session.run_detaille(&command).await?;

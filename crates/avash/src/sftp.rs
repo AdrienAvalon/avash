@@ -314,12 +314,65 @@ pub struct SftpEntry {
     pub mode: Option<u32>,
 }
 
+type Drapeau = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+/// Le flux d'un canal SFTP, qui retient qu'il est tombé : russh-sftp n'en dit
+/// rien avant la prochaine requête, qui échoue comme toutes les suivantes.
+struct FluxSuivi<S> {
+    flux: S,
+    mort: Drapeau,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FluxSuivi<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let avant = buf.filled().len();
+        let lu = std::pin::Pin::new(&mut self.flux).poll_read(cx, buf);
+        let fini = match &lu {
+            std::task::Poll::Ready(Ok(())) => buf.filled().len() == avant && buf.remaining() > 0,
+            std::task::Poll::Ready(Err(_)) => true,
+            std::task::Poll::Pending => false,
+        };
+        if fini {
+            self.mort.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        lu
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for FluxSuivi<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.flux).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.flux).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.flux).poll_shutdown(cx)
+    }
+}
+
 /// Handle SFTP vivant : le front liste et transfère via ces commandes.
 ///
 /// Possède la session SSH mère quand il l'a reçue (`open`) ; avec `open_on`,
 /// elle reste à l'appelant, qui doit la garder vivante.
 pub struct SftpHandle {
     pub sftp: SftpSession,
+    /// Levé quand le canal tombe (voir [`SftpHandle::mort`]).
+    mort: Drapeau,
     _session: Option<AvashSession>,
     /// Budget d'octets de lecture en vol de cette session (`BUDGET_LECTURES`).
     lectures: tokio::sync::Semaphore,
@@ -332,9 +385,10 @@ pub struct SftpHandle {
 impl SftpHandle {
     /// Ouvre le sous-système SFTP sur une session (consommée, gardée vivante).
     pub async fn open(mut session: AvashSession) -> Result<Self> {
-        let sftp = Self::sous_systeme(&mut session).await?;
+        let (sftp, mort) = Self::sous_systeme(&mut session).await?;
         Ok(Self {
             sftp,
+            mort,
             _session: Some(session),
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
@@ -434,16 +488,24 @@ impl SftpHandle {
     /// canaux, et le serveur ne voit qu'une session. Le canal vit tant que la
     /// session vit.
     pub async fn open_on(session: &mut AvashSession) -> Result<Self> {
-        let sftp = Self::sous_systeme(session).await?;
+        let (sftp, mort) = Self::sous_systeme(session).await?;
         Ok(Self {
             sftp,
+            mort,
             _session: None,
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
         })
     }
 
-    async fn sous_systeme(session: &mut AvashSession) -> Result<SftpSession> {
+    /// Le canal est-il tombé (`sftp-server` tué, paquet illisible) ? Plus rien
+    /// n'y passera : il faut en ouvrir un autre.
+    #[must_use]
+    pub fn mort(&self) -> bool {
+        self.mort.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    async fn sous_systeme(session: &mut AvashSession) -> Result<(SftpSession, Drapeau)> {
         let channel = session.open_sftp_channel().await?;
         // Une lecture à la fois par fichier, seize écritures en vol.
         //
@@ -471,9 +533,15 @@ impl SftpHandle {
             request_timeout_secs: DELAI_REQUETE_S,
             ..defaut
         };
-        SftpSession::new_with_config(channel.into_stream(), reglages)
+        let mort = Drapeau::default();
+        let flux = FluxSuivi {
+            flux: channel.into_stream(),
+            mort: mort.clone(),
+        };
+        let sftp = SftpSession::new_with_config(flux, reglages)
             .await
-            .context("Ouverture sous-système SFTP")
+            .context("Ouverture sous-système SFTP")?;
+        Ok((sftp, mort))
     }
 
     /// Prend sur le budget de la session de quoi lire `octets` en une requête
@@ -1803,6 +1871,7 @@ impl SftpHandle {
     /// false`), comme une resynchronisation.
     async fn plan_envoi(
         &self,
+        local: &Path,
         remote: &str,
         carte: Option<&Path>,
         total: u64,
@@ -1828,13 +1897,30 @@ impl SftpHandle {
         let distant_len = distant
             .as_ref()
             .map_or(0, russh_sftp::protocol::FileAttributes::len);
-        let deja = candidate.filter(|fin| *fin <= distant_len).unwrap_or(0);
+        // Assez long ne suffit pas : un autre fichier a pu prendre la place
+        // depuis, et la reprise y grefferait notre fin.
+        let deja = match candidate {
+            Some(fin)
+                if (fin..=total).contains(&distant_len)
+                    && self.meme_fin(local, remote, fin).await? =>
+            {
+                fin
+            }
+            _ => 0,
+        };
         if refuser_ecrasement && deja == 0 && distant.is_some() {
             // Une carte qui promet plus d'octets que le distant n'en porte encore
             // (fichier réécrit plus court côté serveur) ne vaut plus : la cause est
             // nommée plutôt que de tomber sur le refus générique ci-dessous. Le
             // distant reste intact, l'écraser reste le choix de l'utilisateur.
             if let Some(fin) = candidate {
+                anyhow::ensure!(
+                    distant_len < fin,
+                    "Le fichier distant « {remote} » a changé depuis l'envoi interrompu : \
+                     reprise impossible, et envoi refusé pour ne pas l'écraser. \
+                     Supprimez-le ou renommez-le sur le serveur pour renvoyer le \
+                     fichier en entier."
+                );
                 anyhow::bail!(
                     "Le fichier distant « {remote} » a raccourci depuis l'envoi \
                      interrompu ({distant_len} octets, la reprise en attendait {fin}) : \
@@ -1848,6 +1934,64 @@ impl SftpHandle {
             );
         }
         Ok(deja)
+    }
+
+    /// Les derniers octets avant `fin` sont-ils les mêmes ici et chez le
+    /// serveur ? Une lecture d'un bloc : assez pour ne pas confondre l'envoi
+    /// interrompu avec un autre fichier déposé au même endroit.
+    async fn meme_fin(&self, local: &Path, remote: &str, fin: u64) -> Result<bool> {
+        use tokio::io::AsyncSeekExt as _;
+        let debut = fin.saturating_sub(CHUNK as u64);
+        let taille = usize::try_from(fin - debut).unwrap_or(CHUNK);
+        let (mut ici, mut la_bas) = (vec![0u8; taille], vec![0u8; taille]);
+        let mut source = tokio::fs::File::open(local)
+            .await
+            .with_context(|| format!("Ouverture local {}", local.display()))?;
+        source
+            .seek(std::io::SeekFrom::Start(debut))
+            .await
+            .context("Positionnement local")?;
+        source
+            .read_exact(&mut ici)
+            .await
+            .context("Lecture locale")?;
+        // Un fichier distant illisible (écriture seule) ne se vérifie pas : on
+        // repart de zéro plutôt que de greffer à l'aveugle.
+        let Ok(mut distant) = self.sftp.open(remote).await else {
+            return Ok(false);
+        };
+        let lu = async {
+            distant.seek(std::io::SeekFrom::Start(debut)).await?;
+            distant.read_exact(&mut la_bas).await
+        };
+        Ok(lu.await.is_ok() && ici == la_bas)
+    }
+
+    /// Le fichier distant d'un envoi, placé à `deja` : créé (donc vidé) au
+    /// départ, gardé à une reprise, où il porte déjà ces octets.
+    async fn ouvrir_l_envoi(
+        &self,
+        remote: &str,
+        deja: u64,
+    ) -> Result<russh_sftp::client::fs::File> {
+        use russh_sftp::protocol::OpenFlags;
+        use tokio::io::AsyncSeekExt as _;
+        if deja == 0 {
+            return self
+                .sftp
+                .create(remote)
+                .await
+                .with_context(|| format!("Création distant {remote}"));
+        }
+        let mut f = self
+            .sftp
+            .open_with_flags(remote, OpenFlags::WRITE)
+            .await
+            .with_context(|| format!("Ouverture distant {remote}"))?;
+        f.seek(std::io::SeekFrom::Start(deja))
+            .await
+            .context("Positionnement distant")?;
+        Ok(f)
     }
 
     /// Téléversement d'un fichier, annulable, repris là où il s'était arrêté.
@@ -1872,7 +2016,6 @@ impl SftpHandle {
         annulation: Option<&Annulation>,
         mut progress: impl FnMut(u64, u64),
     ) -> Result<u64> {
-        use russh_sftp::protocol::OpenFlags;
         use tokio::io::AsyncSeekExt as _;
 
         let (total, mtime) = source_d_envoi(local).await?;
@@ -1881,7 +2024,14 @@ impl SftpHandle {
         // Reprise éventuelle et refus d'un écrasement silencieux (voir
         // `plan_envoi`) : `deja` est l'octet où l'envoi doit reprendre.
         let deja = self
-            .plan_envoi(remote, carte.as_deref(), total, mtime, refuser_ecrasement)
+            .plan_envoi(
+                local,
+                remote,
+                carte.as_deref(),
+                total,
+                mtime,
+                refuser_ecrasement,
+            )
             .await?;
         if total <= (2 * CHUNK) as u64 {
             verifier(annulation)?;
@@ -1891,27 +2041,11 @@ impl SftpHandle {
         let mut source = tokio::fs::File::open(local)
             .await
             .with_context(|| format!("Ouverture local {}", local.display()))?;
-        let mut distant = if deja > 0 {
-            // On reprend : le fichier distant existe et porte déjà `deja` octets.
-            let mut f = self
-                .sftp
-                .open_with_flags(remote, OpenFlags::WRITE)
-                .await
-                .with_context(|| format!("Ouverture distant {remote}"))?;
-            source
-                .seek(std::io::SeekFrom::Start(deja))
-                .await
-                .context("Positionnement local")?;
-            f.seek(std::io::SeekFrom::Start(deja))
-                .await
-                .context("Positionnement distant")?;
-            f
-        } else {
-            self.sftp
-                .create(remote)
-                .await
-                .with_context(|| format!("Création distant {remote}"))?
-        };
+        source
+            .seek(std::io::SeekFrom::Start(deja))
+            .await
+            .context("Positionnement local")?;
+        let mut distant = self.ouvrir_l_envoi(remote, deja).await?;
         let mut reprise = Reprise {
             taille: total,
             mtime,
@@ -2066,8 +2200,22 @@ impl SftpHandle {
     /// celui en place qu'après son refus. Si le renommage échoue quand même,
     /// on dit où sont les octets plutôt que de les jeter : ils sont complets
     /// dans le partiel.
-    async fn promouvoir_distant(&self, partiel: &str, cible: &str) -> Result<()> {
-        if self.sftp.metadata(cible).await.is_ok() {
+    ///
+    /// `refuser_ecrasement` : une copie unitaire a vérifié au départ que la cible
+    /// était libre. Un fichier apparu depuis reste, et la copie échoue.
+    async fn promouvoir_distant(
+        &self,
+        partiel: &str,
+        cible: &str,
+        refuser_ecrasement: bool,
+    ) -> Result<()> {
+        if refuser_ecrasement {
+            anyhow::ensure!(
+                self.sftp.metadata(cible).await.is_err(),
+                "« {cible} » est apparu pendant la copie : il n'est pas écrasé (la copie \
+                 complète est dans {partiel})"
+            );
+        } else if self.sftp.metadata(cible).await.is_ok() {
             if self.sftp.rename(partiel, cible).await.is_ok() {
                 return Ok(());
             }
@@ -2111,7 +2259,9 @@ impl SftpHandle {
                 .await;
             return match copie {
                 Ok(n) => {
-                    cible.promouvoir_distant(&partiel, remote_cible).await?;
+                    cible
+                        .promouvoir_distant(&partiel, remote_cible, refuser_ecrasement)
+                        .await?;
                     Ok(n)
                 }
                 Err(e) => {
@@ -2190,7 +2340,9 @@ impl SftpHandle {
             let _ = cible.sftp.remove_file(&partiel).await;
             return Err(e);
         }
-        cible.promouvoir_distant(&partiel, remote_cible).await?;
+        cible
+            .promouvoir_distant(&partiel, remote_cible, refuser_ecrasement)
+            .await?;
         Ok(fait)
     }
 

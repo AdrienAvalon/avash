@@ -397,6 +397,25 @@ impl Lecteur {
         }
     }
 
+    /// `destination` désigne-t-elle `source` sous une autre casse ? Seulement si
+    /// aucune entrée du dossier ne porte exactement ce nom : sur un disque
+    /// sensible à la casse, ce serait un autre fichier.
+    fn meme_a_la_casse_pres(&self, source: &Path, destination: &Path) -> bool {
+        let bas = |p: &Path| p.to_string_lossy().to_lowercase();
+        if source == destination || bas(source) != bas(destination) {
+            return false;
+        }
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        self.dossier.read_dir(parent).is_ok_and(|entrees| {
+            !entrees
+                .flatten()
+                .any(|e| Some(e.file_name().as_os_str()) == destination.file_name())
+        })
+    }
+
     /// Ramène un chemin du serveur (`\dossier\fichier`) à un chemin relatif à
     /// la racine.
     ///
@@ -1161,7 +1180,10 @@ impl Lecteur {
                 }
                 let destination = self.resoudre(&r.file_name)?;
                 let source = Self::chemin_de(self.ouvert(file_id)?)?.to_path_buf();
-                let existe = self.dossier.symlink_metadata(&destination).is_ok();
+                // Sur un disque insensible à la casse, `rapport.txt` renommé en
+                // `Rapport.txt` trouve sa destination prise, par lui-même.
+                let existe = self.dossier.symlink_metadata(&destination).is_ok()
+                    && !self.meme_a_la_casse_pres(&source, &destination);
                 if existe && r.replace_if_exists == Boolean::False {
                     return Err(NtStatus::OBJECT_NAME_COLLISION);
                 }
@@ -4133,6 +4155,25 @@ mod tests {
         assert_eq!(fermer(&mut l, id), NtStatus::SUCCESS);
         assert_eq!(std::fs::read(d.join("doc.txt")).unwrap(), b"neuf");
         assert!(!d.join("neuf.tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Changer seulement la casse d'un nom n'est pas une collision, sauf si un
+    /// autre fichier porte exactement ce nom (disque sensible à la casse).
+    #[test]
+    fn un_changement_de_casse_n_est_pas_une_collision() {
+        let d = bac("renommer-casse");
+        std::fs::create_dir(d.join("sous")).unwrap();
+        std::fs::write(d.join("sous").join("rapport.txt"), b"r").unwrap();
+        let l = Lecteur::nouveau(&d).unwrap();
+        let (de, vers) = (Path::new("sous/rapport.txt"), Path::new("sous/Rapport.txt"));
+        assert!(l.meme_a_la_casse_pres(de, vers));
+        assert!(!l.meme_a_la_casse_pres(de, de));
+        assert!(!l.meme_a_la_casse_pres(de, Path::new("sous/autre.txt")));
+        // Là où les deux noms coexistent, ce sont deux fichiers.
+        std::fs::write(d.join("sous").join("Rapport.txt"), b"R").unwrap();
+        let deux = std::fs::read_dir(d.join("sous")).unwrap().count() == 2;
+        assert_eq!(l.meme_a_la_casse_pres(de, vers), !deux);
         let _ = std::fs::remove_dir_all(&d);
     }
 

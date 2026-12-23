@@ -59,6 +59,22 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Un bureau dont la fiche est supprimée garde son cadre rouge ; « Produits »
   n'est plus peint en rouge de production.
 - Un envoi SFTP terminé n'efface plus le chemin que vous tapez.
+- **Une reprise d'envoi ne se greffe plus sur un autre fichier.** Si celui du
+  serveur a été remplacé entre-temps, Avash refuse et le dit. Une copie d'un hôte
+  à l'autre ne supprime plus un fichier apparu pendant la copie.
+- **Un rebond à mot de passe fonctionne** : il prend celui que vous avez mémorisé
+  en ouvrant une session sur lui. Sans cela, Avash le nomme au lieu de demander
+  trois fois le mot de passe de la cible.
+- La clé déclarée d'un hôte passe avant les autres clés de l'agent : un agent bien
+  garni n'épuise plus les essais permis par le serveur.
+- Un panneau SFTP dont le serveur a coupé le canal se rouvre tout seul ; un tunnel
+  dont la destination meurt rend la main au programme qui s'en sert.
+- **Bureau distant** : un son ou une copie pendant un redimensionnement ne ferme
+  plus la session ; un gros fichier arrive aussi sur une liaison lente ; un
+  fichier reçu incomplet se dit ; une réception s'arrête si vous copiez autre
+  chose là-bas et que le serveur ne protège pas sa liste.
+- Lecteur partagé : changer seulement la casse d'un nom n'est plus refusé sous
+  Windows et macOS.
 - Un glissé relâché hors du bureau distant s'y termine aussi ; la molette compte
   des crans, et un défilement horizontal ne fait plus monter la page.
 - Un équipement qui refuse un second canal ne retient plus le panneau SFTP.
@@ -78,6 +94,10 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Sans dossier de téléchargements, un fichier SFTP va dans `Downloads`, jamais à
   la racine de votre répertoire personnel.
 - Sous macOS, une ancienne archive signée ne passe plus pour une mise à jour.
+- `HostKeyAlias`, `StrictHostKeyChecking yes` et `IdentitiesOnly yes` de
+  `~/.ssh/config` sont honorés.
+- Un serveur RDP ou VNC ne peut plus occuper votre processeur par des copies
+  d'écran sans fin.
 - Une adresse, un compte ou un rebond qu'un shell exécuterait (`x$(…)`) est
   refusé, à la saisie comme à l'import : `ssh` les passe au shell quand un
   `ProxyCommand` emploie `%h` ou `%r`.

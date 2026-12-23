@@ -253,7 +253,11 @@ répondent.
     carte de reprise d'envoi est rangée dans les données locales d'Avash,
     jamais dans le dossier envoyé, et retirée au bout de trente jours sans
     écriture (un envoi abandonné ne la laisse pas indéfiniment), et une carte `*.envoi.reprise` qu'une
-    version précédente y aurait laissée n'est jamais téléversée. Deux
+    version précédente y aurait laissée n'est jamais téléversée. Un
+    envoi ne reprend que si les octets déjà partis sont encore là : un autre
+    fichier déposé entre-temps le fait refuser. Un envoi, lui, écrit sous le nom
+    définitif, comme `scp` : interrompu, il y laisse un fichier incomplet
+    jusqu'à sa reprise. Deux
     entrées d'un dossier que le disque local confond (casse sous Windows et
     macOS, nom que NTFS refuse et qu'Avash transcrit) ne s'écrasent pas : une
     seule arrive, les autres sont écartées et listées.
@@ -613,6 +617,19 @@ tête du fichier. Un test compare la lecture d'Avash à celle d'OpenSSH
 (`ssh -G`) sur un jeu de configurations, et n'admet que ces écarts, listés
 (`crates/avash/src/tests_lib/tests_ssh_g.rs`).
 
+Trois directives de clé s'appliquent aussi, à l'hôte comme à chaque rebond
+(`regles_dans`) : `HostKeyAlias` donne le nom sous lequel la clé se cherche et
+s'apprend ; `StrictHostKeyChecking yes` refuse un hôte inconnu au lieu
+d'apprendre sa clé ; `IdentitiesOnly yes` ne laisse l'agent présenter que la clé
+déclarée, qui passe de toute façon en premier. Dernier écart connu :
+`UserKnownHostsFile` n'est pas lu, seuls `~/.ssh/known_hosts` et le fichier
+commun le sont ; un hôte épinglé ailleurs se présente donc comme un premier
+contact.
+
+Un rebond à mot de passe prend le sien dans le trousseau, mémorisé en ouvrant une
+session sur lui. Avash ne demande jamais le mot de passe d'un rebond au nom de la
+cible.
+
 ### Ce qu'une session SSH a établi se lit à l'écran
 
 Chaque session SSH porte une barre d'état : verdict sur la clé d'hôte,
@@ -731,7 +748,8 @@ Toute allocation pilotable par un serveur a un plafond :
 - **VNC** : seuls les codages qu'Avash annonce (ZRLE, CopyRect, Raw,
   taille de bureau) sont décodés ; tout autre, inconnu compris, ferme la
   session par une erreur. Un rectangle de 16 octets ne fait donc pas allouer
-  une image plein cadre (remplissage Tight).
+  une image plein cadre (remplissage Tight), et les CopyRect d'une mise à jour ne
+  copient pas plus de seize fois l'écran.
 
 ### Un serveur RDP est une entrée non fiable
 

@@ -128,11 +128,17 @@ pub(crate) fn explication(e: &std::io::Error) -> Option<String> {
     };
     Some(match cause {
         rustls::CertificateError::BadSignature => {
-            "Le serveur n'a pas prouvé qu'il possède la clé de son certificat : la              signature de la poignée de main TLS est fausse. Quelqu'un intercepte              peut-être la connexion. Rien n'a été envoyé, ni identifiant ni empreinte              mémorisée."
+            "Le serveur n'a pas prouvé qu'il possède la clé de son certificat : la \
+             signature de la poignée de main TLS est fausse. Quelqu'un intercepte \
+             peut-être la connexion. Rien n'a été envoyé, ni identifiant ni empreinte \
+             mémorisée."
                 .to_owned()
         }
         autre => format!(
-            "La preuve que le serveur possède la clé de son certificat n'a pas pu être              vérifiée ({autre:?}) : clé trop courte ou algorithme de signature ancien.              Rien n'a été envoyé. Un certificat RDP en RSA 2048 bits ou plus, signé en              SHA-256, lève ce refus."
+            "La preuve que le serveur possède la clé de son certificat n'a pas pu être \
+             vérifiée ({autre:?}) : clé trop courte ou algorithme de signature ancien. \
+             Rien n'a été envoyé. Un certificat RDP en RSA 2048 bits ou plus, signé en \
+             SHA-256, lève ce refus."
         ),
     })
 }
@@ -142,6 +148,20 @@ mod tests {
     use super::*;
     use tokio::io::AsyncReadExt as _;
     use tokio::net::{TcpListener, TcpStream};
+
+    /// Les deux explications se lisent d'un trait : elles s'affichent dans un
+    /// bloc qui garde les blancs.
+    #[test]
+    fn une_explication_ne_porte_pas_de_blancs_en_trop() {
+        for cause in [
+            rustls::CertificateError::BadSignature,
+            rustls::CertificateError::Expired,
+        ] {
+            let e = std::io::Error::other(rustls::Error::InvalidCertificate(cause));
+            let texte = explication(&e).unwrap();
+            assert!(!texte.contains("  "), "{texte}");
+        }
+    }
 
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()

@@ -1062,7 +1062,12 @@ pub(crate) async fn connect(
     let mut connector = connector::ClientConnector::new(build_config(a, redirection), client_addr)
         .with_static_channel(dvc)
         // Canal CLIPRDR : presse-papiers partagé poste <-> bureau distant (texte).
-        .with_static_channel(CliprdrClient::new(Box::new(clip_backend)));
+        .with_static_channel(CliprdrClient::with_all_config(
+            Box::new(clip_backend),
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(2 * 60 * 60),
+            crate::fichiers::DELAI_MORCEAU,
+        ));
     // Canal RDPSND : le son du distant, joué par la webview. Pas annoncé quand
     // l'utilisateur l'a coupé (--sans-son) : un canal absent ne coûte rien au
     // serveur, un canal muet lui ferait encoder pour personne.

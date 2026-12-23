@@ -29,6 +29,7 @@ async fn onglet_reel(
         user: "testuser".into(),
         key_path: Some(temp_key_path()),
         password: None,
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let mut session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
@@ -223,6 +224,28 @@ async fn deux_ouvertures_concurrentes_du_canal_n_en_gardent_qu_une() {
         "/home/testuser",
         "le canal gardé sert"
     );
+}
+
+/// `sftp-server` tué chez le serveur : l'opération suivante rouvre un canal,
+/// au lieu d'échouer jusqu'à la fermeture de l'onglet.
+#[tokio::test]
+async fn un_canal_sftp_mort_se_rouvre() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config("");
+    let app = app_de_test();
+    let _onglet = onglet_reel(&app, 1, serveur.port).await;
+    let st = || app.state::<SessionStore>();
+    sftp_mkdir(st(), 1, "/fs/ui-mort-avant".into())
+        .await
+        .unwrap();
+    let canal = sftp_of(&st(), 1).await.unwrap();
+    serveur.sftp_a_tuer.notify_waiters();
+    attendre("le client voit son canal mort", || canal.mort()).await;
+    sftp_mkdir(st(), 1, "/fs/ui-mort-apres".into())
+        .await
+        .expect("un nouveau canal doit s'ouvrir");
+    assert!(fs_est_dossier("/fs/ui-mort-apres"));
+    assert_eq!(serveur.sous_systemes_sftp.load(Ordering::SeqCst), 2);
 }
 
 /// Fermer l'onglet ferme aussi son canal SFTP chez le serveur

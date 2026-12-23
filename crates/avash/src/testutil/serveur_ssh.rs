@@ -116,6 +116,8 @@ pub struct TestSshServer {
     /// Ce que les sous-systèmes SFTP de CE serveur ont vu passer : requêtes
     /// reçues, et combien attendaient leur réponse à la fois.
     pub sftp: ObservationSftp,
+    /// Notifié, tue les sous-systèmes SFTP ouverts sans toucher à la session.
+    pub sftp_a_tuer: Arc<tokio::sync::Notify>,
 }
 
 impl russh::server::Server for TestSshServer {
@@ -132,6 +134,7 @@ impl russh::server::Server for TestSshServer {
             sous_systemes_sftp: self.sous_systemes_sftp.clone(),
             depots_de_cle: self.depots_de_cle.clone(),
             sftp: self.sftp.clone(),
+            sftp_a_tuer: self.sftp_a_tuer.clone(),
             ..Default::default()
         }
     }
@@ -160,6 +163,7 @@ pub struct TestSshSession {
     /// Canaux de CETTE connexion déjà comptés dans `fermetures`.
     canaux_finis: std::collections::HashSet<ChannelId>,
     sftp: ObservationSftp,
+    sftp_a_tuer: Arc<tokio::sync::Notify>,
     /// Discipline de ligne des PTY du compte [`COMPTE_TERMINAL`], par canal.
     terminaux: HashMap<ChannelId, LigneDeTerminal>,
 }
@@ -792,6 +796,13 @@ impl russh::server::Handler for TestSshSession {
             let flux = observer_sftp(channel.into_stream(), self.sftp.clone());
             tokio::spawn(async move {
                 russh_sftp::server::run(flux, sftp).await;
+            });
+            // `sftp-server` tué chez le serveur : le canal tombe, la session
+            // SSH reste.
+            let (mort, poignee) = (self.sftp_a_tuer.clone(), session.handle());
+            tokio::spawn(async move {
+                mort.notified().await;
+                let _ = poignee.close(channel_id).await;
             });
         } else {
             let _ = session.channel_failure(channel_id);
@@ -1863,6 +1874,7 @@ pub struct ServeurDeTest {
     pub fermetures: Arc<std::sync::atomic::AtomicUsize>,
     pub sous_systemes_sftp: Arc<std::sync::atomic::AtomicUsize>,
     pub sftp: ObservationSftp,
+    pub sftp_a_tuer: Arc<tokio::sync::Notify>,
 }
 
 /// Démarre un serveur de test sur un port libre de 127.0.0.1.
@@ -1907,6 +1919,7 @@ pub async fn lancer_serveur_regle(
         fermetures: server.fermetures.clone(),
         sous_systemes_sftp: server.sous_systemes_sftp.clone(),
         sftp: server.sftp.clone(),
+        sftp_a_tuer: server.sftp_a_tuer.clone(),
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;

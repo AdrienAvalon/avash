@@ -32,6 +32,7 @@ async fn main() -> ExitCode {
         user,
         key_path: None,
         password: Some(mdp.into()),
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let resultat = eprouver(&auth, port).await;
     std::fs::remove_dir_all(&bac).ok();

@@ -15,7 +15,11 @@ pub(crate) async fn sftp_of(
     {
         let store = state.inner.verrou();
         if let Some(h) = store.get(&id) {
-            if let Some(s) = h.sftp.verrou().as_ref() {
+            // Un canal tombé (`sftp-server` tué) se remplace, au lieu de faire
+            // échouer tout jusqu'à la fermeture de l'onglet.
+            let mut canal = h.sftp.verrou();
+            canal.take_if(|s| s.mort());
+            if let Some(s) = canal.as_ref() {
                 return Ok(s.clone());
             }
         }

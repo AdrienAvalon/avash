@@ -35,6 +35,11 @@ pub(crate) const MORCEAU: u32 = 1 << 20;
 /// Morceaux en vol par fichier : chaque requête porte son propre `streamId`,
 /// les réponses reviennent dans l'ordre que le serveur veut.
 pub(crate) const EN_VOL: usize = 4;
+/// Ce qu'on laisse à un morceau pour arriver. Quatre sont en vol : au débit le
+/// plus bas qu'on veuille servir (128 kbit/s), le dernier met un peu plus de
+/// quatre minutes. À soixante secondes, le défaut de la bibliothèque, un gros
+/// fichier échouait toujours sous 560 kbit/s.
+pub(crate) const DELAI_MORCEAU: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// Plus grande demande qu'on sert au distant d'un coup (16 Mio) : un serveur
 /// peut demander `u32::MAX` octets, on ne lit pas cela en mémoire.
 pub(crate) const SERVI_MAX: u32 = 16 << 20;
@@ -739,6 +744,28 @@ impl Reception {
         &self.erreurs
     }
 
+    /// Le distant n'a-t-il posé aucun verrou sur sa liste ? Une nouvelle copie
+    /// là-bas la remplace alors, et les plages suivantes, demandées par rang,
+    /// viendraient d'autres fichiers.
+    pub(crate) fn sans_verrou(&self) -> bool {
+        self.data_id.is_none()
+    }
+
+    /// Arrête la réception : le fichier en cours et les suivants entrent au
+    /// bilan avec `raison`. Ce qui est déjà complet reste.
+    pub(crate) fn interrompre(&mut self, raison: &str) {
+        let en_cours = self.en_cours.take().map(|e| e.index);
+        for index in en_cours
+            .into_iter()
+            .chain(self.prochain..self.fichiers.len())
+        {
+            let nom = chemin_relatif(&self.fichiers[index]);
+            self.erreurs.push(format!("{nom} : {raison}"));
+            self.termines += 1;
+        }
+        self.prochain = self.fichiers.len();
+    }
+
     /// Cette requête appartient-elle au fichier en cours ?
     fn suit(&self, stream_id: u32) -> bool {
         self.en_cours
@@ -1048,7 +1075,18 @@ impl Reception {
         }
         .await;
         match fin {
-            Ok(_) => e.partiel.promu(),
+            Ok(_) => {
+                e.partiel.promu();
+                // Gardé, mais dit : le distant a servi moins qu'il n'annonçait.
+                let annonce = self.fichiers[e.index].file_size.unwrap_or(0);
+                if e.recu < annonce {
+                    self.erreurs.push(format!(
+                        "{} : incomplet, {} octets reçus sur {annonce}",
+                        chemin_relatif(&self.fichiers[e.index]),
+                        e.recu
+                    ));
+                }
+            }
             // Le `.part` part avec `e.partiel` (voir `Partiel`).
             Err(err) => self.erreurs.push(format!(
                 "{} : {err:#}",
@@ -1762,6 +1800,37 @@ mod tests {
         let suite = r.recevoir(reqs[0].stream_id, Some(b"abc")).await;
         assert!(suite.is_empty() && r.terminee());
         assert_eq!(std::fs::read(d.join("f")).unwrap(), b"abc");
+        assert_eq!(r.erreurs(), ["f : incomplet, 3 octets reçus sur 10"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Le presse-papiers distant change pendant une réception qu'aucun verrou ne
+    /// protège : le fichier en cours et les suivants s'arrêtent là, au bilan, au
+    /// lieu de recevoir le contenu d'autres fichiers. Ce qui est fini reste.
+    #[tokio::test]
+    async fn une_reception_sans_verrou_s_arrete_quand_la_liste_change() {
+        let d = temp("sans-verrou");
+        let liste = vec![fichier("a", 3), fichier("b", 10), fichier("c", 10)];
+        let mut r = Reception::nouvelle(d.clone(), liste, None, 1);
+        assert!(r.sans_verrou());
+        let reqs = r.demarrer().await;
+        let suite = r.recevoir(reqs[0].stream_id, Some(b"abc")).await;
+        assert!(!suite.is_empty() && !r.terminee());
+        r.interrompre("la liste a changé");
+        assert!(r.terminee());
+        assert_eq!(
+            r.erreurs(),
+            ["b : la liste a changé", "c : la liste a changé"]
+        );
+        // Une réponse encore en route ne ranime rien.
+        assert!(r
+            .recevoir(suite[0].stream_id, Some(b"0123456789"))
+            .await
+            .is_empty());
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"abc");
+        assert!(!d.join("b").exists() && !d.join("c").exists());
+        let verrouillee = Reception::nouvelle(d.clone(), vec![fichier("z", 1)], Some(4), 1);
+        assert!(!verrouillee.sans_verrou());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -3315,7 +3384,7 @@ mod tests_bornes_reception {
             r.terminee(),
             "la réception attend des octets qui ne viendront pas"
         );
-        assert!(r.erreurs().is_empty(), "{:?}", r.erreurs());
+        assert_eq!(r.erreurs().len(), 1, "l'écart se dit : {:?}", r.erreurs());
         let recu = std::fs::read(d.join("f")).unwrap();
         assert_eq!(recu.len(), morceau + 10);
         assert!(recu[..morceau].iter().all(|o| *o == 7));
@@ -3342,7 +3411,8 @@ mod tests_bornes_reception {
         assert!(r.recevoir(reqs[1].stream_id, Some(b"")).await.is_empty());
         assert!(!r.terminee());
         assert!(r.recevoir(reqs[2].stream_id, Some(b"")).await.is_empty());
-        assert!(r.terminee() && r.erreurs().is_empty(), "{:?}", r.erreurs());
+        assert!(r.terminee());
+        assert_eq!(r.erreurs().len(), 1, "l'écart se dit : {:?}", r.erreurs());
         assert_eq!(std::fs::read(d.join("f")).unwrap(), b"dix octets");
         assert!(!d.join("f.part").exists());
         let _ = std::fs::remove_dir_all(&d);

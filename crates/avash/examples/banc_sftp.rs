@@ -75,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
         user,
         key_path: Some(PathBuf::from(cle)),
         password: None,
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let session = avash::ssh::AvashSession::connect(&hote, port, &auth).await?;
     let sftp = avash::sftp::SftpHandle::open(session).await?;

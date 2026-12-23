@@ -296,7 +296,7 @@ async fn main() -> Result<()> {
                 }
                 graphique = egfx::Politique::Accepter;
             }
-            Suite::Fini => return Ok(()),
+            Suite::Fini | Suite::FermeeParInterface => return Ok(()),
             Suite::Rediriger(r) => {
                 eprintln!(
                     "redirection : jeton de {} octets, identifiants {}",
@@ -382,6 +382,14 @@ mod tests_reprise {
     fn une_session_finie_sans_dessin_reprend() {
         let issue: Result<Suite> = Ok(Suite::Fini);
         assert!(faut_il_reprendre(&issue, Politique::Observer, false));
+    }
+
+    /// L'onglet fermé sur l'écran encore noir ne dit rien du serveur : ni
+    /// reprise, ni « canal graphique seulement » retenu pour lui.
+    #[test]
+    fn un_onglet_ferme_avant_la_premiere_image_ne_reprend_pas() {
+        let issue: Result<Suite> = Ok(Suite::FermeeParInterface);
+        assert!(!faut_il_reprendre(&issue, Politique::Observer, false));
     }
 
     /// Mais si quelque chose a été dessiné, le serveur sait dessiner par le

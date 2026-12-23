@@ -31,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
         user: avash::ssh::current_username(),
         key_path: Some(key.into()),
         password: None,
+        regles: avash::ssh::ReglesSsh::default(),
     };
     let connect = || avash::ssh::AvashSession::connect("127.0.0.1", port, &auth);
 

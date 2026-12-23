@@ -35,12 +35,14 @@ async fn main() -> anyhow::Result<()> {
             user,
             key_path: None,
             password: Some(password.into()),
+            regles: avash::ssh::ReglesSsh::default(),
         }
     } else {
         avash::ssh::ClientAuth {
             user,
             key_path: Some(std::path::PathBuf::from(cle)),
             password: None,
+            regles: avash::ssh::ReglesSsh::default(),
         }
     };
     let session = avash::ssh::AvashSession::connect(&hote, port, &auth).await?;
