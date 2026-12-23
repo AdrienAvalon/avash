@@ -169,6 +169,17 @@ fn known_hosts_de_l_utilisateur() -> std::result::Result<(PathBuf, String), Stri
     Ok((chemin, contenu))
 }
 
+/// Les types de clé déjà enregistrés pour `hote:port`, fichier commun compris.
+/// Vide si un fichier ne se lit pas : la vérification le refusera ensuite.
+fn types_de_cle_connus(hote: &str, port: u16) -> Vec<russh::keys::Algorithm> {
+    let hote = hote.to_ascii_lowercase();
+    let perso = known_hosts_de_l_utilisateur().map_or_default(|(_, contenu)| contenu);
+    [perso, lire_known_hosts_global().0]
+        .iter()
+        .flat_map(|contenu| crate::known_hosts::types_enregistres(contenu, &hote, port))
+        .collect()
+}
+
 /// Ce que disent les `known_hosts` (celui de l'utilisateur, puis le fichier
 /// commun) de la clé présentée par un hôte.
 struct Jugement {
@@ -1599,7 +1610,20 @@ impl AvashSession {
     /// session, pas à la seule phase qui précède l'authentification, et une
     /// session établie est déjà surveillée par le keepalive (30 s, trois
     /// essais). L'établissement est borné par `DELAI_CONNEXION_SSH`.
-    fn config() -> Arc<russh::client::Config> {
+    ///
+    /// `connus` : les types de clé que `known_hosts` porte déjà pour l'hôte. Ils
+    /// passent en tête, comme chez OpenSSH : annoncés dans l'ordre de russh, un
+    /// serveur connu par sa clé ECDSA présenterait son Ed25519, prise à tort
+    /// pour une clé changée.
+    fn config(connus: &[russh::keys::Algorithm]) -> Arc<russh::client::Config> {
+        let memes = |a: &russh::keys::Algorithm, b: &russh::keys::Algorithm| match (a, b) {
+            // Le hachage est celui de la signature, pas de la clé.
+            (russh::keys::Algorithm::Rsa { .. }, russh::keys::Algorithm::Rsa { .. }) => true,
+            _ => a == b,
+        };
+        let mut types = russh::Preferred::DEFAULT.key.into_owned();
+        // Tri stable : l'ordre de russh départage le reste.
+        types.sort_by_key(|t| !connus.iter().any(|c| memes(c, t)));
         Arc::new(russh::client::Config {
             keepalive_interval: Some(std::time::Duration::from_secs(30)),
             keepalive_max: 3,
@@ -1610,6 +1634,7 @@ impl AvashSession {
             nodelay: true,
             preferred: russh::Preferred {
                 kex: std::borrow::Cow::Owned(echanges_preferes()),
+                key: std::borrow::Cow::Owned(types),
                 ..russh::Preferred::DEFAULT
             },
             ..Default::default()
@@ -1731,7 +1756,8 @@ impl AvashSession {
     {
         let (handler, verdict, securite, forwards, agent_redirige, relais_agent, coupure) =
             Self::handler(host, port);
-        let poignee = russh::client::connect_stream(Self::config(), flux, handler);
+        let config = Self::config(&types_de_cle_connus(host, port));
+        let poignee = russh::client::connect_stream(config, flux, handler);
         let mut session = match tokio::time::timeout_at(echeance, poignee).await {
             Ok(Ok(s)) => s,
             Ok(Err(e)) => {
@@ -2187,8 +2213,19 @@ impl AvashSession {
         command: &str,
         echeance: Option<tokio::time::Instant>,
     ) -> Result<Sortie> {
-        let mut channel = self.session.channel_open_session().await?;
-        channel.exec(false, command).await?;
+        // L'ouverture compte dans le délai : un équipement qui ne répond pas à un
+        // second canal retiendrait la session, et le panneau SFTP avec elle.
+        let ouverture = async {
+            let channel = self.session.channel_open_session().await?;
+            channel.exec(false, command).await?;
+            anyhow::Ok(channel)
+        };
+        let mut channel = tokio::select! {
+            canal = ouverture => canal?,
+            () = attendre_echeance(echeance) => {
+                anyhow::bail!("La commande distante n'a pas répondu dans le délai imparti.")
+            }
+        };
         // Octets bruts, décodés une seule fois à la fin : un caractère
         // multi-octets peut tomber à cheval sur deux `CHANNEL_DATA`, et le
         // décoder bloc par bloc le changerait en deux U+FFFD.
@@ -2437,92 +2474,18 @@ impl AvashSession {
             .context("envoi de la demande PTY")?;
         channel.request_shell(false).await?;
 
-        // `russh::Channel` n'est pas clonable : une seule tâche possède le
-        // canal et sert sortie, clavier et redimensionnement par `select!`.
-        let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(256);
+        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(256);
         let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
-        let (resize_tx, mut resize_rx) = mpsc::channel::<(u32, u32)>(16);
-
-        let mut pump_channel = channel;
-        let raison = self.coupure.clone();
+        let (resize_tx, resize_rx) = mpsc::channel::<(u32, u32)>(16);
         let coupure = CoupurePartagee::default();
-        let coupure_du_pty = coupure.clone();
-        let pump = tokio::spawn(async move {
-            // La connexion est-elle tombée, plutôt que le shell terminé ?
-            let mut perdue = false;
-            // Le resize est optionnel : sa fermeture ne doit pas tuer la session,
-            // mais son bras select! doit être désactivé (voir plus bas).
-            let mut resize_closed = false;
-            // Un bloc de sortie reçu que le canal du terminal, plein, n'a pas
-            // encore pris. Il attend ici et le bras de sortie se tait tant qu'il
-            // attend (contre-pression vers le serveur), pour que le clavier
-            // (Ctrl+C compris) reste servi quand la sortie sature. Limite de
-            // russh 0.63 : si le pump cesse de lire assez longtemps pour remplir
-            // aussi le tampon du canal côté russh (100 messages), la boucle de
-            // session attend elle-même ; la frappe part alors au premier bloc
-            // repris par le front, que l'accusé `pty_ack` garantit.
-            let mut en_attente: Option<Vec<u8>> = None;
-            loop {
-                tokio::select! {
-                    // Sortie du serveur → front, quand aucun bloc n'attend.
-                    msg = pump_channel.wait(), if en_attente.is_none() => {
-                        match msg {
-                            Some(russh::ChannelMsg::Data { ref data }) => {
-                                if !remettre_sortie(&out_tx, data.to_vec(), &mut en_attente) { break; }
-                            }
-                            Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
-                                if !remettre_sortie(&out_tx, data.to_vec(), &mut en_attente) { break; }
-                            }
-                            Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) => break,
-                            None => { perdue = true; break; }
-                            Some(_) => {}
-                        }
-                    }
-                    // De la place est revenue dans le canal du terminal : le
-                    // bloc en attente part, et la lecture du serveur reprend.
-                    permis = out_tx.reserve(), if en_attente.is_some() => {
-                        let Ok(permis) = permis else { break };
-                        if let Some(bloc) = en_attente.take() {
-                            permis.send(bloc);
-                        }
-                    }
-                    // Clavier du front → stdin serveur
-                    maybe = in_rx.recv() => {
-                        match maybe {
-                            Some(bytes) => {
-                                let mut cursor = std::io::Cursor::new(bytes);
-                                if pump_channel.data(&mut cursor).await.is_err() { perdue = true; break; }
-                            }
-                            None => break,
-                        }
-                    }
-                    // Resize du front → window_change.
-                    // La garde `if !resize_closed` est indispensable : un canal
-                    // fermé rend Ready(None) immédiatement et sans fin, et ce
-                    // bras ferait tourner la boucle à vide à 100 % de CPU.
-                    maybe = resize_rx.recv(), if !resize_closed => {
-                        match maybe {
-                            Some((c, r)) => {
-                                if pump_channel.window_change(c, r, 0, 0).await.is_err() { perdue = true; break; }
-                            }
-                            None => resize_closed = true,
-                        }
-                    }
-                }
-            }
-            if perdue {
-                // Une frappe refusée devance parfois la raison, que russh donne
-                // juste avant de lâcher ses canaux : on attend ce moment.
-                let lache = async { while pump_channel.wait().await.is_some() {} };
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), lache).await;
-                let vue = raison.verrou().clone();
-                // Écrite avant que `out_tx` ne tombe : qui voit la fin de la
-                // sortie lit déjà la raison.
-                *coupure_du_pty.verrou() = Some(vue.unwrap_or(Coupure::Reseau));
-            }
-            let _ = pump_channel.close().await;
-            drop(out_tx);
-        });
+        let pump = tokio::spawn(pomper_le_terminal(
+            channel,
+            in_rx,
+            out_tx,
+            resize_rx,
+            self.coupure.clone(),
+            coupure.clone(),
+        ));
 
         Ok(PtyChannel {
             coupure,
@@ -2628,6 +2591,141 @@ impl AvashSession {
         channel.request_subsystem(true, "sftp").await?;
         Ok(channel)
     }
+}
+
+/// Ce que devient l'écriture vers le serveur.
+enum FinDuClavier {
+    /// Le front a lâché le clavier : l'onglet se ferme.
+    Lache,
+    /// Le canal n'accepte plus rien.
+    Refus,
+}
+
+/// Envoie au serveur chaque bloc de frappes, dans l'ordre.
+///
+/// `data()` ne rend la main qu'une fois tout le bloc parti et attend pour cela
+/// la fenêtre du serveur, qui peut ne jamais se rouvrir (programme qui ne lit
+/// plus). La fermeture du clavier doit donc se voir PENDANT l'envoi.
+async fn envoyer_les_frappes(
+    ecrivain: &russh::ChannelWriteHalf<russh::client::Msg>,
+    mut in_rx: mpsc::Receiver<Vec<u8>>,
+) -> FinDuClavier {
+    while let Some(bytes) = in_rx.recv().await {
+        let envoi = ecrivain.data(std::io::Cursor::new(bytes));
+        tokio::pin!(envoi);
+        loop {
+            tokio::select! {
+                issue = &mut envoi => {
+                    if issue.is_err() {
+                        return FinDuClavier::Refus;
+                    }
+                    break;
+                }
+                () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+                    if in_rx.is_closed() && in_rx.is_empty() {
+                        return FinDuClavier::Lache;
+                    }
+                }
+            }
+        }
+    }
+    FinDuClavier::Lache
+}
+
+/// Sert un terminal jusqu'à sa fin : sortie, clavier et redimensionnement.
+///
+/// Lecture et écriture avancent ensemble. Attendre la fin d'un envoi avant de
+/// relire bloquerait les deux : un gros collage attend la fenêtre du serveur,
+/// et russh cesse de lire la connexion, réouverture de fenêtre comprise, dès
+/// que cent messages de sortie attendent.
+async fn pomper_le_terminal(
+    canal: russh::Channel<russh::client::Msg>,
+    in_rx: mpsc::Receiver<Vec<u8>>,
+    out_tx: mpsc::Sender<Vec<u8>>,
+    mut resize_rx: mpsc::Receiver<(u32, u32)>,
+    raison: CoupurePartagee,
+    coupure: CoupurePartagee,
+) {
+    let (mut lecteur, ecrivain) = canal.split();
+    let clavier = envoyer_les_frappes(&ecrivain, in_rx);
+    tokio::pin!(clavier);
+    // La connexion est-elle tombée, plutôt que le shell terminé ?
+    let mut perdue = false;
+    // Le shell a-t-il rendu son code de sortie ? Il est alors fini, même si le
+    // serveur lâche ensuite la connexion sans fermer le canal.
+    let mut fini = false;
+    // Le resize est optionnel : sa fermeture ne doit pas tuer la session,
+    // mais son bras select! doit être désactivé (voir plus bas).
+    let mut resize_closed = false;
+    // Un bloc de sortie reçu que le canal du terminal, plein, n'a pas
+    // encore pris. Il attend ici et le bras de sortie se tait tant qu'il
+    // attend (contre-pression vers le serveur), pour que le clavier
+    // (Ctrl+C compris) reste servi quand la sortie sature. Limite de
+    // russh : si on cesse de lire assez longtemps pour remplir aussi le tampon
+    // du canal côté russh (100 messages), la boucle de session attend
+    // elle-même ; la frappe part alors au premier bloc repris par le front, que
+    // l'accusé `pty_ack` garantit.
+    let mut en_attente: Option<Vec<u8>> = None;
+    loop {
+        tokio::select! {
+            // Sortie du serveur → front, quand aucun bloc n'attend.
+            msg = lecteur.wait(), if en_attente.is_none() => {
+                match msg {
+                    Some(
+                        russh::ChannelMsg::Data { ref data }
+                        | russh::ChannelMsg::ExtendedData { ref data, .. },
+                    ) => {
+                        if !remettre_sortie(&out_tx, data.to_vec(), &mut en_attente) { break; }
+                    }
+                    Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) => break,
+                    Some(
+                        russh::ChannelMsg::ExitStatus { .. } | russh::ChannelMsg::ExitSignal { .. },
+                    ) => fini = true,
+                    None => { perdue = true; break; }
+                    Some(_) => {}
+                }
+            }
+            // De la place est revenue dans le canal du terminal : le
+            // bloc en attente part, et la lecture du serveur reprend.
+            permis = out_tx.reserve(), if en_attente.is_some() => {
+                let Ok(permis) = permis else { break };
+                if let Some(bloc) = en_attente.take() {
+                    permis.send(bloc);
+                }
+            }
+            // Clavier du front → stdin serveur
+            fin = &mut clavier => {
+                perdue = matches!(fin, FinDuClavier::Refus);
+                break;
+            }
+            // Resize du front → window_change.
+            // La garde `if !resize_closed` est indispensable : un canal
+            // fermé rend Ready(None) immédiatement et sans fin, et ce
+            // bras ferait tourner la boucle à vide à 100 % de CPU.
+            maybe = resize_rx.recv(), if !resize_closed => {
+                match maybe {
+                    Some((c, r)) => {
+                        if ecrivain.window_change(c, r, 0, 0).await.is_err() { perdue = true; break; }
+                    }
+                    None => resize_closed = true,
+                }
+            }
+        }
+    }
+    if perdue && !fini {
+        // Une frappe refusée devance parfois la raison, que russh donne
+        // juste avant de lâcher ses canaux : on attend ce moment.
+        let lache = async { while lecteur.wait().await.is_some() {} };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), lache).await;
+        let vue = raison.verrou().clone();
+        // Écrite avant que `out_tx` ne tombe : qui voit la fin de la
+        // sortie lit déjà la raison.
+        *coupure.verrou() = Some(vue.unwrap_or(Coupure::Reseau));
+    }
+    // Le lecteur lâché, russh jette ce qui arrive encore pour ce canal et
+    // reprend la lecture de la connexion : la fermeture peut partir.
+    drop(lecteur);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), ecrivain.close()).await;
 }
 
 /// Canal PTY exposé au front : sortie terminal + entrée clavier + resize.
@@ -3802,7 +3900,7 @@ mod tests_retenue_tunnel {
     /// des connexions saines, une plus haute laisserait enfler la mémoire.
     #[test]
     fn la_retenue_vaut_quatre_fenetres_de_canal_et_le_message_la_dit() {
-        let fenetre = AvashSession::config().window_size as usize;
+        let fenetre = AvashSession::config(&[]).window_size as usize;
         assert_eq!(RETENUE_MAX_TUNNEL, 4 * fenetre);
         let annonce = format!("({} Mio en attente)", RETENUE_MAX_TUNNEL / (1024 * 1024));
         assert!(
@@ -3989,7 +4087,7 @@ mod tests_reglages_de_session {
     /// attendrait l'accusé de la précédente.
     #[test]
     fn la_configuration_surveille_la_session_et_ne_retient_pas_les_frappes() {
-        let config = AvashSession::config();
+        let config = AvashSession::config(&[]);
         assert_eq!(config.keepalive_interval, Some(Duration::from_secs(30)));
         assert_eq!(config.keepalive_max, 3);
         assert!(config.nodelay);

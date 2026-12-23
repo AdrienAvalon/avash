@@ -652,6 +652,95 @@ async fn la_fin_du_shell_ne_se_confond_pas_avec_une_fin_annoncee() {
     }
 }
 
+/// Un shell qui a rendu son code de sortie est fini, même si le serveur lâche
+/// ensuite la connexion sans fermer le canal.
+#[tokio::test]
+async fn un_shell_fini_dont_le_serveur_lache_la_connexion_n_est_pas_coupe() {
+    let port = spawn_test_sshd().await;
+    let mut session = avash::ssh::AvashSession::connect("127.0.0.1", port, &test_auth())
+        .await
+        .expect("connexion échouée");
+    let pty = session.open_pty(80, 24, "xterm").await.unwrap();
+    pty.in_tx.send("STATUT_SEUL".into()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    pty.in_tx.send("LACHE_TOUT".into()).await.unwrap();
+    assert_eq!(coupure_du_terminal(pty).await, None);
+}
+
+/// Un collage bien plus grand que la fenêtre du serveur, qui en renvoie
+/// l'écho : les deux sens avancent ensemble, rien ne se bloque.
+#[tokio::test]
+async fn un_gros_collage_ne_gele_pas_le_terminal() {
+    const TAILLE: usize = 2 * 1024 * 1024;
+    let serveur = lancer_serveur_regle(|c| {
+        c.window_size = 16 * 1024;
+        // Le serveur de test ne vide pas ses canaux : au-delà de ce tampon, il
+        // se bloquerait lui-même.
+        c.channel_buffer_size = 4096;
+    })
+    .await;
+    let mut session = connect_for_tunnel(serveur.port).await;
+    let mut pty = session.open_pty(80, 24, "xterm").await.unwrap();
+    pty.in_tx.send(vec![b'x'; TAILLE]).await.unwrap();
+    let echo = async {
+        let mut recus = 0;
+        while recus < TAILLE {
+            let bloc = pty.out_rx.recv().await.expect("terminal fermé en route");
+            recus += String::from_utf8_lossy(&bloc).matches('x').count();
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), echo)
+        .await
+        .expect("le collage s'est bloqué");
+    assert_eq!(serveur.frappes.lock().unwrap().len(), TAILLE);
+}
+
+/// Fermer l'onglet pendant qu'un collage attend un programme qui ne lit plus :
+/// le terminal se termine quand même, et la session avec lui.
+#[tokio::test]
+async fn fermer_pendant_un_collage_bloque_termine_le_terminal() {
+    let serveur = lancer_serveur_regle(|c| c.window_size = 16 * 1024).await;
+    let mut session = connect_for_tunnel(serveur.port).await;
+    let pty = session.open_pty(80, 24, "xterm").await.unwrap();
+    pty.in_tx.send("NE_LIT_PLUS".into()).await.unwrap();
+    pty.in_tx.send(vec![b'x'; 1024 * 1024]).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let avash::ssh::PtyChannel {
+        in_tx, mut out_rx, ..
+    } = pty;
+    drop(in_tx);
+    let fin = async { while out_rx.recv().await.is_some() {} };
+    tokio::time::timeout(std::time::Duration::from_secs(5), fin)
+        .await
+        .expect("la fermeture n'a pas atteint le terminal bloqué");
+}
+
+/// `known_hosts` ne porte que la clé ECDSA d'un serveur qui offre aussi une
+/// Ed25519 : comme `ssh`, on négocie le type connu au lieu de crier au
+/// changement de clé.
+#[tokio::test]
+async fn un_type_de_cle_deja_connu_est_negocie_en_premier() {
+    let ecdsa = PrivateKey::random(
+        &mut rand::rng(),
+        russh::keys::Algorithm::Ecdsa {
+            curve: russh::keys::EcdsaCurve::NistP256,
+        },
+    )
+    .unwrap();
+    let connue = ecdsa.public_key().clone();
+    let serveur = lancer_serveur_regle(|c| c.keys.push(ecdsa)).await;
+    std::sync::LazyLock::force(&HOME_POSE);
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    avash::testutil::memoriser_cle_hote("127.0.0.1", serveur.port, &connue, &known_hosts).unwrap();
+    let session = avash::ssh::AvashSession::connect("127.0.0.1", serveur.port, &test_auth())
+        .await
+        .expect("la clé connue n'a pas été négociée");
+    assert_eq!(
+        session.securite().cle_hote,
+        Some(avash::ssh::EtatCleHote::Connue)
+    );
+}
+
 /// Le transport qui tombe sans un mot est une coupure du réseau.
 #[tokio::test]
 async fn un_transport_coupe_se_dit_reseau() {

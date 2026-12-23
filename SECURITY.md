@@ -543,6 +543,10 @@ s'y fier reviendrait à traiter une clé changée comme un premier contact, et �
 réapprendre en silence. Avash lit lui-même les clés enregistrées et tranche dans
 `juger_cle_hote`.
 
+Pour qu'un serveur inchangé ne soit pas pris pour un intrus, Avash annonce en
+tête les types de clé que `known_hosts` porte déjà pour lui, comme OpenSSH : le
+serveur présente alors la clé connue. Cet ordre ne change rien au verdict.
+
 **`known_hosts` se lit comme OpenSSH le lit** (`crates/avash/src/known_hosts.rs`,
 d'après `sshd(8)`, section « SSH_KNOWN_HOSTS FILE FORMAT »). La correspondance
 d'hôte de russh est une simple égalité de chaîne, et, telle qu'Avash le

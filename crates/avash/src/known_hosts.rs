@@ -246,6 +246,20 @@ pub(crate) fn examiner(contenu: &str, hote: &str, port: u16, presentee: &PublicK
     examen
 }
 
+/// Les types des clés que des lignes ordinaires enregistrent pour `hote:port`.
+#[must_use]
+pub(crate) fn types_enregistres(
+    contenu: &str,
+    hote: &str,
+    port: u16,
+) -> Vec<russh::keys::Algorithm> {
+    let nom = nom_de_recherche(hote, port);
+    lignes(contenu)
+        .filter(|l| l.marqueur.is_none() && portee(l.motifs, &nom) != Portee::Aucune)
+        .filter_map(|l| l.cle.map(|k| k.algorithm()))
+        .collect()
+}
+
 /// Les lignes ordinaires à retirer pour oublier `hote:port` : celles qui le
 /// citent en toutes lettres (ou hachées), comme `ssh-keygen -R`. Rend en
 /// second les lignes qui ne le couvrent que par un joker : elles épinglent

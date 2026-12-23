@@ -626,6 +626,19 @@ impl russh::server::Handler for TestSshSession {
             let _ = session.close(channel_id);
             return Ok(());
         }
+        // Un serveur qui rend le code de sortie du shell, puis lâche la connexion
+        // sans fermer le canal.
+        if data == b"STATUT_SEUL" {
+            let _ = session.exit_status_request(channel_id, 0);
+            return Ok(());
+        }
+        if data == b"LACHE_TOUT" {
+            anyhow::bail!("connexion lâchée, comme demandé");
+        }
+        // Un programme distant qui ne lit plus : la fenêtre ne se rouvre jamais.
+        if data == b"NE_LIT_PLUS" {
+            std::future::pending::<()>().await;
+        }
         if data == b"FIN_ANNONCEE" {
             let _ =
                 session.disconnect(russh::Disconnect::ByApplication, "arrêt prévu\u{1b}[2J", "");
@@ -1868,11 +1881,20 @@ pub async fn spawn_test_sshd_echanges(echanges: &[russh::kex::Name]) -> u16 {
 }
 
 async fn lancer_serveur_avec(preferred: russh::Preferred) -> ServeurDeTest {
-    let config = Arc::new(russh::server::Config {
+    lancer_serveur_regle(|c| c.preferred = preferred).await
+}
+
+/// Un serveur de test dont `regler` a changé la configuration (clés d'hôte,
+/// fenêtre, algorithmes).
+pub async fn lancer_serveur_regle(
+    regler: impl FnOnce(&mut russh::server::Config),
+) -> ServeurDeTest {
+    let mut config = russh::server::Config {
         keys: vec![CLE_HOTE.clone()],
-        preferred,
         ..Default::default()
-    });
+    };
+    regler(&mut config);
+    let config = Arc::new(config);
     let mut server = TestSshServer::default();
     let listener = ecouter_sur_un_port_neuf().await;
     let observe = ServeurDeTest {

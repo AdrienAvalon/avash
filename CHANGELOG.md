@@ -30,6 +30,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   `Include` écrit dessous : Avash refuse et dit quelle ligne déplacer.
 - Un dossier se renomme entièrement ou pas du tout, et un ajout interrompu ne
   peut plus laisser une ligne tronquée dans `~/.ssh/config`.
+- **Un gros collage ne gèle plus le terminal**, et fermer l'onglet coupe la
+  session même si le serveur ne lit plus rien.
+- **Plus de fausse alerte « la clé d'hôte a changé »** quand `known_hosts` ne
+  porte qu'une clé RSA ou ECDSA d'un serveur qui en offre aussi une Ed25519.
+- Une session quittée par `exit` ne se dit plus « coupée » si le serveur ferme
+  la connexion sans fermer d'abord le terminal.
+- Un équipement qui refuse un second canal ne retient plus le panneau SFTP.
 - Les `Include` entre guillemets, à motif de répertoire ou écrits dans un
   fichier inclus se lisent comme `ssh` les lit.
 
