@@ -780,6 +780,8 @@ export function rdpScancode(code: string): number | null {
     AltLeft: 0x38, Space: 0x39, CapsLock: 0x3a,
     // Touche à gauche de Maj sur les claviers européens (« < > » en AZERTY).
     IntlBackslash: 0x56,
+    // Touches propres aux claviers brésiliens et japonais.
+    IntlRo: 0x73, IntlYen: 0x7d, NumpadComma: 0x7e,
 
     // --- Touches de fonction ---
     F1: 0x3b, F2: 0x3c, F3: 0x3d, F4: 0x3e, F5: 0x3f, F6: 0x40,
@@ -801,7 +803,7 @@ export function rdpScancode(code: string): number | null {
     Home: 0xe047, ArrowUp: 0xe048, PageUp: 0xe049,
     ArrowLeft: 0xe04b, ArrowRight: 0xe04d,
     End: 0xe04f, ArrowDown: 0xe050, PageDown: 0xe051,
-    Insert: 0xe052, Delete: 0xe053,
+    Insert: 0xe052, Delete: 0xe053, PrintScreen: 0xe037,
     MetaLeft: 0xe05b, MetaRight: 0xe05c, ContextMenu: 0xe05d,
   };
   return map[code] ?? null;

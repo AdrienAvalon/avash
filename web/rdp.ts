@@ -12,7 +12,7 @@ import { LecteurAudio } from "./audio";
 import { estRaccourciApplicatif, rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
 import { pluriel, langue, tTexte } from "./i18n";
-import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
+import { appuisMac, estMac, FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
 import { rendreEcranHotes } from "./ecran-hotes";
@@ -547,7 +547,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   // fenêtre et la touche reste tenue sur le bureau distant.
   const tenues = new ToucheTenues(
     cible.vnc
-      ? (jeton) => messageKeysym(Number(jeton), false)
+      ? (jeton) => { const [ks, sc] = jeton.split("/").map(Number); return messageKeysym(ks, false, sc); }
       : (jeton) => { const sc = rdpScancode(jeton); return sc ? [4, ...le16(sc), 0] : null; },
   );
   const keysymsVnc = new KeysymsParTouche();
@@ -557,6 +557,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   const relacherTenues = () => {
     for (const m of tenues.relacherTout()) send(m);
     keysymsVnc.vider();
+    filtreClavier.oublier();
     // Un glissé commencé sur le canvas et relâché ailleurs (barre d'onglets,
     // panneau SFTP, hors de la fenêtre) ne produit jamais de mouseup ici : le
     // bouton resterait enfoncé côté distant. Message [2] bouton, relâché.
@@ -644,20 +645,23 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   // Le relâchement vise le keysym envoyé à l'appui de la même touche
   // physique, pas celui de l'événement (voir `KeysymsParTouche`).
   const emettreVnc = (e: { key: string; code: string }, enfonce: boolean) => {
-    const ksEvenement = keysymDe(e);
+    const sc = rdpScancode(e.code) ?? 0;
+    // Une touche morte n'a pas de keysym : 0, que seul un serveur à touches
+    // physiques (QEMU) reçoit.
+    const ksEvenement = keysymDe(e) ?? (sc !== 0 ? 0 : null);
     if (enfonce) {
       if (ksEvenement === null) return;
       const ks = keysymsVnc.appui(e.code, ksEvenement);
-      tenues.enfoncer(String(ks));
-      send(messageKeysym(ks, true));
+      tenues.enfoncer(`${ks}/${sc}`);
+      send(messageKeysym(ks, true, sc));
       return;
     }
     const ks = keysymsVnc.relache(e.code, ksEvenement);
     // Un keyup sans keydown dans cette session (le relâchement de Ctrl après
     // un Ctrl+Tab atterrit sur le nouveau canvas) ne doit rien envoyer : le
     // serveur VNC recevrait un release fantôme d'une touche jamais pressée.
-    if (ks === null || !tenues.relacher(String(ks))) return;
-    send(messageKeysym(ks, false));
+    if (ks === null || !tenues.relacher(`${ks}/${sc}`)) return;
+    send(messageKeysym(ks, false, sc));
   };
   // Sous Windows, AltGr est émulé par un Ctrl gauche synthétique suivi d'Alt
   // droite : sans ce filtre, « @ # { } | \ ~ € » arriveraient comme
@@ -666,7 +670,11 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   const filtreClavier = new FiltreCtrlAltGrWindows(cible.vnc === true && estWindows(), emettreVnc);
   // RDP transporte la touche physique (scancode), VNC le caractère obtenu
   // (keysym) : même écouteur, deux messages.
+  const mac = estMac();
   const touche = (e: KeyboardEvent, enfonce: boolean) => {
+    for (const appui of mac ? appuisMac(e, enfonce) : [enfonce]) uneTouche(e, appui);
+  };
+  const uneTouche = (e: KeyboardEvent, enfonce: boolean) => {
     if (cible.vnc) {
       filtreClavier.traiter(e, enfonce);
     } else {
@@ -762,7 +770,9 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     // taille courante. Sans ce rejeu, un redimensionnement demandé avant
     // l'ouverture du canal resterait perdu.
     resizeGuard = window.setTimeout(() => { resizeInFlight = false; sendResize(); }, 3000);
-    send([5, ...le16(taille[0]), ...le16(taille[1])]);
+    // L'échelle avec la taille : sans elle, une fenêtre passée sur un écran à
+    // 200 % demande deux fois plus de pixels et le texte distant rapetisse.
+    send([5, ...le16(taille[0]), ...le16(taille[1]), ...le16(Math.round(window.devicePixelRatio * 100))]);
   };
   const ro = new ResizeObserver(() => {
     invaliderRect(); // la zone a changé de taille : le rect mémorisé est périmé
@@ -1029,6 +1039,9 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
             badge.hidden = true;
             badge.classList.remove("en-cours");
           }
+          // Ce qui vient d'être copié là-bas est plus récent que le texte du
+          // poste : le prochain clic ne doit pas le lui réannoncer par-dessus.
+          if (s && !cible.vnc) void clipReadText().then((texte) => { if (texte) s.texteDistant = texte; }, () => {});
           break;
         }
         case "invalide":

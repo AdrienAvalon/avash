@@ -91,6 +91,8 @@ pub(crate) enum Entree {
     Touche {
         keysym: u32,
         enfonce: bool,
+        /// La touche physique, si l'interface la connaît.
+        scancode: Option<u16>,
     },
 }
 
@@ -117,6 +119,7 @@ pub(crate) fn entree(b: &[u8]) -> Option<Entree> {
         Some(14) if b.len() >= 6 => Some(Entree::Touche {
             keysym: u32::from_le_bytes([b[1], b[2], b[3], b[4]]),
             enfonce: b[5] != 0,
+            scancode: (b.len() >= 8).then(|| u16le(6)).filter(|s| *s != 0),
         }),
         _ => None,
     }
@@ -321,7 +324,8 @@ fn presse_papiers_vers_serveur(
         // [8] ANNONCE : mémoriser sans rien envoyer.
         Some(8) => {
             if let Ok(t) = std::str::from_utf8(&b[1..]) {
-                *memoire = Some(t.to_owned());
+                // RFB (7.5.6) ne veut que des LF.
+                *memoire = Some(t.replace("\r\n", "\n"));
             }
             None
         }
@@ -434,6 +438,9 @@ async fn poignee_de_main(
             .add_encoding(VncEncoding::CopyRect)
             .add_encoding(VncEncoding::Raw)
             .add_encoding(VncEncoding::DesktopSizePseudo)
+            // QEMU et libvirt : la touche physique, que l'invité traduit selon
+            // sa disposition. Par le keysym, un « a » AZERTY y devient « q ».
+            .add_encoding(VncEncoding::TouchesQemuPseudo)
             .allow_shared(true)
             // Les pixels arrivent [r, g, b, x] : le format de l'image, à
             // l'alpha près.
@@ -654,8 +661,8 @@ pub async fn executer(args: &Args) -> Result<()> {
                         // le serveur décide de sa taille, et les verrous sont
                         // des touches comme les autres.
                         if let Some(e) = entree(&b) {
-                            if let Entree::Touche { keysym, enfonce } = e {
-                                envoyer(&client, X11Event::KeyEvent(ClientKeyEvent { keycode: keysym, down: enfonce }))
+                            if let Entree::Touche { keysym, enfonce, scancode } = e {
+                                envoyer(&client, X11Event::KeyEvent(ClientKeyEvent { keycode: keysym, down: enfonce, scancode }))
                                     .await?;
                             } else {
                                 for ev in pointeur.appliquer(&e) {
@@ -807,7 +814,8 @@ mod tests_entrees {
             entree(&[14, 0x0d, 0xff, 0, 0, 1]),
             Some(Entree::Touche {
                 keysym: 0xff0d,
-                enfonce: true
+                enfonce: true,
+                scancode: None
             })
         );
     }
@@ -894,7 +902,8 @@ mod tests_entrees {
         assert!(p
             .appliquer(&Entree::Touche {
                 keysym: 97,
-                enfonce: true
+                enfonce: true,
+                scancode: None
             })
             .is_empty());
     }

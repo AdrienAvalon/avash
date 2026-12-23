@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { choisirVerrous } from "./filters";
+import { estWindows } from "./vnc-clavier";
 
 // ---------- Verrous clavier (Num / Maj / Défilement) ----------
 // Un bureau RDP démarre avec ses propres verrous : si le pavé numérique est
@@ -17,7 +18,9 @@ let verrousDesEvenements: number | null = null;
 /** Bits attendus par le message [10] : 1 = numérique, 2 = majuscules, 4 = défilement. */
 function readLocks(e: KeyboardEvent): number {
   return (
-    (e.getModifierState("NumLock") ? 1 : 0) |
+    // Un Mac n'a pas de Verr. Num, et WebKit répond toujours « éteint » : le pavé
+    // du bureau distant taperait Fin et Bas au lieu de 1 et 2.
+    (!estWindows() || e.getModifierState("NumLock") ? 1 : 0) |
     (e.getModifierState("CapsLock") ? 2 : 0) |
     (e.getModifierState("ScrollLock") ? 4 : 0)
   );

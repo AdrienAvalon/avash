@@ -74,6 +74,29 @@ impl ClipBackend {
 }
 
 /// Le format « liste de fichiers » parmi ceux qu'annonce le distant, s'il y est.
+/// Le texte du poste tel que `CF_UNICODETEXT` le veut : fins de ligne en CRLF.
+/// Avec des LF seuls, le Bloc-notes d'un serveur ancien colle tout sur une ligne.
+fn en_crlf(texte: &str) -> String {
+    texte.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Le texte du bureau tel que le poste l'attend : des LF, sauf sous Windows.
+fn du_bureau(texte: String) -> String {
+    if cfg!(windows) {
+        texte
+    } else {
+        texte.replace("\r\n", "\n")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn les_fins_de_ligne_suivent_celui_qui_colle() {
+    assert_eq!(en_crlf("a\nb\r\nc"), "a\r\nb\r\nc");
+    #[cfg(not(windows))]
+    assert_eq!(du_bureau("a\r\nb".into()), "a\nb");
+}
+
 pub(crate) fn format_liste_de_fichiers(formats: &[ClipboardFormat]) -> Option<ClipboardFormatId> {
     formats
         .iter()
@@ -139,7 +162,7 @@ impl CliprdrBackend for ClipBackend {
     fn on_format_data_request(&mut self, req: FormatDataRequest) {
         let resp = if self.partage_actif() && req.format == ClipboardFormatId::CF_UNICODETEXT {
             match self.local_text.lock().ok().and_then(|t| t.clone()) {
-                Some(text) => FormatDataResponse::new_unicode_string(&text).into_owned(),
+                Some(text) => FormatDataResponse::new_unicode_string(&en_crlf(&text)).into_owned(),
                 None => FormatDataResponse::new_error().into_owned(),
             }
         } else {
@@ -150,6 +173,7 @@ impl CliprdrBackend for ClipBackend {
     fn on_format_data_response(&mut self, resp: FormatDataResponse<'_>) {
         if !resp.is_error() {
             if let Ok(text) = resp.to_unicode_string() {
+                let text = du_bureau(text);
                 // Plafond de TRANSMISSION au front (8 Mio) : on ne pousse pas un
                 // presse-papiers déraisonnable vers l'interface. La borne
                 // d'allocation est en amont, dans `ironrdp-svc` (dechunkify,

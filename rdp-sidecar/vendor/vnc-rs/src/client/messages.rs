@@ -7,6 +7,8 @@ pub(super) enum ClientMsg {
     SetEncodings(Vec<VncEncoding>),
     FramebufferUpdateRequest(Rect, u8),
     KeyEvent(u32, bool),
+    /// Portage avash : keysym, scancode XT, appui.
+    ToucheQemu(u32, u16, bool),
     PointerEvent(u16, u16, u8),
     /// Le texte, et s'il part en UTF-8 (le serveur l'a montré) plutôt qu'en
     /// Latin-1 : voir `crate::presse_papiers`.
@@ -85,6 +87,21 @@ impl ClientMsg {
                 // +--------------+--------------+--------------+
                 let mut payload = vec![4, down as u8, 0, 0];
                 payload.write_u32(keycode).await?;
+                writer.write_all(&payload).await?;
+                Ok(())
+            }
+            ClientMsg::ToucheQemu(keysym, scancode, down) => {
+                // « QEMU Extended Key Event » : 255, sous-type 0, appui (U16),
+                // keysym (U32), touche (U32). Une touche étendue (`0xe0xx`) s'y
+                // écrit sur un octet, bit de poids fort levé.
+                let touche = if scancode >> 8 == 0xe0 {
+                    u32::from(scancode & 0x7f) | 0x80
+                } else {
+                    u32::from(scancode)
+                };
+                let mut payload = vec![255, 0, 0, down as u8];
+                payload.write_u32(keysym).await?;
+                payload.write_u32(touche).await?;
                 writer.write_all(&payload).await?;
                 Ok(())
             }

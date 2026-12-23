@@ -53,11 +53,12 @@ fn script_sans_auth(largeur: u16, hauteur: u16) -> Vec<u8> {
 }
 
 /// Les codages qu'annonce le client d'Avash (vnc.rs).
-const CODAGES_D_AVASH: [VncEncoding; 4] = [
+const CODAGES_D_AVASH: [VncEncoding; 5] = [
     VncEncoding::Zrle,
     VncEncoding::CopyRect,
     VncEncoding::Raw,
     VncEncoding::DesktopSizePseudo,
+    VncEncoding::TouchesQemuPseudo,
 ];
 
 fn connecteur(
@@ -1319,4 +1320,65 @@ async fn un_type_de_securite_rfb_3_3_n_est_pas_tronque() {
         panic!("type 0x102 accepté")
     };
     assert!(e.to_string().contains("258"), "{e}");
+}
+
+/// Une touche part par son scancode dès que le serveur a dit le prendre, et par
+/// son keysym avant ; une touche morte, sans keysym, ne part que dans le premier
+/// cas.
+#[tokio::test]
+async fn une_touche_part_par_son_scancode_quand_le_serveur_le_prend() {
+    use crate::{ClientKeyEvent, X11Event};
+    use tokio::io::AsyncReadExt;
+    let (client, mut serveur) = duplex(1 << 16);
+    serveur.write_all(&script_sans_auth(4, 4)).await.unwrap();
+    let mut b = VncConnector::new(client).set_auth_method(async { Ok(String::new()) });
+    for c in CODAGES_D_AVASH {
+        b = b.add_encoding(c);
+    }
+    let vnc = b
+        .allow_shared(true)
+        .set_pixel_format(PixelFormat::rgba())
+        .build()
+        .unwrap()
+        .try_start()
+        .await
+        .unwrap()
+        .finish()
+        .unwrap();
+    let touche = |keycode, scancode| {
+        X11Event::KeyEvent(ClientKeyEvent {
+            keycode,
+            down: true,
+            scancode: Some(scancode),
+        })
+    };
+    vnc.input(touche(0, 0x1a)).await.unwrap();
+    vnc.input(touche(0x61, 0x10)).await.unwrap();
+    // Une mise à jour d'un seul rectangle, le pseudo-codage -258.
+    let mut maj = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    maj.extend_from_slice(&(-258i32).to_be_bytes());
+    serveur.write_all(&maj).await.unwrap();
+    while !matches!(vnc.poll_event().await.unwrap(), Some(VncEvent::UpdateDone)) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    vnc.input(touche(0, 0x1a)).await.unwrap();
+    vnc.input(touche(0xffea, 0xe038)).await.unwrap();
+    let attendu: Vec<u8> = [
+        &[4, 1, 0, 0, 0, 0, 0, 0x61][..],
+        &[255, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x1a],
+        &[255, 0, 0, 1, 0, 0, 0xff, 0xea, 0, 0, 0, 0xb8],
+    ]
+    .concat();
+    let mut lu = Vec::new();
+    while !lu.ends_with(&attendu) {
+        let mut octet = [0];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            serveur.read_exact(&mut octet),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("reçu : {lu:?}"))
+        .unwrap();
+        lu.push(octet[0]);
+    }
 }

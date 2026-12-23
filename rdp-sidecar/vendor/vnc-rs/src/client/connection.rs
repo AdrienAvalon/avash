@@ -149,6 +149,8 @@ struct VncInner {
     /// Le serveur a envoyé un `ServerCutText` en UTF-8 : le texte du poste
     /// lui part désormais en UTF-8. Posé par la boucle de lecture.
     utf8_vu: Arc<AtomicBool>,
+    /// Portage avash : le serveur a annoncé les touches étendues de QEMU.
+    touches_qemu: Arc<AtomicBool>,
 }
 
 /// The instance of a connected vnc client
@@ -169,6 +171,8 @@ impl VncInner {
         let (decoding_stop_tx, decoding_stop_rx) = oneshot::channel();
         let (net_conn_stop_tx, net_conn_stop_rx) = oneshot::channel();
         let utf8_vu = Arc::new(AtomicBool::new(false));
+        let touches_qemu = Arc::new(AtomicBool::new(false));
+        let touches_qemu_lecture = Arc::clone(&touches_qemu);
         // Posé par la boucle réseau quand ELLE met fin au flux : seule cette
         // fin-là est une fermeture, toute autre fin de lecture du décodeur est
         // un défaut à signaler.
@@ -231,6 +235,7 @@ impl VncInner {
                 &output_func,
                 decoding_stop_rx,
                 &utf8_vu_lecture,
+                &touches_qemu_lecture,
                 &annonces,
             )
             .await
@@ -278,6 +283,7 @@ impl VncInner {
             net_conn_stop: Some(net_conn_stop_tx),
             closed: false,
             utf8_vu,
+            touches_qemu,
         })
     }
 
@@ -304,7 +310,15 @@ impl VncInner {
                     },
                     0, // non-incremental: server sends entire framebuffer
                 ),
-                X11Event::KeyEvent(key) => ClientMsg::KeyEvent(key.keycode, key.down),
+                X11Event::KeyEvent(key) => {
+                    match key.scancode.filter(|_| self.touches_qemu.load(Ordering::Relaxed)) {
+                        Some(s) => ClientMsg::ToucheQemu(key.keycode, s, key.down),
+                        // Une touche sans keysym (touche morte) ne dit rien à un
+                        // serveur qui n'attend que lui.
+                        None if key.keycode == 0 => return Ok(()),
+                        None => ClientMsg::KeyEvent(key.keycode, key.down),
+                    }
+                }
                 X11Event::PointerEvent(mouse) => {
                     ClientMsg::PointerEvent(mouse.position_x, mouse.position_y, mouse.bottons)
                 }
@@ -551,6 +565,7 @@ async fn asycn_vnc_read_loop<S, F, Fut>(
     output_func: &F,
     mut stop_ch: oneshot::Receiver<()>,
     utf8_vu: &AtomicBool,
+    touches_qemu: &AtomicBool,
     annonces: &[VncEncoding],
 ) -> Result<(), VncError>
 where
@@ -582,6 +597,7 @@ where
                         VncEncoding::DesktopSizePseudo
                             | VncEncoding::CursorPseudo
                             | VncEncoding::LastRectPseudo
+                            | VncEncoding::TouchesQemuPseudo
                     );
                     if !pseudo {
                         rect_dans_le_cadre(&rect.rect, screen)?;
@@ -629,6 +645,9 @@ where
                         }
                         VncEncoding::LastRectPseudo => {
                             break;
+                        }
+                        VncEncoding::TouchesQemuPseudo => {
+                            touches_qemu.store(true, Ordering::Relaxed);
                         }
                     }
                 }

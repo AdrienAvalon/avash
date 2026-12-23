@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FiltreCtrlAltGrWindows, keysymDe, messageKeysym } from "./vnc-clavier";
+import { appuisMac, FiltreCtrlAltGrWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 
 const ev = (key: string, code = "") => ({ key, code });
 
@@ -50,8 +50,9 @@ describe("keysym VNC d'un événement clavier", () => {
   });
 
   it("le message [14] porte le keysym en petit-boutiste sur quatre octets", () => {
-    expect(messageKeysym(0xff0d, true)).toEqual([14, 0x0d, 0xff, 0, 0, 1]);
-    expect(messageKeysym(0x01000000 + 0x1f600, false)).toEqual([14, 0x00, 0xf6, 0x01, 0x01, 0]);
+    expect(messageKeysym(0xff0d, true)).toEqual([14, 0x0d, 0xff, 0, 0, 1, 0, 0]);
+    expect(messageKeysym(0x01000000 + 0x1f600, false)).toEqual([14, 0x00, 0xf6, 0x01, 0x01, 0, 0, 0]);
+    expect(messageKeysym(0xffea, true, 0xe038)).toEqual([14, 0xea, 0xff, 0, 0, 1, 0x38, 0xe0]);
   });
 });
 
@@ -122,5 +123,30 @@ describe("filtre Ctrl+AltGr de Windows pour le clavier VNC", () => {
       { key: "Control", enfonce: true },
       { key: "AltGraph", enfonce: true },
     ]);
+  });
+});
+
+describe("poste macOS", () => {
+  it("rend un appui complet à Verr. Maj et aux lettres tapées sous Cmd", () => {
+    const e = (code: string, metaKey = false) => ({ code, metaKey });
+    expect(appuisMac(e("CapsLock"), true)).toEqual([true, false]);
+    expect(appuisMac(e("CapsLock"), false)).toEqual([true, false]);
+    expect(appuisMac(e("KeyC", true), true)).toEqual([true, false]);
+    expect(appuisMac(e("KeyC", true), false)).toEqual([]);
+    expect(appuisMac(e("MetaLeft", true), true)).toEqual([true]);
+    expect(appuisMac(e("KeyC"), false)).toEqual([false]);
+  });
+});
+
+describe("perte du clavier pendant AltGr", () => {
+  it("n'avale pas le Ctrl suivant", () => {
+    const vus: string[] = [];
+    const f = new FiltreCtrlAltGrWindows(true, (e, on) => vus.push(`${e.code}${on ? "+" : "-"}`), () => 0 as never, () => {});
+    f.traiter({ key: "Control", code: "ControlLeft" }, true);
+    f.traiter({ key: "AltGraph", code: "AltRight" }, true);
+    f.oublier();
+    f.traiter({ key: "Control", code: "ControlLeft" }, true);
+    f.traiter({ key: "Control", code: "ControlLeft" }, false);
+    expect(vus).toEqual(["AltRight+", "ControlLeft+", "ControlLeft-"]);
   });
 });

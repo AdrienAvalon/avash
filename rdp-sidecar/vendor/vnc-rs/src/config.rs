@@ -16,6 +16,8 @@ pub enum VncEncoding {
     CursorPseudo = -239,
     DesktopSizePseudo = -223,
     LastRectPseudo = -224,
+    /// Portage avash : le serveur (QEMU, libvirt) accepte la touche physique.
+    TouchesQemuPseudo = -258,
 }
 
 /// Un numéro de codage venu du serveur. Portage avash : un numéro inconnu
@@ -36,6 +38,7 @@ impl TryFrom<u32> for VncEncoding {
             -239 => Ok(VncEncoding::CursorPseudo),
             -223 => Ok(VncEncoding::DesktopSizePseudo),
             -224 => Ok(VncEncoding::LastRectPseudo),
+            -258 => Ok(VncEncoding::TouchesQemuPseudo),
             autre => Err(autre),
         }
     }
@@ -67,6 +70,10 @@ impl From<[u8; 12]> for VncVersion {
             //  Other version numbers are reported by some servers and clients,
             //  but should be interpreted as 3.3 since they do not implement the
             //  different handshake in 3.7 or 3.8.
+            //
+            // Portage avash : au-delà de 3.8, si. macOS s'annonce en 3.889,
+            // RealVNC en 4.1 ou 5.0 ; comme noVNC et TigerVNC, on y répond 3.8.
+            v if banniere_rfb(v) && v[4..11] > b"003.008"[..] => VncVersion::RFB38,
             _ => VncVersion::RFB33,
         }
     }

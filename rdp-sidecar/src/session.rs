@@ -476,7 +476,13 @@ pub async fn executer(
                         let rw = u16::from_le_bytes([b[1], b[2]]);
                         let rh = u16::from_le_bytes([b[3], b[4]]);
                         let (aw, ah) = MonitorLayoutEntry::adjust_display_size(u32::from(rw), u32::from(rh));
-                        if let Some(res) = active.encode_resize(aw, ah, None, None) {
+                        // Hors de ces bornes, l'encodage échouerait et fermerait la
+                        // session ; un message sans échelle n'en change pas.
+                        let echelle = b
+                            .get(5..7)
+                            .map(|e| u32::from(u16::from_le_bytes([e[0], e[1]])))
+                            .filter(|e| (100..=500).contains(e));
+                        if let Some(res) = active.encode_resize(aw, ah, echelle, None) {
                             let bytes = res.context("encodage resize")?;
                             framed.write_all(&bytes).await.context("écriture resize")?;
                         }

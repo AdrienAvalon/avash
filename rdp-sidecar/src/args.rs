@@ -284,9 +284,10 @@ fn plafond_depuis(valeur: Option<&str>) -> u64 {
 }
 
 /// Sépare un domaine éventuellement collé au nom d'utilisateur.
-/// NLA/CredSSP attend le domaine à part : « DOMAINE\\user » ou « user@domaine »
-/// sont acceptés par les utilisateurs, on les découpe ici. `--domain` explicite
-/// est prioritaire (le nom est alors laissé intact).
+/// NLA/CredSSP attend le domaine à part : « DOMAINE\\user » se découpe ici.
+/// « user@domaine » (UPN) part entier : ce suffixe n'est pas toujours le nom du
+/// domaine, et le contrôleur sait le lire. `--domain` explicite est prioritaire
+/// (le nom est alors laissé intact).
 pub(crate) fn split_credentials(
     user: &str,
     explicit_domain: Option<&str>,
@@ -295,9 +296,6 @@ pub(crate) fn split_credentials(
         return (user.to_string(), Some(d.to_string()));
     }
     if let Some((dom, name)) = user.split_once('\\') {
-        return (name.to_string(), Some(dom.to_string()));
-    }
-    if let Some((name, dom)) = user.split_once('@') {
         return (name.to_string(), Some(dom.to_string()));
     }
     (user.to_string(), None)
@@ -336,6 +334,14 @@ fn disposition_pour_code(code: &str) -> Option<u32> {
         "jp" => 0x0000_0411,
         _ => return None,
     })
+}
+
+/// Le chemin complet d'un outil de Windows. Par son seul nom, il se chercherait
+/// d'abord à côté d'`avash-rdp.exe`, où une copie piégée s'exécuterait.
+#[cfg(windows)]
+fn outil_windows(nom: &str) -> std::path::PathBuf {
+    let racine = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    std::path::Path::new(&racine).join("System32").join(nom)
 }
 
 /// Accepte un identifiant numérique (« 0x40c », « 1036 ») ou un code (« fr »).
@@ -493,7 +499,7 @@ fn disposition_detectee() -> u32 {
     #[cfg(windows)]
     {
         if let Some(v) = sortie_bornee(
-            std::process::Command::new("reg").args([
+            std::process::Command::new(outil_windows("reg.exe")).args([
                 "query",
                 r"HKCU\Keyboard Layout\Preload",
                 "/v",
@@ -764,18 +770,17 @@ mod tests_disposition_macos {
 mod tests_identifiants {
     use super::split_credentials;
 
-    /// NLA/CredSSP attend le domaine à part ; l'utilisateur, lui, le tape
-    /// comme il l'a toujours fait. Les deux formes courantes sont découpées, et
-    /// `--domain` explicite laisse le nom intact.
+    /// `DOMAINE\\nom` se découpe ; `nom@suffixe` (UPN) part entier, son suffixe
+    /// n'étant pas toujours le nom du domaine.
     #[test]
-    fn les_deux_formes_de_domaine_sont_decoupees() {
+    fn seule_la_barre_inverse_separe_un_domaine() {
         assert_eq!(
             split_credentials("TEST\\alice", None),
             ("alice".to_owned(), Some("TEST".to_owned()))
         );
         assert_eq!(
             split_credentials("alice@exemple.invalid", None),
-            ("alice".to_owned(), Some("exemple.invalid".to_owned()))
+            ("alice@exemple.invalid".to_owned(), None)
         );
     }
 

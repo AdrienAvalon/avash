@@ -48,14 +48,21 @@ export function keysymDe(e: { key: string; code: string }): number | null {
     return n >= 1 && n <= 35 ? 0xffbe + (n - 1) : null;
   }
   if (k === "Enter" && e.code === "NumpadEnter") return PAVE.NumpadEnter;
+  // Option compose le troisième niveau (« { », « | ») : sous X11 c'est AltGr, et
+  // Alt tenu ferait d'Option+5 un Alt+{.
+  if (k === "Alt" && estMac()) return SPECIALES.AltGraph;
   const droite = DROITES[e.code];
   if (droite !== undefined && (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta")) return droite;
   return SPECIALES[k] ?? null;
 }
 
-/** Le message [14] KEYSYM du canal local : keysym sur quatre octets, puis 1 (appui) ou 0. */
-export function messageKeysym(keysym: number, enfonce: boolean): number[] {
-  return [14, keysym & 0xff, (keysym >>> 8) & 0xff, (keysym >>> 16) & 0xff, (keysym >>> 24) & 0xff, enfonce ? 1 : 0];
+/** Le message [14] KEYSYM du canal local : keysym sur quatre octets, 1 (appui) ou
+ *  0, puis la touche physique sur deux (0 : inconnue), que QEMU préfère. */
+export function messageKeysym(keysym: number, enfonce: boolean, scancode = 0): number[] {
+  return [
+    14, keysym & 0xff, (keysym >>> 8) & 0xff, (keysym >>> 16) & 0xff, (keysym >>> 24) & 0xff, enfonce ? 1 : 0,
+    scancode & 0xff, (scancode >>> 8) & 0xff,
+  ];
 }
 
 /** Vrai sur un poste Windows. On préfère `userAgentData.platform` (exact sous
@@ -64,6 +71,22 @@ export function estWindows(): boolean {
   const uad = (navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData;
   if (uad?.platform) return uad.platform === "Windows";
   return /win/i.test(navigator.platform);
+}
+
+/** Vrai sur un Mac. */
+export function estMac(): boolean {
+  return /^Mac/i.test(navigator.platform);
+}
+
+/** Les appuis et relâchements que vaut un événement sur un Mac, où WebKit n'en
+ *  donne que la moitié : Verr. Maj n'a qu'un appui quand il s'allume et qu'un
+ *  relâchement quand il s'éteint, et une lettre tapée sous Cmd ne se relâche
+ *  jamais. Le bureau distant resterait en majuscules, ou la lettre enfoncée. */
+export function appuisMac(e: { code: string; metaKey: boolean }, enfonce: boolean): boolean[] {
+  if (e.code === "CapsLock") return [true, false];
+  const sousCmd = e.metaKey && !e.code.startsWith("Meta");
+  if (sousCmd) return enfonce ? [true, false] : [];
+  return [enfonce];
 }
 
 /** Événement clavier réduit à ce dont le filtre a besoin. */
@@ -102,6 +125,14 @@ export class FiltreCtrlAltGrWindows {
     private readonly planifier: (cb: () => void) => ReturnType<typeof setTimeout> = (cb) => setTimeout(cb, 5),
     private readonly annuler: (h: ReturnType<typeof setTimeout>) => void = (h) => { clearTimeout(h); },
   ) {}
+
+  /** Oublie ce qui était en attente : la fenêtre a perdu le clavier, le keyup
+   *  jumeau n'arrivera plus, et le prochain Ctrl serait avalé à sa place. */
+  oublier(): void {
+    if (this.minuteur !== null) { this.annuler(this.minuteur); this.minuteur = null; }
+    this.ctrlDiffere = null;
+    this.avaler = false;
+  }
 
   /** Émet le Ctrl retenu (sans toucher au minuteur), s'il y en a un. */
   private viderDiffere(): void {

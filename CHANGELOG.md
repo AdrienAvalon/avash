@@ -31,6 +31,18 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   là-bas ; Ctrl+K y va, la palette passe à Ctrl+Maj+K.
 - F11 sort toujours du plein écran, et les bords de l'écran y répondent.
 - **VNC : coller dans le bureau n'écrase plus ce que vous venez d'y copier.**
+- **Le clavier d'une console QEMU ou libvirt suit le vôtre** : un « a » AZERTY n'y
+  tape plus « q », et les touches mortes passent.
+- Le texte copié entre un poste Linux ou macOS et un bureau Windows garde ses
+  fins de ligne, dans les deux sens.
+- Un bureau RDP passé sur un écran agrandi garde la taille de son texte.
+- Un identifiant `alicia@example.com` part entier au serveur RDP, même quand son
+  suffixe n'est pas le nom du domaine.
+- Sous macOS, dans un bureau distant : Verr. Maj, le pavé numérique, Option et
+  les raccourcis avec Cmd font ce qu'ils disent.
+- Copier un fichier au clavier dans un bureau n'est plus annulé par le clic
+  suivant ; les touches propres aux claviers brésiliens et japonais y passent.
+- VNC : macOS et RealVNC se joignent en RFB 3.8.
 - **`HostName` suit `ssh`** : posé par un bloc à motif, avec `%h`. Avash joignait
   sinon le nom de l'hôte, peut-être une autre machine.
 - `IdentityAgent`, `PubkeyAuthentication no`, les jetons d'`IdentityFile` (`%h`,

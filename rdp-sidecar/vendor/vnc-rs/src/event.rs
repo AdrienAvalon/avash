@@ -102,6 +102,9 @@ pub enum VncEvent {
 pub struct ClientKeyEvent {
     pub keycode: u32,
     pub down: bool,
+    /// Portage avash : la touche physique (scancode XT, `0xe0xx` pour une touche
+    /// étendue), envoyée à la place du keysym aux serveurs qui la prennent.
+    pub scancode: Option<u16>,
 }
 
 impl From<(u32, bool)> for ClientKeyEvent {
@@ -109,6 +112,7 @@ impl From<(u32, bool)> for ClientKeyEvent {
         Self {
             keycode: tuple.0,
             down: tuple.1,
+            scancode: None,
         }
     }
 }
