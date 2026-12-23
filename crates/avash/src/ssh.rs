@@ -171,10 +171,13 @@ fn known_hosts_de_l_utilisateur() -> std::result::Result<(PathBuf, String), Stri
 
 /// Les types de clé déjà enregistrés pour `hote:port`, fichier commun compris.
 /// Vide si un fichier ne se lit pas : la vérification le refusera ensuite.
-fn types_de_cle_connus(hote: &str, port: u16) -> Vec<russh::keys::Algorithm> {
+fn types_de_cle_connus(hote: &str, port: u16, autres: &[PathBuf]) -> Vec<russh::keys::Algorithm> {
     let hote = hote.to_ascii_lowercase();
     let perso = known_hosts_de_l_utilisateur().map_or_default(|(_, contenu)| contenu);
     [perso, lire_known_hosts_global().0]
+        .into_iter()
+        .chain(autres.iter().filter_map(|c| lire_known_hosts(c).ok()))
+        .collect::<Vec<_>>()
         .iter()
         .flat_map(|contenu| crate::known_hosts::types_enregistres(contenu, &hote, port))
         .collect()
@@ -379,8 +382,14 @@ pub struct ReglesSsh {
     /// `StrictHostKeyChecking yes` : une clé inconnue se refuse, au lieu d'être
     /// apprise.
     pub cle_connue_exigee: bool,
-    /// `IdentitiesOnly yes` : l'agent ne présente que la clé déclarée.
+    /// Les fichiers de `UserKnownHostsFile` autres que celui de l'utilisateur :
+    /// une clé épinglée là compte, mais rien ne s'y écrit.
+    pub autres_known_hosts: Vec<PathBuf>,
+    /// `IdentitiesOnly yes` : l'agent ne présente que les clés déclarées.
     pub identites_seules: bool,
+    /// Tous les `IdentityFile` de l'hôte, dans l'ordre : `ssh` les essaie tous,
+    /// la fiche n'en montre qu'un.
+    pub cles_declarees: Vec<PathBuf>,
 }
 
 impl ReglesSsh {
@@ -512,18 +521,22 @@ impl ForwardCounters {
     /// Les deux sens vivent à part, et le canal n'attend jamais le client
     /// local (voir `RETENUE_MAX_TUNNEL`) : la lecture du côté local peut, elle,
     /// s'arrêter, la contre-pression TCP ne gênant que cette connexion.
+    /// `lecture` et `canal_w` : les deux moitiés du canal, séparées pour que la
+    /// fermeture se distingue de la simple fin d'envoi (voir [`LectureCanal`]).
     /// `local_est_client` : vrai en `-L`/`-D` (le client est sur le poste),
     /// faux en `-R` (le client est chez le serveur), pour ranger les octets
     /// en montants (client vers destination) et descendants.
-    pub async fn relay<L, C>(
+    pub async fn relay<L, R, W>(
         &self,
         local: &mut L,
-        canal: &mut C,
+        lecture: &mut R,
+        canal_w: &mut W,
         local_est_client: bool,
     ) -> FinRelais
     where
         L: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + ?Sized,
-        C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + ?Sized,
+        R: LectureCanal,
+        W: tokio::io::AsyncWrite + Unpin + ?Sized,
     {
         use std::sync::atomic::AtomicUsize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -535,13 +548,10 @@ impl ForwardCounters {
             (&self.bytes_down, &self.bytes_up)
         };
         let (mut local_r, mut local_w) = tokio::io::split(local);
-        let (mut canal_r, mut canal_w) = tokio::io::split(canal);
         // Un échec d'écriture d'un côté, ou un client local muet, arrête tout.
         let arret = tokio::sync::Notify::new();
         let muet = std::sync::atomic::AtomicBool::new(false);
         let retenus = AtomicUsize::new(0);
-        let canal_fini = tokio::sync::Notify::new();
-        let en_ecriture = std::sync::atomic::AtomicBool::new(false);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
 
         let vers_canal = async {
@@ -550,12 +560,10 @@ impl ForwardCounters {
                 match local_r.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        en_ecriture.store(true, Ordering::Relaxed);
                         if canal_w.write_all(&buf[..n]).await.is_err() {
                             arret.notify_one();
                             return;
                         }
-                        en_ecriture.store(false, Ordering::Relaxed);
                         vers_canal_compte.fetch_add(n as u64, Ordering::Relaxed);
                     }
                 }
@@ -564,40 +572,27 @@ impl ForwardCounters {
             // l'autre, qui répondra par son EOF.
             let _ = canal_w.shutdown().await;
         };
+        // Rend `true` si le canal est fermé, et pas seulement fini d'envoyer.
         let lecture_canal = async {
             let tx = tx;
-            let mut buf = vec![0u8; 32 * 1024];
             loop {
-                match canal_r.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
+                match lecture.lire().await {
+                    BlocCanal::Fin => return false,
+                    BlocCanal::Ferme => return true,
+                    BlocCanal::Octets(octets) => {
+                        let n = octets.len();
                         if retenus.fetch_add(n, Ordering::Relaxed) + n > RETENUE_MAX_TUNNEL {
                             muet.store(true, Ordering::Relaxed);
                             arret.notify_one();
-                            return;
+                            return false;
                         }
-                        if tx.send(buf[..n].to_vec()).is_err() {
-                            return;
+                        if tx.send(octets).is_err() {
+                            return false;
                         }
                     }
                 }
             }
-            canal_fini.notify_one();
             // `tx` tombe ici : l'écrivain local videra la file puis fermera.
-        };
-        // Un client qui se tait après la fin du canal ne gêne personne ; une
-        // écriture qui n'avance plus, si.
-        let ecriture_figee = async {
-            canal_fini.notified().await;
-            loop {
-                let avant = vers_canal_compte.load(Ordering::Relaxed);
-                tokio::time::sleep(DELAI_CANAL_MUET).await;
-                if en_ecriture.load(Ordering::Relaxed)
-                    && vers_canal_compte.load(Ordering::Relaxed) == avant
-                {
-                    return;
-                }
-            }
         };
         let vers_local = async {
             while let Some(octets) = rx.recv().await {
@@ -610,10 +605,29 @@ impl ForwardCounters {
             }
             let _ = local_w.shutdown().await;
         };
-        tokio::select! {
-            _ = async { tokio::join!(vers_canal, lecture_canal, vers_local) } => {}
-            () = arret.notified() => {}
-            () = ecriture_figee => {}
+        tokio::pin!(vers_canal);
+        let mut montee_finie = false;
+        let ferme = {
+            let descente = async { tokio::join!(lecture_canal, vers_local).0 };
+            tokio::pin!(descente);
+            loop {
+                tokio::select! {
+                    ferme = &mut descente => break ferme,
+                    () = &mut vers_canal, if !montee_finie => montee_finie = true,
+                    () = arret.notified() => break true,
+                }
+            }
+        };
+        // L'autre côté a fini d'envoyer mais lit encore : l'envoi continue, tant
+        // que le canal ne se ferme pas. Fermé, écrire n'a plus de sens : russh
+        // jetterait les octets, puis attendrait une fenêtre qui ne se rouvrira pas.
+        if !ferme && !montee_finie {
+            let fermeture = async { while !matches!(lecture.lire().await, BlocCanal::Ferme) {} };
+            tokio::select! {
+                () = &mut vers_canal => {}
+                () = fermeture => {}
+                () = arret.notified() => {}
+            }
         }
         self.active.fetch_sub(1, Ordering::Relaxed);
         if muet.load(Ordering::Relaxed) {
@@ -624,15 +638,39 @@ impl ForwardCounters {
     }
 }
 
-/// Une fois que rien ne vient plus du canal, ce qu'on laisse à une écriture vers
-/// lui pour aboutir. russh ne dit pas si l'autre côté a fini d'envoyer ou a tout
-/// fermé : dans le second cas, l'écriture attend une fenêtre qui ne se rouvrira
-/// pas.
-const DELAI_CANAL_MUET: std::time::Duration = if cfg!(test) {
-    std::time::Duration::from_millis(200)
-} else {
-    std::time::Duration::from_secs(30)
-};
+/// Ce que rend une lecture du canal d'un tunnel.
+pub enum BlocCanal {
+    Octets(Vec<u8>),
+    /// L'autre côté n'enverra plus rien, mais lit encore (`CHANNEL_EOF`).
+    Fin,
+    /// Le canal est fermé dans les deux sens.
+    Ferme,
+}
+
+/// La lecture d'un canal, qui distingue la fin d'envoi de la fermeture : à
+/// travers `AsyncRead`, les deux se ressemblent.
+pub trait LectureCanal: Send {
+    fn lire(&mut self) -> impl std::future::Future<Output = BlocCanal> + Send;
+}
+
+/// La moitié lecture d'un canal russh. Après un `CHANNEL_EOF`, on continue à
+/// l'écouter : c'est là qu'arrive la fermeture.
+pub struct LecteurDeCanal(pub russh::ChannelReadHalf);
+
+impl LectureCanal for LecteurDeCanal {
+    async fn lire(&mut self) -> BlocCanal {
+        loop {
+            match self.0.wait().await {
+                Some(
+                    russh::ChannelMsg::Data { data } | russh::ChannelMsg::ExtendedData { data, .. },
+                ) => return BlocCanal::Octets(data.to_vec()),
+                Some(russh::ChannelMsg::Eof) => return BlocCanal::Fin,
+                Some(russh::ChannelMsg::Close) | None => return BlocCanal::Ferme,
+                Some(_) => {}
+            }
+        }
+    }
+}
 
 /// Message d'une connexion de tunnel coupée faute de lecteur local.
 pub const MESSAGE_CLIENT_MUET: &str = "Une connexion du tunnel a été coupée : son client local ne \
@@ -932,6 +970,7 @@ struct AvashAuth {
     host: String,
     port: u16,
     cle_connue_exigee: bool,
+    autres_known_hosts: Vec<PathBuf>,
     verdict: HostKeyVerdict,
     /// Rempli au fil de la poignée de main, relu par [`AvashSession::securite`].
     securite: SecuritePartagee,
@@ -1019,6 +1058,46 @@ async fn ouvrir_agent_local() -> Option<Box<dyn FluxAgent>> {
 }
 
 impl AvashAuth {
+    /// Retient pourquoi la clé est refusée : russh ne rend que « Unknown key ».
+    fn refuser(&self, raison: String) -> russh::Error {
+        *self.verdict.verrou() = Some(raison);
+        russh::Error::UnknownKey
+    }
+
+    /// Ce que disent les fichiers de `UserKnownHostsFile` d'un hôte inconnu
+    /// ailleurs : `None` s'ils n'en disent rien. Une clé épinglée là compte
+    /// autant : la même vaut connue, une autre se refuse (le message est rendu),
+    /// et rien ne s'apprend.
+    fn juger_ailleurs(
+        &self,
+        hote: &str,
+        cle: &russh::keys::PublicKey,
+    ) -> Option<std::result::Result<bool, String>> {
+        for fichier in &self.autres_known_hosts {
+            let Ok(contenu) = lire_known_hosts(fichier) else {
+                continue;
+            };
+            let vu = crate::known_hosts::examiner(&contenu, hote, self.port, cle);
+            if vu.revoquee.is_none() && vu.enregistrees.is_empty() {
+                continue;
+            }
+            if vu.revoquee.is_none() && vu.enregistrees.iter().any(|(_, k)| k == cle) {
+                self.noter_cle_hote(EtatCleHote::Connue, cle);
+                return Some(Ok(true));
+            }
+            return Some(Err(format!(
+                "La clé présentée par {}:{} n'est pas celle de {} \
+                 (UserKnownHostsFile), ou y est révoquée. Connexion refusée. \
+                 Empreinte présentée :\n{}",
+                self.host,
+                self.port,
+                fichier.display(),
+                cle.fingerprint(russh::keys::HashAlg::Sha256)
+            )));
+        }
+        None
+    }
+
     /// Retient ce que la vérification de la clé d'hôte vient d'établir.
     fn noter_cle_hote(&self, etat: EtatCleHote, cle: &russh::keys::PublicKey) {
         let mut securite = self.securite.verrou();
@@ -1076,11 +1155,13 @@ impl russh::client::Handler for AvashAuth {
         });
         let (chemin, jugement) = match lu {
             Ok(x) => x,
-            Err(refus) => {
-                *self.verdict.verrou() = Some(refus);
-                return Err(russh::Error::UnknownKey);
-            }
+            Err(refus) => return Err(self.refuser(refus)),
         };
+        if matches!(jugement.verdict, VerdictCle::PremierContact) {
+            if let Some(verdict) = self.juger_ailleurs(&hote, server_public_key) {
+                return verdict.map_err(|refus| self.refuser(refus));
+            }
+        }
         let autorite = jugement.autorite.clone();
         match jugement.verdict.clone() {
             // Hôte connu, clé identique.
@@ -1320,10 +1401,20 @@ async fn relayer_vers_le_poste(
         let _ = channel.close().await;
         return;
     };
-    let mut remote = channel.into_stream();
+    let (lecture, ecriture) = channel.split();
     // En `-R`, le client est chez le serveur : la machine locale est la
     // destination. Le relais garde le canal lu (voir `RETENUE_MAX_TUNNEL`).
-    if target.counters.relay(&mut local, &mut remote, false).await == FinRelais::ClientMuet {
+    let fin = target
+        .counters
+        .relay(
+            &mut local,
+            &mut LecteurDeCanal(lecture),
+            &mut ecriture.make_writer(),
+            false,
+        )
+        .await;
+    let _ = ecriture.close().await;
+    if fin == FinRelais::ClientMuet {
         tracing::warn!("{MESSAGE_CLIENT_MUET}");
     }
 }
@@ -1400,7 +1491,8 @@ where
 }
 
 /// La clé publique d'une clé déclarée, même chiffrée : le fichier `.pub` à côté,
-/// sinon l'en-tête du format OpenSSH, qui la porte en clair.
+/// l'en-tête du format OpenSSH, qui la porte en clair, ou le fichier lui-même
+/// quand `IdentityFile` désigne la clé publique (privée dans l'agent seulement).
 fn cle_publique_de(chemin: &Path) -> Option<russh::keys::PublicKey> {
     let mut pub_ = chemin.as_os_str().to_owned();
     pub_.push(".pub");
@@ -1411,28 +1503,54 @@ fn cle_publique_de(chemin: &Path) -> Option<russh::keys::PublicKey> {
                 .ok()
                 .map(|k| k.public_key().clone())
         })
+        .or_else(|| russh::keys::load_public_key(chemin).ok())
 }
 
-/// Les clés de l'agent dans l'ordre où les présenter : celle que l'hôte déclare
-/// d'abord, et elle seule sous `IdentitiesOnly`.
+/// Les clés de l'agent dans l'ordre où les présenter : celles que l'hôte déclare
+/// d'abord, dans leur ordre, et elles seules si `seules`.
 ///
 /// Un serveur coupe après quelques refus (`MaxAuthTries`, 6 chez OpenSSH) : dans
 /// un agent bien garni, la bonne clé n'aurait jamais son tour, ni le mot de passe
-/// après elle. Sans clé déclarée lisible, toutes se présentent.
+/// après elle.
 fn ordonner_identites(
     cles: impl Iterator<Item = russh::keys::PublicKey>,
-    designee: Option<&russh::keys::PublicKey>,
+    declarees: &[russh::keys::PublicKey],
     seules: bool,
 ) -> Vec<russh::keys::PublicKey> {
+    let rang = |k: &russh::keys::PublicKey| {
+        declarees
+            .iter()
+            .position(|d| d.key_data() == k.key_data())
+            .unwrap_or(usize::MAX)
+    };
     let mut cles: Vec<_> = cles.collect();
-    if let Some(d) = designee {
-        let est_elle = |k: &russh::keys::PublicKey| k.key_data() == d.key_data();
-        if seules {
-            cles.retain(est_elle);
-        }
-        cles.sort_by_key(|k| !est_elle(k));
+    if seules {
+        cles.retain(|k| rang(k) != usize::MAX);
     }
+    cles.sort_by_key(rang);
     cles
+}
+
+/// Les clés publiques que `auth` déclare, et si l'agent doit s'y tenir.
+///
+/// `IdentitiesOnly` ne filtre que si chaque clé déclarée se lit : une clé dont on
+/// ne sait pas la partie publique (ancien format chiffré, jeton `%d`) serait
+/// écartée à tort. Une clé reprise de la cible par un rebond qui n'en déclare pas
+/// (`key_path` seul) passe en premier sans exclure les autres.
+fn identites_declarees(auth: &ClientAuth) -> (Vec<russh::keys::PublicKey>, bool) {
+    let declarees = &auth.regles.cles_declarees;
+    if declarees.is_empty() {
+        let repli = auth.key_path.as_deref().and_then(cle_publique_de);
+        return (repli.into_iter().collect(), false);
+    }
+    let lues: Vec<_> = declarees.iter().map(|c| cle_publique_de(c)).collect();
+    let toutes_connues = declarees.iter().zip(&lues).all(|(chemin, lue)| {
+        // Un fichier absent n'est pas une clé : `ssh` l'ignore aussi.
+        lue.is_some() || (!chemin.exists() && !chemin.to_string_lossy().contains('%'))
+    });
+    let lues: Vec<_> = lues.into_iter().flatten().collect();
+    let seules = auth.regles.identites_seules && toutes_connues && !lues.is_empty();
+    (lues, seules)
 }
 
 /// Présente chaque identité de l'agent à la session, jusqu'à ce que l'une soit
@@ -1455,8 +1573,8 @@ where
         russh::keys::agent::AgentIdentity::PublicKey { key, .. } => Some(key),
         russh::keys::agent::AgentIdentity::Certificate { .. } => None,
     });
-    let designee = auth.key_path.as_deref().and_then(cle_publique_de);
-    for key in ordonner_identites(cles, designee.as_ref(), auth.regles.identites_seules) {
+    let (declarees, seules) = identites_declarees(auth);
+    for key in ordonner_identites(cles, &declarees, seules) {
         let hash = matches!(key.algorithm(), russh::keys::Algorithm::Rsa { .. })
             .then_some(russh::keys::HashAlg::Sha256);
         if let Ok(res) = session
@@ -1774,7 +1892,7 @@ impl AvashSession {
     fn handler(
         host: &str,
         port: u16,
-        cle_connue_exigee: bool,
+        regles: &ReglesSsh,
     ) -> (
         AvashAuth,
         HostKeyVerdict,
@@ -1793,7 +1911,8 @@ impl AvashSession {
         let handler = AvashAuth {
             host: host.to_string(),
             port,
-            cle_connue_exigee,
+            cle_connue_exigee: regles.cle_connue_exigee,
+            autres_known_hosts: regles.autres_known_hosts.clone(),
             verdict: verdict.clone(),
             securite: securite.clone(),
             forwards: forwards.clone(),
@@ -1889,8 +2008,12 @@ impl AvashSession {
     {
         let (nom_de_cle, port_de_cle) = auth.regles.sous(host, port);
         let (handler, verdict, securite, forwards, agent_redirige, relais_agent, coupure) =
-            Self::handler(&nom_de_cle, port_de_cle, auth.regles.cle_connue_exigee);
-        let config = Self::config(&types_de_cle_connus(&nom_de_cle, port_de_cle));
+            Self::handler(&nom_de_cle, port_de_cle, &auth.regles);
+        let config = Self::config(&types_de_cle_connus(
+            &nom_de_cle,
+            port_de_cle,
+            &auth.regles.autres_known_hosts,
+        ));
         let poignee = russh::client::connect_stream(config, flux, handler);
         let mut session = match tokio::time::timeout_at(echeance, poignee).await {
             Ok(Ok(s)) => s,
@@ -2745,6 +2868,10 @@ async fn envoyer_les_frappes(
     ecrivain: &russh::ChannelWriteHalf<russh::client::Msg>,
     mut in_rx: mpsc::Receiver<Vec<u8>>,
 ) -> FinDuClavier {
+    // Ce qu'on laisse partir une fois le clavier lâché : assez pour un « exit »
+    // tapé juste avant, pas pour un envoi que le serveur ne lira jamais.
+    const APRES_LA_FERMETURE: std::time::Duration = std::time::Duration::from_secs(1);
+    let mut lache: Option<std::time::Instant> = None;
     while let Some(bytes) = in_rx.recv().await {
         let envoi = ecrivain.data(std::io::Cursor::new(bytes));
         tokio::pin!(envoi);
@@ -2757,7 +2884,10 @@ async fn envoyer_les_frappes(
                     break;
                 }
                 () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
-                    if in_rx.is_closed() && in_rx.is_empty() {
+                    if in_rx.is_closed()
+                        && lache.get_or_insert_with(std::time::Instant::now).elapsed()
+                            >= APRES_LA_FERMETURE
+                    {
                         return FinDuClavier::Lache;
                     }
                 }
@@ -2765,6 +2895,21 @@ async fn envoyer_les_frappes(
         }
     }
     FinDuClavier::Lache
+}
+
+/// Transmet au serveur chaque taille du terminal ; rend la main si le canal la
+/// refuse. Ne finit pas quand le front n'en envoie plus : la fin du
+/// redimensionnement n'est pas celle de la session.
+async fn envoyer_les_tailles(
+    ecrivain: &russh::ChannelWriteHalf<russh::client::Msg>,
+    mut resize_rx: mpsc::Receiver<(u32, u32)>,
+) {
+    while let Some((c, r)) = resize_rx.recv().await {
+        if ecrivain.window_change(c, r, 0, 0).await.is_err() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 /// Sert un terminal jusqu'à sa fin : sortie, clavier et redimensionnement.
@@ -2777,21 +2922,21 @@ async fn pomper_le_terminal(
     canal: russh::Channel<russh::client::Msg>,
     in_rx: mpsc::Receiver<Vec<u8>>,
     out_tx: mpsc::Sender<Vec<u8>>,
-    mut resize_rx: mpsc::Receiver<(u32, u32)>,
+    resize_rx: mpsc::Receiver<(u32, u32)>,
     raison: CoupurePartagee,
     coupure: CoupurePartagee,
 ) {
     let (mut lecteur, ecrivain) = canal.split();
     let clavier = envoyer_les_frappes(&ecrivain, in_rx);
-    tokio::pin!(clavier);
+    // Les deux envois sont des bras du `select!`, jamais attendus dans le corps
+    // d'un autre : la lecture s'arrêterait, et tout avec elle.
+    let tailles = envoyer_les_tailles(&ecrivain, resize_rx);
+    tokio::pin!(clavier, tailles);
     // La connexion est-elle tombée, plutôt que le shell terminé ?
     let mut perdue = false;
     // Le shell a-t-il rendu son code de sortie ? Il est alors fini, même si le
     // serveur lâche ensuite la connexion sans fermer le canal.
     let mut fini = false;
-    // Le resize est optionnel : sa fermeture ne doit pas tuer la session,
-    // mais son bras select! doit être désactivé (voir plus bas).
-    let mut resize_closed = false;
     // Un bloc de sortie reçu que le canal du terminal, plein, n'a pas
     // encore pris. Il attend ici et le bras de sortie se tait tant qu'il
     // attend (contre-pression vers le serveur), pour que le clavier
@@ -2834,16 +2979,9 @@ async fn pomper_le_terminal(
                 break;
             }
             // Resize du front → window_change.
-            // La garde `if !resize_closed` est indispensable : un canal
-            // fermé rend Ready(None) immédiatement et sans fin, et ce
-            // bras ferait tourner la boucle à vide à 100 % de CPU.
-            maybe = resize_rx.recv(), if !resize_closed => {
-                match maybe {
-                    Some((c, r)) => {
-                        if ecrivain.window_change(c, r, 0, 0).await.is_err() { perdue = true; break; }
-                    }
-                    None => resize_closed = true,
-                }
+            () = &mut tailles => {
+                perdue = true;
+                break;
             }
         }
     }
@@ -4077,21 +4215,31 @@ mod tests_retenue_tunnel {
         }
     }
 
-    impl tokio::io::AsyncWrite for Source {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            octets: &[u8],
-        ) -> Poll<std::io::Result<usize>> {
-            Poll::Ready(Ok(octets.len()))
-        }
+    /// Un `AsyncRead` lu comme un canal : sa fin est une fermeture, ou une simple
+    /// fin d'envoi suivie d'un silence.
+    struct Lu<R> {
+        flux: R,
+        fermeture: bool,
+        fini: bool,
+    }
 
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
+    impl<R: tokio::io::AsyncRead + Unpin + Send> super::LectureCanal for Lu<R> {
+        async fn lire(&mut self) -> super::BlocCanal {
+            if self.fini {
+                std::future::pending::<()>().await;
+            }
+            let mut buf = vec![0u8; 32 * 1024];
+            match self.flux.read(&mut buf).await {
+                Ok(n) if n > 0 => {
+                    buf.truncate(n);
+                    super::BlocCanal::Octets(buf)
+                }
+                _ if self.fermeture => super::BlocCanal::Ferme,
+                _ => {
+                    self.fini = true;
+                    super::BlocCanal::Fin
+                }
+            }
         }
     }
 
@@ -4109,7 +4257,7 @@ mod tests_retenue_tunnel {
     ) -> (FinRelais, u64, usize) {
         assert!(premier_bloc > TAMPON_LOCAL, "le décor : un bloc qui attend");
         let (epuisee, canal_epuise) = tokio::sync::oneshot::channel();
-        let mut source = Source {
+        let source = Source {
             reste: total,
             prochain_bloc: premier_bloc,
             epuisee: Some(epuisee),
@@ -4131,40 +4279,50 @@ mod tests_retenue_tunnel {
             recus
         });
         let compteurs = ForwardCounters::default();
-        let fin = compteurs.relay(&mut local, &mut source, true).await;
+        let mut lecture = Lu {
+            flux: source,
+            fermeture: true,
+            fini: false,
+        };
+        let fin = compteurs
+            .relay(&mut local, &mut lecture, &mut tokio::io::sink(), true)
+            .await;
         drop(local);
-        drop(source);
+        drop(lecture);
         let recus = lecteur.await.unwrap();
         (fin, compteurs.bytes_down.load(Ordering::Relaxed), recus)
     }
 
-    /// Un canal fermé en face : rien n'en vient plus, et l'écriture, une fois la
-    /// fenêtre épuisée, n'aboutit jamais.
-    struct CanalFerme {
-        fenetre: usize,
+    /// L'écriture vers un canal : `reste` octets passent, puis plus rien tant
+    /// que `rouverte` n'est pas levé.
+    struct Fenetre {
+        reste: usize,
+        recus: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        rouverte: Option<Pin<Box<tokio::time::Sleep>>>,
     }
 
-    impl tokio::io::AsyncRead for CanalFerme {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            _: &mut tokio::io::ReadBuf<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    impl tokio::io::AsyncWrite for CanalFerme {
+    impl tokio::io::AsyncWrite for Fenetre {
         fn poll_write(
             mut self: Pin<&mut Self>,
-            _: &mut Context<'_>,
+            cx: &mut Context<'_>,
             buf: &[u8],
         ) -> Poll<std::io::Result<usize>> {
-            let n = buf.len().min(self.fenetre);
+            let ouverte = self
+                .rouverte
+                .as_mut()
+                .is_some_and(|s| std::future::Future::poll(s.as_mut(), cx).is_ready());
+            if ouverte {
+                self.reste = usize::MAX;
+                self.rouverte = None;
+            }
+            let n = buf.len().min(self.reste);
             if n == 0 {
                 return Poll::Pending;
             }
-            self.fenetre -= n;
+            if self.reste != usize::MAX {
+                self.reste -= n;
+            }
+            self.recus.fetch_add(n, Ordering::Relaxed);
             Poll::Ready(Ok(n))
         }
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -4175,24 +4333,54 @@ mod tests_retenue_tunnel {
         }
     }
 
-    /// La destination meurt pendant un envoi : la connexion locale est coupée
-    /// au lieu de rester bloquée et de garder sa place dans le tunnel.
-    #[tokio::test]
-    async fn un_envoi_vers_un_canal_ferme_ne_bloque_pas_le_client() {
-        let (mut local, mut client) = tokio::io::duplex(TAMPON_LOCAL);
-        let envoi =
-            tokio::spawn(async move { client.write_all(&vec![7u8; 1024 * 1024]).await.is_err() });
+    /// Relaie 1 Mio du poste vers un canal qui n'envoie rien, et dont la fenêtre
+    /// se bloque en route. Rend ce que l'écriture du poste a donné, et les octets
+    /// reçus en face.
+    async fn envoyer_vers(fermeture: bool, rouverte_apres: Option<u64>) -> (bool, usize) {
+        let (mut local, mut poste) = tokio::io::duplex(TAMPON_LOCAL);
+        let envoi = tokio::spawn(async move {
+            let ecrit = poste.write_all(&vec![7u8; 1024 * 1024]).await.is_ok();
+            ecrit && poste.shutdown().await.is_ok()
+        });
         let compteurs = ForwardCounters::default();
-        let mut canal = CanalFerme { fenetre: 100_000 };
+        let recus = std::sync::Arc::default();
+        let mut lecture = Lu {
+            flux: tokio::io::empty(),
+            fermeture,
+            fini: false,
+        };
+        let mut ecriture = Fenetre {
+            reste: 100_000,
+            recus: std::sync::Arc::clone(&recus),
+            rouverte: rouverte_apres
+                .map(|ms| Box::pin(tokio::time::sleep(std::time::Duration::from_millis(ms)))),
+        };
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            compteurs.relay(&mut local, &mut canal, true),
+            compteurs.relay(&mut local, &mut lecture, &mut ecriture, true),
         )
         .await
         .expect("le relais ne finit pas");
         drop(local);
-        assert!(envoi.await.unwrap(), "l'écriture du client doit échouer");
         assert_eq!(compteurs.active.load(Ordering::Relaxed), 0);
+        (envoi.await.unwrap(), recus.load(Ordering::Relaxed))
+    }
+
+    /// La destination meurt pendant un envoi : la connexion locale est coupée
+    /// au lieu de rester bloquée et de garder sa place dans le tunnel.
+    #[tokio::test]
+    async fn un_envoi_vers_un_canal_ferme_ne_bloque_pas_le_poste() {
+        let (abouti, _) = envoyer_vers(true, None).await;
+        assert!(!abouti, "l'écriture du poste doit échouer");
+    }
+
+    /// Une destination qui n'a rien à dire mais lit toujours (`nc -l > fichier`
+    /// sans entrée) reçoit tout, même après un long silence du réseau.
+    #[tokio::test]
+    async fn un_canal_a_moitie_ferme_recoit_tout_malgre_une_pause() {
+        let (abouti, recus) = envoyer_vers(false, Some(600)).await;
+        assert!(abouti);
+        assert_eq!(recus, 1024 * 1024);
     }
 
     /// Exactement la retenue permise en attente : la connexion n'est pas
@@ -5083,14 +5271,15 @@ mod tests_agent_du_poste {
         )
         .unwrap();
         let designee = cle_publique_de(&chemin).expect("l'en-tête porte la clé publique");
-        let ordre = |d, seules| ordonner_identites(publiques.iter().cloned(), d, seules);
-        let tout = ordre(Some(&designee), false);
+        let ordre = |d: &[_], seules| ordonner_identites(publiques.iter().cloned(), d, seules);
+        let tout = ordre(std::slice::from_ref(&designee), false);
         assert_eq!(tout[0].key_data(), publiques[6].key_data());
         assert_eq!(tout.len(), 8);
         assert_eq!(tout[1..7], publiques[..6], "les autres gardent leur ordre");
-        assert_eq!(ordre(Some(&designee), true).len(), 1);
-        // Rien de déclaré, ou illisible : toutes, dans l'ordre de l'agent.
-        assert_eq!(ordre(None, true), publiques);
+        let deux = ordre(&[designee, publiques[1].clone()], true);
+        assert_eq!(deux.len(), 2, "toutes les clés déclarées, elles seules");
+        assert_eq!(deux[1].key_data(), publiques[1].key_data());
+        assert_eq!(ordre(&[], false), publiques);
         assert!(cle_publique_de(&garde.dir().join("absente")).is_none());
         // Le `.pub` d'à côté suffit (clé sur jeton, privée absente).
         std::fs::write(
@@ -5103,6 +5292,39 @@ mod tests_agent_du_poste {
                 .unwrap()
                 .key_data(),
             publiques[2].key_data()
+        );
+    }
+
+    /// `IdentitiesOnly` ne filtre que sur les clés que l'hôte déclare et qu'on
+    /// sait lire ; la clé qu'un rebond reprend de sa cible n'exclut personne.
+    #[test]
+    fn identitiesonly_ne_filtre_que_sur_des_cles_lues() {
+        use super::identites_declarees;
+        let garde = crate::testutil::temp_home();
+        let cle = |nom: &str| {
+            let k =
+                russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                    .unwrap();
+            let chemin = garde.dir().join(nom);
+            std::fs::write(&chemin, k.public_key().to_openssh().unwrap()).unwrap();
+            chemin
+        };
+        // `IdentityFile` peut désigner la clé publique elle-même.
+        let (a, b) = (cle("a.pub"), cle("b.pub"));
+        let opaque = garde.dir().join("ancienne");
+        std::fs::write(&opaque, "-----BEGIN RSA PRIVATE KEY-----").unwrap();
+        let mut auth = par_l_agent_seul("x");
+        auth.regles.identites_seules = true;
+        auth.key_path = Some(a.clone());
+        let (lues, seules) = identites_declarees(&auth);
+        assert_eq!((lues.len(), seules), (1, false), "clé de repli d'un rebond");
+        auth.regles.cles_declarees = vec![a.clone(), b, garde.dir().join("absente")];
+        let (lues, seules) = identites_declarees(&auth);
+        assert_eq!((lues.len(), seules), (2, true));
+        auth.regles.cles_declarees = vec![a, opaque];
+        assert!(
+            !identites_declarees(&auth).1,
+            "une clé illisible n'écarte rien"
         );
     }
 

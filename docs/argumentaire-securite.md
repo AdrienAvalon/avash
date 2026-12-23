@@ -52,9 +52,9 @@ une session ouverte.
 - **Séparation des privilèges.** La publication exige une approbation ; la clé
   de signature des mises à jour n'est lue que par la commande qui signe.
 - **Économie de mécanisme.** La cryptographie vient de bibliothèques éprouvées
-  (russh, rustls, RustCrypto). Seule exception : le RC4 de la sécurité RDP
-  standard, un mode ancien que ces bibliothèques ne fournissent pas, refusé par
-  défaut.
+  (russh, rustls, RustCrypto). Deux exceptions, imposées par d'anciens
+  protocoles : le RC4 de la sécurité RDP standard, refusée par défaut, et le DES
+  de l'authentification VNC classique, dans la copie portée de `vnc-rs`.
 - **Conception ouverte.** Le code est public ; aucune protection ne repose sur
   le secret de sa conception.
 - **Acceptabilité.** Chaque boîte de consentement dit ce qui circule, ce que le
@@ -65,7 +65,7 @@ une session ouverte.
 | Faiblesse | Parade | Vérification |
 |---|---|---|
 | Corruption mémoire (CWE-787, CWE-125) | code en Rust ; décodeurs des bureaux distants isolés dans un processus séparé | cibles de fuzzing compilées à chaque pull request, jouées sur `main` et avant chaque publication |
-| Injection de commande ou de directive (CWE-78, CWE-77) | le parseur de `~/.ssh/config` refuse toute injection ; aucun chemin distant ne passe par le shell de la cible ; la copie directe d'un hôte à l'autre lance `scp` chez la source, chemins cités | tests unitaires et fuzzing |
+| Injection de commande ou de directive (CWE-78, CWE-77) | le parseur de `~/.ssh/config` refuse toute injection ; aucun transfert ne passe un chemin par le shell de la cible ; la copie directe d'un hôte à l'autre lance `scp` chez la source et « Aller ici dans le terminal » y tape un `cd`, chemins cités et sans caractère de contrôle | tests unitaires et fuzzing |
 | Traversée de chemin (CWE-22) | noms de fichiers distants revalidés composant par composant ; écritures relatives à un descripteur ouvert | tests unitaires |
 | Consommation de ressources sans limite (CWE-400, CWE-770) | tailles, nombres et durées bornés pour tout ce qui vient du réseau | tests unitaires et fuzzing |
 | Usurpation du serveur (CWE-295) | épinglage SSH, RDP et VNC, refus au changement | tests unitaires et suite bout en bout |

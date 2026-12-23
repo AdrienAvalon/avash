@@ -323,6 +323,14 @@ struct FluxSuivi<S> {
     mort: Drapeau,
 }
 
+/// russh-sftp lâche le flux quand il renonce (paquet illisible) : plus personne ne
+/// le lira.
+impl<S> Drop for FluxSuivi<S> {
+    fn drop(&mut self) {
+        self.mort.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FluxSuivi<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,

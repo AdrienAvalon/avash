@@ -1024,6 +1024,10 @@ pub async fn executer(
                                     }
                                 }
                             }
+                            // Le canal graphique était peut-être du lot : ses trames
+                            // attendent dans leur file, et rien d'autre ne viendra
+                            // forcément les en sortir.
+                            peindre_egfx!();
                             flush_dirty!();
                             // Après la taille : le PDU porte celle du bureau.
                             ordonner!(cadence.reactivation(affichage));

@@ -103,6 +103,16 @@ describe("le tableau des hôtes", () => {
     $id("confirm-cancel").click();
   });
 
+  it.each(["F8", "Delete"])("%s au clavier vise la sélection, comme le bouton du bas", async (t) => {
+    ligne("ssh:web-1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    ligne("ssh:web-2").focus();
+    touche(ligne("ssh:web-2"), t);
+    await attendre();
+    expect($id("confirm-modal").textContent).toContain("web-1");
+    expect($id("confirm-modal").textContent).not.toContain("web-2");
+    $id("confirm-cancel").click();
+  });
+
   it("la ligne visée le reste après un tri", async () => {
     ligne("ssh:zed").focus();
     $id("hotes-th-nom").querySelector("button")!.focus();

@@ -65,6 +65,13 @@ describe("purge au démarrage", () => {
     expect(stockage.getItem(CLE)).toBe("90");
   });
 
+  it("un_journal_eteint_depuis_garde_sa_duree_affichee", () => {
+    // Éteint, il ne note plus rien, mais ses fichiers en clair restent.
+    stockage.setItem("avash.journal.commandes", "0");
+    mod.purgerJournalAuDemarrage();
+    expect(purges()).toEqual([{ jours: 90 }]);
+  });
+
   it("une_exception_allumee_suffit", () => {
     stockage.setItem("avash.journal.commandes.hotes", JSON.stringify({ web: true }));
     mod.purgerJournalAuDemarrage();

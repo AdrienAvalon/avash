@@ -617,14 +617,14 @@ tête du fichier. Un test compare la lecture d'Avash à celle d'OpenSSH
 (`ssh -G`) sur un jeu de configurations, et n'admet que ces écarts, listés
 (`crates/avash/src/tests_lib/tests_ssh_g.rs`).
 
-Trois directives de clé s'appliquent aussi, à l'hôte comme à chaque rebond
+Quatre directives de clé s'appliquent aussi, à l'hôte comme à chaque rebond
 (`regles_dans`) : `HostKeyAlias` donne le nom sous lequel la clé se cherche et
 s'apprend ; `StrictHostKeyChecking yes` refuse un hôte inconnu au lieu
-d'apprendre sa clé ; `IdentitiesOnly yes` ne laisse l'agent présenter que la clé
-déclarée, qui passe de toute façon en premier. Dernier écart connu :
-`UserKnownHostsFile` n'est pas lu, seuls `~/.ssh/known_hosts` et le fichier
-commun le sont ; un hôte épinglé ailleurs se présente donc comme un premier
-contact.
+d'apprendre sa clé ; une clé épinglée dans un fichier de `UserKnownHostsFile` vaut
+comme celles de `~/.ssh/known_hosts`, sans qu'Avash y écrive ; `IdentitiesOnly
+yes` ne laisse l'agent présenter que les clés déclarées, qui passent de toute façon
+en premier. Une clé déclarée dont la partie publique ne se lit pas (ancien format
+chiffré sans fichier `.pub`) suspend ce filtre, plutôt que d'écarter la bonne.
 
 Un rebond à mot de passe prend le sien dans le trousseau, mémorisé en ouvrant une
 session sur lui. Avash ne demande jamais le mot de passe d'un rebond au nom de la
@@ -1275,7 +1275,8 @@ sans ACL propre à Avash. Les jours au-delà de la durée de conservation
 sont effacés au démarrage ; seuls les fichiers qui portent un nom de jour sont
 touchés. Cette purge ne part que si la durée se relit : un stockage de la page
 perdu ou refusé n'applique pas la durée par défaut à sa place. Un journal
-allumé sans que la durée ait été touchée suit celle que montrent les réglages.
+dont la durée n'a jamais été touchée, même éteint depuis, suit celle que montrent
+les réglages.
 Raccourcir la durée se confirme d'abord, en disant ce qui va être effacé. L'export passe par la boîte « Enregistrer sous » native, jamais par un
 chemin venu de la page. Les caractères de contrôle sont retirés avant
 l'écriture, et la fenêtre affiche les commandes en texte : une commande relue

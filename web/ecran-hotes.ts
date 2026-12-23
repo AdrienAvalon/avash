@@ -242,6 +242,9 @@ function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
     vise.focus();
     return;
   }
+  // Déplacer et supprimer portent sur la sélection s'il y en a une, au clavier
+  // comme par la barre du bas ; `cibles` la rend entière depuis un des siens.
+  const visee = choisis.size > 0 ? [...choisis][0] : cle;
   const actions: Record<string, () => void> = {
     Enter: () => gestes?.ouvrir(cle),
     " ": () => {
@@ -249,11 +252,11 @@ function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
       gestes?.selection();
     },
     F2: () => gestes?.modifier(cle),
-    Delete: () => gestes?.supprimer(cle),
+    Delete: () => gestes?.supprimer(visee),
     F5: () => gestes?.verifier(),
-    F6: () => gestes?.deplacer(cle),
+    F6: () => gestes?.deplacer(visee),
     F7: () => gestes?.dossier(),
-    F8: () => gestes?.supprimer(cle),
+    F8: () => gestes?.supprimer(visee),
     "/": () => champ().focus(),
     Escape: () => {
       viderSelection();
@@ -274,14 +277,11 @@ function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
   }
 }
 
-/** Une touche de la barre du bas : déplacer et supprimer portent sur la
- *  sélection s'il y en a une ; sinon, comme les autres, sur la ligne courante,
- *  celle que Tab atteindrait. */
+/** Une touche de la barre du bas vaut la même touche sur la ligne courante, celle
+ *  que Tab atteindrait. */
 export function agirSurCourante(touche: string): void {
   if (touche === "F5") gestes?.verifier();
   else if (touche === "F7") gestes?.dossier();
-  else if (touche === "F6" && choisis.size > 0) gestes?.deplacer([...choisis][0]);
-  else if (touche === "F8" && choisis.size > 0) gestes?.supprimer([...choisis][0]);
   else {
     const r = rangees().find((x) => x.tabIndex === 0);
     r?.dispatchEvent(new KeyboardEvent("keydown", { key: touche, bubbles: true, cancelable: true }));

@@ -843,6 +843,7 @@ pub fn resoudre_maillon_dans(content: &str, hote: &str) -> SshHost {
 #[must_use]
 pub fn mandataire_dans(content: &str, hote: &str) -> Option<&'static str> {
     for (cle, valeur) in directives_de(content, hote) {
+        let valeur = dequote(valeur);
         let directive = match cle.as_str() {
             "proxyjump" => "ProxyJump",
             "proxycommand" => "ProxyCommand",
@@ -854,7 +855,7 @@ pub fn mandataire_dans(content: &str, hote: &str) -> Option<&'static str> {
 }
 
 /// Les directives qui s'appliquent à `hote`, dans l'ordre du fichier, mots-clés
-/// en minuscules, valeurs vides écartées. La première d'un mot-clé l'emporte. Les
+/// en minuscules, valeurs telles qu'écrites, les vides écartées. La première d'un mot-clé l'emporte. Les
 /// blocs `Match` n'y sont pas : Avash n'évalue pas leurs conditions.
 fn directives_de<'a>(
     content: &'a str,
@@ -879,8 +880,7 @@ fn directives_de<'a>(
                 };
             }
             _ => {
-                let valeur = dequote(valeur);
-                return (s_applique && !valeur.is_empty()).then_some((cle, valeur));
+                return (s_applique && !dequote(valeur).is_empty()).then_some((cle, valeur));
             }
         }
         None
@@ -888,11 +888,14 @@ fn directives_de<'a>(
 }
 
 /// Ce que la configuration dit de la vérification et des clés de `hote` :
-/// `HostKeyAlias`, `StrictHostKeyChecking` et `IdentitiesOnly`.
+/// `HostKeyAlias`, `StrictHostKeyChecking`, `UserKnownHostsFile`,
+/// `IdentitiesOnly` et tous ses `IdentityFile`, qui s'accumulent.
 #[must_use]
 pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
-    let (mut nom, mut stricte, mut seules) = (None, None, None);
-    for (cle, valeur) in directives_de(content, hote) {
+    let (mut nom, mut stricte, mut seules, mut fichiers) = (None, None, None, None);
+    let mut cles_declarees = Vec::new();
+    for (cle, brute) in directives_de(content, hote) {
+        let valeur = dequote(brute);
         let oui = || valeur.eq_ignore_ascii_case("yes") || valeur.eq_ignore_ascii_case("true");
         match cle.as_str() {
             "hostkeyalias" => {
@@ -904,14 +907,34 @@ pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
             "identitiesonly" => {
                 seules.get_or_insert_with(oui);
             }
+            "identityfile" if !valeur.eq_ignore_ascii_case("none") => {
+                cles_declarees.push(developper_tilde(valeur));
+            }
+            "userknownhostsfile" => {
+                fichiers.get_or_insert_with(|| fichiers_known_hosts(brute));
+            }
             _ => {}
         }
     }
     ssh::ReglesSsh {
         nom_de_cle: nom,
         cle_connue_exigee: stricte.unwrap_or(false),
+        autres_known_hosts: fichiers.unwrap_or_default(),
         identites_seules: seules.unwrap_or(false),
+        cles_declarees,
     }
+}
+
+/// Les fichiers d'un `UserKnownHostsFile`, sauf celui de l'utilisateur, déjà lu,
+/// et `/dev/null`, l'usage pour n'en avoir aucun.
+fn fichiers_known_hosts(valeur: &str) -> Vec<PathBuf> {
+    let le_sien = ssh::chemin_known_hosts();
+    mots_cites(valeur)
+        .iter()
+        .filter(|m| !m.eq_ignore_ascii_case("none"))
+        .map(|m| developper_tilde(m))
+        .filter(|c| Some(c) != le_sien.as_ref() && c != Path::new("/dev/null"))
+        .collect()
 }
 
 /// Refus d'une cible qu'Avash ne saurait joindre par la route que `ssh`

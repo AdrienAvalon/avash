@@ -94,8 +94,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Sans dossier de téléchargements, un fichier SFTP va dans `Downloads`, jamais à
   la racine de votre répertoire personnel.
 - Sous macOS, une ancienne archive signée ne passe plus pour une mise à jour.
-- `HostKeyAlias`, `StrictHostKeyChecking yes` et `IdentitiesOnly yes` de
-  `~/.ssh/config` sont honorés.
+- `HostKeyAlias`, `StrictHostKeyChecking yes`, `UserKnownHostsFile` et
+  `IdentitiesOnly yes` de `~/.ssh/config` sont honorés.
 - Un serveur RDP ou VNC ne peut plus occuper votre processeur par des copies
   d'écran sans fin.
 - Une adresse, un compte ou un rebond qu'un shell exécuterait (`x$(…)`) est

@@ -1118,6 +1118,82 @@ describe("gestes dans un bureau", () => {
     }
   });
 
+  it("un_bureau_abouti_sous_une_boite_prend_le_clavier_a_sa_fermeture", async () => {
+    boiteOuverte();
+    const { id } = await ouvrir("f4");
+    fermerBoite();
+    await pause(20);
+    expect(document.activeElement).toBe(rdp.rdpSessions.get(id)!.canvas);
+  });
+
+  it("un_echec_tardif_ne_ramene_pas_sur_ce_bureau", async () => {
+    let echouer: (e: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "rdp_open" ? new Promise((_, r) => { echouer = r; }) : Promise.resolve(undefined));
+    const lent = rdp.openRdp({ host: "10.0.0.9", port: 3389, user: "moi", password: "", hostId: "f5", name: "lent" });
+    const echouerLent = echouer;
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "rdp_open" ? { port: 4001, token: "jeton" } : undefined));
+    const { id } = await ouvrir("f6");
+    echouerLent("[AVASH_RDP_TLS_APRES_STANDARD] le serveur propose TLS");
+    await lent;
+    expect(state.active).toBe(id);
+  });
+
+  it("l_ecran_des_hotes_garde_le_clavier_quand_un_bureau_aboutit", async () => {
+    let repondre: (v: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "rdp_open" ? new Promise((r) => { repondre = r; }) : Promise.resolve(undefined));
+    const lent = rdp.openRdp({ host: "10.0.0.9", port: 3389, user: "moi", password: "", hostId: "f7", name: "lent" });
+    const accueil = document.getElementById("terminal-empty")!;
+    accueil.style.display = "flex";
+    const champ = document.getElementById("hotes-q") as HTMLInputElement;
+    champ.focus();
+    repondre({ port: 4000, token: "jeton" });
+    await lent;
+    await pause(20);
+    expect(accueil.style.display).toBe("flex");
+    expect(document.activeElement).toBe(champ);
+    accueil.style.display = "none";
+  });
+
+  it("une_reprise_fait_reannoncer_le_texte_du_poste", async () => {
+    // Le nouveau tour du processus n'a rien gardé de l'ancien.
+    const { id, ws } = await ouvrir("c2");
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    const canvas = rdp.rdpSessions.get(id)!.canvas;
+    presse.readText.mockResolvedValue("bonjour");
+    try {
+      const clic = async () => { canvas.dispatchEvent(new MouseEvent("mousedown", { button: 0 })); await pause(5); };
+      await clic();
+      ws.recoit(23);
+      ws.recoit(1, ...u16(1280), ...u16(800));
+      await clic();
+      expect(de(ws, 8)).toHaveLength(2);
+    } finally {
+      presse.readText.mockResolvedValue("");
+    }
+  });
+
+  it("reconnecter_garde_le_compte_choisi_et_suit_la_fiche_corrigee", async () => {
+    const fiche = { id: "r7", name: "srv", host: "10.0.0.7", port: 3389, user: "ada", width: 0, height: 0, folder: "" };
+    state.rdpHosts = [fiche];
+    const rouvrir = async (id: number) => {
+      rdp.rdpSessions.get(id)!.etat = "closed";
+      invoke.mockClear();
+      rdp.rdpSessions.get(id)!.canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter" }));
+      await vi.waitFor(() => expect(appels("rdp_open")).toHaveLength(1));
+      return appels("rdp_open")[0][1] as { host: string; user: string };
+    };
+    // « Autres identifiants » : la fiche n'a pas bougé, le compte choisi reste.
+    await rdp.openRdp({ host: "10.0.0.7", port: 3389, user: "admin", password: "", hostId: "r7", name: "srv" });
+    expect((await rouvrir([...rdp.rdpSessions.keys()].at(-1)!)).user).toBe("admin");
+    // La fiche corrigée depuis l'emporte.
+    state.rdpHosts = [{ ...fiche, host: "10.0.0.8" }];
+    invoke.mockImplementation((cmd: string) => Promise.resolve(
+      cmd === "rdp_open" ? { port: 4000, token: "jeton" } : cmd === "rdp_password_known" ? true : undefined,
+    ));
+    expect((await rouvrir([...rdp.rdpSessions.keys()].at(-1)!)).host).toBe("10.0.0.8");
+    state.rdpHosts = [];
+  });
+
   it("un_bureau_qui_aboutit_en_arriere_plan_y_reste", async () => {
     let repondre: (v: unknown) => void = () => {};
     invoke.mockImplementation((cmd: string) => cmd === "rdp_open" ? new Promise((r) => { repondre = r; }) : Promise.resolve(undefined));
@@ -1183,9 +1259,16 @@ describe("gestes dans un bureau", () => {
     // Un pavé tactile envoie des miettes : elles se cumulent jusqu'au cran.
     for (let i = 0; i < 4; i++) rouler({ deltaY: 10 });
     expect(crans()).toEqual([-120, 120, -120]);
+    // Un cran lent, seul après une pause, compte même s'il est minuscule (macOS).
+    await pause(170);
+    rouler({ deltaY: 4 });
+    expect(crans()).toEqual([-120, 120, -120, -120]);
+    rouler({ deltaY: 4 });
+    expect(crans()).toHaveLength(4);
+    await pause(170);
     // Une molette comptée en lignes : trois lignes font un cran.
     rouler({ deltaY: 3, deltaMode: 1 });
-    expect(crans()).toHaveLength(4);
+    expect(crans()).toHaveLength(5);
   });
 
   it("des_fichiers_ecartes_d_une_offre_se_disent", async () => {

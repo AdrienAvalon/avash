@@ -337,6 +337,13 @@ fn les_regles_de_cle_suivent_la_configuration() {
     let db = regles_dans(conf, "db");
     assert_eq!(db.nom_de_cle.as_deref(), Some("db-prod"));
     assert!(db.cle_connue_exigee && db.identites_seules);
+    let conf2 = "Host db\n    IdentityFile /c/a\n    UserKnownHostsFile /k/prod \"/k/avec espace\" /dev/null\n\nHost *\n    IdentityFile /c/b\n    UserKnownHostsFile /k/non\n";
+    let db = regles_dans(conf2, "db");
+    assert_eq!(db.cles_declarees, [Path::new("/c/a"), Path::new("/c/b")]);
+    assert_eq!(
+        db.autres_known_hosts,
+        [Path::new("/k/prod"), Path::new("/k/avec espace")]
+    );
     let autre = regles_dans(conf, "autre");
     assert_eq!(autre.nom_de_cle.as_deref(), Some("tous"));
     assert!(!autre.cle_connue_exigee && !autre.identites_seules);

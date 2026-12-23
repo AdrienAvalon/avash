@@ -17,7 +17,7 @@ import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
 import { rendreEcranHotes } from "./ecran-hotes";
 import { horodatage } from "./fin-session";
-import { calqueOuvert, sessionCouverte } from "./calque";
+import { apresCalque, calqueOuvert, sessionCouverte } from "./calque";
 import { noterUsage } from "./usages";
 import { basculerEpingle, libelleEpingle } from "./epingles";
 import { teinteDossier } from "./teinte-dossier";
@@ -43,7 +43,7 @@ import { dossierBureau } from "./protection";
 
 /** `memoriser` : le mot de passe saisi va au trousseau, mais seulement une fois
  *  la session ouverte (voir `memoriserApresConnexion`). */
-type RdpTarget = { host: string; port: number | null; user: string; password: string; width?: number; height?: number; hostId?: string; name?: string; sansNla?: boolean; tlsHerite?: boolean; vnc?: boolean; partage?: string; memoriser?: boolean };
+type RdpTarget = { host: string; port: number | null; user: string; password: string; width?: number; height?: number; hostId?: string; name?: string; sansNla?: boolean; tlsHerite?: boolean; vnc?: boolean; partage?: string; memoriser?: boolean; fiche?: { host: string; port: number; user: string } };
 
 /** Le protocole d'un bureau enregistré, tel que le cœur le nomme. */
 const protocoleDe = (h: RdpHostT): "rdp" | "vnc" => (h.protocole === "vnc" ? "vnc" : "rdp");
@@ -69,6 +69,8 @@ let lastClipText = "";
 /** La molette : ce que vaut une ligne, et à partir de combien part un cran. */
 const PIXELS_PAR_LIGNE = 16;
 const PIXELS_PAR_CRAN = 40;
+/** Au-delà, un nouveau mouvement de molette ne prolonge plus le précédent. */
+const PAUSE_MOLETTE_MS = 150;
 
 async function pushLocalClipboard(force = false, id: number | null = state.active): Promise<void> {
   // `id` : le bureau du geste (vue partagée : pas forcément l'actif au moment
@@ -429,6 +431,10 @@ function marqueEnTete(e: unknown, marqueur: string): boolean {
 
 export async function openRdp(cible: RdpTarget) {
   suivreFenetre();
+  // La fiche telle qu'à l'ouverture : « Autres identifiants » s'en écarte exprès,
+  // une fiche corrigée depuis s'en écarte autrement (voir `reconnecter`).
+  const fiche = state.rdpHosts.find((h) => h.id === cible.hostId);
+  if (fiche) cible.fiche ??= { host: fiche.host, port: fiche.port, user: fiche.user };
   const id = state.nextId++;
   // Onglet
   const tabs = $("tabs");
@@ -605,16 +611,23 @@ export async function openRdp(cible: RdpTarget) {
   // Clic droit : uniquement pour le bureau distant. On empêche le menu du
   // navigateur ET la remontée vers #terminal (qui ouvrirait le menu d'Avash).
   canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
-  // Un cran par événement au plus. Un pavé tactile envoie des miettes : elles se
-  // cumulent. Un geste horizontal (deltaY nul) ne fait rien.
+  // Un cran par événement au plus. Le premier mouvement après une pause, ou dans
+  // l'autre sens, en vaut un tout de suite : une souris tournée lentement sous
+  // macOS n'annonce que quelques pixels par cran. Ensuite les miettes d'un pavé
+  // tactile se cumulent. Un geste horizontal (deltaY nul) ne fait rien.
   let roule = 0;
+  let sens = 0;
+  let dernierRoulement = -Infinity;
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     const dy = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * PIXELS_PAR_LIGNE;
     if (dy === 0) return;
-    roule = Math.sign(dy) === Math.sign(roule) ? roule + dy : dy;
-    if (Math.abs(roule) < PIXELS_PAR_CRAN) return;
-    send([3, ...le16((roule > 0 ? -120 : 120) & 0xffff), 0, 0, 0, 0]);
+    const nouveau = Math.sign(dy) !== sens || e.timeStamp - dernierRoulement > PAUSE_MOLETTE_MS;
+    dernierRoulement = e.timeStamp;
+    sens = Math.sign(dy);
+    roule = nouveau ? 0 : roule + dy;
+    if (!nouveau && Math.abs(roule) < PIXELS_PAR_CRAN) return;
+    send([3, ...le16((sens > 0 ? -120 : 120) & 0xffff), 0, 0, 0, 0]);
     roule = 0;
   });
   // Traitement VNC réel d'une touche (keysym, suivi des tenues, envoi). Passé au
@@ -926,7 +939,8 @@ export async function openRdp(cible: RdpTarget) {
           // 35 s : l'onglet repasse « connexion » et le dit ; le [1] suivant le
           // remet « live ».
           poserEtat(id, "connecting");
-          { const s = rdpSessions.get(id); if (s) s.finVolontaire = false; }
+          // Son presse-papiers repart de rien : le texte du poste se réannonce.
+          { const s = rdpSessions.get(id); if (s) { s.finVolontaire = false; s.texteDistant = undefined; } }
           montrerConnexion(id, t("rdp-reprise"));
           break;
         case "presse-papiers": {
@@ -1060,7 +1074,7 @@ export async function openRdp(cible: RdpTarget) {
     if (marqueEnTete(e, "[AVASH_RDP_TLS_APRES_STANDARD]")) {
       poserEtat(id, "closed");
       void showRdpClosed(id, String(e), tTexte("rdp-tls-apres-standard", { cle: `${cible.host}:${cible.port ?? 3389}` }));
-      focusRdp(id);
+      if (regarde(id)) focusRdp(id);
       return;
     }
     // Le serveur ne propose que l'ancienne sécurité RDP : RC4, serveur non
@@ -1098,8 +1112,12 @@ export async function openRdp(cible: RdpTarget) {
     void showRdpClosed(id, String(e));
   }
   // Des secondes ont pu passer : si l'on regarde un autre onglet, on y reste.
-  if (state.active === id) focusRdp(id);
+  if (regarde(id)) focusRdp(id);
 }
+
+/** Est-ce ce bureau qu'on a sous les yeux ? Ni un autre onglet, ni l'écran des
+ *  hôtes, rouvert pendant que le bureau se connectait. */
+const regarde = (id: number): boolean => state.active === id && $("terminal-empty").style.display !== "flex";
 
 /** Les phrases du processus RDP (en français) qui accompagnent le marqueur
  *  « sans NLA », reconnues par un fragment, et leur traduction : la boîte
@@ -1315,7 +1333,16 @@ function suivreFenetre(): void {
  *  (une boîte de dialogue ouverte, par exemple), et le lui arracher serait pire.
  */
 function donnerLeFocusAuBureau(canvas: HTMLCanvasElement): void {
-  if (calqueOuvert()) return;
+  if (calqueOuvert()) {
+    // La boîte rend le clavier à son déclencheur, souvent une ligne d'hôte que le
+    // bureau vient de cacher : personne ne l'aurait plus.
+    apresCalque(() => {
+      const a = document.activeElement;
+      const perdu = !a || a === document.body || a.closest(".modal-backdrop") !== null;
+      if (perdu && canvas.isConnected && rdpSessions.get(state.active ?? -1)?.canvas === canvas) canvas.focus();
+    });
+    return;
+  }
   canvas.focus();
   if (document.activeElement === canvas) return;
   requestAnimationFrame(() => {
@@ -1504,8 +1531,9 @@ function reconnecter(id: number): void {
   if (!cible) return;
   // La fiche a pu être corrigée depuis : c'est elle qu'on rejoint.
   const fiche = state.rdpHosts.find((h) => h.id === cible.hostId);
-  const changee = fiche !== undefined
-    && (fiche.host !== cible.host || fiche.port !== cible.port || fiche.user !== cible.user);
+  const avant = cible.fiche;
+  const changee = fiche !== undefined && avant !== undefined
+    && (fiche.host !== avant.host || fiche.port !== avant.port || fiche.user !== avant.user);
   void (changee ? connectRdpSaved(fiche) : openRdp(cible));
 }
 

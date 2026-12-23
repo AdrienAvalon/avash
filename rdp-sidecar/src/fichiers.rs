@@ -633,7 +633,10 @@ struct EnCours {
     fichier: tokio::fs::File,
     partiel: Partiel,
     cible: PathBuf,
+    /// Où s'arrête la demande ; une réponse courte la ramène à ce qui est venu.
     taille: u64,
+    /// La taille que le distant a annoncée, elle, ne change pas.
+    annonce: u64,
     /// Prochaine position à demander.
     demande: u64,
     /// Octets écrits.
@@ -869,6 +872,7 @@ impl Reception {
             partiel: Partiel::nouveau(Arc::clone(&self.racine), partiel),
             cible,
             taille: d.file_size.unwrap_or(0),
+            annonce: d.file_size.unwrap_or(0),
             demande: 0,
             recu: 0,
             en_vol: HashMap::new(),
@@ -985,6 +989,7 @@ impl Reception {
                     .await;
             }
             e.taille = taille;
+            e.annonce = taille;
             // La taille annoncée manquait au total (comptée 0) : on la rattrape
             // pour que la progression n'affiche plus 0 pour ce fichier.
             self.total = self.total.saturating_add(taille);
@@ -1078,12 +1083,12 @@ impl Reception {
             Ok(_) => {
                 e.partiel.promu();
                 // Gardé, mais dit : le distant a servi moins qu'il n'annonçait.
-                let annonce = self.fichiers[e.index].file_size.unwrap_or(0);
-                if e.recu < annonce {
+                if e.recu < e.annonce {
                     self.erreurs.push(format!(
-                        "{} : incomplet, {} octets reçus sur {annonce}",
+                        "{} : incomplet, {} octets reçus sur {}",
                         chemin_relatif(&self.fichiers[e.index]),
-                        e.recu
+                        e.recu,
+                        e.annonce
                     ));
                 }
             }
@@ -1800,6 +1805,21 @@ mod tests {
         let suite = r.recevoir(reqs[0].stream_id, Some(b"abc")).await;
         assert!(suite.is_empty() && r.terminee());
         assert_eq!(std::fs::read(d.join("f")).unwrap(), b"abc");
+        assert_eq!(r.erreurs(), ["f : incomplet, 3 octets reçus sur 10"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// De même quand la taille n'est venue qu'après coup, par la réponse SIZE.
+    #[tokio::test]
+    async fn une_reponse_courte_se_dit_aussi_sans_taille_au_descripteur() {
+        let d = temp("court-sans-taille");
+        let mut r = Reception::nouvelle(d.clone(), vec![FileDescriptor::new("f")], None, 1);
+        let taille = r.demarrer().await;
+        let reqs = r
+            .recevoir(taille[0].stream_id, Some(&10u64.to_le_bytes()))
+            .await;
+        r.recevoir(reqs[0].stream_id, Some(b"abc")).await;
+        assert!(r.terminee());
         assert_eq!(r.erreurs(), ["f : incomplet, 3 octets reçus sur 10"]);
         let _ = std::fs::remove_dir_all(&d);
     }

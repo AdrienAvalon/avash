@@ -5,7 +5,7 @@
 //! terminal : fermer un onglet ne coupe pas un tunnel, et inversement.
 //! Les définitions sont conservées dans `~/.config/avash/tunnels.yaml`.
 
-use crate::ssh::{AvashSession, FinRelais, ForwardCounters, MESSAGE_CLIENT_MUET};
+use crate::ssh::{AvashSession, FinRelais, ForwardCounters, LecteurDeCanal, MESSAGE_CLIENT_MUET};
 use crate::Verrou as _;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -390,8 +390,17 @@ async fn relay_one(
         // Succès, adresse liée sans importance pour un client CONNECT.
         stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
     }
-    let mut remote = channel.into_stream();
-    if counters.relay(&mut stream, &mut remote, true).await == FinRelais::ClientMuet {
+    let (lecture, ecriture) = channel.split();
+    let fin = counters
+        .relay(
+            &mut stream,
+            &mut LecteurDeCanal(lecture),
+            &mut ecriture.make_writer(),
+            true,
+        )
+        .await;
+    let _ = ecriture.close().await;
+    if fin == FinRelais::ClientMuet {
         bail!("{MESSAGE_CLIENT_MUET}");
     }
     Ok(())

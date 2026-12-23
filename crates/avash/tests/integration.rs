@@ -706,6 +706,8 @@ async fn fermer_pendant_un_collage_bloque_termine_le_terminal() {
     let pty = session.open_pty(80, 24, "xterm").await.unwrap();
     pty.in_tx.send("NE_LIT_PLUS".into()).await.unwrap();
     pty.in_tx.send(vec![b'x'; 1024 * 1024]).await.unwrap();
+    // Un Ctrl+C tapé avant de fermer attend derrière le collage.
+    pty.in_tx.send(vec![3]).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let avash::ssh::PtyChannel {
         in_tx, mut out_rx, ..
@@ -776,6 +778,83 @@ async fn un_hote_inconnu_se_refuse_sous_stricthostkeychecking() {
     avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
         .await
         .expect("une clé connue passe");
+}
+
+/// Des redimensionnements pendant un gros collage, sortie non lue un moment :
+/// rien ne se bloque, et tout l'écho finit par arriver.
+#[tokio::test]
+async fn redimensionner_pendant_un_gros_collage_ne_gele_rien() {
+    const TAILLE: usize = 2 * 1024 * 1024;
+    let serveur = lancer_serveur_regle(|c| {
+        c.window_size = 16 * 1024;
+        c.channel_buffer_size = 4096;
+    })
+    .await;
+    let mut session = connect_for_tunnel(serveur.port).await;
+    let mut pty = session.open_pty(80, 24, "dumb").await.unwrap();
+    pty.in_tx.send(vec![b'x'; TAILLE]).await.unwrap();
+    let tailles = pty.resize_tx.clone();
+    let redimensions = tokio::spawn(async move {
+        for i in 0..400u32 {
+            if tailles.send((80 + i % 40, 24)).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let echo = async {
+        let mut recus = 0;
+        while recus < TAILLE {
+            let bloc = pty.out_rx.recv().await.expect("terminal fermé en route");
+            recus += String::from_utf8_lossy(&bloc).matches("xx").count() * 2;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), echo)
+        .await
+        .expect("le terminal s'est bloqué");
+    redimensions.await.unwrap();
+}
+
+/// `UserKnownHostsFile` : une clé épinglée dans ce fichier vaut, même sous
+/// `StrictHostKeyChecking yes` ; une autre clé se refuse, sans rien apprendre.
+#[tokio::test]
+async fn une_cle_epinglee_dans_un_autre_fichier_compte() {
+    let port = spawn_test_sshd().await;
+    std::sync::LazyLock::force(&HOME_POSE);
+    let d = dossier_temp("autre-known-hosts");
+    let autre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let (bon, mauvais) = (d.join("prod"), d.join("piege"));
+    avash::testutil::memoriser_cle_hote("127.0.0.1", port, CLE_HOTE.public_key(), &bon).unwrap();
+    avash::testutil::memoriser_cle_hote("127.0.0.1", port, autre.public_key(), &mauvais).unwrap();
+    let avec = |fichiers: Vec<std::path::PathBuf>| {
+        let mut auth = test_auth();
+        auth.regles.cle_connue_exigee = true;
+        auth.regles.autres_known_hosts = fichiers;
+        auth
+    };
+    let session =
+        avash::ssh::AvashSession::connect("127.0.0.1", port, &avec(vec![d.join("absent"), bon]))
+            .await
+            .expect("la clé est épinglée dans ce fichier");
+    assert_eq!(
+        session.securite().cle_hote,
+        Some(avash::ssh::EtatCleHote::Connue)
+    );
+    let e = avash::ssh::AvashSession::connect("127.0.0.1", port, &avec(vec![mauvais]))
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .expect("une autre clé est épinglée");
+    assert!(e.contains("UserKnownHostsFile"), "{e}");
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    assert!(
+        russh::keys::known_hosts::known_host_keys_path("127.0.0.1", port, &known_hosts)
+            .unwrap()
+            .is_empty(),
+        "rien ne s'apprend"
+    );
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// `known_hosts` ne porte que la clé ECDSA d'un serveur qui offre aussi une
