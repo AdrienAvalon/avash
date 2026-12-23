@@ -13,10 +13,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   l'écran des hôtes, range la recherche en cours dans la colonne de gauche, sous
   le nom de votre choix. Une vue compte ses hôtes au fil des changements : « web
   prod » suit les serveurs ajoutés depuis.
+- **Une connexion coupée dit pourquoi.** Le terminal écrit la date, l'heure et
+  la raison (serveur muet, fermeture par le serveur avec son message, réseau
+  tombé, port série débranché), et l'onglet dit « coupée » au lieu de
+  « terminée ». Les bureaux distants montrent aussi l'heure de la fin.
 
 ### Corrigé
 
 - Dans l'écran des hôtes, « Injoignable » n'est plus coupé.
+- Le nom d'une session terminée se lit de nouveau sur la ligne active.
 
 ## [0.25.0] - 2026-12-23
 

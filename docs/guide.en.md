@@ -142,6 +142,9 @@ keys go to the server.
   of the document, for example “Draft” or “Version 2”.
 - **Accessible**: full keyboard navigation, contrasts checked by `axe-core` on
   both themes.
+- **A session end that explains itself**: the date, time and reason are written
+  in the terminal. “Ended” for a shell you left, “lost” when the connection
+  dropped; `Enter` reconnects in the same tab.
 - **Last time's tabs**: on launch, the home screen offers to reopen what was
   open, direct connections included (host, port and user, never the password,
   asked again on reopening); offered, never imposed.

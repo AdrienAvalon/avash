@@ -482,6 +482,10 @@ une question de sécurité, un choix de second facteur. Y envoyer le mot de pass
 le livrerait tel quel au serveur, qui l'afficherait, et n'aboutirait pas. Avash
 renonce alors en citant l'invite, plutôt que de tenter à l'aveugle.
 
+Le message par lequel un serveur annonce qu'il ferme la connexion s'affiche dans
+le terminal comme venant de lui, sans ses caractères de contrôle et coupé à
+200 caractères.
+
 L'authentification à plusieurs facteurs n'est donc **pas encore prise en
 charge** : c'est une limite connue.
 

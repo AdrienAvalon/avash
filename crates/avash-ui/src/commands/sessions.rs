@@ -109,6 +109,9 @@ pub struct SessionHandle {
     /// partagé avec le relais qui y note la sortie. `None` dedans quand
     /// l'onglet n'enregistre pas (échec signalé par `journal-etat`).
     pub journal: JournalOnglet,
+    /// Pourquoi la connexion est tombée, dit au front avec `pty-closed`.
+    /// Jamais remplie pour un port série.
+    pub coupure: avash::ssh::CoupurePartagee,
 }
 
 /// L'enregistreur d'un onglet, tenu par le pump et par les commandes.
@@ -527,7 +530,11 @@ fn clore_session_avec<R: tauri::Runtime>(
         if finaliser {
             finaliser_enregistrement(app, sid, &h.enregistreur);
         }
-        emettre(app, "pty-closed", serde_json::json!({ "id": sid }));
+        let mut charge = serde_json::json!({ "id": sid });
+        if let Some(coupure) = h.coupure.verrou().take() {
+            charge["coupure"] = serde_json::json!(coupure);
+        }
+        emettre(app, "pty-closed", charge);
     }
 }
 
@@ -1073,6 +1080,7 @@ async fn open_on_target<R: tauri::Runtime>(
     let input = pty.in_tx.clone();
     let resize = pty.resize_tx.clone();
     let out_rx = pty.out_rx;
+    let coupure = pty.coupure;
     let sid = id;
 
     // ⚠️ ENREGISTRER AVANT DE LANCER LE PUMP.
@@ -1140,6 +1148,7 @@ async fn open_on_target<R: tauri::Runtime>(
             cible,
             enregistreur: enregistreur.clone(),
             journal: journal.clone(),
+            coupure,
         },
     );
     if let Err(e) = enregistre {

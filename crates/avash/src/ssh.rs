@@ -831,6 +831,35 @@ fn chiffrement_et_integrite(
     (chiffrement, integrite)
 }
 
+/// Ce qui a coupé une session établie. Un shell quitté (`exit`) n'en est pas
+/// une.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "genre", rename_all = "kebab-case")]
+pub enum Coupure {
+    /// Le serveur ne répond plus aux relances (voir `AvashSession::config`).
+    Silence,
+    /// Le serveur a annoncé la fin ; son message, assaini, peut être vide.
+    Serveur { message: String },
+    /// Le transport est tombé sans un mot.
+    Reseau,
+}
+
+/// Remplie quand la connexion tombe, avant que le terminal ne se ferme.
+pub type CoupurePartagee = Arc<std::sync::Mutex<Option<Coupure>>>;
+
+impl Coupure {
+    fn depuis(raison: &russh::client::DisconnectReason<russh::Error>) -> Self {
+        use russh::client::DisconnectReason::{Error, ReceivedDisconnect};
+        match raison {
+            ReceivedDisconnect(info) => Self::Serveur {
+                message: texte_distant_sur(&info.message),
+            },
+            Error(russh::Error::KeepaliveTimeout) => Self::Silence,
+            Error(_) => Self::Reseau,
+        }
+    }
+}
+
 /// Handler d'auth + vérification `known_hosts`.
 struct AvashAuth {
     host: String,
@@ -846,6 +875,7 @@ struct AvashAuth {
     /// Relais d'agent lancés pour cette session, interrompus à la fin de chaque
     /// commande par `GardeAgent::drop`.
     relais_agent: RelaisAgent,
+    coupure: CoupurePartagee,
 }
 
 /// Le socket (ou le tube) de l'agent SSH du poste, tel qu'OpenSSH le désigne.
@@ -934,6 +964,17 @@ impl AvashAuth {
 
 impl russh::client::Handler for AvashAuth {
     type Error = russh::Error;
+
+    async fn disconnected(
+        &mut self,
+        raison: russh::client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        *self.coupure.verrou() = Some(Coupure::depuis(&raison));
+        match raison {
+            russh::client::DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            russh::client::DisconnectReason::Error(e) => Err(e),
+        }
+    }
 
     async fn check_server_key(
         &mut self,
@@ -1227,6 +1268,8 @@ pub struct AvashSession {
     /// Partagé avec le Handler : relais d'agent en cours, interrompus à la fin
     /// de chaque commande par la garde.
     relais_agent: RelaisAgent,
+    /// Partagée avec le Handler, qui y note pourquoi la connexion est tombée.
+    coupure: CoupurePartagee,
     /// Rebonds gardés vivants : le transport de cette session passe par leurs
     /// canaux ; les lâcher couperait la connexion.
     jumps: Vec<AvashSession>,
@@ -1583,12 +1626,14 @@ impl AvashSession {
         RemoteForwards,
         Arc<std::sync::atomic::AtomicBool>,
         RelaisAgent,
+        CoupurePartagee,
     ) {
         let verdict: HostKeyVerdict = Arc::new(std::sync::Mutex::new(None));
         let securite: SecuritePartagee = Arc::default();
         let forwards: RemoteForwards = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let agent_redirige = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let relais_agent: RelaisAgent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let coupure = CoupurePartagee::default();
         let handler = AvashAuth {
             host: host.to_string(),
             port,
@@ -1597,6 +1642,7 @@ impl AvashSession {
             forwards: forwards.clone(),
             agent_redirige: agent_redirige.clone(),
             relais_agent: relais_agent.clone(),
+            coupure: coupure.clone(),
         };
         (
             handler,
@@ -1605,6 +1651,7 @@ impl AvashSession {
             forwards,
             agent_redirige,
             relais_agent,
+            coupure,
         )
     }
 
@@ -1682,7 +1729,7 @@ impl AvashSession {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let (handler, verdict, securite, forwards, agent_redirige, relais_agent) =
+        let (handler, verdict, securite, forwards, agent_redirige, relais_agent, coupure) =
             Self::handler(host, port);
         let poignee = russh::client::connect_stream(Self::config(), flux, handler);
         let mut session = match tokio::time::timeout_at(echeance, poignee).await {
@@ -1717,6 +1764,7 @@ impl AvashSession {
             forwards,
             agent_redirige,
             relais_agent,
+            coupure,
             jumps: Vec::new(),
         })
     }
@@ -2396,7 +2444,12 @@ impl AvashSession {
         let (resize_tx, mut resize_rx) = mpsc::channel::<(u32, u32)>(16);
 
         let mut pump_channel = channel;
+        let raison = self.coupure.clone();
+        let coupure = CoupurePartagee::default();
+        let coupure_du_pty = coupure.clone();
         let pump = tokio::spawn(async move {
+            // La connexion est-elle tombée, plutôt que le shell terminé ?
+            let mut perdue = false;
             // Le resize est optionnel : sa fermeture ne doit pas tuer la session,
             // mais son bras select! doit être désactivé (voir plus bas).
             let mut resize_closed = false;
@@ -2420,7 +2473,8 @@ impl AvashSession {
                             Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
                                 if !remettre_sortie(&out_tx, data.to_vec(), &mut en_attente) { break; }
                             }
-                            Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) | None => break,
+                            Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) => break,
+                            None => { perdue = true; break; }
                             Some(_) => {}
                         }
                     }
@@ -2437,7 +2491,7 @@ impl AvashSession {
                         match maybe {
                             Some(bytes) => {
                                 let mut cursor = std::io::Cursor::new(bytes);
-                                if pump_channel.data(&mut cursor).await.is_err() { break; }
+                                if pump_channel.data(&mut cursor).await.is_err() { perdue = true; break; }
                             }
                             None => break,
                         }
@@ -2449,17 +2503,29 @@ impl AvashSession {
                     maybe = resize_rx.recv(), if !resize_closed => {
                         match maybe {
                             Some((c, r)) => {
-                                if pump_channel.window_change(c, r, 0, 0).await.is_err() { break; }
+                                if pump_channel.window_change(c, r, 0, 0).await.is_err() { perdue = true; break; }
                             }
                             None => resize_closed = true,
                         }
                     }
                 }
             }
+            if perdue {
+                // Une frappe refusée devance parfois la raison, que russh donne
+                // juste avant de lâcher ses canaux : on attend ce moment.
+                let lache = async { while pump_channel.wait().await.is_some() {} };
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), lache).await;
+                let vue = raison.verrou().clone();
+                // Écrite avant que `out_tx` ne tombe : qui voit la fin de la
+                // sortie lit déjà la raison.
+                *coupure_du_pty.verrou() = Some(vue.unwrap_or(Coupure::Reseau));
+            }
             let _ = pump_channel.close().await;
+            drop(out_tx);
         });
 
         Ok(PtyChannel {
+            coupure,
             out_rx,
             in_tx,
             resize_tx,
@@ -2566,6 +2632,9 @@ impl AvashSession {
 
 /// Canal PTY exposé au front : sortie terminal + entrée clavier + resize.
 pub struct PtyChannel {
+    /// Pourquoi la sortie s'est tue, à lire une fois `out_rx` terminé ; `None`
+    /// quand le shell s'est terminé de lui-même.
+    pub coupure: CoupurePartagee,
     pub out_rx: mpsc::Receiver<Vec<u8>>,
     pub in_tx: mpsc::Sender<Vec<u8>>,
     pub resize_tx: mpsc::Sender<(u32, u32)>,
@@ -3893,6 +3962,27 @@ mod tests_reglages_de_session {
     use super::{attendre_leve, borne_agent, AvashSession};
     use std::sync::atomic::Ordering;
     use std::time::Duration;
+
+    #[test]
+    fn chaque_raison_de_russh_a_sa_coupure() {
+        use super::Coupure;
+        use russh::client::{DisconnectReason, RemoteDisconnectInfo};
+        let erreur = |e| Coupure::depuis(&DisconnectReason::Error(e));
+        assert_eq!(erreur(russh::Error::KeepaliveTimeout), Coupure::Silence);
+        assert_eq!(erreur(russh::Error::HUP), Coupure::Reseau);
+        let annonce = DisconnectReason::ReceivedDisconnect(RemoteDisconnectInfo {
+            reason_code: russh::Disconnect::ByApplication,
+            message: "[AVASH_HOST_KEY_CHANGED] fin".into(),
+            lang_tag: String::new(),
+        });
+        let Coupure::Serveur { message } = Coupure::depuis(&annonce) else {
+            panic!("une fin annoncée vient du serveur");
+        };
+        assert!(
+            message.ends_with("fin") && !message.contains("[AVASH_"),
+            "{message}"
+        );
+    }
 
     /// Sans keepalive, une session coupée par un NAT resterait ouverte à
     /// l'écran sans jamais échouer ; avec l'algorithme de Nagle, chaque frappe

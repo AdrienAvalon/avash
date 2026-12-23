@@ -618,6 +618,66 @@ async fn le_premier_contact_d_un_rebond_est_nomme() {
     );
 }
 
+/// Attend la fin du terminal, puis rend ce que le cœur en dit.
+async fn coupure_du_terminal(mut pty: avash::ssh::PtyChannel) -> Option<avash::ssh::Coupure> {
+    let fin = async { while pty.out_rx.recv().await.is_some() {} };
+    tokio::time::timeout(std::time::Duration::from_secs(10), fin)
+        .await
+        .expect("le terminal n'a pas vu la fin de la session");
+    let coupure = pty.coupure.lock().unwrap().clone();
+    coupure
+}
+
+/// Un shell quitté n'est pas une coupure ; une fin annoncée par le serveur en
+/// est une, avec son message, assaini.
+#[tokio::test]
+async fn la_fin_du_shell_ne_se_confond_pas_avec_une_fin_annoncee() {
+    let port = spawn_test_sshd().await;
+    let auth = test_auth();
+    for (frappe, attendu) in [
+        ("FIN_DU_SHELL", None),
+        (
+            "FIN_ANNONCEE",
+            Some(avash::ssh::Coupure::Serveur {
+                message: "arrêt prévu [2J".into(),
+            }),
+        ),
+    ] {
+        let mut session = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth)
+            .await
+            .expect("connexion échouée");
+        let pty = session.open_pty(80, 24, "xterm").await.unwrap();
+        pty.in_tx.send(frappe.into()).await.unwrap();
+        assert_eq!(coupure_du_terminal(pty).await, attendu, "{frappe}");
+    }
+}
+
+/// Le transport qui tombe sans un mot est une coupure du réseau.
+#[tokio::test]
+async fn un_transport_coupe_se_dit_reseau() {
+    let port = spawn_test_sshd().await;
+    let auth = test_auth();
+    let ecoute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relais = ecoute.local_addr().unwrap().port();
+    let tache = tokio::spawn(async move {
+        let (mut client, _) = ecoute.accept().await.unwrap();
+        let mut serveur = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut serveur).await;
+    });
+    let mut session = avash::ssh::AvashSession::connect("127.0.0.1", relais, &auth)
+        .await
+        .expect("connexion échouée");
+    let mut pty = session.open_pty(80, 24, "xterm").await.unwrap();
+    pty.out_rx.recv().await.expect("bannière du PTY");
+    tache.abort();
+    assert_eq!(
+        coupure_du_terminal(pty).await,
+        Some(avash::ssh::Coupure::Reseau)
+    );
+}
+
 /// Abandonner le canal de resize ne doit ni tuer la session, ni faire tourner
 /// le pump à vide : un canal fermé rend `Ready(None)` sans fin, et un bras de
 /// `select!` qui l'ignore ferait tourner la boucle à 100 % de CPU.

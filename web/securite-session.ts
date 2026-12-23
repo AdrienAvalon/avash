@@ -116,7 +116,7 @@ export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void
   barre.classList.remove("premier-contact", "deplie");
   const e = s.securite;
   if (s.etat !== "live" || !e) {
-    const texte = s.etat === "closed" ? t("session-terminee") : s.etat === "live" ? t("session-connectee") : t("session-connexion-en-cours");
+    const texte = s.etat === "closed" ? t(s.coupee ? "session-coupee" : "session-terminee") : s.etat === "live" ? t("session-connectee") : t("session-connexion-en-cours");
     barre.replaceChildren(morceau("bs-etat", texte));
     return;
   }

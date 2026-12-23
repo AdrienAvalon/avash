@@ -173,6 +173,7 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   tableau, sans DOM), `ecran-hotes.ts` (son affichage et son clavier),
   `usages.ts` (date de dernière session de chaque hôte), `epingles.ts`,
   `vues.ts` (recherches gardées dans la colonne de gauche),
+  `fin-session.ts` (heure et raison d'une fin de session),
   `chemin.ts` (du poste à la cible, avec le verdict de chaque clé),
   `touches.ts` (barre du bas), `teinte-dossier.ts`, `protection.ts` et
   `cadre-protege.ts` (dossiers protégés), `raccourcis.ts`,

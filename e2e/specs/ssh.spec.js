@@ -1,7 +1,7 @@
 // Connexion SSH de bout en bout : double-clic sur l'hôte « test-ssh » semé,
 // servi par le sshd local (auth par clé). Valide la chaîne UI → russh → PTY.
 import { attendreSessionLive, ctrlTab, doubleCliquerHote, ecouterSortiePty, fermerOngletActif, resultatDeEcho, sortiePty, taperDansLeTerminal } from "./helpers.js";
-import { EMBARQUE } from "../wdio.conf.js";
+import { EMBARQUE, WINDOWS } from "../wdio.conf.js";
 
 describe("SSH : connexion réelle (sshd local)", () => {
   it("double-clic sur test-ssh ouvre une session live", async () => {
@@ -139,6 +139,24 @@ describe("SSH : connexion réelle (sshd local)", () => {
     const jeton = "relance7f3b";
     await taperDansLeTerminal(`echo R${jeton}`);
     expect(await resultatDeEcho("R", jeton)).toBe(jeton);
+  });
+
+  // Tuer le processus du serveur coupe le transport sans un mot : l'onglet dit
+  // « coupée », là où `exit` disait « terminée ».
+  it("une connexion coupée se distingue d'une session quittée", async function () {
+    // Le shell de Windows n'a pas de `$PPID`.
+    if (WINDOWS) this.skip();
+    // Par le canal du terminal : la saisie synthétique perdrait un des deux l.
+    await browser.execute(() => window.__TAURI_INTERNALS__.invoke("pty_write", { id: window.__idPty, data: "kill -9 $PPID\r" }));
+    const mot = $(".tab .mot");
+    await browser.waitUntil(async () => (await mot.getProperty("textContent")) === "coupée", {
+      timeout: 10000,
+      timeoutMsg: `l'onglet ne dit pas « coupée » ; le terminal disait :\n${(await sortiePty()).slice(-400)}`,
+    });
+    expect(await $(".tab").getAttribute("title")).toBe("Connexion coupée.");
+    await taperDansLeTerminal("");
+    await browser.keys("Enter");
+    await attendreSessionLive("session SSH reconnectée après une coupure");
   });
 
   // Fermer une session vivante se confirme : Ctrl+W par réflexe readline, ou

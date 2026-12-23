@@ -147,7 +147,7 @@
 
 /* --- Ligne courante en vidéo inverse --- */
 [data-look="console"] .tab.active { background: var(--inverse); color: var(--inverse-encre); }
-[data-look="console"] .tab.active :is(.mot, .close) { color: var(--inverse-encre); }
+[data-look="console"] .tab.active :is(.label, .mot, .close) { color: var(--inverse-encre); }
 [data-look="console"] .tab .state { width: 10px; height: 10px; border-radius: 2px; box-shadow: none; background: var(--teinte); }
 [data-look="console"] .tab .state.connecting { background: var(--warn); }
 [data-look="console"] .tab.dead .label { font-style: normal; }

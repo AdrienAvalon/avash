@@ -47,6 +47,7 @@ async fn onglet_reel(
         cible: ("127.0.0.1".into(), port, "testuser".into()),
         enregistreur: std::sync::Arc::new(std::sync::Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
+        coupure: pty.coupure.clone(),
     };
     enregistrer_session(&app.state::<SessionStore>(), id, handle).unwrap();
     (partagee, pty)
@@ -115,6 +116,42 @@ async fn le_panneau_liste_et_canonise_sur_la_session_de_l_onglet() {
         serveur.sous_systemes_sftp.load(Ordering::SeqCst),
         1,
         "un seul canal SFTP, réutilisé"
+    );
+}
+
+/// `pty-closed` dit pourquoi la session est tombée, et se tait sur un shell
+/// simplement quitté.
+#[tokio::test]
+async fn la_fin_de_l_onglet_porte_la_raison_de_la_coupure() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config("");
+    let app = app_de_test();
+    let fermes = super::tests::ecouter(&app, "pty-closed");
+    for (id, frappe) in [(1u64, "FIN_DU_SHELL"), (2, "FIN_ANNONCEE")] {
+        let (session, pty) = onglet_reel(&app, id, serveur.port).await;
+        let epoch = app.state::<SessionStore>().inner.lock().unwrap()[&id].epoch;
+        pty.in_tx.send(frappe.into()).await.unwrap();
+        lancer_relais(
+            app.handle().clone(),
+            id,
+            epoch,
+            pty.out_rx,
+            Default::default(),
+            async {},
+            async { drop(session) },
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        *fermes.lock().unwrap(),
+        [
+            serde_json::json!({ "id": 1 }),
+            serde_json::json!({
+                "id": 2,
+                "coupure": { "genre": "serveur", "message": "arrêt prévu [2J" }
+            }),
+        ]
     );
 }
 

@@ -16,6 +16,7 @@ import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./v
 import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
 import { rendreEcranHotes } from "./ecran-hotes";
+import { horodatage } from "./fin-session";
 import { noterUsage } from "./usages";
 import { basculerEpingle, libelleEpingle } from "./epingles";
 import { teinteDossier } from "./teinte-dossier";
@@ -997,6 +998,8 @@ export async function openRdp(cible: RdpTarget) {
         void invoke("rdp_close", { id }).catch(() => {});
         return;
       }
+      const mot = tab.querySelector(".mot");
+      if (mot) mot.textContent = t("session-mot-coupee");
       // `rdp_close` et `rdp_diagnostic` sont des commandes synchrones,
       // exécutées en ligne côté Rust dans l'ordre d'émission : `rdp_close`
       // retire le journal que `showRdpClosed` lit. On montre donc
@@ -1480,6 +1483,7 @@ function montrerFinVolontaire(id: number): void {
   ligne.innerHTML =
     `${t("session-terminee")} · <kbd>${t("touche-entree")}</kbd> : ${t("se-reconnecter")} · ` +
     `<kbd>Ctrl+W</kbd> : ${t("fermer-l-onglet")}`;
+  ligne.prepend(`${horodatage()} · `);
   wrap.appendChild(ligne);
 }
 
@@ -1503,6 +1507,7 @@ function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string)
   ov.innerHTML =
     `<div class="rdp-closed-box"><div class="rdp-closed-texte">` +
     `<p class="rdp-closed-titre">${t(s.target?.vnc ? "vnc-connexion-fermee" : "rdp-connexion-fermee")}</p>` +
+    `<p class="rdp-closed-heure"></p>` +
     `<p class="rdp-closed-cause" hidden></p>` +
     `<details class="rdp-closed-detail" hidden><summary>${t("detail-technique")}</summary>` +
     `<pre class="rdp-closed-diag"></pre></details></div>` +
@@ -1511,6 +1516,7 @@ function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string)
     `<button type="button" class="btn-ghost" data-act="close">${t("fermer-l-onglet-maj")}</button>` +
     `<button type="button" class="btn-primary" data-act="reconnect">${t("rdp-reconnecter")}</button>` +
     `</div></div>`;
+  ov.querySelector(".rdp-closed-heure")!.textContent = horodatage();
   const cause = ov.querySelector<HTMLElement>(".rdp-closed-cause")!;
   const detail = ov.querySelector<HTMLDetailsElement>(".rdp-closed-detail")!;
   const zone = ov.querySelector<HTMLElement>(".rdp-closed-diag")!;

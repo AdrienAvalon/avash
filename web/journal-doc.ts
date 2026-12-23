@@ -12,6 +12,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { askText } from "./dialogues";
 import { $, state } from "./etat";
+import { horodatage } from "./fin-session";
 import { journalAuRepos } from "./journal-en-vol";
 import { PAGE } from "./page";
 import { langue, t, tTexte } from "./i18n";
@@ -112,9 +113,7 @@ function nomSession(s: SessionDoc): string {
   return s.alias && s.alias !== s.hote ? `${s.alias} (${cible})` : cible;
 }
 
-function heureLisible(ms: number): string {
-  return new Intl.DateTimeFormat(langue(), { dateStyle: "short", timeStyle: "short" }).format(new Date(ms));
-}
+const heureLisible = (ms: number): string => horodatage(new Date(ms));
 
 function afficherSessions(): void {
   const zone = $("jdoc-sessions");

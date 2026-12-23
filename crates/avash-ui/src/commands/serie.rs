@@ -92,6 +92,7 @@ pub async fn serie_open<R: tauri::Runtime>(
             cible: (String::new(), 0, String::new()),
             enregistreur: enregistreur.clone(),
             journal: journal.clone(),
+            coupure: std::sync::Arc::default(),
         },
     );
     if let Err(e) = enregistre {

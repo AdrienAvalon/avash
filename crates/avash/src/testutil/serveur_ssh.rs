@@ -619,6 +619,18 @@ impl russh::server::Handler for TestSshSession {
             }
             return Ok(());
         }
+        // Deux fins voulues par le serveur : le shell se termine, ou la
+        // connexion entière, avec un mot d'explication.
+        if data == b"FIN_DU_SHELL" {
+            let _ = session.exit_status_request(channel_id, 0);
+            let _ = session.close(channel_id);
+            return Ok(());
+        }
+        if data == b"FIN_ANNONCEE" {
+            let _ =
+                session.disconnect(russh::Disconnect::ByApplication, "arrêt prévu\u{1b}[2J", "");
+            return Ok(());
+        }
         let echo = format!("ECHO:{}", String::from_utf8_lossy(data));
         let _ = session.data(channel_id, bytes::Bytes::from(echo.into_bytes()));
         Ok(())

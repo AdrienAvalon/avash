@@ -56,7 +56,7 @@ import { purgerJournalAuDemarrage } from "./conservation-journal";
 import { oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
 import "./panneaux";
 import { pluriel, appliquerLangue, langue, setLangue, t, tTexte } from "./i18n";
-import { texteFinSession } from "./fin-session";
+import { direCoupure, texteFinSession, type Coupure } from "./fin-session";
 import { creerEcrivainOrdonne } from "./ecriture-ordonnee";
 import { expliquerEchec, phraseEchec } from "./erreurs-connexion";
 
@@ -587,6 +587,7 @@ function setSessionState(id: number, st: SessionState) {
   // L'état vit dans la session : la barre latérale le lit là, pas dans les
   // classes CSS de l'onglet.
   s.etat = st;
+  if (st !== "closed") s.coupee = false;
   // Ce que la barre de sécurité savait vaut pour la poignée de main
   // précédente : sans cette remise à zéro, une reconnexion (après « oublier la
   // clé », par exemple) afficherait un instant l'ancienne empreinte et « clé
@@ -596,10 +597,10 @@ function setSessionState(id: number, st: SessionState) {
   if (dot) {
     dot.className = `state ${st}`;
     dot.title =
-      st === "connecting" ? t("session-connexion-en-cours") : st === "live" ? t("session-connectee") : t("session-terminee");
+      st === "connecting" ? t("session-connexion-en-cours") : st === "live" ? t("session-connectee") : t(s.coupee ? "session-coupee" : "session-terminee");
   }
   s.tab.classList.toggle("dead", st === "closed");
-  poserMot(s.tab, st === "closed" ? t("session-mot-terminee") : "");
+  poserMot(s.tab, st === "closed" ? t(s.coupee ? "session-mot-coupee" : "session-mot-terminee") : "");
   if (st === "live" && state.hosts.some((h) => h.alias === s.alias)) {
     noterUsage(`ssh:${s.alias}`);
     rendreEcranHotes();
@@ -1359,12 +1360,18 @@ async function listenPty() {
       rememberOs(ev.payload.label, ev.payload.os);
       rafraichirLignes([`ssh:${ev.payload.label}`]);
     }),
-    listen<{ id: number }>("pty-closed", (ev) => {
+    listen<{ id: number; coupure?: Coupure }>("pty-closed", (ev) => {
       const s = state.sessions.get(ev.payload.id);
       // Un événement d'une session déjà remplacée (reconnexion) ne doit pas
       // marquer la nouvelle comme morte.
       if (!s || s.closed) return;
-      markClosed(s, t("session-terminee"), [], false);
+      const coupee = direCoupure(ev.payload.coupure, s.serie === true);
+      if (!coupee) {
+        markClosed(s, t("session-terminee"), [], false);
+        return;
+      }
+      s.coupee = true;
+      markClosed(s, coupee.raison, coupee.suite);
     }),
     // L'enregistrement a échoué en cours de route (disque plein) : le back a
     // retiré l'enregistreur, on éteint le voyant et on prévient, plutôt que de

@@ -149,7 +149,7 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (132 scénarios, 50 fichiers)
+## Couverture (133 scénarios, 50 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -168,7 +168,7 @@ retentée à chaque remise à zéro. Garde :
 | `axe.spec.js`         | **audit axe-core** de l'application réelle : vue principale, thème clair, boîte de connexion manuelle (voir plus bas) |
 | `isolation.spec.js`   | **garde-fou d'isolation** : chaque fichier part de l'état semé, sans reste des autres scénarios |
 | `modals.spec.js`      | « Connexion directe » ne se ferme pas au clic dehors, se ferme à Échap ; palette Ctrl+K |
-| `ssh.spec.js`         | **connexion SSH réelle** (sshd local, auth par clé) → session live ; police à chasse fixe et couleurs 24 bits du terminal (rendu DOM sous la CSP) |
+| `ssh.spec.js`         | **connexion SSH réelle** (sshd local, auth par clé) → session live ; police à chasse fixe et couleurs 24 bits du terminal (rendu DOM sous la CSP) ; une session quittée se dit « terminée », une connexion tombée « coupée » (sauté sous Windows), et Entrée reconnecte |
 | `ssh-mot-de-passe.spec.js` | **mot de passe SSH refusé** (sshd dédié sur `2225`, mot de passe seul, qui refuse tout faute de droits) : la connexion directe dit le refus sans marqueur interne ; un mot de passe mémorisé refusé laisse place à la saisie, case « mémoriser » cochée ; chaque saisie refusée est redemandée en le disant, trois au plus, puis l'onglet dit l'échec (hors Windows, dont le sshd du système est à clé seule) |
 | `ssh-cle-changee.spec.js` | **clé d'hôte SSH changée** (sshd dédié sur `2226`, known_hosts semé d'une autre clé) : la connexion est refusée avec le marqueur que le front reconnaît, et known_hosts reste identique octet pour octet ; la page ne peut pas faire ouvrir la boîte native pour un onglet sans question (la boîte elle-même : tests de `cle_hote`) (hors Windows, dont le sshd du système garde sa clé) |
 | `sftp.spec.js`        | **panneau SFTP** sur la session SSH : listing du répertoire distant, **téléchargement d'un dossier entier** par la file des transferts (octets comparés), **copie d'un fichier vers un autre onglet SSH** sans passer par le disque local |

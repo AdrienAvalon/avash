@@ -55,6 +55,8 @@ export type Session = {
    *  confirmation de fermeture le lisent ici, pas dans les classes CSS de
    *  l'onglet. */
   etat: "connecting" | "live" | "closed";
+  /** Fermée par une coupure, pas par la fin du shell. */
+  coupee?: boolean;
   /** Rouvre la meme cible dans ce meme onglet (Entree apres deconnexion). */
   reconnect: (() => Promise<void>) | null;
   /** Dossier distant courant du panneau SFTP, propre a chaque onglet. */

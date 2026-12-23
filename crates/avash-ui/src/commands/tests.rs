@@ -1009,6 +1009,7 @@ pub(crate) fn poignee_avec_clavier(
         cible: ("h".into(), 22, "u".into()),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
+        coupure: std::sync::Arc::default(),
     };
     (h, clavier)
 }
@@ -1531,6 +1532,7 @@ pub(crate) fn poignee_scp_annulable(epoch: u64) -> SessionHandle {
         cible: ("s".into(), 22, "u".into()),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
+        coupure: std::sync::Arc::default(),
     }
 }
 
@@ -1605,6 +1607,7 @@ async fn une_copie_directe_terminee_ne_reste_pas_annulable() {
         cible: ("s".into(), 22, "u".into()),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
+        coupure: std::sync::Arc::default(),
     };
     enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
     enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();

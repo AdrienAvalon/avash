@@ -150,6 +150,9 @@ touches de fonction vont au serveur.
   facultatif en tête du document, par exemple « Brouillon » ou « Version 2 ».
 - **Accessible** : navigation complète au clavier, contrastes vérifiés par
   `axe-core` sur les deux thèmes.
+- **Une fin de session expliquée** : la date, l'heure et la raison s'écrivent
+  dans le terminal. « Terminée » pour un shell quitté, « coupée » quand la
+  connexion est tombée ; `Entrée` reconnecte dans le même onglet.
 - **Les onglets de la dernière fois** : au lancement, l'accueil propose de
   rouvrir ce qui était ouvert, connexions directes comprises (hôte, port et
   utilisateur, jamais le mot de passe, redemandé à la réouverture) ; proposé,

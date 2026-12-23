@@ -729,6 +729,21 @@ describe("fermeture d'un onglet", () => {
     expect(appels("pty_close")).toHaveLength(0);
   });
 
+  it("une_coupure_se_lit_sur_l_onglet_et_ne_ressemble_pas_a_un_exit", async () => {
+    for (const [coupure, mot, titre, etat] of [
+      [undefined, "terminée", "Session terminée", "Session terminée"],
+      [{ genre: "silence" }, "coupée", "Connexion coupée : le serveur ne répond plus.", "Connexion coupée"],
+    ] as const) {
+      await main.openSession(hote("srv-1"));
+      const { s } = derniere();
+      ecouteurs.get("pty-closed")!({ payload: { id: s.id, coupure } });
+      expect(s.etat).toBe("closed");
+      expect(s.tab.querySelector(".mot")!.textContent).toBe(mot);
+      expect(s.tab.title).toBe(titre);
+      expect(s.tab.querySelector<HTMLElement>(".state")!.title).toBe(etat);
+    }
+  });
+
   it("un_onglet_ferme_ou_en_connexion_se_ferme_sans_question", async () => {
     await main.openSession(hote("srv-1"));
     const { s } = derniere();
