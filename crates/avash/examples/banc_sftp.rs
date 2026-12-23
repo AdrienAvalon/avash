@@ -71,13 +71,14 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = port.parse()?;
     let repetitions: usize = repetitions.parse()?;
 
-    let auth = avash::ssh::ClientAuth {
-        user,
-        key_path: Some(PathBuf::from(cle)),
-        password: None,
-        regles: avash::ssh::ReglesSsh::default(),
-    };
-    let session = avash::ssh::AvashSession::connect(&hote, port, &auth).await?;
+    // Par `rebonds_dans`, et non en écrivant `ClientAuth` : le banc compile ce
+    // fichier contre l'ancienne version aussi, dont les champs diffèrent.
+    let cle = PathBuf::from(cle);
+    let cible = avash::rebonds_dans("", Some(&format!("{user}@{hote}:{port}")), Some(&cle))
+        .map_err(anyhow::Error::msg)?
+        .pop()
+        .ok_or_else(|| anyhow::anyhow!("hôte illisible : {hote}"))?;
+    let session = avash::ssh::AvashSession::connect(&hote, port, &cible.auth).await?;
     let sftp = avash::sftp::SftpHandle::open(session).await?;
 
     // Côté local : un dossier temporaire propre à cette exécution.
