@@ -133,6 +133,29 @@ describe("Écran des hôtes", () => {
     await browser.waitUntil(async () => (await noms())[0] === "test-ssh", {
       timeout: 8000, timeoutMsg: "l'hôte qui vient de servir n'est pas en tête",
     });
+
+    // Rien de la session cachée dessous ne prend la souris. Le rendu WebGL
+    // (Windows, macOS) y pose un calque transparent ; le rendu DOM n'en a pas,
+    // on en ajoute donc un, au plus haut. Un clic du pilote ne le verrait pas :
+    // il vise l'élément, pas ce qui le recouvre.
+    const recouverts = await browser.execute(() => {
+      const calque = document.createElement("div");
+      calque.style.cssText = "position:absolute;inset:0;z-index:2147483647";
+      document.querySelector("#terminal .xterm-screen").append(calque);
+      const perdus = ["#hotes-q", "#hotes-genres button", "#hotes-verifier", "#hotes-corps tr[data-cle]"].filter((s) => {
+        const e = document.querySelector(s);
+        const b = e.getBoundingClientRect();
+        return !e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+      });
+      calque.remove();
+      return perdus;
+    });
+    expect(recouverts).toEqual([]);
+    // Ni le clavier : Tab ne mène pas au terminal caché, où la frappe suivante
+    // partirait au serveur.
+    await browser.execute(() => document.querySelector("#hotes-corps tr[data-cle]").focus());
+    for (let i = 0; i < 4; i++) await browser.keys("Tab");
+    expect(await browser.execute(() => !!document.activeElement?.closest("#terminal"))).toBe(false);
     await $(".tab").click();
     await expect($("#ecran-hotes")).not.toBeDisplayed();
     await $(".tab .close").click();

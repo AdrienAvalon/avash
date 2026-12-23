@@ -384,20 +384,7 @@ pub async fn sftp_download<R: tauri::Runtime>(
 /// d'erreur du cœur.
 fn message_de_telechargement(local: &str, bilan: &avash::sftp::BilanDossier) -> String {
     use std::fmt::Write as _;
-    const MONTRES: usize = 5;
     let n = bilan.octets;
-    let liste = |noms: Vec<String>| {
-        let total = noms.len();
-        let mut texte = noms
-            .into_iter()
-            .take(MONTRES)
-            .collect::<Vec<_>>()
-            .join(", ");
-        if total > MONTRES {
-            texte.push_str(", …");
-        }
-        texte
-    };
     let mut message = format!("{local} ({n} octets)");
     // Un nom transcrit pour Windows se dit, avec ce qu'il est
     // devenu, pour qu'on le retrouve.
@@ -424,11 +411,49 @@ fn message_de_telechargement(local: &str, bilan: &avash::sftp::BilanDossier) -> 
             bilan.ecartes.len()
         );
     }
+    if !bilan.differents.is_empty() {
+        let noms = liste(bilan.differents.clone());
+        let _ = write!(
+            message,
+            " ; {} fichier(s) déjà là et différent(s) de ceux du serveur, gardé(s) : {noms}",
+            bilan.differents.len()
+        );
+    }
+    dire_les_liens(&mut message, &bilan.liens);
     message
 }
 
+/// Les premiers noms d'une liste, les suivants résumés par « … ».
+fn liste(noms: Vec<String>) -> String {
+    const MONTRES: usize = 5;
+    let total = noms.len();
+    let mut texte = noms
+        .into_iter()
+        .take(MONTRES)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if total > MONTRES {
+        texte.push_str(", …");
+    }
+    texte
+}
+
+/// Les liens qu'un transfert de dossier n'a pas pris : un dossier fait de liens
+/// (`sites-enabled`, `letsencrypt/live`) arriverait sinon vide, en silence.
+fn dire_les_liens(message: &mut String, liens: &[String]) {
+    use std::fmt::Write as _;
+    if !liens.is_empty() {
+        let noms = liste(liens.to_vec());
+        let _ = write!(
+            message,
+            " ; {} lien(s) ou fichier(s) spécial(aux) non copié(s) : {noms}",
+            liens.len()
+        );
+    }
+}
+
 /// Téléverse un fichier ou un dossier local dans un dossier distant, sous son
-/// propre nom. Rend le chemin distant créé. Un fichier à moitié envoyé
+/// propre nom. Rend le chemin distant créé, suivi de ce qui n'est pas parti. Un fichier à moitié envoyé
 /// reprend là où il s'était arrêté.
 #[tauri::command]
 pub async fn sftp_upload(
@@ -457,10 +482,11 @@ pub async fn sftp_upload(
     let mut report = progress_reporter(&app, id, transfert, &name, "upload");
     let annulation = inscrire(&transferts, transfert);
     let issue = if local_path.is_dir() {
-        sftp.upload_dir_with(&local_path, &remote, Some(&annulation), |a| {
+        sftp.upload_dir_bilan(&local_path, &remote, Some(&annulation), |a| {
             report(&a.fichier, a.fait, a.total, a.termines, a.nombre);
         })
         .await
+        .map(|b| b.liens)
     } else {
         // Envoi de fichier unitaire : on refuse d'écraser une cible du même nom,
         // sauf reprise d'un envoi interrompu.
@@ -468,10 +494,13 @@ pub async fn sftp_upload(
             report(&name, f, t, 0, 1);
         })
         .await
+        .map(|_| Vec::new())
     };
     retirer(&transferts, transfert);
-    issue.map_err(|e| format!("{e:#}"))?;
-    Ok(remote)
+    let liens = issue.map_err(|e| format!("{e:#}"))?;
+    let mut message = remote;
+    dire_les_liens(&mut message, &liens);
+    Ok(message)
 }
 
 /// Ce qu'une copie d'hôte à hôte a fait : le chemin créé chez la cible, et
@@ -482,6 +511,8 @@ pub async fn sftp_upload(
 pub struct CopieFaite {
     pub cible: String,
     pub ecartes: Vec<String>,
+    /// Liens symboliques et fichiers spéciaux du dossier, non copiés.
+    pub liens: Vec<String>,
 }
 
 /// Copie un fichier ou un dossier d'une session vers une autre.
@@ -560,6 +591,7 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
         return Ok(CopieFaite {
             cible: chez_cible,
             ecartes: Vec::new(),
+            liens: Vec::new(),
         });
     }
     let source = sftp_of(&state, id).await?;
@@ -572,7 +604,7 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
                 report(&a.fichier, a.fait, a.total, a.termines, a.nombre);
             })
             .await
-            .map(|b| b.ecartes)
+            .map(|b| (b.ecartes, b.liens))
     } else {
         source
             .relayer_vers(
@@ -588,13 +620,14 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
                 },
             )
             .await
-            .map(|_| Vec::new())
+            .map(|_| (Vec::new(), Vec::new()))
     };
     retirer(&transferts, transfert);
-    let ecartes = issue.map_err(|e| format!("{e:#}"))?;
+    let (ecartes, liens) = issue.map_err(|e| format!("{e:#}"))?;
     Ok(CopieFaite {
         cible: chez_cible,
         ecartes,
+        liens,
     })
 }
 
@@ -643,6 +676,13 @@ fn commande_copie_directe(
     if remote.starts_with('-') || chez_cible.starts_with('-') {
         return Err("Un chemin ne peut pas commencer par « - » pour une copie directe.".into());
     }
+    if piege_windows(remote) {
+        return Err(
+            "Ce nom contient des caractères qu'un shell Windows exécuterait : \
+             passez par la copie relayée par ce poste."
+                .into(),
+        );
+    }
     let sain = |s: &str| {
         !s.is_empty()
             && s.chars()
@@ -679,9 +719,28 @@ fn commande_copie_directe(
 }
 
 /// Un argument pour le shell distant, entre apostrophes, une apostrophe
-/// intérieure fermée, échappée et rouverte : `it's` → `'it'\''s'`.
+/// intérieure fermée, échappée et rouverte : `it's` → `'it'\''s'`. La barre
+/// inverse aussi : fish la lit entre apostrophes, et `\'` y fermerait la citation.
 pub(crate) fn citer(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    let mut cite = String::with_capacity(s.len() + 2);
+    cite.push('\'');
+    for c in s.chars() {
+        if matches!(c, '\'' | '\\') {
+            cite.push_str("'\\");
+            cite.push(c);
+        }
+        cite.push(if matches!(c, '\'' | '\\') { '\'' } else { c });
+    }
+    cite.push('\'');
+    cite
+}
+
+/// Un chemin rendu par un serveur Windows (`/C:/…`), qu'un shell Windows
+/// interpréterait malgré les apostrophes.
+fn piege_windows(chemin: &str) -> bool {
+    let nu = chemin.strip_prefix('/').unwrap_or(chemin).as_bytes();
+    let lecteur = nu.len() > 1 && nu[0].is_ascii_alphabetic() && nu[1] == b':';
+    lecteur && chemin.contains(|c| "&|<>^%!\"'`$();".contains(c))
 }
 
 /// Concatène un dossier distant et un nom, comme le fait le front.

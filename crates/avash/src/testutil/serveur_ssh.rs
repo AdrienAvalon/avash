@@ -1107,6 +1107,23 @@ pub static FS_DOSSIERS: std::sync::Mutex<Option<std::collections::HashSet<String
 /// dessus (lien cassé).
 pub static FS_LIENS: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> =
     std::sync::Mutex::new(None);
+/// Droits, compte et groupe des fichiers sous /fs/ qui en ont d'autres que ceux
+/// d'office (0644, 1000, 1000).
+pub static FS_ATTRIBUTS: std::sync::Mutex<Option<Attributs>> = std::sync::Mutex::new(None);
+type Attributs = std::collections::HashMap<String, (u32, u32, u32)>;
+
+/// Les droits, le compte et le groupe d'un fichier sous /fs/.
+pub fn fs_attributs(chemin: &str) -> (u32, u32, u32) {
+    let g = FS_ATTRIBUTS.lock().unwrap();
+    let connus = g.as_ref().and_then(|m| m.get(chemin).copied());
+    connus.unwrap_or((0o644, 1000, 1000))
+}
+pub fn fs_poser_attributs(chemin: &str, attributs: (u32, u32, u32)) {
+    let mut g = FS_ATTRIBUTS.lock().unwrap();
+    g.get_or_insert_default()
+        .insert(chemin.to_owned(), attributs);
+}
+
 /// Requêtes STAT servies sous /fs/ (chemin) : de quoi compter les allers-retours
 /// qu'un transfert coûte par fichier.
 pub static FS_STATS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -1308,7 +1325,7 @@ impl russh_sftp::server::Handler for TestSftpSession {
         id: u32,
         filename: String,
         pflags: russh_sftp::protocol::OpenFlags,
-        _attrs: FileAttributes,
+        attrs: FileAttributes,
     ) -> impl Future<Output = Result<Handle, Self::Error>> + Send {
         self.coupure_en_lecture = filename.contains("coupure");
         self.gros_fichier = filename.contains("gros");
@@ -1336,6 +1353,11 @@ impl russh_sftp::server::Handler for TestSftpSession {
                 }
                 if !existe || pflags.contains(OpenFlags::TRUNCATE) {
                     fs_poser(&filename, b"");
+                }
+                // Les droits ne valent qu'à la création, comme `open(2)`.
+                if !existe {
+                    let droits = attrs.permissions.unwrap_or(0o666) & 0o777 & !0o022;
+                    fs_poser_attributs(&filename, (droits, 1000, 1000));
                 }
                 FS_DESCRIPTEURS
                     .lock()
@@ -1517,6 +1539,30 @@ impl russh_sftp::server::Handler for TestSftpSession {
         }
     }
 
+    /// `chmod` et `chown`. Sous un segment « sansroot », changer de compte est
+    /// refusé, comme à un utilisateur ordinaire.
+    fn setstat(
+        &mut self,
+        id: u32,
+        path: String,
+        attrs: FileAttributes,
+    ) -> impl Future<Output = Result<Status, Self::Error>> + Send {
+        async move {
+            if !sous_fs(&path) || fs_lire(&path).is_none() {
+                return Err(StatusCode::NoSuchFile);
+            }
+            let (mut droits, mut compte, mut groupe) = fs_attributs(&path);
+            if attrs.uid.is_some() && path.contains("/sansroot/") {
+                return Err(StatusCode::PermissionDenied);
+            }
+            droits = attrs.permissions.map_or(droits, |p| p & 0o7777);
+            compte = attrs.uid.unwrap_or(compte);
+            groupe = attrs.gid.unwrap_or(groupe);
+            fs_poser_attributs(&path, (droits, compte, groupe));
+            Ok(ok_status(id))
+        }
+    }
+
     fn mkdir(
         &mut self,
         id: u32,
@@ -1603,6 +1649,7 @@ impl russh_sftp::server::Handler for TestSftpSession {
                 }
                 return match g.as_mut().unwrap().remove(&oldpath) {
                     Some(c) => {
+                        fs_poser_attributs(&newpath, fs_attributs(&oldpath));
                         g.as_mut().unwrap().insert(newpath, c);
                         Ok(ok_status(id))
                     }
@@ -1777,11 +1824,14 @@ impl russh_sftp::server::Handler for TestSftpSession {
             if sous_fs(&path) {
                 FS_STATS.lock().unwrap().push(path.clone());
                 if let Some(c) = fs_lire(&path) {
+                    let (droits, compte, groupe) = fs_attributs(&path);
                     return Ok(russh_sftp::protocol::Attrs {
                         id,
                         attrs: FileAttributes {
                             size: taille_annoncee(&path, c.len()),
-                            permissions: Some(0o100_644),
+                            permissions: Some(0o100_000 | droits),
+                            uid: Some(compte),
+                            gid: Some(groupe),
                             mtime: Some(1_700_000_000),
                             ..Default::default()
                         },

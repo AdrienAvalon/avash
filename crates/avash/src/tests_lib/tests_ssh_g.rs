@@ -242,6 +242,77 @@ Host perso
         ],
     },
     Cas {
+        nom: "HostName posé par un motif, jeton %h, valeurs citées",
+        config: "\
+Host web1 web2
+  HostName %h.example.com
+Host api1
+  User deploy
+Host api*
+  HostName %h.prod.example.com
+Host cite
+  HostName cite%%x.example
+  Port \"2222\"
+  User 'bob'
+Host rebond?
+  HostName %h.sauts.example
+",
+        inclus: None,
+        hotes: &[
+            Hote {
+                alias: "web1",
+                acces: Acces::Liste,
+                ecarts: &[],
+            },
+            Hote {
+                alias: "api1",
+                acces: Acces::Liste,
+                ecarts: &[],
+            },
+            Hote {
+                alias: "cite",
+                acces: Acces::Liste,
+                ecarts: &[],
+            },
+            Hote {
+                alias: "rebond1",
+                acces: Acces::Maillon,
+                ecarts: &[],
+            },
+        ],
+    },
+    Cas {
+        nom: "le même fichier inclus sous deux hôtes",
+        config: "\
+Host a
+  HostName a.example
+  Include {INCLUS}
+Host b
+  HostName b.example
+  Include {INCLUS}
+Host c
+  HostName c.example
+",
+        inclus: Some("User deploy\nPort 2222\nProxyJump bastion\n"),
+        hotes: &[
+            Hote {
+                alias: "a",
+                acces: Acces::Liste,
+                ecarts: &[],
+            },
+            Hote {
+                alias: "b",
+                acces: Acces::Liste,
+                ecarts: &[],
+            },
+            Hote {
+                alias: "c",
+                acces: Acces::Liste,
+                ecarts: &[],
+            },
+        ],
+    },
+    Cas {
         nom: "blocs Match : leurs directives ne sont pas appliquées",
         config: "\
 Host db

@@ -169,7 +169,7 @@ export function cleElements(n: number, l: Langue = langue()): "sftp-element" | "
 
 /** Ce que le cœur rend d'une copie d'hôte à hôte : le chemin créé chez la
  *  cible et les entrées d'un dossier qu'il n'a pas copiées. */
-export type CopieFaite = { cible: string; ecartes: string[] };
+export type CopieFaite = { cible: string; ecartes: string[]; liens: string[] };
 
 /** Noms montrés au plus dans un message, les suivants résumés par « … ». */
 const NOMS_MONTRES = 5;
@@ -179,9 +179,11 @@ const NOMS_MONTRES = 5;
  *  rien ne manque en silence. */
 export function messageCopie(r: CopieFaite, direct: boolean, libelleCible: string): string {
   const base = direct ? tTexte("sftp-copie-directe-faite") : tTexte("sftp-copie-faite", { cible: libelleCible });
-  if (r.ecartes.length === 0) return base;
-  const noms = r.ecartes.slice(0, NOMS_MONTRES).join(", ") + (r.ecartes.length > NOMS_MONTRES ? ", …" : "");
-  return `${base} ; ${tTexte(pluriel(r.ecartes.length) ? "sftp-copie-ecartes" : "sftp-copie-ecarte", { n: r.ecartes.length, noms })}`;
+  const suite = (noms: string[], un: Parameters<typeof tTexte>[0], plusieurs: Parameters<typeof tTexte>[0]) => noms.length === 0 ? "" : ` ; ${tTexte(pluriel(noms.length) ? plusieurs : un, {
+    n: noms.length,
+    noms: noms.slice(0, NOMS_MONTRES).join(", ") + (noms.length > NOMS_MONTRES ? ", …" : ""),
+  })}`;
+  return base + suite(r.ecartes, "sftp-copie-ecarte", "sftp-copie-ecartes") + suite(r.liens, "sftp-copie-lien", "sftp-copie-liens");
 }
 
 /** Le bouton « Annuler » n'a de sens que si l'annulation peut aboutir.

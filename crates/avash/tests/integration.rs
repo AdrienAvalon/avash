@@ -847,6 +847,26 @@ async fn une_cle_epinglee_dans_un_autre_fichier_compte() {
         .map(|e| format!("{e:#}"))
         .expect("une autre clé est épinglée");
     assert!(e.contains("UserKnownHostsFile"), "{e}");
+    // Les règles de `known_hosts` valent là aussi : une clé révoquée, une
+    // autorité de certification ou un fichier illisible refusent, sans rien
+    // apprendre d'un premier contact.
+    let cle = CLE_HOTE.public_key().to_openssh().unwrap();
+    for (ligne, attendu) in [
+        (format!("@revoked [127.0.0.1]:{port} {cle}\n"), "révoquée"),
+        (format!("@cert-authority * {cle}\n"), "autorité"),
+        (
+            format!("[127.0.0.1]:{port} ssh-ed25519 pas-du-base64\n"),
+            "illisible",
+        ),
+    ] {
+        let fichier = d.join("regle");
+        std::fs::write(&fichier, ligne).unwrap();
+        let mut auth = avec(vec![fichier]);
+        auth.regles.cle_connue_exigee = false;
+        let e = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await;
+        let e = format!("{:#}", e.err().expect(attendu));
+        assert!(e.contains(attendu), "{e}");
+    }
     let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
     assert!(
         russh::keys::known_hosts::known_host_keys_path("127.0.0.1", port, &known_hosts)
@@ -2910,13 +2930,14 @@ async fn un_lien_symbolique_dans_un_dossier_ne_casse_pas_le_telechargement() {
     let sftp = sftp_de_test().await;
     let local = dossier_temp("liens");
     let mut dernier = avash::sftp::Avancement::default();
-    let n = sftp
-        .download_dir_with("/fs/liens", &local, None, |a| {
+    let bilan = sftp
+        .download_dir_bilan("/fs/liens", &local, None, |a| {
             dernier = a;
         })
         .await
         .expect("le lien doit être ignoré, pas faire échouer le dossier");
-    assert_eq!(n, b"alpha".len() as u64 + b"bravo".len() as u64);
+    assert_eq!(bilan.octets, b"alpha".len() as u64 + b"bravo".len() as u64);
+    assert_eq!(bilan.liens, ["courant"], "passé, mais dit");
     assert_eq!(std::fs::read(local.join("a.txt")).unwrap(), b"alpha");
     assert_eq!(std::fs::read(local.join("b.txt")).unwrap(), b"bravo");
     assert!(
@@ -2960,6 +2981,67 @@ async fn un_lien_symbolique_dans_un_dossier_ne_casse_pas_le_relais() {
     assert_eq!((dernier.termines, dernier.nombre), (1, 1));
     source.close().await.unwrap();
     cible.close().await.unwrap();
+}
+
+/// Un fichier remplacé chez la cible garde ses droits et son propriétaire : en
+/// root, le fichier du service ne devient pas à root ni lisible par tous. Un
+/// compte ordinaire, qui ne peut pas rendre un fichier à un autre, écrit dedans.
+#[tokio::test]
+async fn un_relais_garde_les_droits_et_le_proprietaire_du_fichier_remplace() {
+    use avash::testutil::serveur_ssh::{fs_attributs, fs_poser_attributs};
+    for racine in ["/fs/droits/root", "/fs/droits/sansroot"] {
+        fs_poser(&format!("{racine}/src/secret.env"), b"neuf");
+        fs_poser(&format!("{racine}/src/cle"), b"privee");
+        fs_poser_attributs(&format!("{racine}/src/cle"), (0o600, 1000, 1000));
+        let cible_env = format!("{racine}/dst/secret.env");
+        fs_poser(&cible_env, b"un contenu plus long que le neuf");
+        fs_poser_attributs(&cible_env, (0o640, 33, 34));
+        let (source, cible) = (sftp_de_test().await, sftp_de_test().await);
+        source
+            .relayer_dir_vers(
+                &format!("{racine}/src"),
+                &cible,
+                &format!("{racine}/dst"),
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(fs_lire(&cible_env).unwrap(), b"neuf", "{racine}");
+        assert_eq!(fs_attributs(&cible_env), (0o640, 33, 34), "{racine}");
+        assert!(fs_lire(&format!("{cible_env}.avash-part")).is_none());
+        // Un fichier neuf prend les droits de la source.
+        let cle = format!("{racine}/dst/cle");
+        assert_eq!(fs_attributs(&cle).0, 0o600, "{racine}");
+        source.close().await.unwrap();
+        cible.close().await.unwrap();
+    }
+}
+
+/// Une clé privée envoyée ne devient pas lisible par tous ; les liens du dossier
+/// envoyé se disent.
+#[cfg(unix)]
+#[tokio::test]
+async fn un_envoi_garde_les_droits_et_dit_les_liens() {
+    use avash::testutil::serveur_ssh::fs_attributs;
+    use std::os::unix::fs::PermissionsExt as _;
+    let local = dossier_temp("envoi-droits").join("d");
+    std::fs::create_dir(&local).unwrap();
+    for (nom, taille, droits) in [("cle", 10, 0o600), ("deploy.sh", 200 * 1024, 0o755)] {
+        std::fs::write(local.join(nom), motif(taille, 7)).unwrap();
+        std::fs::set_permissions(local.join(nom), std::fs::Permissions::from_mode(droits)).unwrap();
+    }
+    std::os::unix::fs::symlink("cle", local.join("actuelle")).unwrap();
+    let sftp = sftp_de_test().await;
+    let bilan = sftp
+        .upload_dir_bilan(&local, "/fs/envoi-droits", None, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(fs_attributs("/fs/envoi-droits/cle").0, 0o600);
+    assert_eq!(fs_attributs("/fs/envoi-droits/deploy.sh").0, 0o755);
+    assert_eq!(bilan.liens, ["actuelle"]);
+    let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
 }
 
 /// Une annulation posée avant le départ arrête tout, en le disant.
@@ -4782,13 +4864,13 @@ async fn la_reprise_d_un_dossier_ne_redemande_pas_ce_qui_est_arrive() {
     );
     assert_eq!(
         std::fs::read(local.join("c.txt")).unwrap(),
-        b"charlie du serveur",
-        "un fichier périmé du dossier repris n'a pas été remplacé"
+        b"vieux",
+        "un fichier modifié depuis est à l'utilisateur : la reprise l'a écrasé"
     );
+    assert_eq!(bilan.differents, ["c.txt"], "gardé, et dit");
     assert!(std::fs::read(local.join("sous").join("b.bin")).unwrap() == gros);
-    for recu in [local.join("c.txt"), local.join("sous").join("b.bin")] {
-        assert_eq!(date_locale(&recu), DATE_DU_SERVEUR, "{}", recu.display());
-    }
+    let recu = local.join("sous").join("b.bin");
+    assert_eq!(date_locale(&recu), DATE_DU_SERVEUR);
     assert!(
         !marqueur.exists(),
         "le marqueur reste après un dossier complet"

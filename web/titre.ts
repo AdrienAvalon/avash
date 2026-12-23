@@ -31,6 +31,7 @@ export async function setupWindowControls() {
     }
     if (maximisee === maxAffiche) return;
     maxAffiche = maximisee;
+    document.body.classList.toggle("agrandie", maximisee);
     maxBtn.innerHTML = ic(maximisee ? "winRestore" : "winMax");
   };
   // Les boutons se câblent AVANT tout `await` : un `isMaximized()` rejeté

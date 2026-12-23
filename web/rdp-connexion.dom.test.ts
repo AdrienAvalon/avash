@@ -36,7 +36,7 @@ vi.mock("./main", () => principal);
 vi.mock("./dialogues", () => dialogues);
 vi.mock("./notifications", () => avis);
 vi.mock("./verrous", () => ({ currentLocks: () => Promise.resolve(null) }));
-vi.mock("./raccourcis", () => ({ orderedTabs: () => [], focusTab: vi.fn(), fermerOnglet: vi.fn() }));
+vi.mock("./raccourcis", () => ({ orderedTabs: () => [], focusTab: vi.fn(), fermerOnglet: vi.fn(), devant: () => ({ remettre: vi.fn() }) }));
 vi.mock("./onglets-restauration", () => ({ majMemoireOnglets: vi.fn() }));
 vi.mock("./dossiers", () => ({ openMoveModal: vi.fn() }));
 
@@ -73,6 +73,7 @@ class FauxWebSocket {
 const contexte = { putImageData: vi.fn(), drawImage: vi.fn() };
 const u16 = (n: number) => [n & 0xff, (n >> 8) & 0xff];
 const pause = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const de = (ws: FauxWebSocket, code: number) => ws.envoyes.filter((m) => m[0] === code);
 const appels = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd);
 
 type Rdp = typeof import("./rdp");
@@ -900,12 +901,82 @@ describe("collage au clavier dans un bureau RDP", () => {
     ws.recoit(1, ...u16(1280), ...u16(800));
     const s = rdp.rdpSessions.get(id)!;
     s.texteAnnonce = "é".repeat(8 * 1024 * 1024 + 1); // 16 Mio + 2 octets en UTF-8
+    s.aColler = true;
     touche(s.canvas, "keydown", "KeyV", { ctrlKey: true });
     expect(ws.envoyes.some((m) => m.length === 1 && m[0] === 22)).toBe(false);
     expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("16"));
     s.texteAnnonce = "court";
     touche(s.canvas, "keydown", "KeyV", { ctrlKey: true });
     expect(ws.envoyes.some((m) => m.length === 1 && m[0] === 22)).toBe(true);
+  });
+
+  it("un_collage_vnc_n_ecrase_pas_ce_qu_on_vient_de_copier_la_bas", async () => {
+    presse.readText.mockResolvedValue("A du poste");
+    try {
+      await rdp.openRdp({ host: "10.0.0.8", port: 5900, user: "", password: "", vnc: true });
+      const id = [...rdp.rdpSessions.keys()].at(-1)!;
+      const ws = FauxWebSocket.toutes.at(-1)!;
+      ws.recoit(1, ...u16(1280), ...u16(800));
+      const canvas = rdp.rdpSessions.get(id)!.canvas;
+      rdp.focusRdp(id);
+      await pause(5);
+      const colle = () => { touche(canvas, "keydown", "KeyV", { ctrlKey: true }); return de(ws, 22).length; };
+      expect(colle()).toBe(1);
+      // Déjà là-bas : une image copiée entre-temps dans le bureau resterait.
+      expect(colle()).toBe(1);
+      ws.recoit(8, ...new TextEncoder().encode("B du bureau"));
+      expect(colle()).toBe(1);
+      // Un texte neuf du poste, lui, part.
+      presse.readText.mockResolvedValue("C du poste");
+      rdp.focusRdp(id);
+      await pause(5);
+      expect(colle()).toBe(2);
+    } finally {
+      presse.readText.mockResolvedValue("");
+    }
+  });
+
+  it("un_bureau_prend_le_clavier_des_son_ouverture_a_la_session_qu_il_couvre", async () => {
+    // Sinon la frappe d'attente part au shell caché dessous.
+    const shell = document.createElement("textarea");
+    document.getElementById("terminal")!.append(shell);
+    shell.focus();
+    let repondre: (v: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "rdp_open" ? new Promise((r) => { repondre = r; }) : Promise.resolve(undefined));
+    const lent = rdp.openRdp({ host: "10.0.0.9", port: 3389, user: "moi", password: "", hostId: "f9", name: "lent" });
+    const id = [...rdp.rdpSessions.keys()].at(-1)!;
+    expect(document.activeElement).toBe(rdp.rdpSessions.get(id)!.canvas);
+    repondre({ port: 4000, token: "jeton" });
+    await lent;
+    shell.remove();
+  });
+
+  it("un_raccourci_d_avash_n_agit_pas_aussi_dans_le_bureau", async () => {
+    const { id, ws } = await ouvrir("r9");
+    ws.recoit(1, ...u16(1280), ...u16(800));
+    const canvas = rdp.rdpSessions.get(id)!.canvas;
+    ws.envoyes.length = 0;
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "w", code: "KeyW", ctrlKey: true, bubbles: true }));
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "'", code: "Digit4", ctrlKey: true, bubbles: true }));
+    await pause(5);
+    expect(de(ws, 4)).toHaveLength(0);
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
+    await vi.waitFor(() => expect(de(ws, 4)).toHaveLength(1));
+  });
+
+  it("f11_sort_du_plein_ecran_depuis_n_importe_quel_onglet", async () => {
+    const { id } = await ouvrir("p9");
+    await rdp.toggleRdpFullscreen();
+    expect(document.body.classList.contains("rdp-full")).toBe(true);
+    state.active = null;
+    await rdp.toggleRdpFullscreen();
+    expect(document.body.classList.contains("rdp-full")).toBe(false);
+    // Et l'on n'y entre pas depuis l'écran des hôtes, bureau caché dessous.
+    state.active = id;
+    document.getElementById("terminal-empty")!.style.display = "flex";
+    await rdp.toggleRdpFullscreen();
+    expect(document.body.classList.contains("rdp-full")).toBe(false);
+    document.getElementById("terminal-empty")!.style.display = "none";
   });
 
   it("un_texte_deja_sur_le_bureau_n_est_pas_reannonce", async () => {
@@ -1094,7 +1165,6 @@ describe("gestes dans un bureau", () => {
     return champ;
   }
   const fermerBoite = () => document.getElementById("pass-modal")!.classList.remove("open");
-  const de = (ws: FauxWebSocket, code: number) => ws.envoyes.filter((m) => m[0] === code);
 
   it("un_bureau_qui_aboutit_ne_prend_pas_le_focus_d_une_boite", async () => {
     // La fin d'un mot de passe tapé partirait sinon sur ce bureau.

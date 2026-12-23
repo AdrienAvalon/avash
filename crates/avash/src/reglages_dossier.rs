@@ -60,7 +60,7 @@ impl Reglages {
     fn noter(&mut self, ligne: &str) {
         let (cle, brute) = decouper_directive(ligne);
         let valeur = crate::dequote(brute);
-        if brute == valeur && valeur.contains('\'') {
+        if brute.trim_start().starts_with('\'') || (brute == valeur && valeur.contains('\'')) {
             return self.garder(ligne);
         }
         let cle = cle.to_ascii_lowercase();

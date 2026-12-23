@@ -9,7 +9,7 @@ import { ic } from "./icons";
 import { partageClipboard, sonBureau } from "./prefs";
 import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, FileCollage, LECTURE_MAX_MS } from "./collage-rdp";
 import { LecteurAudio } from "./audio";
-import { rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
+import { estRaccourciApplicatif, rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
 import { pluriel, langue, tTexte } from "./i18n";
 import { FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
@@ -17,7 +17,7 @@ import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
 import { rendreEcranHotes } from "./ecran-hotes";
 import { horodatage } from "./fin-session";
-import { apresCalque, calqueOuvert, sessionCouverte } from "./calque";
+import { accueilVisible, apresCalque, calqueOuvert, montrerAccueil, sessionCouverte } from "./calque";
 import { noterUsage } from "./usages";
 import { basculerEpingle, libelleEpingle } from "./epingles";
 import { teinteDossier } from "./teinte-dossier";
@@ -28,7 +28,7 @@ import { majMemoireOnglets } from "./onglets-restauration";
 import { appliquerVue, estAffiche, surFermeture, surFocus } from "./vue-partagee";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
 import { currentLocks } from "./verrous";
-import { fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
+import { devant, fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
 import { loadHosts, rafraichirLignes } from "./main";
 import { setTitlebar } from "./titre";
 import { notify, notifyErreur } from "./notifications";
@@ -92,8 +92,11 @@ async function pushLocalClipboard(force = false, id: number | null = state.activ
   lastClipText = text;
   if (s?.ws && s.ws.readyState === WebSocket.OPEN) {
     envoyerTextePoste(s.ws, text);
-    s.texteDistant = text;
     s.texteAnnonce = text;
+    // En VNC l'annonce ne quitte pas le poste : le texte reste à envoyer, sauf si
+    // le bureau l'a déjà (il vient de le copier, ou on l'y a collé).
+    if (s.target?.vnc) s.aColler = text !== s.texteDistant;
+    else s.texteDistant = text;
   }
 }
 
@@ -162,7 +165,7 @@ export function pousseAuGeste(vnc: boolean, evenement: "focus" | "mousedown" | "
  *  `texteDistant` : le dernier texte que ce bureau a dans son presse-papiers à
  *  notre connaissance (copié par lui, ou annoncé par nous), pour ne pas le
  *  réannoncer à chaque Ctrl+V. */
-export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; dossier?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio; finVolontaire?: boolean }>();
+export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; aColler?: boolean; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; dossier?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio; finVolontaire?: boolean }>();
 
 /** État d'un bureau enregistré pour sa pastille : `live` si l'une de ses
  *  sessions est connectée, `connecting` si l'une se connecte, rien sinon.
@@ -429,7 +432,8 @@ function marqueEnTete(e: unknown, marqueur: string): boolean {
   return String(e).trimStart().replace(/^Error:\s*/, "").startsWith(marqueur);
 }
 
-export async function openRdp(cible: RdpTarget) {
+/** `derriere` : l'onglet s'ouvre sans prendre l'écran ni le clavier. */
+export async function openRdp(cible: RdpTarget, derriere = false) {
   suivreFenetre();
   // La fiche telle qu'à l'ouverture : « Autres identifiants » s'en écarte exprès,
   // une fiche corrigée depuis s'en écarte autrement (voir `reconnecter`).
@@ -483,7 +487,8 @@ export async function openRdp(cible: RdpTarget) {
   }
 
   // Canvas dans la zone terminal
-  $("terminal-empty").style.display = "none";
+  const avant = devant();
+  montrerAccueil(false);
   const wrap = document.createElement("div");
   wrap.className = "rdp-container";
   const canvas = document.createElement("canvas");
@@ -516,7 +521,11 @@ export async function openRdp(cible: RdpTarget) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   rdpSessions.set(id, { canvas, tab, ws: null, etat: "connecting", hostId: cible.hostId, dossier: dossierBureau({ hostId: cible.hostId }), target: cible, badge, fichiers: null });
   majMemoireOnglets();
-  state.active = id;
+  // Le clavier tout de suite, pas une fois connecté : il resterait sinon à la
+  // session que ce bureau recouvre, et la frappe d'attente partirait chez elle.
+  // Le canevas jette ce qu'il reçoit tant que rien n'est ouvert.
+  focusRdp(id);
+  if (derriere) avant.remettre();
   montrerConnexion(id, tTexte("connexion-a", { cible: libelle }));
   if (cible.hostId) rafraichirLignes([`rdp:${cible.hostId}`]);
 
@@ -679,6 +688,8 @@ export async function openRdp(cible: RdpTarget) {
   canvas.addEventListener("keydown", (e) => {
     if (calqueOuvert()) return; // la frappe est pour la boîte
     if (e.code === "F11") { e.preventDefault(); return; } // géré globalement (plein écran)
+    // Un raccourci d'Avash (Ctrl+W, Ctrl+Tab, Ctrl+1…) n'agit pas aussi là-bas.
+    if (estRaccourciApplicatif(e)) return;
     e.preventDefault();
     // Bureau fermé : Entrée reconnecte, comme dans un terminal SSH terminé.
     if (rdpSessions.get(id)?.etat === "closed") {
@@ -688,7 +699,9 @@ export async function openRdp(cible: RdpTarget) {
     // Émis AVANT la frappe : l'ordre FIFO du WebSocket garantit que le texte est
     // posé côté serveur avant la touche qui le colle. Sans ce geste explicite,
     // rien ne part au serveur VNC.
-    if (estCollageVnc(e)) {
+    // Une seule fois par texte neuf : sinon l'ancien texte du poste écraserait ce
+    // qu'on vient de copier dans le bureau, image ou fichier compris.
+    if (estCollageVnc(e) && rdpSessions.get(id)?.aColler) {
       // Au-delà de la borne du client VNC porté (16 Mio), le collage ferait
       // tomber la session sans un mot : on ne le demande pas, et on dit
       // pourquoi.
@@ -698,6 +711,9 @@ export async function openRdp(cible: RdpTarget) {
         notifyErreur(tTexte("vnc-collage-trop-long", { taille: humanSize(taille, langue()), max: humanSize(COLLAGE_VNC_MAX, langue()) }));
       } else {
         send([22]);
+        const s = rdpSessions.get(id)!;
+        s.texteDistant = annonce;
+        s.aColler = false;
       }
     }
     // Pas de resynchronisation ici : le navigateur ne sait pas lire ces verrous
@@ -953,7 +969,7 @@ export async function openRdp(cible: RdpTarget) {
           // écraserait ce qu'on vient de copier ailleurs. Le texte attend son
           // prochain focus.
           const s = rdpSessions.get(id);
-          if (s) s.texteDistant = tr.texte;
+          if (s) { s.texteDistant = tr.texte; s.aColler = false; }
           if (state.active === id) appliquerPressePapiers(tr.texte);
           else if (s) s.presseEnAttente = tr.texte;
           break;
@@ -1117,7 +1133,7 @@ export async function openRdp(cible: RdpTarget) {
 
 /** Est-ce ce bureau qu'on a sous les yeux ? Ni un autre onglet, ni l'écran des
  *  hôtes, rouvert pendant que le bureau se connectait. */
-const regarde = (id: number): boolean => state.active === id && $("terminal-empty").style.display !== "flex";
+const regarde = (id: number): boolean => state.active === id && !accueilVisible();
 
 /** Les phrases du processus RDP (en français) qui accompagnent le marqueur
  *  « sans NLA », reconnues par un fragment, et leur traduction : la boîte
@@ -1396,7 +1412,9 @@ export function focusRdp(id: number) {
   // ferait annoncer un mot de passe fraîchement copié à un serveur qu'on ne fait
   // que traverser (Ctrl+Tab). Le contenu part alors au premier clic dans le
   // canvas.
-  if (pousseAuGeste(rdpSessions.get(id)?.target?.vnc === true, "bascule")) void pushLocalClipboard(true);
+  // Ce que ce bureau a copié en arrière-plan rejoint juste le presse-papiers du
+  // poste : le relire maintenant rendrait encore l'ancien.
+  if (enAttente == null && pousseAuGeste(rdpSessions.get(id)?.target?.vnc === true, "bascule")) void pushLocalClipboard(true);
   // Un bureau distant n'a pas de système de fichiers : on grise le bouton
   // « Fichiers (SFTP) » et on masque le panneau, hérités de l'onglet SSH
   // précédent. `sftp.open` reste la préférence, restaurée au retour sur le SSH.
@@ -1438,10 +1456,14 @@ export function closeRdp(id: number) {
     // vide.
     const suivant = orderedTabs().find((t) => !(t.kind === "rdp" && t.id === id));
     state.active = null;
-    if (suivant) {
+    if (suivant && accueilVisible()) {
+      // Fermé depuis l'écran des hôtes : aucune autre session ne surgit.
+      sftpAppliquerVue();
+      setTitlebar();
+    } else if (suivant) {
       focusTab(suivant);
     } else {
-      $("terminal-empty").style.display = "flex";
+      montrerAccueil(true);
       // Pendant de `closeSession` : sans plus aucun onglet, le panneau SFTP n'a
       // rien à montrer. Nécessaire ici aussi : si le dernier onglet fermé est
       // un bureau, la branche de `closeSession` ne s'est pas exécutée.
@@ -1650,7 +1672,7 @@ function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string)
 }
 
 /** Connexion à un bureau RDP enregistré (mot de passe du trousseau, sinon demandé). */
-export async function connectRdpSaved(h: RdpHostT) {
+export async function connectRdpSaved(h: RdpHostT, derriere = false) {
   // On demande au cœur s'il connaît ce compte, sans jamais rapatrier le secret :
   // un mot de passe vide indique à `rdp_open` de le lire lui-même dans le
   // trousseau. Il ne traverse donc pas l'IPC et ne séjourne pas dans le tas de
@@ -1677,7 +1699,7 @@ export async function connectRdpSaved(h: RdpHostT) {
     vnc: protocole === "vnc",
     partage: h.partage,
     memoriser,
-  });
+  }, derriere);
 }
 
 export function openRdpMenu(h: RdpHostT, e: MouseEvent) {
@@ -1862,9 +1884,9 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
 
 /** Plein écran du bureau RDP : fenêtre en plein écran + châssis masqué. */
 export async function toggleRdpFullscreen() {
-  // N'a de sens que sur un onglet RDP.
-  if (state.active === null || !rdpSessions.has(state.active)) return;
   const full = !document.body.classList.contains("rdp-full");
+  // On n'y entre que sur un bureau qu'on regarde ; on en sort de partout.
+  if (full && (state.active === null || !rdpSessions.has(state.active) || accueilVisible())) return;
   document.body.classList.toggle("rdp-full", full);
   try { await getCurrentWindow().setFullscreen(full); } catch { /* */ }
   const s = state.active !== null ? rdpSessions.get(state.active) : null;

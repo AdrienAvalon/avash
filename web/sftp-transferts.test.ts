@@ -177,13 +177,14 @@ describe("file des transferts : ce que la ligne affiche", () => {
 
 describe("copie d'hôte à hôte : message de fin", () => {
   it("une copie sans écart dit seulement où elle est allée", () => {
-    expect(messageCopie({ cible: "/tmp/a", ecartes: [] }, false, "srv")).toBe(tTexte("sftp-copie-faite", { cible: "srv" }));
-    expect(messageCopie({ cible: "/tmp/a", ecartes: [] }, true, "srv")).toBe(tTexte("sftp-copie-directe-faite"));
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [] }, false, "srv")).toBe(tTexte("sftp-copie-faite", { cible: "srv" }));
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [] }, true, "srv")).toBe(tTexte("sftp-copie-directe-faite"));
   });
 
   it("une copie de dossier qui a écarté des entrées les compte et nomme les cinq premières", () => {
     const ecartes = ["a\\b", "c\\d", "e.avash-part", "f\\g", "h\\i", "j\\k", "l\\m"];
-    const m = messageCopie({ cible: "/tmp/d", ecartes }, false, "srv");
+    const m = messageCopie({ cible: "/tmp/d", ecartes, liens: ["courant"] }, false, "srv");
+    expect(m).toContain(tTexte("sftp-copie-lien", { n: 1, noms: "courant" }));
     expect(m.startsWith(tTexte("sftp-copie-faite", { cible: "srv" }))).toBe(true);
     expect(m).toContain(tTexte("sftp-copie-ecartes", { n: 7, noms: "a\\b, c\\d, e.avash-part, f\\g, h\\i, …" }));
     expect(m).not.toContain("j\\k");

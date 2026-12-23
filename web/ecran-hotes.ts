@@ -3,6 +3,7 @@
 // revient par la ligne « Tous » quand des sessions sont ouvertes.
 
 import { $, type RdpHostT, state } from "./etat";
+import { montrerAccueil } from "./calque";
 import { ilYA, type Host } from "./filters";
 import { langue, pluriel, t, tTexte } from "./i18n";
 import { ic } from "./icons";
@@ -214,7 +215,7 @@ export function montrerVue(v: Vue): void {
 
 /** Montre l'écran par-dessus les sessions ; un onglet cliqué le referme. */
 function montrerHotes(): void {
-  $("terminal-empty").style.display = "flex";
+  montrerAccueil(true);
   rendreEcranHotes();
   champ().focus();
 }
@@ -304,6 +305,9 @@ export function brancherEcranHotes(g: Gestes): void {
       e.stopPropagation();
       champ().value = "";
       chercher("");
+    } else if (/^F[25678]$/.test(e.key)) {
+      e.preventDefault();
+      agirSurCourante(e.key);
     } else if (e.key === "Enter") {
       // La frappe encore en attente d'abord : Entrée ouvre ce qu'on vient
       // d'écrire, pas le résultat d'avant.

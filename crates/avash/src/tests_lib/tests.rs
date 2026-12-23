@@ -674,7 +674,7 @@ fn un_commentaire_de_fin_de_ligne_n_entre_pas_dans_la_valeur() {
     assert_eq!(colle[0].hostname.as_deref(), Some("srv#note"));
     let guillemets = parse_config_str("Host prod\n  HostName \"a # b\"\n  User 'x # y' # c\n");
     assert_eq!(guillemets[0].hostname.as_deref(), Some("a # b"));
-    assert_eq!(guillemets[0].user.as_deref(), Some("'x # y'"));
+    assert_eq!(guillemets[0].user.as_deref(), Some("x # y"));
 }
 
 /// OpenSSH relit le mot-clé quand le premier découpage le laisse vide

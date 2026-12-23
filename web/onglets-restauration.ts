@@ -81,10 +81,12 @@ export function majMemoireOnglets(): void {
 
 /**
  * Au lancement, une fois les hôtes chargés : s'il y a quelque chose à rouvrir,
- * l'accueil le propose. `rouvrir` ouvre un onglet ; les entrées dont l'hôte a
+ * l'accueil le propose. `rouvrir` ouvre un onglet, les suivants derrière le
+ * premier : chacun attend le précédent, et prendrait sinon le clavier au milieu
+ * d'une commande ; les entrées dont l'hôte a
  * disparu depuis sont passées. « Ignorer » efface la mémoire.
  */
-export async function proposerRestauration(rouvrir: (o: OngletMemorise) => Promise<void>): Promise<void> {
+export async function proposerRestauration(rouvrir: (o: OngletMemorise, derriere: boolean) => Promise<void>): Promise<void> {
   const bandeau = $("restaurer");
   const liste = await memorises();
   const aliasConnus = new Set(state.hosts.map((h) => h.alias));
@@ -105,10 +107,10 @@ export async function proposerRestauration(rouvrir: (o: OngletMemorise) => Promi
     restantes = [...aRouvrir];
     void (async () => {
       try {
-        for (const o of aRouvrir) {
+        for (const [i, o] of aRouvrir.entries()) {
           // Retirée une fois rouverte : pendant l'attente, elle est encore à
           // retenir (un onglet ouvert et sa restante se confondent).
-          await rouvrir(o).catch(() => {});
+          await rouvrir(o, i > 0).catch(() => {});
           restantes = restantes.slice(1);
         }
       } finally {

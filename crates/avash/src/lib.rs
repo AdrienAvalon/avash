@@ -183,8 +183,9 @@ const MAX_INCLUDE_FICHIERS: usize = 256;
 /// alphabétique. Un fichier illisible est ignoré en silence : OpenSSH se
 /// comporte ainsi, et une configuration partielle vaut mieux qu'aucune.
 ///
-/// Chaque fichier n'est inclus qu'une fois par résolution (ce qui coupe les
-/// cycles et les doublons d'hôtes), et au plus `MAX_INCLUDE_FICHIERS` en tout.
+/// Chaque fichier n'est inclus qu'une fois par contexte (ce qui coupe les
+/// cycles), et au plus `MAX_INCLUDE_FICHIERS` en tout : le même fichier de
+/// réglages peut servir sous `Host a` puis sous `Host b`.
 ///
 /// Après le contenu d'un fichier inclus, une ligne [`RETOUR_DE_CONTEXTE`]
 /// rend la main au contexte du fichier appelant (global, `Host …` ou `Match`),
@@ -212,7 +213,7 @@ fn resolve_includes_borne(
     content: &str,
     base: &Path,
     depth: usize,
-    deja_inclus: &mut std::collections::HashSet<PathBuf>,
+    deja_inclus: &mut std::collections::HashSet<(PathBuf, String)>,
     contexte_appelant: &str,
 ) -> String {
     if depth >= MAX_INCLUDE_DEPTH {
@@ -246,8 +247,8 @@ fn resolve_includes_borne(
                     break;
                 }
                 let canonique = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                if !deja_inclus.insert(canonique) {
-                    continue; // déjà inclus : cycle ou doublon
+                if !deja_inclus.insert((canonique, contexte.clone())) {
+                    continue; // déjà inclus dans ce contexte : cycle ou doublon
                 }
                 if let Ok(inner) = std::fs::read_to_string(&path) {
                     // Toujours depuis `~/.ssh`, même pour un `Include` écrit
@@ -412,7 +413,7 @@ pub fn glob_match(pattern: &str, name: &str) -> bool {
     pi == p.len()
 }
 
-/// Retire une paire de guillemets doubles entourant une valeur de directive.
+/// Retire une paire de guillemets, doubles ou simples, entourant une valeur.
 ///
 /// OpenSSH permet de guillemeter une valeur qui contient une espace
 /// (`IdentityFile "~/ma clé"`, ou un chemin Windows `C:\Users\Alice Exemple\…`).
@@ -421,8 +422,9 @@ pub fn glob_match(pattern: &str, name: &str) -> bool {
 /// nécessaire.
 fn dequote(value: &str) -> &str {
     let v = value.trim();
-    v.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
+    ['"', '\'']
+        .iter()
+        .find_map(|g| v.strip_prefix(*g)?.strip_suffix(*g))
         .unwrap_or(v)
 }
 
@@ -551,7 +553,7 @@ fn noter_directive(h: &mut SshHost, key: &str, value: &str) {
         // rejeté ne vaut pas première valeur, on laisse le
         // champ vide, une occurrence valide suivante servira.
         "port" if h.port.is_none() => {
-            h.port = value.parse::<u16>().ok().filter(|p| *p != 0);
+            h.port = valeur.parse::<u16>().ok().filter(|p| *p != 0);
         }
         "identityfile" if h.identity_file.is_none() && !valeur.is_empty() => {
             h.identity_file = Some(valeur.to_string());
@@ -768,9 +770,7 @@ pub fn parse_config_str(content: &str) -> Vec<SshHost> {
     // `Host #y"`, il serait relu comme un commentaire et l'hôte disparaîtrait à
     // la première sauvegarde ; l'écriture le refuse d'ailleurs
     // (`refuser_diese_en_tete`, invariant de la cible de fuzz `config_ssh`).
-    expanded.retain(|h| {
-        !h.alias.contains('*') && !h.alias.starts_with('!') && !h.alias.starts_with('#')
-    });
+    expanded.retain(|h| !h.alias.contains(['*', '?']) && !h.alias.starts_with(['!', '#']));
     expanded
 }
 
@@ -804,10 +804,8 @@ fn bloc_s_applique(motifs: &str, alias: &str) -> bool {
 /// On reproduit « la première valeur obtenue est retenue » d'OpenSSH : parcours
 /// des blocs dans l'ordre du fichier, en ne remplissant qu'un champ encore
 /// `None`. Un `Host *` placé en fin de fichier (disposition recommandée par le
-/// man) ne peut donc pas écraser un bloc littéral placé avant. On n'hérite que
-/// `user`, `port`, `identity_file` et `proxy_jump` : jamais `hostname` (Avash ne
-/// développe aucun jeton `%h`, un `HostName` de bloc à motif remonterait faux),
-/// ni les conventions Avash `tags`/`folder` (propres au bloc littéral). Comme
+/// man) ne peut donc pas écraser un bloc littéral placé avant. Les conventions
+/// Avash `tags` et `folder`, elles, restent propres au bloc littéral. Comme
 /// chez OpenSSH `IdentityFile` s'accumule et toutes les clés sont tentées alors
 /// que [`SshHost`] n'en garde qu'une, « première valeur » est ici une
 /// approximation acceptable.
@@ -894,6 +892,10 @@ fn directives_de<'a>(
 pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
     let (mut nom, mut stricte, mut seules, mut fichiers) = (None, None, None, None);
     let mut cles_declarees = Vec::new();
+    let mut cles_usuelles = true;
+    let mut agent = None;
+    let mut sans_cle = None;
+    let resolu = resoudre_avec_motifs(content, hote).0;
     for (cle, brute) in directives_de(content, hote) {
         let valeur = dequote(brute);
         let oui = || valeur.eq_ignore_ascii_case("yes") || valeur.eq_ignore_ascii_case("true");
@@ -907,11 +909,24 @@ pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
             "identitiesonly" => {
                 seules.get_or_insert_with(oui);
             }
-            "identityfile" if !valeur.eq_ignore_ascii_case("none") => {
-                cles_declarees.push(developper_tilde(valeur));
+            "identityfile" => {
+                cles_usuelles = false;
+                if !valeur.eq_ignore_ascii_case("none") {
+                    cles_declarees.push(developper_chemin(valeur, &resolu));
+                }
+            }
+            "pubkeyauthentication" => {
+                sans_cle.get_or_insert_with(|| {
+                    valeur.eq_ignore_ascii_case("no") || valeur.eq_ignore_ascii_case("false")
+                });
+            }
+            "identityagent" => {
+                agent.get_or_insert_with(|| {
+                    ssh::Agent::declare(valeur, |v| developper_chemin(v, &resolu))
+                });
             }
             "userknownhostsfile" => {
-                fichiers.get_or_insert_with(|| fichiers_known_hosts(brute));
+                fichiers.get_or_insert_with(|| fichiers_known_hosts(brute, &resolu));
             }
             _ => {}
         }
@@ -922,17 +937,20 @@ pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
         autres_known_hosts: fichiers.unwrap_or_default(),
         identites_seules: seules.unwrap_or(false),
         cles_declarees,
+        cles_usuelles,
+        agent: agent.unwrap_or_default(),
+        sans_cle: sans_cle.unwrap_or(false),
     }
 }
 
 /// Les fichiers d'un `UserKnownHostsFile`, sauf celui de l'utilisateur, déjà lu,
 /// et `/dev/null`, l'usage pour n'en avoir aucun.
-fn fichiers_known_hosts(valeur: &str) -> Vec<PathBuf> {
+fn fichiers_known_hosts(valeur: &str, hote: &SshHost) -> Vec<PathBuf> {
     let le_sien = ssh::chemin_known_hosts();
     mots_cites(valeur)
         .iter()
         .filter(|m| !m.eq_ignore_ascii_case("none"))
-        .map(|m| developper_tilde(m))
+        .map(|m| developper_chemin(m, hote))
         .filter(|c| Some(c) != le_sien.as_ref() && c != Path::new("/dev/null"))
         .collect()
 }
@@ -1000,11 +1018,8 @@ pub fn rebonds_dans(
             }
             let h = resoudre_maillon_dans(content, &maillon.host);
             let (addr, port, user) = adresse_de(&h);
-            let key_path = h
-                .identity_file
-                .as_deref()
-                .map(developper_tilde)
-                .or_else(|| cle_de_repli.cloned());
+            let regles = regles_dans(content, &maillon.host);
+            let key_path = regles.cles_declarees.first().or(cle_de_repli).cloned();
             Ok(ssh::Hop {
                 addr,
                 port: maillon.port.unwrap_or(port),
@@ -1012,7 +1027,7 @@ pub fn rebonds_dans(
                     user: maillon.user.clone().unwrap_or(user),
                     key_path,
                     password: None,
-                    regles: regles_dans(content, &maillon.host),
+                    regles,
                 },
             })
         })
@@ -1057,19 +1072,18 @@ fn resoudre_dans_les_blocs(blocs: &[Bloc], alias: &str) -> (SshHost, bool) {
             continue;
         }
         // Un bloc qui liste EXACTEMENT cet alias est son bloc littéral : lui
-        // seul porte le `HostName` propre de l'hôte et ses conventions Avash.
-        // Un bloc purement à motif ne fournit que les défauts de connexion.
+        // seul en fait un hôte de la liste et porte ses conventions Avash.
         if !de_dossier && bloc.alias.split_whitespace().any(|jeton| jeton == alias) {
             trouve = true;
-            if resolu.hostname.is_none() {
-                resolu.hostname.clone_from(&bloc.hostname);
-            }
             if resolu.tags.is_empty() {
                 resolu.tags.clone_from(&bloc.tags);
             }
             if resolu.folder.is_empty() {
                 resolu.folder.clone_from(&bloc.folder);
             }
+        }
+        if resolu.hostname.is_none() {
+            resolu.hostname.clone_from(&bloc.hostname);
         }
         if resolu.user.is_none() {
             resolu.user.clone_from(&bloc.user);
@@ -1087,7 +1101,64 @@ fn resoudre_dans_les_blocs(blocs: &[Bloc], alias: &str) -> (SshHost, bool) {
             }
         }
     }
+    // `HostName` n'admet que `%h`, le nom demandé, et `%%`.
+    if let Some(nom) = &mut resolu.hostname {
+        *nom = developper_jetons(nom, |j| (j == 'h').then(|| alias.to_owned()));
+    }
     (resolu, trouve)
+}
+
+/// Remplace les jetons `%x` d'une valeur, `%%` compris. Un jeton que `valeur_de`
+/// ne connaît pas reste tel quel : le nom ou le fichier ne se trouvera pas, au
+/// lieu d'en désigner un autre.
+fn developper_jetons(texte: &str, valeur_de: impl Fn(char) -> Option<String>) -> String {
+    let mut sortie = String::with_capacity(texte.len());
+    let mut car = texte.chars();
+    while let Some(c) = car.next() {
+        if c != '%' {
+            sortie.push(c);
+            continue;
+        }
+        match car.next() {
+            Some('%') => sortie.push('%'),
+            Some(j) => match valeur_de(j) {
+                Some(v) => sortie.push_str(&v),
+                None => sortie.extend(['%', j]),
+            },
+            None => sortie.push('%'),
+        }
+    }
+    sortie
+}
+
+/// Un chemin de `IdentityFile`, `UserKnownHostsFile` ou `IdentityAgent`, tel que
+/// `ssh` le développe pour `hote` : `~`, `${VARIABLE}`, puis les jetons.
+fn developper_chemin(brut: &str, hote: &SshHost) -> PathBuf {
+    let mut texte = String::with_capacity(brut.len());
+    let mut reste = brut;
+    while let Some((avant, apres)) = reste.split_once("${") {
+        let Some((nom, suite)) = apres.split_once('}') else {
+            break;
+        };
+        texte.push_str(avant);
+        match std::env::var(nom) {
+            Ok(v) => texte.push_str(&v),
+            Err(_) => texte.extend(["${", nom, "}"]),
+        }
+        reste = suite;
+    }
+    texte.push_str(reste);
+    let (adresse, port, compte) = adresse_de(hote);
+    let texte = developper_jetons(&texte, |j| match j {
+        'd' => repertoire_personnel().map(|p| p.display().to_string()),
+        'h' => Some(adresse.clone()),
+        'n' | 'k' => Some(hote.alias.clone()),
+        'p' => Some(port.to_string()),
+        'r' => Some(compte.clone()),
+        'u' => Some(ssh::current_username()),
+        _ => None,
+    });
+    developper_tilde(&texte)
 }
 
 /// Comme [`resoudre_hote_dans`], en lisant `~/.ssh/config` (Include résolus).

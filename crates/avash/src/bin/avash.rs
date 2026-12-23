@@ -33,14 +33,14 @@ fn main() -> anyhow::Result<()> {
             if let Some(refus) = avash::route_refusee(&conf, alias) {
                 anyhow::bail!(refus);
             }
-            let key_path = host.identity_file.as_deref().map(avash::developper_tilde);
+            let regles = avash::regles_dans(&conf, &host.alias);
+            let key_path = regles.cles_declarees.first().cloned();
             let jumps = avash::rebonds_dans(&conf, host.proxy_jump.as_deref(), key_path.as_ref())
                 .map_err(|e| anyhow::anyhow!(e))?;
             // Le moteur SSH est tokio : runtime dédié sur ce thread.
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let regles = avash::regles_dans(&conf, &host.alias);
             rt.block_on(cmd_run(host, key_path, regles, jumps, command))
         }
         Some(other) => {

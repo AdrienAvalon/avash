@@ -12,7 +12,7 @@ import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus,
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal, lecteurEcran } from "./prefs";
-import { allTags, filterHosts, relanceMotDePasse, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
+import { allTags, filterHosts, relanceMotDePasse, raisonDesCles, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirGenerationDoc } from "./journal-doc";
@@ -32,11 +32,11 @@ import { teinteDossier } from "./teinte-dossier";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
 import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers, toggleRdpFullscreen } from "./rdp";
-import { calqueOuvert } from "./calque";
+import { accueilVisible, calqueOuvert, montrerAccueil, quitterPleinEcran } from "./calque";
 import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
 import { activerLien, texteAffiche } from "./lien-terminal";
 import { annoncer, brancherOngletsAria } from "./onglets-aria";
-import { fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
+import { devant, fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
 import { notify, notifyErreur } from "./notifications";
 import { openFolderMenu, openMoveModal } from "./dossiers";
 import { openTermSearch, setFontSize } from "./terminal-outils";
@@ -422,7 +422,7 @@ function folderRow(node: TreeNode, depth: number, branche: string): HTMLElement 
   row.addEventListener("click", () => {
     deplier();
     // Le tableau, s'il est affiché, suit le dossier choisi.
-    if ($("terminal-empty").style.display !== "none") rendreEcranHotes(node.path);
+    if (accueilVisible()) rendreEcranHotes(node.path);
   });
   row.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -669,7 +669,7 @@ function terminalWebglPermis(): Promise<boolean> {
 }
 
 /** Crée l'onglet et le terminal. La connexion elle-même est faite par l'appelant. */
-async function newSessionShell(label: string) {
+async function newSessionShell(label: string, derriere = false) {
   // xterm.js vit hors du paquet principal (voir xterm-charge.ts) : déjà là
   // après le premier terminal, ou déjà en route depuis l'accueil. La graisse
   // grasse de la police vient avec lui : le rendu WebGL met les
@@ -695,7 +695,6 @@ async function newSessionShell(label: string) {
     // Arbre d'accessibilité d'xterm, sur réglage (Paramètres) : sans lui, un
     // lecteur d'écran ne lit rien du terminal.
     screenReaderMode: lecteurEcran(),
-    macOptionIsMeta: true,
     allowProposedApi: true,
     // Marge intérieure : du texte collé au bord se lit mal.
     // (xterm n'a pas d'option de padding, on le fait en CSS sur le container.)
@@ -750,7 +749,8 @@ async function newSessionShell(label: string) {
   poserVoyant(id, tab);
 
   // Zone terminal : un container par session, hidden si inactif
-  $("terminal-empty").style.display = "none";
+  const avant = devant();
+  montrerAccueil(false);
   const container = document.createElement("div");
   container.className = "xterm-container";
   container.style.position = "absolute";
@@ -934,7 +934,8 @@ async function newSessionShell(label: string) {
   surFocus({ kind: "ssh", id }, precedent);
   appliquerVue();
   for (const r of rdpSessions.values()) r.tab.classList.remove("active");
-  focusTerminal(s);
+  if (derriere) avant.remettre();
+  else focusTerminal(s);
   return { id, term, session: s };
 }
 
@@ -1033,9 +1034,9 @@ export async function openDoom() {
 }
 
 /** Ouvre une session sur un hôte déclaré dans ~/.ssh/config. */
-export async function openSession(h: Host) {
+export async function openSession(h: Host, derriere = false) {
   await ensureFontLoaded();
-  const { session } = await newSessionShell(h.alias);
+  const { session } = await newSessionShell(h.alias, derriere);
   warnIfDeaf(session.term);
   // La fiche a pu changer depuis : la boîte de mot de passe et le trousseau
   // suivent celle d'aujourd'hui, comme le natif qui relit la configuration.
@@ -1145,7 +1146,7 @@ async function connectByAlias(s: Session, h: Host) {
       }
       const rep = await askPassword(
         label,
-        relance.message === null ? undefined : t(relance.message),
+        [relance.message === null ? null : t(relance.message), raisonDesCles(msg)].filter(Boolean).join(" ") || undefined,
         () => state.sessions.has(id),
         { memoriser: relance.memoriser },
       );
@@ -1203,11 +1204,11 @@ function fermerSurEchec(s: Session, brut: string) {
 /// (voyant, menu).
 /** `surOnglet` reçoit l'id de l'onglet dès sa création : la connexion directe
  *  peut ainsi l'annuler (Échap) pendant qu'il se connecte. */
-export async function openManualSession(cible: ManualTarget, alias?: string, surOnglet?: (id: number) => void) {
+export async function openManualSession(cible: ManualTarget, alias?: string, surOnglet?: (id: number) => void, derriere = false) {
   await ensureFontLoaded();
   // Sans alias, « utilisateur@adresse », et le port quand ce n'est pas le 22 :
   // deux connexions directes à la même machine se distinguent.
-  const { id, term, session } = await newSessionShell(alias?.trim() || libelleOnglet({ user: cible.user, host: cible.addr, port: cible.port }, "ssh"));
+  const { id, term, session } = await newSessionShell(alias?.trim() || libelleOnglet({ user: cible.user, host: cible.addr, port: cible.port }, "ssh"), derriere);
   surOnglet?.(id);
   warnIfDeaf(term);
   try {
@@ -1277,6 +1278,7 @@ export function ongletActif(): { kind: "ssh" | "rdp"; id: number } | null {
 
 export function focusSession(id: number) {
   const precedent = ongletActif();
+  quitterPleinEcran();
   state.active = id;
   surFocus({ kind: "ssh", id }, precedent);
   appliquerVue();
@@ -1325,10 +1327,15 @@ export function closeSession(id: number) {
     const suivant = orderedTabs().find((t) => !(t.kind === "ssh" && t.id === id));
     if (!suivant) {
       state.active = null;
-      $("terminal-empty").style.display = "flex";
+      montrerAccueil(true);
       // Le panneau SFTP appartient à une session : sans session, il n'a plus
       // rien à montrer. On le ferme en même temps que la dernière connexion.
       sftp.open = false;
+      sftpAppliquerVue();
+      setTitlebar();
+    } else if (accueilVisible()) {
+      // Fermé depuis l'écran des hôtes : aucune autre session ne surgit.
+      state.active = null;
       sftpAppliquerVue();
       setTitlebar();
     } else {
@@ -1809,9 +1816,9 @@ paletteInput.addEventListener("keydown", (e) => {
   }
 });
 paletteEl.addEventListener("click", (e) => { if (e.target === paletteEl) paletteClose(); });
-/** Le focus est-il dans un terminal ? Ctrl+K et Ctrl+B y vont au shell. */
+/** Le focus est-il dans une session ? Ctrl+K y va au shell ou au bureau. */
 function terminalFocalise(): boolean {
-  return !!(document.activeElement as HTMLElement | null)?.closest(".xterm");
+  return !!(document.activeElement as HTMLElement | null)?.closest(".xterm, .rdp-container");
 }
 document.addEventListener("keydown", (e) => {
   // Dans un terminal, Ctrl+K est le kill-line de readline : la palette y
@@ -1916,17 +1923,17 @@ void proposerPhraseJournal();
 void loadHosts().then(() => {
   if (sondeAuDemarrage()) void verifierSante(true);
   // Les onglets de la dernière fois : proposés, jamais imposés.
-  void proposerRestauration(async (o) => {
+  void proposerRestauration(async (o, derriere) => {
     if (o.kind === "ssh") {
       const h = state.hosts.find((x) => x.alias === o.alias);
-      if (h) await openSession(h);
+      if (h) await openSession(h, derriere);
     } else if (o.kind === "rdp") {
       const b = state.rdpHosts.find((x) => x.id === o.host_id);
-      if (b) await connectRdpSaved(b);
+      if (b) await connectRdpSaved(b, derriere);
     } else {
       // Un échec (mot de passe refusé, hôte injoignable) se dit, puis on
       // passe à la suivante : l'onglet SSH direct se referme sur échec.
-      await rouvrirConnexionDirecte(o, { ssh: (c) => openManualSession(c), bureau: (c) => openRdp(c) })
+      await rouvrirConnexionDirecte(o, { ssh: (c) => openManualSession(c, undefined, undefined, derriere), bureau: (c) => openRdp(c, derriere) })
         .catch((e) => notifyErreur(phraseEchec(String(e))));
     }
   });

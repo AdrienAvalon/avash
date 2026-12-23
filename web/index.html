@@ -235,6 +235,9 @@
 
     .resize-handles { position: fixed; inset: 0; z-index: 200; pointer-events: none; }
     .resize-handles > div { position: absolute; pointer-events: auto; }
+
+    /* Rien à redimensionner : les bords et les coins reviennent au contenu. */
+    body:is(.rdp-full, .agrandie) .resize-handles { display: none; }
     .rh-n { top: 0; left: 6px; right: 6px; height: 4px; cursor: ns-resize; }
     .rh-s { bottom: 0; left: 6px; right: 6px; height: 4px; cursor: ns-resize; }
     .rh-e { top: 6px; bottom: 6px; right: 0; width: 4px; cursor: ew-resize; }
@@ -676,8 +679,11 @@
     .barre-securite.deplie .bs-mono { overflow: visible; overflow-wrap: anywhere; }
 
     /* Même fond que le thème xterm : l'espace entre la dernière ligne et le
-       bord (les lignes ne tombent jamais juste) ne se voit pas. */
-    .terminal-zone > #terminal { flex: 1; position: relative; min-width: 0; background: var(--term-bg); }
+       bord (les lignes ne tombent jamais juste) ne se voit pas.
+       Isolée : les niveaux internes d'une session (calque des liens du rendu
+       WebGL, bandeaux d'un bureau) passeraient sinon devant l'écran des hôtes
+       et prendraient ses clics. */
+    .terminal-zone > #terminal { flex: 1; position: relative; isolation: isolate; min-width: 0; background: var(--term-bg); }
 
     /* Vue partagée : deux volets, chacun le parent de position d'un conteneur
        de session (terminal absolu à marges, bureau absolu inset:0). */
@@ -1039,10 +1045,13 @@
     /* « Connexion directe » change de hauteur selon le protocole : ancrée en
        haut, la barre SSH/RDP/VNC/Série ne saute pas sous le curseur. */
     #manual-modal { align-items: flex-start; padding-top: 10vh; }
+    #manual-modal .modal { max-height: calc(90vh - 16px); }
 
     @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
 
     .modal {
+      /* Sur un petit écran, la boîte défile au lieu de perdre ses boutons. */
+      max-height: calc(100vh - 32px); overflow-y: auto;
       background: var(--panel); border: 1px solid var(--border);
       border-radius: var(--r-lg); padding: 22px 24px; width: 400px;
       display: flex; flex-direction: column; gap: 12px;

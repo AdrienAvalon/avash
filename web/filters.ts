@@ -149,6 +149,14 @@ export function relanceMotDePasse(
   return { message: null, memoriser: false };
 }
 
+/** Pourquoi les clés n'ont pas servi, telle que le cœur la met entre parenthèses
+ *  en fin d'erreur. Sans elle, la boîte « Mot de passe » passerait pour une
+ *  demande de phrase de passe, et la phrase tapée partirait au serveur. */
+export function raisonDesCles(errorMessage: string): string | null {
+  const m = /\((la clé [\s\S]*)\)\s*$/.exec(errorMessage);
+  return m ? m[1].charAt(0).toUpperCase() + m[1].slice(1) : null;
+}
+
 /**
  * Retire les marqueurs internes `[AVASH_…]` d'un message avant de le montrer.
  *
@@ -269,6 +277,15 @@ export function libelleSur(s: string): string {
 /** Ce que les décisions de raccourci lisent d'un `KeyboardEvent`. */
 export type Touche = { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean };
 
+/** Le rang d'onglet que demande Ctrl+chiffre, ou `null`. Par le caractère, puis
+ *  par la touche : en AZERTY les chiffres veulent Maj, et Ctrl+4 donne « ' ».
+ *  Sans cela il partait au shell, où il vaut Ctrl+\\ et tue le programme. */
+export function rangOnglet(e: Touche & { code?: string }): number | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  const chiffre = /^[1-9]$/.test(e.key) ? e.key : e.shiftKey ? undefined : /^Digit([1-9])$/.exec(e.code ?? "")?.[1];
+  return chiffre ? Number(chiffre) - 1 : null;
+}
+
 /**
  * Cette touche, pressée dans un terminal, appartient-elle à l'application ?
  * Vrai : xterm ne doit pas l'envoyer au shell, elle remonte aux écouteurs de la
@@ -281,12 +298,12 @@ export type Touche = { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey
  * palette passent à Ctrl+Maj+B et Ctrl+Maj+K (comme Tabby et WezTerm réservent Ctrl+Maj+lettre),
  * Ctrl+B et Ctrl+K vont au shell.
  */
-export function estRaccourciApplicatif(e: Touche): boolean {
+export function estRaccourciApplicatif(e: Touche & { code?: string }): boolean {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
   if (e.key === "Tab") return true;
   const k = e.key.toLowerCase();
   if (k === "w") return true;
-  if (/^[1-9]$/.test(e.key)) return true;
+  if (rangOnglet(e) !== null) return true;
   return e.shiftKey && (k === "b" || k === "k");
 }
 
@@ -579,9 +596,11 @@ export function shortDate(epochSec: number | null, now = new Date(), langue: "fr
   return `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()}`;
 }
 
-/** Cite un chemin pour un shell POSIX : `'a b'` , apostrophe echappee. */
+/** Cite un chemin pour un shell POSIX : `'a b'`. Apostrophe et barre inverse
+ *  sortent des guillemets : fish, lui, lit `\\'` à l'intérieur comme une
+ *  apostrophe, et la suite du nom s'exécuterait. */
 export function shellQuote(path: string): string {
-  return "'" + path.replace(/'/g, "'\\''") + "'";
+  return "'" + path.replace(/['\\]/g, "'\\$&'") + "'";
 }
 
 /** Caractères de contrôle C0, DEL et C1. Tapés dans un terminal, ce sont des
@@ -599,7 +618,9 @@ const META_WINDOWS = /[&|<>^%!"'`$();]/;
  *  distant est Windows, où l'apostrophe ne protège pas. */
 export function commandeCd(chemin: string, windows: boolean): string | null {
   if (CONTROLES.test(chemin)) return null;
-  if (windows && META_WINDOWS.test(chemin)) return null;
+  // `/C:/…` ne vient que d'un serveur Windows, même quand sa sonde a échoué ou
+  // que l'onglet porte un autre nom que celui qu'elle a retenu.
+  if ((windows || /^\/?[A-Za-z]:/.test(chemin)) && META_WINDOWS.test(chemin)) return null;
   return `cd ${shellQuote(chemin)}\r`;
 }
 

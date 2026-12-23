@@ -13,6 +13,7 @@
 
 import { $, state } from "./etat";
 import { marquerVisibilite, rdpSessions } from "./rdp";
+import { montrerAccueil } from "./calque";
 import { focusTab, orderedTabs } from "./raccourcis";
 import { setTitlebar } from "./titre";
 
@@ -165,7 +166,7 @@ export function appliquerVue(): void {
     marquerVisibilite(r, visible);
     if (visible) r.syncSize?.();
   }
-  if (affiches.length > 0) $("terminal-empty").style.display = "none";
+  if (affiches.length > 0) montrerAccueil(false);
   // Tout changement d'onglet (`focusSession`, `focusRdp`, partage) passe par
   // ici sans être une transition d'état : le titre se repeint donc ici.
   setTitlebar();

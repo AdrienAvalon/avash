@@ -7,7 +7,8 @@ import { keysOpen } from "./cles";
 import { manualOpen, manualSyncSaveRow } from "./connexion-directe";
 import { basculerPartage } from "./vue-partagee";
 import { askConfirm } from "./dialogues";
-import { libelleSur } from "./filters";
+import { accueilVisible, montrerAccueil } from "./calque";
+import { libelleSur, rangOnglet } from "./filters";
 import { t, tTexte } from "./i18n";
 import { confirmerFermetureOnglet } from "./prefs";
 import { installerGardesRechargement } from "./rechargement";
@@ -33,6 +34,19 @@ export function focusTab(t: { kind: "ssh" | "rdp"; id: number }) {
   if (t.kind === "ssh") focusSession(t.id);
   else focusRdp(t.id);
 }
+
+/** Ce qu'on a sous les yeux, à remettre après avoir ouvert un onglet derrière. */
+export function devant(): { remettre: () => void } {
+  const accueil = accueilVisible();
+  const actif = state.active === null ? undefined : orderedTabs().find((o) => o.id === state.active);
+  return {
+    remettre: () => {
+      if (actif && orderedTabs().some((o) => o.id === actif.id)) focusTab(actif);
+      if (accueil) montrerAccueil(true);
+    },
+  };
+}
+
 /** Ferme un onglet (croix, Ctrl+W). Un onglet vivant, session SSH ou série
  *  ouverte ou bureau connecté, demande d'abord confirmation ; fermé ou en
  *  connexion, il se ferme sans question.
@@ -108,6 +122,11 @@ window.addEventListener("keydown", (e) => {
   // l'utilisateur y tape, Ctrl+W fermerait un onglet sous ses doigts.
   if (document.querySelector(".modal-backdrop.open, .palette-backdrop.open")) return;
 
+  // Sur l'écran des hôtes, Ctrl+W ne ferme pas une session qu'on ne voit pas.
+  if (e.key.toLowerCase() === "w" && accueilVisible()) {
+    e.preventDefault();
+    return;
+  }
   if (e.key.toLowerCase() === "w" && state.active !== null) {
     e.preventDefault();
     closeActiveTab();
@@ -123,12 +142,10 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   // Ctrl+1..9 : acces direct a un onglet (SSH ou RDP) par sa position.
-  if (/^[1-9]$/.test(e.key)) {
-    const idx = Number(e.key) - 1;
-    if (idx < tabs.length) {
-      e.preventDefault();
-      focusTab(tabs[idx]);
-    }
+  const idx = rangOnglet(e);
+  if (idx !== null && idx < tabs.length) {
+    e.preventDefault();
+    focusTab(tabs[idx]);
   }
 });
 

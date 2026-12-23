@@ -362,7 +362,7 @@ describe("osBadge", () => {
 });
 
 
-import { shortDate, shellQuote, commandeCd, validFileName } from "./filters";
+import { shortDate, shellQuote, commandeCd, validFileName, rangOnglet, raisonDesCles } from "./filters";
 import { fileIconName } from "./icons";
 
 describe("fileIconName", () => {
@@ -398,7 +398,31 @@ describe("shellQuote", () => {
 // la reçoit pas comme une chaîne, la discipline de ligne traite chaque octet
 // de contrôle comme une touche (Ctrl+C abandonne la ligne, CR la valide). Un
 // nom de dossier choisi par un tiers ne doit donc jamais y porter de contrôle.
+describe("rangOnglet", () => {
+  const e = (key: string, code: string, m = {}) => ({ key, code, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, ...m });
+  it("suit la touche en AZERTY, où le chiffre veut Maj", () => {
+    expect(rangOnglet(e("'", "Digit4"))).toBe(3);
+    expect(estRaccourciApplicatif(e("'", "Digit4"))).toBe(true);
+    expect(rangOnglet(e("4", "Digit4"))).toBe(3);
+    expect(rangOnglet(e("4", "Digit4", { shiftKey: true }))).toBe(3);
+  });
+  it("laisse au shell Ctrl+Maj+2 en QWERTY, AltGr+4 et le 0", () => {
+    expect(rangOnglet(e("@", "Digit2", { shiftKey: true }))).toBeNull();
+    expect(rangOnglet(e("{", "Digit4", { altKey: true }))).toBeNull();
+    expect(rangOnglet(e("à", "Digit0"))).toBeNull();
+    expect(rangOnglet(e("'", "Digit4", { ctrlKey: false }))).toBeNull();
+  });
+});
+
 describe("commandeCd", () => {
+  it("sort la barre inverse des guillemets, que fish y interprète", () => {
+    expect(commandeCd("/srv/x\\'; id; #", false)).toBe("cd '/srv/x'\\\\''\\''; id; #'\r");
+  });
+  it("refuse un chemin Windows piégé même quand le système est inconnu", () => {
+    expect(commandeCd("/C:/Partage/x&calc&", false)).toBeNull();
+    expect(commandeCd("C:/Partage/x&calc&", false)).toBeNull();
+    expect(commandeCd("/C:/Partage/x", false)).toBe("cd '/C:/Partage/x'\r");
+  });
   it("cite le chemin et valide la ligne", () => {
     expect(commandeCd("/srv/mon dossier", false)).toBe("cd '/srv/mon dossier'\r");
     expect(commandeCd("/srv/l'ami", false)).toBe("cd '/srv/l'\\''ami'\r");
@@ -965,5 +989,13 @@ describe("port par défaut : caché dans l'onglet, toujours dit pour un identifi
 
   it("etiquetteHote est la cible d'identifiant d'un hôte SSH : le port y reste", () => {
     expect(etiquetteHote({ alias: "prod", hostname: "srv", user: "alice", port: null })).toBe("alice@srv:22");
+  });
+});
+
+describe("raisonDesCles", () => {
+  it("dit pourquoi la clé n'a pas servi, chemins à parenthèses compris", () => {
+    const e = "[AVASH_PASSWORD_REQUIRED] Aucune méthode n'a abouti. Un mot de passe est nécessaire. (la clé C:\\x (1)\\cle a une phrase de passe : chargez-la dans l'agent SSH (ssh-add))";
+    expect(raisonDesCles(e)).toBe("La clé C:\\x (1)\\cle a une phrase de passe : chargez-la dans l'agent SSH (ssh-add)");
+    expect(raisonDesCles("[AVASH_PASSWORD_REQUIRED] Un mot de passe est nécessaire.")).toBeNull();
   });
 });

@@ -238,9 +238,6 @@ async fn partiel_neuf(partiel: &Path, a_nous: bool) -> Result<tokio::fs::File> {
 /// Comment promouvoir un partiel complet, et ce qu'on fait du fichier rendu.
 #[derive(Debug, Clone, Copy, Default)]
 struct Promotion {
-    /// Remplacer un fichier déjà présent sous le nom final. Faux sauf à la
-    /// reprise d'un dossier qu'Avash a lui-même commencé (marqueur à lui).
-    remplacer: bool,
     /// Date de modification à poser sur le fichier (celle du serveur), pour
     /// qu'une reprise de dossier reconnaisse un fichier déjà arrivé.
     date: Option<u64>,
@@ -281,7 +278,7 @@ async fn promouvoir_partiel(partiel: &Path, local: &Path, promotion: Promotion) 
     if let Some(mtime) = promotion.date {
         dater(partiel, mtime).await;
     }
-    if !promotion.remplacer && tokio::fs::symlink_metadata(local).await.is_ok() {
+    if tokio::fs::symlink_metadata(local).await.is_ok() {
         anyhow::bail!(
             "{} existe déjà sur le disque local : il n'est pas remplacé (le fichier \
              complet est dans {})",
@@ -854,12 +851,11 @@ impl SftpHandle {
         let mut local_file = tokio::fs::File::open(local)
             .await
             .with_context(|| format!("Ouverture local {}", local.display()))?;
-        let total = local_file.metadata().await.map_or(0, |m| m.len());
+        let attributs = local_file.metadata().await;
+        let total = attributs.as_ref().map_or(0, std::fs::Metadata::len);
         let mut remote_file = self
-            .sftp
-            .create(remote)
-            .await
-            .with_context(|| format!("Création distant {remote}"))?;
+            .creer(remote, attributs.ok().and_then(|m| droits_locaux(&m)))
+            .await?;
         let mut buf = vec![0u8; CHUNK];
         let mut done = 0u64;
         loop {
@@ -1340,6 +1336,29 @@ fn bandes(total: u64) -> Vec<(u64, u64)> {
         .collect()
 }
 
+/// Les droits d'un fichier local, à donner à sa copie distante ; aucun sous
+/// Windows, qui n'en a pas de cette sorte.
+#[allow(clippy::unnecessary_wraps)]
+fn droits_locaux(m: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        Some(m.permissions().mode())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
+}
+
+/// Les attributs d'une création : les droits seuls, sans setuid ni setgid.
+fn avec_droits(droits: Option<u32>) -> russh_sftp::protocol::FileAttributes {
+    let mut a = russh_sftp::protocol::FileAttributes::empty();
+    a.permissions = droits.map(|d| d & 0o777);
+    a
+}
+
 /// Un fichier qu'une reprise de dossier n'a pas à redemander : déjà là, de la
 /// taille et de la date que le serveur annonce (la date qu'Avash y a posée en
 /// le recevant). Sans date connue, on ne présume rien.
@@ -1366,9 +1385,11 @@ enum Bande {
 
 impl SftpHandle {
     /// Parcourt un dossier distant, dossiers d'abord, puis fichiers, en
-    /// profondeur ; les chemins sont relatifs à `racine`.
-    pub async fn parcourir(&self, racine: &str) -> Result<Vec<EntreeDistante>> {
+    /// profondeur ; les chemins sont relatifs à `racine`. Rend à part les liens
+    /// symboliques et fichiers spéciaux, qu'aucun transfert ne prend.
+    async fn parcourir(&self, racine: &str) -> Result<(Vec<EntreeDistante>, Vec<String>)> {
         let mut entrees = Vec::new();
+        let mut ignores = Vec::new();
         let mut a_visiter = vec![String::new()];
         while let Some(rel) = a_visiter.pop() {
             let chemin = if rel.is_empty() {
@@ -1395,16 +1416,8 @@ impl SftpHandle {
                     "Le serveur annonce une entrée au nom interdit sous {chemin} : {:?}",
                     e.name
                 );
-                // Liens symboliques et fichiers spéciaux : ignorés, comme
-                // `scp -r` sans `-L`, symétriquement à `upload_dir_with`.
-                // `list` déduit le type d'un `lstat` : un lien a `is_dir` faux,
-                // et le traiter en fichier ferait échouer tout le dossier (lien
-                // vers un dossier, lien cassé), voire créer un fichier vide.
-                if !e.is_dir && !e.is_file {
-                    continue;
-                }
                 anyhow::ensure!(
-                    entrees.len() < ENTREES_MAX,
+                    entrees.len() + ignores.len() < ENTREES_MAX,
                     "Plus de {ENTREES_MAX} entrées sous {racine} : le parcours s'arrête."
                 );
                 let rel_e = if rel.is_empty() {
@@ -1412,6 +1425,15 @@ impl SftpHandle {
                 } else {
                     format!("{rel}/{}", e.name)
                 };
+                // Liens symboliques et fichiers spéciaux : passés, comme
+                // `sftp -r`, et dits dans le bilan. `list` déduit le type d'un
+                // `lstat` : un lien a `is_dir` faux, et le traiter en fichier
+                // ferait échouer tout le dossier (lien vers un dossier, lien
+                // cassé), voire créer un fichier vide.
+                if !e.is_dir && !e.is_file {
+                    ignores.push(rel_e);
+                    continue;
+                }
                 if e.is_dir {
                     a_visiter.push(rel_e.clone());
                 }
@@ -1436,7 +1458,8 @@ impl SftpHandle {
                 )
                 .then(a.chemin.cmp(&b.chemin))
         });
-        Ok(entrees)
+        ignores.sort();
+        Ok((entrees, ignores))
     }
 
     /// Télécharge un dossier distant entier dans `local` (créé), fichier par
@@ -1463,6 +1486,28 @@ impl SftpHandle {
             );
         }
         Ok(bilan.octets)
+    }
+
+    /// Écrit le marqueur d'un dossier en cours de réception, à côté de lui. Un
+    /// échec ne coûte qu'une reprise : il est journalisé.
+    async fn poser_marqueur(&self, marque: &Path, remote_dir: &str) -> Result<()> {
+        let ecrite = {
+            let (m, json) = (
+                marque.to_path_buf(),
+                serde_json::to_vec(&MarqueDossier {
+                    dossier_origine: self.origine().map(str::to_owned),
+                    dossier_source: remote_dir.to_owned(),
+                })?,
+            );
+            tokio::task::spawn_blocking(move || crate::ecrire_atomiquement(&m, &json)).await
+        };
+        if !matches!(ecrite, Ok(Ok(()))) {
+            tracing::warn!(
+                "Marqueur {} non écrit : {ecrite:?}. Une relance repartira dans un autre dossier.",
+                marque.display()
+            );
+        }
+        Ok(())
     }
 
     /// Comme [`download_dir_with`](Self::download_dir_with), avec la liste
@@ -1497,28 +1542,14 @@ impl SftpHandle {
         if a_nous != Some(true) && tokio::fs::symlink_metadata(&marque).await.is_ok() {
             return Err(partiel_etranger(&marque));
         }
+        let (parcours, liens) = self.parcourir(remote_dir).await?;
         let NomsLocaux {
             gardees: entrees,
             ecartes,
             transcrits,
-        } = noms_locaux(self.parcourir(remote_dir).await?, RegleDisque::locale());
+        } = noms_locaux(parcours, RegleDisque::locale());
         let total = somme(entrees.iter().map(|(e, _)| e.taille));
-        let ecrite = {
-            let (m, json) = (
-                marque.clone(),
-                serde_json::to_vec(&MarqueDossier {
-                    dossier_origine: self.origine().map(str::to_owned),
-                    dossier_source: remote_dir.to_owned(),
-                })?,
-            );
-            tokio::task::spawn_blocking(move || crate::ecrire_atomiquement(&m, &json)).await
-        };
-        if !matches!(ecrite, Ok(Ok(()))) {
-            tracing::warn!(
-                "Marqueur {} non écrit : {ecrite:?}. Une relance repartira dans un autre dossier.",
-                marque.display()
-            );
-        }
+        self.poser_marqueur(&marque, remote_dir).await?;
         tokio::fs::create_dir_all(local)
             .await
             .with_context(|| format!("Création de {}", local.display()))?;
@@ -1536,6 +1567,8 @@ impl SftpHandle {
             .filter(|(e, _)| !e.dossier)
             .map(|paire| (paire, places_pour(paire.0.taille)))
             .collect();
+        let differents = std::sync::Mutex::new(Vec::new());
+        let gardes = &differents;
         let octets = en_vol(
             fichiers,
             total,
@@ -1549,11 +1582,18 @@ impl SftpHandle {
                     suivi.fini(e.taille);
                     return Ok(e.taille);
                 }
+                // Un nom définitif n'existe qu'une fois son fichier complet : s'il
+                // diffère, c'est qu'on l'a modifié depuis. Il est à l'utilisateur.
+                if reprise && tokio::fs::symlink_metadata(&cible).await.is_ok() {
+                    if let Ok(mut g) = gardes.lock() {
+                        g.push(e.chemin.clone());
+                    }
+                    suivi.fini(e.taille);
+                    return Ok(e.taille);
+                }
                 // La taille et la date viennent du parcours (`READDIR`) : pas
                 // de `STAT` de plus par fichier. Chaque fichier prend la date
-                // du serveur, ce qui permet à une reprise de le reconnaître ;
-                // un fichier déjà là n'est remplacé qu'à la reprise de ce
-                // dossier-ci (le marqueur le dit à nous).
+                // du serveur, ce qui permet à une reprise de le reconnaître.
                 let n = self
                     .download_reprise_connu(
                         &joindre(remote_dir, &e.chemin),
@@ -1561,10 +1601,7 @@ impl SftpHandle {
                         e.taille,
                         e.mtime,
                         Some(&arret),
-                        Promotion {
-                            remplacer: reprise,
-                            date: e.mtime,
-                        },
+                        Promotion { date: e.mtime },
                         |f, _| suivi.avance(f),
                     )
                     .await
@@ -1579,11 +1616,13 @@ impl SftpHandle {
             octets,
             ecartes,
             transcrits,
+            liens,
+            differents: differents.into_inner().unwrap_or_default(),
         })
     }
 
     /// Téléverse un dossier local entier sous `remote_dir` (créé), fichier par
-    /// fichier, chacun repris s'il l'avait été à moitié.
+    /// fichier, chacun repris s'il l'avait été à moitié. Rend les octets envoyés.
     pub async fn upload_dir_with(
         &self,
         local: &Path,
@@ -1591,9 +1630,24 @@ impl SftpHandle {
         annulation: Option<&Annulation>,
         progress: impl FnMut(Avancement),
     ) -> Result<u64> {
+        self.upload_dir_bilan(local, remote_dir, annulation, progress)
+            .await
+            .map(|b| b.octets)
+    }
+
+    /// Comme [`upload_dir_with`](Self::upload_dir_with), avec les liens que
+    /// l'envoi n'a pas pris, pour que l'interface les montre.
+    pub async fn upload_dir_bilan(
+        &self,
+        local: &Path,
+        remote_dir: &str,
+        annulation: Option<&Annulation>,
+        progress: impl FnMut(Avancement),
+    ) -> Result<BilanDossier> {
         // Parcours local : dossiers d'abord, fichiers ensuite, chemins relatifs.
         let mut dossiers: Vec<PathBuf> = vec![PathBuf::new()];
         let mut fichiers: Vec<(PathBuf, u64)> = Vec::new();
+        let mut liens: Vec<String> = Vec::new();
         let mut pile = vec![PathBuf::new()];
         while let Some(rel) = pile.pop() {
             let mut lecture = tokio::fs::read_dir(local.join(&rel))
@@ -1612,8 +1666,10 @@ impl SftpHandle {
                     pile.push(rel_e);
                 } else if m.is_file() && !carte_d_envoi_ancienne(&rel_e) {
                     fichiers.push((rel_e, m.len()));
+                } else if !m.is_file() {
+                    // Liens et fichiers spéciaux : passés, et dits.
+                    liens.push(rel_texte(&rel_e));
                 }
-                // Liens et fichiers spéciaux : ignorés, comme scp -r sans -L.
                 // Une carte de reprise qu'une version précédente laissait à
                 // côté du fichier envoyé n'est pas un fichier de l'utilisateur :
                 // jamais téléversée.
@@ -1621,6 +1677,7 @@ impl SftpHandle {
         }
         dossiers.sort();
         fichiers.sort();
+        liens.sort();
         let total: u64 = fichiers.iter().map(|(_, t)| *t).sum();
         for d in &dossiers {
             verifier(annulation)?;
@@ -1632,7 +1689,7 @@ impl SftpHandle {
         }
         // Les dossiers sont créés ci-dessus, dans l'ordre ; les fichiers
         // partent plusieurs à la fois.
-        en_vol(
+        let octets = en_vol(
             fichiers.iter().map(|f| (f, places_pour(f.1))).collect(),
             total,
             annulation,
@@ -1658,7 +1715,12 @@ impl SftpHandle {
                 Ok(n)
             },
         )
-        .await
+        .await?;
+        Ok(BilanDossier {
+            octets,
+            liens,
+            ..BilanDossier::default()
+        })
     }
 
     /// Téléchargement d'un fichier, annulable et repris là où il s'était
@@ -1975,21 +2037,37 @@ impl SftpHandle {
         Ok(lu.await.is_ok() && ici == la_bas)
     }
 
+    /// Crée un fichier distant, ou vide celui qui existe. `droits` ne valent que
+    /// pour un fichier neuf, bornés par l'umask du serveur, comme avec `scp` : une
+    /// clé en 0600 ne devient pas lisible par tous, ni un script inexécutable.
+    async fn creer(
+        &self,
+        remote: &str,
+        droits: Option<u32>,
+    ) -> Result<russh_sftp::client::fs::File> {
+        use russh_sftp::protocol::OpenFlags;
+        self.sftp
+            .open_with_flags_and_attributes(
+                remote,
+                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+                avec_droits(droits),
+            )
+            .await
+            .with_context(|| format!("Création distant {remote}"))
+    }
+
     /// Le fichier distant d'un envoi, placé à `deja` : créé (donc vidé) au
     /// départ, gardé à une reprise, où il porte déjà ces octets.
     async fn ouvrir_l_envoi(
         &self,
         remote: &str,
         deja: u64,
+        droits: Option<u32>,
     ) -> Result<russh_sftp::client::fs::File> {
         use russh_sftp::protocol::OpenFlags;
         use tokio::io::AsyncSeekExt as _;
         if deja == 0 {
-            return self
-                .sftp
-                .create(remote)
-                .await
-                .with_context(|| format!("Création distant {remote}"));
+            return self.creer(remote, droits).await;
         }
         let mut f = self
             .sftp
@@ -2053,7 +2131,8 @@ impl SftpHandle {
             .seek(std::io::SeekFrom::Start(deja))
             .await
             .context("Positionnement local")?;
-        let mut distant = self.ouvrir_l_envoi(remote, deja).await?;
+        let droits = source.metadata().await.ok().and_then(|m| droits_locaux(&m));
+        let mut distant = self.ouvrir_l_envoi(remote, deja, droits).await?;
         let mut reprise = Reprise {
             taille: total,
             mtime,
@@ -2136,12 +2215,12 @@ impl SftpHandle {
         // s'assure que la source S'OUVRE, sans rien créer chez la cible : une
         // source lisible par `stat` mais pas par `open` tronquerait sinon une
         // cible existante avant d'échouer.
-        let total = self
+        let source = self
             .sftp
             .metadata(remote)
             .await
-            .with_context(|| format!("Lecture des attributs de {remote}"))?
-            .len();
+            .with_context(|| format!("Lecture des attributs de {remote}"))?;
+        let total = source.len();
         {
             let sonde = self
                 .sftp
@@ -2155,7 +2234,8 @@ impl SftpHandle {
         // une copie unitaire refuse d'écraser une cible qui existe déjà ; la
         // copie de DOSSIER fusionne (`refuser_ecrasement = false`), comme
         // l'envoi.
-        if refuser_ecrasement && cible.sftp.metadata(remote_cible).await.is_ok() {
+        let en_place = cible.sftp.metadata(remote_cible).await.ok();
+        if refuser_ecrasement && en_place.is_some() {
             anyhow::bail!(
                 "Le fichier « {remote_cible} » existe déjà chez la cible : copie refusée pour ne pas l'écraser."
             );
@@ -2182,9 +2262,12 @@ impl SftpHandle {
             use russh_sftp::protocol::OpenFlags;
             cible
                 .sftp
-                .open_with_flags(
+                .open_with_flags_and_attributes(
                     &partiel,
                     OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+                    // Dès la création : le contenu d'un fichier privé ne se lit
+                    // pas, même le temps de la copie.
+                    avec_droits(en_place.unwrap_or(source).permissions),
                 )
                 .await
                 .with_context(|| {
@@ -2201,13 +2284,8 @@ impl SftpHandle {
     }
 
     /// Promeut un partiel distant sur son nom définitif, chez le serveur qui le
-    /// porte. `SSH_FXP_RENAME` refuse une cible existante sur la plupart des
-    /// serveurs (OpenSSH), là où un `rename` POSIX remplace sans broncher : on
-    /// tente donc d'abord le renommage (atomique quand le serveur le veut
-    /// bien, sans le moindre instant où le fichier manque) et l'on n'écarte
-    /// celui en place qu'après son refus. Si le renommage échoue quand même,
-    /// on dit où sont les octets plutôt que de les jeter : ils sont complets
-    /// dans le partiel.
+    /// porte. Si le renommage échoue, on dit où sont les octets plutôt que de
+    /// les jeter : ils sont complets dans le partiel.
     ///
     /// `refuser_ecrasement` : une copie unitaire a vérifié au départ que la cible
     /// était libre. Un fichier apparu depuis reste, et la copie échoue.
@@ -2223,17 +2301,111 @@ impl SftpHandle {
                 "« {cible} » est apparu pendant la copie : il n'est pas écrasé (la copie \
                  complète est dans {partiel})"
             );
-        } else if self.sftp.metadata(cible).await.is_ok() {
-            if self.sftp.rename(partiel, cible).await.is_ok() {
-                return Ok(());
-            }
-            self.sftp.remove_file(cible).await.with_context(|| {
-                format!("Remplacement de {cible} (la copie complète est dans {partiel})")
-            })?;
+        } else if let Ok(en_place) = self.sftp.metadata(cible).await {
+            return self.remplacer_distant(partiel, cible, &en_place).await;
         }
         self.sftp.rename(partiel, cible).await.with_context(|| {
             format!("Renommage vers {cible} (la copie complète est dans {partiel})")
         })
+    }
+
+    /// Remplace un fichier distant par un partiel complet, sans changer ce que le
+    /// fichier est : son propriétaire, ses droits, et le lien s'il en est un. Un
+    /// `secret.env` en 0600 à `app` ne devient pas lisible par tous, à `root`.
+    ///
+    /// Le partiel prend ces attributs, puis la place. Quand il ne le peut pas
+    /// (compte ordinaire, fichier d'un autre), ou qu'il remplacerait un lien, son
+    /// contenu est recopié dans le fichier en place.
+    async fn remplacer_distant(
+        &self,
+        partiel: &str,
+        cible: &str,
+        en_place: &russh_sftp::protocol::FileAttributes,
+    ) -> Result<()> {
+        let lien = self
+            .sftp
+            .symlink_metadata(cible)
+            .await
+            .is_ok_and(|m| m.is_symlink());
+        if lien || !self.donner_les_attributs(partiel, en_place).await {
+            return self.recopier_dans(partiel, cible).await;
+        }
+        // Atomique où le serveur le sait (OpenSSH, par extension ; d'autres au
+        // renommage simple) : le fichier ne manque à aucun instant. Sinon, celui
+        // en place ne s'en va qu'après ce refus.
+        if matches!(self.sftp.posix_rename(partiel, cible).await, Ok(true))
+            || self.sftp.rename(partiel, cible).await.is_ok()
+        {
+            return Ok(());
+        }
+        self.sftp.remove_file(cible).await.with_context(|| {
+            format!("Remplacement de {cible} (la copie complète est dans {partiel})")
+        })?;
+        self.sftp.rename(partiel, cible).await.with_context(|| {
+            format!("Renommage vers {cible} (la copie complète est dans {partiel})")
+        })
+    }
+
+    /// Donne à `chemin` le propriétaire et les droits de `modele`. Rend vrai s'il
+    /// les porte bien, relus chez le serveur ; ce qu'il n'annonce pas est ignoré.
+    async fn donner_les_attributs(
+        &self,
+        chemin: &str,
+        modele: &russh_sftp::protocol::FileAttributes,
+    ) -> bool {
+        use russh_sftp::protocol::FileAttributes;
+        let droits = |a: &FileAttributes| a.permissions.map(|p| p & 0o7777);
+        let porte = |a: &FileAttributes| {
+            (modele.uid.is_none() || a.uid == modele.uid)
+                && (modele.gid.is_none() || a.gid == modele.gid)
+                && (droits(modele).is_none() || droits(a) == droits(modele))
+        };
+        let Ok(avant) = self.sftp.metadata(chemin).await else {
+            return false;
+        };
+        if porte(&avant) {
+            return true;
+        }
+        // Le propriétaire d'abord : en changer efface les bits setuid et setgid.
+        if (avant.uid, avant.gid) != (modele.uid, modele.gid) {
+            let mut a = FileAttributes::empty();
+            (a.uid, a.gid) = (modele.uid, modele.gid);
+            let _ = self.sftp.set_metadata(chemin, a).await;
+        }
+        let mut a = FileAttributes::empty();
+        a.permissions = droits(modele);
+        let _ = self.sftp.set_metadata(chemin, a).await;
+        self.sftp.metadata(chemin).await.is_ok_and(|a| porte(&a))
+    }
+
+    /// Recopie un partiel complet dans un fichier en place, chez le même serveur,
+    /// puis retire le partiel. Coupée, elle laisse le partiel, que l'erreur nomme.
+    async fn recopier_dans(&self, partiel: &str, cible: &str) -> Result<()> {
+        use russh_sftp::protocol::OpenFlags;
+        let recopie = async {
+            let mut source = self.sftp.open(partiel).await?;
+            let mut dest = self
+                .sftp
+                .open_with_flags(cible, OpenFlags::WRITE | OpenFlags::TRUNCATE)
+                .await?;
+            let mut buf = vec![0u8; CHUNK];
+            loop {
+                let garde = self.avant_lecture(LECTURE_MAX as u64).await;
+                let n = source.read(&mut buf).await?;
+                drop(garde);
+                if n == 0 {
+                    break;
+                }
+                dest.write_all(&buf[..n]).await?;
+            }
+            dest.shutdown().await?;
+            anyhow::Ok(())
+        };
+        recopie.await.with_context(|| {
+            format!("Remplacement de {cible} (la copie complète est dans {partiel})")
+        })?;
+        let _ = self.sftp.remove_file(partiel).await;
+        Ok(())
     }
 
     /// Copie un fichier de ce serveur vers un autre, sans rien écrire en
@@ -2431,9 +2603,10 @@ impl SftpHandle {
         annulation: Option<&Annulation>,
         progress: impl FnMut(Avancement),
     ) -> Result<BilanDossier> {
+        let (parcours, liens) = self.parcourir(remote_dir).await?;
         let NomsLocaux {
             gardees, ecartes, ..
-        } = noms_locaux(self.parcourir(remote_dir).await?, RegleDisque::Relais);
+        } = noms_locaux(parcours, RegleDisque::Relais);
         let entrees: Vec<EntreeDistante> = gardees.into_iter().map(|(e, _)| e).collect();
         let total = somme(entrees.iter().map(|e| e.taille));
         if cible.sftp.metadata(remote_cible).await.is_err() {
@@ -2484,12 +2657,13 @@ impl SftpHandle {
         Ok(BilanDossier {
             octets,
             ecartes,
-            transcrits: Vec::new(),
+            liens,
+            ..BilanDossier::default()
         })
     }
 }
 
-/// Ce qu'un téléchargement de dossier a fait.
+/// Ce qu'un transfert de dossier a fait.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BilanDossier {
     /// Octets reçus.
@@ -2500,6 +2674,11 @@ pub struct BilanDossier {
     /// Noms transcrits pour le disque local : chemin distant, puis chemin
     /// local, relatifs à la racine.
     pub transcrits: Vec<(String, String)>,
+    /// Liens symboliques et fichiers spéciaux, non transférés.
+    pub liens: Vec<String>,
+    /// À la reprise d'un dossier : fichiers déjà là, autres que ceux du serveur,
+    /// donc modifiés ici ou là-bas depuis. Gardés tels quels.
+    pub differents: Vec<String>,
 }
 
 /// Ce qu'un parcours devient sur le disque local : les entrées gardées,
@@ -3708,38 +3887,28 @@ mod tests_bandes {
     }
 
     /// Un téléchargement ne remplace jamais un fichier déjà présent sous le
-    /// nom final : le fichier reste, et le partiel complet aussi. Seule la
-    /// reprise d'un dossier commencé par Avash remplace, et le fichier promu
-    /// porte alors la date du serveur.
+    /// nom final : le fichier reste, et le partiel complet aussi. Un fichier
+    /// promu porte la date du serveur.
     #[test]
-    fn la_promotion_ne_remplace_un_fichier_present_qu_a_la_reprise_d_un_dossier() {
+    fn la_promotion_ne_remplace_jamais_un_fichier_present() {
         use super::{promouvoir_partiel, Promotion};
         let d = dossier_d_essai("promotion");
         let (partiel, local) = (d.join("a.txt.avash-part"), d.join("a.txt"));
         std::fs::write(&partiel, b"recu").unwrap();
         std::fs::write(&local, b"a moi").unwrap();
-        let e = mener(promouvoir_partiel(&partiel, &local, Promotion::default()))
+        let promotion = Promotion {
+            date: Some(1_700_000_000),
+        };
+        let e = mener(promouvoir_partiel(&partiel, &local, promotion))
             .expect_err("un fichier présent n'est pas remplacé");
         assert!(e.to_string().contains("existe déjà"), "{e:#}");
         assert_eq!(std::fs::read(&local).unwrap(), b"a moi");
         assert_eq!(std::fs::read(&partiel).unwrap(), b"recu");
-        mener(promouvoir_partiel(
-            &partiel,
-            &local,
-            Promotion {
-                remplacer: true,
-                date: Some(1_700_000_000),
-            },
-        ))
-        .unwrap();
-        assert_eq!(std::fs::read(&local).unwrap(), b"recu");
-        assert_eq!(date_de(&local), 1_700_000_000);
-        assert!(!partiel.exists());
-        // Rien sous le nom final : la promotion passe sans `remplacer`.
         let libre = d.join("b.txt");
-        std::fs::write(&partiel, b"neuf").unwrap();
-        mener(promouvoir_partiel(&partiel, &libre, Promotion::default())).unwrap();
-        assert_eq!(std::fs::read(&libre).unwrap(), b"neuf");
+        mener(promouvoir_partiel(&partiel, &libre, promotion)).unwrap();
+        assert_eq!(std::fs::read(&libre).unwrap(), b"recu");
+        assert_eq!(date_de(&libre), 1_700_000_000);
+        assert!(!partiel.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

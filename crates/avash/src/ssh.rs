@@ -364,7 +364,8 @@ fn sans_marqueurs_internes(texte: &str) -> String {
 #[derive(Clone)]
 pub struct ClientAuth {
     pub user: String,
-    /// Chemin de la clé privée (OpenSSH). À défaut, l'agent SSH est tenté.
+    /// Chemin de la clé privée (OpenSSH), la première présentée. Suivent les
+    /// autres de `regles`, puis l'agent SSH.
     pub key_path: Option<PathBuf>,
     /// Effacé à sa libération, clones compris : une `String` ordinaire
     /// laisserait le mot de passe dans le tas, donc dans un vidage mémoire ou
@@ -375,6 +376,7 @@ pub struct ClientAuth {
 
 /// Ce que `~/.ssh/config` dit de la vérification et des clés d'un hôte, au-delà
 /// de sa fiche (voir [`crate::regles_dans`]).
+#[allow(clippy::struct_excessive_bools)] // autant de directives `yes`/`no`
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReglesSsh {
     /// `HostKeyAlias` : le nom sous lequel `known_hosts` porte la clé.
@@ -390,6 +392,95 @@ pub struct ReglesSsh {
     /// Tous les `IdentityFile` de l'hôte, dans l'ordre : `ssh` les essaie tous,
     /// la fiche n'en montre qu'un.
     pub cles_declarees: Vec<PathBuf>,
+    /// Aucun `IdentityFile`, pas même `none` : les clés usuelles de `~/.ssh`
+    /// ([`CLES_USUELLES`]) s'essaient, comme chez `ssh`.
+    pub cles_usuelles: bool,
+    /// `IdentityAgent`.
+    pub agent: Agent,
+    /// `PubkeyAuthentication no` : aucune clé ne se présente.
+    pub sans_cle: bool,
+}
+
+/// L'agent SSH d'un hôte.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Agent {
+    /// Celui de la session (`SSH_AUTH_SOCK`, ou les agents de Windows).
+    #[default]
+    DuPoste,
+    /// `IdentityAgent <chemin>` : celui de 1Password, de Secretive…
+    Socket(PathBuf),
+    /// `IdentityAgent none`.
+    Aucun,
+}
+
+impl Agent {
+    /// Ce que désigne une valeur d'`IdentityAgent` : `none`, `SSH_AUTH_SOCK`, une
+    /// variable (`$NOM`) ou un chemin.
+    pub(crate) fn declare(valeur: &str, chemin: impl Fn(&str) -> PathBuf) -> Self {
+        if valeur.eq_ignore_ascii_case("none") {
+            return Self::Aucun;
+        }
+        if valeur == "SSH_AUTH_SOCK" || valeur.is_empty() {
+            return Self::DuPoste;
+        }
+        match valeur.strip_prefix('$').filter(|v| !v.starts_with('{')) {
+            Some(nom) => std::env::var_os(nom).map_or(Self::Aucun, |v| Self::Socket(v.into())),
+            None => Self::Socket(chemin(valeur)),
+        }
+    }
+}
+
+/// Les clés que `ssh` essaie quand l'hôte n'en déclare aucune, dans son ordre.
+/// Celles sur jeton (`_sk`) demandent un geste et passent par l'agent.
+const CLES_USUELLES: [&str; 3] = ["id_rsa", "id_ecdsa", "id_ed25519"];
+
+/// Clés présentées au plus devant un mot de passe que le serveur accepte.
+/// OpenSSH coupe au sixième refus (`MaxAuthTries`) : restent `password`, puis
+/// `keyboard-interactive`, et une marge.
+const CLES_AVANT_MOT_DE_PASSE: usize = 3;
+
+/// Où en est une authentification : les clés déjà refusées et ce que le serveur
+/// a dit, en refusant, accepter encore.
+#[derive(Default)]
+struct Essais {
+    presentees: Vec<russh::keys::PublicKey>,
+    /// Les méthodes du dernier refus ; vide tant qu'il n'y en a pas eu.
+    methodes: Vec<&'static str>,
+    /// Le serveur a coupé : plus rien ne se présente sur cette connexion.
+    coupe: bool,
+}
+
+impl Essais {
+    /// Une clé de plus a-t-elle un sens ? Pas une déjà refusée, ni quand le
+    /// serveur n'en prend plus (il attend le second facteur), ni aux dépens du
+    /// mot de passe déjà connu, s'il l'accepte.
+    fn admet(&self, cle: &russh::keys::PublicKey, mot_de_passe: bool) -> bool {
+        let reserve = mot_de_passe
+            && self.presentees.len() >= CLES_AVANT_MOT_DE_PASSE
+            && reclame_un_mot_de_passe(&self.methodes);
+        !self.coupe
+            && !reserve
+            && (self.methodes.is_empty() || self.methodes.contains(&"publickey"))
+            && !self
+                .presentees
+                .iter()
+                .any(|p| p.key_data() == cle.key_data())
+    }
+
+    /// Range l'issue d'un essai ; vrai s'il a réussi. Un refus sans méthode, ou
+    /// une erreur, vient d'une connexion fermée : russh n'en dit pas plus.
+    fn noter<E>(&mut self, issue: std::result::Result<russh::client::AuthResult, E>) -> bool {
+        match issue {
+            Ok(russh::client::AuthResult::Success) => return true,
+            Ok(russh::client::AuthResult::Failure {
+                remaining_methods, ..
+            }) if !remaining_methods.is_empty() => {
+                self.methodes = remaining_methods.iter().map(<&str>::from).collect();
+            }
+            _ => self.coupe = true,
+        }
+        false
+    }
 }
 
 impl ReglesSsh {
@@ -1057,6 +1148,17 @@ async fn ouvrir_agent_local() -> Option<Box<dyn FluxAgent>> {
     None
 }
 
+/// Ce que les fichiers de `UserKnownHostsFile` savent d'un hôte.
+enum Ailleurs {
+    Rien,
+    /// La clé présentée y est.
+    Connue,
+    /// D'autres clés y sont ; le refus à montrer si l'hôte est inconnu ailleurs.
+    Autre(String),
+    /// Une autorité de certification l'y couvre, à cet endroit.
+    Autorite(String),
+}
+
 impl AvashAuth {
     /// Retient pourquoi la clé est refusée : russh ne rend que « Unknown key ».
     fn refuser(&self, raison: String) -> russh::Error {
@@ -1064,38 +1166,68 @@ impl AvashAuth {
         russh::Error::UnknownKey
     }
 
-    /// Ce que disent les fichiers de `UserKnownHostsFile` d'un hôte inconnu
-    /// ailleurs : `None` s'ils n'en disent rien. Une clé épinglée là compte
-    /// autant : la même vaut connue, une autre se refuse (le message est rendu),
-    /// et rien ne s'apprend.
+    /// Ce que disent les fichiers de `UserKnownHostsFile`, avec les règles de
+    /// `known_hosts` : une clé révoquée, une ligne ou un fichier illisibles se
+    /// refusent. La clé trouvée dans l'un d'eux suffit, comme chez `ssh`.
     fn juger_ailleurs(
         &self,
         hote: &str,
         cle: &russh::keys::PublicKey,
-    ) -> Option<std::result::Result<bool, String>> {
+    ) -> std::result::Result<Ailleurs, String> {
+        let affiche = format!("{}:{}", self.host, self.port);
+        let mut dit = Ailleurs::Rien;
         for fichier in &self.autres_known_hosts {
-            let Ok(contenu) = lire_known_hosts(fichier) else {
-                continue;
-            };
-            let vu = crate::known_hosts::examiner(&contenu, hote, self.port, cle);
-            if vu.revoquee.is_none() && vu.enregistrees.is_empty() {
-                continue;
+            let nom = fichier.display();
+            let vu =
+                crate::known_hosts::examiner(&lire_known_hosts(fichier)?, hote, self.port, cle);
+            if let Some(l) = vu.revoquee {
+                return Err(format!(
+                    "La clé présentée par {affiche} est révoquée (@revoked, ligne {l} de \
+                     {nom}). Connexion refusée."
+                ));
             }
-            if vu.revoquee.is_none() && vu.enregistrees.iter().any(|(_, k)| k == cle) {
-                self.noter_cle_hote(EtatCleHote::Connue, cle);
-                return Some(Ok(true));
+            if let Some(l) = vu.illisible {
+                return Err(format!(
+                    "Clé illisible pour {affiche} (ligne {l} de {nom}) : impossible de \
+                     vérifier l'identité du serveur. Connexion refusée."
+                ));
             }
-            return Some(Err(format!(
-                "La clé présentée par {}:{} n'est pas celle de {} \
-                 (UserKnownHostsFile), ou y est révoquée. Connexion refusée. \
-                 Empreinte présentée :\n{}",
-                self.host,
-                self.port,
-                fichier.display(),
-                cle.fingerprint(russh::keys::HashAlg::Sha256)
-            )));
+            if vu.enregistrees.iter().any(|(_, k)| k == cle) {
+                dit = Ailleurs::Connue;
+            } else if !vu.enregistrees.is_empty() && !matches!(dit, Ailleurs::Connue) {
+                dit = Ailleurs::Autre(format!(
+                    "La clé présentée par {affiche} n'est pas celle de {nom} \
+                     (UserKnownHostsFile). Connexion refusée. Empreinte présentée :\n{}",
+                    cle.fingerprint(russh::keys::HashAlg::Sha256)
+                ));
+            } else if let (Some(l), Ailleurs::Rien) = (vu.autorite, &dit) {
+                dit = Ailleurs::Autorite(format!("ligne {l} de {nom}"));
+            }
         }
-        None
+        Ok(dit)
+    }
+
+    /// Complète un jugement de ce que disent les fichiers de `UserKnownHostsFile`.
+    /// Rend l'autorité qui couvre l'hôte, s'il y en a une ; `None` quand la clé y
+    /// est, ce qui suffit ; le refus à montrer sinon.
+    #[allow(clippy::option_option)]
+    fn confronter(
+        &self,
+        jugement: &Jugement,
+        hote: &str,
+        cle: &russh::keys::PublicKey,
+    ) -> std::result::Result<Option<Option<String>>, String> {
+        let ailleurs = self.juger_ailleurs(hote, cle)?;
+        let autorite = jugement.autorite.clone();
+        Ok(match (&jugement.verdict, ailleurs) {
+            (VerdictCle::PremierContact | VerdictCle::Changee { .. }, Ailleurs::Connue) => {
+                self.noter_cle_hote(EtatCleHote::Connue, cle);
+                None
+            }
+            (VerdictCle::PremierContact, Ailleurs::Autre(refus)) => return Err(refus),
+            (_, Ailleurs::Autorite(ou)) => Some(autorite.or(Some(ou))),
+            _ => Some(autorite),
+        })
     }
 
     /// Retient ce que la vérification de la clé d'hôte vient d'établir.
@@ -1157,12 +1289,11 @@ impl russh::client::Handler for AvashAuth {
             Ok(x) => x,
             Err(refus) => return Err(self.refuser(refus)),
         };
-        if matches!(jugement.verdict, VerdictCle::PremierContact) {
-            if let Some(verdict) = self.juger_ailleurs(&hote, server_public_key) {
-                return verdict.map_err(|refus| self.refuser(refus));
-            }
-        }
-        let autorite = jugement.autorite.clone();
+        let autorite = match self.confronter(&jugement, &hote, server_public_key) {
+            Ok(Some(autorite)) => autorite,
+            Ok(None) => return Ok(true),
+            Err(refus) => return Err(self.refuser(refus)),
+        };
         match jugement.verdict.clone() {
             // Hôte connu, clé identique.
             VerdictCle::Connue => {
@@ -1531,17 +1662,25 @@ fn ordonner_identites(
     cles
 }
 
-/// Les clés publiques que `auth` déclare, et si l'agent doit s'y tenir.
+/// Les clés publiques que `auth` déclare, et si l'agent doit s'y tenir. Un hôte
+/// qui n'en déclare aucune a les clés usuelles, comme chez `ssh`.
 ///
 /// `IdentitiesOnly` ne filtre que si chaque clé déclarée se lit : une clé dont on
 /// ne sait pas la partie publique (ancien format chiffré, jeton `%d`) serait
 /// écartée à tort. Une clé reprise de la cible par un rebond qui n'en déclare pas
 /// (`key_path` seul) passe en premier sans exclure les autres.
 fn identites_declarees(auth: &ClientAuth) -> (Vec<russh::keys::PublicKey>, bool) {
-    let declarees = &auth.regles.cles_declarees;
-    if declarees.is_empty() {
-        let repli = auth.key_path.as_deref().and_then(cle_publique_de);
-        return (repli.into_iter().collect(), false);
+    let usuelles = cles_usuelles(auth);
+    let declarees = if auth.regles.cles_declarees.is_empty() {
+        &usuelles
+    } else {
+        &auth.regles.cles_declarees
+    };
+    if auth.regles.cles_declarees.is_empty() {
+        if let Some(repli) = auth.key_path.as_deref().and_then(cle_publique_de) {
+            let usuelles = usuelles.iter().filter_map(|c| cle_publique_de(c));
+            return (std::iter::once(repli).chain(usuelles).collect(), false);
+        }
     }
     let lues: Vec<_> = declarees.iter().map(|c| cle_publique_de(c)).collect();
     let toutes_connues = declarees.iter().zip(&lues).all(|(chemin, lue)| {
@@ -1553,12 +1692,79 @@ fn identites_declarees(auth: &ClientAuth) -> (Vec<russh::keys::PublicKey>, bool)
     (lues, seules)
 }
 
+/// Les fichiers de clé à présenter, dans l'ordre : celui de la fiche, puis les
+/// autres `IdentityFile` de l'hôte. Un fichier absent parmi ceux-là se passe,
+/// comme chez `ssh` ; celui de la fiche, absent, se dit.
+fn fichiers_de_cle(auth: &ClientAuth) -> impl Iterator<Item = &Path> {
+    let premier = auth.key_path.as_deref();
+    premier.into_iter().chain(
+        auth.regles
+            .cles_declarees
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(move |c| Some(*c) != premier && c.exists()),
+    )
+}
+
+/// Lit une clé privée ; l'erreur nomme le fichier, pour le message final.
+fn charger_cle(chemin: &Path) -> std::result::Result<russh::keys::PrivateKey, String> {
+    russh::keys::load_secret_key(chemin, None).map_err(|e| match e {
+        russh::keys::Error::KeyIsEncrypted => format!(
+            "la clé {} a une phrase de passe : chargez-la dans l'agent SSH (ssh-add)",
+            chemin.display()
+        ),
+        e => format!(
+            "la clé {} n'a pas pu être utilisée : {e:#}",
+            chemin.display()
+        ),
+    })
+}
+
+/// Présente une clé lue sur le disque. Rend vrai quand le serveur l'accepte.
+async fn presenter_cle(
+    session: &mut russh::client::Handle<AvashAuth>,
+    auth: &ClientAuth,
+    cle: russh::keys::PrivateKey,
+    essais: &mut Essais,
+) -> bool {
+    if !essais.admet(cle.public_key(), auth.password.is_some()) {
+        return false;
+    }
+    essais.presentees.push(cle.public_key().clone());
+    // Pour une clé RSA, `None` demanderait le hash historique SHA-1 (ssh-rsa),
+    // refusé par les serveurs OpenSSH récents. On présente donc rsa-sha2-256.
+    // Ignoré pour les autres types.
+    let hash = matches!(cle.algorithm(), russh::keys::Algorithm::Rsa { .. })
+        .then_some(russh::keys::HashAlg::Sha256);
+    let cle = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(cle), hash);
+    let issue = session.authenticate_publickey(&auth.user, cle).await;
+    essais.noter(issue)
+}
+
+/// Les clés usuelles présentes dans `~/.ssh`, pour un hôte qui n'en déclare
+/// aucune ; aucune sinon.
+fn cles_usuelles(auth: &ClientAuth) -> Vec<PathBuf> {
+    let foyer = auth
+        .regles
+        .cles_usuelles
+        .then(crate::repertoire_personnel)
+        .flatten();
+    foyer.map_or_else(Vec::new, |f| {
+        CLES_USUELLES
+            .iter()
+            .map(|nom| f.join(".ssh").join(nom))
+            .filter(|c| c.exists())
+            .collect()
+    })
+}
+
 /// Présente chaque identité de l'agent à la session, jusqu'à ce que l'une soit
 /// acceptée. L'agent signe le défi : la clé privée ne quitte jamais l'agent.
 async fn agent_authentifie<S>(
     session: &mut russh::client::Handle<AvashAuth>,
     auth: &ClientAuth,
     agent: &mut russh::keys::agent::client::AgentClient<S>,
+    essais: &mut Essais,
 ) -> bool
 where
     // AgentStream implique AsyncRead + AsyncWrite ; avec Send + Unpin, russh
@@ -1575,14 +1781,23 @@ where
     });
     let (declarees, seules) = identites_declarees(auth);
     for key in ordonner_identites(cles, &declarees, seules) {
+        if !essais.admet(&key, auth.password.is_some()) {
+            continue;
+        }
+        essais.presentees.push(key.clone());
         let hash = matches!(key.algorithm(), russh::keys::Algorithm::Rsa { .. })
             .then_some(russh::keys::HashAlg::Sha256);
-        if let Ok(res) = session
+        match session
             .authenticate_publickey_with(&auth.user, key, hash, agent)
             .await
         {
-            if res.success() {
-                return true;
+            // L'agent n'a pas signé (clé verrouillée, jeton retiré) : le serveur
+            // n'a rien refusé, la clé suivante garde sa chance.
+            Err(_) if !session.is_closed() => {}
+            issue => {
+                if essais.noter(issue) {
+                    return true;
+                }
             }
         }
     }
@@ -2135,99 +2350,133 @@ impl AvashSession {
         .await
     }
 
-    async fn authenticate(
+    /// Présente les clés : celles de l'hôte, celles de l'agent, puis les
+    /// usuelles. Rend la méthode qui a abouti ; ce qui a empêché de lire un
+    /// fichier va dans `raisons`.
+    async fn authenticate_cles(
         session: &mut russh::client::Handle<AvashAuth>,
         auth: &ClientAuth,
-    ) -> Result<MethodeAuth> {
-        // Raison pour laquelle la clé n'a pas servi (chiffrée par phrase de
-        // passe, format non géré, droits) : gardée pour l'erreur finale, pas
-        // fatale en soi. L'agent et le mot de passe restent à essayer.
-        let mut raison_cle: Option<String> = None;
-        if let Some(key_path) = &auth.key_path {
-            match russh::keys::load_secret_key(key_path, None) {
-                Ok(key) => {
-                    // Pour une clé RSA, `None` demanderait le hash historique
-                    // SHA-1 (ssh-rsa), refusé par les serveurs OpenSSH récents.
-                    // On présente donc rsa-sha2-256. Ignoré pour les autres
-                    // types.
-                    let hash = matches!(key.algorithm(), russh::keys::Algorithm::Rsa { .. })
-                        .then_some(russh::keys::HashAlg::Sha256);
-                    let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                    if session
-                        .authenticate_publickey(&auth.user, key)
-                        .await?
-                        .success()
-                    {
-                        return Ok(MethodeAuth::Cle);
+        essais: &mut Essais,
+        raisons: &mut Vec<String>,
+    ) -> Result<Option<MethodeAuth>> {
+        if auth.regles.sans_cle {
+            return Ok(None);
+        }
+        for chemin in fichiers_de_cle(auth) {
+            match charger_cle(chemin) {
+                Ok(cle) => {
+                    if presenter_cle(session, auth, cle, essais).await {
+                        return Ok(Some(MethodeAuth::Cle));
                     }
                 }
-                Err(e) => {
-                    // La clé n'est pas utilisable ici : on passe à l'agent puis
-                    // au mot de passe, comme OpenSSH le fait pour une identité
-                    // qu'il ne peut pas charger (« no such identity »).
-                    raison_cle = Some(format!(
-                        "la clé {} n'a pas pu être utilisée : {e:#}",
-                        key_path.display()
-                    ));
-                }
+                // La clé n'est pas utilisable ici : on passe à la suivante,
+                // comme OpenSSH le fait pour une identité qu'il ne peut pas
+                // charger (« no such identity »).
+                Err(raison) => raisons.push(raison),
             }
         }
         // Agent SSH : comme OpenSSH, on tente les clés chargées dans l'agent
         // (ssh-agent, gpg-agent, Pageant/pipe sous Windows via connect_env).
         // Une clé déverrouillée une fois, ou sur jeton matériel, évite de
         // saisir quoi que ce soit.
-        if Self::authenticate_agent(session, auth).await? {
-            return Ok(MethodeAuth::Agent);
+        if Self::authenticate_agent(session, auth, essais).await? {
+            return Ok(Some(MethodeAuth::Agent));
         }
-        // Ce que le serveur accepte encore, tel qu'il le dit lui-même : le
-        // message d'échec nomme ainsi la méthode manquante plutôt qu'un
-        // « authentification échouée » sans cause.
-        let mut restantes: Vec<&'static str> = Vec::new();
-        if let Some(password) = &auth.password {
-            let issue = session
-                .authenticate_password(&auth.user, password.as_str())
-                .await?;
-            if issue.success() {
-                return Ok(MethodeAuth::MotDePasse);
+        // Après l'agent, qui a présenté les siennes d'abord : une clé usuelle
+        // chiffrée y est souvent chargée.
+        for chemin in cles_usuelles(auth) {
+            match charger_cle(&chemin) {
+                Ok(cle) => {
+                    if presenter_cle(session, auth, cle, essais).await {
+                        return Ok(Some(MethodeAuth::Cle));
+                    }
+                }
+                Err(raison) => raisons.push(raison),
             }
-            if let russh::client::AuthResult::Failure {
-                remaining_methods, ..
-            } = &issue
-            {
-                restantes = remaining_methods.iter().map(<&str>::from).collect();
+        }
+        Ok(None)
+    }
+
+    async fn authenticate(
+        session: &mut russh::client::Handle<AvashAuth>,
+        auth: &ClientAuth,
+    ) -> Result<MethodeAuth> {
+        // Raison pour laquelle une clé n'a pas servi (chiffrée par phrase de
+        // passe, format non géré, droits) : gardée pour l'erreur finale, pas
+        // fatale en soi. L'agent et le mot de passe restent à essayer.
+        let mut raisons: Vec<String> = Vec::new();
+        let mut essais = Essais::default();
+        if let Some(methode) =
+            Self::authenticate_cles(session, auth, &mut essais, &mut raisons).await?
+        {
+            return Ok(methode);
+        }
+        // Le mot de passe, refusé ou resté sans réponse d'un serveur qui coupe.
+        let mut refuse = false;
+        if let Some(password) = auth.password.as_ref().filter(|_| !essais.coupe) {
+            // Un serveur qui ne prend que l'invite PAM compte `password` comme un
+            // refus de plus : on ne lui envoie pas ce qu'il dit ne pas accepter.
+            let pam_seul = !essais.methodes.is_empty()
+                && !essais.methodes.contains(&"password")
+                && essais.methodes.contains(&"keyboard-interactive");
+            if !pam_seul {
+                let issue = session
+                    .authenticate_password(&auth.user, password.as_str())
+                    .await;
+                if let (Err(e), true) = (&issue, essais.presentees.is_empty()) {
+                    return Err(anyhow!("{e}"));
+                }
+                if essais.noter(issue) {
+                    return Ok(MethodeAuth::MotDePasse);
+                }
+                refuse = true;
             }
             // `password` refusé ne veut pas dire « mauvais mot de passe » : un
             // hôte dont PAM mène l'authentification désactive souvent
             // `PasswordAuthentication` et fait conduire la conversation par PAM,
             // en `keyboard-interactive`. OpenSSH bascule de même.
-            match Self::authenticate_clavier(session, &auth.user, password.as_str()).await? {
-                IssueClavier::Reussie => return Ok(MethodeAuth::ClavierInteractif),
-                // La dernière réponse du serveur fait foi pour ce qu'il
-                // accepte encore.
-                IssueClavier::Refusee(apres) if !apres.is_empty() => restantes = apres,
-                IssueClavier::Refusee(_) => {}
+            if !essais.coupe {
+                match Self::authenticate_clavier(session, &auth.user, password.as_str()).await {
+                    Ok(IssueClavier::Reussie) => return Ok(MethodeAuth::ClavierInteractif),
+                    // La dernière réponse du serveur fait foi pour ce qu'il
+                    // accepte encore.
+                    Ok(IssueClavier::Refusee(apres)) => {
+                        refuse = true;
+                        if !apres.is_empty() {
+                            essais.methodes = apres;
+                        }
+                    }
+                    // Coupé sur un refus de trop : c'est un refus.
+                    Err(e) if refuse && e.is::<russh::Error>() => essais.coupe = true,
+                    Err(e) => return Err(e),
+                }
             }
         }
         // Marqueur reconnu par l'interface : elle demande alors le mot de
         // passe et retente, plutôt que d'afficher un échec sans recours.
         // La raison de l'échec de la clé n'apparaît qu'ici, en fin de course,
         // pour ne pas masquer un succès par l'agent ou le mot de passe.
-        let detail_cle = raison_cle.as_deref().map_or_default(|r| format!(" ({r})"));
+        let detail_cle = if raisons.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", raisons.join(" ; "))
+        };
         if auth.password.is_none() {
             // Le mot de passe ne se demande que si le serveur en accepte un,
             // sinon il serait tapé en vain. Comme OpenSSH, une requête `none`
-            // obtient la liste des méthodes acceptées ; sshd ne la compte pas
-            // comme un échec.
-            let methodes = match session.authenticate_none(&auth.user).await? {
-                russh::client::AuthResult::Success => return Ok(MethodeAuth::Aucune),
-                russh::client::AuthResult::Failure {
-                    remaining_methods, ..
-                } => remaining_methods
-                    .iter()
-                    .map(<&str>::from)
-                    .collect::<Vec<_>>(),
-            };
-            if !reclame_un_mot_de_passe(&methodes) {
+            // obtient la liste des méthodes acceptées ; coupé avant, le serveur
+            // l'a dite en refusant la clé d'avant.
+            if !essais.coupe {
+                let issue = session.authenticate_none(&auth.user).await;
+                if let (Err(e), true) = (&issue, essais.presentees.is_empty()) {
+                    return Err(anyhow!("{e}"));
+                }
+                if essais.noter(issue) {
+                    return Ok(MethodeAuth::Aucune);
+                }
+            }
+            let methodes = &essais.methodes;
+            if !reclame_un_mot_de_passe(methodes) {
                 return Err(anyhow!(
                     "Le serveur n'accepte pas de mot de passe pour « {} » ; il propose : {}. \
                      Aucune clé déclarée ni chargée dans l'agent n'a été acceptée.{detail_cle}",
@@ -2245,6 +2494,16 @@ impl AvashSession {
                 auth.user
             ));
         }
+        if !refuse && essais.coupe {
+            return Err(anyhow!(
+                "Le serveur a coupé après {} clés refusées, avant le mot de passe de « {} ». \
+                 Déclarez la bonne clé (IdentityFile) et IdentitiesOnly yes, ou \
+                 IdentityFile none, pour cet hôte.{detail_cle}",
+                essais.presentees.len(),
+                auth.user
+            ));
+        }
+        let restantes = &essais.methodes;
         if restantes.is_empty() {
             return Err(anyhow!(
                 "Authentification échouée pour {}.{detail_cle}",
@@ -2254,7 +2513,7 @@ impl AvashSession {
         // Le mot de passe a été refusé et le serveur en prend encore un : une
         // nouvelle saisie a un sens. Sinon (clé seule désormais), redemander
         // ferait taper en vain, et l'échec reste sans marqueur.
-        let marqueur = if reclame_un_mot_de_passe(&restantes) {
+        let marqueur = if reclame_un_mot_de_passe(restantes) {
             format!("{PASSWORD_REFUSED} ")
         } else {
             String::new()
@@ -2401,26 +2660,40 @@ impl AvashSession {
     async fn authenticate_agent(
         session: &mut russh::client::Handle<AvashAuth>,
         auth: &ClientAuth,
+        essais: &mut Essais,
     ) -> Result<bool> {
         use russh::keys::agent::client::AgentClient;
         #[cfg(unix)]
         {
-            let Ok(mut agent) = AgentClient::connect_env().await else {
+            let agent = match &auth.regles.agent {
+                Agent::DuPoste => AgentClient::connect_env().await,
+                Agent::Socket(chemin) => AgentClient::connect_uds(chemin).await,
+                Agent::Aucun => return Ok(false),
+            };
+            let Ok(mut agent) = agent else {
                 return Ok(false);
             };
-            Ok(agent_authentifie(session, auth, &mut agent).await)
+            Ok(agent_authentifie(session, auth, &mut agent, essais).await)
         }
         #[cfg(windows)]
         {
-            if let Ok(mut agent) = AgentClient::connect_named_pipe(OPENSSH_AGENT_PIPE).await {
-                if agent_authentifie(session, auth, &mut agent).await {
+            let tube = match &auth.regles.agent {
+                Agent::DuPoste => std::ffi::OsStr::new(OPENSSH_AGENT_PIPE),
+                Agent::Socket(chemin) => chemin.as_os_str(),
+                Agent::Aucun => return Ok(false),
+            };
+            if let Ok(mut agent) = AgentClient::connect_named_pipe(tube).await {
+                if agent_authentifie(session, auth, &mut agent, essais).await {
                     return Ok(true);
                 }
+            }
+            if auth.regles.agent != Agent::DuPoste {
+                return Ok(false);
             }
             let Ok(mut agent) = AgentClient::connect_pageant().await else {
                 return Ok(false);
             };
-            Ok(agent_authentifie(session, auth, &mut agent).await)
+            Ok(agent_authentifie(session, auth, &mut agent, essais).await)
         }
     }
 
@@ -3040,7 +3313,19 @@ pub(crate) fn ajouter_a_known_hosts(
     chemin: &Path,
 ) -> std::result::Result<(), russh::keys::Error> {
     let _ecriture = ECRITURE_KNOWN_HOSTS.verrou();
-    russh::keys::known_hosts::learn_known_hosts_path(host, port, cle, chemin)
+    russh::keys::known_hosts::learn_known_hosts_path(host, port, cle, chemin)?;
+    // russh écrit par un tampon qu'il ne vide pas : sur un disque plein, il
+    // rendrait `Ok` sans que la ligne y soit. On la relit.
+    let ecrit = std::fs::read_to_string(chemin)?;
+    let hote = host.to_ascii_lowercase();
+    if crate::known_hosts::examiner(&ecrit, &hote, port, cle)
+        .enregistrees
+        .iter()
+        .any(|(_, k)| k == cle)
+    {
+        return Ok(());
+    }
+    Err(std::io::Error::other("la ligne n'a pas pu être écrite (disque plein ?)").into())
 }
 
 /// Apprend la clé d'hôte au premier contact en l'ajoutant à `chemin`
@@ -4711,6 +4996,10 @@ mod serveur_a_scenarios {
 
     /// Le seul compte dont la clé est acceptée, quelle qu'elle soit.
     pub(super) const COMPTE_A_CLE: &str = "a-cle";
+    /// Le compte qui n'accepte que `Observe::cle_acceptee`.
+    pub(super) const COMPTE_A_UNE_CLE: &str = "a-une-cle";
+    /// Refus après lesquels le serveur coupe : `MaxAuthTries` d'OpenSSH.
+    pub(super) const REFUS_MAX: usize = 6;
     /// La réponse que les conversations PAM attendent.
     pub(super) const REPONSE_ATTENDUE: &str = "le-bon";
     /// Commande : le serveur ouvre deux canaux d'agent vers le poste, les garde
@@ -4728,6 +5017,10 @@ mod serveur_a_scenarios {
         pub reponses: Arc<Mutex<Vec<Vec<String>>>>,
         /// Les annulations d'écoute reçues : adresse et port.
         pub annulations: Arc<Mutex<Vec<(String, u32)>>>,
+        /// Les clés présentées, refusées ou non, dans l'ordre.
+        pub cles: Arc<Mutex<Vec<russh::keys::PublicKey>>>,
+        /// La clé qu'accepte le compte [`COMPTE_A_UNE_CLE`].
+        pub cle_acceptee: Arc<Mutex<Option<russh::keys::PublicKey>>>,
         /// Les canaux d'agent ouverts vers le poste, jamais refermés d'ici.
         canaux_d_agent: Arc<Mutex<Vec<Channel<Msg>>>>,
     }
@@ -4782,13 +5075,20 @@ mod serveur_a_scenarios {
         async fn auth_publickey(
             &mut self,
             user: &str,
-            _: russh::server::VerifiedPublicKey<'_>,
+            cle: russh::server::VerifiedPublicKey<'_>,
         ) -> Result<Auth, Self::Error> {
-            if user == COMPTE_A_CLE {
-                Ok(Auth::Accept)
-            } else {
-                Ok(Auth::reject())
-            }
+            self.observe
+                .cles
+                .lock()
+                .unwrap()
+                .push(cle.public_key.clone());
+            let attendue = self.observe.cle_acceptee.lock().unwrap();
+            let bonne = user == COMPTE_A_CLE
+                || (user == COMPTE_A_UNE_CLE
+                    && attendue
+                        .as_ref()
+                        .is_some_and(|a| a.key_data() == cle.public_key.key_data()));
+            Ok(if bonne { Auth::Accept } else { Auth::reject() })
         }
 
         /// Le mot de passe simple est toujours refusé : c'est ce qui mène à la
@@ -4956,6 +5256,7 @@ mod serveur_a_scenarios {
             // enchaînent plusieurs.
             auth_rejection_time: Duration::ZERO,
             auth_rejection_time_initial: Some(Duration::ZERO),
+            max_auth_attempts: REFUS_MAX,
             ..Default::default()
         });
         let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -5210,7 +5511,9 @@ mod tests_redirection_distante {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests_agent_du_poste {
-    use super::serveur_a_scenarios::{lancer, COMPTE_A_CLE, DEUX_CANAUX_D_AGENT};
+    use super::serveur_a_scenarios::{
+        lancer, COMPTE_A_CLE, COMPTE_A_UNE_CLE, DEUX_CANAUX_D_AGENT, REFUS_MAX,
+    };
     use super::{AvashSession, ClientAuth, MethodeAuth, PASSWORD_REQUIRED};
     use std::path::Path;
     use std::time::Duration;
@@ -5326,6 +5629,213 @@ mod tests_agent_du_poste {
             !identites_declarees(&auth).1,
             "une clé illisible n'écarte rien"
         );
+    }
+
+    /// Écrit une clé neuve, sans phrase de passe, et rend sa partie publique.
+    fn poser_cle(chemin: &std::path::Path) -> russh::keys::PublicKey {
+        let k = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+            .unwrap();
+        std::fs::create_dir_all(chemin.parent().unwrap()).unwrap();
+        std::fs::write(
+            chemin,
+            k.to_openssh(russh::keys::ssh_key::LineEnding::LF).unwrap(),
+        )
+        .unwrap();
+        k.public_key().clone()
+    }
+
+    /// Chaque `IdentityFile` se présente depuis le disque, pas le premier seul ;
+    /// un fichier absent se passe, et aucune clé ne se présente deux fois.
+    #[tokio::test]
+    async fn toutes_les_cles_declarees_s_essaient_depuis_le_disque() {
+        let garde = crate::testutil::temp_home();
+        garde.poser("SSH_AUTH_SOCK", None);
+        let (a, b) = (garde.dir().join("cle_a"), garde.dir().join("cle_b"));
+        let premiere = poser_cle(&a);
+        let seconde = poser_cle(&b);
+        let serveur = lancer().await;
+        *serveur.observe.cle_acceptee.lock().unwrap() = Some(seconde.clone());
+        let mut auth = par_l_agent_seul(COMPTE_A_UNE_CLE);
+        auth.key_path = Some(a.clone());
+        auth.regles.cles_declarees = vec![a, garde.dir().join("absente"), b];
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("la seconde clé déclarée est la bonne");
+        assert_eq!(session.securite().authentification, Some(MethodeAuth::Cle));
+        assert_eq!(*serveur.observe.cles.lock().unwrap(), [premiere, seconde]);
+    }
+
+    /// Sans `IdentityFile`, les clés usuelles de `~/.ssh` s'essaient comme chez
+    /// `ssh`, mot de passe mémorisé ou non ; jamais quand l'hôte en déclare une.
+    #[tokio::test]
+    async fn sans_cle_declaree_les_cles_usuelles_s_essaient() {
+        let garde = crate::testutil::temp_home();
+        garde.poser("SSH_AUTH_SOCK", None);
+        let usuelle = poser_cle(&garde.dir().join(".ssh/id_ed25519"));
+        let serveur = lancer().await;
+        *serveur.observe.cle_acceptee.lock().unwrap() = Some(usuelle);
+        let mut auth = par_l_agent_seul(COMPTE_A_UNE_CLE);
+        auth.regles = crate::regles_dans("Host db\n    User x\n", "db");
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("~/.ssh/id_ed25519 ouvre la session");
+        assert_eq!(session.securite().authentification, Some(MethodeAuth::Cle));
+
+        serveur.observe.cles.lock().unwrap().clear();
+        for conf in ["IdentityFile none", "IdentityFile ~/.ssh/autre"] {
+            auth.regles = crate::regles_dans(&format!("Host db\n    {conf}\n"), "db");
+            let e = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+                .await
+                .err()
+                .expect(conf);
+            assert!(format!("{e:#}").starts_with(PASSWORD_REQUIRED), "{e:#}");
+        }
+        assert!(serveur.observe.cles.lock().unwrap().is_empty());
+        // Un mot de passe périmé, mémorisé avant l'installation de la clé.
+        auth.regles = crate::regles_dans("Host db\n    User x\n", "db");
+        auth.password = Some(zeroize::Zeroizing::new("non".into()));
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("la clé passe avant le mot de passe");
+        assert_eq!(session.securite().authentification, Some(MethodeAuth::Cle));
+    }
+
+    /// `IdentitiesOnly` sans `IdentityFile` s'en tient aux clés usuelles : celles
+    /// d'un agent bien garni ne se présentent pas. Sans lui, la clé usuelle que
+    /// l'agent porte passe devant les autres.
+    #[tokio::test]
+    async fn les_cles_usuelles_valent_des_cles_declarees_pour_l_agent() {
+        use russh::keys::agent::client::AgentClient;
+        let garde = crate::testutil::temp_home();
+        let agent = garde.dir().join("agent.sock");
+        lancer_agent(&agent, REFUS_MAX + 2).await;
+        garde.poser("SSH_AUTH_SOCK", agent.to_str());
+        let chemin = garde.dir().join(".ssh/id_ed25519");
+        let usuelle = poser_cle(&chemin);
+        let serveur = lancer().await;
+        *serveur.observe.cle_acceptee.lock().unwrap() = Some(usuelle.clone());
+        let mut auth = par_l_agent_seul(COMPTE_A_UNE_CLE);
+        auth.regles = crate::regles_dans("Host db\n    IdentitiesOnly yes\n", "db");
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("la clé usuelle, seule présentée");
+        assert_eq!(session.securite().authentification, Some(MethodeAuth::Cle));
+
+        let privee = russh::keys::load_secret_key(&chemin, None).unwrap();
+        let mut depot = AgentClient::connect_uds(&agent).await.unwrap();
+        depot.add_identity(&privee, &[]).await.unwrap();
+        auth.regles = crate::regles_dans("", "db");
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("la neuvième clé de l'agent passe en premier");
+        assert_eq!(
+            session.securite().authentification,
+            Some(MethodeAuth::Agent)
+        );
+        assert_eq!(
+            *serveur.observe.cles.lock().unwrap(),
+            [usuelle.clone(), usuelle]
+        );
+    }
+
+    /// Quel que soit le nombre de clés déclarées, un bon mot de passe ouvre la
+    /// session, et un mauvais se dit refusé (l'interface le redemande) au lieu
+    /// d'une erreur de canal fermé.
+    #[tokio::test]
+    async fn le_mot_de_passe_a_son_tour_derriere_les_cles_declarees() {
+        use super::serveur_a_scenarios::REPONSE_ATTENDUE;
+        use super::PASSWORD_REFUSED;
+        let garde = crate::testutil::temp_home();
+        garde.poser("SSH_AUTH_SOCK", None);
+        let serveur = lancer().await;
+        let mut auth = par_l_agent_seul("banniere");
+        for n in 1..=REFUS_MAX + 2 {
+            let chemin = garde.dir().join(format!("cle_{n}"));
+            poser_cle(&chemin);
+            auth.regles.cles_declarees.push(chemin);
+            auth.key_path = auth.regles.cles_declarees.first().cloned();
+            auth.password = None;
+            let e = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
+            let e = format!("{:#}", e.err().expect("aucune clé n'est acceptée"));
+            assert!(e.starts_with(PASSWORD_REQUIRED), "{n} clés : {e}");
+            auth.password = Some(zeroize::Zeroizing::new("mauvais".into()));
+            let e = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
+            let e = format!("{:#}", e.err().expect("mauvais mot de passe"));
+            assert!(e.starts_with(PASSWORD_REFUSED), "{n} clés : {e}");
+            auth.password = Some(zeroize::Zeroizing::new(REPONSE_ATTENDUE.into()));
+            let session = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
+            assert!(session.is_ok(), "{n} clés, bon mot de passe");
+        }
+    }
+
+    /// Un agent bien garni et des clés usuelles n'épuisent pas les essais du
+    /// serveur : le mot de passe se demande encore, au lieu d'une coupure.
+    #[tokio::test]
+    async fn trop_de_cles_refusees_laissent_demander_le_mot_de_passe() {
+        for dans_l_agent in [2, 3, REFUS_MAX - 1, REFUS_MAX, REFUS_MAX + 2] {
+            let garde = crate::testutil::temp_home();
+            let agent = garde.dir().join("agent.sock");
+            lancer_agent(&agent, dans_l_agent).await;
+            garde.poser("SSH_AUTH_SOCK", agent.to_str());
+            for nom in ["id_rsa", "id_ecdsa", "id_ed25519"] {
+                poser_cle(&garde.dir().join(".ssh").join(nom));
+            }
+            let serveur = lancer().await;
+            let mut auth = par_l_agent_seul("sans-cle");
+            auth.regles = crate::regles_dans("", "db");
+            let e = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+                .await
+                .err()
+                .expect("aucune clé n'est acceptée");
+            assert!(
+                format!("{e:#}").starts_with(PASSWORD_REQUIRED),
+                "{dans_l_agent} clés : {e:#}"
+            );
+        }
+    }
+
+    /// Le mot de passe saisi a son tour, même devant un agent bien garni.
+    #[tokio::test]
+    async fn un_agent_bien_garni_laisse_son_tour_au_mot_de_passe() {
+        use super::serveur_a_scenarios::REPONSE_ATTENDUE;
+        let garde = crate::testutil::temp_home();
+        let agent = garde.dir().join("agent.sock");
+        lancer_agent(&agent, REFUS_MAX + 2).await;
+        garde.poser("SSH_AUTH_SOCK", agent.to_str());
+        let serveur = lancer().await;
+        let mut auth = par_l_agent_seul("banniere");
+        auth.password = Some(zeroize::Zeroizing::new(REPONSE_ATTENDUE.into()));
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("le mot de passe est bon");
+        assert_eq!(
+            session.securite().authentification,
+            Some(MethodeAuth::ClavierInteractif)
+        );
+    }
+
+    /// Une clé déjà refusée depuis le disque ne se représente pas par l'agent.
+    #[tokio::test]
+    async fn une_cle_refusee_du_disque_ne_revient_pas_par_l_agent() {
+        use russh::keys::agent::client::AgentClient;
+        let garde = crate::testutil::temp_home();
+        let agent = garde.dir().join("agent.sock");
+        lancer_agent(&agent, 1).await;
+        garde.poser("SSH_AUTH_SOCK", agent.to_str());
+        let chemin = garde.dir().join("cle_a");
+        let publique = poser_cle(&chemin);
+        let privee = russh::keys::load_secret_key(&chemin, None).unwrap();
+        let mut depot = AgentClient::connect_uds(&agent).await.unwrap();
+        depot.add_identity(&privee, &[]).await.unwrap();
+        let serveur = lancer().await;
+        let mut auth = par_l_agent_seul("sans-cle");
+        auth.key_path = Some(chemin);
+        assert!(AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .is_err());
+        let vues = serveur.observe.cles.lock().unwrap().clone();
+        assert_eq!(vues.len(), 2, "la clé du disque, puis l'autre de l'agent");
+        assert_eq!(vues.iter().filter(|k| **k == publique).count(), 1);
     }
 
     /// La question « l'agent porte-t-il une identité ? » suit ce que l'agent

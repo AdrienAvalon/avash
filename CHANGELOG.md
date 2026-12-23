@@ -7,6 +7,51 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- **L'écran des hôtes répond de nouveau quand une session est ouverte.** Sous
+  Windows et macOS, une couche invisible du terminal prenait les clics et le
+  clavier à sa place. Les bandeaux d'un bureau distant ne passent plus devant
+  lui non plus.
+- **Toutes les clés déclarées d'un hôte s'essaient**, pas seulement la première.
+- **Sans clé déclarée, Avash essaie `id_rsa`, `id_ecdsa` et `id_ed25519` de
+  `~/.ssh`**, comme `ssh`, avant de demander un mot de passe.
+- Un agent SSH chargé de nombreuses clés n'empêche plus de se connecter par mot
+  de passe.
+- La fenêtre s'ouvre dans la place libre d'un petit écran, sans cacher la barre
+  du bas derrière celle du système, et une boîte trop haute défile.
+- **Ce que vous tapez ne part plus vers une session cachée** : ni pendant qu'un
+  bureau distant se connecte, ni depuis l'écran des hôtes, ni quand « Rouvrir »
+  rétablit vos onglets un par un, derrière le premier.
+- **AZERTY : Ctrl+1 à Ctrl+9 changent d'onglet.** Ctrl+4 partait au serveur, où
+  il pouvait tuer le programme en cours.
+- **macOS : `|`, `{`, `[`, `\` et `~` se tapent dans un terminal** sur un clavier
+  français, allemand ou espagnol.
+- Dans un bureau distant, Ctrl+W, Ctrl+Tab et Ctrl+1 à 9 n'agissent plus aussi
+  là-bas ; Ctrl+K y va, la palette passe à Ctrl+Maj+K.
+- F11 sort toujours du plein écran, et les bords de l'écran y répondent.
+- **VNC : coller dans le bureau n'écrase plus ce que vous venez d'y copier.**
+- **`HostName` suit `ssh`** : posé par un bloc à motif, avec `%h`. Avash joignait
+  sinon le nom de l'hôte, peut-être une autre machine.
+- `IdentityAgent`, `PubkeyAuthentication no`, les jetons d'`IdentityFile` (`%h`,
+  `%r`, `${VARIABLE}`…), `Port "2222"` et un même `Include` sous plusieurs hôtes
+  se lisent comme `ssh`.
+- La boîte « Mot de passe » dit quand une clé a une phrase de passe.
+- **Reprendre un dossier garde les fichiers que vous y avez modifiés**, et les
+  nomme.
+- **Copier un dossier vers un autre hôte garde les droits, le propriétaire et les
+  liens** des fichiers qu'il remplace.
+- Un transfert de dossier nomme les liens symboliques qu'il ne prend pas.
+- Un fichier envoyé garde ses droits : une clé en 0600 n'arrive plus lisible par
+  tous.
+
+### Sécurité
+
+- **Un dossier distant au nom piégé n'exécute plus de commande** par « Aller ici
+  dans le terminal » ou la copie directe, sous fish et sous Windows.
+- Une clé révoquée, une autorité de certification ou une ligne illisible dans un
+  fichier de `UserKnownHostsFile` refuse la connexion, comme dans `known_hosts`.
+
 ## [0.25.1] - 2026-12-23
 
 ### Ajouté

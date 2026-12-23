@@ -397,8 +397,10 @@ for (const back of document.querySelectorAll<HTMLElement>(".modal-backdrop, .pal
       opener ??= lastOutsideFocus;
     } else if (opener) {
       // Le focus était dans la modale qui vient de se fermer : on le rend au
-      // déclencheur, s'il est encore dans le document.
-      if (opener.isConnected) opener.focus();
+      // déclencheur, s'il est encore dans le document. Déjà parti ailleurs (la
+      // recherche des hôtes, la session qui vient de s'ouvrir), il y reste.
+      const actif = document.activeElement;
+      if (opener.isConnected && (!actif || actif === document.body || back.contains(actif))) opener.focus();
       opener = null;
     }
   }).observe(back, { attributes: true, attributeFilter: ["class"] });

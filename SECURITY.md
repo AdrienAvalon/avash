@@ -617,7 +617,7 @@ tête du fichier. Un test compare la lecture d'Avash à celle d'OpenSSH
 (`ssh -G`) sur un jeu de configurations, et n'admet que ces écarts, listés
 (`crates/avash/src/tests_lib/tests_ssh_g.rs`).
 
-Quatre directives de clé s'appliquent aussi, à l'hôte comme à chaque rebond
+Ces directives de clé s'appliquent aussi, à l'hôte comme à chaque rebond
 (`regles_dans`) : `HostKeyAlias` donne le nom sous lequel la clé se cherche et
 s'apprend ; `StrictHostKeyChecking yes` refuse un hôte inconnu au lieu
 d'apprendre sa clé ; une clé épinglée dans un fichier de `UserKnownHostsFile` vaut
@@ -625,6 +625,14 @@ comme celles de `~/.ssh/known_hosts`, sans qu'Avash y écrive ; `IdentitiesOnly
 yes` ne laisse l'agent présenter que les clés déclarées, qui passent de toute façon
 en premier. Une clé déclarée dont la partie publique ne se lit pas (ancien format
 chiffré sans fichier `.pub`) suspend ce filtre, plutôt que d'écarter la bonne.
+
+Chaque `IdentityFile` se présente, dans l'ordre, puis l'agent. Un hôte qui n'en
+déclare aucun reçoit ensuite `id_rsa`, `id_ecdsa` et `id_ed25519` de `~/.ssh`,
+comme avec `ssh` : le serveur voit donc ces clés publiques. `IdentityFile none`
+l'évite, `PubkeyAuthentication no` écarte toute clé, et `IdentityAgent` choisit
+l'agent. Une clé refusée ne se représente pas. Devant un mot de passe que le
+serveur accepte, trois clés au plus se présentent, pour qu'il ait son tour avant
+la coupure.
 
 Un rebond à mot de passe prend le sien dans le trousseau, mémorisé en ouvrant une
 session sur lui. Avash ne demande jamais le mot de passe d'un rebond au nom de la

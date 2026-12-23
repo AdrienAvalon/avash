@@ -139,9 +139,10 @@ describe("copie de la clé publique", () => {
 describe("copie du chemin dans le menu SFTP", () => {
   it("refus du presse-papiers : signale l'échec en statut err", async () => {
     poserPressePapiers(false);
-    state.sessions.set(1, sessionFactice());
+    const session = sessionFactice();
+    state.sessions.set(1, session);
     state.active = 1;
-    sftpMod.sftp.ctx = { entry: null, path: "/etc" };
+    sftpMod.sftp.ctx = { entry: null, path: "/etc", session };
     const item = document.querySelector<HTMLElement>('#sftp-context [data-act="copy"]')!;
     item.click();
     const statut = document.getElementById("sftp-status")!;

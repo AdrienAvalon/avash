@@ -3,6 +3,7 @@
 // Ctrl+Maj d'Avash y figurent. Un bureau distant n'a ni panneau de fichiers ni
 // recherche dans le texte.
 
+import { accueilVisible } from "./calque";
 import { $, state } from "./etat";
 import { t } from "./i18n";
 
@@ -19,7 +20,7 @@ export function brancherTouches(j: Record<Exclude<Jeu, "vide">, Touche[]>): void
 
 const tableauVisible = (): boolean => {
   const accueil = $("terminal-empty");
-  return accueil.classList.contains("avec-hotes") && accueil.style.display !== "none";
+  return accueil.classList.contains("avec-hotes") && accueilVisible();
 };
 
 export function majTouches(): void {

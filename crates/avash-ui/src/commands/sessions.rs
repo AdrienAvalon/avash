@@ -192,7 +192,8 @@ impl Target {
                 Ok(p) => (p, None),
                 Err(e) => (None, Some(format!("{e:#}"))),
             };
-        let key_path = host.identity_file.as_deref().map(avash::developper_tilde);
+        let regles = avash::regles_dans(&conf, &host.alias);
+        let key_path = regles.cles_declarees.first().cloned();
         let mut jumps = avash::rebonds_dans(&conf, host.proxy_jump.as_deref(), key_path.as_ref())?;
         // Un rebond à mot de passe prend le sien, mémorisé en ouvrant une session
         // sur lui. Une panne du trousseau est déjà dite pour la cible.
@@ -208,7 +209,7 @@ impl Target {
             label: host.alias.clone(),
             addr,
             jumps,
-            regles: avash::regles_dans(&conf, &host.alias),
+            regles,
         };
         Ok((t, panne))
     }

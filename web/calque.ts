@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { $ } from "./etat";
 
 /** Une boîte de dialogue ou la palette couvre-t-elle l'application ? Le clavier
@@ -20,8 +21,35 @@ export function apresCalque(suite: () => void): void {
   }
 }
 
+/** L'accueil, écran des hôtes compris, couvre-t-il les sessions ? */
+export function accueilVisible(): boolean {
+  return $("terminal-empty").style.display !== "none";
+}
+
+/** Montre ou cache l'accueil, et lui seul décide du clavier de ce qu'il couvre :
+ *  `inert` ôte aux sessions cachées le focus, Tab et la souris. Sans cela, un nom
+ *  d'hôte tapé dans la recherche, puis Entrée, s'exécuterait sur le serveur
+ *  resté dessous. */
+export function montrerAccueil(visible: boolean): void {
+  $("terminal-empty").style.display = visible ? "flex" : "none";
+  for (const id of ["terminal", "term-search"]) document.getElementById(id)?.toggleAttribute("inert", visible);
+  if (!visible) return;
+  document.getElementById("term-search")?.classList.remove("open");
+  const actif = document.activeElement;
+  if (actif instanceof HTMLElement && actif.closest("#terminal, #term-search")) actif.blur();
+  quitterPleinEcran();
+}
+
+/** Sort du plein écran d'un bureau : il masque les onglets et la colonne, dont
+ *  tout autre écran a besoin. */
+export function quitterPleinEcran(): void {
+  if (!document.body.classList.contains("rdp-full")) return;
+  document.body.classList.remove("rdp-full");
+  getCurrentWindow().setFullscreen(false).catch(() => {});
+}
+
 /** La session active est-elle hors de vue, derrière une boîte ou l'écran des
  *  hôtes ? Un fichier déposé là n'est pas pour elle. */
 export function sessionCouverte(): boolean {
-  return calqueOuvert() || $("terminal-empty").style.display !== "none";
+  return calqueOuvert() || accueilVisible();
 }

@@ -22,7 +22,7 @@ import {
 export const sftp = {
   open: false,
   /** Entree visee par le menu contextuel. */
-  ctx: null as { entry: SftpEntry | null; path: string } | null,
+  ctx: null as { entry: SftpEntry | null; path: string; session: Session | null } | null,
 };
 
 // ===== File des transferts =====
@@ -652,7 +652,7 @@ async function sftpDelete(entry: SftpEntry, dir: string) {
 
 function sftpOpenMenu(entry: SftpEntry | null, path: string, e: MouseEvent) {
   const m = $("sftp-context");
-  sftp.ctx = { entry, path };
+  sftp.ctx = { entry, path, session: sftpSession() ?? null };
   // Sans entree (clic dans le vide) : seules les actions de dossier.
   for (const item of m.querySelectorAll<HTMLElement>("[data-act]")) {
     const act = item.dataset.act!;
@@ -673,7 +673,8 @@ $("sftp-context").addEventListener("click", (e) => {
   sftpHideMenu();
   if (!act || !ctx) return;
   const s = sftpSession();
-  if (!s) return;
+  // Le menu vaut pour la session où il s'est ouvert : Ctrl+Tab a pu en changer.
+  if (!s || s !== ctx.session) return;
   const { entry, path } = ctx;
   const full = entry ? remoteJoin(path, entry.name) : path;
   if (act === "download" && entry) sftpDownload(full, entry.name, entry.is_dir);

@@ -349,6 +349,45 @@ fn les_regles_de_cle_suivent_la_configuration() {
     assert!(!autre.cle_connue_exigee && !autre.identites_seules);
     assert_eq!(
         regles_dans("Host db\n    StrictHostKeyChecking ask\n", "db"),
-        ssh::ReglesSsh::default()
+        ssh::ReglesSsh {
+            cles_usuelles: true,
+            ..Default::default()
+        }
     );
+    assert!(!db.cles_usuelles, "une clé déclarée remplace les usuelles");
+    assert!(!regles_dans("Host db\n    IdentityFile none\n", "db").cles_usuelles);
+}
+
+/// `IdentityFile`, `IdentityAgent` et `UserKnownHostsFile` se développent comme
+/// chez `ssh` ; un jeton inconnu reste écrit.
+#[test]
+fn les_chemins_se_developpent_pour_l_hote() {
+    let garde = crate::testutil::temp_home();
+    garde.poser("AVASH_ESSAI_CLES", Some("/c"));
+    let conf = "Host db\n    HostName %h.corp\n    User ada\n    Port 2222\n    IdentityFile ~/.ssh/%h-%r-%p\n    IdentityFile ${AVASH_ESSAI_CLES}/%n\n    IdentityFile %d/100%%\n    IdentityFile /c/%Z\n    IdentityAgent ~/a.sock\n    PubkeyAuthentication no\n";
+    let r = regles_dans(conf, "db");
+    let foyer = garde.dir();
+    assert_eq!(
+        r.cles_declarees,
+        [
+            foyer.join(".ssh/db.corp-ada-2222"),
+            "/c/db".into(),
+            foyer.join("100%"),
+            "/c/%Z".into()
+        ]
+    );
+    assert_eq!(r.agent, ssh::Agent::Socket(foyer.join("a.sock")));
+    assert!(r.sans_cle);
+    let agent = |v: &str| regles_dans(&format!("Host db\n    IdentityAgent {v}\n"), "db").agent;
+    assert_eq!(agent("none"), ssh::Agent::Aucun);
+    assert_eq!(agent("SSH_AUTH_SOCK"), ssh::Agent::DuPoste);
+    assert_eq!(agent("$AVASH_ESSAI_CLES"), ssh::Agent::Socket("/c".into()));
+}
+
+/// Un bloc à joker `?` n'est pas un hôte à cliquer.
+#[test]
+fn un_motif_a_point_d_interrogation_n_est_pas_un_hote() {
+    let hotes = parse_config_str("Host 192.168.0.?\n    User x\nHost vrai\n");
+    assert_eq!(hotes.len(), 1);
+    assert_eq!(hotes[0].alias, "vrai");
 }
