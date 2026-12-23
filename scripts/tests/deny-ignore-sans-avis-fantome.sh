@@ -18,7 +18,8 @@ fi
 
 echec=0
 for cible in "." "rdp-sidecar"; do
-  sortie="$( (cd "$cible" && cargo deny check advisories) 2>&1 || true)"
+  # Sans couleur : la CI en force une, et ses codes coupent les mots cherchés.
+  sortie="$( (cd "$cible" && cargo deny --color never check advisories) 2>&1 || true)"
   # Sans son bilan (« advisories ok » ou « advisories FAILED »), cargo-deny n'a
   # rien contrôlé : base d'avis injoignable, configuration refusée. Le silence
   # se lirait sinon comme « aucun avis fantôme ».

@@ -1311,8 +1311,8 @@ fn masquer_noms(mot: &str, sortie: bool) -> Option<String> {
 
 /// `-storepass SECRET` (`keytool`), `-passin SECRET` (`openssl`), `-Password
 /// SECRET` ou `-Password:SECRET` (PowerShell) : une option longue à un seul
-/// tiret. Se lit après [`option_courte_du_mot`], qui sait que `mysql -pSECRET`
-/// colle la valeur.
+/// tiret. Se lit après [`option_courte_du_mot`], qui connaît les outils MySQL,
+/// dont la valeur se colle à `-p`.
 fn option_longue_a_un_tiret(mot: &str) -> Option<Courte> {
     let option = nu(mot).strip_prefix('-').filter(|o| !o.starts_with('-'))?;
     let fin = option
