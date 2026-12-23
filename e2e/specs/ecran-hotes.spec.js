@@ -1,6 +1,6 @@
 // L'écran des hôtes sur la vraie application : recherche, clavier, session
 // ouverte depuis le tableau, retour par « Tous ».
-import { attendreSessionLive, confirmerFermeture } from "./helpers.js";
+import { attendreSessionLive, confirmerFermeture, openCtx } from "./helpers.js";
 import { EMBARQUE, HOTES_SEMES, LOCAL_SERVERS } from "../wdio.conf.js";
 
 const noms = () =>
@@ -72,6 +72,37 @@ describe("Écran des hôtes", () => {
     await attendreFocus((f) => f === premiere, "Début ne revient pas à la première ligne");
     await browser.keys("ArrowUp");
     await attendreFocus((f) => f === "hotes-q", "↑ ne remonte pas à la recherche");
+  });
+
+  it("garde une recherche dans la colonne de gauche, la retrouve et la supprime", async () => {
+    // Recherchée à chaque lecture : le clic redessine la ligne, et sous
+    // WebView2 un élément périmé se lit « sans attribut » au lieu d'échouer.
+    const vue = () => $("#vues .ligne-cote");
+    await $("#hotes-q").setValue("web prod");
+    await attendreNoms(["web-1"]);
+    await $("#hotes-garder").click();
+    await $("#ask-modal").waitForDisplayed({ timeout: 5000 });
+    expect(await $("#ask-input").getValue()).toBe("web prod");
+    await $("#ask-input").setValue("Web de production");
+    await $("#ask-submit").click();
+    await vue().waitForDisplayed({ timeout: 5000 });
+    await expect(vue().$(".compte")).toHaveText("1");
+    await expect($("#hotes-garder")).not.toBeDisplayed();
+
+    // « Tous » quitte la vue ; elle survit à un rechargement et se retrouve.
+    await $("#hotes-btn").click();
+    await browser.waitUntil(async () => (await noms()).length === HOTES_SEMES.length, { timeout: 8000, timeoutMsg: "« Tous » garde la recherche de la vue" });
+    await browser.refresh();
+    await vue().waitForDisplayed({ timeout: 15000 });
+    await vue().click();
+    await attendreNoms(["web-1"]);
+    expect(await $("#hotes-titre").getProperty("textContent")).toBe("Web de production");
+    await expect(vue()).toHaveAttribute("aria-current", "true");
+
+    await openCtx(await vue());
+    await $('#vue-context [data-act="delete"]').waitForDisplayed({ timeout: 5000 });
+    await $('#vue-context [data-act="delete"]').click();
+    await expect($("#panneau-vues")).not.toBeDisplayed();
   });
 
   it("une adresse inconnue ouvre la connexion directe déjà remplie", async () => {

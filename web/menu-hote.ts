@@ -23,7 +23,7 @@ import { rangerSeparateurs } from "./separateurs-menu";
 
 // ---------- Menu contextuel d'un hôte ----------
 
-export const MENUS_CONTEXTUELS = ["host-context", "rdp-context", "folder-context", "sftp-context"];
+export const MENUS_CONTEXTUELS = ["host-context", "rdp-context", "folder-context", "vue-context", "sftp-context"];
 
 export function closeAllContextMenus() {
   for (const id of MENUS_CONTEXTUELS) $(id).classList.remove("open");

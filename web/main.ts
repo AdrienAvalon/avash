@@ -21,10 +21,11 @@ import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
 import { FONT_STACK, applyTheme, cycleTheme, ensureFontLoaded, ensureGrasseChargee, etatsSessionsParHote, renderTagBar, terminalTheme } from "./theme";
 import { MENUS_CONTEXTUELS, modifierHote, nouvelHote, openHostMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { majSelection, rangerHotes, supprimerDepuis } from "./gestion-hotes";
-import { agirSurCourante, brancherEcranHotes, marquerDossier, rendreEcranHotes, trouver } from "./ecran-hotes";
+import { agirSurCourante, brancherEcranHotes, marquerDossier, montrerVue, rendreEcranHotes, trouver } from "./ecran-hotes";
 import { manualOpenAvec } from "./connexion-directe";
 import { noterUsage } from "./usages";
 import { brancherEpingles, rendreEpingles } from "./epingles";
+import { brancherVues, criteres, listeVues } from "./vues";
 import { brancherTouches } from "./touches";
 import { dossierProtege } from "./protection";
 import { teinteDossier } from "./teinte-dossier";
@@ -1721,6 +1722,12 @@ function renderPalette() {
   // Les deux protocoles, comme dans la barre latérale.
   paletteEntrees = [
     ...commandesPalette().filter((c) => !q || c.nom.toLowerCase().includes(q)),
+    ...listeVues().filter((v) => !q || v.nom.toLowerCase().includes(q)).map((v) => ({
+      nom: v.nom,
+      detail: `${t("vue")} · ${criteres(v)}`,
+      icone: "search",
+      ouvrir: () => montrerVue(v),
+    })),
     ...filterHosts(state.hosts, q).map((h) => ({
       nom: h.alias,
       detail: `${h.user ?? "?"}@${h.hostname ?? h.alias}`,
@@ -1862,6 +1869,7 @@ brancherEcranHotes({
   verifier: () => void verifierSante(),
 });
 brancherEpingles({ ouvrir: ouvrirCle, menu: menuCle });
+brancherVues({ ouvrir: montrerVue, change: rendreEcranHotes });
 $("palette-btn").addEventListener("click", paletteOpen);
 brancherTouches({
   hotes: [

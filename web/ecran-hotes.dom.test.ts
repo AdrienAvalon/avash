@@ -56,7 +56,7 @@ function hote(alias: string, folder: string): Host {
 
 
 const $id = (id: string) => document.getElementById(id)!;
-let rendre: () => void;
+let rendre: (dossier?: string) => void;
 let usages: typeof import("./usages");
 
 const appels = (nom: string) => invoke.mock.calls.filter((c) => c[0] === nom).map((c) => c[1] as Record<string, unknown>);
@@ -90,7 +90,9 @@ beforeEach(async () => {
   state.hosts = [hote("web-10", "Production"), hote("web-2", "Production"), hote("essai", "Labo")];
   state.rdpHosts = [{ id: "r1", name: "bureau", host: "10.0.0.9", port: 3389, user: "u", width: 0, height: 0, folder: "" }];
   chercher("");
-  rendre();
+  // Hors du dossier, du filtre et de la vue du test d'avant.
+  $id("hotes-btn").click();
+  document.querySelector<HTMLElement>('#hotes-genres [aria-pressed="true"]')?.click();
   await attendreNoms(["bureau", "essai", "web-2", "web-10"]);
 });
 
@@ -193,6 +195,146 @@ describe("clavier", () => {
     ligne("ssh:essai").focus();
     rendre();
     expect(document.activeElement).toBe(ligne("ssh:essai"));
+  });
+});
+
+describe("vues gardées", () => {
+  const vues = () => [...document.querySelectorAll<HTMLElement>("#vues [data-vue]")];
+  const texteVues = () => vues().map((v) => [...v.children].map((e) => e.textContent).join(" "));
+  const titre = () => $id("hotes-titre").textContent;
+  const dernierAvis = () => [...document.querySelectorAll("#toasts .toast")].at(-1)!;
+  const genre = (g: string) => document.querySelector<HTMLElement>(`#hotes-genres [data-genre="${g}"]`)!.click();
+  const repondre = async (nom: string) => {
+    await vi.waitFor(() => expect($id("ask-modal").classList.contains("open")).toBe(true));
+    ($id("ask-input") as HTMLInputElement).value = nom;
+    $id("ask-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect($id("ask-modal").classList.contains("open")).toBe(false));
+  };
+  const garder = async (texte: string, nom: string) => {
+    chercher(texte);
+    await vi.waitFor(() => expect($id("hotes-garder").hidden).toBe(false));
+    $id("hotes-garder").click();
+    await repondre(nom);
+    await vi.waitFor(() => expect(titre()).toBe(nom));
+  };
+
+  beforeEach(() => {
+    for (let n = vues().length; n > 0; n--) touche(vues()[0], "Delete");
+    expect($id("panneau-vues").hidden).toBe(true);
+  });
+
+  it("ne propose de garder qu'une recherche, pas la liste entière ni un dossier seul", () => {
+    expect($id("hotes-garder").hidden).toBe(true);
+    rendre("Production");
+    expect($id("hotes-garder").hidden).toBe(true);
+    genre("ssh");
+    expect($id("hotes-garder").hidden).toBe(false);
+    genre("ssh");
+    expect($id("hotes-garder").hidden).toBe(true);
+  });
+
+  it("garde texte, filtre et dossier, sous un nom proposé, d'un lancement à l'autre", async () => {
+    state.sante.set("ssh:web-2", { etat: "injoignable", raison: "x" } as never);
+    rendre("Production");
+    genre("injoignables");
+    chercher("web");
+    await attendreNoms(["web-2"]);
+    $id("hotes-garder").click();
+    await vi.waitFor(() => expect(($id("ask-input") as HTMLInputElement).value).toBe("web · Injoignables · Production"));
+    await repondre("  Web en panne ");
+    await vi.waitFor(() => expect(texteVues()).toEqual(["Web en panne 1"]));
+    expect(document.querySelector("#vues .alerte")).not.toBeNull();
+    expect(titre()).toBe("Web en panne");
+    expect($id("hotes-garder").hidden).toBe(true);
+    expect(JSON.parse(localStorage.getItem("avash.vues")!))
+      .toEqual([{ nom: "Web en panne", texte: "web", dossier: "Production", genre: "injoignables" }]);
+  });
+
+  it("se retrouve d'un clic, compte les hôtes du moment, et « Tous » en sort entièrement", async () => {
+    await garder("web", "Les web");
+    expect(vues()[0].getAttribute("aria-current")).toBe("true");
+    expect($id("hotes-btn").getAttribute("aria-current")).toBe("false");
+    $id("hotes-btn").click();
+    expect(($id("hotes-q") as HTMLInputElement).value).toBe("");
+    expect(noms()).toHaveLength(4);
+    expect(vues()[0].getAttribute("aria-current")).toBe("false");
+    state.hosts = [...state.hosts, hote("web-30", "Labo")];
+    rendre();
+    expect(texteVues()).toEqual(["Les web 3"]);
+    vues()[0].click();
+    expect(noms()).toEqual(["web-2", "web-10", "web-30"]);
+    expect(($id("hotes-q") as HTMLInputElement).value).toBe("web");
+    // Un dossier choisi ensuite montre tout ce qu'il contient.
+    rendre("Labo");
+    expect(noms()).toEqual(["essai", "web-30"]);
+  });
+
+  it("suit un dossier renommé, et reste vide si son dossier disparaît", async () => {
+    rendre("Production");
+    await garder("web", "Prod web");
+    (await import("./vues")).deplacerVues("Production", "Prod");
+    state.hosts = [hote("web-2", "Prod"), hote("web-9", "Labo")];
+    rendre("");
+    expect(texteVues()).toEqual(["Prod web 1"]);
+    state.hosts = [hote("web-9", "Labo")];
+    vues()[0].click();
+    expect(noms()).toEqual([]);
+    expect(texteVues()).toEqual(["Prod web 0"]);
+  });
+
+  it("se supprime et se rétablit ; un même nom remplace, et s'annule", async () => {
+    await garder("web", "A");
+    touche(vues()[0], "Delete");
+    expect(vues()).toHaveLength(0);
+    dernierAvis().querySelector("button")!.click();
+    expect(texteVues()).toEqual(["A 2"]);
+    chercher("essai");
+    await attendreNoms(["essai"]);
+    $id("hotes-garder").click();
+    await repondre("a");
+    await vi.waitFor(() => expect(texteVues()).toEqual(["a 1"]));
+    dernierAvis().querySelector("button")!.click();
+    expect(texteVues()).toEqual(["A 2"]);
+  });
+
+  it("n'annule pas par-dessus un changement plus récent", async () => {
+    await garder("web", "A");
+    touche(vues()[0], "Delete");
+    const annuler = dernierAvis().querySelector("button")!;
+    chercher("essai");
+    await attendreNoms(["essai"]);
+    $id("hotes-garder").click();
+    await repondre("B");
+    await vi.waitFor(() => expect(texteVues()).toEqual(["B 1"]));
+    annuler.click();
+    expect(texteVues()).toEqual(["B 1"]);
+    expect(dernierAvis().textContent).toContain("Trop tard");
+  });
+
+  it("se renomme au clavier, sans prendre le nom d'une autre", async () => {
+    await garder("web", "A");
+    await garder("essai", "B");
+    touche(vues()[1], "F2");
+    await repondre("A");
+    await vi.waitFor(() => expect(dernierAvis().textContent).toContain("s'appelle déjà"));
+    vues()[1].focus();
+    touche(vues()[1], "F10", { shiftKey: true });
+    expect($id("vue-context").classList.contains("open")).toBe(true);
+    expect((document.activeElement as HTMLElement).dataset.act).toBe("rename");
+    touche(document.activeElement!, "Enter");
+    await repondre("C");
+    await vi.waitFor(() => expect(texteVues()).toEqual(["A 2", "C 1"]));
+  });
+
+  it("s'ouvre depuis la palette", async () => {
+    await garder("web", "Les web");
+    $id("hotes-btn").click();
+    $id("palette-btn").click();
+    ($id("palette-input") as HTMLInputElement).value = "les w";
+    $id("palette-input").dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(document.querySelector("#palette-results .name")?.textContent).toBe("Les web"));
+    document.querySelector<HTMLElement>("#palette-results .item")!.click();
+    expect(noms()).toEqual(["web-2", "web-10"]);
   });
 });
 

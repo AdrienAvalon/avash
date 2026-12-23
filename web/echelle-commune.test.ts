@@ -38,7 +38,7 @@ describe("menus", () => {
   });
 
   it("la suppression ferme chaque menu, en rouge", () => {
-    for (const id of ["host-context", "rdp-context", "folder-context", "sftp-context"]) {
+    for (const id of ["host-context", "rdp-context", "folder-context", "vue-context", "sftp-context"]) {
       const corps = new RegExp(`id="${id}">([\\s\\S]*?)\\n {4,8}</div>`).exec(indexHtml)![1];
       expect(corps.trim().split("\n").at(-1), id).toMatch(/ctx-item danger.*data-act="delete/);
     }

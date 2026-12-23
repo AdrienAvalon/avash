@@ -7,6 +7,7 @@ import { askText } from "./dialogues";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
 import { loadHosts, renderHosts, setupFolderDrop } from "./main";
 import { basculerProtection, deplacerProtection, dossierProtege } from "./protection";
+import { deplacerVues } from "./vues";
 import { setTitlebar } from "./titre";
 import { nomDe, rangerHotes, supprimerDossier } from "./gestion-hotes";
 import { nouvelHote } from "./menu-hote";
@@ -70,6 +71,7 @@ $("folder-context").addEventListener("click", async (e) => {
     try {
       await invoke("folder_rename", { from: path, to });
       deplacerProtection(path, to);
+      deplacerVues(path, to);
       await loadHosts();
     } catch (ex) {
       notifyErreur(tTexte("dossiers-renommage-impossible", { e: String(ex) }));
@@ -168,6 +170,7 @@ function openMoveFolder(chemin: string) {
       try {
         await invoke("folder_rename", { from: chemin, to: vers });
         deplacerProtection(chemin, vers);
+        deplacerVues(chemin, vers);
         await loadHosts();
       } catch (e) {
         notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));

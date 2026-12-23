@@ -179,7 +179,7 @@
 [data-look="console"] .hotes-entete h1 { font-size: 19px; font-weight: 700; }
 [data-look="console"] :is(.tabbar, .hotes-genres) .tabbar-btn { border-color: transparent; background: none; }
 [data-look="console"] :is(.tabbar, .hotes-genres) .tabbar-btn:hover { color: var(--text); background: var(--card-hover); }
-[data-look="console"] .sur-hotes :is(#hotes-btn, .folder-row)[aria-current="true"] { background: var(--choix); }
+[data-look="console"] .sur-hotes :is(.ligne-cote, .folder-row)[aria-current="true"] { background: var(--choix); }
 
 /* --- Barre de touches, comme htop --- */
 [data-look="console"] .bas { border-top: 0; background: var(--touches); }

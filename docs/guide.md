@@ -61,6 +61,11 @@ touches de fonction vont au serveur.
   le nom, l'adresse, le dossier et les étiquettes. `Entrée` ouvre le premier
   trouvé ; `↓` descend dans le tableau, où `Entrée` ouvre, `Espace` choisit,
   `F2` modifie, `Suppr` supprime et `/` revient à la recherche.
+- **Garder une recherche** : « Garder cette vue… » retient les mots cherchés, le
+  filtre et le dossier, sous un nom, dans la colonne de gauche ; la palette
+  l'ouvre aussi. Son compte suit vos hôtes, et « Tous » en sort. Clic droit,
+  `F2` ou `Suppr` pour la renommer ou la supprimer ; garder une vue sous le même
+  nom la remplace.
 - **Sessions et épinglés** : les sessions ouvertes sont en haut de la barre
   latérale, à la couleur de leur dossier. « Épingler », dans le menu d'un hôte,
   le garde juste en dessous.

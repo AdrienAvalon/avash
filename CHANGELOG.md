@@ -7,6 +7,17 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- **Une recherche se garde.** « Garder cette vue… », à côté des filtres de
+  l'écran des hôtes, range la recherche en cours dans la colonne de gauche, sous
+  le nom de votre choix. Une vue compte ses hôtes au fil des changements : « web
+  prod » suit les serveurs ajoutés depuis.
+
+### Corrigé
+
+- Dans l'écran des hôtes, « Injoignable » n'est plus coupé.
+
 ## [0.25.0] - 2026-12-23
 
 ### Ajouté

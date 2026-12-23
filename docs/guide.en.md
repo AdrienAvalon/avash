@@ -60,6 +60,10 @@ keys go to the server.
   name, address, folder and tags. `Enter` opens the first match; `↓` moves into
   the table, where `Enter` opens, `Space` selects, `F2` edits, `Delete` deletes
   and `/` goes back to the search.
+- **Keeping a search**: “Keep this view…” stores the words, the filter and the
+  folder under a name, in the left column; the palette opens it too. Its count
+  follows your hosts, and “All” leaves it. Right-click, `F2` or `Delete` to
+  rename or delete it; keeping a view under the same name replaces it.
 - **Sessions and pinned hosts**: open sessions sit at the top of the sidebar, in
   the colour of their folder. “Pin”, in a host's menu, keeps it just below.
 - **Organising hosts**: “New host” adds one without connecting to it, “+ folder”

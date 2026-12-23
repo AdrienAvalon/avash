@@ -1,7 +1,7 @@
 // Les menus contextuels s'utilisent au clavier après Maj+F10 : sans rôles ARIA,
 // un lecteur d'écran lirait leurs entrées comme du texte (WCAG 4.1.2 « Nom,
 // rôle, valeur »). Ce test lit le balisage brut de index.html et verrouille
-// role="menu"/"menuitem"/"separator" sur les cinq menus. Le grisage de
+// role="menu"/"menuitem"/"separator" sur chacun. Le grisage de
 // « Copier » (aria-disabled) se vérifie sur le vrai menu, dans
 // menu-terminal-dans-fenetre.dom.test.ts.
 //
@@ -18,10 +18,10 @@ function balises(prefixe: string): string[] {
 }
 
 describe("Les menus contextuels portent les rôles ARIA d'un menu", () => {
-  it("les cinq conteneurs .ctx-menu portent role=\"menu\"", () => {
+  it("les six conteneurs .ctx-menu portent role=\"menu\"", () => {
     const menus = balises("ctx-menu");
-    // term, sftp, rdp, host, folder : cinq menus contextuels dans index.html.
-    expect(menus.length).toBe(5);
+    // term, sftp, rdp, host, folder, vue : six menus contextuels dans index.html.
+    expect(menus.length).toBe(6);
     for (const m of menus) expect(m, m).toMatch(/\brole="menu"/);
   });
 

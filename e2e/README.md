@@ -149,14 +149,14 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (131 scénarios, 50 fichiers)
+## Couverture (132 scénarios, 50 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
 | `smoke.spec.js`       | démarrage, barre latérale, accueil |
 | `hosts.spec.js`       | rendu des hôtes semés, dossier `prod`, sélection (`.picked`) |
 | `hosts-move.spec.js`  | déplacer un hôte dans un dossier via « Déplacer vers… » |
-| `ecran-hotes.spec.js` | écran des hôtes : recherche sur plusieurs mots, parcours aux flèches, adresse inconnue jointe directement, hôte ouvert à l'Entrée puis remonté en tête, retour par « Hôtes » |
+| `ecran-hotes.spec.js` | écran des hôtes : recherche sur plusieurs mots, parcours aux flèches, adresse inconnue jointe directement, hôte ouvert à l'Entrée puis remonté en tête, retour par « Tous » ; recherche gardée en vue, retrouvée après un rechargement, puis supprimée |
 | `protection.spec.js` | dossier de production : cadre rouge et mot « protégé », collage de plusieurs lignes qui nomme le serveur, protection retirée puis remise session ouverte |
 | `reglages-dossier.spec.js` | réglages SSH d'un dossier : la clé écrite dans `~/.ssh/config`, l'hôte sans clé qui **se connecte avec elle**, sa fiche qui la montre, une valeur dangereuse refusée, le retrait puis **annuler** |
 | `gestion-hotes.spec.js` | ajouter un hôte sans s'y connecter, le modifier, en supprimer deux puis **annuler** (`~/.ssh/config` rendu à l'octet près), ranger un lot, supprimer un dossier avec ses hôtes |

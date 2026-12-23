@@ -412,7 +412,9 @@ dernière session de chaque hôte (clé `avash.usages`) : l'alias ou
 l'identifiant du bureau, et une date, rien d'autre. Les hôtes épinglés y sont
 retenus de même (`avash.epingles`), sans date. Les deux partent avec l'hôte
 supprimé. Les dossiers que l'on choisit de protéger, ou de ne plus protéger, y
-sont retenus par leur nom (`avash.protection`).
+sont retenus par leur nom (`avash.protection`). Une recherche gardée en vue
+(`avash.vues`) y laisse son nom, les mots cherchés, le filtre et le dossier,
+jusqu'à ce qu'on la supprime.
 
 Au lancement, l'accueil propose de rouvrir les onglets de la dernière fois
 (`<config>/avash/onglets.json`, écrit atomiquement en 0600). Un hôte déclaré y

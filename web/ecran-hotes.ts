@@ -11,6 +11,7 @@ import { choisis, cibles, cliquer, toutChoisir, viderSelection } from "./selecti
 import { teinteDossier } from "./teinte-dossier";
 import { majTouches } from "./touches";
 import { usages } from "./usages";
+import { gardable, garderVue, rendreVues, vueDe, type Vue } from "./vues";
 
 /** Ce que l'écran demande au reste de l'interface. */
 type Gestes = {
@@ -111,18 +112,26 @@ function rangee(l: LigneHote, maintenant: number): HTMLElement {
 /** Redessine le tableau : liste, filtre, tri, langue ou santé ont changé.
  *  `dossier` le restreint à un dossier. */
 export function rendreEcranHotes(dossier?: string): void {
-  if (dossier !== undefined) filtre.dossier = dossier;
+  if (dossier !== undefined) {
+    quitterVue();
+    filtre.dossier = dossier;
+  }
   const toutes = lignesHotes(state.hosts, state.rdpHosts, usages);
   $("terminal-empty").classList.toggle("avec-hotes", toutes.length > 0);
   majTouches();
-  if (filtre.dossier && !toutes.some((l) => l.dossier === filtre.dossier || l.dossier.startsWith(`${filtre.dossier}/`))) filtre.dossier = "";
+  // Une vue dont le dossier a disparu reste vide : l'élargir à tous les hôtes
+  // la ferait mentir.
+  if (filtre.dossier && !vueDe(filtre) && !toutes.some((l) => l.dossier === filtre.dossier || l.dossier.startsWith(`${filtre.dossier}/`))) filtre.dossier = "";
   const lignes = trier(filtrer(toutes, filtre, injoignable), tri);
   const focalisee = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#hotes-corps tr[data-cle]")?.dataset.cle;
   const maintenant = Date.now();
   corps().replaceChildren(...lignes.map((l) => rangee(l, maintenant)));
-  $("hotes-titre").textContent = filtre.dossier || t("hotes-tous");
+  const vue = vueDe(filtre);
+  $("hotes-titre").textContent = vue?.nom ?? (filtre.dossier || t("hotes-tous"));
+  rendreVues((v) => filtrer(toutes, v, injoignable).length, vue);
   marquerDossier();
-  $("hotes-hors-dossier").hidden = filtre.dossier === "";
+  $("hotes-hors-dossier").hidden = filtre.dossier === "" && !vue;
+  $("hotes-garder").hidden = !gardable(filtre);
   $("hotes-compte").textContent = tTexte(pluriel(lignes.length) ? "hotes-compte-pluriel" : "hotes-compte", { n: lignes.length });
   for (const c of COLONNES) {
     const th = $(`hotes-th-${c}`);
@@ -139,9 +148,10 @@ export function rendreEcranHotes(dossier?: string): void {
 
 /** La ligne de la colonne de gauche que montre le tableau. */
 export function marquerDossier(): void {
-  $("hotes-btn").setAttribute("aria-current", String(filtre.dossier === ""));
+  const parVue = vueDe(filtre) !== undefined;
+  $("hotes-btn").setAttribute("aria-current", String(!parVue && filtre.dossier === ""));
   for (const r of document.querySelectorAll<HTMLElement>("#host-list .folder-row")) {
-    r.setAttribute("aria-current", String(r.dataset.cle === `dossier:${filtre.dossier}`));
+    r.setAttribute("aria-current", String(!parVue && r.dataset.cle === `dossier:${filtre.dossier}`));
   }
 }
 
@@ -167,6 +177,23 @@ function arret(courante?: HTMLElement): void {
 function chercher(texte: string): void {
   filtre.texte = texte;
   rendreEcranHotes();
+}
+
+/** En sortant d'une vue, ses critères s'en vont avec elle ; une recherche
+ *  tapée à la main, elle, suit d'un dossier à l'autre. */
+function quitterVue(): void {
+  if (!vueDe(filtre)) return;
+  filtre.texte = "";
+  filtre.genre = "tous";
+  champ().value = "";
+}
+
+export function montrerVue(v: Vue): void {
+  filtre.texte = v.texte;
+  filtre.dossier = v.dossier;
+  filtre.genre = v.genre;
+  champ().value = v.texte;
+  montrerHotes();
 }
 
 /** Montre l'écran par-dessus les sessions ; un onglet cliqué le referme. */
@@ -277,13 +304,17 @@ export function brancherEcranHotes(g: Gestes): void {
     const cible = adresseSaisie(filtre.texte);
     if (cible) g.joindre(cible);
   });
-  $("hotes-hors-dossier").addEventListener("click", () => {
-    filtre.dossier = "";
-    rendreEcranHotes();
+  $("hotes-hors-dossier").addEventListener("click", () => rendreEcranHotes(""));
+  $("hotes-garder").addEventListener("click", () => {
+    // Ce qui est écrit, pas la recherche d'avant la dernière frappe.
+    window.clearTimeout(attente);
+    chercher(champ().value);
+    void garderVue({ ...filtre });
   });
   $("hotes-nouveau").addEventListener("click", () => g.nouveau(filtre.dossier));
   $("hotes-verifier").addEventListener("click", () => g.verifier());
   $("hotes-btn").addEventListener("click", () => {
+    quitterVue();
     filtre.dossier = "";
     montrerHotes();
   });

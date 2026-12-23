@@ -299,7 +299,7 @@
     .panneau { position: relative; flex: none; }
     .panneau-dossiers { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
     .panneau-dossiers > :not(.host-list) { flex: none; }
-    #epingles { max-height: 22vh; overflow-y: auto; }
+    #epingles, #vues { max-height: 22vh; overflow-y: auto; }
     .panneau h2 { padding: 0 11px; height: 26px; display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--text-dim); }
     .panneau h2 .compte:empty { display: none; }
     .panneau h2 .compte { font-weight: 400; color: var(--text-faint); }
@@ -325,9 +325,10 @@
     .teinte-4 { --teinte: var(--dossier-4); }
     .teinte-5 { --teinte: var(--dossier-5); }
     .teinte-6 { --teinte: var(--dossier-6); }
-    #hotes-btn .compte { margin-left: auto; font-size: 12px; color: var(--text-dim); }
+    .ligne-cote .compte { margin-left: auto; font-size: 12px; color: var(--text-dim); }
+    .ligne-cote .compte.alerte { color: var(--err-text); }
     #hotes-btn .ic-svg { width: 14px; height: 14px; color: var(--text-dim); }
-    .sur-hotes :is(#hotes-btn, .folder-row)[aria-current="true"] { background: var(--accent-tint); color: var(--text); }
+    .sur-hotes :is(.ligne-cote, .folder-row)[aria-current="true"] { background: var(--accent-tint); color: var(--text); }
     .marque { display: inline-block; width: 9px; height: 9px; flex: none; border-radius: 2px; background: var(--teinte); }
     .hotes-table .marque { margin-right: 9px; }
     .folder-row .branche { display: none; }
@@ -865,8 +866,8 @@
     .col-adresse { width: 25%; }
     .col-dossier { width: 20%; }
     .col-proto { width: 8%; }
-    .col-vu { width: 17%; }
-    .col-etat { width: 12%; }
+    .col-vu { width: 14%; }
+    .col-etat { width: 15%; }
     .col-menu { width: 40px; }
 
     /* La case dit ce qu'aria-selected dit déjà ; elle s'offre à la souris. */
@@ -1508,6 +1509,10 @@
           <h2 id="titre-epingles" data-i18n="epingles">Épinglés</h2>
           <div id="epingles"></div>
         </section>
+        <section class="panneau" id="panneau-vues" aria-labelledby="titre-vues" hidden>
+          <h2 id="titre-vues" data-i18n="vues">Vues</h2>
+          <div id="vues"></div>
+        </section>
         <section class="panneau panneau-dossiers" aria-labelledby="titre-dossiers">
           <h2 id="titre-dossiers" data-i18n="dossiers">Dossiers</h2>
           <button id="new-folder-btn" class="panneau-action" type="button" title="Nouveau dossier" data-i18n-title="nouveau-dossier-2" data-i18n="dossier">+ dossier</button>
@@ -1586,6 +1591,7 @@
                 <button class="tag-pill" type="button" data-genre="ssh" aria-pressed="false">SSH</button>
                 <button class="tag-pill" type="button" data-genre="bureaux" aria-pressed="false" data-i18n="hotes-bureaux">Bureaux</button>
                 <button class="tag-pill" type="button" data-genre="injoignables" aria-pressed="false" data-i18n="hotes-injoignables">Injoignables</button>
+                <button class="mini-btn" id="hotes-garder" type="button" title="Retrouver cette recherche dans la colonne de gauche" data-i18n-title="vue-garder-aide" data-i18n="vue-garder" hidden>Garder cette vue…</button>
                 <span class="hotes-espace"></span>
                 <button class="tabbar-btn" id="hotes-verifier" type="button"><span class="ic" data-icon="pouls"></span><span data-i18n="hotes-verifier">Vérifier leur état</span></button>
               </div>
@@ -2421,6 +2427,11 @@
       <div class="ctx-sep" role="separator"></div>
       <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer-le-dossier">Supprimer le dossier</div>
       <div class="ctx-item danger" role="menuitem" data-act="delete-all" data-i18n="supprimer-dossier-et-hotes">Supprimer le dossier et ses hôtes…</div>
+    </div>
+    <div class="ctx-menu" role="menu" id="vue-context">
+      <div class="ctx-item" role="menuitem" data-act="rename" data-i18n="renommer">Renommer…<span class="ctx-key">F2</span></div>
+      <div class="ctx-sep" role="separator"></div>
+      <div class="ctx-item danger" role="menuitem" data-act="delete" data-i18n="supprimer">Supprimer<span class="ctx-key" data-i18n="touche-suppr">Suppr</span></div>
     </div>
     <div class="modal-backdrop" id="folder-settings-modal">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fr-modal-title">
