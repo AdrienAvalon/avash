@@ -391,3 +391,61 @@ fn un_motif_a_point_d_interrogation_n_est_pas_un_hote() {
     assert_eq!(hotes.len(), 1);
     assert_eq!(hotes[0].alias, "vrai");
 }
+
+/// Ce qu'Avash n'applique pas se dit ; une configuration commune ne compte que
+/// si elle vise un hôte quelconque.
+#[test]
+fn les_directives_non_appliquees_se_nomment() {
+    let conf = "Host a\n  certificatefile ~/c.pub\n  # AddressFamily inet\nHost b\n  CertificateFile x\n  AddressFamily=inet6\n";
+    assert_eq!(
+        directives_ignorees(conf),
+        ["CertificateFile", "AddressFamily"]
+    );
+    assert!(impose("Host *\n  ProxyJump bastion\n"));
+    assert!(impose("StrictHostKeyChecking yes\n"));
+    assert!(!impose(
+        "Host *\n  SendEnv LANG\n  ProxyCommand none\nHost unix/*\n  ProxyCommand x\n"
+    ));
+}
+
+/// Un bloc écrit avec un autre retrait garde le sien.
+#[test]
+fn le_retrait_d_un_bloc_se_garde() {
+    for (retrait, conf) in [
+        ("  ", "Host a\n  HostName b\n  ForwardAgent yes\n"),
+        ("\t", "Host a\n\tHostName b\n\tForwardAgent yes\n"),
+    ] {
+        let hote = SshHost {
+            alias: "a".into(),
+            hostname: Some("c".into()),
+            port: Some(2222),
+            ..SshHost::default()
+        };
+        assert_eq!(
+            remplacer_bloc(conf, "a", &hote).as_deref(),
+            Some(
+                format!(
+                    "Host a\n{retrait}HostName c\n{retrait}Port 2222\n{retrait}ForwardAgent yes\n"
+                )
+                .as_str()
+            )
+        );
+    }
+}
+
+/// `%k` est le `HostKeyAlias` ; `%r` et `%p` d'un rebond sont ceux du maillon. Un
+/// fichier inclus deux fois ne double pas ses hôtes.
+#[test]
+fn les_jetons_suivent_le_maillon_et_l_alias_de_cle() {
+    let conf =
+        "Host b\n  UserKnownHostsFile /k/%k\n  HostKeyAlias porte\n  IdentityFile /c/%r-%p\n";
+    let r = regles_dans(conf, "b");
+    assert_eq!(r.autres_known_hosts, [PathBuf::from("/k/porte")]);
+    let rebonds = rebonds_dans(conf, Some("ops@b:2200"), None).unwrap();
+    assert_eq!(
+        rebonds[0].auth.regles.cles_declarees,
+        [PathBuf::from("/c/ops-2200")]
+    );
+    let double = "Host a\n  HostName x\nHost c\nHost a\n  HostName x\n";
+    assert_eq!(hotes_resolus(double).len(), 2);
+}

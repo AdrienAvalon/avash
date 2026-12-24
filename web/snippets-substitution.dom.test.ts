@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     toggleMaximize: () => Promise.resolve(),
     close: vi.fn(),
     onResized: () => Promise.resolve(() => {}),
-    onFocusChanged: () => Promise.resolve(() => {}),
+    onCloseRequested: () => Promise.resolve(() => {}), onFocusChanged: () => Promise.resolve(() => {}),
     startResizeDragging: vi.fn(),
   }),
 }));
@@ -120,7 +120,7 @@ describe("flux d'envoi : les champs de variables font la commande envoyée", () 
     $("send-form").dispatchEvent(new Event("submit", { cancelable: true }));
     await attendre();
 
-    expect(invoke).toHaveBeenCalledWith("snippet_send", { sessionIds: [5], command: "systemctl restart nginx", run: true });
+    expect(invoke).toHaveBeenCalledWith("snippet_send", { sessionIds: [5], command: "systemctl restart nginx", run: true, collageEntreCrochets: false });
     expect($("send-modal").classList.contains("open")).toBe(false);
   });
 });

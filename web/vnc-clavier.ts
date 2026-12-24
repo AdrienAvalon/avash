@@ -51,6 +51,9 @@ export function keysymDe(e: { key: string; code: string }): number | null {
   // Option compose le troisième niveau (« { », « | ») : sous X11 c'est AltGr, et
   // Alt tenu ferait d'Option+5 un Alt+{.
   if (k === "Alt" && estMac()) return SPECIALES.AltGraph;
+  // Et Cmd gauche tient lieu d'Alt, comme dans noVNC : sans lui, plus rien sur un
+  // Mac ne donnerait Alt+Tab ni Alt+F4. Cmd droite reste Super.
+  if (k === "Meta" && e.code === "MetaLeft" && estMac()) return SPECIALES.Alt;
   const droite = DROITES[e.code];
   if (droite !== undefined && (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta")) return droite;
   return SPECIALES[k] ?? null;
@@ -84,7 +87,8 @@ export function estMac(): boolean {
  *  jamais. Le bureau distant resterait en majuscules, ou la lettre enfoncée. */
 export function appuisMac(e: { code: string; metaKey: boolean }, enfonce: boolean): boolean[] {
   if (e.code === "CapsLock") return [true, false];
-  const sousCmd = e.metaKey && !e.code.startsWith("Meta");
+  // Les modificateurs, eux, se relâchent bien : Cmd+Maj+S doit les tenir.
+  const sousCmd = e.metaKey && !/^(Meta|Shift|Control|Alt)/.test(e.code);
   if (sousCmd) return enfonce ? [true, false] : [];
   return [enfonce];
 }
@@ -179,4 +183,14 @@ export class FiltreCtrlAltGrWindows {
     this.vider();
     this.emettre(e, enfonce);
   }
+}
+
+/** Le code d'une touche d'un clavier ISO d'Apple, où la page peut recevoir
+ *  échangés ceux de la touche sous Échap et de celle à gauche de W. Le caractère
+ *  tranche : `<` et `>` ne sont que sur la seconde, `@ # ^ ² §` que sur la
+ *  première. Sans contradiction, le code reste celui de la page. */
+export function codeIsoMac(e: { key: string; code: string }): string {
+  if (e.code === "Backquote" && /^[<>]$/.test(e.key)) return "IntlBackslash";
+  if (e.code === "IntlBackslash" && /^[@#^°²§±]$/.test(e.key)) return "Backquote";
+  return e.code;
 }

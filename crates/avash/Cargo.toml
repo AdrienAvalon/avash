@@ -147,6 +147,7 @@ pageant = "0.2.5"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
     "Win32_System_Time",
 ] }
 # Le trousseau Windows range ses identifiants en persistance « Enterprise »

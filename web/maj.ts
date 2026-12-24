@@ -92,6 +92,9 @@ async function installerSousWindows(update: Update): Promise<void> {
     notifyErreur(tTexte("maj-installation-impossible", { e: String(e) }));
     return;
   }
+  // L'installeur ferme toutes les fenêtres d'Avash, pas seulement celle-ci.
+  const autre = (await invoke("maj_autre_fenetre").catch(() => false)) === true;
+  if (autre && !(await askConfirm(tTexte("maj-autre-fenetre"), { ok: t("maj-installer-maintenant") }))) return;
   if (!(await accordAvantFermeture(update.version))) return;
   ecrireReport(null);
   await cloreLeJournal();

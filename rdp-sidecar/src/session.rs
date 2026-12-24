@@ -588,6 +588,7 @@ pub async fn executer(
                                                 "octets": o.taille_totale(),
                                                 "erreurs": Vec::<String>::new(),
                                                 "ecartes": o.ecartes,
+        "liens": o.liens,
                                             })
                                         );
                                         offre = Some(o);
@@ -688,6 +689,7 @@ pub async fn executer(
                                     "octets": o.taille_totale(),
                                     "erreurs": Vec::<String>::new(),
                                     "ecartes": o.ecartes,
+        "liens": o.liens,
                                 })
                             );
                             offre = Some(o);

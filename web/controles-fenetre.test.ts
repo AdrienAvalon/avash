@@ -10,7 +10,7 @@ const fenetre = vi.hoisted(() => ({
   toggleMaximize: vi.fn(() => Promise.resolve()),
   close: vi.fn(() => Promise.resolve()),
   onResized: vi.fn(() => Promise.reject(new Error("permission refusée"))),
-  onFocusChanged: vi.fn(() => Promise.reject(new Error("permission refusée"))),
+  onCloseRequested: () => Promise.resolve(() => {}), onFocusChanged: vi.fn(() => Promise.reject(new Error("permission refusée"))),
   startResizeDragging: vi.fn(() => Promise.resolve()),
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => fenetre }));

@@ -247,12 +247,22 @@ const cibleProtegee = (id: number): boolean => {
   return s !== undefined && sessionProtegee(s);
 };
 
+/** Le programme au premier plan de cette session sait-il recevoir un collage ? */
+const collageEncadre = (id: number): boolean => state.sessions.get(id)?.term.modes?.bracketedPasteMode === true;
+
 /** Un envoi qui s'exécute sur plusieurs serveurs, ou en plusieurs lignes, se
  *  confirme dès qu'un serveur protégé en fait partie. */
 async function envoiConfirme(ids: number[], commande: string, executer: boolean): Promise<boolean> {
-  const proteges = ids.filter(cibleProtegee).map((id) => libelleSur(state.sessions.get(id)!.alias));
   const lignes = collageAValider(commande);
-  if (proteges.length === 0 || !(lignes || (executer && ids.length > 1))) return true;
+  const proteges = ids.filter(cibleProtegee).map((id) => libelleSur(state.sessions.get(id)!.alias));
+  if (proteges.length === 0 || !(lignes || (executer && ids.length > 1))) {
+    // « Ne pas exécuter » ne tient que par le collage encadré. Sans lui (équipement
+    // réseau, BusyBox), chaque ligne s'exécute en arrivant.
+    if (!executer && lignes && ids.some((id) => !collageEncadre(id))) {
+      return askConfirm(t("envoi-lignes-executees"), { ok: t("envoyer-2"), apercu: commande });
+    }
+    return true;
+  }
   return askConfirm(
     ids.length === 1
       ? t("envoi-protege-lignes")
@@ -287,7 +297,13 @@ $("send-form").addEventListener("submit", async (e) => {
   bouton.disabled = true;
   try {
     if (!(await envoiConfirme(ids, command, run))) return;
-    const n = await invoke<number>("snippet_send", { sessionIds: ids, command, run });
+    // Les marques du collage encadré ne vont qu'à qui les comprend : ailleurs,
+    // elles s'écriraient dans la commande.
+    let n = 0;
+    for (const encadre of run ? [false] : [true, false]) {
+      const cibles = run ? ids : ids.filter((id) => collageEncadre(id) === encadre);
+      if (cibles.length > 0) n += await invoke<number>("snippet_send", { sessionIds: cibles, command, run, collageEntreCrochets: encadre });
+    }
     // `snippet_send` ignore sans erreur une cible fermée entre-temps et rend le
     // compte réellement atteint : un envoi nul ou partiel doit se dire.
     const res = resultatEnvoi(n, ids.length);

@@ -419,7 +419,7 @@ fn message_de_telechargement(local: &str, bilan: &avash::sftp::BilanDossier) -> 
             bilan.differents.len()
         );
     }
-    dire_les_liens(&mut message, &bilan.liens);
+    dire_le_reste(&mut message, &bilan.liens, &bilan.refuses);
     message
 }
 
@@ -440,7 +440,7 @@ fn liste(noms: Vec<String>) -> String {
 
 /// Les liens qu'un transfert de dossier n'a pas pris : un dossier fait de liens
 /// (`sites-enabled`, `letsencrypt/live`) arriverait sinon vide, en silence.
-fn dire_les_liens(message: &mut String, liens: &[String]) {
+fn dire_le_reste(message: &mut String, liens: &[String], refuses: &[String]) {
     use std::fmt::Write as _;
     if !liens.is_empty() {
         let noms = liste(liens.to_vec());
@@ -448,6 +448,14 @@ fn dire_les_liens(message: &mut String, liens: &[String]) {
             message,
             " ; {} lien(s) ou fichier(s) spécial(aux) non copié(s) : {noms}",
             liens.len()
+        );
+    }
+    if !refuses.is_empty() {
+        let noms = liste(refuses.to_vec());
+        let _ = write!(
+            message,
+            " ; {} élément(s) laissé(s), accès refusé ou disparu(s) : {noms}",
+            refuses.len()
         );
     }
 }
@@ -486,7 +494,7 @@ pub async fn sftp_upload(
             report(&a.fichier, a.fait, a.total, a.termines, a.nombre);
         })
         .await
-        .map(|b| b.liens)
+        .map(|b| (b.liens, b.refuses, b.ecartes))
     } else {
         // Envoi de fichier unitaire : on refuse d'écraser une cible du même nom,
         // sauf reprise d'un envoi interrompu.
@@ -494,12 +502,21 @@ pub async fn sftp_upload(
             report(&name, f, t, 0, 1);
         })
         .await
-        .map(|_| Vec::new())
+        .map(|_| (Vec::new(), Vec::new(), Vec::new()))
     };
     retirer(&transferts, transfert);
-    let liens = issue.map_err(|e| format!("{e:#}"))?;
+    let (liens, refuses, ecartes) = issue.map_err(|e| format!("{e:#}"))?;
     let mut message = remote;
-    dire_les_liens(&mut message, &liens);
+    dire_le_reste(&mut message, &liens, &refuses);
+    if !ecartes.is_empty() {
+        use std::fmt::Write as _;
+        let n = ecartes.len();
+        let _ = write!(
+            message,
+            " ; {n} élément(s) au nom non UTF-8, non envoyé(s) : {}",
+            liste(ecartes)
+        );
+    }
     Ok(message)
 }
 
@@ -513,6 +530,8 @@ pub struct CopieFaite {
     pub ecartes: Vec<String>,
     /// Liens symboliques et fichiers spéciaux du dossier, non copiés.
     pub liens: Vec<String>,
+    /// Éléments refusés par les droits, ou disparus pendant la copie.
+    pub refuses: Vec<String>,
 }
 
 /// Copie un fichier ou un dossier d'une session vers une autre.
@@ -543,11 +562,6 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
         .to_owned();
     let chez_cible = remote_join(&remote_dir_cible, &name);
     if direct {
-        // La copie DIRECTE laisse `scp -rpq` écrire chez la cible, y compris
-        // par-dessus un fichier du même nom : le poste ne médie pas ce
-        // transfert (choix avancé, décoché par défaut). La protection contre
-        // l'écrasement porte sur le mode relais et sur l'envoi/le
-        // téléchargement.
         // scp chez la source, vers la cible, avec l'agent du poste prêté.
         let (executer, cible) = {
             let store = state.inner.verrou();
@@ -560,10 +574,33 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
             (src.executer.clone(), dst.cible.clone())
         };
         let (hote, port, user) = cible;
+        // `scp -r conf …:/srv/conf` rangerait dans un `/srv/conf` déjà là : on vise
+        // son parent. Et un fichier du même nom se refuse, comme en relais.
+        let vise = if is_dir {
+            // Vide ou « . » : le dossier personnel, qu'un `scp` d'avant la 9.0
+            // refuserait sous un nom vide.
+            match remote_join(&remote_dir_cible, "") {
+                vide if vide.is_empty() => ".".to_owned(),
+                dossier => dossier,
+            }
+        } else {
+            // Une cible sans SFTP ne se vérifie pas : scp n'en a pas besoin.
+            let sftp = sftp_of(&state, id_cible).await.ok();
+            let prise = match &sftp {
+                Some(s) => s.existe(&chez_cible).await,
+                None => false,
+            };
+            if prise {
+                return Err(format!(
+                    "Le fichier « {chez_cible} » existe déjà chez la cible : copie refusée \
+                     pour ne pas l'écraser. S'il vient d'une copie coupée, supprimez-le."
+                ));
+            }
+            chez_cible.clone()
+        };
         // Gardes sur les chemins et l'adresse, et shell de l'hôte cible : voir
         // `commande_copie_directe`.
-        let (commande, mode_sftp) =
-            commande_copie_directe(&remote, &user, &hote, port, &chez_cible)?;
+        let (commande, mode_sftp) = commande_copie_directe(&remote, &user, &hote, port, &vise)?;
         // Le transfert est inscrit pour que « Annuler » agisse : le drapeau
         // passe à `run_avec_agent`, qui coupe le scp distant quand il est
         // levé ; `retirer` l'ôte en succès comme en erreur.
@@ -592,6 +629,7 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
             cible: chez_cible,
             ecartes: Vec::new(),
             liens: Vec::new(),
+            refuses: Vec::new(),
         });
     }
     let source = sftp_of(&state, id).await?;
@@ -604,7 +642,7 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
                 report(&a.fichier, a.fait, a.total, a.termines, a.nombre);
             })
             .await
-            .map(|b| (b.ecartes, b.liens))
+            .map(|b| (b.ecartes, b.liens, b.refuses))
     } else {
         source
             .relayer_vers(
@@ -620,14 +658,15 @@ pub async fn sftp_copier_vers<R: tauri::Runtime>(
                 },
             )
             .await
-            .map(|_| (Vec::new(), Vec::new()))
+            .map(|_| (Vec::new(), Vec::new(), Vec::new()))
     };
     retirer(&transferts, transfert);
-    let (ecartes, liens) = issue.map_err(|e| format!("{e:#}"))?;
+    let (ecartes, liens, refuses) = issue.map_err(|e| format!("{e:#}"))?;
     Ok(CopieFaite {
         cible: chez_cible,
         ecartes,
         liens,
+        refuses,
     })
 }
 

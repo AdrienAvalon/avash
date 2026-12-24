@@ -4,6 +4,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import indexHtml from "./index.html?raw";
 
 const invoke = vi.hoisted(() => vi.fn());
+/** Le gestionnaire que la barre de titre pose sur la fermeture de la fenêtre. */
+const fenetre = vi.hoisted(() => ({ fermer: null as null | ((e: { preventDefault: () => void }) => Promise<void>) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/api/window", () => ({
@@ -13,7 +15,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     toggleMaximize: () => Promise.resolve(),
     close: vi.fn(),
     onResized: () => Promise.resolve(() => {}),
-    onFocusChanged: () => Promise.resolve(() => {}),
+    onCloseRequested: (f: typeof fenetre.fermer) => { fenetre.fermer = f; return Promise.resolve(() => {}); }, onFocusChanged: () => Promise.resolve(() => {}),
     startResizeDragging: vi.fn(),
   }),
 }));
@@ -205,6 +207,45 @@ describe("les confirmations", () => {
     expect(nas.paste).toHaveBeenCalledOnce();
   });
 
+  it("fermer la fenêtre demande tant qu'une session vit, une seule fois", async () => {
+    await titre.setupWindowControls();
+    await import("./raccourcis");
+    const demander = () => { const e = { preventDefault: vi.fn() }; return { e, fini: fenetre.fermer!(e) }; };
+    const libre = demander();
+    await libre.fini;
+    expect(libre.e.preventDefault).not.toHaveBeenCalled();
+    ouvrir(1, "app");
+    const refusee = demander();
+    await attendre();
+    expect(ouverte()).toBe(true);
+    const seconde = demander();
+    await seconde.fini;
+    expect(seconde.e.preventDefault).toHaveBeenCalled();
+    $id("confirm-cancel").click();
+    await refusee.fini;
+    expect(refusee.e.preventDefault).toHaveBeenCalled();
+    const acceptee = demander();
+    await attendre();
+    $id("confirm-ok").click();
+    await acceptee.fini;
+    expect(acceptee.e.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("des lignes insérées sans exécuter se confirment si le serveur les exécuterait", async () => {
+    ouvrir(2, "nas");
+    await envoyer("a\nb", [2], false);
+    expect(ouverte()).toBe(true);
+    expect(envois()).toHaveLength(0);
+    $id("confirm-ok").click();
+    await attendre();
+    expect(envois()).toEqual([["snippet_send", { sessionIds: [2], command: "a\nb", run: false, collageEntreCrochets: false }]]);
+    // Un shell à collage encadré les reçoit sans rien exécuter ni demander.
+    (etat.state.sessions.get(2)!.term as unknown as { modes: object }).modes = { bracketedPasteMode: true };
+    await envoyer("a\nb", [2], false);
+    expect(ouverte()).toBe(false);
+    expect(envois()).toEqual([["snippet_send", { sessionIds: [2], command: "a\nb", run: false, collageEntreCrochets: true }]]);
+  });
+
   /** Ouvre la fenêtre d'envoi de `commande`, coche `ids` et l'envoie. */
   async function envoyer(commande: string, ids: number[], executer = true) {
     LISTES.snippet_list = [{ id: "s1", name: "Relancer", command: commande, run: executer, category: "" }];
@@ -261,7 +302,7 @@ describe("les confirmations", () => {
     await attendre();
     $id("confirm-ok").click();
     await attendre();
-    expect(envois()).toEqual([["snippet_send", { sessionIds: [1, 2], command: "systemctl restart web", run: true }]]);
+    expect(envois()).toEqual([["snippet_send", { sessionIds: [1, 2], command: "systemctl restart web", run: true, collageEntreCrochets: false }]]);
   });
 
   it("plusieurs lignes vers un seul serveur protégé se confirment aussi", async () => {

@@ -7,9 +7,11 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 
 - **Rien à migrer.** Avash lit `~/.ssh/config` et y écrit ce que vous ajoutez, au
   format d'OpenSSH : vos hôtes apparaissent au premier lancement, et `ssh` en
-  ligne de commande continue de voir la même chose. Deux exceptions, chacune
+  ligne de commande continue de voir la même chose. Quelques exceptions, chacune
   signalée par une note sous la liste des hôtes : les blocs `Match`, dont
-  Avash n'applique pas les directives, et un `Include` écrit sous un bloc
+  Avash n'applique pas les directives, `CertificateFile`, `AddressFamily` et
+  quelques autres, la configuration commune de l'ordinateur
+  (`/etc/ssh/ssh_config`) quand elle change la route, et un `Include` écrit sous un bloc
   `Host`, que `ssh` n'applique qu'à l'hôte de ce bloc (placez-le en tête du
   fichier). Tant qu'il y est, Avash refuse de supprimer cet hôte.
 - **Lisible.** En tête, le chemin va de votre ordinateur au serveur, rebond par
@@ -47,6 +49,10 @@ restent au shell distant (préfixe tmux, effacement de fin de ligne readline).
 La barre du bas rappelle les touches de l'écran affiché ; dans une session, les
 touches de fonction vont au serveur, sauf `F11` sur un bureau distant (plein
 écran).
+
+Une console QEMU ou libvirt (VNC) reçoit la touche, pas le caractère : réglez le
+système distant sur la même disposition que votre clavier. Vers un bureau VNC
+depuis un Mac, Option vaut AltGr et Cmd gauche vaut Alt.
 
 - **Réglages** : en bas de la barre latérale, une seule fenêtre pour la langue,
   l'habillage, le thème, la taille du texte, `Ctrl+C`/`Ctrl+V`, le presse-papiers

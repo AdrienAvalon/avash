@@ -1066,9 +1066,9 @@ impl Lecteur {
                 let o = ouverts
                     .get(&file_id)
                     .ok_or_else(|| NtStatus::from(STATUS_INVALID_HANDLE))?;
-                // Seuls les attributs sont honorés : lecture seule posée ou
-                // retirée. Les dates que Windows pousse à chaque copie n'ont
-                // pas à réécrire celles du poste.
+                // La lecture seule, et la date de modification : sans elle, une
+                // copie prend l'heure courante et `robocopy` recommence tout à
+                // chaque passage. 0 et -1 veulent dire « ne pas toucher ».
                 let lecture_seule = b
                     .file_attributes
                     .contains(FileAttributes::FILE_ATTRIBUTE_READONLY);
@@ -1079,6 +1079,12 @@ impl Lecteur {
                 let Some(f) = o.fichier.as_ref() else {
                     return Ok(());
                 };
+                let date = u64::try_from(b.last_write_time)
+                    .ok()
+                    .and_then(crate::fichiers::depuis_filetime);
+                if let Some(date) = date {
+                    let _ = f.set_modified(date);
+                }
                 if !b.file_attributes.is_empty() {
                     if let Ok(meta) = f.metadata() {
                         let mut droits = meta.permissions();
@@ -4090,6 +4096,33 @@ mod tests {
             );
             let mode = std::fs::metadata(&chemin).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, attendu, "{nom} : {mode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// La date que Windows pose à la fin d'une copie est gardée ; 0 et -1 ne
+    /// touchent à rien.
+    #[cfg(unix)]
+    #[test]
+    fn une_copie_garde_la_date_que_windows_lui_donne() {
+        let d = bac("date-copie");
+        let chemin = d.join("f.txt");
+        std::fs::write(&chemin, b"x").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let (s, id, _) = ouvrir(&mut l, "\\f.txt", CreateDisposition::FILE_OPEN, false, true);
+        assert_eq!(s, NtStatus::SUCCESS);
+        let quand = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        for last_write_time in [(1_000_000_000 + 11_644_473_600) * 10_000_000, 0, -1] {
+            let pousse = FileInformationClass::Basic(FileBasicInformation {
+                creation_time: 0,
+                last_access_time: 0,
+                last_write_time,
+                change_time: 0,
+                file_attributes: FileAttributes::empty(),
+            });
+            assert_eq!(modifier(&mut l, id, pousse), NtStatus::SUCCESS);
+            let lue = std::fs::metadata(&chemin).unwrap().modified().unwrap();
+            assert_eq!(lue, quand, "{last_write_time}");
         }
         let _ = std::fs::remove_dir_all(&d);
     }

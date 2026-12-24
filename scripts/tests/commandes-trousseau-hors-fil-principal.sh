@@ -22,6 +22,7 @@ AUTORISEES=(
   sftp_annuler            # lève un drapeau en mémoire
   rdp_diagnostic          # le journal du sidecar, en mémoire
   rdp_close               # retire l'enfant du magasin et lui envoie un signal
+  fermeture_entendue      # efface une date en mémoire
   pty_ack                 # accusé du terminal, en mémoire, très fréquent
   diagnostic_noter_rendu  # retient « webgl » ou « dom », en mémoire
   terminal_webgl_permis   # une variable d'environnement

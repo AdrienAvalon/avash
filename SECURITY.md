@@ -255,9 +255,13 @@ répondent.
     écriture (un envoi abandonné ne la laisse pas indéfiniment), et une carte `*.envoi.reprise` qu'une
     version précédente y aurait laissée n'est jamais téléversée. Un
     envoi ne reprend que si les octets déjà partis sont encore là : un autre
-    fichier déposé entre-temps le fait refuser. Un envoi, lui, écrit sous le nom
-    définitif, comme `scp` : interrompu, il y laisse un fichier incomplet
-    jusqu'à sa reprise. Deux
+    fichier déposé entre-temps le fait refuser. L'envoi d'un nouveau fichier
+    s'écrit sous un nom provisoire propre au poste, au compte et au fichier
+    (`nom.<marque>.avash-part`), toujours créé neuf : un lien ou un fichier posé
+    là par un autre est retiré, jamais suivi. Il prend son nom une fois complet.
+    Un fichier remplacé, un petit fichier d'un dossier, et tout envoi vers un
+    serveur qui refuse le nom provisoire s'écrivent sous le nom définitif, comme
+    `scp` : interrompus, ils y laissent un fichier incomplet. Deux
     entrées d'un dossier que le disque local confond (casse sous Windows et
     macOS, nom que NTFS refuse et qu'Avash transcrit) ne s'écrasent pas : une
     seule arrive, les autres sont écartées et listées.
@@ -353,7 +357,8 @@ boîte native le fait confirmer à chaque génération ; voir « Les documents t
 du journal »). Ceux qu'Avash mémorise sont confiés au **trousseau du
 système** via le crate `keyring` (voir `crates/avash/src/secrets.rs`), et
 seulement une fois la connexion acceptée par le serveur (SSH comme bureau
-distant) : un mot de passe refusé n'est jamais mémorisé :
+distant) : un mot de passe refusé n'est jamais mémorisé. Celui que vous tapez dans
+la fiche d'un bureau, lui, s'enregistre avec elle, sans essai :
 
 - Secret Service (KWallet / GNOME Keyring) sous Linux ;
 - Gestionnaire d'identification sous Windows ;
@@ -368,7 +373,9 @@ dernière opération s'annule. L'annulation refuse d'agir si `~/.ssh/config`,
 `rdp.yaml` ou `folders.yaml` a changé entre-temps.
 
 Chaque entrée est identifiée de façon lisible (`user@hôte:port/v2`), ce qui
-permet de la retrouver et de la révoquer à la main dans l'outil du système.
+permet de la retrouver et de la révoquer à la main dans l'outil du système. Un
+`HostKeyAlias` précède l'hôte (`user@alias/hôte:port/v2`) : deux machines de même
+adresse privée derrière deux bastions gardent chacune leur mot de passe.
 
 **Deux comptes distincts n'ont jamais le même identifiant.** Les caractères
 `%`, `@`, `:`, `[` et `]` de l'utilisateur et de l'hôte sont encodés en `%XX`,
@@ -1253,6 +1260,11 @@ l'exécute (`ssh hôte '…'`, `sh -c '…'`, `bash -c`, `su -c`, `sudo sh -c`),
 masquée comme une commande. Guillemets et barres obliques inverses n'y
 changent rien : `my\sql -pSECRET` et `export "DB_PASSWORD"="…"` se lisent
 comme le shell les lit.
+Sont aussi masqués : `NOM = "…"` avec des blancs (`$password = "…"` de
+PowerShell), `ConvertTo-SecureString "…"`, la valeur d'un nom de secret après
+`set` ou `setx`, `IDENTIFIED BY '…'` et `PASSWORD '…'` en SQL, une variable en
+capitales finissant par `_KEY`, et l'option de mot de passe de `plink`, `pscp`,
+`ldapsearch`, `sqlcmd`, `smbclient` et `xfreerdp`.
 C'est une heuristique, et elle a des limites : un secret passé sans nom qui le
 désigne (argument positionnel, `echo motdepasse | sudo -S …`) ressemble à
 n'importe quel mot et reste dans le journal, comme il reste déjà dans

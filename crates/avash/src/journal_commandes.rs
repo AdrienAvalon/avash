@@ -21,6 +21,8 @@
 //! en-tête `Authorization:`, identifiants dans une URL). C'est une heuristique
 //! : SECURITY.md dit ce qu'elle couvre et ce qu'elle ne couvre pas.
 
+mod usuelles;
+
 use anyhow::{Context, Result};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -422,6 +424,15 @@ fn nom_de_secret(nom: &str) -> bool {
     .any(|m| n.contains(m))
 }
 
+/// `ENCRYPTION_KEY`, `RAILS_MASTER_KEY` : une variable d'environnement qui porte
+/// une clé. En capitales seulement : `--ssl-key=chemin` est un fichier.
+fn variable_de_cle(nom: &str) -> bool {
+    nom.ends_with("_KEY")
+        && !nom.ends_with("PUBLIC_KEY")
+        && !nom.ends_with("SSH_KEY")
+        && !nom.contains(|c: char| c.is_ascii_lowercase())
+}
+
 /// Une option au nom de secret qui ne prend pas le secret en argument :
 /// `--password-stdin`, `--password-file`, `--no-password`, `--ask-pass`.
 fn option_sans_valeur_secrete(nom: &str) -> bool {
@@ -601,7 +612,11 @@ fn affectation_secrete(mot: &str) -> Option<String> {
                         .map_or(mot.len(), |k| debut + k),
                     None => mot.len(),
                 };
-                if !nom.is_empty() && nom_de_secret(nom) && fin > debut && debut > recopie {
+                if !nom.is_empty()
+                    && (nom_de_secret(nom) || variable_de_cle(nom))
+                    && fin > debut
+                    && debut > recopie
+                {
                     sortie.push_str(&mot[recopie..debut]);
                     sortie.push_str(&masquer_valeur(&mot[debut..fin]));
                     recopie = fin;
@@ -1074,6 +1089,10 @@ fn masquer(commande: &str, prose: bool, profondeur: usize) -> String {
     let distantes = plages_de_ssh(commande, prose, profondeur);
     if !distantes.is_empty() {
         plages = union_des_plages(plages, distantes);
+    }
+    let usuelles = usuelles::plages(commande, prose);
+    if !usuelles.is_empty() {
+        plages = union_des_plages(plages, usuelles);
     }
     recoudre(commande, plages)
 }

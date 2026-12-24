@@ -221,6 +221,17 @@
 [data-look="console"] .sftp-entry :is(.ic, .sz) { display: none; }
 [data-look="console"] .sftp-entry :is(.dr, .tl, .da) { display: block; order: -1; font-size: 11.5px; color: var(--text-dim); }
 [data-look="console"] .sftp-entry .tl { text-align: right; }
+
+@container (max-width: 330px) {
+  /* Panneau étroit : le nom avant les droits, que l'infobulle garde. */
+  [data-look="console"] .sftp-entry:not(.up) { grid-template-columns: 5ch 7ch 1fr; }
+  [data-look="console"] .sftp-entry .dr { display: none; }
+}
+
+@container (max-width: 230px) {
+  [data-look="console"] .sftp-entry:not(.up) { grid-template-columns: 1fr; }
+  [data-look="console"] .sftp-entry :is(.tl, .da) { display: none; }
+}
 [data-look="console"] .sftp-entry.up { grid-template-columns: 1fr; }
 [data-look="console"] .sftp-entry.dir .nm { color: var(--lien); font-weight: 700; }
 [data-look="console"] .sftp-entry.dir:not(.up) .nm::after { content: "/"; }

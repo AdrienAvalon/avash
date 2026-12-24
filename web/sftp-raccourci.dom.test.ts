@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     toggleMaximize: () => Promise.resolve(),
     close: vi.fn(),
     onResized: () => Promise.resolve(() => {}),
-    onFocusChanged: () => Promise.resolve(() => {}),
+    onCloseRequested: () => Promise.resolve(() => {}), onFocusChanged: () => Promise.resolve(() => {}),
     startResizeDragging: vi.fn(),
   }),
 }));
@@ -79,6 +79,8 @@ beforeAll(async () => {
   saisieTerminal = document.createElement("textarea");
   terminal.appendChild(saisieTerminal);
   document.body.appendChild(terminal);
+  // Une session est à l'écran, pas l'accueil.
+  document.getElementById("terminal-empty")!.style.display = "none";
 });
 
 beforeEach(() => {

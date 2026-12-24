@@ -1343,6 +1343,18 @@ impl russh_sftp::server::Handler for TestSftpSession {
                     return Err(StatusCode::PermissionDenied);
                 }
                 let existe = fs_lire(&filename).is_some();
+                // Comme `open(2)` : un fichier sans droit d'écriture ne se rouvre
+                // pas en écriture, même par son propriétaire.
+                if existe
+                    && pflags.contains(OpenFlags::WRITE)
+                    && fs_attributs(&filename).0 & 0o200 == 0
+                {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                // Un dépôt qui filtre les noms, ou n'y laisse rien retirer.
+                if filename.contains("sansprovisoire") && filename.ends_with(".avash-part") {
+                    return Err(StatusCode::PermissionDenied);
+                }
                 if !existe && !pflags.contains(OpenFlags::CREATE) {
                     return Err(StatusCode::NoSuchFile);
                 }
@@ -1635,6 +1647,10 @@ impl russh_sftp::server::Handler for TestSftpSession {
     ) -> impl Future<Output = Result<Status, Self::Error>> + Send {
         async move {
             if sous_fs(&oldpath) {
+                // Un dépôt où l'on écrit sans pouvoir renommer.
+                if newpath.contains("/sansrenommage/") {
+                    return Err(StatusCode::PermissionDenied);
+                }
                 let mut g = fs_fichiers();
                 // Comme OpenSSH, `SSH_FXP_RENAME` refuse une cible existante :
                 // c'est ce refus qui fait passer la promotion d'un `.part` par

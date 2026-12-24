@@ -139,6 +139,17 @@ fn lire_known_hosts(chemin: &std::path::Path) -> std::result::Result<String, Str
     })
 }
 
+/// [`lire_known_hosts`] pour un fichier de `UserKnownHostsFile` : un commentaire
+/// en Latin-1 n'y empêche pas de lire les clés, qui sont en ASCII.
+fn lire_known_hosts_declare(chemin: &std::path::Path) -> std::result::Result<String, String> {
+    lire_known_hosts(chemin).or_else(|refus| match std::fs::read(chemin) {
+        Ok(octets) if est_fichier_ordinaire(chemin) => {
+            Ok(String::from_utf8_lossy(&octets).into_owned())
+        }
+        _ => Err(refus),
+    })
+}
+
 /// Le `known_hosts` commun à tous les comptes, que `ssh(1)` lit aussi. Absent,
 /// illisible ou spécial, il est ignoré : il appartient à l'administrateur, et
 /// le fichier de l'utilisateur reste vérifié.
@@ -176,7 +187,11 @@ fn types_de_cle_connus(hote: &str, port: u16, autres: &[PathBuf]) -> Vec<russh::
     let perso = known_hosts_de_l_utilisateur().map_or_default(|(_, contenu)| contenu);
     [perso, lire_known_hosts_global().0]
         .into_iter()
-        .chain(autres.iter().filter_map(|c| lire_known_hosts(c).ok()))
+        .chain(
+            autres
+                .iter()
+                .filter_map(|c| lire_known_hosts_declare(c).ok()),
+        )
         .collect::<Vec<_>>()
         .iter()
         .flat_map(|contenu| crate::known_hosts::types_enregistres(contenu, &hote, port))
@@ -448,23 +463,44 @@ struct Essais {
     methodes: Vec<&'static str>,
     /// Le serveur a coupé : plus rien ne se présente sur cette connexion.
     coupe: bool,
+    /// Un mot de passe attend son tour : les clés lui laissent de quoi passer.
+    reserve: bool,
+    /// Des clés n'ont pas été présentées, pour lui laisser ce tour.
+    ecartees: bool,
 }
+
+/// Le mot de passe est refusé, mais des clés ne se sont pas présentées pour lui
+/// laisser son tour : une connexion sans lui peut encore aboutir.
+#[derive(Debug)]
+struct RefusAvecDesClesDeReste(String);
+
+impl std::fmt::Display for RefusAvecDesClesDeReste {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RefusAvecDesClesDeReste {}
 
 impl Essais {
     /// Une clé de plus a-t-elle un sens ? Pas une déjà refusée, ni quand le
     /// serveur n'en prend plus (il attend le second facteur), ni aux dépens du
     /// mot de passe déjà connu, s'il l'accepte.
-    fn admet(&self, cle: &russh::keys::PublicKey, mot_de_passe: bool) -> bool {
-        let reserve = mot_de_passe
+    fn admet(&mut self, cle: &russh::keys::PublicKey) -> bool {
+        let utile = !self.coupe
+            && (self.methodes.is_empty() || self.methodes.contains(&"publickey"))
+            && !self.presentee(cle);
+        let reserve = self.reserve
             && self.presentees.len() >= CLES_AVANT_MOT_DE_PASSE
             && reclame_un_mot_de_passe(&self.methodes);
-        !self.coupe
-            && !reserve
-            && (self.methodes.is_empty() || self.methodes.contains(&"publickey"))
-            && !self
-                .presentees
-                .iter()
-                .any(|p| p.key_data() == cle.key_data())
+        self.ecartees |= utile && reserve;
+        utile && !reserve
+    }
+
+    fn presentee(&self, cle: &russh::keys::PublicKey) -> bool {
+        self.presentees
+            .iter()
+            .any(|p| p.key_data() == cle.key_data())
     }
 
     /// Range l'issue d'un essai ; vrai s'il a réussi. Un refus sans méthode, ou
@@ -1178,8 +1214,8 @@ impl AvashAuth {
         let mut dit = Ailleurs::Rien;
         for fichier in &self.autres_known_hosts {
             let nom = fichier.display();
-            let vu =
-                crate::known_hosts::examiner(&lire_known_hosts(fichier)?, hote, self.port, cle);
+            let lu = lire_known_hosts_declare(fichier)?;
+            let vu = crate::known_hosts::examiner(&lu, hote, self.port, cle);
             if let Some(l) = vu.revoquee {
                 return Err(format!(
                     "La clé présentée par {affiche} est révoquée (@revoked, ligne {l} de \
@@ -1522,6 +1558,36 @@ async fn attendre_port_alloue(forwards: &RemoteForwards, port: u32) -> Option<Ar
     }
 }
 
+/// Essaie chaque adresse de `host` à son tour, en partageant le délai : une IPv6
+/// qu'un pare-feu avale ne prend pas tout le temps de l'IPv4 qui la suit.
+async fn joindre_tcp(
+    host: &str,
+    port: u16,
+    delai: std::time::Duration,
+) -> std::io::Result<tokio::net::TcpStream> {
+    let adresses: Vec<_> = tokio::net::lookup_host((host, port)).await?.collect();
+    let tranche = delai / u32::try_from(adresses.len().max(1)).unwrap_or(1);
+    let mut echec = std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "could not resolve to any address",
+    );
+    for (i, a) in adresses.iter().enumerate() {
+        let essai = tokio::net::TcpStream::connect(a);
+        // La dernière garde ce qui reste : l'échéance de l'appelant la borne.
+        let issue = if i + 1 == adresses.len() {
+            Ok(essai.await)
+        } else {
+            tokio::time::timeout(tranche, essai).await
+        };
+        match issue {
+            Ok(Ok(s)) => return Ok(s),
+            Ok(Err(e)) => echec = e,
+            Err(_) => echec = std::io::ErrorKind::TimedOut.into(),
+        }
+    }
+    Err(echec)
+}
+
 /// Relaie un canal `forwarded-tcpip` accepté vers sa destination locale.
 async fn relayer_vers_le_poste(
     channel: russh::Channel<russh::client::Msg>,
@@ -1670,7 +1736,12 @@ fn ordonner_identites(
 /// écartée à tort. Une clé reprise de la cible par un rebond qui n'en déclare pas
 /// (`key_path` seul) passe en premier sans exclure les autres.
 fn identites_declarees(auth: &ClientAuth) -> (Vec<russh::keys::PublicKey>, bool) {
-    let usuelles = cles_usuelles(auth);
+    let mut usuelles = cles_usuelles(auth);
+    // Celles sur jeton passent par l'agent : à ne pas écarter de sa liste.
+    if let Some(ssh) = usuelles.first().and_then(|c| c.parent()) {
+        let jetons = ["id_ecdsa_sk", "id_ed25519_sk"].map(|nom| ssh.join(nom));
+        usuelles.extend(jetons.into_iter().filter(|c| cle_publique_de(c).is_some()));
+    }
     let declarees = if auth.regles.cles_declarees.is_empty() {
         &usuelles
     } else {
@@ -1727,7 +1798,7 @@ async fn presenter_cle(
     cle: russh::keys::PrivateKey,
     essais: &mut Essais,
 ) -> bool {
-    if !essais.admet(cle.public_key(), auth.password.is_some()) {
+    if !essais.admet(cle.public_key()) {
         return false;
     }
     essais.presentees.push(cle.public_key().clone());
@@ -1758,6 +1829,13 @@ fn cles_usuelles(auth: &ClientAuth) -> Vec<PathBuf> {
     })
 }
 
+fn sans_mot_de_passe(auth: &ClientAuth) -> ClientAuth {
+    ClientAuth {
+        password: None,
+        ..auth.clone()
+    }
+}
+
 /// Présente chaque identité de l'agent à la session, jusqu'à ce que l'une soit
 /// acceptée. L'agent signe le défi : la clé privée ne quitte jamais l'agent.
 async fn agent_authentifie<S>(
@@ -1781,7 +1859,7 @@ where
     });
     let (declarees, seules) = identites_declarees(auth);
     for key in ordonner_identites(cles, &declarees, seules) {
-        if !essais.admet(&key, auth.password.is_some()) {
+        if !essais.admet(&key) {
             continue;
         }
         essais.presentees.push(key.clone());
@@ -2175,26 +2253,42 @@ impl AvashSession {
         Self::connect_borne(host, port, auth, delai_connexion()).await
     }
 
-    /// [`connect`](Self::connect) sous un délai explicite : TCP, bannière,
-    /// échange de clés et authentification partagent une même échéance.
+    /// [`connect`](Self::connect) sous un délai explicite. Un mot de passe périmé
+    /// ne cache pas la bonne clé : refusé alors que des clés lui avaient laissé
+    /// leur tour, une seconde connexion les présente toutes, sans lui.
     async fn connect_borne(
         host: &str,
         port: u16,
         auth: &ClientAuth,
         delai: std::time::Duration,
     ) -> Result<Self> {
+        match Self::connect_une_fois(host, port, auth, delai).await {
+            Err(e) if e.is::<RefusAvecDesClesDeReste>() => {
+                let sans = sans_mot_de_passe(auth);
+                let seconde = Self::connect_une_fois(host, port, &sans, delai);
+                seconde.await.map_err(|_| e)
+            }
+            issue => issue,
+        }
+    }
+
+    /// Une connexion : TCP, bannière, échange de clés et authentification
+    /// partagent une même échéance.
+    async fn connect_une_fois(
+        host: &str,
+        port: u16,
+        auth: &ClientAuth,
+        delai: std::time::Duration,
+    ) -> Result<Self> {
         let echeance = tokio::time::Instant::now() + delai;
-        let socket =
-            match tokio::time::timeout_at(echeance, tokio::net::TcpStream::connect((host, port)))
-                .await
-            {
-                Ok(Ok(s)) => s,
-                Ok(Err(e)) => {
-                    return Err(anyhow::Error::new(e))
-                        .with_context(|| format!("Connexion SSH à {host}:{port}"))
-                }
-                Err(_) => return Err(anyhow!(message_delai(host, port, delai, Etape::Tcp))),
-            };
+        let socket = match tokio::time::timeout_at(echeance, joindre_tcp(host, port, delai)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                return Err(anyhow::Error::new(e))
+                    .with_context(|| format!("Connexion SSH à {host}:{port}"))
+            }
+            Err(_) => return Err(anyhow!(message_delai(host, port, delai, Etape::Tcp))),
+        };
         // Le TCP est ouvert ici (pour le borner) et non par
         // `russh::client::connect` : pas d'algorithme de Nagle sur une session
         // interactive (voir `config`).
@@ -2312,9 +2406,27 @@ impl AvashSession {
         Ok(target)
     }
 
+    /// [`connect_borne`](Self::connect_borne) à travers le canal de CE rebond.
+    async fn connect_hop(
+        &self,
+        host: &str,
+        port: u16,
+        auth: &ClientAuth,
+        delai: std::time::Duration,
+    ) -> Result<Self> {
+        match self.connect_hop_une_fois(host, port, auth, delai).await {
+            Err(e) if e.is::<RefusAvecDesClesDeReste>() => {
+                let sans = sans_mot_de_passe(auth);
+                let seconde = self.connect_hop_une_fois(host, port, &sans, delai);
+                seconde.await.map_err(|_| e)
+            }
+            issue => issue,
+        }
+    }
+
     /// Ouvre une session SSH sur `host:port` à travers le canal de CE rebond,
     /// sous le délai du maillon.
-    async fn connect_hop(
+    async fn connect_hop_une_fois(
         &self,
         host: &str,
         port: u16,
@@ -2357,7 +2469,7 @@ impl AvashSession {
         session: &mut russh::client::Handle<AvashAuth>,
         auth: &ClientAuth,
         essais: &mut Essais,
-        raisons: &mut Vec<String>,
+        raisons: &mut Vec<(PathBuf, String)>,
     ) -> Result<Option<MethodeAuth>> {
         if auth.regles.sans_cle {
             return Ok(None);
@@ -2372,7 +2484,7 @@ impl AvashSession {
                 // La clé n'est pas utilisable ici : on passe à la suivante,
                 // comme OpenSSH le fait pour une identité qu'il ne peut pas
                 // charger (« no such identity »).
-                Err(raison) => raisons.push(raison),
+                Err(raison) => raisons.push((chemin.to_owned(), raison)),
             }
         }
         // Agent SSH : comme OpenSSH, on tente les clés chargées dans l'agent
@@ -2382,16 +2494,90 @@ impl AvashSession {
         if Self::authenticate_agent(session, auth, essais).await? {
             return Ok(Some(MethodeAuth::Agent));
         }
-        // Après l'agent, qui a présenté les siennes d'abord : une clé usuelle
-        // chiffrée y est souvent chargée.
+        // Un mot de passe connu passe avant les clés usuelles, que personne n'a
+        // déclarées : trois refus suffisent à un serveur durci pour couper. Encore
+        // faut-il que le serveur en prenne un ; `none`, que `ssh` envoie toujours
+        // et que sshd ne compte pas en premier, le dit.
+        if essais.reserve && essais.methodes.is_empty() && !cles_usuelles(auth).is_empty() {
+            let issue = session.authenticate_none(&auth.user).await;
+            if let (Err(e), true) = (&issue, essais.presentees.is_empty()) {
+                return Err(anyhow!("{e}"));
+            }
+            if essais.noter(issue) {
+                return Ok(Some(MethodeAuth::Aucune));
+            }
+        }
+        if essais.reserve && reclame_un_mot_de_passe(&essais.methodes) {
+            return Ok(None);
+        }
+        Ok(Self::authenticate_cles_usuelles(session, auth, essais, raisons).await)
+    }
+
+    /// Après l'agent, qui a présenté les siennes d'abord : une clé usuelle
+    /// chiffrée y est souvent chargée.
+    async fn authenticate_cles_usuelles(
+        session: &mut russh::client::Handle<AvashAuth>,
+        auth: &ClientAuth,
+        essais: &mut Essais,
+        raisons: &mut Vec<(PathBuf, String)>,
+    ) -> Option<MethodeAuth> {
         for chemin in cles_usuelles(auth) {
             match charger_cle(&chemin) {
                 Ok(cle) => {
                     if presenter_cle(session, auth, cle, essais).await {
-                        return Ok(Some(MethodeAuth::Cle));
+                        return Some(MethodeAuth::Cle);
                     }
                 }
-                Err(raison) => raisons.push(raison),
+                Err(raison) => raisons.push((chemin, raison)),
+            }
+        }
+        None
+    }
+
+    /// Envoie le mot de passe, par `password` puis par `keyboard-interactive`.
+    /// Rend la méthode qui a abouti ; `refuse` dit si le serveur l'a refusé.
+    async fn authenticate_mot_de_passe(
+        session: &mut russh::client::Handle<AvashAuth>,
+        auth: &ClientAuth,
+        password: &str,
+        essais: &mut Essais,
+        refuse: &mut bool,
+    ) -> Result<Option<MethodeAuth>> {
+        // Un serveur qui ne prend que l'invite PAM compte `password` comme un
+        // refus de plus : on ne lui envoie pas ce qu'il dit ne pas accepter.
+        let pam_seul = !essais.methodes.is_empty()
+            && !essais.methodes.contains(&"password")
+            && essais.methodes.contains(&"keyboard-interactive");
+        if !pam_seul {
+            let issue = session.authenticate_password(&auth.user, password).await;
+            if let (Err(e), true) = (&issue, essais.presentees.is_empty()) {
+                return Err(anyhow!("{e}"));
+            }
+            if essais.noter(issue) {
+                return Ok(Some(MethodeAuth::MotDePasse));
+            }
+            *refuse = true;
+        }
+        // `password` refusé ne veut pas dire « mauvais mot de passe » : un
+        // hôte dont PAM mène l'authentification désactive souvent
+        // `PasswordAuthentication` et fait conduire la conversation par PAM,
+        // en `keyboard-interactive`. OpenSSH bascule de même.
+        if !essais.coupe {
+            match Self::authenticate_clavier(session, &auth.user, password).await {
+                Ok(IssueClavier::Reussie) => return Ok(Some(MethodeAuth::ClavierInteractif)),
+                // La dernière réponse du serveur fait foi pour ce qu'il
+                // accepte encore.
+                Ok(IssueClavier::Refusee(apres)) => {
+                    *refuse = true;
+                    if !apres.is_empty() {
+                        essais.methodes = apres;
+                    }
+                }
+                // Coupé sur un refus de trop : c'est un refus.
+                Err(e) if (*refuse || pam_seul) && e.is::<russh::Error>() => {
+                    (*refuse, essais.coupe) = (true, true);
+                }
+                Err(e) => return Err(e),
             }
         }
         Ok(None)
@@ -2404,8 +2590,11 @@ impl AvashSession {
         // Raison pour laquelle une clé n'a pas servi (chiffrée par phrase de
         // passe, format non géré, droits) : gardée pour l'erreur finale, pas
         // fatale en soi. L'agent et le mot de passe restent à essayer.
-        let mut raisons: Vec<String> = Vec::new();
-        let mut essais = Essais::default();
+        let mut raisons: Vec<(PathBuf, String)> = Vec::new();
+        let mut essais = Essais {
+            reserve: auth.password.is_some(),
+            ..Essais::default()
+        };
         if let Some(methode) =
             Self::authenticate_cles(session, auth, &mut essais, &mut raisons).await?
         {
@@ -2414,51 +2603,33 @@ impl AvashSession {
         // Le mot de passe, refusé ou resté sans réponse d'un serveur qui coupe.
         let mut refuse = false;
         if let Some(password) = auth.password.as_ref().filter(|_| !essais.coupe) {
-            // Un serveur qui ne prend que l'invite PAM compte `password` comme un
-            // refus de plus : on ne lui envoie pas ce qu'il dit ne pas accepter.
-            let pam_seul = !essais.methodes.is_empty()
-                && !essais.methodes.contains(&"password")
-                && essais.methodes.contains(&"keyboard-interactive");
-            if !pam_seul {
-                let issue = session
-                    .authenticate_password(&auth.user, password.as_str())
-                    .await;
-                if let (Err(e), true) = (&issue, essais.presentees.is_empty()) {
-                    return Err(anyhow!("{e}"));
-                }
-                if essais.noter(issue) {
-                    return Ok(MethodeAuth::MotDePasse);
-                }
-                refuse = true;
+            let issue =
+                Self::authenticate_mot_de_passe(session, auth, password, &mut essais, &mut refuse);
+            if let Some(methode) = issue.await? {
+                return Ok(methode);
             }
-            // `password` refusé ne veut pas dire « mauvais mot de passe » : un
-            // hôte dont PAM mène l'authentification désactive souvent
-            // `PasswordAuthentication` et fait conduire la conversation par PAM,
-            // en `keyboard-interactive`. OpenSSH bascule de même.
-            if !essais.coupe {
-                match Self::authenticate_clavier(session, &auth.user, password.as_str()).await {
-                    Ok(IssueClavier::Reussie) => return Ok(MethodeAuth::ClavierInteractif),
-                    // La dernière réponse du serveur fait foi pour ce qu'il
-                    // accepte encore.
-                    Ok(IssueClavier::Refusee(apres)) => {
-                        refuse = true;
-                        if !apres.is_empty() {
-                            essais.methodes = apres;
-                        }
-                    }
-                    // Coupé sur un refus de trop : c'est un refus.
-                    Err(e) if refuse && e.is::<russh::Error>() => essais.coupe = true,
-                    Err(e) => return Err(e),
+            // Refusé : les clés usuelles, mises derrière lui, ont leur tour.
+            essais.reserve = false;
+            if !auth.regles.sans_cle {
+                if let Some(methode) =
+                    Self::authenticate_cles_usuelles(session, auth, &mut essais, &mut raisons).await
+                {
+                    return Ok(methode);
                 }
+                // Coupé avant la dernière : une autre connexion les présentera.
+                essais.ecartees |= essais.coupe && !cles_usuelles(auth).is_empty();
             }
         }
         // Marqueur reconnu par l'interface : elle demande alors le mot de
         // passe et retente, plutôt que d'afficher un échec sans recours.
         // La raison de l'échec de la clé n'apparaît qu'ici, en fin de course,
         // pour ne pas masquer un succès par l'agent ou le mot de passe.
+        // Une clé que l'agent a présentée n'a pas manqué : rien à en dire.
+        raisons.retain(|(c, _)| cle_publique_de(c).is_none_or(|k| !essais.presentee(&k)));
         let detail_cle = if raisons.is_empty() {
             String::new()
         } else {
+            let raisons: Vec<_> = raisons.into_iter().map(|(_, r)| r).collect();
             format!(" ({})", raisons.join(" ; "))
         };
         if auth.password.is_none() {
@@ -2504,11 +2675,18 @@ impl AvashSession {
             ));
         }
         let restantes = &essais.methodes;
+        let echec = |message: String| {
+            if essais.ecartees {
+                anyhow::Error::new(RefusAvecDesClesDeReste(message))
+            } else {
+                anyhow!(message)
+            }
+        };
         if restantes.is_empty() {
-            return Err(anyhow!(
+            return Err(echec(format!(
                 "Authentification échouée pour {}.{detail_cle}",
                 auth.user
-            ));
+            )));
         }
         // Le mot de passe a été refusé et le serveur en prend encore un : une
         // nouvelle saisie a un sens. Sinon (clé seule désormais), redemander
@@ -2518,11 +2696,11 @@ impl AvashSession {
         } else {
             String::new()
         };
-        Err(anyhow!(
+        Err(echec(format!(
             "{marqueur}Authentification échouée pour {}. Le serveur propose encore : {}.{detail_cle}",
             auth.user,
             restantes.join(", ")
-        ))
+        )))
     }
 
     /// Le message d'échec qui nomme l'invite à laquelle Avash ne sait pas
@@ -2958,6 +3136,11 @@ impl AvashSession {
                 }
                 () = attendre_echeance(sortie.fin_purge) => break,
             }
+        }
+        // Fermer le canal n'arrête pas une commande lancée sans terminal : `scp`
+        // copierait jusqu'au bout. OpenSSH relaie le signal depuis la 7.9.
+        if annule {
+            let _ = channel.signal(russh::Sig::TERM).await;
         }
         // On ferme le canal sur TOUTE sortie de la boucle : sans cela, au
         // plafond, le client continuerait de réalimenter la fenêtre (voir
@@ -5088,7 +5271,12 @@ mod serveur_a_scenarios {
                     && attendue
                         .as_ref()
                         .is_some_and(|a| a.key_data() == cle.public_key.key_data()));
-            Ok(if bonne { Auth::Accept } else { Auth::reject() })
+            Ok(match user {
+                _ if bonne => Auth::Accept,
+                // `PasswordAuthentication no` : le mot de passe passe par PAM.
+                "pam-seul" => refus_vers(&[MethodKind::PublicKey, MethodKind::KeyboardInteractive]),
+                _ => Auth::reject(),
+            })
         }
 
         /// Le mot de passe simple est toujours refusé : c'est ce qui mène à la
@@ -5247,6 +5435,11 @@ mod serveur_a_scenarios {
     /// Démarre le serveur sur un port libre de 127.0.0.1, avec une clé d'hôte
     /// tirée pour lui.
     pub(super) async fn lancer() -> ServeurAScenarios {
+        lancer_durci(REFUS_MAX).await
+    }
+
+    /// [`lancer`], avec un `MaxAuthTries` choisi.
+    pub(super) async fn lancer_durci(refus_max: usize) -> ServeurAScenarios {
         let cle =
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
                 .unwrap();
@@ -5256,7 +5449,7 @@ mod serveur_a_scenarios {
             // enchaînent plusieurs.
             auth_rejection_time: Duration::ZERO,
             auth_rejection_time_initial: Some(Duration::ZERO),
-            max_auth_attempts: REFUS_MAX,
+            max_auth_attempts: refus_max,
             ..Default::default()
         });
         let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -5512,9 +5705,9 @@ mod tests_redirection_distante {
 #[cfg(unix)]
 mod tests_agent_du_poste {
     use super::serveur_a_scenarios::{
-        lancer, COMPTE_A_CLE, COMPTE_A_UNE_CLE, DEUX_CANAUX_D_AGENT, REFUS_MAX,
+        lancer, lancer_durci, COMPTE_A_CLE, COMPTE_A_UNE_CLE, DEUX_CANAUX_D_AGENT, REFUS_MAX,
     };
-    use super::{AvashSession, ClientAuth, MethodeAuth, PASSWORD_REQUIRED};
+    use super::{AvashSession, ClientAuth, MethodeAuth, PASSWORD_REFUSED, PASSWORD_REQUIRED};
     use std::path::Path;
     use std::time::Duration;
     use tokio::io::AsyncReadExt as _;
@@ -5792,6 +5985,83 @@ mod tests_agent_du_poste {
                 "{dans_l_agent} clés : {e:#}"
             );
         }
+    }
+
+    /// `MaxAuthTries 3` : trois clés usuelles, que personne n'a déclarées, ne
+    /// prennent pas la place du mot de passe connu ; refusé, elles ont leur tour.
+    #[tokio::test]
+    async fn les_cles_usuelles_passent_apres_un_mot_de_passe_connu() {
+        use super::serveur_a_scenarios::REPONSE_ATTENDUE;
+        let garde = crate::testutil::temp_home();
+        garde.poser("SSH_AUTH_SOCK", None);
+        let mut derniere = None;
+        for nom in ["id_rsa", "id_ecdsa", "id_ed25519"] {
+            derniere = Some(poser_cle(&garde.dir().join(".ssh").join(nom)));
+        }
+        let serveur = lancer_durci(3).await;
+        let mut auth = par_l_agent_seul("banniere");
+        auth.regles = crate::regles_dans("", "db");
+        auth.password = Some(zeroize::Zeroizing::new(REPONSE_ATTENDUE.into()));
+        AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("le mot de passe a son tour");
+        assert!(serveur.observe.cles.lock().unwrap().is_empty());
+
+        // Périmé, il ne cache pas la bonne clé, même au bout de la liste.
+        let serveur = lancer_durci(4).await;
+        *serveur.observe.cle_acceptee.lock().unwrap() = derniere;
+        auth.user = COMPTE_A_UNE_CLE.into();
+        auth.password = Some(zeroize::Zeroizing::new("perime".into()));
+        AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("la clé ouvre, malgré un mot de passe périmé");
+    }
+
+    /// Un mot de passe périmé, refusé, ne cache pas la cinquième clé déclarée : une
+    /// seconde connexion les présente toutes. Aucune bonne, l'erreur est la
+    /// première, qui redemande le mot de passe.
+    #[tokio::test]
+    async fn un_mot_de_passe_perime_ne_cache_pas_une_cle() {
+        let garde = crate::testutil::temp_home();
+        garde.poser("SSH_AUTH_SOCK", None);
+        let mut auth = par_l_agent_seul(COMPTE_A_UNE_CLE);
+        let mut derniere = None;
+        for n in 0..5 {
+            let chemin = garde.dir().join(format!("cle_{n}"));
+            derniere = Some(poser_cle(&chemin));
+            auth.regles.cles_declarees.push(chemin);
+        }
+        auth.key_path = auth.regles.cles_declarees.first().cloned();
+        auth.password = Some(zeroize::Zeroizing::new("perime".into()));
+        let serveur = lancer().await;
+        let e = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
+        let e = format!("{:#}", e.err().expect("aucune n'est bonne"));
+        assert!(e.starts_with(PASSWORD_REFUSED), "{e}");
+        *serveur.observe.cle_acceptee.lock().unwrap() = derniere;
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .expect("la cinquième clé");
+        assert_eq!(session.securite().authentification, Some(MethodeAuth::Cle));
+    }
+
+    /// Un serveur qui ne prend que l'invite PAM et coupe sur ce refus redemande
+    /// le mot de passe, comme les autres.
+    #[tokio::test]
+    async fn un_refus_par_pam_qui_coupe_redemande_le_mot_de_passe() {
+        let garde = crate::testutil::temp_home();
+        garde.poser("SSH_AUTH_SOCK", None);
+        let serveur = lancer_durci(4).await;
+        let mut auth = par_l_agent_seul("pam-seul");
+        for n in 0..3 {
+            let chemin = garde.dir().join(format!("cle_{n}"));
+            poser_cle(&chemin);
+            auth.regles.cles_declarees.push(chemin);
+        }
+        auth.key_path = auth.regles.cles_declarees.first().cloned();
+        auth.password = Some(zeroize::Zeroizing::new("mauvais".into()));
+        let e = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
+        let e = format!("{:#}", e.err().expect("mauvais mot de passe"));
+        assert!(e.starts_with(PASSWORD_REFUSED), "{e}");
     }
 
     /// Le mot de passe saisi a son tour, même devant un agent bien garni.

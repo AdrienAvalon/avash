@@ -187,19 +187,21 @@ impl Target {
         let (addr, port, user) = cible_de(&host);
         // Mot de passe déjà mémorisé ? Le trousseau evite de le redemander.
         // Une absence n'est pas une erreur : l'interface fera la saisie.
-        let (password, panne) =
-            match avash::secrets::charger(&avash::secrets::account_id(&user, &addr, port)) {
-                Ok(p) => (p, None),
-                Err(e) => (None, Some(format!("{e:#}"))),
-            };
         let regles = avash::regles_dans(&conf, &host.alias);
+        let nom = regles.nom_de_cle.as_deref();
+        let (password, panne) = match charger_sous(&conf, nom, &user, &addr, port) {
+            Ok(p) => (p, None),
+            Err(e) => (None, Some(e)),
+        };
         let key_path = regles.cles_declarees.first().cloned();
         let mut jumps = avash::rebonds_dans(&conf, host.proxy_jump.as_deref(), key_path.as_ref())?;
         // Un rebond à mot de passe prend le sien, mémorisé en ouvrant une session
         // sur lui. Une panne du trousseau est déjà dite pour la cible.
         for r in &mut jumps {
-            let compte = avash::secrets::account_id(&r.auth.user, &r.addr, r.port);
-            r.auth.password = avash::secrets::charger(&compte).ok().flatten();
+            let nom = r.auth.regles.nom_de_cle.as_deref();
+            r.auth.password = charger_sous(&conf, nom, &r.auth.user, &r.addr, r.port)
+                .ok()
+                .flatten();
         }
         let t = Self {
             port,
@@ -220,8 +222,7 @@ impl Target {
     /// déverrouillage du portefeuille pour rien.
     pub(crate) fn identifiant(conf: &str, alias: &str) -> Option<String> {
         let host = avash::resoudre_hote_dans(conf, alias)?;
-        let (addr, port, user) = cible_de(&host);
-        Some(avash::secrets::account_id(&user, &addr, port))
+        Some(compte_de(conf, &host))
     }
 
     /// Connexion saisie à la main, sans passer par `~/.ssh/config`.
@@ -288,6 +289,63 @@ impl Target {
     }
 }
 
+/// L'identifiant de trousseau d'un hôte résolu. Un `HostKeyAlias` y entre : c'est
+/// le moyen usuel de distinguer deux machines de même adresse privée derrière
+/// deux bastions, et le mot de passe de l'une ne doit pas partir à l'autre.
+pub(crate) fn compte_de(conf: &str, host: &SshHost) -> String {
+    let (addr, port, user) = cible_de(host);
+    let regles = avash::regles_dans(conf, &host.alias);
+    compte_sous(regles.nom_de_cle.as_deref(), &user, &addr, port)
+}
+
+/// Le mot de passe d'une machine. Celui qu'une version précédente rangeait sans
+/// le `HostKeyAlias` sert encore, si aucun autre hôte n'a la même adresse.
+fn charger_sous(
+    conf: &str,
+    nom_de_cle: Option<&str>,
+    user: &str,
+    addr: &str,
+    port: u16,
+) -> Result<Option<zeroize::Zeroizing<String>>, String> {
+    let lire = |compte: String| avash::secrets::charger(&compte).map_err(|e| format!("{e:#}"));
+    let lu = lire(compte_sous(nom_de_cle, user, addr, port))?;
+    if lu.is_some() || nom_de_cle.is_none() {
+        return Ok(lu);
+    }
+    ancien_compte(conf, user, addr, port).map_or(Ok(None), lire)
+}
+
+/// Le compte d'avant le `HostKeyAlias`, quand un hôte au plus répond à cette
+/// adresse, ce port et ce compte : partagé, on ne sait pas à qui il est.
+pub(crate) fn ancien_compte(conf: &str, user: &str, addr: &str, port: u16) -> Option<String> {
+    let memes = avash::hotes_resolus(conf)
+        .iter()
+        .map(cible_de)
+        .filter(|(a, p, u)| (a.as_str(), *p, u.as_str()) == (addr, port, user))
+        .count();
+    (memes <= 1).then(|| avash::secrets::account_id(user, addr, port))
+}
+
+/// Les comptes du trousseau à oublier avec cet hôte : le sien, et celui d'avant
+/// le `HostKeyAlias`.
+pub(crate) fn comptes_a_oublier(conf: &str, alias: &str) -> Vec<String> {
+    let Some(host) = avash::resoudre_hote_dans(conf, alias) else {
+        return Vec::new();
+    };
+    let (addr, port, user) = cible_de(&host);
+    let mut comptes = vec![compte_de(conf, &host)];
+    comptes.extend(ancien_compte(conf, &user, &addr, port));
+    comptes.dedup();
+    comptes
+}
+
+fn compte_sous(nom_de_cle: Option<&str>, user: &str, addr: &str, port: u16) -> String {
+    match nom_de_cle {
+        Some(nom) => avash::secrets::account_id(user, &format!("{nom}/{addr}"), port),
+        None => avash::secrets::account_id(user, addr, port),
+    }
+}
+
 /// Adresse, port et utilisateur effectifs d'un hôte résolu : le nom d'hôte
 /// sinon l'alias, le port 22 par défaut, l'utilisateur courant faute de `User`.
 /// Une seule définition pour la connexion et pour l'identifiant du trousseau :
@@ -330,6 +388,10 @@ pub struct AvertissementsConfig {
     /// Un `Include` écrit sous un bloc `Host` déclare des hôtes, que `ssh`
     /// ignore et qu'Avash lit.
     pub include_sous_un_hote: bool,
+    /// Directives de la configuration qu'Avash n'applique pas.
+    pub directives_ignorees: Vec<&'static str>,
+    /// La configuration commune du poste impose un réglage qu'Avash ne lit pas.
+    pub configuration_commune: bool,
 }
 
 /// Les avertissements de `~/.ssh/config`. Une configuration illisible n'en
@@ -342,6 +404,8 @@ pub fn config_ssh_avertissements() -> AvertissementsConfig {
         |c| AvertissementsConfig {
             blocs_match: avash::contient_match(&c),
             include_sous_un_hote: avash::contient_include_sous_un_hote(&c),
+            directives_ignorees: avash::directives_ignorees(&c),
+            configuration_commune: avash::configuration_commune_imposee(),
         },
     )
 }

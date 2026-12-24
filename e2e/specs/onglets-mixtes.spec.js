@@ -71,14 +71,14 @@ describe("Onglets mixtes SSH + RDP", () => {
   // une renégociation inutile, que certains xrdp supportent mal (écran figé,
   // session fermée sur la mire de connexion).
   it("un onglet SSH actif ne fausse ni la taille demandée au retour, ni celle d'un bureau qu'on ouvre", async () => {
-    // Relève chaque [5] envoyé par la page, et la taille du canevas de tout
+    // Relève chaque [5] envoyé par la page (largeur, hauteur, échelle), et la taille du canevas de tout
     // bureau à l'instant où il entre dans la page (celle qu'il va négocier).
     await browser.execute(() => {
       const releve = (window.__tailles = { demandes: [], ouvertures: [] });
       const envoi = WebSocket.prototype.send;
       WebSocket.prototype.send = function (d) {
         const u = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : null;
-        if (u && u.length === 5 && u[0] === 5) releve.demandes.push([u[1] | (u[2] << 8), u[3] | (u[4] << 8)]);
+        if (u && u.length >= 5 && u[0] === 5) releve.demandes.push([u[1] | (u[2] << 8), u[3] | (u[4] << 8)]);
         return envoi.call(this, d);
       };
       new MutationObserver((mutations) => {

@@ -8,9 +8,11 @@ French).
 
 - **Nothing to migrate.** Avash reads `~/.ssh/config` and writes what you add
   in OpenSSH's own format: your hosts show up on first launch, and `ssh` on the
-  command line keeps seeing the same thing. Two exceptions, each flagged by a
+  command line keeps seeing the same thing. A few exceptions, each flagged by a
   note under the host list: `Match` blocks, whose directives Avash does not
-  apply, and an `Include` written under a `Host` block, which `ssh` applies
+  apply, `CertificateFile`, `AddressFamily` and a few others, the system-wide
+  configuration (`/etc/ssh/ssh_config`) when it changes the route, and an
+  `Include` written under a `Host` block, which `ssh` applies
   only to that block's host (put it at the top of the file). As long as it is
   there, Avash refuses to delete that host.
 - **Transparent.** At the top, the path runs from your computer to the server,
@@ -47,6 +49,10 @@ Outside a terminal, `Ctrl+K` and `Ctrl+B` are enough; inside one, they stay
 with the remote shell (tmux prefix, readline's kill to end of line).
 The bottom bar recalls the keys of the current screen; in a session, function
 keys go to the server, except `F11` on a remote desktop (full screen).
+
+A QEMU or libvirt console (VNC) receives the key, not the character: set the
+remote system to the same layout as your keyboard. To a VNC desktop from a Mac,
+Option is AltGr and left Cmd is Alt.
 
 - **Settings**: “Settings”, at the bottom of the sidebar, gathers every setting
   (language, look, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and

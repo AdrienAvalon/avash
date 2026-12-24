@@ -3,7 +3,7 @@
 // se classe, ce que la ligne affiche.
 import { describe, it, expect } from "vitest";
 import {
-  aLancer, appliquerProgression, boutonAnnulerVisible, conclure, detailTransfert, effacableAuClic,
+  aLancer, appliquerProgression, boutonAnnulerVisible, conclure, detailTransfert, effacableAuClic, incomplet,
   cleElements, messageCopie, nouveauTransfert, pourcentage, PARALLELE, PARALLELE_TOTAL, type Transfert,
 } from "./sftp-transferts";
 import { humanSize } from "./filters";
@@ -168,22 +168,20 @@ describe("file des transferts : ce que la ligne affiche", () => {
   it("le bouton « Annuler » et l'effacement au clic ne coexistent jamais", () => {
     const etats = ["attente", "en-cours", "fini", "erreur", "annule"] as const;
     for (const etat of etats) {
-      for (const direct of [false, true]) {
-        expect(boutonAnnulerVisible(etat, "copie", direct) && effacableAuClic(etat)).toBe(false);
-      }
+      expect(boutonAnnulerVisible(etat) && effacableAuClic(etat)).toBe(false);
     }
   });
 });
 
 describe("copie d'hôte à hôte : message de fin", () => {
   it("une copie sans écart dit seulement où elle est allée", () => {
-    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [] }, false, "srv")).toBe(tTexte("sftp-copie-faite", { cible: "srv" }));
-    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [] }, true, "srv")).toBe(tTexte("sftp-copie-directe-faite"));
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [], refuses: [] }, false, "srv")).toBe(tTexte("sftp-copie-faite", { cible: "srv" }));
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [], refuses: [] }, true, "srv")).toBe(tTexte("sftp-copie-directe-faite"));
   });
 
   it("une copie de dossier qui a écarté des entrées les compte et nomme les cinq premières", () => {
     const ecartes = ["a\\b", "c\\d", "e.avash-part", "f\\g", "h\\i", "j\\k", "l\\m"];
-    const m = messageCopie({ cible: "/tmp/d", ecartes, liens: ["courant"] }, false, "srv");
+    const m = messageCopie({ cible: "/tmp/d", ecartes, liens: ["courant"], refuses: [] }, false, "srv");
     expect(m).toContain(tTexte("sftp-copie-lien", { n: 1, noms: "courant" }));
     expect(m.startsWith(tTexte("sftp-copie-faite", { cible: "srv" }))).toBe(true);
     expect(m).toContain(tTexte("sftp-copie-ecartes", { n: 7, noms: "a\\b, c\\d, e.avash-part, f\\g, h\\i, …" }));
@@ -195,5 +193,16 @@ describe("nombre d'éléments d'un dossier : accord", () => {
   it("le français met 0 et 1 au singulier, l'anglais seulement 1", () => {
     expect([0, 1, 2, 12].map((n) => cleElements(n, "fr"))).toEqual(["sftp-element", "sftp-element", "sftp-elements", "sftp-elements"]);
     expect([0, 1, 2].map((n) => cleElements(n, "en"))).toEqual(["sftp-elements", "sftp-element", "sftp-elements"]);
+  });
+});
+
+describe("un dossier arrivé avec des éléments en moins", () => {
+  it("le dit sur sa ligne, au lieu de « terminé »", () => {
+    const x = nouveauTransfert(1, "download", "conf", null, () => Promise.resolve(""));
+    conclure(x, { ok: true, message: "/home/a/conf (12 octets)" });
+    expect(incomplet(x)).toBe(false);
+    conclure(x, { ok: true, message: "/home/a/conf (12 octets) ; 3 lien(s) ou fichier(s) spécial(aux) non copié(s) : a" });
+    expect(incomplet(x)).toBe(true);
+    expect(detailTransfert(x)).toContain("3 lien(s)");
   });
 });

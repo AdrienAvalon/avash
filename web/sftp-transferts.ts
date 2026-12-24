@@ -29,9 +29,8 @@ export type Transfert<S = unknown> = {
   dernierFait: number;
   /** Session d'origine, pour rafraîchir sa liste à la fin. */
   session: S;
-  /** Copie directe (scp menée par l'hôte source) : le cœur n'inscrit aucun
-   *  drapeau et n'émet aucune progression pour elle : la ligne ne doit offrir
-   *  ni « Annuler » ni « 0 o ». */
+  /** Copie directe (scp menée par l'hôte source) : le cœur n'émet aucune
+   *  progression pour elle, la ligne ne doit pas dire « 0 o ». */
   direct: boolean;
 };
 
@@ -126,6 +125,12 @@ export function pourcentage(x: Pick<Transfert, "etat" | "fait" | "total">): numb
   return x.total ? Math.round((x.fait / x.total) * 100) : 0;
 }
 
+/** Un dossier arrivé avec des éléments en moins : le cœur les compte après un
+ *  « ; » (« … ; 3 lien(s)… »). Un nom transcrit pour Windows, lui, est arrivé. La ligne reste alors jusqu'au clic. */
+export function incomplet(x: Pick<Transfert, "etat" | "message" | "nombre">): boolean {
+  return x.etat === "fini" && / ; \d+ (?!nom\(s\) transcrit)/.test(x.message);
+}
+
 /** Le texte de détail d'une ligne, dans la langue courante. */
 export function detailTransfert(x: Transfert): string {
   if (x.etat === "en-cours" && x.direct && x.kind === "copie") {
@@ -141,8 +146,9 @@ export function detailTransfert(x: Transfert): string {
       : `${humanSize(x.fait, l)}${x.total ? ` / ${humanSize(x.total, l)}` : ""}${vit}`;
   }
   if (x.etat === "attente") return "…";
-  if (x.etat === "fini") return t("sftp-transfert-fini");
-  if (x.etat === "annule") return t("sftp-transfert-annule");
+  if (x.etat === "fini") return incomplet(x) ? `${t("sftp-transfert-incomplet")} · ${x.message}` : t("sftp-transfert-fini");
+  // Une copie d'hôte à hôte annulée ne laisse rien à reprendre.
+  if (x.etat === "annule") return t(x.kind === "copie" ? "sftp-copie-annulee" : "sftp-transfert-annule");
   return x.message;
 }
 
@@ -169,7 +175,7 @@ export function cleElements(n: number, l: Langue = langue()): "sftp-element" | "
 
 /** Ce que le cœur rend d'une copie d'hôte à hôte : le chemin créé chez la
  *  cible et les entrées d'un dossier qu'il n'a pas copiées. */
-export type CopieFaite = { cible: string; ecartes: string[]; liens: string[] };
+export type CopieFaite = { cible: string; ecartes: string[]; liens: string[]; refuses: string[] };
 
 /** Noms montrés au plus dans un message, les suivants résumés par « … ». */
 const NOMS_MONTRES = 5;
@@ -183,25 +189,18 @@ export function messageCopie(r: CopieFaite, direct: boolean, libelleCible: strin
     n: noms.length,
     noms: noms.slice(0, NOMS_MONTRES).join(", ") + (noms.length > NOMS_MONTRES ? ", …" : ""),
   })}`;
-  return base + suite(r.ecartes, "sftp-copie-ecarte", "sftp-copie-ecartes") + suite(r.liens, "sftp-copie-lien", "sftp-copie-liens");
+  return base + suite(r.ecartes, "sftp-copie-ecarte", "sftp-copie-ecartes") + suite(r.liens, "sftp-copie-lien", "sftp-copie-liens")
+    + suite(r.refuses, "sftp-copie-refus", "sftp-copie-refuses");
 }
 
-/** Le bouton « Annuler » n'a de sens que si l'annulation peut aboutir.
- *
- *  Une copie directe *en
- *  cours* est menée par scp chez l'hôte source : le cœur ne lève aucun drapeau,
- *  sftp_annuler rend false et rien ne s'arrête ; proposer le bouton mentait.
- *  Tant qu'elle *attend* son tour, en revanche, l'annulation est purement
- *  locale (le scp n'a pas démarré) et le bouton reste légitime. */
-export function boutonAnnulerVisible(etat: EtatTransfert, kind: SorteTransfert, direct: boolean): boolean {
-  if (etat === "attente") return true;
-  if (etat === "en-cours") return !(direct && kind === "copie");
-  return false;
+/** Le bouton « Annuler », tant qu'il reste quelque chose à arrêter. Une copie
+ *  directe s'arrête aussi : le cœur coupe le scp de l'hôte source. */
+export function boutonAnnulerVisible(etat: EtatTransfert): boolean {
+  return etat === "attente" || etat === "en-cours";
 }
 
 /** Une ligne terminée (réussie, en erreur ou annulée) s'efface d'un clic ; une
- *  ligne vivante non : une copie directe en cours n'a ni bouton ni effacement,
- *  le scp tourne toujours chez la source. */
+ *  ligne vivante non. */
 export function effacableAuClic(etat: EtatTransfert): boolean {
   return etat === "fini" || etat === "erreur" || etat === "annule";
 }

@@ -13,9 +13,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   Windows et macOS, une couche invisible du terminal prenait les clics et le
   clavier à sa place. Les bandeaux d'un bureau distant ne passent plus devant
   lui non plus.
-- **Toutes les clés déclarées d'un hôte s'essaient**, pas seulement la première.
+- **Toutes les clés déclarées d'un hôte s'essaient**, pas seulement la première,
+  même derrière un mot de passe mémorisé qui n'est plus le bon.
 - **Sans clé déclarée, Avash essaie `id_rsa`, `id_ecdsa` et `id_ed25519` de
-  `~/.ssh`**, comme `ssh`, avant de demander un mot de passe.
+  `~/.ssh`**, comme `ssh`, avant de demander un mot de passe. Un mot de passe
+  mémorisé passe devant elles.
+- `IdentitiesOnly yes` sans `IdentityFile` s'en tient à ces clés, comme `ssh`.
 - Un agent SSH chargé de nombreuses clés n'empêche plus de se connecter par mot
   de passe.
 - La fenêtre s'ouvre dans la place libre d'un petit écran, sans cacher la barre
@@ -31,20 +34,31 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   là-bas ; Ctrl+K y va, la palette passe à Ctrl+Maj+K.
 - F11 sort toujours du plein écran, et les bords de l'écran y répondent.
 - **VNC : coller dans le bureau n'écrase plus ce que vous venez d'y copier.**
-- **Le clavier d'une console QEMU ou libvirt suit le vôtre** : un « a » AZERTY n'y
-  tape plus « q », et les touches mortes passent.
+- **Une console QEMU ou libvirt reçoit la touche, pas le caractère** : réglée sur la
+  même disposition que votre clavier, elle ne tape plus « q » pour « a », et les
+  touches mortes passent. Un système resté en QWERTY tape en QWERTY.
 - Le texte copié entre un poste Linux ou macOS et un bureau Windows garde ses
   fins de ligne, dans les deux sens.
 - Un bureau RDP passé sur un écran agrandi garde la taille de son texte.
 - Un identifiant `alicia@example.com` part entier au serveur RDP, même quand son
-  suffixe n'est pas le nom du domaine.
+  suffixe n'est pas le nom du domaine, et `AzureAD\alicia@example.com` se connecte.
 - Sous macOS, dans un bureau distant : Verr. Maj, le pavé numérique, Option et
-  les raccourcis avec Cmd font ce qu'ils disent.
+  les raccourcis avec Cmd font ce qu'ils disent. En VNC, Option vaut AltGr et Cmd
+  gauche vaut Alt.
 - Copier un fichier au clavier dans un bureau n'est plus annulé par le clic
   suivant ; les touches propres aux claviers brésiliens et japonais y passent.
 - VNC : macOS et RealVNC se joignent en RFB 3.8.
 - **`HostName` suit `ssh`** : posé par un bloc à motif, avec `%h`. Avash joignait
   sinon le nom de l'hôte, peut-être une autre machine.
+- **Quitter Avash demande quand des sessions sont ouvertes**, avec le même
+  réglage que la fermeture d'un onglet. Si la fenêtre ne répond plus, la fermer une
+  seconde fois la ferme.
+- Une mise à jour sous Windows propose au retour les onglets qu'elle a fermés.
+- Un snippet à plusieurs lignes inséré « sans exécuter » prévient quand le serveur
+  les exécuterait quand même.
+- Changer le compte d'un bureau n'oublie plus le mot de passe d'un autre bureau
+  du même compte ; supprimer un dossier oublie aussi les traces de ses hôtes.
+- Sur une fenêtre basse, la colonne de gauche défile sans couvrir ses boutons.
 - `IdentityAgent`, `PubkeyAuthentication no`, les jetons d'`IdentityFile` (`%h`,
   `%r`, `${VARIABLE}`…), `Port "2222"` et un même `Include` sous plusieurs hôtes
   se lisent comme `ssh`.
@@ -53,9 +67,43 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   nomme.
 - **Copier un dossier vers un autre hôte garde les droits, le propriétaire et les
   liens** des fichiers qu'il remplace.
-- Un transfert de dossier nomme les liens symboliques qu'il ne prend pas.
-- Un fichier envoyé garde ses droits : une clé en 0600 n'arrive plus lisible par
-  tous.
+- **L'envoi d'un nouveau fichier, coupé, ne laisse plus un fichier tronqué** sous
+  son nom : il s'écrit en `….avash-part`, renommé une fois complet, et reprend là où
+  il s'était arrêté. Un fichier remplacé, ou petit dans un dossier, s'écrit toujours
+  sur place.
+- Un fichier transféré garde ses droits, dans les deux sens : une clé en 0600
+  n'arrive plus lisible par tous, un script reste exécutable.
+- Un élément refusé n'arrête plus tout un dossier. La ligne dit « incomplet » et
+  nomme ce qui manque, liens symboliques compris, jusqu'à ce que vous l'effaciez.
+- Une copie d'hôte à hôte coupée se relance, une copie directe s'annule, et un
+  dossier déjà là y fusionne au lieu de se ranger dedans.
+- Déposer ou copier un dossier déjà présent chez la cible demande avant de
+  remplacer.
+- « Annuler » une copie directe arrête aussi `scp` sur le serveur.
+- Deux envois vers le même nom ne se mêlent plus, et les noms très longs passent.
+- **Un fichier copié par un bureau RDP garde sa date**, dans les deux sens, et les
+  liens laissés de côté se disent.
+- Une adresse IPv6 filtrée par un pare-feu n'empêche plus d'essayer l'IPv4.
+- L'écran des hôtes nomme les directives SSH qu'Avash n'applique pas
+  (`CertificateFile`, `AddressFamily`…) et prévient quand la configuration commune
+  de l'ordinateur en impose d'autres.
+- Modifier un hôte garde le retrait de son bloc et, sous Windows, les droits de
+  `~/.ssh/config`.
+- Sous Windows, une mise à jour prévient avant de fermer une autre fenêtre
+  d'Avash.
+- La recherche du terminal ne couvre plus le panneau SFTP, et se ferme en
+  changeant d'onglet.
+- **Une boîte ou un avis qui s'ouvre pendant que vous êtes dans une autre fenêtre se
+  voit.** Il restait invisible jusqu'à votre retour, demande de mot de passe
+  comprise.
+- La fenêtre se réduit jusqu'à 640 × 380, et le tableau des hôtes y garde les noms
+  et les adresses. La barre du bas ne perd plus le début de son message.
+- Fermer un onglet depuis l'écran des hôtes y reste, en vue partagée aussi.
+- Tab ne passe plus par le panneau de fichiers quand il est caché.
+- Dans un bureau distant, Ctrl+Tab et Ctrl+chiffre vont au bureau quand Avash n'a
+  pas d'onglet à montrer.
+- macOS : les touches `<` et `@` d'un clavier européen ne s'échangent plus dans un
+  bureau RDP.
 
 ### Sécurité
 
@@ -63,6 +111,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   dans le terminal » ou la copie directe, sous fish et sous Windows.
 - Une clé révoquée, une autorité de certification ou une ligne illisible dans un
   fichier de `UserKnownHostsFile` refuse la connexion, comme dans `known_hosts`.
+- **Deux machines de même adresse derrière deux bastions ne partagent plus leur
+  mot de passe** quand un `HostKeyAlias` les distingue. Il se redemande alors une
+  fois ; un bastion dans ce cas s'ouvre d'abord directement.
+- Un fichier de `UserKnownHostsFile` présent mais impossible à lire refuse la
+  connexion, au lieu d'être ignoré.
+- **Le journal des commandes masque aussi** `$password = "…"`,
+  `ConvertTo-SecureString`, `set -gx` et `setx`, `IDENTIFIED BY '…'`, les
+  variables en `_KEY`, et les mots de passe de `plink`, `ldapsearch`, `sqlcmd`,
+  `smbclient` et `xfreerdp`.
 
 ## [0.25.1] - 2026-12-23
 

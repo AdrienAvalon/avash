@@ -1651,3 +1651,64 @@ fn une_option_longue_a_un_tiret_perd_sa_valeur() {
         assert_eq!(masquer_secrets(c), c);
     }
 }
+
+/// Les formes où le secret suit son nom sans `=` collé.
+#[test]
+fn les_formes_courantes_d_un_secret_sont_masquees() {
+    for modele in [
+        "$env:DB_PASSWORD = \"{F}\"",
+        "$password = '{F}'",
+        "$cred.Password= \"{F}\"",
+        "$p = ConvertTo-SecureString \"{F}\" -AsPlainText -Force",
+        "New-ADUser x -AccountPassword (ConvertTo-SecureString -AsPlainText '{F}' -Force)",
+        "'{F}' | ConvertTo-SecureString -AsPlainText -Force",
+        "powershell -Command \"ConvertTo-SecureString '{F}' -AsPlainText\"",
+        "set -gx DB_PASSWORD {F}",
+        "setx DB_PASSWORD {F} /M",
+        "aws configure set aws_secret_access_key {F}",
+        "mysql -e \"CREATE USER app IDENTIFIED BY '{F}'\"",
+        "mysql -e \"ALTER USER app IDENTIFIED WITH mysql_native_password BY '{F}'\"",
+        "mysql -e \"SET PASSWORD FOR 'app'@'%' = '{F}'\"",
+        "psql -c \"ALTER USER app PASSWORD '{F}'\"",
+        "psql -c 'ALTER USER app PASSWORD \"{F}\"'",
+        "export ENCRYPTION_KEY={F}",
+        "RAILS_MASTER_KEY={F} rails s",
+        "plink -ssh -pw {F} ada@srv",
+        "ldapsearch -x -D cn=admin -w {F} -b dc=x",
+        "ldapsearch -x -w{F}",
+        "sqlcmd -S srv -U sa -P {F}",
+        "smbclient //srv/part -U ada%{F}",
+        "xfreerdp /u:ada /p:{F} /v:srv",
+        "ssh srv 'plink -pw {F} x'",
+        "db_password = {F}",
+        "$password += \"{F}\"",
+        "psql -c \"ALTER USER app PASSWORD \\\"{F}\\\"\"",
+    ] {
+        let m = masquer_secrets(&avec(modele));
+        assert!(!m.contains(FAUX), "{modele} → {m}");
+        assert!(m.contains(MASQUE), "{modele} → {m}");
+    }
+}
+
+/// Ce qui n'est pas un secret reste lisible.
+#[test]
+fn les_formes_voisines_restent_lisibles() {
+    for c in [
+        "set -euo pipefail",
+        "set -gx EDITOR vim",
+        "setx PATH C:\\bin",
+        "$password = Read-Host -AsSecureString",
+        "$cred = Get-Credential",
+        "ldapsearch -x -W -b dc=x",
+        "grep \"password\" 'fichier.txt'",
+        "mysql -e \"SELECT password FROM comptes\"",
+        "mysql --ssl-key=/etc/cle.pem",
+        "export SSH_KEY=/home/ada/.ssh/id_ed25519",
+        "plink -ssh ada@srv",
+        "date +%Y",
+        "grep \"password \" /etc/app.conf | sort -u && systemctl restart app",
+        "x = 3",
+    ] {
+        assert_eq!(masquer_secrets(c), c);
+    }
+}

@@ -149,7 +149,7 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (133 scénarios, 50 fichiers)
+## Couverture (134 scénarios, 50 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|

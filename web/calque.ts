@@ -32,11 +32,11 @@ export function accueilVisible(): boolean {
  *  resté dessous. */
 export function montrerAccueil(visible: boolean): void {
   $("terminal-empty").style.display = visible ? "flex" : "none";
-  for (const id of ["terminal", "term-search"]) document.getElementById(id)?.toggleAttribute("inert", visible);
+  for (const id of ["terminal", "term-search", "sftp-panel"]) document.getElementById(id)?.toggleAttribute("inert", visible);
   if (!visible) return;
   document.getElementById("term-search")?.classList.remove("open");
   const actif = document.activeElement;
-  if (actif instanceof HTMLElement && actif.closest("#terminal, #term-search")) actif.blur();
+  if (actif instanceof HTMLElement && actif.closest("#terminal, #term-search, #sftp-panel")) actif.blur();
   quitterPleinEcran();
 }
 

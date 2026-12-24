@@ -109,6 +109,63 @@ pub fn contient_match(content: &str) -> bool {
     })
 }
 
+/// Les directives de `~/.ssh/config` qui changent la connexion et qu'Avash
+/// n'applique pas, sans doublon, dans l'ordre du fichier.
+#[must_use]
+pub fn directives_ignorees(content: &str) -> Vec<&'static str> {
+    const IGNOREES: [&str; 6] = [
+        "CertificateFile",
+        "AddressFamily",
+        "BindAddress",
+        "BindInterface",
+        "CanonicalizeHostname",
+        "PKCS11Provider",
+    ];
+    let mut vues = Vec::new();
+    for ligne in content.lines().map(str::trim) {
+        if ligne.starts_with('#') {
+            continue;
+        }
+        let cle = decouper_directive(ligne).0;
+        if let Some(d) = IGNOREES.iter().find(|d| d.eq_ignore_ascii_case(cle)) {
+            if !vues.contains(d) {
+                vues.push(*d);
+            }
+        }
+    }
+    vues
+}
+
+/// La configuration commune du poste impose-t-elle une route ou une règle de clé
+/// à un hôte quelconque ? Avash ne la lit pas ; l'interface le dit.
+#[must_use]
+pub fn configuration_commune_imposee() -> bool {
+    let chemin = if cfg!(windows) {
+        std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join("ssh").join("ssh_config"))
+    } else {
+        Some(PathBuf::from("/etc/ssh/ssh_config"))
+    };
+    let Some((chemin, texte)) =
+        chemin.and_then(|c| std::fs::read_to_string(&c).ok().map(|t| (c, t)))
+    else {
+        return false;
+    };
+    let base = chemin.parent().unwrap_or(Path::new("."));
+    impose(&resolve_includes(&texte, base))
+}
+
+/// Une directive qui vaut pour n'importe quel hôte change-t-elle la connexion ?
+fn impose(content: &str) -> bool {
+    directives_de(content, "un-hote.invalid").any(|(cle, valeur)| {
+        let valeur = dequote(valeur);
+        matches!(
+            cle.as_str(),
+            "proxyjump" | "proxycommand" | "identityagent" | "port" | "user"
+        ) && !valeur.eq_ignore_ascii_case("none")
+            || cle == "stricthostkeychecking" && valeur.eq_ignore_ascii_case("yes")
+    })
+}
+
 /// La configuration (`Include` résolus) inclut-elle, sous un bloc `Host` qui
 /// ne vise pas tous les hôtes, un fichier qui déclare des hôtes ?
 ///
@@ -890,12 +947,29 @@ fn directives_de<'a>(
 /// `IdentitiesOnly` et tous ses `IdentityFile`, qui s'accumulent.
 #[must_use]
 pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
+    regles_pour(content, hote, None, None)
+}
+
+/// [`regles_dans`] avec le compte et le port qu'un maillon de `ProxyJump` écrit
+/// lui-même : les jetons `%r` et `%p` les prennent, comme chez `ssh`.
+fn regles_pour(
+    content: &str,
+    hote: &str,
+    compte: Option<&str>,
+    port: Option<u16>,
+) -> ssh::ReglesSsh {
     let (mut nom, mut stricte, mut seules, mut fichiers) = (None, None, None, None);
     let mut cles_declarees = Vec::new();
     let mut cles_usuelles = true;
     let mut agent = None;
     let mut sans_cle = None;
-    let resolu = resoudre_avec_motifs(content, hote).0;
+    let mut resolu = resoudre_avec_motifs(content, hote).0;
+    resolu.user = compte.map(str::to_owned).or(resolu.user);
+    resolu.port = port.or(resolu.port);
+    // `%k` est le `HostKeyAlias`, où qu'il soit écrit.
+    let nom_k = directives_de(content, hote)
+        .find(|(cle, _)| cle == "hostkeyalias")
+        .map_or_else(|| hote.to_owned(), |(_, v)| dequote(v).to_owned());
     for (cle, brute) in directives_de(content, hote) {
         let valeur = dequote(brute);
         let oui = || valeur.eq_ignore_ascii_case("yes") || valeur.eq_ignore_ascii_case("true");
@@ -912,7 +986,7 @@ pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
             "identityfile" => {
                 cles_usuelles = false;
                 if !valeur.eq_ignore_ascii_case("none") {
-                    cles_declarees.push(developper_chemin(valeur, &resolu));
+                    cles_declarees.push(developper_chemin(valeur, &resolu, &nom_k));
                 }
             }
             "pubkeyauthentication" => {
@@ -922,11 +996,11 @@ pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
             }
             "identityagent" => {
                 agent.get_or_insert_with(|| {
-                    ssh::Agent::declare(valeur, |v| developper_chemin(v, &resolu))
+                    ssh::Agent::declare(valeur, |v| developper_chemin(v, &resolu, &nom_k))
                 });
             }
             "userknownhostsfile" => {
-                fichiers.get_or_insert_with(|| fichiers_known_hosts(brute, &resolu));
+                fichiers.get_or_insert_with(|| fichiers_known_hosts(brute, &resolu, &nom_k));
             }
             _ => {}
         }
@@ -944,14 +1018,17 @@ pub fn regles_dans(content: &str, hote: &str) -> ssh::ReglesSsh {
 }
 
 /// Les fichiers d'un `UserKnownHostsFile`, sauf celui de l'utilisateur, déjà lu,
-/// et `/dev/null`, l'usage pour n'en avoir aucun.
-fn fichiers_known_hosts(valeur: &str, hote: &SshHost) -> Vec<PathBuf> {
+/// et `/dev/null` (`NUL` sous Windows), l'usage pour n'en avoir aucun.
+fn fichiers_known_hosts(valeur: &str, hote: &SshHost, nom_k: &str) -> Vec<PathBuf> {
     let le_sien = ssh::chemin_known_hosts();
+    let nul = |c: &Path| {
+        c == Path::new("/dev/null") || (cfg!(windows) && c.as_os_str().eq_ignore_ascii_case("nul"))
+    };
     mots_cites(valeur)
         .iter()
         .filter(|m| !m.eq_ignore_ascii_case("none"))
-        .map(|m| developper_chemin(m, hote))
-        .filter(|c| Some(c) != le_sien.as_ref() && c != Path::new("/dev/null"))
+        .map(|m| developper_chemin(m, hote, nom_k))
+        .filter(|c| Some(c) != le_sien.as_ref() && !nul(c))
         .collect()
 }
 
@@ -1018,7 +1095,12 @@ pub fn rebonds_dans(
             }
             let h = resoudre_maillon_dans(content, &maillon.host);
             let (addr, port, user) = adresse_de(&h);
-            let regles = regles_dans(content, &maillon.host);
+            let regles = regles_pour(
+                content,
+                &maillon.host,
+                maillon.user.as_deref(),
+                maillon.port,
+            );
             let key_path = regles.cles_declarees.first().or(cle_de_repli).cloned();
             Ok(ssh::Hop {
                 addr,
@@ -1044,8 +1126,11 @@ fn resoudre_avec_motifs(content: &str, alias: &str) -> (SshHost, bool) {
 #[must_use]
 pub fn hotes_resolus(content: &str) -> Vec<SshHost> {
     let blocs = blocs_bruts(content);
+    // Un fichier inclus à deux endroits déclare deux fois les mêmes hôtes.
+    let mut vus = std::collections::HashSet::new();
     parse_config_str(content)
         .into_iter()
+        .filter(|h| vus.insert(h.alias.clone()))
         .map(|h| match resoudre_dans_les_blocs(&blocs, &h.alias) {
             (resolu, true) => resolu,
             // `Host prod !prod` : la négation annule le bloc de l'hôte.
@@ -1133,7 +1218,7 @@ fn developper_jetons(texte: &str, valeur_de: impl Fn(char) -> Option<String>) ->
 
 /// Un chemin de `IdentityFile`, `UserKnownHostsFile` ou `IdentityAgent`, tel que
 /// `ssh` le développe pour `hote` : `~`, `${VARIABLE}`, puis les jetons.
-fn developper_chemin(brut: &str, hote: &SshHost) -> PathBuf {
+fn developper_chemin(brut: &str, hote: &SshHost, nom_k: &str) -> PathBuf {
     let mut texte = String::with_capacity(brut.len());
     let mut reste = brut;
     while let Some((avant, apres)) = reste.split_once("${") {
@@ -1152,7 +1237,8 @@ fn developper_chemin(brut: &str, hote: &SshHost) -> PathBuf {
     let texte = developper_jetons(&texte, |j| match j {
         'd' => repertoire_personnel().map(|p| p.display().to_string()),
         'h' => Some(adresse.clone()),
-        'n' | 'k' => Some(hote.alias.clone()),
+        'n' => Some(hote.alias.clone()),
+        'k' => Some(nom_k.to_owned()),
         'p' => Some(port.to_string()),
         'r' => Some(compte.clone()),
         'u' => Some(ssh::current_username()),
@@ -1613,6 +1699,8 @@ struct BlocCible<'a> {
     /// OpenSSH essaie toutes les clés d'un hôte : la fiche n'en montre que la
     /// première, les autres se reconduisent.
     cle_vue: bool,
+    /// Le retrait de la première directive du bloc, repris par les autres.
+    retrait: Option<&'a str>,
 }
 
 impl<'a> BlocCible<'a> {
@@ -1626,6 +1714,7 @@ impl<'a> BlocCible<'a> {
                 .into_iter()
                 .collect(),
             cle_vue: false,
+            retrait: None,
         }
     }
 
@@ -1645,6 +1734,8 @@ impl<'a> BlocCible<'a> {
         // est intérieur (commentaires reconduits, vides jetés).
         self.preserves
             .extend(self.tampon.drain(..).filter(|l| !ligne_vide(l)));
+        self.retrait
+            .get_or_insert(&line[..line.len() - trimmed.len()]);
         let (cle, valeur) = decouper_directive(trimmed);
         let cle = cle.to_lowercase();
         let cle_de_plus = cle == "identityfile"
@@ -1681,8 +1772,14 @@ impl<'a> BlocCible<'a> {
     /// directives préservées, puis le tampon de fin (séparateur et commentaire
     /// annonçant le bloc suivant).
     fn emettre(mut self, out: &mut String, fin: &str) {
+        let retrait = self.retrait.filter(|r| !r.is_empty()).unwrap_or("    ");
         for l in render_host_block(&self.host).lines() {
-            out.push_str(l);
+            if let Some(directive) = l.strip_prefix("    ") {
+                out.push_str(retrait);
+                out.push_str(directive);
+            } else {
+                out.push_str(l);
+            }
             let cle = decouper_directive(l.trim_start()).0.to_ascii_lowercase();
             if let Some(i) = self.commentaires.iter().position(|(k, _)| *k == cle) {
                 out.push(' ');
@@ -1691,7 +1788,7 @@ impl<'a> BlocCible<'a> {
             out.push_str(fin);
         }
         for (_, c) in self.commentaires {
-            out.push_str("    ");
+            out.push_str(retrait);
             out.push_str(c);
             out.push_str(fin);
         }
@@ -2260,12 +2357,47 @@ fn ecrire_atomiquement_tire(
         let _ = std::fs::remove_file(&tmp);
         return Err(anyhow::anyhow!("Écriture de {} : {e}", tmp.display()));
     }
-    std::fs::rename(&tmp, path).map_err(|e| {
+    remplacer(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         anyhow::anyhow!("Renommage vers {} : {e}", path.display())
     })?;
     restreindre_au_proprietaire(path);
     Ok(())
+}
+
+/// Met `neuf` à la place de `cible`. Sous Windows, `ReplaceFileW` garde la liste
+/// d'accès de l'ancien fichier : un `~/.ssh/config` restreint à la main prendrait
+/// sinon les droits de son dossier, et `ssh.exe` le refuserait. Le renommage sert
+/// quand la cible n'existe pas ou que le volume ne sait pas remplacer.
+fn remplacer(neuf: &std::path::Path, cible: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if cible.exists() {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS,
+        };
+        let large = |p: &std::path::Path| -> Vec<u16> {
+            p.as_os_str().encode_wide().chain(Some(0)).collect()
+        };
+        let (vers, de) = (large(cible), large(neuf));
+        // SAFETY: les deux chaînes sont terminées par un zéro et vivent pendant
+        // l'appel ; les pointeurs nuls sont ceux que l'API documente comme
+        // facultatifs ou réservés.
+        let fait = unsafe {
+            ReplaceFileW(
+                vers.as_ptr(),
+                de.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if fait != 0 {
+            return Ok(());
+        }
+    }
+    std::fs::rename(neuf, cible)
 }
 
 /// Restreint un fichier de configuration à son seul propriétaire.

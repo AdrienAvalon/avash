@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appuisMac, FiltreCtrlAltGrWindows, keysymDe, messageKeysym } from "./vnc-clavier";
+import { appuisMac, codeIsoMac, FiltreCtrlAltGrWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 
 const ev = (key: string, code = "") => ({ key, code });
 
@@ -148,5 +148,26 @@ describe("perte du clavier pendant AltGr", () => {
     f.traiter({ key: "Control", code: "ControlLeft" }, true);
     f.traiter({ key: "Control", code: "ControlLeft" }, false);
     expect(vus).toEqual(["AltRight+", "ControlLeft+", "ControlLeft-"]);
+  });
+});
+
+describe("clavier ISO d'Apple", () => {
+  it("le caractère tranche entre la touche sous Échap et celle à gauche de W", () => {
+    expect(codeIsoMac(ev("<", "Backquote"))).toBe("IntlBackslash");
+    expect(codeIsoMac(ev("@", "IntlBackslash"))).toBe("Backquote");
+    expect(codeIsoMac(ev("`", "Backquote"))).toBe("Backquote");
+    expect(codeIsoMac(ev("<", "IntlBackslash"))).toBe("IntlBackslash");
+    expect(codeIsoMac(ev("a", "KeyQ"))).toBe("KeyQ");
+  });
+});
+
+describe("raccourcis avec Cmd", () => {
+  it("un modificateur tenu sous Cmd garde son appui et son relâchement", () => {
+    for (const code of ["ShiftLeft", "ControlLeft", "AltRight", "MetaLeft"]) {
+      expect(appuisMac({ code, metaKey: true }, true)).toEqual([true]);
+      expect(appuisMac({ code, metaKey: true }, false)).toEqual([false]);
+    }
+    expect(appuisMac({ code: "KeyS", metaKey: true }, true)).toEqual([true, false]);
+    expect(appuisMac({ code: "KeyS", metaKey: true }, false)).toEqual([]);
   });
 });

@@ -2393,14 +2393,19 @@ async fn un_envoi_annule_reprend_sans_renvoyer_les_bandes_faites() {
         )
         .await;
     assert!(issue.is_err());
-    let carte = sftp.carte_d_envoi(&local, "/fs/envoi/gros.bin").unwrap();
+    let partiel = &sftp.partiel_d_envoi(&local, "/fs/envoi/gros.bin");
+    let carte = sftp.carte_d_envoi(&local, partiel).unwrap();
     assert!(carte.exists(), "la carte d'envoi reste");
+    assert!(
+        fs_lire("/fs/envoi/gros.bin").is_none(),
+        "un envoi interrompu ne laisse pas de fichier tronqué sous le nom attendu"
+    );
     assert!(
         !local.with_file_name("gros.bin.envoi.reprise").exists(),
         "aucune carte à côté du fichier envoyé"
     );
     let mut premiere = None;
-    fs_oublier_octets_ecrits("/fs/envoi/gros.bin");
+    fs_oublier_octets_ecrits(partiel);
     let n = sftp
         .upload_reprise(&local, "/fs/envoi/gros.bin", true, None, |fait, _| {
             premiere.get_or_insert(fait);
@@ -2415,11 +2420,12 @@ async fn un_envoi_annule_reprend_sans_renvoyer_les_bandes_faites() {
         "la reprise repart de tout ce que l'annulation a vidé"
     );
     assert_eq!(
-        fs_octets_ecrits("/fs/envoi/gros.bin"),
+        fs_octets_ecrits(partiel),
         gros.len() as u64 - reprise,
         "la seconde passe ne réécrit que la fin"
     );
     assert_eq!(fs_lire("/fs/envoi/gros.bin").unwrap(), gros);
+    assert!(fs_lire(partiel).is_none(), "renommé, pas recopié");
     assert!(!carte.exists());
     let _ = std::fs::remove_dir_all(local.parent().unwrap());
     sftp.close().await.unwrap();
@@ -2507,11 +2513,10 @@ async fn un_dossier_dont_un_fichier_grossit_ne_depasse_pas_cent_pour_cent() {
     sftp.close().await.unwrap();
 }
 
-/// Une carte de reprise qui promet plus d'octets que le fichier distant n'en
-/// porte (réécrit plus court côté serveur) rend une erreur qui nomme la cause,
-/// et le fichier distant reste intact.
+/// Un partiel d'envoi plus court que sa carte ne le promet (serveur nettoyé, disque
+/// restauré) ne vaut plus : l'envoi repart de zéro.
 #[tokio::test]
-async fn une_reprise_d_envoi_impossible_dit_que_le_distant_a_raccourci() {
+async fn un_partiel_d_envoi_raccourci_repart_de_zero() {
     let gros = motif(12 * 1024 * 1024 + 5, 7);
     let local = dossier_temp("raccourci").join("gros.bin");
     std::fs::write(&local, &gros).unwrap();
@@ -2533,27 +2538,69 @@ async fn une_reprise_d_envoi_impossible_dit_que_le_distant_a_raccourci() {
         .await;
     assert!(issue.is_err());
     assert!(sftp
-        .carte_d_envoi(&local, "/fs/raccourci/gros.bin")
+        .carte_d_envoi(
+            &local,
+            &sftp.partiel_d_envoi(&local, "/fs/raccourci/gros.bin")
+        )
         .unwrap()
         .exists());
-    // Le serveur réécrit le fichier, plus court que ce que la carte promet.
-    fs_poser("/fs/raccourci/gros.bin", &gros[..1024 * 1024]);
-
-    let e = sftp
-        .upload_reprise(&local, "/fs/raccourci/gros.bin", true, None, |_, _| {})
+    fs_poser(
+        &sftp.partiel_d_envoi(&local, "/fs/raccourci/gros.bin"),
+        &gros[..1024 * 1024],
+    );
+    sftp.upload_reprise(&local, "/fs/raccourci/gros.bin", true, None, |_, _| {})
         .await
-        .expect_err("ni reprise possible, ni écrasement silencieux")
-        .to_string();
-    assert!(
-        e.contains("raccourci") && e.contains("reprise"),
-        "l'erreur doit dire pourquoi la reprise est impossible : {e}"
-    );
-    assert_eq!(
-        fs_lire("/fs/raccourci/gros.bin").unwrap().len(),
-        1024 * 1024,
-        "le fichier distant reste intact"
-    );
+        .unwrap();
+    assert_eq!(fs_lire("/fs/raccourci/gros.bin").unwrap(), gros);
     let _ = std::fs::remove_dir_all(local.parent().unwrap());
+    sftp.close().await.unwrap();
+}
+
+/// Un nom apparu pendant l'envoi n'est pas écrasé ; un dépôt où l'on ne peut pas
+/// renommer reçoit le fichier directement ; deux envois vers le même nom ne se
+/// mêlent pas.
+#[tokio::test]
+async fn un_envoi_se_termine_sans_jamais_ecraser_ni_se_meler() {
+    let contenu = motif(300 * 1024, 71);
+    let dir = dossier_temp("envoi-fin");
+    let (a, b) = (dir.join("a.bin"), dir.join("b.bin"));
+    std::fs::write(&a, &contenu).unwrap();
+    std::fs::write(&b, motif(300 * 1024, 72)).unwrap();
+    let sftp = sftp_de_test().await;
+    let apparu = "/fs/envoi-fin/apparu.bin";
+    let e = sftp
+        .upload_reprise(&a, apparu, true, None, |_, _| fs_poser(apparu, b"un autre"))
+        .await
+        .expect_err("apparu pendant l'envoi");
+    assert!(
+        e.to_string().contains("apparu.bin.") && e.to_string().contains(".avash-part"),
+        "{e:#}"
+    );
+    assert_eq!(fs_lire(apparu).unwrap(), b"un autre");
+    let depot = "/fs/envoi-fin/sansrenommage/x.bin";
+    sftp.upload_reprise(&a, depot, true, None, |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(fs_lire(depot).unwrap(), contenu);
+    assert!(fs_lire(&format!("{depot}.avash-part")).is_none());
+    let meme = "/fs/envoi-fin/meme.bin";
+    let (un, deux) = tokio::join!(
+        sftp.upload_reprise(&a, meme, true, None, |_, _| {}),
+        sftp.upload_reprise(&b, meme, true, None, |_, _| {}),
+    );
+    assert!(un.is_ok() && deux.is_err(), "{un:?} {deux:?}");
+    assert_eq!(fs_lire(meme).unwrap(), contenu);
+    // Un nom aux limites du disque : le provisoire, plus long, se raccourcit.
+    let long = format!("/fs/envoi-fin/{}", "é".repeat(125));
+    sftp.upload_reprise(&a, &long, true, None, |_, _| {})
+        .await
+        .unwrap();
+    let recu = dir.join("é".repeat(125));
+    sftp.download_reprise(&long, &recu, None, |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&recu).unwrap(), contenu);
+    let _ = std::fs::remove_dir_all(&dir);
     sftp.close().await.unwrap();
 }
 
@@ -2668,6 +2715,128 @@ async fn relayer_vers_ne_remplace_pas_une_cible_existante() {
         Some(&b"a garder chez la cible"[..]),
         "la cible existante doit rester intacte"
     );
+    source.close().await.unwrap();
+    cible.close().await.unwrap();
+}
+
+/// Un fichier en lecture seule s'envoie, se renvoie et se copie d'un hôte à
+/// l'autre ; un dépôt qui refuse le nom provisoire reçoit le fichier quand même.
+#[cfg(unix)]
+#[tokio::test]
+async fn un_fichier_en_lecture_seule_se_transfere_et_se_retransfere() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let contenu = motif(3 * 1024 * 1024, 8);
+    let dir = dossier_temp("lecture-seule");
+    let local = dir.join("objet");
+    std::fs::write(&local, &contenu).unwrap();
+    std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let (source, cible) = (sftp_de_test().await, sftp_de_test().await);
+    for tour in 0..2 {
+        let b = source
+            .upload_dir_bilan(&dir, "/fs/lecture-seule", None, |_| {})
+            .await
+            .unwrap();
+        assert!(b.refuses.is_empty(), "tour {tour} : {:?}", b.refuses);
+    }
+    fs_poser_attributs("/fs/lecture-seule/objet", (0o444, 1000, 1000));
+    source
+        .relayer_vers(
+            "/fs/lecture-seule/objet",
+            &cible,
+            "/fs/lecture-seule/copie",
+            true,
+            None,
+            |_, _| {},
+        )
+        .await
+        .expect("la source en 0444 se copie");
+    assert!(fs_lire("/fs/lecture-seule/copie").unwrap() == contenu);
+    source
+        .upload_reprise(&local, "/fs/sansprovisoire/objet", true, None, |_, _| {})
+        .await
+        .expect("sous le nom demandé, alors");
+    assert!(fs_lire("/fs/sansprovisoire/objet").unwrap() == contenu);
+    source.close().await.unwrap();
+    cible.close().await.unwrap();
+}
+
+/// Un gros fichier illisible d'un dossier ne laisse ni partiel ni carte, et le
+/// dossier garde sa marque : le relancer le complète, au même endroit.
+#[tokio::test]
+async fn un_gros_fichier_refuse_ne_laisse_rien_et_le_dossier_se_complete() {
+    let gros = motif(1024 * 1024, 5);
+    fs_poser("/fs/journaux-dl/ok.bin", b"lisible");
+    fs_poser("/fs/journaux-dl/secret-refus.log", &gros);
+    let sftp = sftp_de_test().await;
+    let local = dossier_temp("dl-refuse").join("recu");
+    let b = sftp
+        .download_dir_bilan("/fs/journaux-dl", &local, None, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(b.refuses, ["secret-refus.log"]);
+    let noms: Vec<String> = std::fs::read_dir(&local)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(noms, ["ok.bin"], "aucun reste");
+    assert!(local.with_file_name("recu.avash-part").exists());
+    sftp.close().await.unwrap();
+}
+
+/// Le nom d'un partiel se devine : un fichier qu'un autre compte y aurait posé,
+/// lisible par tous, n'est jamais ouvert ; envoi et relais repartent d'un neuf.
+#[cfg(unix)]
+#[tokio::test]
+async fn un_partiel_pose_par_un_autre_n_est_jamais_ouvert() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let contenu = motif(3 * 1024 * 1024, 7);
+    let local = dossier_temp("partiel-pose").join("cle.bin");
+    std::fs::write(&local, &contenu).unwrap();
+    std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let source = sftp_de_test().await;
+    let cible = sftp_de_test().await;
+    let piege = |chemin: &str| {
+        fs_poser(chemin, b"pose par un autre");
+        fs_poser_attributs(chemin, (0o666, 4242, 4242));
+    };
+
+    piege(&source.partiel_d_envoi(&local, "/fs/pose/cle.bin"));
+    source
+        .upload_reprise(&local, "/fs/pose/cle.bin", true, None, |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(fs_attributs("/fs/pose/cle.bin"), (0o600, 1000, 1000));
+
+    // Le nom du partiel d'un relais, lu pendant une première copie.
+    let nom = std::sync::Arc::new(std::sync::Mutex::new(None));
+    for _ in 0..2 {
+        let vu = nom.clone();
+        source
+            .relayer_vers(
+                "/fs/pose/cle.bin",
+                &cible,
+                "/fs/pose/copie.bin",
+                false,
+                None,
+                move |_, _| {
+                    let partiel = fs_fichiers().as_ref().and_then(|f| {
+                        f.keys()
+                            .find(|k| k.starts_with("/fs/pose/copie") && k.ends_with(".avash-part"))
+                            .cloned()
+                    });
+                    if partiel.is_some() {
+                        *vu.lock().unwrap() = partiel;
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fs_attributs("/fs/pose/copie.bin").0, 0o600);
+        assert_eq!(fs_attributs("/fs/pose/copie.bin").1, 1000);
+        let partiel = nom.lock().unwrap().clone().expect("un partiel");
+        fs_fichiers().as_mut().unwrap().remove("/fs/pose/copie.bin");
+        piege(&partiel);
+    }
     source.close().await.unwrap();
     cible.close().await.unwrap();
 }
@@ -2839,7 +3008,7 @@ async fn le_relais_qui_refuse_d_ecraser_epargne_aussi_un_partiel_deja_present() 
     let source = sftp_de_test().await;
     let cible = sftp_de_test().await;
 
-    let issue = source
+    source
         .relayer_vers(
             "/fs/relaisgarde/src.bin",
             &cible,
@@ -2848,21 +3017,14 @@ async fn le_relais_qui_refuse_d_ecraser_epargne_aussi_un_partiel_deja_present() 
             None,
             |_, _| {},
         )
-        .await;
-    let e = issue.expect_err("la copie ne doit pas écraser un partiel déjà présent");
-    assert!(
-        e.to_string().contains("deja.bin.avash-part"),
-        "le refus doit nommer le fichier épargné : {e:#}"
-    );
+        .await
+        .unwrap();
     assert_eq!(
         fs_lire("/fs/relaisgarde/deja.bin.avash-part").as_deref(),
         Some(&b"les seuls octets complets"[..]),
-        "le partiel déjà présent doit rester intact"
+        "un fichier qui n'est pas à cette copie reste intact"
     );
-    assert!(
-        fs_lire("/fs/relaisgarde/deja.bin").is_none(),
-        "aucun fichier final ne doit être créé quand la copie est refusée"
-    );
+    assert!(fs_lire("/fs/relaisgarde/deja.bin").is_some());
     source.close().await.unwrap();
     cible.close().await.unwrap();
 }
@@ -3740,28 +3902,32 @@ async fn un_relais_de_dossier_garde_plusieurs_fichiers_en_vol() {
     cible.close().await.unwrap();
 }
 
-/// Avec plusieurs fichiers en vol, une erreur sur l'un arrête les autres, qui
-/// ne laissent aucun partiel, et
-/// l'erreur rendue est la vraie cause, pas l'« annulé » de ceux qu'elle arrête.
+/// Un fichier que les droits interdisent n'emporte pas le dossier : le reste
+/// arrive, et il se dit. Quand tout est refusé, c'est une erreur.
 #[tokio::test]
-async fn un_fichier_refuse_arrete_le_dossier_sans_laisser_de_partiel() {
+async fn un_fichier_refuse_se_dit_sans_arreter_le_dossier() {
     huit_petits_fichiers("/fs/err-dl");
     fs_poser("/fs/err-dl/x-refus.txt", b"interdit");
     let sftp = sftp_de_test().await;
     let local = dossier_temp("err-dl");
-    let e = sftp
-        .download_dir_with("/fs/err-dl", &local, None, |_| {})
+    let bilan = sftp
+        .download_dir_bilan("/fs/err-dl", &local, None, |_| {})
         .await
-        .expect_err("un fichier refusé fait échouer le dossier");
-    assert!(format!("{e:#}").contains("x-refus.txt"), "{e:#}");
-    assert!(!format!("{e:#}").contains(avash::sftp::ANNULE), "{e:#}");
-    let partiels: Vec<_> = std::fs::read_dir(&local)
+        .unwrap();
+    assert_eq!(bilan.refuses, ["x-refus.txt"]);
+    let noms: Vec<_> = std::fs::read_dir(&local)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains(".avash-part"))
         .collect();
-    assert!(partiels.is_empty(), "partiels laissés : {partiels:?}");
+    assert_eq!(noms.len(), 8, "{noms:?}");
+    assert!(!noms.iter().any(|n| n.contains(".avash-part")), "{noms:?}");
+    fs_poser("/fs/err-tout/a-refus.txt", b"interdit");
+    let e = sftp
+        .download_dir_with("/fs/err-tout", &local.join("tout"), None, |_| {})
+        .await
+        .expect_err("rien n'est arrivé");
+    assert!(format!("{e:#}").contains("a-refus.txt"), "{e:#}");
     let _ = std::fs::remove_dir_all(&local);
     sftp.close().await.unwrap();
 }
@@ -5009,11 +5175,17 @@ fn un_telechargement_de_dossier_ne_signale_que_ce_qu_il_ecarte() {
 /// disque accepte) n'arrête pas le dossier, mais le journal le dit : la
 /// relance ne reprendra pas dans ce dossier.
 #[cfg(unix)]
+#[cfg(unix)]
 #[test]
 fn un_marqueur_impossible_a_ecrire_est_signale_sans_arreter_le_dossier() {
+    use std::os::unix::fs::PermissionsExt as _;
     fs_poser("/fs/marqueur-long/a.txt", b"alpha");
-    // 245 octets : le dossier se crée, son marqueur (11 de plus) non.
-    let local = dossier_temp("marqueur-long").join("r".repeat(245));
+    // Le dossier est là, son parent n'admet plus rien de neuf.
+    let local = dossier_temp("marqueur-long").join("recu");
+    std::fs::create_dir(&local).unwrap();
+    let parent = local.parent().unwrap().to_owned();
+    let droits = |m| std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(m)).unwrap();
+    droits(0o555);
     let cible = local.clone();
     let (n, journal) = avec_le_journal(async move {
         let sftp = sftp_de_test().await;
@@ -5031,6 +5203,7 @@ fn un_marqueur_impossible_a_ecrire_est_signale_sans_arreter_le_dossier() {
             .any(|l| l.contains("Marqueur") && l.contains("non écrit")),
         "{journal:?}"
     );
+    droits(0o755);
     let _ = std::fs::remove_dir_all(local.parent().unwrap());
 }
 
@@ -5173,7 +5346,7 @@ async fn un_bloc_part_en_une_seule_ecriture() {
     .await
     .unwrap();
     assert!(fs_lire("/fs/un-bloc/quatre-blocs.bin").unwrap() == contenu);
-    let requetes = obs.requetes_pour("/fs/un-bloc/quatre-blocs.bin");
+    let requetes = obs.requetes_pour(&sftp.partiel_d_envoi(&local, "/fs/un-bloc/quatre-blocs.bin"));
     assert_eq!(
         requetes.iter().filter(|r| **r == "WRITE").count(),
         4,
@@ -5321,12 +5494,14 @@ async fn un_relais_ne_remplace_pas_un_fichier_apparu_pendant_la_copie() {
         )
         .await
         .expect_err("la copie doit échouer");
-    assert!(format!("{e:#}").contains("dst.bin.avash-part"), "{e:#}");
+    let e = format!("{e:#}");
+    let partiel = e.split(['(', ' ', ')']).find(|m| m.contains(".avash-part"));
+    let partiel = partiel.expect(&e).to_owned();
     assert_eq!(
         fs_lire("/fs/relais-course/dst.bin").as_deref(),
         Some(&b"arrive entre-temps"[..])
     );
-    assert!(fs_lire("/fs/relais-course/dst.bin.avash-part").is_some());
+    assert!(fs_lire(&partiel).is_some(), "{partiel}");
     source.close().await.unwrap();
     cible.close().await.unwrap();
 }
@@ -5532,36 +5707,45 @@ async fn une_bande_coupee_court_n_est_pas_notee_faite() {
     sftp.close().await.unwrap();
 }
 
-/// En fusion de dossier aussi (`refuser_ecrasement` faux), le relais crée son
-/// partiel en exclusivité : un partiel déjà présent chez la cible, qui peut
-/// porter les seuls octets complets d'une promotion échouée, n'est pas écrasé.
+/// Une copie coupée se relance : le partiel qu'elle a laissé chez la cible est à
+/// elle, et la copie suivante le remplace au lieu d'y buter.
 #[tokio::test]
-async fn le_relais_en_fusion_n_ecrase_pas_un_partiel_deja_present() {
-    fs_poser("/fs/relais-fusion/src.bin", &motif(200 * 1024, 53));
-    fs_poser(
-        "/fs/relais-fusion/dst.bin.avash-part",
-        b"les seuls octets complets",
-    );
-    let source = sftp_de_test().await;
-    let cible = sftp_de_test().await;
+async fn une_copie_coupee_se_relance() {
+    let contenu = motif(200 * 1024, 53);
+    fs_poser("/fs/relais-relance/src.bin", &contenu);
+    let (source, cible) = (sftp_de_test().await, sftp_de_test().await);
+    let dst = "/fs/relais-relance/dst.bin";
+    // Un premier passage coupé : un fichier apparaît, le partiel reste.
     let e = source
         .relayer_vers(
-            "/fs/relais-fusion/src.bin",
+            "/fs/relais-relance/src.bin",
             &cible,
-            "/fs/relais-fusion/dst.bin",
-            false,
+            dst,
+            true,
+            None,
+            |_, _| {
+                fs_poser(dst, b"gene");
+            },
+        )
+        .await
+        .expect_err("coupé");
+    assert!(e.to_string().contains(".avash-part"), "{e:#}");
+    avash::testutil::serveur_ssh::fs_fichiers()
+        .as_mut()
+        .unwrap()
+        .remove(dst);
+    source
+        .relayer_vers(
+            "/fs/relais-relance/src.bin",
+            &cible,
+            dst,
+            true,
             None,
             |_, _| {},
         )
         .await
-        .expect_err("le partiel déjà présent arrête la copie");
-    assert!(e.to_string().contains("dst.bin.avash-part"), "{e:#}");
-    assert_eq!(
-        fs_lire("/fs/relais-fusion/dst.bin.avash-part").as_deref(),
-        Some(&b"les seuls octets complets"[..]),
-        "le partiel déjà présent a été touché"
-    );
-    assert!(fs_lire("/fs/relais-fusion/dst.bin").is_none());
+        .unwrap();
+    assert_eq!(fs_lire(dst).unwrap(), contenu);
     source.close().await.unwrap();
     cible.close().await.unwrap();
 }

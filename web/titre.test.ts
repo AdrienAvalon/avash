@@ -19,7 +19,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     toggleMaximize: () => Promise.resolve(),
     close: vi.fn(),
     onResized: () => Promise.resolve(() => {}),
-    onFocusChanged: () => Promise.resolve(() => {}),
+    onCloseRequested: () => Promise.resolve(() => {}), onFocusChanged: () => Promise.resolve(() => {}),
     startResizeDragging: vi.fn(),
   }),
 }));

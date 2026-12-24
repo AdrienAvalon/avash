@@ -174,6 +174,7 @@ $("host-context").addEventListener("click", async (e) => {
     // absent) ne doit pas laisser croire le secret effacé.
     try {
       await invoke("password_forget", {
+        alias: h.alias,
         addr: h.hostname ?? h.alias,
         port: h.port,
         user: h.user ?? null,

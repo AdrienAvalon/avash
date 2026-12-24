@@ -49,6 +49,57 @@ pub fn canal_de_mise_a_jour() -> &'static str {
     )
 }
 
+/// Une autre fenêtre d'Avash tourne-t-elle ? L'installeur de Windows arrête tous
+/// les processus de ce nom, avec leurs sessions. Ailleurs, rien n'est arrêté.
+#[tauri::command(async)]
+#[must_use]
+pub fn maj_autre_fenetre() -> bool {
+    #[cfg(windows)]
+    {
+        let Some(nom) = std::env::current_exe()
+            .ok()
+            .and_then(|e| Some(e.file_name()?.to_string_lossy().into_owned()))
+        else {
+            return false;
+        };
+        // L'outil peut ne jamais répondre : la mise à jour ne l'attend pas sans fin.
+        let (dit, reponse) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let autre = avash::systeme_windows::commande("tasklist")
+                .args(["/fi", &format!("IMAGENAME eq {nom}"), "/fo", "csv", "/nh"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .is_ok_and(|s| {
+                    autre_processus(
+                        &String::from_utf8_lossy(&s.stdout),
+                        &nom,
+                        std::process::id(),
+                    )
+                });
+            let _ = dit.send(autre);
+        });
+        reponse
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// La sortie `"nom.exe","1234","Console",…` de `tasklist` cite-t-elle `nom` sous
+/// un autre numéro que `moi` ?
+#[cfg(any(windows, test))]
+fn autre_processus(sortie: &str, nom: &str, moi: u32) -> bool {
+    sortie.lines().any(|l| {
+        let mut champs = l.trim().trim_matches('"').split("\",\"");
+        champs.next().is_some_and(|n| n.eq_ignore_ascii_case(nom))
+            && champs
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .is_some_and(|p| p != moi)
+    })
+}
+
 /// Décision isolée du greffon et de l'environnement pour être testable sur
 /// n'importe quelle plateforme (linux/windows passés en paramètre).
 fn canal(bundle: Option<BundleType>, linux: bool, windows: bool, flatpak: bool) -> &'static str {
@@ -195,6 +246,16 @@ fn base64_decode(texte: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tasklist` cite cette fenêtre-ci aussi ; un texte sans tâche n'en cite aucune.
+    #[test]
+    fn une_autre_fenetre_se_reconnait_a_son_numero() {
+        let ligne = |pid| format!("\"avash-ui.exe\",\"{pid}\",\"Console\",\"1\",\"98 304 Ko\"\r\n");
+        let nom = "Avash-UI.exe";
+        assert!(!autre_processus(&ligne(12), nom, 12));
+        assert!(autre_processus(&(ligne(12) + &ligne(40)), nom, 12));
+        assert!(!autre_processus("INFO: No tasks are running.\r\n", nom, 12));
+    }
 
     #[test]
     fn flatpak_passe_par_le_gestionnaire() {

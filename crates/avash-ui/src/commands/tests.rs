@@ -459,8 +459,10 @@ fn un_rebond_prend_son_mot_de_passe_au_trousseau() {
         "Host bastion\n  HostName 10.0.0.1\n  User ada\n  HostKeyAlias porte\n\n\
          Host cible\n  HostName 10.0.0.2\n  ProxyJump bastion\n  IdentitiesOnly yes\n",
     );
-    let valeur = ["fac", "tice"].concat();
-    avash::secrets::save(&avash::secrets::account_id("ada", "10.0.0.1", 22), &valeur).unwrap();
+    let valeur = mdp_factice();
+    let conf = avash::configuration_resolue().unwrap();
+    let compte = Target::identifiant(&conf, "bastion").unwrap();
+    avash::secrets::save(&compte, &valeur).unwrap();
     let t = Target::from_alias("cible").unwrap();
     assert_eq!(
         t.jumps[0].auth.password.as_ref().map(|p| p.as_str()),
@@ -2117,17 +2119,27 @@ async fn connu(
     password_known(app.handle().clone(), addr.into(), port, Some(user.into())).await
 }
 
+/// Un mot de passe de test, assemblé ici : écrit en clair, il ferait lever les
+/// détecteurs de secrets.
+fn mdp_factice() -> String {
+    ["fac", "tice"].concat()
+}
+
 /// « Mémoriser » pour un hôte sans `User` : écriture par `password_save`,
 /// relecture par la résolution d'alias ET par `password_known`.
 #[tokio::test]
 async fn le_mot_de_passe_memorise_est_relu_par_la_resolution_d_alias() {
     let _g = with_ssh_config("Host h\n  HostName 10.0.0.1\n");
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, None, "s3cr3t".into())
+    let adresse = String::from("10.0.0.1");
+    password_save(adresse, None, None, mdp_factice(), None)
         .await
         .unwrap();
     let t = Target::from_alias("h").unwrap();
-    assert_eq!(t.password.as_deref().map(String::as_str), Some("s3cr3t"));
+    assert_eq!(
+        t.password.map(|p| p.as_str().to_owned()),
+        Some(mdp_factice())
+    );
     assert!(password_known(app.handle().clone(), "10.0.0.1".into(), None, None).await);
 }
 
@@ -2135,15 +2147,21 @@ async fn le_mot_de_passe_memorise_est_relu_par_la_resolution_d_alias() {
 async fn oublier_un_mot_de_passe_le_retire_et_ne_se_plaint_pas_deux_fois() {
     let _g = with_ssh_config("");
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, Some("u".into()), "s".into())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.1".into(),
+        None,
+        Some("u".into()),
+        mdp_factice(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(connu(&app, "10.0.0.1", None, "u").await);
-    password_forget("10.0.0.1".into(), None, Some("u".into()))
+    password_forget("10.0.0.1".into(), None, Some("u".into()), None)
         .await
         .unwrap();
     assert!(!connu(&app, "10.0.0.1", None, "u").await);
-    password_forget("10.0.0.1".into(), None, Some("u".into()))
+    password_forget("10.0.0.1".into(), None, Some("u".into()), None)
         .await
         .unwrap();
 }
@@ -2156,7 +2174,8 @@ async fn le_port_et_l_espace_de_l_adresse_sont_normalises_avant_le_trousseau() {
         "  10.0.0.1 ".into(),
         Some(22),
         Some(" deploy ".into()),
-        "s".into(),
+        mdp_factice(),
+        None,
     )
     .await
     .unwrap();
@@ -2169,9 +2188,15 @@ const JUMEAUX: &str = "Host web\n  HostName 10.0.0.1\n  User deploy\n\nHost web-
 async fn supprimer_un_hote_oublie_son_secret_seulement_s_il_est_orphelin() {
     let _g = with_ssh_config(JUMEAUX);
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.1".into(),
+        None,
+        Some("deploy".into()),
+        mdp_factice(),
+        None,
+    )
+    .await
+    .unwrap();
     hotes_supprimer(vec!["web-via-bastion".into()], Vec::new())
         .await
         .unwrap();
@@ -2190,9 +2215,15 @@ async fn supprimer_un_hote_oublie_son_secret_seulement_s_il_est_orphelin() {
 async fn supprimer_un_hote_inconnu_ne_touche_pas_au_trousseau() {
     let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.1".into(),
+        None,
+        Some("deploy".into()),
+        mdp_factice(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(hotes_supprimer(vec!["absent".into()], Vec::new())
         .await
         .is_err());
@@ -2256,6 +2287,7 @@ async fn changer_l_adresse_d_un_hote_n_emporte_pas_son_mot_de_passe_sans_accord(
         None,
         Some("deploy".into()),
         valeur_factice(),
+        None,
     )
     .await
     .unwrap();
@@ -2282,9 +2314,15 @@ async fn changer_l_adresse_d_un_hote_n_emporte_pas_son_mot_de_passe_sans_accord(
 async fn modifier_l_adresse_d_un_hote_deplace_son_secret_apres_accord() {
     let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.1".into(),
+        None,
+        Some("deploy".into()),
+        mdp_factice(),
+        None,
+    )
+    .await
+    .unwrap();
     let suivi = modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy"))
         .unwrap()
         .expect("un déplacement à décider");
@@ -2306,6 +2344,7 @@ async fn changer_l_utilisateur_sur_le_meme_serveur_deplace_sans_question() {
         None,
         Some("deploy".into()),
         valeur_factice(),
+        None,
     )
     .await
     .unwrap();
@@ -2339,6 +2378,7 @@ async fn modifier_un_hote_vers_une_cible_occupee_garde_le_secret_de_la_cible() {
         None,
         Some("deploy".into()),
         "web-mdp".into(),
+        None,
     )
     .await
     .unwrap();
@@ -2347,6 +2387,7 @@ async fn modifier_un_hote_vers_une_cible_occupee_garde_le_secret_de_la_cible() {
         None,
         Some("deploy".into()),
         "db-mdp".into(),
+        None,
     )
     .await
     .unwrap();
@@ -2375,9 +2416,15 @@ async fn modifier_le_port_d_un_alias_jumeau_ne_perd_pas_le_secret_de_l_autre() {
         "Host prod\n  HostName 10.0.0.1\n  User deploy\n\nHost prod-tunnel\n  HostName 10.0.0.1\n  User deploy\n",
     );
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.1".into(),
+        None,
+        Some("deploy".into()),
+        mdp_factice(),
+        None,
+    )
+    .await
+    .unwrap();
     let suivi = modifier_hote("prod", &fiche_ssh("prod", "10.0.0.1", Some(2222), "deploy"))
         .unwrap()
         .expect("un déplacement à décider");
@@ -2395,9 +2442,15 @@ async fn modifier_le_port_d_un_alias_jumeau_ne_perd_pas_le_secret_de_l_autre() {
 async fn une_modification_refusee_laisse_le_secret_en_place() {
     let _g = with_ssh_config("Host web\n  HostName 10.0.0.1\n  User deploy\n");
     let app = app_de_test();
-    password_save("10.0.0.1".into(), None, Some("deploy".into()), "s".into())
-        .await
-        .unwrap();
+    password_save(
+        "10.0.0.1".into(),
+        None,
+        Some("deploy".into()),
+        mdp_factice(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(repointer(&app, "absent", "10.0.0.2", None).await.is_err());
     assert!(connu(&app, "10.0.0.1", None, "deploy").await);
 }
@@ -2421,6 +2474,7 @@ async fn host_get_ne_serialise_aucun_champ_secret() {
         None,
         Some("u".into()),
         "tres-secret".into(),
+        None,
     )
     .await
     .unwrap();
@@ -3007,4 +3061,39 @@ async fn une_copie_directe_vers_une_cible_ipv6_met_l_adresse_entre_crochets() {
         );
         assert!(retenue.lock().unwrap().is_empty(), "{adresse} : scp lancé");
     }
+}
+
+/// Deux machines de même adresse privée, chacune derrière son bastion : un
+/// `HostKeyAlias` les distingue aussi dans le trousseau.
+#[test]
+fn deux_machines_de_meme_adresse_ne_partagent_pas_leur_mot_de_passe() {
+    let conf = "Host a\n  HostName 10.0.0.5\n  User x\n  HostKeyAlias site-a\n\
+                Host b\n  HostName 10.0.0.5\n  User x\n  HostKeyAlias site-b\n\
+                Host c\n  HostName 10.0.0.5\n  User x\n";
+    let id = |alias: &str| Target::identifiant(conf, alias).unwrap();
+    assert_ne!(id("a"), id("b"));
+    assert_ne!(id("a"), id("c"));
+    assert_eq!(id("c"), avash::secrets::account_id("x", "10.0.0.5", 22));
+}
+
+/// Le mot de passe rangé avant que le `HostKeyAlias` n'entre dans le compte sert
+/// encore, et s'oublie avec l'hôte, tant qu'aucun autre n'a la même adresse.
+#[test]
+fn le_mot_de_passe_d_avant_un_hostkeyalias_sert_encore() {
+    let un = "Host a\n  HostName 10.7.7.5\n  User x\n  HostKeyAlias site-a\n";
+    let _g = with_ssh_config(un);
+    let valeur = mdp_factice();
+    avash::secrets::save(&avash::secrets::account_id("x", "10.7.7.5", 22), &valeur).unwrap();
+    let lu = |alias: &str| {
+        Target::from_alias(alias)
+            .unwrap()
+            .password
+            .map(|p| p.as_str().to_owned())
+    };
+    assert_eq!(lu("a").as_deref(), Some(valeur.as_str()));
+    assert_eq!(comptes_a_oublier(un, "a").len(), 2);
+    let deux = format!("{un}Host b\n  HostName 10.7.7.5\n  User x\n  HostKeyAlias site-b\n");
+    std::fs::write(avash::ssh_config_path(), &deux).unwrap();
+    assert_eq!(lu("a"), None, "partagé, on ne sait pas à qui il est");
+    assert_eq!(comptes_a_oublier(&deux, "a").len(), 1);
 }

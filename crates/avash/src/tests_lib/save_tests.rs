@@ -1171,7 +1171,9 @@ fn retirer_ou_editer_un_hote_garde_les_lignes_vides_ailleurs() {
         update_host("cible", &host("cible")).unwrap();
         let attendu = origine.replace(
             &en("Host cible\n  HostName 3\n"),
-            &render_host_block(&host("cible")).replace('\n', fin),
+            &render_host_block(&host("cible"))
+                .replace("    ", "  ")
+                .replace('\n', fin),
         );
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -1264,7 +1266,9 @@ fn retirer_ou_editer_est_exact_en_fin_de_fichier() {
         update_host("b", &host("b")).unwrap();
         let attendu = en(&format!(
             "Host a\n  HostName 1\n\n{}",
-            render_host_block(&host("b")).trim_end()
+            render_host_block(&host("b"))
+                .trim_end()
+                .replace("    ", "  ")
         ));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -1538,7 +1542,7 @@ fn update_host_reconduit_un_commentaire_interieur_et_jette_les_lignes_vides() {
     update_host("prod", &modifie).unwrap();
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        "Host prod\n    HostName 198.51.100.9\n  # note interne\n  ForwardAgent yes\n\
+        "Host prod\n  HostName 198.51.100.9\n  # note interne\n  ForwardAgent yes\n\
          Host autre\n  HostName 192.0.2.3\n"
     );
 }

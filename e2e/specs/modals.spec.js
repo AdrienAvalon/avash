@@ -25,4 +25,18 @@ describe("Modales & raccourcis", () => {
     await browser.keys("Escape");
     await palette.waitForDisplayed({ reverse: true, timeout: 5000 });
   });
+
+  // `toBeDisplayed` ne regarde pas l'opacité : une boîte figée à la première
+  // image de son entrée passe pour affichée.
+  it("une boîte ouverte dans une fenêtre d'arrière-plan se voit", async () => {
+    await browser.execute(() => document.body.classList.add("win-blur"));
+    await $("#manual-btn").click();
+    await browser.waitUntil(
+      () => browser.execute(() => getComputedStyle(document.querySelector("#manual-modal .modal")).opacity === "1"),
+      { timeout: 5000, timeoutMsg: "la boîte reste transparente" },
+    );
+    await browser.execute(() => document.body.classList.remove("win-blur"));
+    await browser.keys("Escape");
+    await $("#manual-modal").waitForDisplayed({ reverse: true, timeout: 5000 });
+  });
 });

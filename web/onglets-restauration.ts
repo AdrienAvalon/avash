@@ -55,8 +55,19 @@ function avecRestantes(liste: OngletMemorise[]): OngletMemorise[] {
   return out;
 }
 
+/** Jusqu'à quand la mémoire garde les onglets d'avant une mise à jour. */
+let figeeJusqua = 0;
+
+/** Avant de fermer les onglets pour une mise à jour : la mémoire garde ceux qui
+ *  étaient ouverts, et Avash les propose en redémarrant. Une minute, au cas où
+ *  l'installation échouerait. */
+export function figerLaMemoire(): void {
+  figeeJusqua = Date.now() + 60_000;
+}
+
 /** À chaque ouverture ou fermeture d'onglet : la mémoire suit l'état réel. */
 export function majMemoireOnglets(): void {
+  if (Date.now() < figeeJusqua) return;
   const ouverts: OngletOuvert[] = orderedTabs().map((o) => {
     if (o.kind === "ssh") {
       const s = state.sessions.get(o.id);

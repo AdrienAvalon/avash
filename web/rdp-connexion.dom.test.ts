@@ -28,7 +28,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     setFullscreen: () => Promise.resolve(),
     isMinimized: () => Promise.resolve(fenetre.reduite),
     onResized: (f: () => void) => { fenetre.ecouteurs.push(f); return Promise.resolve(() => {}); },
-    onFocusChanged: (f: () => void) => { fenetre.ecouteurs.push(f); return Promise.resolve(() => {}); },
+    onCloseRequested: () => Promise.resolve(() => {}), onFocusChanged: (f: () => void) => { fenetre.ecouteurs.push(f); return Promise.resolve(() => {}); },
   }),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => presse);
@@ -957,9 +957,15 @@ describe("collage au clavier dans un bureau RDP", () => {
     const canvas = rdp.rdpSessions.get(id)!.canvas;
     ws.envoyes.length = 0;
     canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "w", code: "KeyW", ctrlKey: true, bubbles: true }));
-    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "'", code: "Digit4", ctrlKey: true, bubbles: true }));
     await pause(5);
     expect(de(ws, 4)).toHaveLength(0);
+    // Pas de quatrième onglet, ni de second : ces touches-là vont au bureau.
+    const onglets = document.querySelectorAll("#tabs .tab").length;
+    expect(onglets).toBeLessThan(4);
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "'", code: "Digit4", ctrlKey: true, bubbles: true }));
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", ctrlKey: true, bubbles: true }));
+    await vi.waitFor(() => expect(de(ws, 4)).toHaveLength(2));
+    ws.envoyes.length = 0;
     canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
     await vi.waitFor(() => expect(de(ws, 4)).toHaveLength(1));
   });
@@ -1343,9 +1349,10 @@ describe("gestes dans un bureau", () => {
 
   it("des_fichiers_ecartes_d_une_offre_se_disent", async () => {
     const { ws } = await ouvrir("o1");
-    ws.recoitJson(18, { sens: "offre", fichiers: 2, octets: 10, erreurs: [], ecartes: 3 });
+    ws.recoitJson(18, { sens: "offre", fichiers: 2, octets: 10, erreurs: [], ecartes: 3, liens: 1 });
     await pause();
     expect(avis.notify).toHaveBeenCalledWith(expect.stringContaining("2 éléments"), "succes");
     expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("3 éléments écartés"));
+    expect(avis.notifyErreur).toHaveBeenCalledWith(expect.stringContaining("1 lien laissé"));
   });
 });

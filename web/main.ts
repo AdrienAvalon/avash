@@ -551,6 +551,8 @@ export function renderHosts() {
   for (const [actif, classe, cle] of [
     [avertissementsConfig.blocs_match, "host-note-match", "hotes-match-ignore"],
     [avertissementsConfig.include_sous_un_hote, "host-note-include", "hotes-include-sous-hote"],
+    [avertissementsConfig.directives_ignorees.length > 0, "host-note-directives", "hotes-directives-ignorees"],
+    [avertissementsConfig.configuration_commune, "host-note-commune", "hotes-configuration-commune"],
   ] as const) {
     if (!actif || state.hosts.length === 0) continue;
     const note = document.createElement("div");
@@ -558,7 +560,7 @@ export function renderHosts() {
     note.setAttribute("role", "note");
     const p = document.createElement("p");
     p.className = "sub";
-    p.textContent = tTexte(cle);
+    p.textContent = tTexte(cle, { noms: avertissementsConfig.directives_ignorees.join(", ") });
     note.appendChild(p);
     list.appendChild(note);
   }
@@ -750,6 +752,7 @@ async function newSessionShell(label: string, derriere = false) {
 
   // Zone terminal : un container par session, hidden si inactif
   const avant = devant();
+  if (!derriere) quitterPleinEcran();
   montrerAccueil(false);
   const container = document.createElement("div");
   container.className = "xterm-container";
@@ -929,6 +932,7 @@ async function newSessionShell(label: string, derriere = false) {
   // partagée) ; la vue cache le reste, bureaux RDP compris : leur conteneur
   // est absolu (inset:0) et déborderait dans la marge du terminal.
   const precedent = ongletActif();
+  if (state.active !== id) $("term-search").classList.remove("open");
   state.active = id;
   majMemoireOnglets();
   surFocus({ kind: "ssh", id }, precedent);
@@ -1088,6 +1092,7 @@ async function connectByAlias(s: Session, h: Host) {
       // marcher, et l'utilisateur ne saurait pas d'où vient l'échec.
       if (password && rememberAsked) {
         await invoke("password_save", {
+          alias: h.alias,
           addr: h.hostname ?? h.alias,
           port: h.port,
           user: h.user ?? null,
@@ -1279,6 +1284,7 @@ export function ongletActif(): { kind: "ssh" | "rdp"; id: number } | null {
 export function focusSession(id: number) {
   const precedent = ongletActif();
   quitterPleinEcran();
+  if (state.active !== id) $("term-search").classList.remove("open");
   state.active = id;
   surFocus({ kind: "ssh", id }, precedent);
   appliquerVue();
@@ -1301,7 +1307,9 @@ export function focusSession(id: number) {
 export function closeSession(id: number) {
   const s = state.sessions.get(id);
   if (!s) return;
+  const surLAccueil = accueilVisible();
   surFermeture({ kind: "ssh", id });
+  if (surLAccueil) montrerAccueil(true);
   s.aLaFermeture?.();
   invoke("pty_close", { id }).catch(() => {});
   // Le conteneur se retient AVANT de disposer du terminal : après, xterm a
@@ -1438,8 +1446,8 @@ let erreurConfigSsh: string | null = null;
 let erreurRdpYaml: string | null = null;
 /** Ce que ~/.ssh/config contient et qu'Avash ne lit pas comme `ssh` : une
  *  note le dit sous la liste des hôtes. */
-type AvertissementsConfig = { blocs_match: boolean; include_sous_un_hote: boolean };
-let avertissementsConfig: AvertissementsConfig = { blocs_match: false, include_sous_un_hote: false };
+type AvertissementsConfig = { blocs_match: boolean; include_sous_un_hote: boolean; directives_ignorees: string[]; configuration_commune: boolean };
+let avertissementsConfig: AvertissementsConfig = { blocs_match: false, include_sous_un_hote: false, directives_ignorees: [], configuration_commune: false };
 
 export async function loadHosts() {
   // Les trois lectures, indépendantes, partent ensemble : le premier
@@ -1469,6 +1477,8 @@ export async function loadHosts() {
   avertissementsConfig = {
     blocs_match: avertissements?.blocs_match === true,
     include_sous_un_hote: avertissements?.include_sous_un_hote === true,
+    directives_ignorees: avertissements?.directives_ignorees ?? [],
+    configuration_commune: avertissements?.configuration_commune === true,
   };
   replierParDefaut();
   renderHosts();

@@ -4,6 +4,7 @@ import { majBarreSecurite } from "./securite-session";
 import { bureauProtegeActif, majCadres } from "./cadre-protege";
 import { rendreChemin } from "./chemin";
 import { majTouches } from "./touches";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ic } from "./icons";
 import { $, state } from "./etat";
@@ -11,6 +12,13 @@ import { rdpSessions } from "./rdp";
 import { libelleSur } from "./filters";
 
 // ---------- Barre de titre custom (decorations: false) ----------
+
+/** Peut-on fermer la fenêtre ? Branché par `raccourcis.ts`, qui connaît les
+ *  sessions et sait poser la question. */
+let quitter: () => Promise<boolean> = () => Promise.resolve(true);
+export function brancherFermeture(accord: () => Promise<boolean>): void {
+  quitter = accord;
+}
 
 export async function setupWindowControls() {
   const win = getCurrentWindow();
@@ -39,6 +47,10 @@ export async function setupWindowControls() {
   $("win-min").addEventListener("click", () => win.minimize());
   maxBtn.addEventListener("click", async () => { await win.toggleMaximize(); await paintMax(); });
   $("win-close").addEventListener("click", () => win.close());
+  // Croix, Alt+F4, menu du système : Tauri attend la réponse avant de fermer.
+  // Accusée d'abord : sans réponse d'une page figée, le natif ferme de lui-même.
+  win.onCloseRequested(async (e) => { void invoke("fermeture_entendue").catch(() => {}); if (!(await quitter())) e.preventDefault(); })
+    .catch(() => { /* sans l'événement, la fenêtre se ferme sans demander */ });
   // L'état maximisé change aussi via double-clic système / raccourci.
   //
   // onResized se déclenche à CHAQUE image pendant qu'on tire la fenêtre. Y

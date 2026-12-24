@@ -18,7 +18,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![SonarCloud](https://img.shields.io/badge/SonarCloud-analys%C3%A9-informational)](https://sonarcloud.io/project/overview?id=AdrienAvalon_avash)
-[![Tests](https://img.shields.io/badge/tests-4346-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-4372-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-niveau%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-conforme-brightgreen)](REUSE.toml)
@@ -153,9 +153,13 @@ un exécuteur hébergé par GitHub. Détails dans [SECURITY.md](SECURITY.md).
   `libsecret-tools`).
 - **macOS** : mettre Avash à la corbeille. La configuration et les données
   restent dans `~/Library/Application Support`, dossiers `avash` et
-  `dev.avash.app` ; les mots de passe, dans le trousseau (application Trousseaux d'accès, rechercher « avash »).
+  `dev.avash.app`, et dans `~/Library/WebKit/dev.avash.app` et
+  `~/Library/Caches/dev.avash.app` ; les mots de passe, dans le trousseau (application Trousseaux d'accès, rechercher « avash »).
 
 Votre configuration OpenSSH (`~/.ssh`) n'est jamais touchée.
+
+Sous macOS, l'application n'étant pas signée par Apple, le trousseau peut redemander
+votre accord après chaque mise à jour : répondez « Toujours autoriser ».
 
 ### Depuis les sources
 
@@ -194,18 +198,18 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**4346 tests** à chaque commit, tous sous Linux, une large partie sous
+**4372 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 1366 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
-| Interface Tauri | 429 | commandes, magasin de sessions, clavier |
-| Processus RDP | 495 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
+| Cœur Rust et intégration contre un vrai sshd | 1378 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Interface Tauri | 433 | commandes, magasin de sessions, clavier |
+| Processus RDP | 498 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
 | Serveurs de test | 35 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
 | Copies vendorisées d'IronRDP et vnc-rs | 698 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
-| Interface web (Vitest) | 1190 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 133 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Interface web (Vitest) | 1196 | logique pure, keysyms VNC, traductions |
+| Bout en bout (WebdriverIO) | 134 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,

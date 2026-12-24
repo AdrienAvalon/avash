@@ -266,6 +266,7 @@ async function tunnelStart(d: TunnelDef) {
         tunnels.erreurs.delete(d.id);
         if (password && rememberAsked && h) {
           await invoke("password_save", {
+            alias: h.alias,
             addr: h.hostname ?? h.alias,
             port: h.port,
             user: h.user ?? null,

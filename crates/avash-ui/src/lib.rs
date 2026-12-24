@@ -31,6 +31,17 @@ fn retenir_un_depot<R: tauri::Runtime>(fenetre: &tauri::Window<R>, evenement: &t
     }
 }
 
+/// Les événements de la fenêtre : un dépôt de fichiers, une demande de fermeture.
+fn suivre_la_fenetre<R: tauri::Runtime>(
+    fenetre: &tauri::Window<R>,
+    evenement: &tauri::WindowEvent,
+) {
+    retenir_un_depot(fenetre, evenement);
+    if let tauri::WindowEvent::CloseRequested { .. } = evenement {
+        commands::fermeture_demandee(fenetre);
+    }
+}
+
 /// Le cœur de `retenir_un_depot`, sans la fenêtre.
 fn retenir_depot_dans<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -252,6 +263,8 @@ fn preparer(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager as _;
     app.state::<journal_session::JournalSessions>()
         .demarrer(app.handle().clone());
+    #[cfg(target_os = "macos")]
+    commands::menu_qui_demande(app.handle())?;
     #[cfg(windows)]
     {
         if let Some(fenetre) = app.get_webview_window("main") {
@@ -277,7 +290,7 @@ fn a_la_sortie<R: tauri::Runtime>(app: &tauri::AppHandle<R>, evenement: tauri::R
 fn crochets(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
         .plugin(garde_de_navigation())
-        .on_window_event(retenir_un_depot)
+        .on_window_event(suivre_la_fenetre)
         .on_page_load(purger_au_chargement)
         .setup(preparer)
 }
@@ -334,6 +347,8 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::list_hosts,
         commands::config_ssh_avertissements,
         commands::canal_de_mise_a_jour,
+        commands::maj_autre_fenetre,
+        commands::fermeture_entendue,
         commands::open_external,
         commands::keyboard_locks,
         commands::pty_open,

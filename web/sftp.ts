@@ -5,14 +5,14 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { messageSftp } from "./erreurs-connexion";
 import { ic, fileIconName } from "./icons";
-import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, dateLs, droitsLs, tailleLs, commandeCd, validFileName, type SftpEntry } from "./filters";
+import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, dateLs, droitsLs, tailleLs, commandeCd, libelleSur, validFileName, type SftpEntry } from "./filters";
 import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
 import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
-import { sessionCouverte } from "./calque";
+import { accueilVisible, sessionCouverte } from "./calque";
 import {
-  aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic,
+  aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic, incomplet,
   messageCopie, nomAffichable, nouveauTransfert, pourcentage, type CopieFaite, type Progression, type SorteTransfert,
   type Transfert as TransfertDe,
 } from "./sftp-transferts";
@@ -76,10 +76,11 @@ function terminer(x: Transfert): void {
   // La liste du panneau reflète ce qui vient d'arriver ou de partir.
   if (sftpSession() === x.session && (x.kind === "upload" || x.kind === "copie") && x.etat === "fini") void sftpNavigate(x.session.sftpPath || ".", true);
   if (x.etat === "fini") {
-    sftpStatus(`✅ ${nomAffichable(x.nom)} : ${x.message}`, "ok");
-    window.setTimeout(() => { if (x.etat === "fini") retirerTransfert(x); }, 8000);
+    const manque = incomplet(x);
+    sftpStatus(`${manque ? "⚠️" : "✅"} ${nomAffichable(x.nom)} : ${x.message}`, manque ? "err" : "ok");
+    if (!manque) window.setTimeout(() => { if (x.etat === "fini") retirerTransfert(x); }, 8000);
   } else if (x.etat === "annule") {
-    sftpStatus(`${nomAffichable(x.nom)} : ${t("sftp-transfert-annule")}`, "");
+    sftpStatus(`${nomAffichable(x.nom)} : ${detailTransfert(x)}`, "");
   } else {
     sftpStatus(`⚠️ ${nomAffichable(x.nom)} : ${x.message}`, "err");
   }
@@ -135,7 +136,7 @@ function majLigne(l: Ligne, x: Transfert): void {
   if (l.barre.style.width !== largeur) l.barre.style.width = largeur;
   // Pas de bouton sur une copie directe en cours : l'hôte source mène le scp,
   // rien ici ne peut l'interrompre (ni l'effacer d'un clic : il tourne).
-  const visible = boutonAnnulerVisible(x.etat, x.kind, x.direct);
+  const visible = boutonAnnulerVisible(x.etat);
   if (l.bouton.hidden === visible) l.bouton.hidden = !visible;
   const libelle = t("sftp-annuler");
   if (visible && l.bouton.textContent !== libelle) {
@@ -497,10 +498,26 @@ function sftpDownload(remote: string, name: string, isDir = false) {
   ajouterTransfert("download", name, s, (transfert) => invoke<string>("sftp_download", { id: s.id, transfert, remote, isDir }));
 }
 
+/** Des dossiers `noms` déjà là dans `dir`, fusionner demande l'accord. Un lien
+ *  compte aussi : il peut mener à un dossier. */
+async function accordDeFusion(s: Session, dir: string, noms: string[]): Promise<boolean> {
+  const presents = await invoke<SftpEntry[]>("sftp_list", { id: s.id, path: dir }).catch(() => []);
+  const lien = (e: SftpEntry) => e.mode != null && (e.mode >> 12) === 0o12;
+  const dossiers = new Set(presents.filter((e) => e.is_dir || lien(e)).map((e) => e.name));
+  const repris = noms.filter((n) => dossiers.has(n));
+  return repris.length === 0 || askConfirm(
+    tTexte("sftp-fusion-question", { noms: repris.map(nomAffichable).join(", "), hote: libelleSur(s.alias) }),
+    { ok: t("sftp-fusionner") },
+  );
+}
+
 /** Envoie des fichiers ou dossiers locaux (chemins absolus) dans le dossier
  *  courant, chacun sur sa ligne de la file. */
-function sftpUploadPaths(paths: string[], s = sftpSession(), dir = s?.sftpPath || ".") {
+async function sftpUploadPaths(paths: string[], s = sftpSession(), dir = s?.sftpPath || ".") {
   if (!s || paths.length === 0) return;
+  // Un dossier déjà là fusionne, en remplaçant les fichiers du même nom : ça se
+  // demande. (Un fichier déjà là, lui, est refusé par le cœur.)
+  if (!(await accordDeFusion(s, dir, paths.map((p) => p.split(/[\\/]/).pop() ?? p)))) return;
   for (const local of paths) {
     const name = local.split(/[\\/]/).pop() ?? local;
     ajouterTransfert("upload", name, s, (transfert) => invoke<string>("sftp_upload", { id: s.id, transfert, local, remoteDir: dir }));
@@ -543,7 +560,7 @@ function sftpFermerCopie(): void {
 }
 
 $("sc-cancel").addEventListener("click", sftpFermerCopie);
-$("sftp-copier-form").addEventListener("submit", (e) => {
+$("sftp-copier-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const s = sftpSession();
   const visee = copieVisee;
@@ -560,6 +577,7 @@ $("sftp-copier-form").addEventListener("submit", (e) => {
   const remote = remoteJoin(visee.path, visee.entry.name);
   const libelle = cible.tab.querySelector(".label")?.textContent ?? String(idCible);
   sftpFermerCopie();
+  if (visee.entry.is_dir && !(await accordDeFusion(cible, dossier, [visee.entry.name]))) return;
   ajouterTransfert("copie", `${visee.entry.name} → ${libelle}`, cible, async (transfert) => {
     // Le prêt de l'agent du poste à l'hôte source s'accorde dans une boîte
     // native : sans cet accord, le natif refuse la copie directe.
@@ -596,7 +614,7 @@ async function sftpPickAndUpload() {
     return;
   }
   if (picked.length === 0) return;
-  sftpUploadPaths(picked, s, dir);
+  void sftpUploadPaths(picked, s, dir);
 }
 
 async function sftpMkdir(dir: string) {
@@ -739,6 +757,7 @@ document.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "b") return;
   if (!e.shiftKey && document.activeElement?.closest(".xterm")) return;
   e.preventDefault();
+  if (accueilVisible()) return; // le panneau s'ouvrirait dessous
   sftpToggle();
 });
 
@@ -768,7 +787,7 @@ getCurrentWebview()
       panel.classList.remove("dragging");
     } else if (t === "drop") {
       panel.classList.remove("dragging");
-      if (!sessionCouverte()) sftpUploadPaths(ev.payload.paths);
+      if (!sessionCouverte()) void sftpUploadPaths(ev.payload.paths);
     }
   })
   .catch(() => { /* hors Tauri (tests) : pas de glisser-deposer */ });

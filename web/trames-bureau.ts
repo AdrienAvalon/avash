@@ -26,7 +26,7 @@ type Rect = { x: number; y: number; largeur: number; hauteur: number; decalage: 
 export type FichiersDistants = { octets: number; fichiers: { chemin: string; taille: number; dossier: boolean }[] };
 type ProgressionFichiers = { fichier: string; fait: number; total: number; termines: number; nombre: number };
 /** Bilan d'une réception ou d'une offre de fichiers (message [18]). */
-export type BilanFichiers = { sens: string; dossier?: string; fichiers: number; octets: number; erreurs: string[]; ecartes?: number };
+export type BilanFichiers = { sens: string; dossier?: string; fichiers: number; octets: number; erreurs: string[]; ecartes?: number; liens?: number };
 
 type Trame =
   | { type: "connecte"; largeur: number; hauteur: number }

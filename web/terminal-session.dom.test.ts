@@ -101,7 +101,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     toggleMaximize: () => Promise.resolve(),
     close: vi.fn(),
     onResized: () => Promise.resolve(() => {}),
-    onFocusChanged: () => Promise.resolve(() => {}),
+    onCloseRequested: () => Promise.resolve(() => {}), onFocusChanged: () => Promise.resolve(() => {}),
     startResizeDragging: vi.fn(),
     setFullscreen: () => Promise.resolve(),
   }),
@@ -503,7 +503,7 @@ describe("connexion", () => {
     expect(message).toBe("Le mot de passe mémorisé a été refusé : saisissez-le de nouveau.");
     expect(options).toEqual({ memoriser: true });
     expect(appels("pty_open").map((c) => (c[1] as { password: string | null }).password)).toEqual([null, SAISIE_RELANCE]);
-    expect(appels("password_save")).toEqual([["password_save", { addr: "10.0.0.1", port: 22, user: "root", password: SAISIE_RELANCE }]]);
+    expect(appels("password_save")).toEqual([["password_save", { alias: "srv-memorise", addr: "10.0.0.1", port: 22, user: "root", password: SAISIE_RELANCE }]]);
     expect(derniere().s.closed).toBe(false);
   });
 

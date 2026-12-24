@@ -1071,7 +1071,15 @@ impl Reception {
         };
         let fin = async {
             e.fichier.flush().await.context("vidage")?;
-            drop(e.fichier);
+            // La date du bureau distant, comme une copie de l'Explorateur.
+            let quand = self.fichiers[e.index]
+                .last_write_time
+                .and_then(depuis_filetime);
+            let ecrit = e.fichier.into_std().await;
+            if let Some(quand) = quand {
+                let _ = ecrit.set_modified(quand);
+            }
+            drop(ecrit);
             let (partiel, cible) = (e.partiel.chemin.clone(), e.cible.clone());
             sur_racine(&self.racine, move |r| promouvoir(r, &partiel, &cible))
                 .await
@@ -1354,6 +1362,8 @@ pub(crate) struct Offre {
     /// Éléments que le presse-papiers distant ne sait pas porter (voir
     /// [`offrable`]).
     pub(crate) ecartes: usize,
+    /// Liens et fichiers spéciaux d'un dossier, laissés sur le poste.
+    pub(crate) liens: usize,
 }
 
 /// Heure de modification en FILETIME (centaines de nanosecondes depuis 1601),
@@ -1369,6 +1379,13 @@ fn filetime(m: &std::fs::Metadata) -> Option<u64> {
         .checked_add(11_644_473_600)?
         .checked_mul(10_000_000)?
         .checked_add(u64::from(d.subsec_nanos() / 100))
+}
+
+/// L'inverse de [`filetime`] : `None` pour une date absente (0) ou d'avant 1970.
+pub(crate) fn depuis_filetime(t: u64) -> Option<std::time::SystemTime> {
+    let depuis_1970 = t.checked_sub(116_444_736_000_000_000)?;
+    let duree = std::time::Duration::from_nanos(depuis_1970.checked_mul(100)?);
+    std::time::UNIX_EPOCH.checked_add(duree)
 }
 
 /// Ajoute un élément à une offre en construction, sauf au-delà de
@@ -1443,6 +1460,7 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
     let mut offre = Offre {
         fichiers: Vec::new(),
         ecartes: 0,
+        liens: 0,
     };
     for racine in chemins {
         let nom = racine
@@ -1491,8 +1509,11 @@ pub(crate) async fn preparer_offre(chemins: &[PathBuf], designes: &Designations)
                             d = d.with_last_write_time(t);
                         }
                         pousser(&mut offre, (e.path(), d))?;
+                    } else {
+                        // Ne se suivent pas : ils mèneraient hors du dossier
+                        // désigné. Le bilan les compte.
+                        offre.liens += 1;
                     }
-                    // Liens et fichiers spéciaux : ignorés.
                 }
             }
         } else if m.is_file() {
@@ -2359,6 +2380,40 @@ mod tests {
             "le refus dit pourquoi : {err:#}"
         );
     }
+    /// Un fichier reçu garde la date du bureau distant ; sans date annoncée, il
+    /// prend celle du moment.
+    #[tokio::test]
+    async fn un_fichier_recu_garde_sa_date() {
+        let d = temp("date-recue");
+        let quand = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let date = fichier("date.txt", 2)
+            .with_last_write_time((1_000_000_000 + 11_644_473_600) * 10_000_000);
+        let mut r = Reception::nouvelle(d.clone(), vec![date, fichier("sans.txt", 2)], None, 1);
+        jouer(&mut r, &[b"ok".to_vec(), b"ok".to_vec()]).await;
+        assert!(r.terminee() && r.erreurs().is_empty(), "{:?}", r.erreurs());
+        let lue = |n: &str| std::fs::metadata(d.join(n)).unwrap().modified().unwrap();
+        assert_eq!(lue("date.txt"), quand);
+        assert!(lue("sans.txt") > quand);
+        assert_eq!(super::depuis_filetime(0), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Les liens d'un dossier offert restent sur le poste, et se comptent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn les_liens_d_un_dossier_offert_se_comptent() {
+        let d = temp("offre-liens");
+        let doc = d.join("doc");
+        crate::fichiers::dossier_de_test(&doc);
+        std::fs::write(doc.join("vrai.txt"), b"ok").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", doc.join("lien")).unwrap();
+        let designes = Designations::new();
+        designes.designer(doc.clone());
+        let offre = preparer_offre(&[doc], &designes).await.unwrap();
+        assert_eq!((offre.fichiers.len(), offre.liens), (2, 1));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Le canal écarte de la liste les noms de plus de 259 caractères, et le
     /// distant demande ensuite les fichiers par leur rang dans SA liste : l'offre
     /// les écarte d'avance, sans quoi chaque nom recevrait le contenu du voisin.
@@ -2805,6 +2860,7 @@ mod tests_bornes_reception {
     fn le_total_d_une_offre_sature_au_lieu_de_deborder() {
         let offre = |tailles: &[u64]| super::Offre {
             ecartes: 0,
+            liens: 0,
             fichiers: tailles
                 .iter()
                 .map(|t| (PathBuf::from("/x"), fichier("x", *t)))

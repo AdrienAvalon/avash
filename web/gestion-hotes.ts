@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, deplacerOs, state } from "./etat";
 import { askConfirm } from "./dialogues";
+import { accueilVisible } from "./calque";
 import { closeAllContextMenus } from "./menu-hote";
 import { loadHosts } from "./main";
 import { notify, notifyErreur } from "./notifications";
@@ -84,21 +85,26 @@ export async function supprimerHotes(cles: string[]): Promise<void> {
     viderSelection();
     await loadHosts();
     // Les réglages rangés par alias ne partent que si la suppression tient.
-    annoncer(op, tTexte("avis-supprime", { quoi }), () => {
-      for (const a of alias) {
-        if (state.hosts.some((h) => h.alias === a)) continue; // recréé depuis
-        deplacerExceptionJournal(a, null);
-        deplacerOs(a, null);
-        deplacerUsage(`ssh:${a}`, null);
-        deplacerEpingle(`ssh:${a}`, null);
-      }
-      for (const b of bureaux) {
-        deplacerUsage(`rdp:${b}`, null);
-        deplacerEpingle(`rdp:${b}`, null);
-      }
-    });
+    annoncer(op, tTexte("avis-supprime", { quoi }), () => oublierReglages(alias, bureaux));
   } catch (e) {
     notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
+  }
+}
+
+/** Oublie ce que la page range par hôte (dates, épingles, système, exception du
+ *  journal), pour ceux qui n'ont pas été recréés depuis. */
+function oublierReglages(alias: string[], bureaux: string[]): void {
+  for (const a of alias) {
+    if (state.hosts.some((h) => h.alias === a)) continue;
+    deplacerExceptionJournal(a, null);
+    deplacerOs(a, null);
+    deplacerUsage(`ssh:${a}`, null);
+    deplacerEpingle(`ssh:${a}`, null);
+  }
+  for (const b of bureaux) {
+    if (state.rdpHosts.some((h) => h.id === b)) continue;
+    deplacerUsage(`rdp:${b}`, null);
+    deplacerEpingle(`rdp:${b}`, null);
   }
 }
 
@@ -119,8 +125,10 @@ export async function rangerHotes(cles: string[], dossier: string): Promise<void
 
 /** Supprime un dossier, avec ses hôtes ou en les rendant à la racine. */
 export async function supprimerDossier(chemin: string, avecHotes: boolean): Promise<void> {
-  const dedans = [...state.hosts, ...state.rdpHosts]
-    .filter((h) => (h.folder ?? "") === chemin || (h.folder ?? "").startsWith(`${chemin}/`)).length;
+  const range = (h: { folder?: string | null }) => (h.folder ?? "") === chemin || (h.folder ?? "").startsWith(`${chemin}/`);
+  const alias = state.hosts.filter(range).map((h) => h.alias);
+  const bureaux = state.rdpHosts.filter(range).map((h) => h.id);
+  const dedans = alias.length + bureaux.length;
   const question = avecHotes
     ? tTexte("dossier-et-hotes-question", { chemin, n: dedans })
     : tTexte("dossiers-supprimer-question", { chemin });
@@ -131,6 +139,7 @@ export async function supprimerDossier(chemin: string, avecHotes: boolean): Prom
     await loadHosts();
     annoncer(op, tTexte("avis-supprime", { quoi: chemin }), () => {
       if (!state.folders.includes(chemin)) oublierProtection(chemin); // sinon recréé depuis
+      if (avecHotes) oublierReglages(alias, bureaux);
     });
   } catch (e) {
     notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
@@ -140,8 +149,7 @@ export async function supprimerDossier(chemin: string, avecHotes: boolean): Prom
 /** La barre d'actions suit ce qu'on regarde : au-dessus du tableau quand il
  *  est affiché, au-dessus de la liste de la barre latérale sinon. */
 export function placerBarre(): void {
-  const accueil = $("terminal-empty");
-  const tableau = accueil.classList.contains("avec-hotes") && accueil.style.display !== "none";
+  const tableau = $("terminal-empty").classList.contains("avec-hotes") && accueilVisible();
   const avant = $(tableau ? "hotes-defile" : "host-list");
   if (avant.previousElementSibling !== $("selection-barre")) avant.before($("selection-barre"));
 }

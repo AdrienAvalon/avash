@@ -72,6 +72,21 @@ describe("mise à jour sous Windows avec des sessions ouvertes", () => {
     expect(u.downloadAndInstall).not.toHaveBeenCalled();
   });
 
+  it("une autre fenêtre d'Avash se dit, et un refus n'installe rien", async () => {
+    const maj = await charger();
+    const u = miseAJour();
+    maj.brancherSessionsPourMaj({ nombre: () => 0, fermerTout: () => Promise.resolve() });
+    check.mockResolvedValue(u);
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "maj_autre_fenetre" ? true : "greffon"));
+    askConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    document.getElementById("app-version")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(2));
+
+    expect(askConfirm.mock.calls[1][0]).toBe("maj-autre-fenetre");
+    expect(u.install).not.toHaveBeenCalled();
+  });
+
   // L'installeur quitte Avash
   // par `std::process::exit`, sans la sortie normale où le cœur clôt les
   // journaux de session et l'index. Le front le demande donc lui-même, après

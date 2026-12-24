@@ -296,7 +296,17 @@ pub(crate) fn split_credentials(
         return (user.to_string(), Some(d.to_string()));
     }
     if let Some((dom, name)) = user.split_once('\\') {
-        return (name.to_string(), Some(dom.to_string()));
+        // `AzureAD\prenom@exemple.fr` : l'UPN dit déjà tout, et CredSSP refuse un
+        // « @ » dans un nom accompagné d'un domaine.
+        let dom = (!name.contains('@')).then(|| dom.to_string());
+        return (name.to_string(), dom);
+    }
+    // `alice@serveur` : un suffixe sans point n'est pas un UPN, mais une machine ou
+    // un domaine court, où le nom seul est connu.
+    if let Some((name, dom)) = user.rsplit_once('@') {
+        if !name.is_empty() && !dom.is_empty() && !dom.contains('.') {
+            return (name.to_string(), Some(dom.to_string()));
+        }
     }
     (user.to_string(), None)
 }
@@ -774,6 +784,15 @@ mod tests_identifiants {
     /// n'étant pas toujours le nom du domaine.
     #[test]
     fn seule_la_barre_inverse_separe_un_domaine() {
+        // Compte Azure : l'UPN seul. Machine : un suffixe sans point.
+        assert_eq!(
+            split_credentials("AzureAD\\alice@exemple.invalid", None),
+            ("alice@exemple.invalid".into(), None)
+        );
+        assert_eq!(
+            split_credentials("alice@serveur", None),
+            ("alice".into(), Some("serveur".into()))
+        );
         assert_eq!(
             split_credentials("TEST\\alice", None),
             ("alice".to_owned(), Some("TEST".to_owned()))

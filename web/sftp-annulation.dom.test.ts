@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     toggleMaximize: () => Promise.resolve(),
     close: vi.fn(),
     onResized: () => Promise.resolve(() => {}),
-    onFocusChanged: () => Promise.resolve(() => {}),
+    onCloseRequested: () => Promise.resolve(() => {}), onFocusChanged: () => Promise.resolve(() => {}),
     startResizeDragging: vi.fn(),
   }),
 }));
@@ -50,7 +50,7 @@ function shimsNavigateur(): void {
   window.requestIdleCallback = ((cb: () => void) => setTimeout(cb, 0)) as typeof window.requestIdleCallback;
 }
 
-let boutonAnnulerVisible: (etat: string, kind: string, direct: boolean) => boolean;
+let boutonAnnulerVisible: (etat: string) => boolean;
 let annulerTransfert: (x: unknown) => Promise<void>;
 let t: (cle: string, vars?: Record<string, string | number>) => string;
 
@@ -84,23 +84,14 @@ beforeEach(() => {
 });
 
 describe("boutonAnnulerVisible : ne proposer « Annuler » que si ça peut aboutir", () => {
-  it("cache le bouton d'une copie directe en cours (scp chez la source, non interruptible)", () => {
-    expect(boutonAnnulerVisible("en-cours", "copie", true)).toBe(false);
-  });
-
-  it("le garde tant qu'une copie directe attend son tour (annulation encore locale)", () => {
-    expect(boutonAnnulerVisible("attente", "copie", true)).toBe(true);
-  });
-
-  it("le garde pour un transfert relayé, un envoi ou un téléchargement en cours", () => {
-    expect(boutonAnnulerVisible("en-cours", "copie", false)).toBe(true);
-    expect(boutonAnnulerVisible("en-cours", "upload", false)).toBe(true);
-    expect(boutonAnnulerVisible("en-cours", "download", false)).toBe(true);
+  it("le montre tant qu'un transfert attend ou court, copie directe comprise (le cœur coupe son scp)", () => {
+    expect(boutonAnnulerVisible("attente")).toBe(true);
+    expect(boutonAnnulerVisible("en-cours")).toBe(true);
   });
 
   it("ne le propose sur aucune ligne terminée", () => {
     for (const etat of ["fini", "erreur", "annule"]) {
-      expect(boutonAnnulerVisible(etat, "download", false)).toBe(false);
+      expect(boutonAnnulerVisible(etat)).toBe(false);
     }
   });
 });

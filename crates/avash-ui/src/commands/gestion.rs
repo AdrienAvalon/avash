@@ -5,7 +5,7 @@
 //! supprimés quittent le trousseau tout de suite ; ils restent en mémoire,
 //! effacés à leur libération, le temps que dure l'annulation.
 
-use super::{bloquant, identifiant_encore_utilise, Target};
+use super::{bloquant, identifiant_encore_utilise};
 use avash::annulation::{avec_copie, Copie};
 use avash::secrets::Zeroizing;
 use avash::Verrou as _;
@@ -72,7 +72,7 @@ fn comptes_propres(alias: &[String], bureaux: &[String]) -> Vec<String> {
         .filter(|h| !alias.contains(&h.alias))
         .collect();
     for a in alias {
-        if let Some(id) = Target::identifiant(&conf, a) {
+        for id in super::comptes_a_oublier(&conf, a) {
             if !identifiant_encore_utilise(&conf, &restants, a, &id) {
                 comptes.push(id);
             }

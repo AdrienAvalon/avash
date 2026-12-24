@@ -8,11 +8,14 @@ import { manualOpen, manualSyncSaveRow } from "./connexion-directe";
 import { basculerPartage } from "./vue-partagee";
 import { askConfirm } from "./dialogues";
 import { accueilVisible, montrerAccueil } from "./calque";
+import { majTouches } from "./touches";
 import { libelleSur, rangOnglet } from "./filters";
-import { t, tTexte } from "./i18n";
+import { pluriel, t, tTexte } from "./i18n";
 import { confirmerFermetureOnglet } from "./prefs";
 import { installerGardesRechargement } from "./rechargement";
 import { brancherSessionsPourMaj } from "./maj";
+import { figerLaMemoire } from "./onglets-restauration";
+import { brancherFermeture } from "./titre";
 import { installerRaccourciRepere } from "./journal-doc";
 
 // ---------- Raccourcis d'onglets ----------
@@ -39,10 +42,20 @@ export function focusTab(t: { kind: "ssh" | "rdp"; id: number }) {
 export function devant(): { remettre: () => void } {
   const accueil = accueilVisible();
   const actif = state.active === null ? undefined : orderedTabs().find((o) => o.id === state.active);
+  // Où l'on écrit : une fiche, une recherche, le chemin du panneau SFTP.
+  const focus = document.activeElement;
+  const champ = focus instanceof HTMLInputElement || focus instanceof HTMLTextAreaElement ? focus : null;
+  const texte = champ?.value;
+  const recherche = $("term-search").classList.contains("open");
   return {
     remettre: () => {
       if (actif && orderedTabs().some((o) => o.id === actif.id)) focusTab(actif);
       if (accueil) montrerAccueil(true);
+      else $("term-search").classList.toggle("open", recherche);
+      majTouches();
+      if (!champ?.isConnected || champ.closest("#terminal")) return;
+      if (texte !== undefined && champ.value !== texte) champ.value = texte;
+      champ.focus();
     },
   };
 }
@@ -74,11 +87,29 @@ function closeActiveTab() {
 // Ce que la mise à jour Windows doit savoir avant que l'installeur ne ferme
 // Avash : combien de sessions seraient
 // coupées, et de quoi les fermer proprement.
+const sessionsVivantes = () =>
+  [...state.sessions.values()].filter((s) => !s.closed).length +
+  [...rdpSessions.values()].filter((r) => r.etat !== "closed").length;
+
+// Fermer un onglet vivant demande ; les fermer tous d'un coup aussi. Une seule
+// question à la fois : un second clic sur la croix ne la repose pas.
+let demandeEnCours = false;
+brancherFermeture(async () => {
+  const n = sessionsVivantes();
+  if (n === 0 || !confirmerFermetureOnglet()) return true;
+  if (demandeEnCours) return false;
+  demandeEnCours = true;
+  try {
+    return await askConfirm(tTexte(pluriel(n) ? "fenetre-fermer-pluriel" : "fenetre-fermer", { n }), { ok: t("quitter-avash") });
+  } finally {
+    demandeEnCours = false;
+  }
+});
+
 brancherSessionsPourMaj({
-  nombre: () =>
-    [...state.sessions.values()].filter((s) => !s.closed).length +
-    [...rdpSessions.values()].filter((r) => r.etat !== "closed").length,
+  nombre: sessionsVivantes,
   fermerTout: async () => {
+    figerLaMemoire();
     for (const o of orderedTabs()) {
       if (o.kind === "ssh") closeSession(o.id);
       else closeRdp(o.id);

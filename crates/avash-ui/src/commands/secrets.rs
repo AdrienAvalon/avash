@@ -44,8 +44,7 @@ pub(crate) fn identifiant_encore_utilise(
         // littéral partage l'entrée `alice@…` héritée, pas `courant@…`. S'en
         // tenir aux champs littéraux retomberait sur le décalage save/relit.
         let resolu = avash::resoudre_hote_dans(conf, &h.alias).unwrap_or_else(|| h.clone());
-        let (addr, port, user) = super::cible_de(&resolu);
-        avash::secrets::account_id(&user, &addr, port) == id
+        super::compte_de(conf, &resolu) == id
     })
 }
 
@@ -137,16 +136,27 @@ pub(crate) async fn charger_secret<R: tauri::Runtime>(
     })
 }
 
+/// Le compte du trousseau que la page désigne : celui de l'hôte déclaré `alias`,
+/// résolu comme à la connexion, sinon celui de l'adresse donnée.
+fn compte_vise(alias: Option<&str>, addr: &str, port: Option<u16>, user: Option<String>) -> String {
+    alias
+        .and_then(|a| super::Target::identifiant(&avash::configuration_resolue().ok()?, a))
+        .unwrap_or_else(|| {
+            avash::secrets::account_id(&effective_user(user), addr.trim(), port.unwrap_or(22))
+        })
+}
+
 #[tauri::command]
 pub async fn password_save(
     addr: String,
     port: Option<u16>,
     user: Option<String>,
     password: String,
+    alias: Option<String>,
 ) -> Result<(), String> {
     let password = Zeroizing::new(password);
     bloquant(move || {
-        let id = avash::secrets::account_id(&effective_user(user), addr.trim(), port.unwrap_or(22));
+        let id = compte_vise(alias.as_deref(), &addr, port, user);
         avash::secrets::save(&id, &password).map_err(|e| format!("{e:#}"))
     })
     .await
@@ -162,10 +172,21 @@ pub async fn password_forget(
     addr: String,
     port: Option<u16>,
     user: Option<String>,
+    alias: Option<String>,
 ) -> Result<(), String> {
     bloquant(move || {
-        let id = avash::secrets::account_id(&effective_user(user), addr.trim(), port.unwrap_or(22));
-        avash::secrets::forget(&id).map_err(|e| format!("{e:#}"))
+        let declares = alias.as_deref().map_or_else(Vec::new, |a| {
+            let conf = avash::configuration_resolue().unwrap_or_default();
+            super::comptes_a_oublier(&conf, a)
+        });
+        if declares.is_empty() {
+            let id = compte_vise(None, &addr, port, user);
+            return avash::secrets::forget(&id).map_err(|e| format!("{e:#}"));
+        }
+        declares
+            .iter()
+            .try_for_each(|id| avash::secrets::forget(id))
+            .map_err(|e| format!("{e:#}"))
     })
     .await
 }
@@ -308,21 +329,24 @@ pub(crate) fn modifier_hote(old_alias: &str, host: &SshHost) -> Result<Option<Su
     // user@addr:port, pas de l'alias. Changer l'adresse ou l'utilisateur doit
     // déplacer le secret, sinon il resterait orphelin sous l'ancien
     // identifiant.
-    let avant = avash::configuration_resolue()
-        .ok()
-        .and_then(|conf| cible_resolue(&conf, old_alias));
+    let avant = avash::configuration_resolue().ok().and_then(|conf| {
+        let compte = super::Target::identifiant(&conf, old_alias)?;
+        Some((cible_resolue(&conf, old_alias)?, compte))
+    });
 
     avash::update_host(old_alias, host).map_err(|e| format!("{e:#}"))?;
 
-    let Some((ancienne_adresse, ancien_port, ancien_user)) = avant else {
+    let Some(((ancienne_adresse, ancien_port, _), ancien)) = avant else {
         return Ok(None);
     };
     let conf = avash::configuration_resolue().unwrap_or_default();
-    let Some((adresse, port, user)) = cible_resolue(&conf, host.alias.trim()) else {
+    let alias = host.alias.trim();
+    let (Some((adresse, port, _)), Some(nouveau)) = (
+        cible_resolue(&conf, alias),
+        super::Target::identifiant(&conf, alias),
+    ) else {
         return Ok(None);
     };
-    let ancien = avash::secrets::account_id(&ancien_user, &ancienne_adresse, ancien_port);
-    let nouveau = avash::secrets::account_id(&user, &adresse, port);
     if nouveau == ancien {
         return Ok(None);
     }
