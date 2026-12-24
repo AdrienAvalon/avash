@@ -517,7 +517,8 @@ async function sftpUploadPaths(paths: string[], s = sftpSession(), dir = s?.sftp
   if (!s || paths.length === 0) return;
   // Un dossier déjà là fusionne, en remplaçant les fichiers du même nom : ça se
   // demande. (Un fichier déjà là, lui, est refusé par le cœur.)
-  if (!(await accordDeFusion(s, dir, paths.map((p) => p.split(/[\\/]/).pop() ?? p)))) return;
+  const dossiers = await invoke<string[]>("dossiers_designes", { chemins: paths }).catch(() => []);
+  if (dossiers.length > 0 && !(await accordDeFusion(s, dir, dossiers.map((p) => p.split(/[\\/]/).pop() ?? p)))) return;
   for (const local of paths) {
     const name = local.split(/[\\/]/).pop() ?? local;
     ajouterTransfert("upload", name, s, (transfert) => invoke<string>("sftp_upload", { id: s.id, transfert, local, remoteDir: dir }));

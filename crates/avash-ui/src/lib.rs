@@ -187,6 +187,7 @@ fn purger_au_chargement<R: tauri::Runtime>(
 ) {
     use tauri::Manager as _;
     if charge.event() == tauri::webview::PageLoadEvent::Started && vue.label() == "main" {
+        commands::fermeture_entendue();
         commands::purger_la_page(vue.app_handle());
     }
 }
@@ -349,6 +350,7 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::canal_de_mise_a_jour,
         commands::maj_autre_fenetre,
         commands::fermeture_entendue,
+        commands::dossiers_designes,
         commands::open_external,
         commands::keyboard_locks,
         commands::pty_open,

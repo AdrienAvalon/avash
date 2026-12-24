@@ -177,7 +177,7 @@ pub async fn password_forget(
     bloquant(move || {
         let declares = alias.as_deref().map_or_else(Vec::new, |a| {
             let conf = avash::configuration_resolue().unwrap_or_default();
-            super::comptes_a_oublier(&conf, a)
+            super::comptes_a_oublier(&conf, a, &[])
         });
         if declares.is_empty() {
             let id = compte_vise(None, &addr, port, user);
@@ -331,12 +331,14 @@ pub(crate) fn modifier_hote(old_alias: &str, host: &SshHost) -> Result<Option<Su
     // identifiant.
     let avant = avash::configuration_resolue().ok().and_then(|conf| {
         let compte = super::Target::identifiant(&conf, old_alias)?;
-        Some((cible_resolue(&conf, old_alias)?, compte))
+        let cible = cible_resolue(&conf, old_alias)?;
+        let autre = super::ancien_compte(&conf, &cible.2, &cible.0, cible.1, &[]);
+        Some((cible, compte, autre))
     });
 
     avash::update_host(old_alias, host).map_err(|e| format!("{e:#}"))?;
 
-    let Some(((ancienne_adresse, ancien_port, _), ancien)) = avant else {
+    let Some(((ancienne_adresse, ancien_port, _), mut ancien, autre)) = avant else {
         return Ok(None);
     };
     let conf = avash::configuration_resolue().unwrap_or_default();
@@ -352,11 +354,13 @@ pub(crate) fn modifier_hote(old_alias: &str, host: &SshHost) -> Result<Option<Su
     }
     // Un trousseau en panne n'est pas confondu avec « rien à déplacer ».
     // L'hôte est modifié ; on dit que le secret n'a pas suivi.
-    let present = avash::secrets::charger(&ancien)
-        .map_err(|e| pas_deplace(&e))?
-        .is_some();
-    if !present {
-        return Ok(None);
+    let present = |compte: &str| avash::secrets::charger(compte).map(|s| s.is_some());
+    if !present(&ancien).map_err(|e| pas_deplace(&e))? {
+        // Rangé par une version précédente, sans le `HostKeyAlias`.
+        match autre.filter(|c| present(c).unwrap_or(false)) {
+            Some(c) if c != nouveau => ancien = c,
+            _ => return Ok(None),
+        }
     }
     // La cible peut DÉJÀ porter un mot de passe : repointer un hôte vers un
     // serveur où un autre hôte a mémorisé le sien ne doit pas l'écraser (le

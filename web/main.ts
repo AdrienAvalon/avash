@@ -26,7 +26,7 @@ import { manualOpenAvec } from "./connexion-directe";
 import { noterUsage } from "./usages";
 import { brancherEpingles, rendreEpingles } from "./epingles";
 import { brancherVues, criteres, listeVues } from "./vues";
-import { brancherTouches } from "./touches";
+import { brancherTouches, majTouches } from "./touches";
 import { dossierProtege } from "./protection";
 import { teinteDossier } from "./teinte-dossier";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
@@ -648,6 +648,7 @@ async function releverSecurite(s: Session): Promise<void> {
   }
   const premier = s.securite?.cle_hote === "premier-contact" || (s.securite?.rebonds_premier_contact?.length ?? 0) > 0;
   if (s.etat === "live") poserMot(s.tab, premier ? t("session-mot-a-verifier") : "");
+  if (s.securite?.mot_de_passe_perime) notify(tTexte("mdp-perime", { hote: libelleSur(s.alias) }), "info");
   setTitlebar();
 }
 
@@ -1309,7 +1310,10 @@ export function closeSession(id: number) {
   if (!s) return;
   const surLAccueil = accueilVisible();
   surFermeture({ kind: "ssh", id });
-  if (surLAccueil) montrerAccueil(true);
+  if (surLAccueil) {
+    montrerAccueil(true);
+    majTouches();
+  }
   s.aLaFermeture?.();
   invoke("pty_close", { id }).catch(() => {});
   // Le conteneur se retient AVANT de disposer du terminal : après, xterm a

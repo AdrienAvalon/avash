@@ -3091,9 +3091,11 @@ fn le_mot_de_passe_d_avant_un_hostkeyalias_sert_encore() {
             .map(|p| p.as_str().to_owned())
     };
     assert_eq!(lu("a").as_deref(), Some(valeur.as_str()));
-    assert_eq!(comptes_a_oublier(un, "a").len(), 2);
+    assert_eq!(comptes_a_oublier(un, "a", &[]).len(), 2);
     let deux = format!("{un}Host b\n  HostName 10.7.7.5\n  User x\n  HostKeyAlias site-b\n");
     std::fs::write(avash::ssh_config_path(), &deux).unwrap();
     assert_eq!(lu("a"), None, "partagé, on ne sait pas à qui il est");
-    assert_eq!(comptes_a_oublier(&deux, "a").len(), 1);
+    assert_eq!(comptes_a_oublier(&deux, "a", &[]).len(), 1);
+    let ensemble = ["a".to_owned(), "b".to_owned()];
+    assert_eq!(comptes_a_oublier(&deux, "a", &ensemble).len(), 2);
 }

@@ -301,10 +301,12 @@ pub(crate) fn split_credentials(
         let dom = (!name.contains('@')).then(|| dom.to_string());
         return (name.to_string(), dom);
     }
-    // `alice@serveur` : un suffixe sans point n'est pas un UPN, mais une machine ou
+    // `alice@serveur`, `alice@192.0.2.7` : un suffixe sans point, ou une adresse,
+    // n'est pas un UPN, mais une machine ou
     // un domaine court, où le nom seul est connu.
     if let Some((name, dom)) = user.rsplit_once('@') {
-        if !name.is_empty() && !dom.is_empty() && !dom.contains('.') {
+        let machine = !dom.contains('.') || dom.parse::<std::net::IpAddr>().is_ok();
+        if !name.is_empty() && !dom.is_empty() && machine {
             return (name.to_string(), Some(dom.to_string()));
         }
     }
@@ -792,6 +794,10 @@ mod tests_identifiants {
         assert_eq!(
             split_credentials("alice@serveur", None),
             ("alice".into(), Some("serveur".into()))
+        );
+        assert_eq!(
+            split_credentials("alice@192.0.2.7", None),
+            ("alice".into(), Some("192.0.2.7".into()))
         );
         assert_eq!(
             split_credentials("TEST\\alice", None),

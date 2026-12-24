@@ -572,6 +572,8 @@ pub struct SftpHandle {
     /// l'interface pose : une carte de reprise ou le marqueur d'un dossier ne
     /// valent que pour le même serveur et le même chemin distant.
     origine: std::sync::OnceLock<String>,
+    /// Les fichiers provisoires qu'un serveur a refusé de retirer.
+    restes: std::sync::Mutex<Vec<String>>,
 }
 
 impl SftpHandle {
@@ -584,6 +586,7 @@ impl SftpHandle {
             _session: Some(session),
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
+            restes: std::sync::Mutex::default(),
         })
     }
 
@@ -687,6 +690,7 @@ impl SftpHandle {
             _session: None,
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
+            restes: std::sync::Mutex::default(),
         })
     }
 
@@ -2440,12 +2444,13 @@ impl SftpHandle {
             autre => autre?,
         };
         // Un autre Avash a pu le reprendre à son compte pendant ce temps.
+        // Plus court que l'envoi, il n'est plus le nôtre : sous le nom demandé.
         let ecrit = self.sftp.metadata(&partiel).await.ok();
-        anyhow::ensure!(
-            ecrit.is_none_or(|m| m.size.is_none_or(|t| t == n)),
-            "« {partiel} » a changé pendant l'envoi : « {remote} » n'est pas créé. \
-             Relancez l'envoi."
-        );
+        if ecrit.and_then(|m| m.size).is_some_and(|t| t < n) {
+            return self
+                .envoyer(local, remote, refuser_ecrasement, annulation, progress)
+                .await;
+        }
         // Sans remplacer : `rename` refuse une cible chez OpenSSH, et l'on revérifie
         // pour les serveurs qui remplaceraient.
         let apparu = self.sftp.metadata(remote).await.is_ok();
@@ -2462,12 +2467,22 @@ impl SftpHandle {
             .envoyer(local, remote, false, annulation, progress)
             .await?;
         if self.sftp.remove_file(&partiel).await.is_err() && self.existe(&partiel).await {
-            anyhow::bail!(
-                "« {remote} » est bien arrivé, mais ce serveur refuse de retirer le \
-                 fichier provisoire {partiel}"
-            );
+            use crate::Verrou as _;
+            // L'envoi est arrivé : ce n'est pas un échec, mais cela se dit.
+            self.restes.verrou().push(partiel);
         }
         Ok(n)
+    }
+
+    /// Les fichiers provisoires laissés sous `remote` par un serveur qui refuse de
+    /// les retirer, rendus une fois.
+    #[must_use]
+    pub fn restes_de(&self, remote: &str) -> Vec<String> {
+        use crate::Verrou as _;
+        let mut restes = self.restes.verrou();
+        let (a_dire, autres) = restes.drain(..).partition(|r| r.starts_with(remote));
+        *restes = autres;
+        a_dire
     }
 
     /// Le nom provisoire d'un envoi. La marque vient du poste, du compte et du

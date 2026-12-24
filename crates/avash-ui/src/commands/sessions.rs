@@ -312,29 +312,38 @@ fn charger_sous(
     if lu.is_some() || nom_de_cle.is_none() {
         return Ok(lu);
     }
-    ancien_compte(conf, user, addr, port).map_or(Ok(None), lire)
+    ancien_compte(conf, user, addr, port, &[]).map_or(Ok(None), lire)
 }
 
 /// Le compte d'avant le `HostKeyAlias`, quand un hôte au plus répond à cette
-/// adresse, ce port et ce compte : partagé, on ne sait pas à qui il est.
-pub(crate) fn ancien_compte(conf: &str, user: &str, addr: &str, port: u16) -> Option<String> {
+/// adresse, ce port et ce compte : partagé, on ne sait pas à qui il est. Les hôtes
+/// qui `partent` ensemble ne comptent que pour un.
+pub(crate) fn ancien_compte(
+    conf: &str,
+    user: &str,
+    addr: &str,
+    port: u16,
+    partent: &[String],
+) -> Option<String> {
+    let au_plus = usize::from(partent.is_empty());
     let memes = avash::hotes_resolus(conf)
         .iter()
+        .filter(|h| !partent.contains(&h.alias))
         .map(cible_de)
         .filter(|(a, p, u)| (a.as_str(), *p, u.as_str()) == (addr, port, user))
         .count();
-    (memes <= 1).then(|| avash::secrets::account_id(user, addr, port))
+    (memes <= au_plus).then(|| avash::secrets::account_id(user, addr, port))
 }
 
 /// Les comptes du trousseau à oublier avec cet hôte : le sien, et celui d'avant
-/// le `HostKeyAlias`.
-pub(crate) fn comptes_a_oublier(conf: &str, alias: &str) -> Vec<String> {
+/// le `HostKeyAlias`. `partent` : les hôtes supprimés avec lui.
+pub(crate) fn comptes_a_oublier(conf: &str, alias: &str, partent: &[String]) -> Vec<String> {
     let Some(host) = avash::resoudre_hote_dans(conf, alias) else {
         return Vec::new();
     };
     let (addr, port, user) = cible_de(&host);
     let mut comptes = vec![compte_de(conf, &host)];
-    comptes.extend(ancien_compte(conf, &user, &addr, port));
+    comptes.extend(ancien_compte(conf, &user, &addr, port, partent));
     comptes.dedup();
     comptes
 }

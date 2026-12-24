@@ -506,8 +506,18 @@ pub async fn sftp_upload(
     };
     retirer(&transferts, transfert);
     let (liens, refuses, ecartes) = issue.map_err(|e| format!("{e:#}"))?;
-    let mut message = remote;
+    let mut message = remote.clone();
     dire_le_reste(&mut message, &liens, &refuses);
+    let restes = sftp.restes_de(&remote);
+    if !restes.is_empty() {
+        use std::fmt::Write as _;
+        let n = restes.len();
+        let _ = write!(
+            message,
+            " ; {n} fichier(s) provisoire(s) que le serveur refuse de retirer : {}",
+            liste(restes)
+        );
+    }
     if !ecartes.is_empty() {
         use std::fmt::Write as _;
         let n = ecartes.len();

@@ -127,6 +127,20 @@ pub(crate) fn source_autorisee(choix: &ChoixLocaux, local: &str) -> Result<PathB
     Ok(chemin)
 }
 
+/// Parmi des chemins désignés par l'utilisateur, ceux qui sont des dossiers : la
+/// page demande avant d'en fusionner un, pas avant d'envoyer un fichier.
+#[tauri::command(async)]
+#[must_use]
+pub fn dossiers_designes(
+    choix: tauri::State<'_, ChoixLocaux>,
+    chemins: Vec<String>,
+) -> Vec<String> {
+    chemins
+        .into_iter()
+        .filter(|c| source_autorisee(&choix, c).is_ok_and(|p| p.is_dir()))
+        .collect()
+}
+
 /// Ouvre la boîte de sélection native et rend les chemins choisis, après les
 /// avoir retenus ici. Des fichiers (`dossiers: false`) sont retenus pour un
 /// envoi et annoncés aux processus de bureau distant en cours, qui appliquent

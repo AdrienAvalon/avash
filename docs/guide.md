@@ -51,8 +51,8 @@ touches de fonction vont au serveur, sauf `F11` sur un bureau distant (plein
 écran).
 
 Une console QEMU ou libvirt (VNC) reçoit la touche, pas le caractère : réglez le
-système distant sur la même disposition que votre clavier. Vers un bureau VNC
-depuis un Mac, Option vaut AltGr et Cmd gauche vaut Alt.
+système distant sur la même disposition que votre clavier. Vers les autres
+bureaux VNC depuis un Mac, Option vaut AltGr et Cmd gauche vaut Alt.
 
 - **Réglages** : en bas de la barre latérale, une seule fenêtre pour la langue,
   l'habillage, le thème, la taille du texte, `Ctrl+C`/`Ctrl+V`, le presse-papiers

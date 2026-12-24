@@ -15,6 +15,7 @@ import { pluriel, langue, tTexte } from "./i18n";
 import { appuisMac, codeIsoMac, estMac, FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
 import { KeysymsParTouche, ToucheTenues } from "./touches-tenues";
 import { supprimerHotes } from "./gestion-hotes";
+import { majTouches } from "./touches";
 import { rendreEcranHotes } from "./ecran-hotes";
 import { horodatage } from "./fin-session";
 import { accueilVisible, apresCalque, calqueOuvert, montrerAccueil, sessionCouverte } from "./calque";
@@ -713,7 +714,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     // Un raccourci d'Avash (Ctrl+W, Ctrl+Tab, Ctrl+1…) n'agit pas aussi là-bas ;
     // celui dont il n'a rien à faire (un seul onglet) va au bureau.
     if (raccourciPris(e)) return;
-    if ((e.ctrlKey || e.metaKey) && /^(KeyC|KeyX|Insert)$/.test(e.code)) noterGeste(id);
+    if (((e.ctrlKey || e.metaKey) && /^(KeyC|KeyX|Insert)$/.test(e.code)) || /^(PrintScreen|ContextMenu|Enter)$/.test(e.code)) noterGeste(id);
     e.preventDefault();
     // Bureau fermé : Entrée reconnecte, comme dans un terminal SSH terminé.
     if (rdpSessions.get(id)?.etat === "closed") {
@@ -1386,7 +1387,8 @@ function raccourciPris(e: KeyboardEvent): boolean {
   if (e.key === "Tab") return n > 1;
   if (e.key.toLowerCase() === "b") return false; // le panneau SFTP est à un terminal
   const rang = rangOnglet(e);
-  return rang === null || rang < n;
+  // L'onglet demandé est déjà là : la touche est pour le bureau (Ctrl+1 d'Excel).
+  return rang === null || (rang < n && orderedTabs()[rang].id !== state.active);
 }
 
 /** Donne le focus clavier au bureau, et s'assure qu'il l'a bien pris.
@@ -1493,7 +1495,10 @@ export function closeRdp(id: number) {
   if (!s) return;
   const surLAccueil = accueilVisible();
   surFermeture({ kind: "rdp", id });
-  if (surLAccueil) montrerAccueil(true);
+  if (surLAccueil) {
+    montrerAccueil(true);
+    majTouches();
+  }
   if (document.body.classList.contains("rdp-full")) {
     document.body.classList.remove("rdp-full");
     getCurrentWindow().setFullscreen(false).catch(() => {});

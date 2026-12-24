@@ -72,7 +72,7 @@ fn comptes_propres(alias: &[String], bureaux: &[String]) -> Vec<String> {
         .filter(|h| !alias.contains(&h.alias))
         .collect();
     for a in alias {
-        for id in super::comptes_a_oublier(&conf, a) {
+        for id in super::comptes_a_oublier(&conf, a, alias) {
             if !identifiant_encore_utilise(&conf, &restants, a, &id) {
                 comptes.push(id);
             }

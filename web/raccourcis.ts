@@ -44,7 +44,8 @@ export function devant(): { remettre: () => void } {
   const actif = state.active === null ? undefined : orderedTabs().find((o) => o.id === state.active);
   // Où l'on écrit : une fiche, une recherche, le chemin du panneau SFTP.
   const focus = document.activeElement;
-  const champ = focus instanceof HTMLInputElement || focus instanceof HTMLTextAreaElement ? focus : null;
+  const ici = focus instanceof HTMLElement && focus !== document.body && !focus.closest("#terminal") ? focus : null;
+  const champ = ici instanceof HTMLInputElement || ici instanceof HTMLTextAreaElement ? ici : null;
   const texte = champ?.value;
   const recherche = $("term-search").classList.contains("open");
   return {
@@ -53,9 +54,9 @@ export function devant(): { remettre: () => void } {
       if (accueil) montrerAccueil(true);
       else $("term-search").classList.toggle("open", recherche);
       majTouches();
-      if (!champ?.isConnected || champ.closest("#terminal")) return;
-      if (texte !== undefined && champ.value !== texte) champ.value = texte;
-      champ.focus();
+      if (!ici?.isConnected) return;
+      if (champ && texte !== undefined && champ.value !== texte) champ.value = texte;
+      ici.focus();
     },
   };
 }

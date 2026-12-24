@@ -651,7 +651,7 @@
     .hotes-recherche :is(.invite, .curseur) { display: none; }
 
     .barre-securite .bs-cle {
-      flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+      flex: none; overflow: hidden; text-overflow: ellipsis;
       color: var(--ok); font-weight: 600;
     }
     .barre-securite .bs-cle svg { width: 13px; height: 13px; margin-right: 6px; vertical-align: -2px; }
@@ -666,11 +666,20 @@
       font-family: var(--mono); font-size: 11px;
       flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
     }
-    .barre-securite .bs-empreinte { flex-shrink: 99; user-select: text; }
-    .barre-securite .bs-auth, .barre-securite .bs-etat { flex: none; }
+    .barre-securite .bs-empreinte { flex-shrink: 100000; user-select: text; }
+    .barre-securite .bs-etat { flex: none; }
 
-    @media (width <= 900px) { .barre-securite:not(.deplie) .bs-mono { display: none; } }
-    .barre-securite .bs-auth { margin-left: auto; }
+    /* La méthode cède avant le verdict, l'empreinte avant elle. */
+    .barre-securite .bs-auth { margin-left: auto; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+    @media (width <= 900px) {
+      .barre-securite .bs-cle { flex: 0 1 auto; min-width: 0; }
+      .barre-securite:not(.deplie, .premier-contact) .bs-mono { display: none; }
+    }
+
+    @media (width <= 700px) {
+      .barre-securite:not(.deplie) .bs-mono { display: none; }
+    }
 
     /* « Détails » déplie la barre sur plusieurs lignes, textes entiers. Le
        terminal perd alors quelques lignes, à la demande seulement. */

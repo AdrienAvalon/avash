@@ -51,8 +51,8 @@ The bottom bar recalls the keys of the current screen; in a session, function
 keys go to the server, except `F11` on a remote desktop (full screen).
 
 A QEMU or libvirt console (VNC) receives the key, not the character: set the
-remote system to the same layout as your keyboard. To a VNC desktop from a Mac,
-Option is AltGr and left Cmd is Alt.
+remote system to the same layout as your keyboard. To other VNC desktops
+from a Mac, Option is AltGr and left Cmd is Alt.
 
 - **Settings**: “Settings”, at the bottom of the sidebar, gathers every setting
   (language, look, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and

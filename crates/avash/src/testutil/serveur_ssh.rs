@@ -1600,6 +1600,9 @@ impl russh_sftp::server::Handler for TestSftpSession {
         filename: String,
     ) -> impl Future<Output = Result<Status, Self::Error>> + Send {
         async move {
+            if filename.contains("sansretrait") {
+                return Err(StatusCode::PermissionDenied);
+            }
             if sous_fs(&filename) {
                 FS_SUPPRESSIONS.lock().await.push(filename.clone());
                 return match fs_fichiers().as_mut().unwrap().remove(&filename) {

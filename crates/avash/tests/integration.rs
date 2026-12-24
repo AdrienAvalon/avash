@@ -2755,6 +2755,17 @@ async fn un_fichier_en_lecture_seule_se_transfere_et_se_retransfere() {
         .upload_reprise(&local, "/fs/sansprovisoire/objet", true, None, |_, _| {})
         .await
         .expect("sous le nom demandé, alors");
+    // Ni renommage ni suppression : l'envoi réussit, et le reste se dit une fois.
+    let depot = "/fs/sansrenommage/sansretrait";
+    let b = source
+        .upload_dir_bilan(&dir, depot, None, |_| {})
+        .await
+        .expect("le dossier arrive entier");
+    assert!(b.refuses.is_empty(), "{:?}", b.refuses);
+    assert!(fs_lire(&format!("{depot}/objet")).unwrap() == contenu);
+    let restes = source.restes_de(depot);
+    assert_eq!(restes.len(), 1, "{restes:?}");
+    assert_eq!(source.restes_de(depot), Vec::<String>::new());
     assert!(fs_lire("/fs/sansprovisoire/objet").unwrap() == contenu);
     source.close().await.unwrap();
     cible.close().await.unwrap();

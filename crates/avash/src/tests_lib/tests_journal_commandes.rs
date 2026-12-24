@@ -1681,6 +1681,7 @@ fn les_formes_courantes_d_un_secret_sont_masquees() {
         "xfreerdp /u:ada /p:{F} /v:srv",
         "ssh srv 'plink -pw {F} x'",
         "db_password = {F}",
+        "echo l'essai; ALTER USER app PASSWORD '{F}'",
         "$password += \"{F}\"",
         "psql -c \"ALTER USER app PASSWORD \\\"{F}\\\"\"",
     ] {

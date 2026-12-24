@@ -188,7 +188,7 @@ fn sql(commande: &str, plages: &mut Vec<Plage>) {
         let guillemet = commande[p..].trim_start_matches('\\').chars().next();
         let ferme = matches!(guillemet, Some('"' | '\''))
             && super::guillemet_ouvert(&commande[..i])
-                .is_some_and(|g| Some(g.guillemet) == guillemet)
+                .is_some_and(|g| g.en_prose && Some(g.guillemet) == guillemet)
             && !commande[p..].starts_with('\\');
         if p == fin || colle || ferme {
             continue;

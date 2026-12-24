@@ -960,6 +960,7 @@ describe("collage au clavier dans un bureau RDP", () => {
     await pause(5);
     expect(de(ws, 4)).toHaveLength(0);
     // Pas de quatrième onglet, ni de second : ces touches-là vont au bureau.
+    // Ctrl+1 vise l'onglet déjà affiché : pour le bureau aussi.
     const onglets = document.querySelectorAll("#tabs .tab").length;
     expect(onglets).toBeLessThan(4);
     canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "'", code: "Digit4", ctrlKey: true, bubbles: true }));

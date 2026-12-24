@@ -128,7 +128,7 @@ export function pourcentage(x: Pick<Transfert, "etat" | "fait" | "total">): numb
 /** Un dossier arrivé avec des éléments en moins : le cœur les compte après un
  *  « ; » (« … ; 3 lien(s)… »). Un nom transcrit pour Windows, lui, est arrivé. La ligne reste alors jusqu'au clic. */
 export function incomplet(x: Pick<Transfert, "etat" | "message" | "nombre">): boolean {
-  return x.etat === "fini" && / ; \d+ (?!nom\(s\) transcrit)/.test(x.message);
+  return x.etat === "fini" && / ; \d+ (?!nom\(s\) transcrit|fichier\(s\) provisoire)/.test(x.message);
 }
 
 /** Le texte de détail d'une ligne, dans la langue courante. */

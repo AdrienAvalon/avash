@@ -20,7 +20,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   mémorisé passe devant elles.
 - `IdentitiesOnly yes` sans `IdentityFile` s'en tient à ces clés, comme `ssh`.
 - Un agent SSH chargé de nombreuses clés n'empêche plus de se connecter par mot
-  de passe.
+  de passe, ni des clés déclarées en nombre devant un serveur qui coupe vite.
+- Un mot de passe mémorisé qu'un serveur refuse alors qu'une clé ouvre la session
+  se signale, et ne lui est plus envoyé à chaque connexion.
 - La fenêtre s'ouvre dans la place libre d'un petit écran, sans cacher la barre
   du bas derrière celle du système, et une boîte trop haute défile.
 - **Ce que vous tapez ne part plus vers une session cachée** : ni pendant qu'un
@@ -44,7 +46,7 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   suffixe n'est pas le nom du domaine, et `AzureAD\alicia@example.com` se connecte.
 - Sous macOS, dans un bureau distant : Verr. Maj, le pavé numérique, Option et
   les raccourcis avec Cmd font ce qu'ils disent. En VNC, Option vaut AltGr et Cmd
-  gauche vaut Alt.
+  gauche vaut Alt, sauf vers une console QEMU ou libvirt.
 - Copier un fichier au clavier dans un bureau n'est plus annulé par le clic
   suivant ; les touches propres aux claviers brésiliens et japonais y passent.
 - VNC : macOS et RealVNC se joignent en RFB 3.8.

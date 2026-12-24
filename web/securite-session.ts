@@ -20,6 +20,8 @@ export type SecuriteSession = {
   authentification: "cle" | "agent" | "mot-de-passe" | "clavier-interactif" | "aucune" | null;
   /** Rebonds (`ProxyJump`) dont la clé vient d'être apprise, `hôte:port`. */
   rebonds_premier_contact?: string[];
+  /** Le mot de passe mémorisé a été refusé, et une clé a ouvert la session. */
+  mot_de_passe_perime?: boolean;
 };
 
 /** Le bouclier de la barre, construit nœud par nœud : aucun HTML n'est

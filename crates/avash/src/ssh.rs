@@ -142,11 +142,14 @@ fn lire_known_hosts(chemin: &std::path::Path) -> std::result::Result<String, Str
 /// [`lire_known_hosts`] pour un fichier de `UserKnownHostsFile` : un commentaire
 /// en Latin-1 n'y empêche pas de lire les clés, qui sont en ASCII.
 fn lire_known_hosts_declare(chemin: &std::path::Path) -> std::result::Result<String, String> {
-    lire_known_hosts(chemin).or_else(|refus| match std::fs::read(chemin) {
-        Ok(octets) if est_fichier_ordinaire(chemin) => {
-            Ok(String::from_utf8_lossy(&octets).into_owned())
+    lire_known_hosts(chemin).or_else(|refus| {
+        // Avant de lire : un tube nommé ne rendrait jamais la main.
+        if !est_fichier_ordinaire(chemin) {
+            return Err(refus);
         }
-        _ => Err(refus),
+        std::fs::read(chemin)
+            .map(|octets| String::from_utf8_lossy(&octets).into_owned())
+            .map_err(|_| refus)
     })
 }
 
@@ -457,30 +460,92 @@ const CLES_AVANT_MOT_DE_PASSE: usize = 3;
 /// Où en est une authentification : les clés déjà refusées et ce que le serveur
 /// a dit, en refusant, accepter encore.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // des faits indépendants, pas un état
 struct Essais {
     presentees: Vec<russh::keys::PublicKey>,
     /// Les méthodes du dernier refus ; vide tant qu'il n'y en a pas eu.
     methodes: Vec<&'static str>,
     /// Le serveur a coupé : plus rien ne se présente sur cette connexion.
     coupe: bool,
+    /// Un facteur a été accepté, un autre est attendu : ce n'est pas un refus.
+    partiel: bool,
     /// Un mot de passe attend son tour : les clés lui laissent de quoi passer.
     reserve: bool,
     /// Des clés n'ont pas été présentées, pour lui laisser ce tour.
     ecartees: bool,
 }
 
-/// Le mot de passe est refusé, mais des clés ne se sont pas présentées pour lui
-/// laisser son tour : une connexion sans lui peut encore aboutir.
+/// Un refus qu'une seconde connexion peut encore renverser.
 #[derive(Debug)]
-struct RefusAvecDesClesDeReste(String);
+struct RefusRejouable {
+    message: String,
+    /// Le mot de passe est refusé, mais des clés lui avaient laissé leur tour : les
+    /// présenter toutes, sans lui. Sinon, l'inverse : les clés ont fait couper le
+    /// serveur avant lui, qui se présente alors seul.
+    par_cle: bool,
+}
 
-impl std::fmt::Display for RefusAvecDesClesDeReste {
+impl std::fmt::Display for RefusRejouable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
-impl std::error::Error for RefusAvecDesClesDeReste {}
+impl std::error::Error for RefusRejouable {}
+
+/// Ce que la seconde connexion présente, si le refus se rejoue.
+fn a_rejouer(refus: &anyhow::Error, auth: &ClientAuth) -> Option<ClientAuth> {
+    let refus = refus.downcast_ref::<RefusRejouable>()?;
+    let mut seconde = auth.clone();
+    if refus.par_cle {
+        seconde.password = None;
+    } else {
+        seconde.regles.sans_cle = true;
+    }
+    Some(seconde)
+}
+
+/// L'issue des deux connexions. Sans mot de passe, un second échec ne dirait que
+/// « mot de passe nécessaire » : le premier, qui le dit refusé, vaut mieux.
+fn trancher<T>(premier: anyhow::Error, seconde: Result<T>) -> Result<T> {
+    let par_cle = premier
+        .downcast_ref::<RefusRejouable>()
+        .is_some_and(|r| r.par_cle);
+    seconde.map_err(|e| if par_cle { premier } else { e })
+}
+
+/// Hôte, port, compte, et l'empreinte du mot de passe refusé.
+type CleDePerime = (String, u16, String, u64);
+
+/// Les mots de passe refusés par un serveur qu'une clé a ouvert ensuite. Ils ne
+/// repartent plus de ce lancement : à chaque onglet et à chaque reconnexion, ils
+/// finiraient par bannir l'adresse ou verrouiller le compte. Une empreinte
+/// propre à ce processus, jamais le secret.
+static PERIMES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<CleDePerime>>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+
+fn cle_de_perime(host: &str, port: u16, auth: &ClientAuth) -> Option<CleDePerime> {
+    use std::hash::BuildHasher as _;
+    static SEL: std::sync::LazyLock<std::collections::hash_map::RandomState> =
+        std::sync::LazyLock::new(std::collections::hash_map::RandomState::new);
+    let secret = auth.password.as_ref()?;
+    Some((
+        host.to_owned(),
+        port,
+        auth.user.clone(),
+        SEL.hash_one(secret.as_str()),
+    ))
+}
+
+/// `auth` sans son mot de passe, si ce serveur l'a déjà refusé.
+fn sans_perime(host: &str, port: u16, auth: &ClientAuth) -> Option<ClientAuth> {
+    let cle = cle_de_perime(host, port, auth)?;
+    PERIMES.verrou().contains(&cle).then(|| {
+        let mut auth = auth.clone();
+        auth.password = None;
+        auth
+    })
+}
 
 impl Essais {
     /// Une clé de plus a-t-elle un sens ? Pas une déjà refusée, ni quand le
@@ -509,8 +574,10 @@ impl Essais {
         match issue {
             Ok(russh::client::AuthResult::Success) => return true,
             Ok(russh::client::AuthResult::Failure {
-                remaining_methods, ..
+                remaining_methods,
+                partial_success,
             }) if !remaining_methods.is_empty() => {
+                self.partiel |= partial_success;
                 self.methodes = remaining_methods.iter().map(<&str>::from).collect();
             }
             _ => self.coupe = true,
@@ -845,7 +912,8 @@ enum IssueClavier {
     Reussie,
     /// Refusée ; porte les méthodes que le serveur accepte encore (vide quand
     /// il ne l'a pas dit).
-    Refusee(Vec<&'static str>),
+    /// Avec ce que le serveur accepte encore, et si ce facteur-ci était bon.
+    Refusee(Vec<&'static str>, bool),
 }
 
 /// Le serveur accepte-t-il un mot de passe, directement ou par une invite PAM ?
@@ -900,6 +968,8 @@ pub struct SecuriteSession {
     /// fois : c'est lui, alors, qui a pu être intercepté, et il a reçu ses
     /// identifiants. Rempli par [`AvashSession::securite`].
     pub rebonds_premier_contact: Vec<String>,
+    /// Le mot de passe mémorisé a été refusé, et une clé a ouvert la session.
+    pub mot_de_passe_perime: bool,
 }
 
 /// Clés d'hôte apprises pendant cette exécution et pas encore montrées comme
@@ -1829,13 +1899,6 @@ fn cles_usuelles(auth: &ClientAuth) -> Vec<PathBuf> {
     })
 }
 
-fn sans_mot_de_passe(auth: &ClientAuth) -> ClientAuth {
-    ClientAuth {
-        password: None,
-        ..auth.clone()
-    }
-}
-
 /// Présente chaque identité de l'agent à la session, jusqu'à ce que l'une soit
 /// acceptée. L'agent signe le défi : la clé privée ne quitte jamais l'agent.
 async fn agent_authentifie<S>(
@@ -2262,13 +2325,37 @@ impl AvashSession {
         auth: &ClientAuth,
         delai: std::time::Duration,
     ) -> Result<Self> {
-        match Self::connect_une_fois(host, port, auth, delai).await {
-            Err(e) if e.is::<RefusAvecDesClesDeReste>() => {
-                let sans = sans_mot_de_passe(auth);
-                let seconde = Self::connect_une_fois(host, port, &sans, delai);
-                seconde.await.map_err(|_| e)
+        if let Some(sans) = sans_perime(host, port, auth) {
+            // La clé n'ouvre plus : le mot de passe, peut-être retapé, sert de
+            // nouveau.
+            if let Ok(s) = Self::connect_une_fois(host, port, &sans, delai).await {
+                return Ok(s);
             }
-            issue => issue,
+        }
+        let premiere = Self::connect_une_fois(host, port, auth, delai).await;
+        let e = match premiere {
+            Ok(s) => return Ok(s),
+            Err(e) => e,
+        };
+        let Some(autre) = a_rejouer(&e, auth) else {
+            return Err(e);
+        };
+        let seconde = Self::connect_une_fois(host, port, &autre, delai).await;
+        trancher(e, seconde).inspect(|s| s.noter_un_perime(auth, &autre))
+    }
+
+    /// Une clé a ouvert après le refus du mot de passe : le retenir, et le dire
+    /// dans l'état de la session.
+    fn noter_un_perime(&self, premier: &ClientAuth, second: &ClientAuth) {
+        if premier.password.is_some() && second.password.is_none() {
+            self.marquer_perime(premier);
+        }
+    }
+
+    fn marquer_perime(&self, auth: &ClientAuth) {
+        if let Some(cle) = cle_de_perime(&self.hote, self.port, auth) {
+            PERIMES.verrou().insert(cle);
+            self.securite.verrou().mot_de_passe_perime = true;
         }
     }
 
@@ -2337,7 +2424,9 @@ impl AvashSession {
             }
             Err(_) => return Err(anyhow!(message_delai(host, port, delai, Etape::Poignee))),
         };
-        match tokio::time::timeout_at(echeance, Self::authenticate(&mut session, auth)).await {
+        let mut perime = false;
+        let authentification = Self::authenticate(&mut session, auth, &mut perime);
+        match tokio::time::timeout_at(echeance, authentification).await {
             Ok(issue) => securite.verrou().authentification = Some(issue?),
             Err(_) => {
                 return Err(anyhow!(message_delai(
@@ -2348,7 +2437,7 @@ impl AvashSession {
                 )))
             }
         }
-        Ok(Self {
+        let etablie = Self {
             session,
             hote: host.to_owned(),
             port,
@@ -2359,7 +2448,11 @@ impl AvashSession {
             relais_agent,
             coupure,
             jumps: Vec::new(),
-        })
+        };
+        if perime {
+            etablie.marquer_perime(auth);
+        }
+        Ok(etablie)
     }
 
     /// Connexion à travers zéro, un ou plusieurs rebonds (`ProxyJump`).
@@ -2414,14 +2507,21 @@ impl AvashSession {
         auth: &ClientAuth,
         delai: std::time::Duration,
     ) -> Result<Self> {
-        match self.connect_hop_une_fois(host, port, auth, delai).await {
-            Err(e) if e.is::<RefusAvecDesClesDeReste>() => {
-                let sans = sans_mot_de_passe(auth);
-                let seconde = self.connect_hop_une_fois(host, port, &sans, delai);
-                seconde.await.map_err(|_| e)
+        if let Some(sans) = sans_perime(host, port, auth) {
+            if let Ok(s) = self.connect_hop_une_fois(host, port, &sans, delai).await {
+                return Ok(s);
             }
-            issue => issue,
         }
+        let premiere = self.connect_hop_une_fois(host, port, auth, delai).await;
+        let e = match premiere {
+            Ok(s) => return Ok(s),
+            Err(e) => e,
+        };
+        let Some(autre) = a_rejouer(&e, auth) else {
+            return Err(e);
+        };
+        let seconde = self.connect_hop_une_fois(host, port, &autre, delai).await;
+        trancher(e, seconde).inspect(|s| s.noter_un_perime(auth, &autre))
     }
 
     /// Ouvre une session SSH sur `host:port` à travers le canal de CE rebond,
@@ -2556,6 +2656,11 @@ impl AvashSession {
             if essais.noter(issue) {
                 return Ok(Some(MethodeAuth::MotDePasse));
             }
+            // Une coupure juste après des clés refusées : il n'a peut-être pas été
+            // lu. Une connexion pour lui seul le dira (`RefusRejouable`).
+            if essais.coupe && !essais.presentees.is_empty() {
+                return Ok(None);
+            }
             *refuse = true;
         }
         // `password` refusé ne veut pas dire « mauvais mot de passe » : un
@@ -2567,15 +2672,18 @@ impl AvashSession {
                 Ok(IssueClavier::Reussie) => return Ok(Some(MethodeAuth::ClavierInteractif)),
                 // La dernière réponse du serveur fait foi pour ce qu'il
                 // accepte encore.
-                Ok(IssueClavier::Refusee(apres)) => {
+                Ok(IssueClavier::Refusee(apres, partiel)) => {
+                    essais.partiel |= partiel;
                     *refuse = true;
                     if !apres.is_empty() {
                         essais.methodes = apres;
                     }
                 }
-                // Coupé sur un refus de trop : c'est un refus.
+                // Coupé sur un refus de trop : c'est un refus, sauf si des clés ont
+                // pris les essais, comme ci-dessus.
                 Err(e) if (*refuse || pam_seul) && e.is::<russh::Error>() => {
-                    (*refuse, essais.coupe) = (true, true);
+                    *refuse = essais.presentees.is_empty() || essais.ecartees;
+                    essais.coupe = true;
                 }
                 Err(e) => return Err(e),
             }
@@ -2583,9 +2691,11 @@ impl AvashSession {
         Ok(None)
     }
 
+    /// `perime` : une clé a ouvert la session après le refus du mot de passe.
     async fn authenticate(
         session: &mut russh::client::Handle<AvashAuth>,
         auth: &ClientAuth,
+        perime: &mut bool,
     ) -> Result<MethodeAuth> {
         // Raison pour laquelle une clé n'a pas servi (chiffrée par phrase de
         // passe, format non géré, droits) : gardée pour l'erreur finale, pas
@@ -2614,6 +2724,7 @@ impl AvashSession {
                 if let Some(methode) =
                     Self::authenticate_cles_usuelles(session, auth, &mut essais, &mut raisons).await
                 {
+                    *perime = !essais.partiel;
                     return Ok(methode);
                 }
                 // Coupé avant la dernière : une autre connexion les présentera.
@@ -2665,28 +2776,44 @@ impl AvashSession {
                 auth.user
             ));
         }
+        Err(Self::refus_final(auth, &essais, refuse, &detail_cle))
+    }
+
+    /// L'erreur d'un mot de passe qui n'a pas ouvert : refusé, ou resté sans tour.
+    fn refus_final(
+        auth: &ClientAuth,
+        essais: &Essais,
+        refuse: bool,
+        detail_cle: &str,
+    ) -> anyhow::Error {
         if !refuse && essais.coupe {
-            return Err(anyhow!(
-                "Le serveur a coupé après {} clés refusées, avant le mot de passe de « {} ». \
-                 Déclarez la bonne clé (IdentityFile) et IdentitiesOnly yes, ou \
-                 IdentityFile none, pour cet hôte.{detail_cle}",
-                essais.presentees.len(),
-                auth.user
-            ));
+            return anyhow::Error::new(RefusRejouable {
+                message: format!(
+                    "Le serveur a coupé après {} clés refusées, avant le mot de passe de « {} ». \
+                     Déclarez la bonne clé (IdentityFile) et IdentitiesOnly yes, ou \
+                     IdentityFile none, pour cet hôte.{detail_cle}",
+                    essais.presentees.len(),
+                    auth.user
+                ),
+                par_cle: false,
+            });
         }
         let restantes = &essais.methodes;
         let echec = |message: String| {
             if essais.ecartees {
-                anyhow::Error::new(RefusAvecDesClesDeReste(message))
+                anyhow::Error::new(RefusRejouable {
+                    message,
+                    par_cle: true,
+                })
             } else {
                 anyhow!(message)
             }
         };
         if restantes.is_empty() {
-            return Err(echec(format!(
+            return echec(format!(
                 "Authentification échouée pour {}.{detail_cle}",
                 auth.user
-            )));
+            ));
         }
         // Le mot de passe a été refusé et le serveur en prend encore un : une
         // nouvelle saisie a un sens. Sinon (clé seule désormais), redemander
@@ -2696,11 +2823,11 @@ impl AvashSession {
         } else {
             String::new()
         };
-        Err(echec(format!(
+        echec(format!(
             "{marqueur}Authentification échouée pour {}. Le serveur propose encore : {}.{detail_cle}",
             auth.user,
             restantes.join(", ")
-        )))
+        ))
     }
 
     /// Le message d'échec qui nomme l'invite à laquelle Avash ne sait pas
@@ -2752,10 +2879,12 @@ impl AvashSession {
             match reponse {
                 Reponse::Success => return Ok(IssueClavier::Reussie),
                 Reponse::Failure {
-                    remaining_methods, ..
+                    remaining_methods,
+                    partial_success,
                 } => {
                     return Ok(IssueClavier::Refusee(
                         remaining_methods.iter().map(<&str>::from).collect(),
+                        partial_success,
                     ))
                 }
                 Reponse::InfoRequest { prompts, .. } => {
@@ -2786,7 +2915,7 @@ impl AvashSession {
                 }
             }
         }
-        Ok(IssueClavier::Refusee(Vec::new()))
+        Ok(IssueClavier::Refusee(Vec::new(), false))
     }
 
     /// L'agent SSH expose-t-il au moins une identité ? Permet à l'interface de
@@ -5198,6 +5327,8 @@ mod serveur_a_scenarios {
     pub(super) struct Observe {
         /// Les réponses reçues à chaque tour de `keyboard-interactive`.
         pub reponses: Arc<Mutex<Vec<Vec<String>>>>,
+        /// Combien de fois la méthode `password` a servi.
+        pub mots_de_passe: Arc<Mutex<usize>>,
         /// Les annulations d'écoute reçues : adresse et port.
         pub annulations: Arc<Mutex<Vec<(String, u32)>>>,
         /// Les clés présentées, refusées ou non, dans l'ordre.
@@ -5282,6 +5413,7 @@ mod serveur_a_scenarios {
         /// Le mot de passe simple est toujours refusé : c'est ce qui mène à la
         /// conversation. Deux comptes disent en plus ce qu'ils acceptent encore.
         async fn auth_password(&mut self, user: &str, _: &str) -> Result<Auth, Self::Error> {
+            *self.observe.mots_de_passe.lock().unwrap() += 1;
             match user {
                 "dernier-mot" | "invites-sans-fin" => Ok(refus_vers(&[
                     MethodKind::Password,
@@ -6012,9 +6144,53 @@ mod tests_agent_du_poste {
         *serveur.observe.cle_acceptee.lock().unwrap() = derniere;
         auth.user = COMPTE_A_UNE_CLE.into();
         auth.password = Some(zeroize::Zeroizing::new("perime".into()));
-        AvashSession::connect("127.0.0.1", serveur.port, &auth)
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
             .await
             .expect("la clé ouvre, malgré un mot de passe périmé");
+        assert!(session.securite().mot_de_passe_perime);
+
+        // Dit une fois, puis plus jamais présenté : à chaque reconnexion, il
+        // finirait par faire bannir l'adresse.
+        *serveur.observe.mots_de_passe.lock().unwrap() = 0;
+        let session = AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .unwrap();
+        assert!(!session.securite().mot_de_passe_perime);
+        assert_eq!(*serveur.observe.mots_de_passe.lock().unwrap(), 0);
+        // La clé retirée, il ressert : il a pu être rétabli, ou retapé.
+        *serveur.observe.cle_acceptee.lock().unwrap() = None;
+        assert!(AvashSession::connect("127.0.0.1", serveur.port, &auth)
+            .await
+            .is_err());
+        assert!(*serveur.observe.mots_de_passe.lock().unwrap() > 0);
+    }
+
+    /// Autant de clés déclarées que le serveur admet de refus : il coupe avant le
+    /// mot de passe, qui se présente alors seul, sur une seconde connexion.
+    #[tokio::test]
+    async fn des_cles_qui_font_couper_laissent_le_mot_de_passe_se_presenter() {
+        use super::serveur_a_scenarios::REPONSE_ATTENDUE;
+        let garde = crate::testutil::temp_home();
+        garde.poser("SSH_AUTH_SOCK", None);
+        let mut auth = par_l_agent_seul("banniere");
+        for n in 0..3 {
+            let chemin = garde.dir().join(format!("cle_{n}"));
+            poser_cle(&chemin);
+            auth.regles.cles_declarees.push(chemin);
+        }
+        auth.key_path = auth.regles.cles_declarees.first().cloned();
+        for (saisi, ouvre) in [(REPONSE_ATTENDUE, true), ("mauvais", false)] {
+            let serveur = lancer_durci(3).await;
+            auth.password = Some(zeroize::Zeroizing::new(saisi.into()));
+            let issue = AvashSession::connect("127.0.0.1", serveur.port, &auth).await;
+            match issue {
+                Ok(_) => assert!(ouvre),
+                Err(e) => {
+                    assert!(!ouvre, "{e:#}");
+                    assert!(format!("{e:#}").starts_with(PASSWORD_REFUSED), "{e:#}");
+                }
+            }
+        }
     }
 
     /// Un mot de passe périmé, refusé, ne cache pas la cinquième clé déclarée : une
