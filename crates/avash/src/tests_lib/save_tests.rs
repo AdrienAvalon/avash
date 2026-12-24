@@ -1375,8 +1375,7 @@ fn un_dossier_a_apostrophe_ne_casse_pas_la_configuration() {
 }
 
 /// Là où rien de légitime n'en contient, un guillemet est refusé : alias,
-/// `HostName`, `ProxyJump`. Et une clé guillemetée qui finirait par `\`
-/// fermerait mal son guillemet (`\"`).
+/// `HostName`, `ProxyJump`.
 #[test]
 fn un_guillemet_est_refuse_la_ou_il_casserait_la_configuration() {
     let _h = temp_home();
@@ -1401,19 +1400,60 @@ fn un_guillemet_est_refuse_la_ou_il_casserait_la_configuration() {
             proxy_jump: Some("bastion,l'autre".into()),
             ..base()
         },
-        SshHost {
-            identity_file: Some(r"C:\Users\Alice Exemple\".into()),
-            ..base()
-        },
-        SshHost {
-            user: Some(r"a\'b".into()),
-            ..base()
-        },
     ];
     for h in refuses {
         assert!(append_host(&h).is_err(), "doit refuser : {h:?}");
     }
     assert!(!ssh_config_path().exists(), "rien n'est écrit");
+}
+
+/// Une barre oblique inverse que `ssh` prendrait pour un échappement s'écrit
+/// doublée ; les autres restent telles quelles (`C:\Users\…`, `DOMAINE\alice`).
+#[test]
+fn une_valeur_ecrite_se_relit_telle_quelle() {
+    for (valeur, ecrite) in [
+        (r"C:\Users\Alice\.ssh\id", r"C:\Users\Alice\.ssh\id"),
+        (
+            r"C:\Users\Alice Exemple\id",
+            r#""C:\Users\Alice Exemple\id""#,
+        ),
+        (r"C:\Users\Alice Exemple\", r#""C:\Users\Alice Exemple\\""#),
+        (r"C:\Users\O'Brien\id", r#""C:\Users\O'Brien\id""#),
+        (r"\\nas\cles\id", r"\\\\nas\cles\id"),
+        (r"a\'b", r#""a\\'b""#),
+        (r"DOMAINE\alice", r"DOMAINE\alice"),
+        ("~/ma clé", "\"~/ma clé\""),
+        (r"~/ma\ cle", r#""~/ma\ cle""#),
+        ("fini\\", "fini\\"),
+    ] {
+        assert_eq!(citer(valeur), ecrite);
+        for windows in [false, true] {
+            assert_eq!(
+                arguments_sous(ecrite, windows),
+                Some(vec![valeur.to_owned()]),
+                "{ecrite}, windows : {windows}"
+            );
+        }
+        let hote = SshHost {
+            alias: "srv".into(),
+            identity_file: Some(valeur.into()),
+            ..Default::default()
+        };
+        let relu = parse_config_str(&render_host_block(&hote));
+        assert_eq!(relu[0].identity_file.as_deref(), Some(valeur));
+    }
+}
+
+/// Les deux barres d'un chemin réseau écrit à la main ne deviennent pas une seule
+/// sous Windows ; ailleurs, la lecture est celle de `ssh`.
+#[test]
+fn un_chemin_reseau_garde_ses_deux_barres_sous_windows() {
+    let lu = |v: &str, windows| arguments_sous(v, windows).unwrap().join("|");
+    assert_eq!(lu(r"\\nas\cles\id", true), r"\\nas\cles\id");
+    assert_eq!(lu(r#""\\nas\mes cles\id""#, true), r"\\nas\mes cles\id");
+    assert_eq!(lu(r"\\\\nas\\cles\\id", true), r"\\nas\cles\id");
+    assert_eq!(lu(r"\\nas\cles\id", false), r"\nas\cles\id");
+    assert_eq!(lu(r"C:\\Users\\Alice", true), r"C:\Users\Alice");
 }
 
 /// Ranger un hôte ne touche qu'à la ligne `#Folder:` : un fichier aux fins de

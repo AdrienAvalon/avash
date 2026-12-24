@@ -43,6 +43,9 @@ pub struct Reglages {
     /// Les commentaires qui terminent une ligne de réglage (`User x # note`),
     /// par mot-clé en minuscules.
     notes: Vec<(String, String)>,
+    /// La ligne de chaque réglage, telle qu'écrite, par mot-clé en minuscules :
+    /// elle se repose à l'octet près tant que la valeur ne change pas.
+    lignes: Vec<(String, String)>,
 }
 
 impl Reglages {
@@ -59,7 +62,12 @@ impl Reglages {
     /// `ProxyJump` reste derrière le `ProxyCommand` qui le rend sans effet.
     fn noter(&mut self, ligne: &str) {
         let (cle, brute) = decouper_directive(ligne);
-        let valeur = crate::dequote(brute);
+        let valeur = if cle.eq_ignore_ascii_case("proxyjump") {
+            crate::valeur_de_rebond(brute)
+        } else {
+            crate::dequote(brute)
+        };
+        let valeur = &*valeur;
         if brute.trim_start().starts_with('\'') || (brute == valeur && valeur.contains('\'')) {
             return self.garder(ligne);
         }
@@ -84,7 +92,10 @@ impl Reglages {
         if champ.is_none() {
             *champ = Some(valeur.to_owned());
             if let Some(note) = crate::commentaire_final(ligne) {
-                self.notes.push((cle, note.to_owned()));
+                self.notes.push((cle.clone(), note.to_owned()));
+            }
+            if crate::lue_par_ssh(&cle, brute) {
+                self.lignes.push((cle, ligne.to_owned()));
             }
         }
     }
@@ -272,6 +283,16 @@ pub(crate) fn debut_des_motifs_de_fin(content: &str) -> Option<usize> {
         .then(|| lignes[..avant.fin].iter().map(|l| l.len()).sum())
 }
 
+/// Où commencent les premiers motifs ou `Match` de `content` : un hôte placé là
+/// est lu avant tous.
+pub(crate) fn debut_des_premiers_motifs(content: &str) -> Option<usize> {
+    let lignes: Vec<&str> = content.split_inclusive('\n').collect();
+    let regions = regions(&lignes);
+    let rang = regions.iter().position(|r| r.motifs)?;
+    let avant = regions.get(rang.checked_sub(1)?)?;
+    Some(lignes[..avant.fin].iter().map(|l| l.len()).sum())
+}
+
 /// L'hôte est-il ce maillon ? Par son nom, ou par son adresse et son port :
 /// deux machines derrière la même adresse n'en font pas une.
 fn est_ce_maillon(h: &SshHost, m: &crate::HopSpec) -> bool {
@@ -323,17 +344,31 @@ fn nommable(alias: &str) -> bool {
 }
 
 fn rendre(r: &Reglages, hotes: &str, fin: &str) -> String {
-    let bloc = crate::render_host_block(&SshHost {
-        alias: hotes.to_owned(),
-        user: r.user.clone(),
-        identity_file: r.identity_file.clone(),
-        proxy_jump: r.proxy_jump.clone(),
-        ..SshHost::default()
-    });
+    let bloc = crate::rendre_bloc(
+        hotes,
+        &SshHost {
+            user: r.user.clone(),
+            identity_file: r.identity_file.clone(),
+            proxy_jump: r.proxy_jump.clone(),
+            ..SshHost::default()
+        },
+    );
     let mut out = format!("# {MARQUEUR} {}{fin}", r.dossier);
     for l in bloc.lines() {
+        let (cle, valeur) = decouper_directive(l.trim_start());
+        let meme =
+            |ligne: &str| crate::dequote(decouper_directive(ligne).1) == crate::dequote(valeur);
+        if let Some((_, ligne)) = r
+            .lignes
+            .iter()
+            .find(|(c, l)| cle.eq_ignore_ascii_case(c) && meme(l))
+        {
+            out.push_str("    ");
+            out.push_str(ligne);
+            out.push_str(fin);
+            continue;
+        }
         out.push_str(l);
-        let cle = decouper_directive(l.trim_start()).0;
         if let Some((_, note)) = r.notes.iter().find(|(c, _)| cle.eq_ignore_ascii_case(c)) {
             out.push(' ');
             out.push_str(note);
@@ -433,9 +468,11 @@ pub(crate) fn autour<T>(
     path: &Path,
     editer: impl FnOnce(&str, &mut Vec<Reglages>) -> Result<(String, T)>,
 ) -> Result<(String, T)> {
+    let (marque, content) = crate::separer_marque_d_ordre(content);
     let (nu, mut reglages) = extraire(content);
     let (edite, rendu) = editer(&nu, &mut reglages)?;
-    Ok((poser(&edite, &reglages, path.parent()), rendu))
+    let sortie = poser(&edite, &reglages, path.parent());
+    Ok((marque.to_owned() + &sortie, rendu))
 }
 
 /// `content`, blocs de dossier remis à jour. Invariant des tests par mutation et
@@ -531,7 +568,8 @@ pub fn oublier_at(path: &Path, dossier: &str) -> Result<()> {
 }
 
 /// Règle un dossier. Une valeur vide n'est pas définie ; toutes vides, le bloc
-/// disparaît, sauf s'il porte des lignes ajoutées à la main.
+/// disparaît, sauf s'il porte des lignes ajoutées à la main. Rend la clé écrite
+/// plus bas qui prend la place d'une clé vidée.
 ///
 /// # Errors
 /// Si le dossier ou une valeur est invalide, ou le fichier illisible ou
@@ -542,7 +580,7 @@ pub fn regler_at(
     user: &str,
     identity_file: &str,
     proxy_jump: &str,
-) -> Result<()> {
+) -> Result<Option<crate::avis::Avis>> {
     let dossier = normalize(dossier);
     if dossier.is_empty() {
         anyhow::bail!("Dossier invalide.");
@@ -556,14 +594,24 @@ pub fn regler_at(
         ..Reglages::default()
     };
     voulus.valider()?;
+    let mut suivante = None;
     modifier_at(path, |reglages, _| {
         if let Some(i) = reglages.iter().position(|r| r.dossier == voulus.dossier) {
             let ancien = reglages.remove(i);
             voulus.autres = ancien.autres;
             voulus.notes = ancien.notes;
+            voulus.lignes = ancien.lignes;
+            if ancien.identity_file.is_some() && voulus.identity_file.is_none() {
+                suivante = voulus.autres.iter().find_map(|l| {
+                    let (cle, valeur) = decouper_directive(l);
+                    cle.eq_ignore_ascii_case("identityfile")
+                        .then(|| crate::dequote(valeur).into_owned())
+                });
+            }
         }
         reglages.push(voulus);
-    })
+    })?;
+    Ok(suivante.map(|cle| crate::avis::Avis::CleSuivante { cle }))
 }
 
 /// Ce que montre la fenêtre de réglages d'un dossier.

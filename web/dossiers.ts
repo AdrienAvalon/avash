@@ -6,13 +6,13 @@ import { $, collapsedFolders, saveCollapsed, state } from "./etat";
 import { askText } from "./dialogues";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
 import { loadHosts, renderHosts, setupFolderDrop } from "./main";
-import { basculerProtection, deplacerProtection, dossierProtege } from "./protection";
+import { basculerProtection, deplacerProtection, dossierProtege, habitants, oublierProtection } from "./protection";
 import { deplacerVues } from "./vues";
 import { setTitlebar } from "./titre";
 import { nomDe, rangerHotes, supprimerDossier } from "./gestion-hotes";
 import { nouvelHote } from "./menu-hote";
 import { ouvrirReglagesDossier } from "./reglages-dossier";
-import { notifyErreur } from "./notifications";
+import { notify, notifyErreur } from "./notifications";
 import { t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
 import { deplacerFiltre } from "./ecran-hotes";
@@ -102,10 +102,15 @@ async function renommerDossier(de: string, voulu: string, echec: "dossiers-renom
   }
   try {
     await invoke("folder_rename", { from: de, to: vers });
-    deplacerProtection(de, vers);
+    deplacerProtection(de, vers, true);
     deplacerVues(de, vers);
     deplacerFiltre(de, vers);
     await loadHosts();
+    // Un bloc `Host a b` ne se range pas : ses hôtes restent dans l'ancien
+    // dossier, qui garde alors sa protection.
+    const restes = habitants(de).filter((nom) => !habitants(vers).includes(nom));
+    if (restes.length === 0) oublierProtection(de, vers);
+    else notify(tTexte("dossier-hotes-restes", { noms: restes.join(", "), chemin: de }), "attention");
   } catch (e) {
     notifyErreur(tTexte(echec, { e: messageCoeur(e) }));
   }

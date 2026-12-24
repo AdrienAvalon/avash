@@ -199,7 +199,7 @@ pub fn load_hosts() -> Result<Vec<RdpHost>> {
 /// fichier absent n'est pas une erreur : c'est l'etat initial.
 ///
 /// Les ÉCRIVAINS (`upsert_host_in`, `remove_host_in`, `folders::remap_rdp`,
-/// `folders::ranger`, `rdp_host_set_sans_nla`) relisent par ici : filtrer à
+/// `folders::ranger`, [`modifier_hosts_in`]) relisent par ici : filtrer à
 /// la lecture détruirait les entrées invalides à la réécriture suivante, et
 /// laisserait leur mot de passe orphelin dans le trousseau. L'affichage passe
 /// par `load_hosts_from`, qui les écarte.
@@ -241,12 +241,44 @@ pub fn upsert_host_in(path: &Path, host: RdpHost) -> Result<Vec<RdpHost>> {
     host.validate()?;
     let _une_seule = crate::annulation::OPERATION.verrou();
     let mut all = load_hosts_brut_from(path)?;
+    poser_host(&mut all, host)?;
+    save_hosts_to(path, &all)?;
+    Ok(all)
+}
+
+/// Pose un bureau valide dans la liste, à la place de celui du même `id`.
+///
+/// # Errors
+/// Si le bureau est invalide.
+pub fn poser_host(all: &mut Vec<RdpHost>, host: RdpHost) -> Result<()> {
+    host.validate()?;
     match all.iter_mut().find(|h| h.id == host.id) {
         Some(slot) => *slot = host,
         None => all.push(host),
     }
-    save_hosts_to(path, &all)?;
-    Ok(all)
+    Ok(())
+}
+
+/// Change des bureaux déjà enregistrés, en une lecture et une écriture sous le
+/// verrou : deux accords donnés ensemble ne se perdent pas l'un l'autre. La liste
+/// est brute (voir [`load_hosts_brut_from`]) ; rien n'est écrit si rien ne
+/// change. Un `modifier` qui échoue le rend dans `T`, sans toucher à la liste.
+///
+/// # Errors
+/// Si le fichier est illisible ou inscriptible.
+pub fn modifier_hosts_in<T>(
+    path: &Path,
+    modifier: impl FnOnce(&mut Vec<RdpHost>) -> T,
+) -> Result<T> {
+    use crate::Verrou as _;
+    let _une_seule = crate::annulation::OPERATION.verrou();
+    let mut all = load_hosts_brut_from(path)?;
+    let avant = all.clone();
+    let rendu = modifier(&mut all);
+    if all != avant {
+        save_hosts_to(path, &all)?;
+    }
+    Ok(rendu)
 }
 
 pub fn remove_host_in(path: &Path, id: &str) -> Result<Vec<RdpHost>> {

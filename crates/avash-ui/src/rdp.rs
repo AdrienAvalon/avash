@@ -1712,27 +1712,38 @@ pub(crate) fn enregistrer_fiche(
     // Le dossier partagé est vérifié à l'enregistrement, pas seulement à la
     // connexion : une faute de frappe se voit tout de suite, dans la fiche.
     h.partage = dossier_partage(partage)?;
-    let ancienne = rdphost::load_hosts_brut_from(&rdphost::hosts_path())
-        .ok()
-        .and_then(|tous| tous.into_iter().find(|x| x.id == h.id));
+    // Lire l'ancienne fiche et poser la neuve sous le même verrou : un accord
+    // donné entre les deux serait effacé.
+    modifier_bureaux(|tous| {
+        let ancienne = tous.iter().find(|x| x.id == h.id).cloned();
+        let h = reprendre_les_accords(h, ancienne.as_ref(), choix)?;
+        rdphost::poser_host(tous, h.clone()).map_err(|e| e.to_string())?;
+        Ok((h, ancienne))
+    })
+}
+
+/// La fiche `h` avec les accords que l'ancienne portait pour ce même serveur ;
+/// refusée si le dossier partagé n'a pas été choisi dans la boîte native.
+fn reprendre_les_accords(
+    mut h: RdpHost,
+    ancienne: Option<&RdpHost>,
+    choix: &crate::commands::ChoixLocaux,
+) -> Result<RdpHost, String> {
     // L'accord pour la sécurité RDP standard porte sur un serveur et un
     // compte : il survit à une modification qui n'y touche pas (renommer,
     // ranger, partager un dossier) et tombe dès que l'hôte, le port ou
     // l'utilisateur change. Il ne se DONNE jamais ici : la fiche ne reçoit
     // aucun argument pour cela, seule la boîte native l'inscrit.
-    h.securite_standard = ancienne
-        .as_ref()
-        .is_some_and(|x| x.securite_standard && fiche_de(x, &h.host, h.port, &h.user));
+    h.securite_standard =
+        ancienne.is_some_and(|x| x.securite_standard && fiche_de(x, &h.host, h.port, &h.user));
     // Même règle pour l'accord au VNC en clair : il porte sur un serveur, et
     // tombe si l'hôte, le port ou le protocole change.
     h.vnc_clair = matches!(h.protocole, rdphost::Protocole::Vnc)
-        && ancienne
-            .as_ref()
-            .is_some_and(|x| x.vnc_clair && fiche_vnc_de(x, &h.host, h.port));
+        && ancienne.is_some_and(|x| x.vnc_clair && fiche_vnc_de(x, &h.host, h.port));
     // « Sans NLA » et « TLS hérité » portent sur ce que le serveur sait
     // faire : ils survivent à une modification qui garde le serveur (même
     // hôte, même port, même protocole) et tombent sinon.
-    if let Some(x) = ancienne.as_ref().filter(|x| meme_serveur(x, &h)) {
+    if let Some(x) = ancienne.filter(|x| meme_serveur(x, &h)) {
         h.sans_nla = x.sans_nla;
         h.tls_herite = x.tls_herite;
     }
@@ -1744,7 +1755,6 @@ pub(crate) fn enregistrer_fiche(
     // qu'on repointe vers un autre serveur sans être choisi de nouveau.
     if let Some(p) = &h.partage {
         let deja = ancienne
-            .as_ref()
             .filter(|x| fiche_de(x, &h.host, h.port, &h.user))
             .and_then(|x| x.partage.as_deref());
         if deja != Some(p.as_str())
@@ -1756,8 +1766,7 @@ pub(crate) fn enregistrer_fiche(
             ));
         }
     }
-    rdphost::upsert_host_in(&rdphost::hosts_path(), h.clone()).map_err(|e| e.to_string())?;
-    Ok((h, ancienne))
+    Ok(h)
 }
 
 /// Deux fiches visent-elles le même serveur (hôte, port, protocole) ?
@@ -1904,6 +1913,14 @@ fn deplacer_mot_de_passe(ancien: &str, nouveau: &str) -> Result<(), String> {
     }
 }
 
+/// Change des bureaux enregistrés, sous le verrou des écritures : plusieurs
+/// s'ouvrent ensemble, et l'accord de l'un ne doit pas effacer celui de l'autre.
+fn modifier_bureaux<T>(
+    modifier: impl FnOnce(&mut Vec<RdpHost>) -> Result<T, String>,
+) -> Result<T, String> {
+    rdphost::modifier_hosts_in(&rdphost::hosts_path(), modifier).map_err(|e| format!("{e:#}"))?
+}
+
 /// Retient qu'un serveur ne sait pas faire de NLA, après accord de l'utilisateur.
 ///
 /// Sans cela il faudrait redonner cet accord à chaque connexion. Le choix est
@@ -1911,15 +1928,13 @@ fn deplacer_mot_de_passe(ancien: &str, nouveau: &str) -> Result<(), String> {
 /// relâcher la garde pour les autres.
 #[tauri::command(async)]
 pub fn rdp_host_set_sans_nla(id: String, valeur: bool) -> Result<(), String> {
-    let chemin = avash::rdphost::hosts_path();
-    // Liste brute : basculer le NLA d'un bureau ne doit pas effacer du fichier
-    // les autres entrées invalides.
-    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
-        return Err(format!("Bureau RDP inconnu : {id}"));
-    };
-    h.sans_nla = valeur;
-    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+    modifier_bureaux(|tous| {
+        let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
+            return Err(format!("Bureau RDP inconnu : {id}"));
+        };
+        h.sans_nla = valeur;
+        Ok(())
+    })
 }
 
 /// Retient qu'un serveur n'a que des suites TLS héritées, après accord de
@@ -1927,13 +1942,13 @@ pub fn rdp_host_set_sans_nla(id: String, valeur: bool) -> Result<(), String> {
 /// global, et sans effacer les autres entrées du fichier.
 #[tauri::command(async)]
 pub fn rdp_host_set_tls_herite(id: String, valeur: bool) -> Result<(), String> {
-    let chemin = avash::rdphost::hosts_path();
-    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
-        return Err(format!("Bureau RDP inconnu : {id}"));
-    };
-    h.tls_herite = valeur;
-    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+    modifier_bureaux(|tous| {
+        let Some(h) = tous.iter_mut().find(|h| h.id == id) else {
+            return Err(format!("Bureau RDP inconnu : {id}"));
+        };
+        h.tls_herite = valeur;
+        Ok(())
+    })
 }
 
 /// Retire l'accord « toujours pour cet hôte » de la sécurité RDP standard
@@ -1947,18 +1962,18 @@ pub fn rdp_host_set_tls_herite(id: String, valeur: bool) -> Result<(), String> {
 /// laisserait valoir par une autre.
 #[tauri::command(async)]
 pub fn rdp_host_retirer_securite_standard(id: String) -> Result<(), String> {
-    let chemin = avash::rdphost::hosts_path();
-    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let Some(fiche) = tous.iter().find(|h| h.id == id) else {
-        return Err(format!("Bureau RDP inconnu : {id}"));
-    };
-    let (hote, port, utilisateur) = (fiche.host.clone(), fiche.port, fiche.user.clone());
-    for h in &mut tous {
-        if h.id == id || fiche_de(h, &hote, port, &utilisateur) {
-            h.securite_standard = false;
+    modifier_bureaux(|tous| {
+        let Some(fiche) = tous.iter().find(|h| h.id == id) else {
+            return Err(format!("Bureau RDP inconnu : {id}"));
+        };
+        let (hote, port, utilisateur) = (fiche.host.clone(), fiche.port, fiche.user.clone());
+        for h in tous {
+            if h.id == id || fiche_de(h, &hote, port, &utilisateur) {
+                h.securite_standard = false;
+            }
         }
-    }
-    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+        Ok(())
+    })
 }
 
 /// Un bureau enregistré est-il celui de cette connexion ? Même hôte, même
@@ -1980,20 +1995,17 @@ pub(crate) fn inscrire_securite_standard(
     utilisateur: &str,
     valeur: bool,
 ) -> Result<usize, String> {
-    let chemin = avash::rdphost::hosts_path();
-    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let mut touchees = 0;
-    for h in tous
-        .iter_mut()
-        .filter(|h| fiche_de(h, hote, port, utilisateur))
-    {
-        h.securite_standard = valeur;
-        touchees += 1;
-    }
-    if touchees > 0 {
-        avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))?;
-    }
-    Ok(touchees)
+    modifier_bureaux(|tous| {
+        let mut touchees = 0;
+        for h in tous
+            .iter_mut()
+            .filter(|h| fiche_de(h, hote, port, utilisateur))
+        {
+            h.securite_standard = valeur;
+            touchees += 1;
+        }
+        Ok(touchees)
+    })
 }
 
 /// Un bureau enregistré est-il celui de cette connexion VNC ? Même hôte, même
@@ -2010,35 +2022,32 @@ fn fiche_vnc_de(h: &RdpHost, hote: &str, port: u16) -> bool {
 /// revenir au refus par défaut. Il n'existe pas de commande pour le donner.
 #[tauri::command(async)]
 pub fn rdp_host_retirer_vnc_clair(id: String) -> Result<(), String> {
-    let chemin = avash::rdphost::hosts_path();
-    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let Some(fiche) = tous.iter().find(|h| h.id == id) else {
-        return Err(format!("Bureau VNC inconnu : {id}"));
-    };
-    let (hote, port) = (fiche.host.clone(), fiche.port);
-    for h in &mut tous {
-        if h.id == id || fiche_vnc_de(h, &hote, port) {
-            h.vnc_clair = false;
+    modifier_bureaux(|tous| {
+        let Some(fiche) = tous.iter().find(|h| h.id == id) else {
+            return Err(format!("Bureau VNC inconnu : {id}"));
+        };
+        let (hote, port) = (fiche.host.clone(), fiche.port);
+        for h in tous {
+            if h.id == id || fiche_vnc_de(h, &hote, port) {
+                h.vnc_clair = false;
+            }
         }
-    }
-    avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))
+        Ok(())
+    })
 }
 
 /// Inscrit (ou retire) l'accord « toujours pour ce bureau » au VNC en clair
 /// dans les fiches de cette connexion. Rend le nombre de fiches touchées. Pas
 /// une commande : la page ne peut pas l'appeler.
 pub(crate) fn inscrire_vnc_clair(hote: &str, port: u16, valeur: bool) -> Result<usize, String> {
-    let chemin = avash::rdphost::hosts_path();
-    let mut tous = avash::rdphost::load_hosts_brut_from(&chemin).map_err(|e| format!("{e:#}"))?;
-    let mut touchees = 0;
-    for h in tous.iter_mut().filter(|h| fiche_vnc_de(h, hote, port)) {
-        h.vnc_clair = valeur;
-        touchees += 1;
-    }
-    if touchees > 0 {
-        avash::rdphost::save_hosts_to(&chemin, &tous).map_err(|e| format!("{e:#}"))?;
-    }
-    Ok(touchees)
+    modifier_bureaux(|tous| {
+        let mut touchees = 0;
+        for h in tous.iter_mut().filter(|h| fiche_vnc_de(h, hote, port)) {
+            h.vnc_clair = valeur;
+            touchees += 1;
+        }
+        Ok(touchees)
+    })
 }
 
 /// Ce que cette ouverture passe au processus de bureau distant pour le VNC en

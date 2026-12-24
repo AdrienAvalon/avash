@@ -36,8 +36,8 @@ describe("en anglais", () => {
   it("traduit chaque maillon d'un message enchaîné, et garde la cause du système", () => {
     expect(messageCoeur("Connexion SSH à srv:22 via le rebond: Le rebond n'a pas pu joindre srv:22: Connection refused (os error 111)"))
       .toBe("SSH connection to srv:22 through the jump host: The jump host could not reach srv:22: Connection refused (os error 111)");
-    expect(messageCoeur("Hôte modifié, mais le mot de passe mémorisé n'a pas pu être déplacé : Lecture dans le trousseau impossible : locked"))
-      .toBe("Host updated, but the saved password could not be moved: Could not read from the keyring: locked");
+    expect(messageCoeur("la clé /k/b n'a pas pu être utilisée : Lecture dans le trousseau impossible : locked"))
+      .toBe("the key /k/b could not be used: Could not read from the keyring: locked");
   });
 
   it("garde les marqueurs, et traduit les raisons d'une clé qui n'a pas servi", () => {

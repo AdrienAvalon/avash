@@ -55,6 +55,9 @@ const FRAGMENTS: &[&str] = &[
     "  ",
     "=",
     "\"",
+    "'",
+    "\\",
+    "\\ ",
     "*",
     "?",
     ",",
@@ -172,6 +175,41 @@ fn recomposer_un_fichier_mute_garde_ses_hotes() {
         regles > 1_000,
         "trop peu de blocs mis à l'épreuve : {regles}"
     );
+}
+
+/// Ce que le parseur rend se réécrit et se relit : un bloc rendu illisible serait
+/// perdu à la prochaine sauvegarde. Mêmes invariants que la cible `config_ssh`.
+#[test]
+fn un_hote_lu_dans_un_fichier_mute_se_reecrit_et_se_relit() {
+    let souche = SOUCHE
+        .replace("User alice", r#"User "DOM\\ali'ce""#)
+        .replace("id_ed25519", r"ma\ cle")
+        .replace("Host prod", "Host \"prod\" 'pre prod' p\\\"r");
+    let mut graine = Graine(0x5eed_1224_2026);
+    let mut ecrits = 0usize;
+    for _ in 0..4_000 {
+        let contenu = muter(&mut graine, &souche);
+        for h in parse_config_str(&contenu) {
+            let bloc = crate::render_host_block(&h);
+            let relu = parse_config_str(&bloc);
+            assert_eq!(relu.len(), 1, "bloc illisible :\n{bloc}\nde\n{contenu}");
+            assert_eq!(relu[0].alias, h.alias, "alias perdu :\n{bloc}");
+            if crate::valider_hote(&h).is_err() {
+                continue;
+            }
+            ecrits += 1;
+            assert!(bloc.lines().all(crate::guillemets_apparies), "{bloc}");
+            // L'écriture rogne les valeurs, vides comprises.
+            let rogne = |v: &Option<String>| {
+                let v = v.as_deref().map(str::trim).filter(|v| !v.is_empty());
+                v.map(str::to_owned)
+            };
+            assert_eq!(relu[0].user, rogne(&h.user), "{bloc}");
+            assert_eq!(relu[0].identity_file, rogne(&h.identity_file), "{bloc}");
+            assert_eq!(relu[0].hostname, rogne(&h.hostname), "{bloc}");
+        }
+    }
+    assert!(ecrits > 1_000, "trop peu d'hôtes valides : {ecrits}");
 }
 
 /// OpenSSH refuse « Port 0 » (cas trouvé par cargo-fuzz) : un port nul n'est

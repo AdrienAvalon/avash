@@ -421,6 +421,8 @@ pub fn list_hosts() -> Result<Vec<SshHost>, String> {
 
 /// Ce que l'interface signale sous la liste des hôtes : les dispositions de
 /// `~/.ssh/config` (`Include` résolus) qu'Avash ne lit pas comme `ssh`.
+// Des constats indépendants, un drapeau chacun, que la page lit par leur nom.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(serde::Serialize, Default, Debug, PartialEq, Eq)]
 pub struct AvertissementsConfig {
     /// Un bloc `Match`, dont Avash n'applique pas les directives.
@@ -430,6 +432,12 @@ pub struct AvertissementsConfig {
     pub include_sous_un_hote: bool,
     /// Directives de la configuration qu'Avash n'applique pas.
     pub directives_ignorees: Vec<&'static str>,
+    /// Fichiers inclus qu'Avash n'a pas pu lire : une route peut s'y trouver.
+    pub inclus_illisibles: Vec<String>,
+    /// Un fichier commence par une marque d'ordre : `ssh` refuse le tout.
+    pub marque_d_ordre: bool,
+    /// Les `Port` écrits en lettres, qu'Avash ne traduit pas en numéro.
+    pub ports_en_lettres: Vec<String>,
     /// La configuration commune du poste impose un réglage qu'Avash ne lit pas.
     pub configuration_commune: bool,
 }
@@ -445,6 +453,9 @@ pub fn config_ssh_avertissements() -> AvertissementsConfig {
             blocs_match: avash::contient_match(&c),
             include_sous_un_hote: avash::contient_include_sous_un_hote(&c),
             directives_ignorees: avash::directives_ignorees(&c),
+            inclus_illisibles: avash::inclus_illisibles(&c),
+            marque_d_ordre: avash::contient_marque_d_ordre(&c),
+            ports_en_lettres: avash::ports_incompris(&c),
             configuration_commune: avash::configuration_commune_imposee(),
         },
     )

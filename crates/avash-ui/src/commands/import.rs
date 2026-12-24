@@ -55,6 +55,15 @@ pub struct BilanApply {
     pub bureaux: usize,
     pub cles_converties: usize,
     pub avertissements: Vec<String>,
+    /// Ce qu'il reste à dire d'hôtes pourtant écrits.
+    pub alertes: Vec<AlerteImport>,
+}
+
+/// Une alerte, et l'hôte qu'elle concerne.
+#[derive(Debug, serde::Serialize)]
+pub struct AlerteImport {
+    pub alias: String,
+    pub avis: avash::avis::Avis,
 }
 
 /// Les emplacements par défaut : sessions `PuTTY` (fichiers sous Unix, registre
@@ -347,7 +356,13 @@ fn appliquer_import(
         // après des écritures perdrait le compte, et un second essai
         // renommerait en `-2` les hôtes déjà écrits.
         match avash::append_host(&host) {
-            Ok(()) => {
+            Ok(alertes) => {
+                bilan
+                    .alertes
+                    .extend(alertes.into_iter().map(|avis| AlerteImport {
+                        alias: host.alias.clone(),
+                        avis,
+                    }));
                 pris.push(host.alias);
                 bilan.hotes += 1;
             }

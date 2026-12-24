@@ -7,6 +7,7 @@
 
 use super::{bloquant, identifiant_encore_utilise};
 use avash::annulation::{avec_copie, Copie};
+use avash::avis::Avis;
 use avash::secrets::Zeroizing;
 use avash::Verrou as _;
 use std::path::PathBuf;
@@ -18,8 +19,10 @@ const DELAI: Duration = Duration::from_secs(30);
 struct Annulable {
     id: u64,
     copie: Copie,
-    /// Compte du trousseau et mot de passe des hôtes supprimés.
+    /// Compte du trousseau et mot de passe des hôtes supprimés, ou modifiés.
     secrets: Vec<(String, Zeroizing<String>)>,
+    /// Celui qu'une modification a copié sous un nouveau compte, à y reprendre.
+    copie_de_secret: Option<(String, Zeroizing<String>)>,
 }
 
 /// La dernière opération, seule annulable : défaire une plus ancienne
@@ -35,6 +38,8 @@ pub struct Operation {
     pub id: Option<u64>,
     /// L'opération a réussi, mais un mot de passe n'a pas pu être oublié.
     pub avis: Option<String>,
+    /// Ce que l'opération réussie laisse à dire ; la page en compose la phrase.
+    pub alertes: Vec<Avis>,
 }
 
 fn fichiers() -> Vec<PathBuf> {
@@ -46,12 +51,21 @@ fn fichiers() -> Vec<PathBuf> {
 }
 
 /// Retient l'opération jusqu'à la suivante, ou [`DELAI`].
-fn retenir(copie: Copie, secrets: Vec<(String, Zeroizing<String>)>) -> Option<u64> {
+pub(crate) fn retenir(
+    copie: Copie,
+    secrets: Vec<(String, Zeroizing<String>)>,
+    copie_de_secret: Option<(String, Zeroizing<String>)>,
+) -> Option<u64> {
     if copie.est_vide() {
         return None;
     }
     let id = SUIVANTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    *DERNIERE.verrou() = Some(Annulable { id, copie, secrets });
+    *DERNIERE.verrou() = Some(Annulable {
+        id,
+        copie,
+        secrets,
+        copie_de_secret,
+    });
     std::thread::spawn(move || {
         std::thread::sleep(DELAI);
         let mut derniere = DERNIERE.verrou();
@@ -99,14 +113,14 @@ fn supprimer(
 ) -> Result<Operation, String> {
     // Lus avant : après, ces hôtes n'existent plus et leurs comptes non plus.
     let comptes = comptes_propres(alias, bureaux);
-    let ((), copie) = avec_copie(&fichiers(), || {
+    let (alertes, copie) = avec_copie(&fichiers(), || {
         avash::rdphost::remove_hosts_in(&avash::rdphost::hosts_path(), bureaux)?;
-        avash::remove_hosts(alias)?;
+        let alertes = avash::remove_hosts(alias)?;
         if let Some(d) = dossier {
             avash::folders::remove_in(&avash::folders::folders_path(), d)?;
             avash::reglages_dossier::oublier_at(&avash::ssh_config_path(), d)?;
         }
-        Ok(())
+        Ok(alertes)
     })
     .map_err(|e| format!("{e:#}"))?;
     // Les secrets ne partent qu'une fois les hôtes supprimés.
@@ -122,11 +136,18 @@ fn supprimer(
         }
     }
     Ok(Operation {
-        id: retenir(copie, secrets),
+        id: retenir(copie, secrets, None),
         avis: (echecs > 0).then(|| {
             "Hôtes supprimés, mais un mot de passe mémorisé n'a pas pu être oublié.".to_owned()
         }),
+        alertes,
     })
+}
+
+/// Ce qui passe par ces hôtes : la page le dit avant de les supprimer.
+#[tauri::command]
+pub async fn hotes_cites(alias: Vec<String>) -> Result<avash::citations::Citations, String> {
+    bloquant(move || avash::citations::citations(&alias).map_err(|e| format!("{e:#}"))).await
 }
 
 /// Supprime des hôtes SSH (par alias) et des bureaux (par identifiant).
@@ -158,8 +179,9 @@ pub async fn hotes_ranger(
         })
         .map_err(|e| format!("{e:#}"))?;
         Ok(Operation {
-            id: retenir(copie, Vec::new()),
+            id: retenir(copie, Vec::new(), None),
             avis: None,
+            alertes: Vec::new(),
         })
     })
     .await
@@ -177,7 +199,9 @@ pub async fn dossier_supprimer(chemin: String, avec_hotes: bool) -> Result<Opera
         if avec_hotes {
             let dedans = |d: &str| avash::folders::is_under(&avash::folders::normalize(d), &chemin);
             let conf = avash::configuration_resolue().map_err(|e| format!("{e:#}"))?;
-            let alias: Vec<String> = avash::parse_config_str(&conf)
+            // Résolus, comme dans la liste : un hôte dont le bloc porte un `Include`
+            // a son dossier derrière lui. `remove_hosts` le refuse en le disant.
+            let alias: Vec<String> = avash::hotes_resolus(&conf)
                 .into_iter()
                 .filter(|h| dedans(&h.folder))
                 .map(|h| h.alias)
@@ -200,8 +224,9 @@ pub async fn dossier_supprimer(chemin: String, avec_hotes: bool) -> Result<Opera
         })
         .map_err(|e| format!("{e:#}"))?;
         Ok(Operation {
-            id: retenir(copie, Vec::new()),
+            id: retenir(copie, Vec::new(), None),
             avis: None,
+            alertes: Vec::new(),
         })
     })
     .await
@@ -231,13 +256,14 @@ pub async fn dossier_regler(
 }
 
 fn regler(chemin: &str, user: &str, cle: &str, rebond: &str) -> Result<Operation, String> {
-    let ((), copie) = avec_copie(&fichiers(), || {
+    let (suivante, copie) = avec_copie(&fichiers(), || {
         avash::reglages_dossier::regler_at(&avash::ssh_config_path(), chemin, user, cle, rebond)
     })
     .map_err(|e| format!("{e:#}"))?;
     Ok(Operation {
-        id: retenir(copie, Vec::new()),
+        id: retenir(copie, Vec::new(), None),
         avis: None,
+        alertes: suivante.into_iter().collect(),
     })
 }
 
@@ -255,8 +281,15 @@ fn annuler(id: u64) -> Result<(), String> {
         );
     };
     op.copie.defaire().map_err(|e| format!("{e:#}"))?;
+    if let Some((compte, mdp)) = &op.copie_de_secret {
+        reprendre_un_secret(compte, mdp);
+    }
     let mut perdus = 0;
     for (compte, mdp) in &op.secrets {
+        // Un mot de passe mémorisé depuis est plus récent : il reste.
+        if matches!(avash::secrets::charger(compte), Ok(Some(_))) {
+            continue;
+        }
         if let Err(e) = avash::secrets::save(compte, mdp) {
             tracing::warn!("mot de passe non rendu au trousseau après une annulation : {e:#}");
             perdus += 1;
@@ -269,6 +302,19 @@ fn annuler(id: u64) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Retire du trousseau la copie qu'une modification annulée y avait faite, sauf si
+/// un hôte emploie ce compte ou si son mot de passe a changé depuis.
+fn reprendre_un_secret(compte: &str, mdp: &str) {
+    let conf = avash::configuration_resolue().unwrap_or_default();
+    let hotes = avash::parse_config_str(&conf);
+    let intact = matches!(avash::secrets::charger(compte), Ok(Some(lu)) if lu.as_str() == mdp);
+    if intact && !identifiant_encore_utilise(&conf, &hotes, "", compte) {
+        if let Err(e) = avash::secrets::forget(compte) {
+            tracing::warn!("mot de passe copié non repris après une annulation : {e:#}");
+        }
+    }
 }
 
 #[cfg(test)]

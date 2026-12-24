@@ -10,7 +10,8 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
   ligne de commande continue de voir la même chose. Quelques exceptions, chacune
   signalée par une note sous la liste des hôtes : les blocs `Match`, dont
   Avash n'applique pas les directives, `CertificateFile`, `AddressFamily` et
-  quelques autres, la configuration commune de l'ordinateur
+  quelques autres, un `Port` écrit en lettres (`Port https`) ou un fichier inclus
+  illisible, dont Avash ne joint pas les hôtes, la configuration commune de l'ordinateur
   (`/etc/ssh/ssh_config`) quand elle change la route, et un `Include` écrit sous un bloc
   `Host`, que `ssh` n'applique qu'à l'hôte de ce bloc (placez-le en tête du
   fichier). Tant qu'il y est, Avash refuse de supprimer cet hôte.
@@ -89,8 +90,12 @@ d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
 - **Ranger ses hôtes** : « Nouvel hôte » en ajoute un sans s'y connecter, « + dossier »
   crée un dossier. Une sélection se déplace ou se supprime d'un coup, par la
   barre qui apparaît, le clic droit ou le glisser-déposer ; un dossier se range
-  dans un autre par son menu. Après une suppression ou un déplacement,
-  « Annuler » remet tout comme avant, mots de passe compris.
+  dans un autre par son menu. Après une suppression, un déplacement ou un
+  renommage, « Annuler » remet tout comme avant, mots de passe compris.
+- **Renommer un hôte** : les rebonds (`ProxyJump`) qui passent par lui, ses tunnels et
+  ses onglets suivent son nouveau nom. Avash donne les lignes à corriger à la main,
+  dans un fichier inclus par exemple. Avant une suppression, la question dit ce qui
+  passe par l'hôte.
 - **Régler un dossier entier** : « Réglages SSH… », dans le menu d'un dossier,
   donne à ses hôtes un utilisateur, une clé et un rebond. La fiche d'un hôte
   l'emporte, puis le sous-dossier, puis son parent ; l'hôte qui sert de rebond

@@ -2099,13 +2099,13 @@ async fn un_trousseau_en_panne_est_signale_une_fois_par_lancement() {
     assert!(message.contains("trousseau"), "{message}");
 }
 
-/// Même panne à la modification d'un hôte : l'hôte change, et la commande dit
-/// que le mot de passe n'a pas suivi au lieu de rendre `Ok` sans rien faire.
+/// Même panne à la modification d'un hôte : l'hôte change, la commande réussit, et
+/// l'alerte dit que le mot de passe n'a pas suivi.
 #[tokio::test]
 async fn modifier_un_hote_quand_le_trousseau_est_en_panne_le_dit() {
     let _g = with_trousseau_en_panne("Host web\n  HostName 10.0.0.1\n  User deploy\n");
     let app = app_de_test();
-    let e = host_update(
+    let op = host_update(
         app.handle().clone(),
         "web".into(),
         "web".into(),
@@ -2119,8 +2119,15 @@ async fn modifier_un_hote_quand_le_trousseau_est_en_panne_le_dit() {
         None,
     )
     .await
-    .unwrap_err();
-    assert!(e.contains("n'a pas pu être déplacé"), "{e}");
+    .unwrap();
+    assert!(
+        matches!(
+            op.alertes.as_slice(),
+            [avash::avis::Avis::SecretNonDeplace { .. }]
+        ),
+        "{:?}",
+        op.alertes
+    );
     assert_eq!(
         find_host("web").unwrap().hostname.as_deref(),
         Some("10.0.0.2")
@@ -2261,7 +2268,7 @@ async fn repointer(
     ancien: &str,
     addr: &str,
     port: Option<u16>,
-) -> Result<(), String> {
+) -> Result<Operation, String> {
     host_update(
         app.handle().clone(),
         ancien.into(),
@@ -2348,6 +2355,7 @@ async fn modifier_l_adresse_d_un_hote_deplace_son_secret_apres_accord() {
     .unwrap();
     let suivi = modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy"))
         .unwrap()
+        .suivi
         .expect("un déplacement à décider");
     assert!(suivi.consentement, "l'adresse change : il faut l'accord");
     assert!(suivi.oublier);
@@ -2415,10 +2423,8 @@ async fn modifier_un_hote_vers_une_cible_occupee_garde_le_secret_de_la_cible() {
     .await
     .unwrap();
     // Rien à décider : la cible a déjà son secret.
-    assert_eq!(
-        modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy")),
-        Ok(None)
-    );
+    let modifie = modifier_hote("web", &fiche_ssh("web", "10.0.0.2", None, "deploy")).unwrap();
+    assert_eq!((modifie.suivi, modifie.alertes), (None, Vec::new()));
     let cible = avash::secrets::charger(&avash::secrets::account_id("deploy", "10.0.0.2", 22))
         .unwrap()
         .unwrap();
@@ -2450,6 +2456,7 @@ async fn modifier_le_port_d_un_alias_jumeau_ne_perd_pas_le_secret_de_l_autre() {
     .unwrap();
     let suivi = modifier_hote("prod", &fiche_ssh("prod", "10.0.0.1", Some(2222), "deploy"))
         .unwrap()
+        .suivi
         .expect("un déplacement à décider");
     assert!(suivi.consentement, "le port change : il faut l'accord");
     assert!(!suivi.oublier, "prod-tunnel partage l'ancien compte");
@@ -2630,12 +2637,12 @@ fn host_save_rogne_analyse_les_etiquettes_et_ecrit_dans_la_config() {
         Some(" prod / web ".into()),
     )
     .unwrap();
-    assert_eq!(h.alias, "web");
-    assert_eq!(h.folder, "prod/web");
+    assert_eq!(h.hote.alias, "web");
+    assert_eq!(h.hote.folder, "prod/web");
     assert_eq!(avash::folders::list().unwrap(), ["prod", "prod/web"]);
-    assert_eq!(h.identity_file, None);
-    assert_eq!(h.tags, ["a", "b"]);
-    assert_eq!(h.proxy_jump.as_deref(), Some("bastion"));
+    assert_eq!(h.hote.identity_file, None);
+    assert_eq!(h.hote.tags, ["a", "b"]);
+    assert_eq!(h.hote.proxy_jump.as_deref(), Some("bastion"));
     assert!(avash::parse_ssh_config()
         .unwrap()
         .iter()

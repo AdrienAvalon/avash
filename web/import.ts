@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { type Host } from "./filters";
 import { $ } from "./etat";
 import { notify, notifyErreur } from "./notifications";
+import { type Avis, direAvis } from "./avis";
 import { loadHosts } from "./main";
 import { pluriel, t, tTexte } from "./i18n";
 import { messageCoeur, messageNomme } from "./messages-coeur";
@@ -31,7 +32,7 @@ type Bureau = {
   doublon: string | null;
 };
 type Bilan = { candidats: Candidat[]; bureaux: Bureau[]; ignorees: number; consultes: string[] };
-type BilanApply = { hotes: number; bureaux: number; cles_converties: number; avertissements: string[] };
+type BilanApply = { hotes: number; bureaux: number; cles_converties: number; avertissements: string[]; alertes?: { alias: string; avis: Avis }[] };
 
 let candidats: Candidat[] = [];
 let bureaux: Bureau[] = [];
@@ -200,6 +201,7 @@ async function importSubmit() {
       const reste = av.length - 3;
       notifyErreur(av.slice(0, 3).map(messageNomme).join(" · ") + (reste > 0 ? " · " + tTexte(pluriel(reste) ? "import-avertissements-reste-pluriel" : "import-avertissements-reste", { n: reste }) : ""));
     }
+    for (const { alias, avis } of (bilan.alertes ?? []).slice(0, 3)) direAvis([avis], alias);
     await loadHosts();
   } catch (e) {
     notifyErreur(tTexte("import-interrompu", { e: messageCoeur(e) }));

@@ -35,6 +35,27 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Journal des commandes : les mots de passe de `wmic`, `cmdkey`, `mongo`, `zip`,
   `7z`, `ssh-keygen -N`, `az login`, `twine`, `psexec`, `ipmitool`, `mysqladmin`,
   `enable secret`, `curl -b` et `--authkey` se masquent.
+- **Un hôte sous `ProxyCommand` n'est plus joint en direct** quand la commande suit
+  un `ProxyJump none`, se trouve sous un `Host` entre guillemets, ou vient d'un
+  `Include` à crochets (`[0-9]*.conf`) ou d'un fichier en Latin-1.
+- Un fichier inclus par `~/.ssh/config` qu'Avash ne peut pas lire est nommé sous la
+  liste, et les hôtes qu'il peut concerner sont refusés : leur route s'y trouve
+  peut-être.
+- Une copie cachée (`.web.conf.sauve`) n'est plus lue par un `Include` à joker : elle
+  l'emportait sur le vrai fichier.
+- Connexion directe : l'onglet ne prend plus le nom, le dossier et la protection
+  d'une première adresse tapée puis corrigée.
+- Un dossier protégé qui garde un hôte d'un bloc à plusieurs noms reste protégé
+  après avoir été renommé ou supprimé, et Avash nomme ces hôtes.
+
+### Ajouté
+
+- **Un hôte renommé emmène ce qui le cite** : rebonds des autres hôtes et des
+  dossiers, `Host * !nom`, tunnels, onglets ouverts. « Annuler » remet tout. Les lignes
+  d'un fichier inclus, qu'Avash ne réécrit pas, sont données.
+- Supprimer un hôte dit d'abord quels hôtes, dossiers et tunnels passent par lui.
+- Une valeur saisie qu'un réglage lu plus haut remplace est signalée, avec celle qui
+  vaut. Un hôte ajouté se place devant un `Host *` de tête, qui l'emportait sur lui.
 
 ### Corrigé
 
@@ -67,6 +88,28 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   le fichier un instant.
 - macOS : deux Mac du même compte ne partagent plus le fichier provisoire d'un
   même envoi.
+- **Enregistrer une fiche ne réécrit plus les lignes qu'on n'a pas changées** : clé
+  écrite `~/ma\ cle`, chemin réseau, guillemets, valeur répétée.
+- `Host "web"` et `Host web` sont le même hôte, partout.
+- Sans trousseau, ou avec un `folders.yaml` illisible, un hôte écrit n'est plus
+  annoncé comme un échec : la fiche se ferme et un avis dit ce qui n'a pas suivi.
+- « Supprimer le dossier et ses hôtes » n'oublie plus un hôte dont le bloc porte un
+  `Include` : l'opération est refusée et nomme la ligne.
+- Renommer un dossier refuse quand un fichier inclus y range un hôte aussi déclaré
+  dans `~/.ssh/config`, au lieu de lui retirer ses réglages.
+- Supprimer ou renommer un hôte aussi nommé avec d'autres (`Host web db`) est refusé,
+  au lieu de laisser un hôte sans adresse.
+- Changer la casse d'un nom ne fusionne plus deux hôtes (`prod` et `Prod`).
+- `Port https` n'est plus ignoré ni effacé : Avash demande un numéro.
+- `ProxyJump ssh://compte@hôte:port` se lit comme avec `ssh`.
+- La fiche d'un hôte écrit en plusieurs blocs montre l'adresse de la connexion, et
+  l'enregistrer n'en écrit plus une autre.
+- Annuler une suppression garde un mot de passe mémorisé depuis.
+- Vider la clé d'un hôte ou d'un dossier dit laquelle prend sa place.
+- Deux enregistrements simultanés (bureaux, dossiers, snippets, tunnels) ne
+  s'effacent plus l'un l'autre.
+- Un fichier qui commence par une marque d'ordre (BOM) ne cache plus son premier
+  hôte ; une note dit que `ssh` le refuse.
 - **Modifier un hôte dont le bloc contient un `Include` n'efface plus les lignes
   écrites après lui** (compte, port, clé, dossier). La fiche montre le bloc tel
   qu'il est écrit, et l'`Include` garde sa place : ce qu'un enregistrement ne

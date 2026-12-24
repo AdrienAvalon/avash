@@ -529,6 +529,7 @@ pub fn save_defs_to(path: &Path, defs: &[TunnelDef]) -> Result<()> {
 /// Ajoute ou remplace (même `id`) une définition.
 pub fn upsert_def_in(path: &Path, def: TunnelDef) -> Result<Vec<TunnelDef>> {
     def.validate()?;
+    let _une_seule = crate::annulation::OPERATION.verrou();
     let mut defs = load_defs_from(path)?;
     match defs.iter_mut().find(|d| d.id == def.id) {
         Some(slot) => *slot = def,
@@ -539,10 +540,26 @@ pub fn upsert_def_in(path: &Path, def: TunnelDef) -> Result<Vec<TunnelDef>> {
 }
 
 pub fn remove_def_in(path: &Path, id: &str) -> Result<Vec<TunnelDef>> {
+    let _une_seule = crate::annulation::OPERATION.verrou();
     let mut defs = load_defs_from(path)?;
     defs.retain(|d| d.id != id);
     save_defs_to(path, &defs)?;
     Ok(defs)
+}
+
+/// Les tunnels d'un hôte renommé suivent son nom. Le fichier n'est pas touché si
+/// aucun n'en dépend. L'appelant tient le verrou d'`annulation`.
+pub(crate) fn renommer_hote_in(path: &Path, ancien: &str, nouveau: &str) -> Result<()> {
+    let mut defs = load_defs_from(path)?;
+    let mut change = false;
+    for d in defs.iter_mut().filter(|d| d.alias == ancien) {
+        nouveau.clone_into(&mut d.alias);
+        change = true;
+    }
+    if change {
+        save_defs_to(path, &defs)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

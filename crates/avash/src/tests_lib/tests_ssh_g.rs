@@ -533,6 +533,9 @@ fn ssh_accepte_tout_proxy_jump_qu_avash_ecrit() {
         "u@[2001:db8::1]:2222",
         "[2001:db8::1]",
         "h:65535",
+        "ssh://h",
+        "ssh://ada%40domaine@h:2222",
+        "a,ssh://b/",
     ] {
         let bloc = ecrit(valeur).unwrap_or_else(|| panic!("« {valeur} » refusé"));
         std::fs::write(&fichier, &bloc).unwrap();
@@ -563,7 +566,9 @@ fn ssh_accepte_tout_proxy_jump_qu_avash_ecrit() {
         "[::1",
         "[::1]x",
         "h/x",
-        "ssh://h",
+        "ssh://[::1]:22",
+        "ssh://h:0",
+        "h#x",
         "a,none",
         "a,b:0",
     ] {

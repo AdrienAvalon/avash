@@ -10,7 +10,9 @@ French).
   in OpenSSH's own format: your hosts show up on first launch, and `ssh` on the
   command line keeps seeing the same thing. A few exceptions, each flagged by a
   note under the host list: `Match` blocks, whose directives Avash does not
-  apply, `CertificateFile`, `AddressFamily` and a few others, the system-wide
+  apply, `CertificateFile`, `AddressFamily` and a few others, a `Port` written as
+  a name (`Port https`) or an unreadable included file, whose hosts Avash does not
+  connect to, the system-wide
   configuration (`/etc/ssh/ssh_config`) when it changes the route, and an
   `Include` written under a `Host` block, which `ssh` applies
   only to that block's host (put it at the top of the file). As long as it is
@@ -85,8 +87,12 @@ announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
 - **Organising hosts**: “New host” adds one without connecting to it, “+ folder”
   creates a folder. A selection is moved or deleted at once, from the bar that
   appears, the right-click menu or by drag and drop; a folder goes into another
-  from its menu. After a deletion or a move, “Undo” puts everything back,
+  from its menu. After a deletion, a move or a rename, “Undo” puts everything back,
   passwords included.
+- **Renaming a host**: the jumps (`ProxyJump`) that go through it, its tunnels and its
+  tabs follow the new name. Avash lists the lines left to fix by hand, in an
+  included file for instance. Before a deletion, the question says what goes through
+  the host.
 - **Setting up a whole folder**: “SSH settings…”, in a folder's menu, gives its
   hosts a user, a key and a jump host. The host's own form wins, then the
   subfolder, then its parent; the host used as the jump is left out. Avash

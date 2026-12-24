@@ -174,10 +174,10 @@ describe("ce qu'on ouvre depuis l'écran des hôtes", () => {
     await vi.waitFor(() => expect(appels("pty_open").map((a) => a.alias)).toEqual(["web-1"]));
   });
 
-  it("une frappe pas encore appliquée compte pour Entrée comme pour F8", () => {
+  it("une frappe pas encore appliquée compte pour Entrée comme pour F8", async () => {
     champ("hotes-q").value = "bast";
     touche($id("hotes-q"), "F8");
-    expect($id("confirm-title").textContent).toContain("bastion");
+    await vi.waitFor(() => expect($id("confirm-title").textContent).toContain("bastion"));
   });
 
   it("sur une autre colonne, l'ordre choisi reste et la meilleure ligne se marque", async () => {
@@ -214,7 +214,7 @@ describe("ce qu'on ouvre depuis l'écran des hôtes", () => {
     await chercher("bastion");
     await chercher("web-1");
     touche($id("hotes-q"), "F8");
-    expect($id("confirm-title").textContent).toContain("web-1 »");
+    await vi.waitFor(() => expect($id("confirm-title").textContent).toContain("web-1 »"));
     $id("confirm-cancel").click();
     $id("touches").querySelector("button")!.click();
     await vi.waitFor(() => expect(appels("pty_open").map((a) => a.alias)).toEqual(["web-1"]));

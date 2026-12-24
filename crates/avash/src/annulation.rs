@@ -12,8 +12,11 @@ use std::path::{Path, PathBuf};
 
 /// Une opération à la fois : deux copies entrelacées se déferaient l'une
 /// l'autre, et deux lectures suivies de deux écritures perdraient la première.
-/// Pris par [`avec_copie`], et par `append_host`, `update_host` et
-/// `rdphost::upsert_host_in`, qui ne s'appellent donc pas sous elle.
+/// Pris par [`avec_copie`] (donc par `update_host`), et par ce qui lit puis
+/// réécrit un fichier hors d'elle : `append_host`, `folders::create`,
+/// `rdphost::upsert_host_in` et `modifier_hosts_in`, `snippet` et `tunnel`. Aucune
+/// de ces fonctions ne s'appelle donc sous [`avec_copie`], ni l'une par l'autre :
+/// le verrou n'est pas réentrant.
 pub(crate) static OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Le contenu d'un fichier, `None` s'il n'existe pas.

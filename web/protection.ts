@@ -50,21 +50,30 @@ export function basculerProtection(dossier: string): void {
 }
 
 /** Un dossier renommé ou déplacé garde sa protection, même quand il la tenait
- *  de son ancien nom ou de son ancien parent. */
-export function deplacerProtection(de: string, vers: string): void {
+ *  de son ancien nom ou de son ancien parent. `copier` la laisse aussi à l'ancien
+ *  chemin, tant qu'on ne sait pas s'il y reste des hôtes. */
+export function deplacerProtection(de: string, vers: string, copier = false): void {
   const avant = dossierProtege(de);
   for (const [chemin, voulu] of [...choix]) {
     if (chemin !== de && !chemin.startsWith(`${de}/`)) continue;
-    choix.delete(chemin);
+    if (!copier) choix.delete(chemin);
     choix.set(vers + chemin.slice(de.length), voulu);
   }
   if (avant && !dossierProtege(vers)) choix.set(vers, true);
   garder();
 }
 
-/** Un dossier supprimé pour de bon : recréé plus tard, il repart de son nom. */
-export function oublierProtection(dossier: string): void {
+/** Les hôtes et bureaux rangés dans ce dossier ou plus bas. */
+export const habitants = (dossier: string): string[] =>
+  [...state.hosts.map((h) => [h.alias, h.folder]), ...state.rdpHosts.map((h) => [h.name, h.folder])]
+    .filter(([, d]) => d === dossier || d?.startsWith(`${dossier}/`))
+    .map(([nom]) => nom ?? "");
+
+/** Un dossier supprimé pour de bon : recréé plus tard, il repart de son nom.
+ *  `sauf` : le sous-dossier où il a été renommé, qui garde les siens. */
+export function oublierProtection(dossier: string, sauf?: string): void {
   for (const chemin of [...choix.keys()]) {
+    if (sauf !== undefined && (chemin === sauf || chemin.startsWith(`${sauf}/`))) continue;
     if (chemin === dossier || chemin.startsWith(`${dossier}/`)) choix.delete(chemin);
   }
   garder();

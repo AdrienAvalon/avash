@@ -168,6 +168,119 @@ describe("dossiers", () => {
   });
 });
 
+/** Renomme « de » en « vers » par le menu du dossier. */
+async function renommerDossier(de: string, vers: string): Promise<void> {
+  $id("folder-context").dataset.path = de;
+  $id("folder-context").querySelector<HTMLElement>('[data-act="rename"]')!.click();
+  await vi.waitFor(() => expect($id("ask-modal").classList.contains("open")).toBe(true));
+  ($id("ask-input") as HTMLInputElement).value = vers;
+  $id("ask-form").dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(appels("folder_rename")).toHaveLength(1));
+}
+
+describe("protection d'un dossier renommé", () => {
+  it("reste aussi à l'ancien dossier quand un bloc à plusieurs noms y demeure", async () => {
+    const p = await import("./protection");
+    p.basculerProtection("labo");
+    // Le natif déplace ce qu'il peut : web-2 reste.
+    reponses.list_hosts = [hote("web-2", "labo"), hote("db-1", "agence")];
+    await renommerDossier("labo", "agence");
+    await vi.waitFor(() => expect($id("toasts").textContent).toContain("web-2"));
+    expect([p.dossierProtege("labo"), p.dossierProtege("agence")]).toEqual([true, true]);
+  });
+
+  it("quitte l'ancien dossier quand tout a suivi", async () => {
+    const p = await import("./protection");
+    p.oublierProtection("agence");
+    if (!p.dossierProtege("labo")) p.basculerProtection("labo");
+    reponses.list_hosts = [hote("web-2", "agence")];
+    reponses.folders_list = ["agence"];
+    await renommerDossier("labo", "agence");
+    await vi.waitFor(() => expect(p.dossierProtege("labo")).toBe(false));
+    expect(p.dossierProtege("agence")).toBe(true);
+  });
+
+  it("demeure quand le dossier supprimé garde un hôte", async () => {
+    const p = await import("./protection");
+    if (!p.dossierProtege("labo")) p.basculerProtection("labo");
+    reponses.dossier_supprimer = { id: null, avis: null };
+    reponses.folders_list = [];
+    $id("folder-context").dataset.path = "labo";
+    $id("folder-context").querySelector<HTMLElement>('[data-act="delete"]')!.click();
+    await confirmer();
+    await vi.waitFor(() => expect(appels("dossier_supprimer")).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(p.dossierProtege("labo")).toBe(true);
+  });
+});
+
+describe("ce qui dépend d'un hôte", () => {
+  it("la question de suppression dit qui passe par lui", async () => {
+    reponses.hotes_cites = { hotes: ["web-1"], dossiers: ["prod"], tunnels: ["5432"] };
+    ligne("ssh:db-1").dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    await vi.waitFor(() => expect($id("confirm-modal").classList.contains("open")).toBe(true));
+    expect(appels("hotes_cites")).toEqual([{ alias: ["db-1"] }]);
+    expect($id("confirm-box").textContent).toContain("web-1, dossier « prod », tunnel « 5432 »");
+    $id("confirm-cancel").click();
+  });
+
+  it("Suppr pressée deux fois pendant la lecture ne pose la question qu'une fois", async () => {
+    let lire: (v: unknown) => void = () => {};
+    reponses.hotes_cites = new Promise((r) => { lire = r; });
+    for (let i = 0; i < 2; i++) ligne("ssh:db-1").dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    lire(null);
+    await vi.waitFor(() => expect($id("confirm-modal").classList.contains("open")).toBe(true));
+    $id("confirm-cancel").click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect($id("confirm-modal").classList.contains("open")).toBe(false);
+    expect(appels("hotes_cites")).toHaveLength(1);
+  });
+});
+
+describe("modifier un hôte", () => {
+  const enregistrer = (ancien: string, nouveau: string) => {
+    ($id("e-old") as HTMLInputElement).value = ancien;
+    ($id("e-alias") as HTMLInputElement).value = nouveau;
+    ($id("e-addr") as HTMLInputElement).value = "10.0.0.5";
+    $id("edit-form").dispatchEvent(new Event("submit", { cancelable: true }));
+  };
+
+  it("un renommage réussi se dit avec son avis ; l'annuler rend les réglages à l'ancien nom", async () => {
+    const prefs = await import("./prefs");
+    prefs.setJournalGlobal(true);
+    if (prefs.journalActifPour("db-1")) prefs.basculerJournalPour("db-1");
+    reponses.host_update = { id: 12, avis: null, alertes: [{ genre: "secret-non-deplace", detail: "bus absent" }] };
+    const onglet = document.createElement("div");
+    onglet.innerHTML = '<span class="label">db-1</span>';
+    const session = {
+      id: 1, alias: "db-1", tab: onglet, etat: "live", closed: false,
+      term: { element: onglet, focus: () => {} }, fit: { fit: () => {} },
+    };
+    state.sessions.set(1, session as never);
+    enregistrer("db-1", "base");
+    await vi.waitFor(() => expect(bandeau()).not.toBeNull());
+    // L'onglet ouvert suit : sous l'ancien nom, il ne serait plus exclu du journal.
+    expect([session.alias, onglet.textContent]).toEqual(["base", "base"]);
+    expect($id("edit-modal").classList.contains("open")).toBe(false);
+    expect($id("toasts").textContent).toContain("bus absent");
+    expect(prefs.journalActifPour("base")).toBe(false);
+    bandeau()!.click();
+    await vi.waitFor(() => expect(prefs.exceptionJournal("base")).toBeNull());
+    expect(prefs.journalActifPour("db-1")).toBe(false);
+    expect(session.alias).toBe("db-1");
+    state.sessions.clear();
+    expect(appels("operation_annuler")).toEqual([{ id: 12 }]);
+  });
+
+  it("une valeur sans effet se dit, sans proposer d'annuler", async () => {
+    reponses.host_update = { id: null, avis: null, alertes: [{ genre: "sans-effet", champ: "User", voulu: "alice", effectif: "root" }] };
+    enregistrer("db-1", "db-1");
+    await vi.waitFor(() => expect($id("toasts").textContent).toContain("« User alice »"));
+    expect($id("toasts").textContent).toContain("« root »");
+    expect(bandeau()).toBeNull();
+  });
+});
+
 describe("nouvel hôte", () => {
   it("s'enregistre dans le dossier choisi sans ouvrir de session", async () => {
     $id("folder-context").dataset.path = "labo";

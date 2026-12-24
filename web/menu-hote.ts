@@ -1,11 +1,12 @@
 // Menu contextuel d'un hôte et modale de modification.
 
 import { invoke } from "@tauri-apps/api/core";
-import { type Host } from "./filters";
+import { type Host, libelleSur } from "./filters";
 import { $, deplacerOs, state } from "./etat";
 import { MODALES_AU_DESSUS } from "./dialogues";
 import { closeEditRdp, openEditRdp } from "./rdp";
-import { supprimerHotes } from "./gestion-hotes";
+import { type Operation, annoncer, supprimerHotes } from "./gestion-hotes";
+import { type Avis, direAvis } from "./avis";
 import { cibles } from "./selection";
 import { deplacerUsage } from "./usages";
 import { basculerEpingle, deplacerEpingle, libelleEpingle } from "./epingles";
@@ -301,6 +302,23 @@ window.addEventListener("keydown", (e) => {
   if (snippetsModal().classList.contains("open")) { snippetsClose(); return; }
 });
 
+/** Les réglages rangés par alias suivent l'hôte renommé. */
+function deplacerReglages(ancien: string, nouveau: string): void {
+  deplacerExceptionJournal(ancien, nouveau);
+  deplacerOs(ancien, nouveau);
+  deplacerUsage(`ssh:${ancien}`, `ssh:${nouveau}`);
+  deplacerEpingle(`ssh:${ancien}`, `ssh:${nouveau}`);
+  // Un onglet ouvert suit aussi : il garde l'exclusion du journal, le dossier, et
+  // se reconnecte.
+  for (const s of state.sessions.values()) {
+    if (s.alias !== ancien || s.serie) continue;
+    s.alias = nouveau;
+    const libelle = s.tab.querySelector(".label");
+    if (libelle) libelle.textContent = libelleSur(nouveau);
+  }
+  majReperesJournal();
+}
+
 $("edit-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const val = (id: string) => ($(id) as HTMLInputElement).value.trim();
@@ -312,17 +330,19 @@ $("edit-form").addEventListener("submit", async (e) => {
     const ancien = val("e-old");
     const folder = ($("edit-form") as HTMLFormElement).dataset.folder ?? null;
     if (!ancien) {
-      await invoke("host_save", {
+      const ecrit = await invoke<{ alertes?: Avis[] } | null>("host_save", {
         alias: val("e-alias"), addr: val("e-addr"), port: portRaw ? Number(portRaw) : null, user: val("e-user"),
         keyPath: val("e-key") || null, proxyJump: val("e-jump") || null, tags: val("e-tags") || null, folder,
       });
       closeEditHost();
       await loadHosts();
+      direAvis(ecrit?.alertes);
       return;
     }
-    await invoke("host_update", {
+    const nouveau = val("e-alias");
+    const op = await invoke<Operation>("host_update", {
       oldAlias: ancien,
-      alias: val("e-alias"),
+      alias: nouveau,
       addr: val("e-addr"),
       port: portRaw ? Number(portRaw) : null,
       user: val("e-user") || null,
@@ -334,14 +354,11 @@ $("edit-form").addEventListener("submit", async (e) => {
       // cette langue, si le mot de passe mémorisé doit suivre.
       anglais: langue() === "en",
     });
-    // Les réglages rangés par alias suivent l'hôte renommé.
-    deplacerExceptionJournal(ancien, val("e-alias"));
-    deplacerOs(ancien, val("e-alias"));
-    deplacerUsage(`ssh:${ancien}`, `ssh:${val("e-alias")}`);
-    deplacerEpingle(`ssh:${ancien}`, `ssh:${val("e-alias")}`);
-    majReperesJournal();
+    deplacerReglages(ancien, nouveau);
     closeEditHost();
     await loadHosts();
+    if (ancien === nouveau) direAvis(op.alertes);
+    else annoncer(op, tTexte("avis-renomme", { ancien, nouveau }), undefined, () => deplacerReglages(nouveau, ancien));
   } catch (ex) {
     err.textContent = messageCoeur(ex);
     err.hidden = false;

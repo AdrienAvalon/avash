@@ -191,7 +191,9 @@ pub fn save_snippets_to(path: &Path, snippets: &[Snippet]) -> Result<()> {
 
 /// Ajoute ou remplace (meme `id`) un snippet.
 pub fn upsert_snippet_in(path: &Path, snippet: Snippet) -> Result<Vec<Snippet>> {
+    use crate::Verrou as _;
     snippet.validate()?;
+    let _une_seule = crate::annulation::OPERATION.verrou();
     let mut all = load_snippets_from(path)?;
     match all.iter_mut().find(|s| s.id == snippet.id) {
         Some(slot) => *slot = snippet,
@@ -202,6 +204,8 @@ pub fn upsert_snippet_in(path: &Path, snippet: Snippet) -> Result<Vec<Snippet>> 
 }
 
 pub fn remove_snippet_in(path: &Path, id: &str) -> Result<Vec<Snippet>> {
+    use crate::Verrou as _;
+    let _une_seule = crate::annulation::OPERATION.verrou();
     let mut all = load_snippets_from(path)?;
     all.retain(|s| s.id != id);
     save_snippets_to(path, &all)?;

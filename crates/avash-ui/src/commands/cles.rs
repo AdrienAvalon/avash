@@ -61,6 +61,14 @@ pub async fn key_deploy(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// L'hôte écrit, et ce qu'il reste à en dire.
+#[derive(Debug, serde::Serialize)]
+pub struct HoteEnregistre {
+    #[serde(flatten)]
+    pub hote: SshHost,
+    pub alertes: Vec<avash::avis::Avis>,
+}
+
 /// Enregistre une connexion manuelle dans `~/.ssh/config`.
 ///
 /// L'hôte devient alors utilisable avec `ssh`, `scp`, `rsync`, pas seulement
@@ -76,7 +84,7 @@ pub fn host_save(
     proxy_jump: Option<String>,
     tags: Option<String>,
     folder: Option<String>,
-) -> Result<SshHost, String> {
+) -> Result<HoteEnregistre, String> {
     let host = SshHost {
         alias: alias.trim().to_string(),
         hostname: Some(addr.trim().to_string()),
@@ -96,9 +104,18 @@ pub fn host_save(
             .collect(),
         folder: avash::folders::normalize(&folder.unwrap_or_default()),
     };
-    avash::append_host(&host).map_err(|e| format!("{e:#}"))?;
+    let mut alertes = avash::append_host(&host).map_err(|e| format!("{e:#}"))?;
     if !host.folder.is_empty() {
-        avash::folders::create(&host.folder).map_err(|e| format!("{e:#}"))?;
+        // L'hôte est écrit et porte son dossier : un registre illisible se dit,
+        // il ne fait pas passer l'ajout pour un échec.
+        if let Err(e) = avash::folders::create(&host.folder) {
+            alertes.push(avash::avis::Avis::DossierNonEnregistre {
+                detail: format!("{e:#}"),
+            });
+        }
     }
-    Ok(host)
+    Ok(HoteEnregistre {
+        hote: host,
+        alertes,
+    })
 }

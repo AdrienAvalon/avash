@@ -569,3 +569,55 @@ describe("connexion directe : une soumission à la fois", () => {
     expect(openRdp).toHaveBeenCalledTimes(1);
   });
 });
+
+// En dernier : chaque import neuf laisse ses écouteurs sur la fenêtre.
+// Le nom n'est que proposé d'après l'adresse : un onglet qui porterait celui d'une
+// autre machine en prendrait le dossier, la protection et l'exception de journal.
+describe("connexion directe : le nom de l'onglet est celui du serveur joint", () => {
+  beforeEach(() => {
+    vi.resetModules(); // les écouteurs se posent sur le DOM à l'import
+    invoke.mockReset();
+    openManualSession.mockReset();
+    monterDom();
+  });
+  const champ = (id: string) => document.getElementById(id) as HTMLInputElement;
+  const taper = (adresse: string) => {
+    champ("m-addr").value = adresse;
+    champ("m-addr").dispatchEvent(new Event("blur"));
+  };
+
+  it("sans enregistrer, un nom proposé puis dépassé ne sert pas", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockResolvedValue(undefined);
+    champ("m-user").value = "root";
+    taper("10.0.0.5");
+    champ("m-addr").value = "10.0.0.6";
+    await manualSubmit(new Event("submit"));
+    expect(openManualSession).toHaveBeenCalledWith(expect.objectContaining({ addr: "10.0.0.6" }), undefined, expect.any(Function));
+  });
+
+  it("le nom proposé suit l'adresse, jamais un nom écrit à la main", async () => {
+    await import("./connexion-directe");
+    taper("10.0.0.5");
+    taper("10.0.0.6");
+    expect(champ("m-alias").value).toBe("10.0.0.6");
+    champ("m-alias").value = "prod";
+    taper("10.0.0.7");
+    expect(champ("m-alias").value).toBe("prod");
+  });
+
+  it("après un enregistrement, une autre adresse ne prend pas le nom enregistré", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    invoke.mockResolvedValue({ alertes: [] });
+    openManualSession.mockRejectedValueOnce(new Error("refusée")).mockResolvedValueOnce(undefined);
+    champ("m-user").value = "root";
+    champ("m-save").checked = true;
+    champ("m-alias").value = "prod";
+    taper("10.0.0.7");
+    await manualSubmit(new Event("submit"));
+    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), "prod", expect.any(Function));
+    taper("10.0.0.8");
+    await manualSubmit(new Event("submit"));
+    expect(openManualSession).toHaveBeenLastCalledWith(expect.anything(), undefined, expect.any(Function));
+  });
+});

@@ -55,7 +55,9 @@ pub(crate) fn cibles_dans(
         }
         // Même raison pour un `ProxyCommand`, écrit ou hérité : la sonde
         // ferait résoudre et joindre en direct une adresse qui ne l'est pas.
-        if avash::mandataire_dans(conf, &h.alias).is_some() {
+        if avash::mandataire_dans(conf, &h.alias).is_some()
+            || avash::route_refusee(conf, &h.alias).is_some()
+        {
             continue;
         }
         let hote = h.hostname.clone().unwrap_or_else(|| h.alias.clone());

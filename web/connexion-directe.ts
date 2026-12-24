@@ -8,7 +8,15 @@ import { askPassword } from "./dialogues";
 import { cibleIdentifiants, EchecOuverture, isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
 import { langue, pluriel, t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
+import { type Avis, direAvis } from "./avis";
 import { defautCibleDirecte } from "./onglets-memoire";
+
+/** L'hôte que ce formulaire vient d'enregistrer : l'onglet d'un nouvel essai garde
+ *  son nom, tant que l'adresse et le port n'ont pas changé. */
+let enregistreSous: { alias: string; addr: string; port: number | null } | null = null;
+
+/** Le nom proposé d'après l'adresse : il la suit tant qu'on n'en écrit pas un autre. */
+let nomPropose = "";
 
 type PortSerie = { chemin: string; description: string };
 
@@ -124,6 +132,7 @@ function annulerOuFermer() {
 function manualClose() {
   manualModal().classList.remove("open");
   ($("manual-form") as HTMLFormElement).reset();
+  enregistreSous = null;
   manualSyncAuthRows();
   manualSyncSaveRow();
   manualSyncProto();
@@ -356,10 +365,6 @@ async function soumettre() {
   // « utilisateur@adresse ».
   let alias: string | undefined;
   let enregistre = false;
-  // Alias lu même si la case est décochée : après un enregistrement réussi
-  // suivi d'un échec de connexion, on décoche (voir plus bas) mais l'hôte
-  // porte toujours ce nom ; l'onglet du nouvel essai doit le garder plutôt
-  // que de retomber sur « utilisateur@adresse ».
   const aliasSaisi = ($("m-alias") as HTMLInputElement).value.trim();
   try {
     if (($("m-save") as HTMLInputElement).checked) {
@@ -368,7 +373,7 @@ async function soumettre() {
       // plutot que de decouvrir plus tard que rien n'a ete sauve.
       alias = aliasSaisi;
       if (!alias) throw new Error(t("cd-nom-hote"));
-      await invoke("host_save", {
+      const ecrit = await invoke<{ alertes?: Avis[] } | null>("host_save", {
         alias,
         addr: target.addr,
         port: target.port,
@@ -377,16 +382,20 @@ async function soumettre() {
         proxyJump: null,
         tags: null,
       });
+      enregistreSous = { alias, addr: target.addr, port: target.port };
+      direAvis(ecrit?.alertes);
       await loadHosts();
       // L'hôte est en config : on décoche, sans quoi un nouvel essai après un
       // échec de connexion rappellerait host_save, refusé (« déjà déclaré »).
       enregistre = true;
       ($("m-save") as HTMLInputElement).checked = false;
       manualSyncSaveRow();
-    } else if (aliasSaisi) {
+    } else if (enregistreSous?.addr === target.addr && enregistreSous.port === target.port) {
       // Case déjà décochée (enregistrement réussi au submit précédent) :
-      // on ne réécrit pas l'hôte, mais on garde son nom pour l'onglet.
-      alias = aliasSaisi;
+      // on ne réécrit pas l'hôte, mais on garde son nom pour l'onglet. Un nom
+      // seulement proposé ne sert pas : il peut être celui d'un autre serveur,
+      // dont l'onglet prendrait le dossier et la protection.
+      alias = enregistreSous.alias;
     }
     await openManualSession(target, alias, surOnglet);
     connexionEnVol = null;
@@ -446,7 +455,9 @@ $("m-save").addEventListener("change", manualSyncSaveRow);
 // Pre-remplir le nom avec l'adresse : c'est presque toujours ce qu'on veut.
 $("m-addr").addEventListener("blur", () => {
   const alias = $("m-alias") as HTMLInputElement;
-  if (!alias.value.trim()) alias.value = ($("m-addr") as HTMLInputElement).value.trim();
+  if (alias.value.trim() && alias.value !== nomPropose) return;
+  nomPropose = ($("m-addr") as HTMLInputElement).value.trim();
+  alias.value = nomPropose;
 });
 document
   .querySelectorAll('input[name="auth"]')

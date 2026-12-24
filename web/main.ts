@@ -552,19 +552,25 @@ export function renderHosts() {
   }
   // Ce qu'Avash ne lit pas comme `ssh` : une note sobre par disposition, une
   // fois, sous la liste.
-  for (const [actif, classe, cle] of [
-    [avertissementsConfig.blocs_match, "host-note-match", "hotes-match-ignore"],
-    [avertissementsConfig.include_sous_un_hote, "host-note-include", "hotes-include-sous-hote"],
-    [avertissementsConfig.directives_ignorees.length > 0, "host-note-directives", "hotes-directives-ignorees"],
-    [avertissementsConfig.configuration_commune, "host-note-commune", "hotes-configuration-commune"],
+  const { directives_ignorees, inclus_illisibles, ports_en_lettres } = avertissementsConfig;
+  const desHotes = state.hosts.length > 0;
+  for (const [actif, classe, cle, noms] of [
+    // Celles-ci valent même sans hôte : elles peuvent expliquer qu'il en manque.
+    [inclus_illisibles.length > 0, "host-note-inclus", "hotes-inclus-illisibles", inclus_illisibles],
+    [avertissementsConfig.marque_d_ordre, "host-note-marque", "hotes-marque-d-ordre", []],
+    [ports_en_lettres.length > 0 && desHotes, "host-note-ports", "hotes-ports-en-lettres", ports_en_lettres],
+    [avertissementsConfig.blocs_match && desHotes, "host-note-match", "hotes-match-ignore", []],
+    [avertissementsConfig.include_sous_un_hote && desHotes, "host-note-include", "hotes-include-sous-hote", []],
+    [directives_ignorees.length > 0 && desHotes, "host-note-directives", "hotes-directives-ignorees", directives_ignorees],
+    [avertissementsConfig.configuration_commune && desHotes, "host-note-commune", "hotes-configuration-commune", []],
   ] as const) {
-    if (!actif || state.hosts.length === 0) continue;
+    if (!actif) continue;
     const note = document.createElement("div");
     note.className = `host-empty ${classe}`;
     note.setAttribute("role", "note");
     const p = document.createElement("p");
     p.className = "sub";
-    p.textContent = tTexte(cle, { noms: avertissementsConfig.directives_ignorees.join(", ") });
+    p.textContent = tTexte(cle, { noms: noms.join(", ") });
     note.appendChild(p);
     list.appendChild(note);
   }
@@ -1069,7 +1075,7 @@ export async function openSession(h: Host, derriere = false) {
   warnIfDeaf(session.term);
   // La fiche a pu changer depuis : la boîte de mot de passe et le trousseau
   // suivent celle d'aujourd'hui, comme le natif qui relit la configuration.
-  session.reconnect = () => connectByAlias(session, state.hosts.find((x) => x.alias === h.alias) ?? h);
+  session.reconnect = () => connectByAlias(session, state.hosts.find((x) => x.alias === session.alias) ?? h);
   await connectByAlias(session, h);
 }
 
@@ -1484,8 +1490,14 @@ let erreurConfigSsh: string | null = null;
 let erreurRdpYaml: string | null = null;
 /** Ce que ~/.ssh/config contient et qu'Avash ne lit pas comme `ssh` : une
  *  note le dit sous la liste des hôtes. */
-type AvertissementsConfig = { blocs_match: boolean; include_sous_un_hote: boolean; directives_ignorees: string[]; configuration_commune: boolean };
-let avertissementsConfig: AvertissementsConfig = { blocs_match: false, include_sous_un_hote: false, directives_ignorees: [], configuration_commune: false };
+type AvertissementsConfig = {
+  blocs_match: boolean; include_sous_un_hote: boolean; directives_ignorees: string[]; configuration_commune: boolean;
+  inclus_illisibles: string[]; marque_d_ordre: boolean; ports_en_lettres: string[];
+};
+let avertissementsConfig: AvertissementsConfig = {
+  blocs_match: false, include_sous_un_hote: false, directives_ignorees: [], configuration_commune: false,
+  inclus_illisibles: [], marque_d_ordre: false, ports_en_lettres: [],
+};
 
 export async function loadHosts() {
   // Les trois lectures, indépendantes, partent ensemble : le premier
@@ -1517,6 +1529,9 @@ export async function loadHosts() {
     include_sous_un_hote: avertissements?.include_sous_un_hote === true,
     directives_ignorees: avertissements?.directives_ignorees ?? [],
     configuration_commune: avertissements?.configuration_commune === true,
+    inclus_illisibles: avertissements?.inclus_illisibles ?? [],
+    marque_d_ordre: avertissements?.marque_d_ordre === true,
+    ports_en_lettres: avertissements?.ports_en_lettres ?? [],
   };
   replierParDefaut();
   renderHosts();

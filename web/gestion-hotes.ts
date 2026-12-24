@@ -14,13 +14,17 @@ import { deplacerExceptionJournal } from "./prefs";
 import { choisis, cibles, viderSelection } from "./selection";
 import { deplacerUsage } from "./usages";
 import { deplacerEpingle } from "./epingles";
-import { oublierProtection } from "./protection";
+import { habitants, oublierProtection } from "./protection";
+import { type Avis, direAvis } from "./avis";
 import { openMoveModal } from "./dossiers";
 import { pluriel, t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
 
 /** Reflet de `commands::gestion::Operation`. */
-export type Operation = { id: number | null; avis: string | null };
+export type Operation = { id: number | null; avis: string | null; alertes?: Avis[] };
+
+/** Reflet de `avash::citations::Citations`. */
+type Citations = { hotes: string[]; dossiers: string[]; tunnels: string[] };
 
 const DUREE_ANNULER = 15000;
 /** Noms cités dans une demande de suppression ; au-delà, leur nombre. */
@@ -49,10 +53,36 @@ function citer(cles: readonly string[]): string {
   return cles.length > NOMS_CITES ? tTexte("hotes-et-autres", { noms, n: cles.length - NOMS_CITES }) : noms;
 }
 
+/** Ce qui passe par ces hôtes et ne pourra plus se connecter, à la suite de la
+ *  question ; rien si rien n'en dépend. */
+async function avertirCites(alias: string[]): Promise<string> {
+  if (alias.length === 0) return "";
+  const c = await invoke<Partial<Citations> | null>("hotes_cites", { alias }).catch(() => null);
+  const noms = [
+    ...(c?.hotes ?? []),
+    ...(c?.dossiers ?? []).map((nom) => tTexte("cites-dossier", { nom })),
+    ...(c?.tunnels ?? []).map((nom) => tTexte("cites-tunnel", { nom })),
+  ];
+  return noms.length === 0 ? "" : `\n\n${tTexte("cites-attention", { noms: noms.join(", ") })}`;
+}
+
+let questionEnVue = false;
+
+/** Pose la question de suppression, dépendances comprises. Le temps de les lire,
+ *  une touche répétée n'en pose pas une seconde. */
+async function confirmerSuppression(question: string, alias: string[]): Promise<boolean> {
+  if (questionEnVue) return false;
+  questionEnVue = true;
+  const suite = await avertirCites(alias);
+  questionEnVue = false;
+  return askConfirm(question + suite, { ok: t("supprimer") });
+}
+
 /** Annonce une opération et propose de la défaire. `definitif` se joue si le
- *  bandeau s'en va sans que rien n'ait été annulé. */
-export function annoncer(op: Operation, message: string, definitif: () => void = () => {}): void {
-  if (op.avis) notify(op.avis, "attention");
+ *  bandeau s'en va sans que rien n'ait été annulé, `defait` si tout l'a été. */
+export function annoncer(op: Operation, message: string, definitif: () => void = () => {}, defait: () => void = () => {}): void {
+  if (op.avis) notify(messageCoeur(op.avis), "attention");
+  direAvis(op.alertes);
   const { id } = op;
   if (id === null) {
     definitif();
@@ -63,7 +93,10 @@ export function annoncer(op: Operation, message: string, definitif: () => void =
     action: {
       libelle: t("annuler"),
       agir: () => void invoke("operation_annuler", { id })
-        .then(() => notify(t("operation-annulee"), "succes"))
+        .then(() => {
+          defait();
+          notify(t("operation-annulee"), "succes");
+        })
         .catch((e) => notifyErreur(tTexte("annulation-impossible", { e: messageCoeur(e) })))
         .finally(() => void loadHosts()),
     },
@@ -79,8 +112,8 @@ export async function supprimerHotes(cles: string[]): Promise<void> {
   const question = cles.length === 1
     ? tTexte(cles[0].startsWith("rdp:") ? "rdp-supprimer-question" : "hote-supprimer-question", { alias: quoi, nom: quoi })
     : tTexte("hotes-supprimer-question", { n: cles.length, noms: quoi });
-  if (!(await askConfirm(question, { ok: t("supprimer") }))) return;
   const { alias, bureaux } = separer(cles);
+  if (!(await confirmerSuppression(question, alias))) return;
   try {
     const op = await invoke<Operation>("hotes_supprimer", { alias, bureaux });
     viderSelection();
@@ -133,13 +166,14 @@ export async function supprimerDossier(chemin: string, avecHotes: boolean): Prom
   const question = avecHotes
     ? tTexte("dossier-et-hotes-question", { chemin, n: dedans })
     : tTexte("dossiers-supprimer-question", { chemin });
-  if (!(await askConfirm(question, { ok: t("supprimer") }))) return;
+  if (!(await confirmerSuppression(question, avecHotes ? alias : []))) return;
   try {
     const op = await invoke<Operation>("dossier_supprimer", { chemin, avecHotes });
     viderSelection();
     await loadHosts();
     annoncer(op, tTexte("avis-supprime", { quoi: chemin }), () => {
-      if (!state.folders.includes(chemin)) oublierProtection(chemin); // sinon recréé depuis
+      // Sinon recréé depuis, ou encore habité par un bloc à plusieurs noms.
+      if (!state.folders.includes(chemin) && habitants(chemin).length === 0) oublierProtection(chemin);
       if (avecHotes) oublierReglages(alias, bureaux);
     });
   } catch (e) {

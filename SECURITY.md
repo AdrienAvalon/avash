@@ -383,7 +383,8 @@ Le déverrouillage, le chiffrement et la révocation sont délégués au systèm
 hôte vise le même compte. Pour que « Annuler » le rende, Avash le garde en
 mémoire trente secondes au plus, jamais sur le disque, puis l'efface ; seule la
 dernière opération s'annule. L'annulation refuse d'agir si `~/.ssh/config`,
-`rdp.yaml` ou `folders.yaml` a changé entre-temps.
+`rdp.yaml`, `folders.yaml` ou, pour un renommage, `tunnels.yaml` a changé
+entre-temps. Un mot de passe mémorisé depuis n'est pas remplacé.
 
 Chaque entrée est identifiée de façon lisible (`user@hôte:port/v2`), ce qui
 permet de la retrouver et de la révoquer à la main dans l'outil du système. Un
@@ -629,6 +630,13 @@ sous `ProxyCommand`, qu'il ne sait pas exécuter. L'outil en ligne de commande
 le premier `Host`, ou après un `Include`, valent comme chez OpenSSH : pour tous
 les hôtes, ou pour le bloc qui précède l'`Include`.
 
+Les motifs de `Host`, guillemets compris, se découpent comme `argv_split`, et ceux
+d'`Include` comme `glob(3)`. Un hôte est refusé aussi quand un `Include` qui
+s'applique à lui désigne un fichier qu'Avash ne peut pas lire ou ne sait pas
+trouver (`%h.conf`), puisqu'il peut porter une autre route, et quand son `Port` est
+un nom de service, qu'Avash ne traduit pas. Une note sous la liste nomme le fichier
+ou le port.
+
 Avash n'évalue pas les conditions des blocs `Match` (hôte cible, utilisateur
 courant, commande à exécuter) et n'applique aucune de leurs directives : un
 hôte qu'un `Match` vise peut être joint avec d'autres réglages qu'avec `ssh`.
@@ -640,7 +648,9 @@ l'applique à tous. Quand un tel fichier déclare des hôtes, que `ssh` ne conna
 donc pas, une note sous la liste le dit et conseille de placer l'`Include` en
 tête du fichier. Un test compare la lecture d'Avash à celle d'OpenSSH
 (`ssh -G`) sur un jeu de configurations, et n'admet que ces écarts, listés
-(`crates/avash/src/tests_lib/tests_ssh_g.rs`).
+(`crates/avash/src/tests_lib/tests_ssh_g.rs`). Un autre tire des configurations au
+hasard, les modifie par le chemin de l'interface et fait juger le résultat par
+`ssh -G` (`tests_tirage.rs`).
 
 Ces directives de clé s'appliquent aussi, à l'hôte comme à chaque rebond
 (`regles_dans`) : `HostKeyAlias` donne le nom sous lequel la clé se cherche et
@@ -704,9 +714,9 @@ hôte sont validés (voir `validate_host` / `validate_config_value` dans
   refusé partout ; l'apostrophe l'est dans le nom d'hôte, `HostName` et
   `ProxyJump`, où rien de légitime n'en porte. Dans `User` (`o'brien`) et
   `IdentityFile` (`C:\Users\O'Brien\…`), la valeur est écrite entre guillemets
-  doubles, où l'apostrophe est littérale ; y sont refusées une barre oblique
-  inverse devant une apostrophe et, pour une valeur guillemetée, une barre
-  oblique inverse finale, qu'OpenSSH relirait autrement. Les cibles de fuzz
+  doubles, où l'apostrophe est littérale ; une barre oblique inverse
+  qu'OpenSSH prendrait pour un échappement (doublée, devant une apostrophe, ou
+  finale entre guillemets) y est doublée. Les cibles de fuzz
   `config_ssh`, `mobaxterm_ini`, `putty_session` et `reg_query` vérifient que
   tout hôte accepté (`valider_hote`) se rend en lignes aux guillemets
   appariés et se relit tel quel. Les lignes de commentaire (`#Folder:`,

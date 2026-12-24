@@ -105,9 +105,15 @@ pub fn list() -> Result<Vec<String>> {
 /// # Errors
 /// Si le fichier est illisible/inscriptible.
 pub fn create(path: &str) -> Result<Vec<String>> {
+    use crate::Verrou as _;
+    let _une_seule = crate::annulation::OPERATION.verrou();
     create_in(&folders_path(), path)
 }
 
+/// [`create`] sur un chemin explicite, sous le verrou de l'appelant.
+///
+/// # Errors
+/// Si le fichier est illisible/inscriptible.
 pub fn create_in(file: &Path, path: &str) -> Result<Vec<String>> {
     let norm = normalize(path);
     if norm.is_empty() {
@@ -355,9 +361,9 @@ fn alias_a_alias_multiples(content: &str) -> std::collections::HashSet<String> {
         if !mot.eq_ignore_ascii_case("host") {
             continue;
         }
-        let alias: Vec<&str> = reste.split_whitespace().collect();
+        let alias = crate::motifs_de(reste);
         if alias.len() > 1 {
-            multiples.extend(alias.into_iter().map(str::to_owned));
+            multiples.extend(alias);
         }
     }
     multiples
@@ -388,17 +394,30 @@ fn signaler_les_recales(recales: &[String], quoi: &str) -> Result<()> {
 /// signale, avec un message distinct de `signaler_les_recales` pour ne pas
 /// accuser à tort les droits de `~/.ssh/config`. La sonde précède toute
 /// écriture, comme celle de `rdp.yaml`, pour ne rien laisser à moitié appliqué.
+///
+/// Un hôte peut être déclaré aux deux endroits : c'est le dossier qui lui
+/// resterait, une fois le fichier principal réécrit, qui décide, pas son nom.
 fn hotes_inclus_affectes(ssh: &Path, affecte: impl Fn(&str) -> bool) -> Vec<String> {
-    let principaux: std::collections::HashSet<String> = match read_optional(ssh) {
-        Ok(Some(content)) => crate::parse_config_str(&content)
-            .into_iter()
-            .map(|h| h.alias)
-            .collect(),
-        _ => return Vec::new(),
+    let Ok(Some(content)) = read_optional(ssh) else {
+        return Vec::new();
     };
-    crate::parse_config_resolu_at(ssh)
+    let (nu, _) = reglages_dossier::extraire(&content);
+    // Ceux d'un bloc à plusieurs noms restent exprès dans leur dossier.
+    let multiples = alias_a_alias_multiples(&nu);
+    let bougent: Vec<(String, String)> = crate::parse_config_str(&nu)
         .into_iter()
-        .filter(|h| !principaux.contains(&h.alias) && affecte(&h.folder))
+        .filter(|h| affecte(&h.folder))
+        .map(|h| (h.alias, String::new()))
+        .collect();
+    let changements: Vec<(&str, &str)> = bougent
+        .iter()
+        .map(|(a, f)| (a.as_str(), f.as_str()))
+        .collect();
+    let range = crate::ranger_dans(&nu, &changements).0;
+    let base = ssh.parent().unwrap_or(Path::new("."));
+    crate::hotes_resolus(&crate::resolve_includes(&range, base))
+        .into_iter()
+        .filter(|h| affecte(&h.folder) && !multiples.contains(&h.alias))
         .map(|h| h.alias)
         .collect()
 }
@@ -611,6 +630,34 @@ mod tests {
             regs.contains(&"production".to_string())
                 && regs.contains(&"production/web".to_string())
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Déclaré aussi dans un fichier inclus qui le range, un hôte garderait
+    /// l'ancien dossier et en perdrait les réglages : renommer et supprimer le
+    /// refusent, sans rien écrire. Rangé par le fichier principal, il suit.
+    #[test]
+    fn un_hote_range_par_un_inclus_et_declare_ici_n_est_pas_oublie() {
+        let d = scratch();
+        let (ssh, rdp, reg) = (d.join("config"), d.join("rdp.yaml"), d.join("folders.yaml"));
+        std::fs::write(d.join("equipe"), "Host web\n  #Folder: Prod\n").unwrap();
+        let conf = "Include equipe\nHost web\n  ForwardAgent yes\n\n# Avash-Folder-Settings: Prod\nHost web\n    User deploy\n";
+        std::fs::write(&ssh, conf).unwrap();
+        let echecs = [
+            rename_core(&ssh, &rdp, &reg, "Prod", "Production").unwrap_err(),
+            delete_core(&ssh, &rdp, &reg, "Prod").unwrap_err(),
+        ];
+        for e in echecs {
+            assert!(e.to_string().contains("web"), "{e}");
+        }
+        assert_eq!(std::fs::read_to_string(&ssh).unwrap(), conf);
+
+        std::fs::write(d.join("equipe"), "Host web\n  Port 23\n").unwrap();
+        std::fs::write(&ssh, "Include equipe\nHost web\n  #Folder: Prod\n").unwrap();
+        rename_core(&ssh, &rdp, &reg, "Prod", "Production").unwrap();
+        assert!(std::fs::read_to_string(&ssh)
+            .unwrap()
+            .contains("#Folder: Production"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

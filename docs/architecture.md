@@ -86,7 +86,13 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     `bandeau` → `rendu` → `sortie`, détaillée plus bas, et `commandes.rs`
     (les commandes des sessions pour la fenêtre du journal des commandes) ;
   - `annulation.rs` : contenu des fichiers d'hôtes avant et après une
-    opération, pour la défaire ou la faire passer entière ;
+    opération, pour la défaire ou la faire passer entière, et le verrou que
+    prend toute lecture suivie d'une réécriture ;
+  - `inclus.rs` : fichiers que désigne un `Include`, trouvés comme par `glob(3)` ;
+  - `citations.rs` : qui cite un hôte (rebonds, négations, tunnels), pour suivre
+    un renommage et prévenir avant une suppression ;
+  - `avis.rs` : ce qu'une écriture réussie laisse à dire, des faits que
+    `web/avis.ts` met en phrases ;
   - `folders.rs` : arborescence de dossiers (annotations `#Folder:`) ;
   - `reglages_dossier.rs` : réglages SSH d'un dossier, dans un bloc de
     `~/.ssh/config` dérivé des `#Folder:`. Toute réécriture du fichier retire
@@ -637,6 +643,7 @@ tapée, est compté et dit en tête des documents.
 | Connexion SSH, TOFU, redirections | `crates/avash/src/ssh.rs` |
 | Lecture de `known_hosts` (règles d'OpenSSH) | `crates/avash/src/known_hosts.rs` |
 | Secrets (trousseau) | `crates/avash/src/secrets.rs` |
+| `Include`, noms cités, avis d'une écriture | `crates/avash/src/inclus.rs`, `crates/avash/src/citations.rs`, `crates/avash/src/avis.rs`, `web/avis.ts` |
 | Dossiers, leurs réglages SSH | `crates/avash/src/folders.rs`, `crates/avash/src/reglages_dossier.rs`, `web/reglages-dossier.ts` |
 | Gestion de plusieurs hôtes, annulation | `crates/avash/src/annulation.rs`, `crates/avash-ui/src/commands/gestion.rs`, `web/selection.ts`, `web/gestion-hotes.ts` |
 | Commandes Tauri (un fichier par domaine) | `crates/avash-ui/src/commands/` |

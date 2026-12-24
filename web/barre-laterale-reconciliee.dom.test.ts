@@ -265,6 +265,20 @@ describe("blocs Match de ~/.ssh/config", () => {
     expect(list().querySelector(".host-note-match")).toBeNull();
   });
 
+  it("un_inclus_illisible_une_marque_d_ordre_et_un_port_en_lettres_se_disent", async () => {
+    repondre({
+      list_hosts: () => Promise.resolve([]),
+      config_ssh_avertissements: () => Promise.resolve({ inclus_illisibles: ["/a/b"], marque_d_ordre: true, ports_en_lettres: ["https"] }),
+    });
+    await loadHosts();
+    // Sans aucun hôte aussi : c'est peut-être pourquoi il en manque.
+    expect(list().querySelector(".host-note-inclus")?.textContent).toContain("/a/b");
+    expect(list().querySelector(".host-note-marque")?.textContent).toContain("BOM");
+    repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avertissements: () => Promise.resolve({ ports_en_lettres: ["https"] }) });
+    await loadHosts();
+    expect(list().querySelector(".host-note-ports")?.textContent).toContain("https");
+  });
+
   it("sans_bloc_match_ni_reponse_aucune_note", async () => {
     repondre({ list_hosts: () => Promise.resolve([hote(1)]), config_ssh_avertissements: () => Promise.resolve({ blocs_match: false, include_sous_un_hote: false }) });
     await loadHosts();
