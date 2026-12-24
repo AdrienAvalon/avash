@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.25.3] - 2026-12-24
+
 ### Sécurité
 
 - La clé convertie d'un import PuTTY ne s'écrit plus à travers un lien
@@ -934,7 +936,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.25.2...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.25.3...HEAD
+[0.25.3]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.3
 [0.25.2]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.2
 [0.25.1]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.1
 [0.25.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.0
