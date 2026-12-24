@@ -73,9 +73,22 @@ impl ClipBackend {
     }
 }
 
-/// Le format « liste de fichiers » parmi ceux qu'annonce le distant, s'il y est.
-/// Le texte du poste tel que `CF_UNICODETEXT` le veut : fins de ligne en CRLF.
-/// Avec des LF seuls, le Bloc-notes d'un serveur ancien colle tout sur une ligne.
+/// La session s'est ouverte par NLA. xrdp n'en a pas, et rend tel quel le texte
+/// reçu : un CRLF y ferait des `^M` et des lignes doublées dans un terminal. Un
+/// processus ne tient qu'une session.
+pub(crate) static PAR_NLA: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Le texte du poste, pour le serveur : Windows veut des fins de ligne en CRLF
+/// (sans elles, son vieux Bloc-notes colle tout sur une ligne), xrdp le texte seul.
+fn pour_le_bureau(texte: String, par_nla: bool) -> String {
+    if par_nla {
+        en_crlf(&texte)
+    } else {
+        texte
+    }
+}
+
 fn en_crlf(texte: &str) -> String {
     texte.replace("\r\n", "\n").replace('\n', "\r\n")
 }
@@ -92,11 +105,13 @@ fn du_bureau(texte: String) -> String {
 #[cfg(test)]
 #[test]
 fn les_fins_de_ligne_suivent_celui_qui_colle() {
-    assert_eq!(en_crlf("a\nb\r\nc"), "a\r\nb\r\nc");
+    assert_eq!(pour_le_bureau("a\nb\r\nc".into(), true), "a\r\nb\r\nc");
+    assert_eq!(pour_le_bureau("a\nb".into(), false), "a\nb");
     #[cfg(not(windows))]
     assert_eq!(du_bureau("a\r\nb".into()), "a\nb");
 }
 
+/// Le format « liste de fichiers » parmi ceux qu'annonce le distant, s'il y est.
 pub(crate) fn format_liste_de_fichiers(formats: &[ClipboardFormat]) -> Option<ClipboardFormatId> {
     formats
         .iter()
@@ -162,7 +177,11 @@ impl CliprdrBackend for ClipBackend {
     fn on_format_data_request(&mut self, req: FormatDataRequest) {
         let resp = if self.partage_actif() && req.format == ClipboardFormatId::CF_UNICODETEXT {
             match self.local_text.lock().ok().and_then(|t| t.clone()) {
-                Some(text) => FormatDataResponse::new_unicode_string(&en_crlf(&text)).into_owned(),
+                Some(text) => {
+                    let par_nla = PAR_NLA.load(std::sync::atomic::Ordering::Relaxed);
+                    FormatDataResponse::new_unicode_string(&pour_le_bureau(text, par_nla))
+                        .into_owned()
+                }
                 None => FormatDataResponse::new_error().into_owned(),
             }
         } else {

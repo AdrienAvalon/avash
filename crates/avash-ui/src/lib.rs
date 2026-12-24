@@ -350,6 +350,7 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::canal_de_mise_a_jour,
         commands::maj_autre_fenetre,
         commands::fermeture_entendue,
+        commands::fermeture_accordee,
         commands::dossiers_designes,
         commands::open_external,
         commands::keyboard_locks,

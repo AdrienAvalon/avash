@@ -40,7 +40,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   même disposition que votre clavier, elle ne tape plus « q » pour « a », et les
   touches mortes passent. Un système resté en QWERTY tape en QWERTY.
 - Le texte copié entre un poste Linux ou macOS et un bureau Windows garde ses
-  fins de ligne, dans les deux sens.
+  fins de ligne, dans les deux sens, quand le serveur demande l'authentification
+  réseau (NLA), le réglage d'origine de Windows.
 - Un bureau RDP passé sur un écran agrandi garde la taille de son texte.
 - Un identifiant `alicia@example.com` part entier au serveur RDP, même quand son
   suffixe n'est pas le nom du domaine, et `AzureAD\alicia@example.com` se connecte.
@@ -55,6 +56,7 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Quitter Avash demande quand des sessions sont ouvertes**, avec le même
   réglage que la fermeture d'un onglet. Si la fenêtre ne répond plus, la fermer une
   seconde fois la ferme.
+- Sous Windows, Alt+F4 ferme aussi la fenêtre quand un terminal a le clavier.
 - Une mise à jour sous Windows propose au retour les onglets qu'elle a fermés.
 - Un snippet à plusieurs lignes inséré « sans exécuter » prévient quand le serveur
   les exécuterait quand même.

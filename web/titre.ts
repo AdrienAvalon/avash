@@ -49,7 +49,7 @@ export async function setupWindowControls() {
   $("win-close").addEventListener("click", () => win.close());
   // Croix, Alt+F4, menu du système : Tauri attend la réponse avant de fermer.
   // Accusée d'abord : sans réponse d'une page figée, le natif ferme de lui-même.
-  win.onCloseRequested(async (e) => { void invoke("fermeture_entendue").catch(() => {}); if (!(await quitter())) e.preventDefault(); })
+  win.onCloseRequested(async (e) => { void invoke("fermeture_entendue").catch(() => {}); if (await quitter()) void invoke("fermeture_accordee").catch(() => {}); else e.preventDefault(); })
     .catch(() => { /* sans l'événement, la fenêtre se ferme sans demander */ });
   // L'état maximisé change aussi via double-clic système / raccourci.
   //

@@ -944,6 +944,7 @@ where
             "état du connecteur incompatible avec CredSSP",
         ));
     };
+    crate::presse_papiers::PAR_NLA.store(true, std::sync::atomic::Ordering::Relaxed);
     let (mut sequence, mut ts_request) = CredsspSequence::init(
         connector.config.credentials.clone(),
         connector.config.domain.as_deref(),

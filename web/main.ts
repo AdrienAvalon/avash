@@ -805,6 +805,8 @@ async function newSessionShell(label: string, derriere = false) {
   // On n'intercepte QUE ces combinaisons ; tout le reste (dont Ctrl+C
   // d'interruption) part au shell distant.
   term.attachCustomKeyEventHandler((e) => {
+    // Alt+F4 ferme la fenêtre sous Windows, où xterm l'enverrait au serveur.
+    if (e.key === "F4" && e.altKey && !e.ctrlKey && estWindows()) return false;
     // Une fenêtre ouverte par-dessus le terminal (enregistrements, tunnels,
     // confirmation…) ne lui prend pas toujours le focus : les frappes, Échap
     // compris, partiraient au shell DERRIÈRE la fenêtre. Tant qu'un calque est

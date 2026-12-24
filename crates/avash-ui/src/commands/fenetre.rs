@@ -39,6 +39,21 @@ pub fn fermeture_entendue() {
     *DEMANDE.verrou() = None;
 }
 
+/// L'utilisateur a confirmé : la page détruit la fenêtre, et l'application
+/// s'arrête avec elle. Si la boucle d'événements ne la suit plus (`taskkill` sans
+/// `/F` ferme aussi sa fenêtre interne sous Windows), le processus s'arrête de
+/// lui-même, journaux clos.
+#[tauri::command]
+pub fn fermeture_accordee(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        use tauri::Manager as _;
+        std::thread::sleep(Duration::from_secs(3));
+        app.state::<crate::journal_session::JournalSessions>()
+            .arreter();
+        std::process::exit(0);
+    });
+}
+
 /// Sous macOS, « Quitter » (Cmd+Q) du menu par défaut arrête l'application sans
 /// passer par la fenêtre. Il est remplacé par une demande de fermeture, que la
 /// page fait confirmer comme les autres. Le reste du menu est gardé : Cmd+C et

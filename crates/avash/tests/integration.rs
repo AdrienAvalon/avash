@@ -2766,6 +2766,12 @@ async fn un_fichier_en_lecture_seule_se_transfere_et_se_retransfere() {
     let restes = source.restes_de(depot);
     assert_eq!(restes.len(), 1, "{restes:?}");
     assert_eq!(source.restes_de(depot), Vec::<String>::new());
+    // Le serveur est connu : l'envoi suivant n'essaie plus de nom provisoire.
+    source
+        .upload_reprise(&local, &format!("{depot}/second"), true, None, |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(source.restes_de(depot), Vec::<String>::new());
     assert!(fs_lire("/fs/sansprovisoire/objet").unwrap() == contenu);
     source.close().await.unwrap();
     cible.close().await.unwrap();

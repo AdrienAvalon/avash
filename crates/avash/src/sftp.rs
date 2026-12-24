@@ -574,6 +574,9 @@ pub struct SftpHandle {
     origine: std::sync::OnceLock<String>,
     /// Les fichiers provisoires qu'un serveur a refusé de retirer.
     restes: std::sync::Mutex<Vec<String>>,
+    /// Ce serveur ne renomme pas : un nom provisoire n'y servirait qu'à envoyer
+    /// deux fois, et resterait là.
+    sans_renommage: std::sync::atomic::AtomicBool,
 }
 
 impl SftpHandle {
@@ -587,6 +590,7 @@ impl SftpHandle {
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
             restes: std::sync::Mutex::default(),
+            sans_renommage: std::sync::atomic::AtomicBool::default(),
         })
     }
 
@@ -691,6 +695,7 @@ impl SftpHandle {
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
             restes: std::sync::Mutex::default(),
+            sans_renommage: std::sync::atomic::AtomicBool::default(),
         })
     }
 
@@ -2413,6 +2418,9 @@ impl SftpHandle {
         // Un petit fichier de dossier tient en une salve : le nom provisoire lui
         // coûterait deux allers-retours de plus, mille fois pour mille fichiers.
         let sur_place = (!refuser_ecrasement && total <= (2 * CHUNK) as u64)
+            || self
+                .sans_renommage
+                .load(std::sync::atomic::Ordering::Relaxed)
             || self.sftp.metadata(remote).await.is_ok();
         if sur_place {
             return self
@@ -2462,7 +2470,10 @@ impl SftpHandle {
             "« {remote} » est apparu pendant l'envoi : il n'est pas écrasé (l'envoi \
              complet est dans {partiel})"
         );
-        // Un dépôt où l'on écrit sans pouvoir renommer : directement, alors.
+        // Un dépôt où l'on écrit sans pouvoir renommer : directement, alors, et
+        // d'emblée pour les suivants.
+        self.sans_renommage
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let n = self
             .envoyer(local, remote, false, annulation, progress)
             .await?;
