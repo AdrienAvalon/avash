@@ -1415,9 +1415,17 @@ fn fin_de_chaine_json(texte: &str, guillemet: &str) -> Option<usize> {
             return Some(i);
         }
         // Une barre oblique inverse protège ce qui la suit : `\"` dans une
-        // chaîne simple, `\\\"` dans une chaîne double.
+        // chaîne simple. Dans une chaîne double elle s'écrit `\\`, et ce qu'elle
+        // protège prend deux octets (`\\\"`, `\\\\`) ou un seul (`\\n`). Un `"` nu y
+        // ferme la chaîne du shell, que `\"` peut prolonger : on passe les deux.
         i += match octets[i] {
-            b'\\' if guillemet.len() == 2 && octets.get(i + 1) == Some(&b'\\') => 4,
+            b'\\' if guillemet.len() == 2 && octets.get(i + 1) == Some(&b'\\') => {
+                if matches!(octets.get(i + 2), Some(b'\\' | b'"')) {
+                    4
+                } else {
+                    3
+                }
+            }
             b'\\' => 2,
             _ => 1,
         };

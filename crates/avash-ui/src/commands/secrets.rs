@@ -1,6 +1,5 @@
 //! Mots de passe mémorisés, hôtes déclarés, verrous clavier, ouverture externe.
 
-use super::find_host;
 use avash::secrets::Zeroizing;
 use avash::SshHost;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -233,7 +232,9 @@ fn ouvrir_url(url: &str) -> Result<(), String> {
 /// Renvoie les champs d'un hôte pour pré-remplir le formulaire d'édition.
 #[tauri::command(async)]
 pub fn host_get(alias: String) -> Result<SshHost, String> {
-    find_host(&alias)
+    avash::fiche_hote(&alias)
+        .map_err(|e| format!("{e:#}"))?
+        .ok_or_else(|| format!("Hôte introuvable : {alias}"))
 }
 
 /// Modifie un hôte enregistré. Si l'identifiant de trousseau change, le mot

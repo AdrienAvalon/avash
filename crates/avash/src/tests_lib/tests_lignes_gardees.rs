@@ -449,3 +449,193 @@ fn les_jetons_suivent_le_maillon_et_l_alias_de_cle() {
     let double = "Host a\n  HostName x\nHost c\nHost a\n  HostName x\n";
     assert_eq!(hotes_resolus(double).len(), 2);
 }
+
+/// OpenSSH retient la première valeur lue : une directive écrite après un
+/// `Include` y reste, sinon une simple étiquette changerait le compte ou le port
+/// de la connexion.
+#[test]
+fn editer_un_hote_garde_un_include_a_sa_place() {
+    let _h = crate::testutil::temp_home();
+    let avant = "Host web\n  HostName 192.0.2.1\n  ForwardAgent no\n  # commun\n  Include commun.conf\n  User ada\n  Compression yes\n  Include autre.conf\n  Port 2222\n  LogLevel ERROR\n\nHost db\n  User bob\n";
+    let path = poser_config(avant);
+    let mut h = fiche_etiquetee(avant, "web");
+    h.identity_file = Some("/k/neuve".into());
+    update_host("web", &h).unwrap();
+    assert_eq!(
+        lire(&path),
+        "Host web\n  HostName 192.0.2.1\n  IdentityFile /k/neuve\n  #Tags: neuf\n  ForwardAgent no\n  # commun\n  Include commun.conf\n  User ada\n  Compression yes\n  Include autre.conf\n  Port 2222\n  LogLevel ERROR\n\nHost db\n  User bob\n"
+    );
+}
+
+/// Choisir pour première clé celle qui suivait déjà ne l'écrit pas deux fois.
+#[test]
+fn choisir_la_seconde_cle_ne_la_double_pas() {
+    let _h = crate::testutil::temp_home();
+    let avant = "Host web\n    HostName 192.0.2.1\n    IdentityFile ~/.ssh/a\n    IdentityFile \"~/.ssh/b\"\n    IdentityFile ~/.ssh/c\n";
+    let path = poser_config(avant);
+    let mut h = fiche_etiquetee(avant, "web");
+    h.identity_file = Some("~/.ssh/b".into());
+    update_host("web", &h).unwrap();
+    let apres = lire(&path);
+    let cles: Vec<&str> = apres
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("IdentityFile "))
+        .collect();
+    assert_eq!(cles, ["~/.ssh/b", "~/.ssh/c"], "{apres}");
+}
+
+/// La note de la clé choisie la suit.
+#[test]
+fn la_seconde_cle_choisie_garde_sa_note() {
+    let _h = crate::testutil::temp_home();
+    let avant = "Host web\n    IdentityFile ~/.ssh/a # perso\n    IdentityFile ~/.ssh/b # boulot\n";
+    let path = poser_config(avant);
+    let mut h = fiche_hote("web").unwrap().unwrap();
+    h.identity_file = Some("~/.ssh/b".into());
+    update_host("web", &h).unwrap();
+    let apres = lire(&path);
+    assert!(
+        apres.contains("IdentityFile ~/.ssh/b # boulot\n"),
+        "{apres}"
+    );
+    assert!(apres.contains("# perso"), "{apres}");
+}
+
+/// La fiche d'un hôte montre son bloc tel qu'il est écrit, sans rien prendre au
+/// fichier qu'il inclut : étiqueter l'hôte effaçait les lignes écrites après
+/// l'`Include`.
+#[test]
+fn la_fiche_garde_les_lignes_ecrites_apres_un_include() {
+    let _h = crate::testutil::temp_home();
+    let avant = "Host web\n  HostName 192.0.2.1\n  Include commun.conf\n  User ada\n  Port 2222\n  #Folder: Prod\n";
+    let path = poser_config(avant);
+    std::fs::write(
+        path.with_file_name("commun.conf"),
+        "User inclus\nIdentityFile /k/inclus\n",
+    )
+    .unwrap();
+    let mut h = fiche_hote("web").unwrap().unwrap();
+    assert_eq!((h.user.as_deref(), h.port), (Some("ada"), Some(2222)));
+    assert_eq!(h.identity_file, None);
+    assert_eq!(h.folder, "Prod");
+    h.tags.push("neuf".into());
+    update_host("web", &h).unwrap();
+    assert_eq!(
+        lire(&path),
+        "Host web\n  HostName 192.0.2.1\n  #Tags: neuf\n  #Folder: Prod\n  Include commun.conf\n  User ada\n  Port 2222\n"
+    );
+    // Une valeur changée prend effet : elle passe devant le fichier inclus.
+    h.user = Some("root".into());
+    update_host("web", &h).unwrap();
+    assert_eq!(resoudre_hote("web").unwrap().user.as_deref(), Some("root"));
+    assert!(lire(&path).contains("  User root\n"), "{}", lire(&path));
+}
+
+/// Un hôte déclaré dans un fichier inclus a sa fiche aussi.
+#[test]
+fn la_fiche_d_un_hote_inclus_se_lit_dans_son_fichier() {
+    let _h = crate::testutil::temp_home();
+    let path = poser_config("Include autres.conf\n");
+    std::fs::write(path.with_file_name("autres.conf"), "Host db\n  User bob\n").unwrap();
+    assert_eq!(
+        fiche_hote("db").unwrap().unwrap().user.as_deref(),
+        Some("bob")
+    );
+    assert!(fiche_hote("absent").unwrap().is_none());
+}
+
+/// Un rebond saisi dans la fiche l'emporte sur la commande mandataire, même
+/// écrit derrière un `Include`.
+#[test]
+fn un_rebond_change_derriere_un_include_prend_effet() {
+    let _h = crate::testutil::temp_home();
+    let path = poser_config("Host web\n  ProxyCommand nc %h %p\n  Include x\n  ProxyJump ancien\n");
+    let mut h = fiche_hote("web").unwrap().unwrap();
+    h.proxy_jump = Some("nouveau".into());
+    update_host("web", &h).unwrap();
+    assert_eq!(
+        mandataire_dans(&lire(&path), "web"),
+        Some("ProxyJump"),
+        "{}",
+        lire(&path)
+    );
+}
+
+/// La valeur choisie prend effet même si le bloc la portait déjà plus bas,
+/// derrière l'`Include`.
+#[test]
+fn choisir_une_valeur_ecrite_derriere_un_include_prend_effet() {
+    let _h = crate::testutil::temp_home();
+    let path = poser_config(
+        "Host web\n  User ada\n  IdentityFile /k/a\n  Include commun.conf\n  User root\n  IdentityFile /k/b\n",
+    );
+    std::fs::write(
+        path.with_file_name("commun.conf"),
+        "User inclus\nIdentityFile /k/inclus\n",
+    )
+    .unwrap();
+    let mut h = fiche_hote("web").unwrap().unwrap();
+    h.user = Some("root".into());
+    h.identity_file = Some("/k/b".into());
+    update_host("web", &h).unwrap();
+    let resolu = resoudre_hote("web").unwrap();
+    assert_eq!(
+        (resolu.user.as_deref(), resolu.identity_file.as_deref()),
+        (Some("root"), Some("/k/b")),
+        "{}",
+        lire(&path)
+    );
+}
+
+/// La fiche montre le bloc que l'édition réécrit : celui du seul nom, avec le
+/// dossier d'un second bloc et l'adresse d'un fichier inclus.
+#[test]
+fn la_fiche_montre_le_bloc_que_l_edition_reecrit() {
+    let _h = crate::testutil::temp_home();
+    let avant = "Host web db\n  User multi\n\nHost web\n  Include adresse.conf\n  User seul\n  Port 2222\n\nHost web\n  #Folder: Prod\n  Compression yes\n";
+    let path = poser_config(avant);
+    std::fs::write(path.with_file_name("adresse.conf"), "HostName 192.0.2.9\n").unwrap();
+    let h = fiche_hote("web").unwrap().unwrap();
+    assert_eq!((h.user.as_deref(), h.port), (Some("seul"), Some(2222)));
+    assert_eq!(h.folder, "Prod");
+    assert_eq!(h.hostname.as_deref(), Some("192.0.2.9"));
+    update_host("web", &h).unwrap();
+    let apres = lire(&path);
+    for ligne in ["User multi", "User seul", "Port 2222", "#Folder: Prod"] {
+        assert!(apres.contains(ligne), "{ligne} : {apres}");
+    }
+}
+
+/// Un rebond écrit avant la commande mandataire compte : un second, écrit après
+/// elle, ne le fait pas oublier.
+#[test]
+fn un_rebond_ecrit_avant_la_commande_reste_devant() {
+    let _h = crate::testutil::temp_home();
+    for (second, choisi) in [("saut", "saut"), ("autre", "autre")] {
+        let path = poser_config(&format!(
+            "Host web\n  ProxyJump saut\n  ProxyCommand nc %h %p\n  ProxyJump {second}\n"
+        ));
+        let mut h = fiche_hote("web").unwrap().unwrap();
+        h.proxy_jump = Some(choisi.into());
+        update_host("web", &h).unwrap();
+        let resolu = resoudre_hote("web").unwrap();
+        assert_eq!(
+            resolu.proxy_jump.as_deref(),
+            Some(choisi),
+            "{}",
+            lire(&path)
+        );
+    }
+}
+
+/// Des espaces autour de l'alias n'en font pas un autre hôte.
+#[test]
+fn un_alias_entoure_d_espaces_reste_le_meme_hote() {
+    let _h = crate::testutil::temp_home();
+    let avant = "Host web1\n    HostName 192.0.2.1\n";
+    let path = poser_config(avant);
+    let mut h = fiche_etiquetee(avant, "web1");
+    h.alias = " web1 ".into();
+    update_host("web1", &h).unwrap();
+    assert!(lire(&path).starts_with("Host web1\n"), "{}", lire(&path));
+}

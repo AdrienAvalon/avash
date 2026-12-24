@@ -204,7 +204,9 @@ pub fn convertir_ppk(ppk: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
         .context("nom de clé illisible")?;
     std::fs::create_dir_all(dir).with_context(|| format!("création de {}", dir.display()))?;
     let dest = dir.join(tige);
-    if dest.exists() {
+    // `symlink_metadata` plutôt qu'`exists` : `puttygen` écrirait la clé à travers
+    // un lien pendant posé sous ce nom, hors de `dir`.
+    if std::fs::symlink_metadata(&dest).is_ok() {
         anyhow::bail!("{} existe déjà : la clé n'est pas écrasée", dest.display());
     }
     // `puttygen` lit la phrase de passe sur le terminal de contrôle, pas sur
@@ -1443,6 +1445,23 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("existe déjà"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un lien pendant sous le nom de la clé est refusé avant tout lancement de
+    /// `puttygen` : la clé naîtrait à l'autre bout du lien.
+    #[cfg(unix)]
+    #[test]
+    fn une_ppk_ne_s_ecrit_pas_a_travers_un_lien_pendant() {
+        let dir = std::env::temp_dir().join(format!("avash-ppk-lien-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ssh")).unwrap();
+        std::os::unix::fs::symlink(dir.join("ailleurs"), dir.join("ssh/cle")).unwrap();
+        let e = convertir_ppk(&dir.join("cle.ppk"), &dir.join("ssh"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("existe déjà"), "{e}");
+        assert!(!dir.join("ailleurs").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

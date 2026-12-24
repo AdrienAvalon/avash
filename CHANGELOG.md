@@ -7,6 +7,25 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- La clé convertie d'un import PuTTY ne s'écrit plus à travers un lien
+  symbolique sans cible posé sous son nom dans `~/.ssh`.
+- La mise à jour intégrée ne prend plus une préversion signée pour la version
+  finale du même numéro.
+
+### Corrigé
+
+- **Modifier un hôte dont le bloc contient un `Include` n'efface plus les lignes
+  écrites après lui** (compte, port, clé, dossier). La fiche montre le bloc tel
+  qu'il est écrit, et l'`Include` garde sa place : ce qu'un enregistrement ne
+  change pas garde son effet.
+- Modifier un hôte déclaré dans plusieurs blocs part du bloc réécrit, et ne perd
+  plus le dossier écrit dans un autre.
+- Choisir comme première clé d'un hôte celle qui suivait ne l'écrit plus deux fois.
+- Journal des commandes : une valeur JSON masquée qui finit par `\\n` ou `\\t`
+  n'emporte plus la suite de la commande.
+
 ## [0.25.2] - 2026-12-24
 
 ### Corrigé

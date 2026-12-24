@@ -167,6 +167,7 @@ impl Pointeur {
                 }
                 vec![self.etat()]
             }
+            Entree::Molette { delta: 0 } => Vec::new(),
             Entree::Molette { delta } => {
                 let bit = if delta > 0 { 8 } else { 16 };
                 let mut appui = self.etat();
@@ -899,6 +900,7 @@ mod tests_entrees {
         assert_eq!(e[1].bottons, 1);
         let e = p.appliquer(&Entree::Molette { delta: -120 });
         assert_eq!(e[0].bottons, 1 | 16);
+        assert!(p.appliquer(&Entree::Molette { delta: 0 }).is_empty());
         assert!(p
             .appliquer(&Entree::Touche {
                 keysym: 97,

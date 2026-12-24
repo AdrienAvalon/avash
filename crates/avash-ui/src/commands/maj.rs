@@ -150,6 +150,11 @@ pub(crate) fn mise_a_jour_acceptable<'a>(
 ) -> bool {
     let annoncee = annoncee.trim_start_matches('v');
     let coeur = annoncee.split(['-', '+']).next().unwrap_or(annoncee);
+    let preversion = annoncee
+        .split('+')
+        .next()
+        .and_then(|v| v.split_once('-'))
+        .map(|(_, suffixe)| suffixe);
     let mut au_moins_une = false;
     for signature in signatures {
         au_moins_une = true;
@@ -171,6 +176,11 @@ pub(crate) fn mise_a_jour_acceptable<'a>(
         // pour la dernière.
         let nom = fichier.rsplit(['/', '\\']).next().unwrap_or(fichier);
         if version_du_fichier(nom) != Some(coeur) {
+            return false;
+        }
+        // Une préversion signée n'est que celle qu'elle annonce, jamais la version
+        // finale du même numéro.
+        if preversion_du_fichier(nom) != preversion {
             return false;
         }
     }
@@ -210,6 +220,17 @@ fn version_du_fichier(fichier: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Le suffixe de préversion du nom d'un artefact (`rc.1` dans
+/// `Avash_0.26.0-rc.1_amd64.AppImage`). Le `-1` d'un rpm est un numéro de
+/// paquet, pas une préversion.
+fn preversion_du_fichier(fichier: &str) -> Option<&str> {
+    let (_, reste) = fichier.split_once(version_du_fichier(fichier)?)?;
+    let suffixe = reste.strip_prefix(['-', '~'])?.split('_').next()?;
+    suffixe
+        .starts_with(|c: char| c.is_ascii_alphabetic())
+        .then_some(suffixe)
 }
 
 /// Décodage base64 standard (avec ou sans remplissage) ; `None` si la
@@ -397,6 +418,17 @@ mod tests {
             "0.23.0",
             [versionnee.as_str()]
         ));
+        // Une préversion signée ne passe ni pour la version finale, ni pour une
+        // autre préversion.
+        let pre = signature("timestamp:1\tfile:Avash_0.26.0-rc.1_amd64.AppImage");
+        assert!(!mise_a_jour_acceptable(true, "0.26.0", [pre.as_str()]));
+        assert!(!mise_a_jour_acceptable(true, "0.26.0-rc.2", [pre.as_str()]));
+        assert!(!mise_a_jour_acceptable(
+            true,
+            "0.26.0-rc.10",
+            [pre.as_str()]
+        ));
+        assert!(mise_a_jour_acceptable(true, "0.26.0-rc.1", [pre.as_str()]));
         // Illisible, ou aucune signature : refusé.
         assert!(!mise_a_jour_acceptable(true, "0.22.0", ["@@@"]));
         assert!(!mise_a_jour_acceptable(true, "0.22.0", std::iter::empty()));

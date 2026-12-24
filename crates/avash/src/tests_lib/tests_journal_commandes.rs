@@ -1713,3 +1713,38 @@ fn les_formes_voisines_restent_lisibles() {
         assert_eq!(masquer_secrets(c), c);
     }
 }
+
+/// Dans une chaîne double, la valeur JSON se ferme au bon guillemet quel que
+/// soit l'échappement qui la termine : la suite de la commande reste entière,
+/// et le secret suivant masqué.
+#[test]
+fn une_valeur_json_se_ferme_apres_tout_echappement() {
+    let morceaux = ["a", "é", r"\\n", r"\\t", r"\\u0041", r"\\\\", r#"\\\""#];
+    let mut valeurs = vec![String::new()];
+    for _ in 0..4 {
+        let plus: Vec<String> = valeurs
+            .iter()
+            .flat_map(|v| morceaux.iter().map(move |m| format!("{v}{m}")))
+            .collect();
+        for v in &plus {
+            let commande = avec(&format!(
+                r#"curl -d "{{\"password\":\"{v}\",\"user\":\"ada\",\"token\":\"{{F}}\"}}" h.test"#
+            ));
+            assert_eq!(
+                masquer_secrets(&commande),
+                r#"curl -d "{\"password\":\"••••\",\"user\":\"ada\",\"token\":\"••••\"}" h.test"#,
+                "{commande}"
+            );
+        }
+        valeurs = plus;
+    }
+}
+
+/// La chaîne du shell fermée au milieu de la valeur, puis reprise : le reste du
+/// secret ne se montre pas.
+#[test]
+fn une_valeur_json_coupee_par_le_shell_reste_masquee() {
+    let commande = avec(r#"curl -d "{\"password\":\"ab\\"\"{F}\"}" h.test"#);
+    let masquee = masquer_secrets(&commande);
+    assert!(!masquee.contains(FAUX), "{masquee}");
+}

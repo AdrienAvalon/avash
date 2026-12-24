@@ -204,6 +204,38 @@ pub fn parse_ssh_config() -> anyhow::Result<Vec<SshHost>> {
     configuration_resolue().map(|c| parse_config_str(&c))
 }
 
+/// La fiche de `alias` : ce que dit, dans le fichier principal, le bloc que
+/// [`update_host`] réécrit. Lue `Include` résolus, elle prendrait les valeurs des
+/// fichiers inclus par le bloc et perdrait les lignes écrites après eux, qu'un
+/// enregistrement effacerait.
+///
+/// L'adresse, que la fiche exige, vient du fichier inclus quand lui seul la dit.
+/// Un hôte que l'édition refuse (bloc à plusieurs noms, fichier inclus) se montre
+/// tel que la liste le lit.
+pub fn fiche_hote(alias: &str) -> anyhow::Result<Option<SshHost>> {
+    let mut resolus = parse_ssh_config()?.into_iter().filter(|h| h.alias == alias);
+    let principal = std::fs::read_to_string(ssh_config_path()).unwrap_or_default();
+    let mut siens = blocs_bruts(&principal)
+        .into_iter()
+        .filter(|b| b.listable && b.hote.alias == alias)
+        .map(|b| b.hote);
+    let Some(mut fiche) = siens.next() else {
+        return Ok(resolus.next());
+    };
+    // L'édition porte le dossier à tous les blocs de l'hôte : le taire ici
+    // l'effacerait du second.
+    if fiche.folder.is_empty() {
+        fiche.folder = siens
+            .map(|h| h.folder)
+            .find(|d| !d.is_empty())
+            .unwrap_or_default();
+    }
+    if fiche.hostname.is_none() {
+        fiche.hostname = resolus.find_map(|h| h.hostname);
+    }
+    Ok(Some(fiche))
+}
+
 /// Comme [`parse_ssh_config`], mais sur un chemin explicite (testable), en
 /// résolvant les `Include` relativement au dossier de ce fichier. Un fichier
 /// principal absent ou illisible rend une liste vide.
@@ -1685,6 +1717,14 @@ struct BlocCible<'a> {
     /// Directives qu'Avash ne régénère pas : reconduites après le bloc réécrit,
     /// au lieu d'être perdues.
     preserves: Vec<&'a str>,
+    /// Pour chaque `Include` du bloc, combien de `preserves` vont jusqu'à lui.
+    /// OpenSSH retient la première valeur lue : une directive écrite après un
+    /// `Include` doit y rester, sans quoi elle l'emporterait sur le fichier inclus.
+    includes: Vec<usize>,
+    /// Les directives régénérées déjà lues, et combien d'`Include` précèdent leur
+    /// première valeur, celle qui compte. Aucun si la fiche la change : derrière
+    /// un `Include`, la nouvelle pourrait rester sans effet.
+    rangs: Vec<(String, usize)>,
     /// Lignes vides et commentaires libres en attente. À la FIN du bloc ils
     /// séparent/annoncent le bloc suivant (« # Staging » avant `Host staging`)
     /// et doivent lui rester ; suivis d'une autre directive du bloc, ils lui sont
@@ -1708,6 +1748,8 @@ impl<'a> BlocCible<'a> {
         Self {
             host: host.clone(),
             preserves: Vec::new(),
+            includes: Vec::new(),
+            rangs: Vec::new(),
             tampon: Vec::new(),
             commentaires: commentaire_final(ligne_host)
                 .map(|c| ("host".to_owned(), c))
@@ -1741,14 +1783,48 @@ impl<'a> BlocCible<'a> {
         let cle_de_plus = cle == "identityfile"
             && !valeur.is_empty()
             && std::mem::replace(&mut self.cle_vue, true);
-        let rebond = cle == "proxyjump" && self.rebond_sans_effet(valeur);
+        let rebond = cle == "proxyjump"
+            && !self.rangs.iter().any(|(k, _)| *k == cle)
+            && self.rebond_sans_effet(valeur);
         if rebond {
             self.host.proxy_jump = None;
         }
-        if cle_de_plus || rebond || !directive_regeneree(line) {
+        // La clé que la fiche vient de choisir, déjà écrite plus bas : une fois
+        // suffit.
+        let doublon = cle_de_plus && self.host.identity_file.as_deref() == Some(dequote(valeur));
+        if (cle_de_plus && !doublon) || rebond || !directive_regeneree(line) {
             self.preserves.push(morceau);
-        } else if let Some(c) = commentaire_final(line) {
-            self.commentaires.push((cle, c));
+            if cle == "include" {
+                self.includes.push(self.preserves.len());
+            }
+            return;
+        }
+        if let Some(c) = commentaire_final(line) {
+            // La clé choisie garde sa note, qui passe avant celle de l'ancienne.
+            let ou = if doublon { 0 } else { self.commentaires.len() };
+            self.commentaires.insert(ou, (cle.clone(), c));
+        }
+        if !self.rangs.iter().any(|(k, _)| *k == cle) {
+            let garde = self.inchangee(&cle, dequote(valeur));
+            self.rangs
+                .push((cle, if garde { self.includes.len() } else { 0 }));
+        }
+    }
+
+    /// La fiche garde-t-elle à la directive `cle` la valeur écrite ?
+    fn inchangee(&self, cle: &str, ecrite: &str) -> bool {
+        let h = &self.host;
+        let meme = |v: &Option<String>| v.as_deref().is_some_and(|v| v.trim() == ecrite);
+        match cle {
+            "hostname" => meme(&h.hostname),
+            "user" => meme(&h.user),
+            "port" => h.port.is_some_and(|p| ecrite.parse() == Ok(p)),
+            "identityfile" => meme(&h.identity_file),
+            "proxyjump" => h.proxy_jump.as_deref().is_some_and(|v| {
+                let lu = |v: &str| normaliser_proxy_jump(v).unwrap_or_else(|_| v.trim().to_owned());
+                lu(ecrite) == lu(v)
+            }),
+            _ => false,
         }
     }
 
@@ -1770,10 +1846,29 @@ impl<'a> BlocCible<'a> {
 
     /// Écrit le bloc régénéré (commentaires de fin de ligne reposés), ses
     /// directives préservées, puis le tampon de fin (séparateur et commentaire
-    /// annonçant le bloc suivant).
+    /// annonçant le bloc suivant). Un `Include` coupe le bloc : chaque directive
+    /// reste du côté où elle était, une directive neuve passe devant.
     fn emettre(mut self, out: &mut String, fin: &str) {
         let retrait = self.retrait.filter(|r| !r.is_empty()).unwrap_or("    ");
-        for l in render_host_block(&self.host).lines() {
+        let rendu = render_host_block(&self.host);
+        let rang = |l: &str| {
+            let cle = decouper_directive(l.trim_start()).0;
+            self.rangs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(cle))
+                .map_or(0, |(_, r)| *r)
+        };
+        let mut lignes: Vec<(usize, &str)> = rendu.lines().map(|l| (rang(l), l)).collect();
+        lignes.sort_by_key(|(r, _)| *r);
+        let mut ecrites = 0;
+        let mut passes = 0;
+        for (r, l) in lignes {
+            while passes < r {
+                let borne = self.includes[passes];
+                out.extend(self.preserves[ecrites..borne].iter().copied());
+                ecrites = borne;
+                passes += 1;
+            }
             if let Some(directive) = l.strip_prefix("    ") {
                 out.push_str(retrait);
                 out.push_str(directive);
@@ -1792,7 +1887,7 @@ impl<'a> BlocCible<'a> {
             out.push_str(c);
             out.push_str(fin);
         }
-        for l in self.preserves.into_iter().chain(self.tampon) {
+        for l in self.preserves.drain(ecrites..).chain(self.tampon) {
             out.push_str(l);
         }
     }
@@ -1818,7 +1913,7 @@ pub fn update_host(old_alias: &str, host: &SshHost) -> anyhow::Result<()> {
     // Renommage vers un alias existant (autre que celui qu'on modifie) : refus,
     // sur la configuration COMPLÈTE et non sur le seul fichier principal (voir
     // `alias_deja_declare`).
-    if !host.alias.eq_ignore_ascii_case(old_alias)
+    if !host.alias.trim().eq_ignore_ascii_case(old_alias)
         && alias_deja_declare(host.alias.trim(), &content)
     {
         return Err(anyhow::anyhow!(
