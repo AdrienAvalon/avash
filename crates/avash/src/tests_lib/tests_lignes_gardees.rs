@@ -333,6 +333,7 @@ fn deux_ecritures_a_la_fois_gardent_leurs_effets() {
 /// valeur l'emporte, motifs compris, et un bloc `Match` ne compte pas.
 #[test]
 fn les_regles_de_cle_suivent_la_configuration() {
+    let _h = crate::testutil::temp_home();
     let conf = "Host db\n    HostKeyAlias db-prod\n    IdentitiesOnly yes\n\nHost autre\n    StrictHostKeyChecking no\n\nMatch host db\n    HostKeyAlias non\n\nHost *\n    StrictHostKeyChecking yes\n    HostKeyAlias tous\n";
     let db = regles_dans(conf, "db");
     assert_eq!(db.nom_de_cle.as_deref(), Some("db-prod"));

@@ -185,6 +185,8 @@ fn une_ligne_inchangee_reste_a_l_octet_pres() {
 /// `~/ma\ cle` est le fichier « ma cle », pour Avash comme pour `ssh`.
 #[test]
 fn une_valeur_echappee_se_lit_comme_ssh() {
+    // Le dossier personnel se lit deux fois : un essai voisin ne doit pas le changer.
+    let _h = crate::testutil::temp_home();
     let conf = "Host web\n  IdentityFile ~/ma\\ cle\n  User DOM\\\\alice\n";
     let h = resoudre_hote_dans(conf, "web").unwrap();
     assert_eq!(h.identity_file.as_deref(), Some("~/ma cle"));
