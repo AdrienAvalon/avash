@@ -39,7 +39,7 @@ même terminée.
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
 | Couverture | 94 % des lignes de l'espace de travail (cœur 96 %, interface 90 %), 92 % du processus RDP, tests unitaires et suite bout en bout confondus sur des binaires instrumentés (`scripts/couverture.sh`, relevé consigné dans `docs/qualite.md`) ; score de mutation par groupe dans chaque passage du workflow Qualité |
 | Dette déclarée | aucun `TODO`/`FIXME` dans le code |
-| Version | 0.25.1 (Linux AppImage, deb et rpm, Windows, macOS ; artefacts de mise à jour signés, attestation Sigstore et SBOM) |
+| Version | 0.25.2 (Linux AppImage, deb et rpm, Windows, macOS ; artefacts de mise à jour signés, attestation Sigstore et SBOM) |
 | Licence | AGPL-3.0-or-later |
 
 ---
