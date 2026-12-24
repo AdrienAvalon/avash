@@ -168,6 +168,8 @@ pub struct TestSshSession {
     /// (qui ne reçoit pas le nom) : « sans-agent » simule `AllowAgentForwarding
     /// no`.
     user: Option<String>,
+    /// Une redirection d'agent a déjà été demandée sur cette connexion.
+    agent_demande: bool,
     /// Handle partagé avec le serveur : dernier nom reçu, lisible par le test
     /// qui a lancé CE serveur (voir `spawn_test_sshd_observe`).
     dernier_utilisateur: Arc<std::sync::Mutex<Option<String>>>,
@@ -606,7 +608,7 @@ impl russh::server::Handler for TestSshSession {
     /// Redirection d'agent (`auth-agent-req@openssh.com`).
     ///
     /// « sans-agent » simule un serveur durci `AllowAgentForwarding no` ; tout
-    /// autre compte l'accepte.
+    /// autre compte l'accepte, une fois par connexion comme `sshd`.
     ///
     /// ⚠️ russh 0.63 : le DÉFAUT de `agent_request` (rendre un `bool`) répond
     /// par un message GLOBAL `REQUEST_SUCCESS`/`REQUEST_FAILURE`, jamais par un
@@ -619,7 +621,8 @@ impl russh::server::Handler for TestSshSession {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<bool, Self::Error> {
-        if self.user.as_deref() == Some("sans-agent") {
+        let deja = std::mem::replace(&mut self.agent_demande, true);
+        if deja || self.user.as_deref() == Some("sans-agent") {
             let _ = session.channel_failure(channel);
         } else {
             let _ = session.channel_success(channel);

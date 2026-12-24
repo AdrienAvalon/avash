@@ -1601,13 +1601,15 @@ async fn une_copie_directe_s_annule_pendant_le_transfert() {
     // En parallèle, on lève le drapeau dès que le transfert est inscrit :
     // `sftp_annuler` doit rendre `true`, puis la copie
     // doit se terminer en `Err` contenant « Transfert annulé ».
+    // Borné : une copie refusée avant de s'inscrire ferait attendre sans fin.
     let annule = async {
-        loop {
+        for _ in 0..10_000 {
             if sftp_annuler(app.state::<TransfertsStore>(), 42) {
-                break true;
+                return true;
             }
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
+        false
     };
     let (issue, a_rendu_true) = tokio::join!(copie, annule);
     assert!(
@@ -1812,6 +1814,7 @@ async fn ouvrir_le_sftp_pendant_une_copie_directe_repond_tout_de_suite() {
     );
     let pendant = async {
         // La copie est inscrite (donc lancée) : on ouvre le panneau.
+        let mut essais = 0;
         while !app
             .state::<TransfertsStore>()
             .inner
@@ -1819,6 +1822,8 @@ async fn ouvrir_le_sftp_pendant_une_copie_directe_repond_tout_de_suite() {
             .unwrap()
             .contains_key(&42)
         {
+            essais += 1;
+            assert!(essais < 10_000, "la copie directe ne s'inscrit pas");
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         let issue = tokio::time::timeout(

@@ -301,12 +301,14 @@ mod tests {
             "%d/absent-avash",
             "${AVASH_ABSENTE}/x",
             "a%%b",
-            &format!("~{}/absent-avash", crate::ssh::current_username()),
         ] {
             assert!(
                 matches!(trouver(m, base), Cible::Fichiers(f) if f.is_empty()),
                 "{m}"
             );
         }
+        // `~moi/` vaut `~/`.
+        let moi = format!("~{}/absent-avash", crate::ssh::current_username());
+        assert!(matches!(trouver(&moi, base), Cible::Fichiers(f) if f.is_empty()));
     }
 }

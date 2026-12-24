@@ -91,15 +91,17 @@ function ranger(): Map<string, Motif[]> {
 
 const NOMBRE = /\d+/y;
 const MARQUEUR = /\[AVASH_[A-Z_]+\]/y;
-const MARQUEUR_FACULTATIF = /(?:\[AVASH_[A-Z_]+\] )?/y;
+const MARQUEUR_ET_ESPACE = /\[AVASH_[A-Z_]+\] /y;
 const CHEMIN = /^(?:[/~]|[A-Za-z]:[\\/]|\\\\)/;
 
 /** La fin d'un trou qui se délimite seul, ou -1 s'il n'en est pas un. */
 function finPropre(genre: Genre, texte: string, debut: number): number | null {
-  const motif = genre === "n" ? NOMBRE : genre === "m" ? MARQUEUR : genre === "M" ? MARQUEUR_FACULTATIF : null;
+  const motif = genre === "n" ? NOMBRE : genre === "m" ? MARQUEUR : genre === "M" ? MARQUEUR_ET_ESPACE : null;
   if (!motif) return null;
   motif.lastIndex = debut;
-  return motif.test(texte) ? motif.lastIndex : -1;
+  if (motif.test(texte)) return motif.lastIndex;
+  // `M` est facultatif : absent, le trou est vide.
+  return genre === "M" ? debut : -1;
 }
 
 /** Ce qui suit un contexte : la cause (« : »), ou la raison suivante d'une

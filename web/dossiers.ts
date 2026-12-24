@@ -148,9 +148,12 @@ function ouvrirDeplacer(
   addRow(t("dossiers-racine"), "");
   for (const f of allFolders()) if (!interdit(f)) addRow(f, f);
   $("move-modal").classList.add("open");
-  setTimeout(() => ($("move-new") as HTMLInputElement).focus(), 30);
+  focusEnVue = window.setTimeout(() => ($("move-new") as HTMLInputElement).focus(), 30);
 }
+/** La saisie prend le clavier un peu après l'ouverture ; refermée avant, plus. */
+let focusEnVue = 0;
 export function closeMoveModal() {
+  window.clearTimeout(focusEnVue);
   $("move-modal").classList.remove("open");
   deplacer = null;
 }

@@ -75,6 +75,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Télécharger le même dossier de deux serveurs de même adresse, derrière deux
   bastions, ne mêle plus leurs fichiers. Un transfert coupé en 0.25.2 peut repartir
   de zéro (serveur déclaré deux fois, connexion directe, envoi depuis macOS).
+- Une seconde copie directe dans le même onglet n'est plus refusée au motif que le
+  serveur n'accepterait pas l'agent.
 - Copier un dossier d'un hôte à l'autre continue quand la cible refuse un
   sous-dossier, et le dit.
 - Tunnel distant : une destination qui ne répond pas ne fige plus les autres

@@ -3519,6 +3519,16 @@ async fn run_avec_agent_signale_le_refus_de_redirection_d_agent() {
         .expect("une redirection acceptée laisse la commande aboutir");
     assert_eq!(code, 5);
     assert!(out.contains("CMD:echo"), "sortie inattendue : {out}");
+
+    // `sshd` refuse toute demande après la première, qui sert encore : la copie
+    // directe enchaîne `ssh -V` et `scp`, et peut se refaire dans le même onglet.
+    for _ in 0..2 {
+        let (_, code) = session
+            .run_avec_agent("echo ok ; exit 5", None)
+            .await
+            .expect("la redirection déjà acceptée sert encore");
+        assert_eq!(code, 5);
+    }
 }
 
 /// Se déconnecter ferme la session, et `is_closed` le dit.

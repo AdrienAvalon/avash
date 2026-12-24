@@ -1883,6 +1883,8 @@ pub struct AvashSession {
     forwards: RemoteForwards,
     /// Partagé avec le Handler : levé le temps d'un `run_avec_agent`.
     agent_redirige: Arc<std::sync::atomic::AtomicBool>,
+    /// Ce serveur a déjà accepté une redirection d'agent sur cette connexion.
+    agent_accepte: std::sync::atomic::AtomicBool,
     /// Partagé avec le Handler : relais d'agent en cours, interrompus à la fin
     /// de chaque commande par la garde.
     relais_agent: RelaisAgent,
@@ -2642,6 +2644,7 @@ impl AvashSession {
             securite,
             forwards,
             agent_redirige,
+            agent_accepte: std::sync::atomic::AtomicBool::default(),
             relais_agent,
             coupure,
             jumps: Vec::new(),
@@ -3407,7 +3410,14 @@ impl AvashSession {
         // Silence = on continue : russh 0.63 côté serveur répond par un message
         // GLOBAL que le client ne voit pas sur le canal. Canal clos avant tout
         // verdict : on laisse `exec` échouer.
-        if verdict_du_canal(&mut channel).await == Some(false) {
+        //
+        // `sshd` n'accepte qu'une demande par connexion et refuse les suivantes,
+        // alors que la première sert encore à toutes les commandes : après un
+        // premier accord, un refus ne dit donc rien.
+        let verdict = verdict_du_canal(&mut channel).await;
+        if verdict == Some(true) {
+            self.agent_accepte.store(true, Ordering::Relaxed);
+        } else if verdict == Some(false) && !self.agent_accepte.load(Ordering::Relaxed) {
             anyhow::bail!(
                 "Le serveur refuse la redirection d'agent (AllowAgentForwarding). \
                  La copie directe d'hôte à hôte a besoin de vos clés là-bas."
