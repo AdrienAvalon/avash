@@ -232,10 +232,13 @@ impl Tunnel {
             let _ = task.await;
         }
         if self.def.kind == TunnelKind::Remote {
-            let _ = self
-                .session
-                .cancel_remote_forward("localhost", self.bound_port)
-                .await;
+            // Politesse avant de raccrocher : un serveur muet ne la retient pas.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.session
+                    .cancel_remote_forward("localhost", self.bound_port),
+            )
+            .await;
         }
         let _ = self.session.disconnect().await;
     }

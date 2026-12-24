@@ -2455,12 +2455,36 @@ fn ecrire_atomiquement_tire(
         let _ = std::fs::remove_file(&tmp);
         return Err(anyhow::anyhow!("Écriture de {} : {e}", tmp.display()));
     }
-    remplacer(&tmp, path).map_err(|e| {
+    insister(tenu_un_instant, || remplacer(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         anyhow::anyhow!("Renommage vers {} : {e}", path.display())
     })?;
     restreindre_au_proprietaire(path);
     Ok(())
+}
+
+/// Sous Windows, un antivirus, l'indexation ou une synchronisation ouvre un
+/// fichier dès qu'il change, et le remplacer échoue tant qu'il est ouvert : accès
+/// refusé (5), partage (32), verrou (33), ancien fichier impossible à retirer (1175).
+fn tenu_un_instant(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1175))
+}
+
+/// Refait `geste` tant que son échec est de ceux qui passent (`passager`), un peu
+/// plus d'une demi-seconde au plus.
+fn insister<T>(
+    passager: impl Fn(&std::io::Error) -> bool,
+    mut geste: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    for pause in [10, 20, 40, 80, 160, 320] {
+        match geste() {
+            Err(e) if passager(&e) => {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+            }
+            issue => return issue,
+        }
+    }
+    geste()
 }
 
 /// Met `neuf` à la place de `cible`. Sous Windows, `ReplaceFileW` garde la liste

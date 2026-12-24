@@ -90,9 +90,11 @@ pub async fn serie_open<R: tauri::Runtime>(
             label: label.clone(),
             // Aucune adresse : un autre hôte ne peut pas joindre un port série.
             cible: (String::new(), 0, String::new()),
+            machine: crate::machine::Machine::default(),
             enregistreur: enregistreur.clone(),
             journal: journal.clone(),
             coupure: std::sync::Arc::default(),
+            vie: tokio::sync::watch::Sender::default(),
         },
     );
     if let Err(e) = enregistre {

@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { messageSftp } from "./erreurs-connexion";
+import { causeSftp, messageSftp } from "./erreurs-connexion";
 import { ic, fileIconName } from "./icons";
 import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, dateLs, droitsLs, tailleLs, commandeCd, libelleSur, validFileName, type SftpEntry } from "./filters";
 import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
@@ -17,8 +17,9 @@ import { focusTab } from "./raccourcis";
 import { offrirFichiers } from "./rdp";
 import { ongletDuDepot, vuePartagee } from "./vue-partagee";
 import {
-  aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic, incomplet,
-  messageCopie, nomAffichable, nouveauTransfert, pourcentage, type CopieFaite, type Progression, type SorteTransfert,
+  aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic,
+  messageCopie, messageTransfert, nomAffichable, nouveauTransfert, pourcentage, type CopieFaite, type Issue, type Progression,
+  type SorteTransfert, type TransfertFait,
   type Transfert as TransfertDe,
 } from "./sftp-transferts";
 
@@ -57,7 +58,7 @@ function signalerEcouteIndisponible(): void {
 }
 
 /** Ajoute un transfert à la file et lance ce qui peut l'être. */
-function ajouterTransfert(kind: SorteTransfert, nom: string, session: Session, lancer: (id: number) => Promise<string>, direct = false): void {
+function ajouterTransfert(kind: SorteTransfert, nom: string, session: Session, lancer: (id: number) => Promise<Issue>, direct = false): void {
   file.push(nouveauTransfert(prochainTransfert++, kind, nom, session, lancer, direct));
   rendreTransferts();
   planifier();
@@ -69,7 +70,7 @@ function planifier(): void {
     x.etat = "en-cours";
     x.dernierT = performance.now();
     void x.lancer().then(
-      (message) => { conclure(x, { ok: true, message }); terminer(x); },
+      (fait) => { conclure(x, { ok: true, fait }); terminer(x); },
       (err) => { conclure(x, { ok: false, erreur: String(err) }); terminer(x); },
     );
   }
@@ -81,8 +82,8 @@ function terminer(x: Transfert): void {
   // La liste du panneau reflète ce qui vient d'arriver ou de partir.
   if (sftpSession() === x.session && (x.kind === "upload" || x.kind === "copie") && x.etat === "fini") void sftpNavigate(x.session.sftpPath || ".", true);
   if (x.etat === "fini") {
-    const manque = incomplet(x);
-    sftpStatus(`${manque ? "⚠️" : "✅"} ${nomAffichable(x.nom)} : ${messageCoeur(x.message)}`, manque ? "err" : "ok");
+    const manque = x.incomplet;
+    sftpStatus(`${manque ? "⚠️" : "✅"} ${nomAffichable(x.nom)} : ${x.message}`, manque ? "err" : "ok");
     if (!manque) window.setTimeout(() => { if (x.etat === "fini") retirerTransfert(x); }, 8000);
   } else if (x.etat === "annule") {
     sftpStatus(`${nomAffichable(x.nom)} : ${detailTransfert(x)}`, "");
@@ -517,13 +518,23 @@ export async function sftpOpenAt(s: Session, path: string) {
 function sftpDownload(remote: string, name: string, isDir = false) {
   const s = sftpSession();
   if (!s) return;
-  ajouterTransfert("download", name, s, (transfert) => invoke<string>("sftp_download", { id: s.id, transfert, remote, isDir }));
+  ajouterTransfert("download", name, s, async (transfert) => messageTransfert(await invoke<TransfertFait>("sftp_download", { id: s.id, transfert, remote, isDir })));
 }
 
 /** Des dossiers `noms` déjà là dans `dir`, fusionner demande l'accord. Un lien
- *  compte aussi : il peut mener à un dossier. */
+ *  compte aussi : il peut mener à un dossier. Un dossier d'arrivée qui ne se lit
+ *  pas peut les contenir : la question se pose, sauf s'il n'existe pas. */
 async function accordDeFusion(s: Session, dir: string, noms: string[]): Promise<boolean> {
-  const presents = await invoke<SftpEntry[]>("sftp_list", { id: s.id, path: dir }).catch(() => []);
+  let presents: SftpEntry[];
+  try {
+    presents = await invoke<SftpEntry[]>("sftp_list", { id: s.id, path: dir });
+  } catch (e) {
+    if (causeSftp(String(e)) === "sftp-echec-introuvable") return true;
+    return askConfirm(
+      tTexte("sftp-fusion-incertaine", { dossier: nomAffichable(dir), hote: libelleSur(s.alias), noms: noms.map(nomAffichable).join(", "), e: messageSftp(String(e)) }),
+      { ok: t("sftp-fusionner") },
+    );
+  }
   const lien = (e: SftpEntry) => e.mode != null && (e.mode >> 12) === 0o12;
   const dossiers = new Set(presents.filter((e) => e.is_dir || lien(e)).map((e) => e.name));
   const repris = noms.filter((n) => dossiers.has(n));
@@ -543,7 +554,7 @@ async function sftpUploadPaths(paths: string[], s = sftpSession(), dir = s?.sftp
   if (dossiers.length > 0 && !(await accordDeFusion(s, dir, dossiers.map((p) => p.split(/[\\/]/).pop() ?? p)))) return;
   for (const local of paths) {
     const name = local.split(/[\\/]/).pop() ?? local;
-    ajouterTransfert("upload", name, s, (transfert) => invoke<string>("sftp_upload", { id: s.id, transfert, local, remoteDir: dir }));
+    ajouterTransfert("upload", name, s, async (transfert) => messageTransfert(await invoke<TransfertFait>("sftp_upload", { id: s.id, transfert, local, remoteDir: dir })));
   }
 }
 
@@ -604,7 +615,7 @@ $("sftp-copier-form").addEventListener("submit", async (e) => {
   ajouterTransfert("copie", `${visee.entry.name} → ${libelle}`, cible, async (transfert) => {
     // Le prêt de l'agent du poste à l'hôte source s'accorde dans une boîte
     // native : sans cet accord, le natif refuse la copie directe.
-    if (direct && !(await invoke<boolean>("ssh_accord_pret_agent", { id: s.id, anglais: langue() === "en" }))) {
+    if (direct && !(await invoke<boolean>("ssh_accord_pret_agent", { id: s.id, idCible, anglais: langue() === "en" }))) {
       throw new Error(t("sftp-pret-agent-refuse"));
     }
     const faite = await invoke<CopieFaite>("sftp_copier_vers", { id: s.id, transfert, remote, isDir: visee.entry.is_dir, idCible, remoteDirCible: dossier, direct });

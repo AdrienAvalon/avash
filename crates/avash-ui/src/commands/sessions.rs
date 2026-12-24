@@ -2,6 +2,7 @@
 
 use super::enregistreur_de;
 use crate::journal_session::{self, JournalOnglet};
+use crate::machine::Machine;
 use avash::secrets::Zeroizing;
 use avash::ssh::AvashSession;
 use avash::Verrou as _;
@@ -98,6 +99,9 @@ pub struct SessionHandle {
     /// Où cette session est connectée, pour qu'un autre hôte puisse la
     /// joindre (copie directe) : adresse, port, utilisateur.
     pub cible: (String, u16, String),
+    /// Quelle machine c'est, rebonds et alias de clé compris : `cible` seule
+    /// confond deux serveurs de même adresse derrière deux bastions.
+    pub machine: Machine,
     /// Enregistrement asciicast en cours, partagé avec le pump qui y écrit
     /// chaque sortie. `None` hors enregistrement.
     pub enregistreur: Enregistrement,
@@ -112,6 +116,14 @@ pub struct SessionHandle {
     /// Pourquoi la connexion est tombée, dit au front avec `pty-closed`.
     /// Jamais remplie pour un port série.
     pub coupure: avash::ssh::CoupurePartagee,
+    /// Tombe avec cette poignée : ce qui attend le serveur sous le verrou de la
+    /// session lâche prise, et la déconnexion passe (voir [`onglet_ferme`]).
+    pub vie: tokio::sync::watch::Sender<()>,
+}
+
+/// Se résout quand l'onglet n'est plus.
+async fn onglet_ferme(mut vie: tokio::sync::watch::Receiver<()>) {
+    while vie.changed().await.is_ok() {}
 }
 
 /// L'enregistreur d'un onglet, tenu par le pump et par les commandes.
@@ -140,6 +152,9 @@ pub struct Target {
     pub jumps: Vec<avash::ssh::Hop>,
     /// `HostKeyAlias`, `StrictHostKeyChecking`, `IdentitiesOnly` de l'hôte.
     pub regles: avash::ssh::ReglesSsh,
+    /// Aucun autre hôte déclaré n'a ce compte, cette adresse et ce port (voir
+    /// [`Machine::nouvelle`]).
+    pub seule: bool,
 }
 
 /// `Debug` écrit à la main : un `derive` afficherait le mot de passe en clair
@@ -155,6 +170,7 @@ impl std::fmt::Debug for Target {
             .field("label", &self.label)
             .field("jumps", &self.jumps.len())
             .field("regles", &self.regles)
+            .field("seule", &self.seule)
             .finish()
     }
 }
@@ -203,7 +219,9 @@ impl Target {
                 .ok()
                 .flatten();
         }
+        let seule = ancien_compte(&conf, &user, &addr, port, &[]).is_some();
         let t = Self {
+            seule,
             port,
             user,
             key_path,
@@ -266,6 +284,7 @@ impl Target {
             password,
             jumps: Vec::new(),
             regles: avash::ssh::ReglesSsh::default(),
+            seule: false,
         })
     }
 
@@ -277,6 +296,18 @@ impl Target {
         if let Some(p) = typed.filter(|p| !p.is_empty()) {
             self.password = Some(Zeroizing::new(p));
         }
+    }
+
+    /// La machine que cette cible désigne.
+    pub(crate) fn machine(&self) -> Machine {
+        Machine::nouvelle(
+            &self.user,
+            &self.addr,
+            self.port,
+            self.regles.nom_de_cle.as_deref(),
+            &self.jumps,
+            self.seule,
+        )
     }
 
     pub(crate) fn auth(&self) -> avash::ssh::ClientAuth {
@@ -767,6 +798,34 @@ pub(crate) fn page_courante(state: &SessionStore) -> u64 {
     state.page.load(Ordering::Acquire)
 }
 
+/// Inscrit une ouverture dès qu'elle est demandée : la lecture du trousseau peut
+/// attendre longtemps un portefeuille à déverrouiller, et un onglet fermé pendant
+/// ce temps doit l'annuler comme pendant la connexion. Rend la génération de la
+/// page qui la demande.
+pub(crate) fn inscrire_ouverture(state: &SessionStore, id: u64) -> u64 {
+    // Sous le verrou que `purger_la_page` tient : la page ne change pas ici.
+    let _inner = state.inner.verrou();
+    state.en_cours.verrou().insert(id);
+    page_courante(state)
+}
+
+/// Retire une ouverture qui n'aboutira pas, et l'annulation qui la visait : un
+/// onglet qui hériterait de cet identifiant se verrait répondre « annulée ». Page
+/// rechargée entre-temps, l'un et l'autre décrivent déjà la nouvelle.
+fn abandonner_ouverture(state: &SessionStore, id: u64, page: u64) {
+    let _inner = state.inner.verrou();
+    if page_courante(state) == page {
+        state.en_cours.verrou().remove(&id);
+        state.annules.verrou().remove(&id);
+    }
+}
+
+/// L'onglet a-t-il été fermé, ou la page rechargée, depuis l'inscription ?
+fn ouverture_annulee(state: &SessionStore, id: u64, page: u64) -> bool {
+    let _inner = state.inner.verrou();
+    page_courante(state) != page || state.annules.verrou().contains(&id)
+}
+
 /// `enregistrer_session` pour une connexion partie sous la génération `page`.
 ///
 /// Si la page a été rechargée entre-temps, la session est refusée comme une
@@ -833,16 +892,28 @@ async fn etablir(
 /// `fermer_onglet_apres_pump`).
 pub(crate) type SessionPartagee = std::sync::Arc<tokio::sync::Mutex<AvashSession>>;
 
-/// Le canal SFTP de l'onglet s'ouvrira sur cette session-là.
-pub(crate) fn ouvreur_sftp(session: &SessionPartagee) -> OuvreurSftp {
+/// Le canal SFTP de l'onglet s'ouvrira sur cette session-là. Un serveur qui tarde
+/// à l'ouvrir ne retient pas la fermeture de l'onglet.
+pub(crate) fn ouvreur_sftp(
+    session: &SessionPartagee,
+    vie: tokio::sync::watch::Receiver<()>,
+) -> OuvreurSftp {
     let session = session.clone();
     std::sync::Arc::new(move || {
-        let session = session.clone();
+        let (session, vie) = (session.clone(), vie.clone());
         Box::pin(async move {
-            let mut garde = session.lock().await;
-            SftpHandle::open_on(&mut garde)
-                .await
-                .map_err(|e| format!("{e:#}"))
+            let ouverture = async {
+                let mut garde = session.lock().await;
+                SftpHandle::open_on(&mut garde)
+                    .await
+                    .map_err(|e| format!("{e:#}"))
+            };
+            tokio::select! {
+                issue = ouverture => issue,
+                () = onglet_ferme(vie) => {
+                    Err("L'onglet s'est fermé avant l'ouverture de SFTP.".to_owned())
+                }
+            }
         })
     })
 }
@@ -857,7 +928,7 @@ pub(crate) fn ouvreur_sftp(session: &SessionPartagee) -> OuvreurSftp {
 /// l'agent. La fermeture de l'onglet n'attend pas ce verrou (voir
 /// `fermer_onglet_apres_pump`).
 ///
-/// `accord` : les accords de prêt de l'agent et la clé de l'hôte de cette
+/// `accord` : les accords de prêt de l'agent et le nom de la machine de cette
 /// session. Sans accord donné pour lui dans la boîte native
 /// (`pret_agent::ssh_accord_pret_agent`), la commande est refusée avant
 /// toute redirection, quoi que la page ait demandé.
@@ -873,7 +944,14 @@ pub(crate) fn executeur(
             if !accorde {
                 return Err(crate::pret_agent::REFUS.to_owned());
             }
-            let garde = session.lock().await;
+            // Une autre copie peut tenir la session longtemps : « Annuler » agit
+            // aussi sur celle qui attend son tour.
+            let garde = tokio::select! {
+                g = session.lock() => g,
+                () = avash::ssh::attendre_leve(annulation.as_ref()) => {
+                    return Err(avash::sftp::ANNULE.to_owned());
+                }
+            };
             garde
                 .run_avec_agent(&commande, annulation.as_ref())
                 .await
@@ -1122,17 +1200,16 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
 }
 
 /// Ouvre une session PTY et démarre le pump out → événements Tauri `pty-output`.
+/// `page` : ce que [`inscrire_ouverture`] a rendu pour elle.
 async fn open_on_target<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: &tauri::State<'_, SessionStore>,
-    id: u64,
+    (id, page): (u64, u64),
     target: Target,
     cols: u32,
     rows: u32,
 ) -> Result<String, String> {
     use tauri::Manager as _;
-    state.en_cours.verrou().insert(id);
-    let page = page_courante(state);
     // La question d'une clé d'hôte changée ne vaut que pour la tentative qui
     // l'a posée (voir `cle_hote`).
     let questions = app.try_state::<crate::cle_hote::QuestionsCleHote>();
@@ -1142,8 +1219,8 @@ async fn open_on_target<R: tauri::Runtime>(
     let (session, pty) = match etablir(&target, cols, rows).await {
         Ok(v) => v,
         Err(e) => {
-            // Page rechargée pendant la connexion : ces deux ensembles ont été
-            // vidés par la purge et décrivent désormais la nouvelle page.
+            // Page rechargée pendant la connexion : l'identifiant est désormais à
+            // la nouvelle.
             if page_courante(state) != page {
                 return Err(e);
             }
@@ -1153,12 +1230,7 @@ async fn open_on_target<R: tauri::Runtime>(
             if let Some(q) = &questions {
                 q.retenir_depuis_erreur(id, &e);
             }
-            // Une sortie en erreur oublie l'annulation éventuelle : le front
-            // renumérote ses onglets à chaque rechargement, et l'onglet qui
-            // hériterait de cet identifiant se verrait répondre « annulée ».
-            let mut en_cours = state.en_cours.verrou();
-            en_cours.remove(&id);
-            state.annules.verrou().remove(&id);
+            abandonner_ouverture(state, id, page);
             return Err(e);
         }
     };
@@ -1190,6 +1262,7 @@ async fn open_on_target<R: tauri::Runtime>(
     // Adresse, port, utilisateur : ce qu'un autre hôte doit savoir pour
     // joindre celui-ci (copie directe), sans le mot de passe.
     let cible = (target.addr.clone(), target.port, target.user.clone());
+    let machine = target.machine();
     let securite = session.securite();
     let meta = journal_session::meta(
         "ssh",
@@ -1214,6 +1287,7 @@ async fn open_on_target<R: tauri::Runtime>(
     journal_session::noter_redimension(&journal, cols, rows);
     let session: SessionPartagee = std::sync::Arc::new(tokio::sync::Mutex::new(session));
     let enregistreur: Enregistrement = std::sync::Arc::new(Mutex::new(None));
+    let (vie, vue) = tokio::sync::watch::channel(());
     let enregistre = enregistrer_session_de_la_page(
         state,
         id,
@@ -1224,17 +1298,19 @@ async fn open_on_target<R: tauri::Runtime>(
             input,
             resize,
             sftp: Mutex::new(None),
-            ouvrir_sftp: ouvreur_sftp(&session),
+            ouvrir_sftp: ouvreur_sftp(&session, vue.clone()),
             executer: executeur(
                 &session,
                 app.try_state::<crate::pret_agent::AccordsAgent>()
-                    .map(|a| (a.inner().clone(), crate::pret_agent::cle(&cible.0, cible.1))),
+                    .map(|a| (a.inner().clone(), machine.nom().to_owned())),
             ),
             label: label.clone(),
             cible,
+            machine,
             enregistreur: enregistreur.clone(),
             journal: journal.clone(),
             coupure,
+            vie,
         },
     );
     if let Err(e) = enregistre {
@@ -1255,7 +1331,15 @@ async fn open_on_target<R: tauri::Runtime>(
     // attendre une copie directe encore en cours (voir
     // `fermer_onglet_apres_pump`). Le garde d'époque de `clore_session` évite
     // de fermer un onglet plus récent réattribué au même id.
-    let sonde = probe_and_emit_os(app.clone(), sid, label_for_event, session.clone());
+    let sonde = {
+        let sonde = probe_and_emit_os(app.clone(), sid, label_for_event, session.clone());
+        async move {
+            tokio::select! {
+                () = sonde => {}
+                () = onglet_ferme(vue) => {}
+            }
+        }
+    };
     let deconnexion = async move {
         let _ = session.lock().await.disconnect().await;
     };
@@ -1287,14 +1371,20 @@ pub async fn pty_open<R: tauri::Runtime>(
     cols: u32,
     rows: u32,
 ) -> Result<String, String> {
+    let page = inscrire_ouverture(&state, id);
     // Le trousseau se lit hors des fils du runtime ; une panne est signalée
     // une fois par lancement.
-    let (mut target, panne) = super::bloquant(move || Target::depuis_alias(&alias)).await?;
+    let lue = super::bloquant(move || Target::depuis_alias(&alias)).await;
+    if ouverture_annulee(&state, id, page) {
+        abandonner_ouverture(&state, id, page);
+        return Err(CONNEXION_ANNULEE.to_owned());
+    }
+    let (mut target, panne) = lue.inspect_err(|_| abandonner_ouverture(&state, id, page))?;
     if let Some(m) = panne {
         super::signaler_trousseau_indisponible(&app, &m);
     }
     target.override_password(password);
-    open_on_target(app, &state, id, target, cols, rows).await
+    open_on_target(app, &state, (id, page), target, cols, rows).await
 }
 
 /// Ouvre une session sur une adresse saisie à la main, sans `~/.ssh/config`.
@@ -1317,7 +1407,8 @@ pub async fn pty_open_manual<R: tauri::Runtime>(
     rows: u32,
 ) -> Result<String, String> {
     let target = Target::manual(addr, port, user, password, key_path)?;
-    open_on_target(app, &state, id, target, cols, rows).await
+    let page = inscrire_ouverture(&state, id);
+    open_on_target(app, &state, (id, page), target, cols, rows).await
 }
 
 /// Écrit le clavier du front dans le canal PTY.

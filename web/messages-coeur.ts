@@ -241,30 +241,13 @@ function phraseOuBrut(texte: string, prof: number, w: Travail): string {
   return connue(texte, prof, w) ?? texte;
 }
 
-/** « /chemin ; 3 lien(s)… » : le bilan d'un envoi, un chemin suivi de ce qui
- *  n'est pas parti. */
-function bilanDEnvoi(texte: string, w: Travail): string | null {
-  if (!CHEMIN.test(texte)) return null;
-  let rendu: string | null = null;
-  for (let i = texte.indexOf(" ; "); i >= 0; i = texte.indexOf(" ; ", i + 1)) {
-    if (w.essais-- <= 0) return null;
-    if (!NOMBRE_EN_TETE.test(texte.slice(i, i + 5))) continue;
-    const r = connue(texte.slice(i), 1, w);
-    if (r === null) continue;
-    if (rendu !== null) return null;
-    rendu = texte.slice(0, i) + r;
-  }
-  return rendu;
-}
-const NOMBRE_EN_TETE = /^ ; \d/;
-
 /** Le séparateur qu'anyhow met avant les causes, dans ce que le processus de
  *  bureau distant écrit en s'arrêtant. */
 const CAUSES = "\n\nCaused by:\n";
 
 function traduire(texte: string, nomme: boolean): string {
   const w: Travail = { essais: ESSAIS_MAX, nomme };
-  const entier = connue(texte, 0, w) ?? bilanDEnvoi(texte, w);
+  const entier = connue(texte, 0, w);
   if (entier !== null) return entier;
   if (texte.startsWith("Error: ")) return "Error: " + traduire(texte.slice(7), nomme);
   const i = texte.indexOf(CAUSES);

@@ -224,7 +224,8 @@ describe("envoyer des fichiers", () => {
     state.active = 1;
     $id("terminal-empty").style.display = "none";
     reponses.choisir_fichiers_locaux = ["/tmp/a.txt"];
-    reponses.sftp_upload = "envoyé";
+    const aucun = { n: 0, premiers: [] };
+    reponses.sftp_upload = { chemin: "/srv/web-1/a.txt", octets: null, transcrits: aucun, ecartes: aucun, differents: aucun, liens: aucun, refuses: aucun, non_utf8: aucun, restes: aucun };
     reponses.sftp_list = [{ name: "a.txt", is_dir: false, size: 1, modified: 0, mode: 0o644 }];
     const chemin = $id("sftp-path") as HTMLInputElement;
     chemin.value = "/var/l";
@@ -345,6 +346,35 @@ describe("envoyer des fichiers", () => {
         invoke.mockImplementation((cmd: string) => Promise.resolve(reponses[cmd] ?? []));
       }
     });
+  });
+
+  it("un dossier d'arrivée illisible pose la question de la fusion, un absent non", async () => {
+    onglet(1, "web-1");
+    state.active = 1;
+    $id("terminal-empty").style.display = "none";
+    const envois = () => appels("sftp_upload").length;
+    reponses.dossiers_designes = ["/tmp/site"];
+    reponses.choisir_fichiers_locaux = ["/tmp/site"];
+    let refus = "Lecture répertoire distant /srv/web-1: Permission denied: refusé";
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- forme réelle d'un refus de commande Tauri
+    invoke.mockImplementation((cmd: string) => cmd === "sftp_list" ? Promise.reject(refus) : Promise.resolve(reponses[cmd] ?? []));
+    try {
+      $id("sftp-up-btn").click();
+      await attendre();
+      expect($id("confirm-modal").classList.contains("open")).toBe(true);
+      expect($id("confirm-modal").textContent).toContain("site");
+      $id("confirm-cancel").click();
+      await attendre();
+      expect(envois()).toBe(0);
+      refus = "Lecture répertoire distant /srv/web-1: No such file: absent";
+      $id("sftp-up-btn").click();
+      await attendre();
+      expect($id("confirm-modal").classList.contains("open")).toBe(false);
+      expect(envois()).toBe(1);
+    } finally {
+      delete reponses.dossiers_designes;
+      invoke.mockImplementation((cmd: string) => Promise.resolve(reponses[cmd] ?? []));
+    }
   });
 
   it("déposés sur l'écran des hôtes ou une boîte, ne partent nulle part", async () => {

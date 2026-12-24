@@ -7,7 +7,6 @@
 import { humanSize } from "./filters";
 import { messageSftp } from "./erreurs-connexion";
 import { langue, pluriel, t, tTexte, type Langue } from "./i18n";
-import { messageCoeur } from "./messages-coeur";
 
 export type EtatTransfert = "attente" | "en-cours" | "fini" | "erreur" | "annule";
 export type SorteTransfert = "download" | "upload" | "copie";
@@ -24,7 +23,9 @@ export type Transfert<S = unknown> = {
   etat: EtatTransfert;
   vitesse: number;
   message: string;
-  lancer: () => Promise<string>;
+  /** Arrivé, mais avec des éléments en moins : la ligne reste jusqu'au clic. */
+  incomplet: boolean;
+  lancer: () => Promise<Issue>;
   /** Pour la vitesse : dernier point mesuré. */
   dernierT: number;
   dernierFait: number;
@@ -34,6 +35,13 @@ export type Transfert<S = unknown> = {
    *  progression pour elle, la ligne ne doit pas dire « 0 o ». */
   direct: boolean;
 };
+
+/** Ce qu'un transfert réussi rend : de quoi l'annoncer, et s'il manque quelque
+ *  chose. Jamais relu dans le message, où un nom de fichier dit ce qu'il veut. */
+export type Issue = { message: string; incomplet: boolean };
+
+/** Le texte exact que le cœur rend pour un transfert annulé (`sftp::ANNULE`). */
+const ANNULE = "Transfert annulé.";
 
 /** Événement `sftp-progress` du cœur, rapporté à sa ligne par `transfert`. */
 export type Progression = { transfert: number; fichier: string; done: number; total: number; termines: number; nombre: number };
@@ -52,11 +60,11 @@ export const PARALLELE_TOTAL = 6;
 
 /** Un transfert neuf, en attente. */
 export function nouveauTransfert<S>(
-  id: number, kind: SorteTransfert, nom: string, session: S, lancer: (id: number) => Promise<string>, direct = false,
+  id: number, kind: SorteTransfert, nom: string, session: S, lancer: (id: number) => Promise<Issue>, direct = false,
 ): Transfert<S> {
   return {
     id, kind, nom, fichier: "", fait: 0, total: 0, termines: 0, nombre: 1,
-    etat: "attente", vitesse: 0, message: "", lancer: () => lancer(id),
+    etat: "attente", vitesse: 0, message: "", incomplet: false, lancer: () => lancer(id),
     dernierT: 0, dernierFait: 0, session, direct,
   };
 }
@@ -87,18 +95,19 @@ export function aLancer<T extends Pick<Transfert, "etat" | "session">>(
   return partants;
 }
 
-/** Classe l'issue d'un transfert. Le cœur dit « Transfert annulé » quand
- *  l'annulation a pris : la ligne passe « annulé » (reprise possible), pas
+/** Classe l'issue d'un transfert. Le cœur dit « Transfert annulé. », et rien
+ *  d'autre, quand l'annulation a pris : la ligne passe « annulé » (reprise possible), pas
  *  « erreur ». Un succès remplit la barre même si aucun événement de
  *  progression n'est arrivé (copie directe, fichier vide). */
-export function conclure(x: Transfert, issue: { ok: true; message: string } | { ok: false; erreur: string }): void {
+export function conclure(x: Transfert, issue: { ok: true; fait: Issue } | { ok: false; erreur: string }): void {
   if (issue.ok) {
     x.etat = "fini";
-    x.message = issue.message;
+    x.message = issue.fait.message;
+    x.incomplet = issue.fait.incomplet;
     x.fait = x.total || x.fait;
   } else {
-    x.etat = issue.erreur.includes("Transfert annulé") ? "annule" : "erreur";
-    x.message = x.etat === "erreur" ? messageSftp(issue.erreur) : issue.erreur;
+    x.etat = issue.erreur === ANNULE ? "annule" : "erreur";
+    x.message = x.etat === "erreur" ? texteAffichable(messageSftp(issue.erreur)) : issue.erreur;
   }
 }
 
@@ -126,12 +135,6 @@ export function pourcentage(x: Pick<Transfert, "etat" | "fait" | "total">): numb
   return x.total ? Math.round((x.fait / x.total) * 100) : 0;
 }
 
-/** Un dossier arrivé avec des éléments en moins : le cœur les compte après un
- *  « ; » (« … ; 3 lien(s)… »). Un nom transcrit pour Windows, lui, est arrivé. La ligne reste alors jusqu'au clic. */
-export function incomplet(x: Pick<Transfert, "etat" | "message" | "nombre">): boolean {
-  return x.etat === "fini" && / ; \d+ (?!nom\(s\) transcrit|fichier\(s\) provisoire)/.test(x.message);
-}
-
 /** Le texte de détail d'une ligne, dans la langue courante. */
 export function detailTransfert(x: Transfert): string {
   if (x.etat === "en-cours" && x.direct && x.kind === "copie") {
@@ -147,7 +150,7 @@ export function detailTransfert(x: Transfert): string {
       : `${humanSize(x.fait, l)}${x.total ? ` / ${humanSize(x.total, l)}` : ""}${vit}`;
   }
   if (x.etat === "attente") return "…";
-  if (x.etat === "fini") return incomplet(x) ? `${t("sftp-transfert-incomplet")} · ${messageCoeur(x.message)}` : t("sftp-transfert-fini");
+  if (x.etat === "fini") return x.incomplet ? `${t("sftp-transfert-incomplet")} · ${x.message}` : t("sftp-transfert-fini");
   // Une copie d'hôte à hôte annulée ne laisse rien à reprendre.
   if (x.etat === "annule") return t(x.kind === "copie" ? "sftp-copie-annulee" : "sftp-transfert-annule");
   return x.message;
@@ -166,6 +169,12 @@ export function nomAffichable(nom: string): string {
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
 }
 
+/** Un message du cœur ou du serveur, où des noms distants se mêlent au texte :
+ *  comme `nomAffichable`, ses retours à la ligne gardés. */
+function texteAffichable(texte: string): string {
+  return texte.split(/\r?\n/).map(nomAffichable).join("\n");
+}
+
 /** La clé du nombre d'éléments d'un dossier, accordée selon la langue : en
  *  français, 0 et 1 sont au singulier (« 0 élément ») ; en anglais, seul 1
  *  l'est (« 0 items », « 1 item »). */
@@ -181,17 +190,57 @@ export type CopieFaite = { cible: string; ecartes: string[]; liens: string[]; re
 /** Noms montrés au plus dans un message, les suivants résumés par « … ». */
 const NOMS_MONTRES = 5;
 
-/** Le message d'une copie réussie, dans la langue courante. Une copie de
- *  dossier qui a écarté des entrées le dit, avec les premiers noms, pour que
- *  rien ne manque en silence. */
-export function messageCopie(r: CopieFaite, direct: boolean, libelleCible: string): string {
+/** Des noms que le cœur borne : leur nombre, et les premiers. */
+type Noms = { n: number; premiers: string[] };
+
+/** Ce que le cœur rend d'un téléchargement ou d'un envoi (`TransfertFait`). */
+export type TransfertFait = {
+  chemin: string; octets: number | null;
+  transcrits: Noms; ecartes: Noms; differents: Noms; liens: Noms; refuses: Noms; non_utf8: Noms; restes: Noms;
+};
+
+type Cle = Parameters<typeof tTexte>[0];
+
+/** Le bilan d'un transfert réussi, dans la langue courante : `base`, puis chaque
+ *  liste non vide, comptée et nommée. `manque` : ce qui n'est pas arrivé. */
+function bilan(base: string, volets: { noms: Noms; un: Cle; plusieurs: Cle; manque: boolean }[]): Issue {
+  const dits = volets.filter(({ noms }) => noms.n > 0);
+  const sep = langue() === "fr" ? " ; " : "; ";
+  return {
+    message: [base, ...dits.map(({ noms, un, plusieurs }) => tTexte(pluriel(noms.n) ? plusieurs : un, {
+      n: noms.n,
+      noms: noms.premiers.map(nomAffichable).join(", ") + (noms.n > noms.premiers.length ? ", …" : ""),
+    }))].join(sep),
+    incomplet: dits.some((v) => v.manque),
+  };
+}
+
+/** Ce qu'un téléchargement ou un envoi a fait. Un nom transcrit pour Windows est
+ *  arrivé, un fichier provisoire resté chez le serveur ne manque à personne :
+ *  ils se disent sans rendre le transfert incomplet. */
+export function messageTransfert(r: TransfertFait): Issue {
+  const chemin = nomAffichable(r.chemin);
+  return bilan(r.octets === null ? chemin : tTexte("sftp-bilan-recu", { chemin, n: r.octets }), [
+    { noms: r.transcrits, un: "sftp-bilan-transcrit", plusieurs: "sftp-bilan-transcrits", manque: false },
+    { noms: r.ecartes, un: "sftp-bilan-ecarte", plusieurs: "sftp-bilan-ecartes", manque: true },
+    { noms: r.differents, un: "sftp-bilan-different", plusieurs: "sftp-bilan-differents", manque: true },
+    { noms: r.liens, un: "sftp-copie-lien", plusieurs: "sftp-copie-liens", manque: true },
+    { noms: r.refuses, un: "sftp-copie-refus", plusieurs: "sftp-copie-refuses", manque: true },
+    { noms: r.non_utf8, un: "sftp-bilan-non-utf8", plusieurs: "sftp-bilan-non-utf8-pluriel", manque: true },
+    { noms: r.restes, un: "sftp-bilan-reste", plusieurs: "sftp-bilan-restes", manque: false },
+  ]);
+}
+
+/** Ce qu'une copie d'hôte à hôte a fait. Une copie de dossier qui a écarté des
+ *  entrées le dit, avec les premiers noms, pour que rien ne manque en silence. */
+export function messageCopie(r: CopieFaite, direct: boolean, libelleCible: string): Issue {
   const base = direct ? tTexte("sftp-copie-directe-faite") : tTexte("sftp-copie-faite", { cible: libelleCible });
-  const suite = (noms: string[], un: Parameters<typeof tTexte>[0], plusieurs: Parameters<typeof tTexte>[0]) => noms.length === 0 ? "" : ` ; ${tTexte(pluriel(noms.length) ? plusieurs : un, {
-    n: noms.length,
-    noms: noms.slice(0, NOMS_MONTRES).join(", ") + (noms.length > NOMS_MONTRES ? ", …" : ""),
-  })}`;
-  return base + suite(r.ecartes, "sftp-copie-ecarte", "sftp-copie-ecartes") + suite(r.liens, "sftp-copie-lien", "sftp-copie-liens")
-    + suite(r.refuses, "sftp-copie-refus", "sftp-copie-refuses");
+  const borner = (noms: string[]): Noms => ({ n: noms.length, premiers: noms.slice(0, NOMS_MONTRES) });
+  return bilan(base, [
+    { noms: borner(r.ecartes), un: "sftp-copie-ecarte", plusieurs: "sftp-copie-ecartes", manque: true },
+    { noms: borner(r.liens), un: "sftp-copie-lien", plusieurs: "sftp-copie-liens", manque: true },
+    { noms: borner(r.refuses), un: "sftp-copie-refus", plusieurs: "sftp-copie-refuses", manque: true },
+  ]);
 }
 
 /** Le bouton « Annuler », tant qu'il reste quelque chose à arrêter. Une copie

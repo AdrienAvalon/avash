@@ -7,6 +7,7 @@ mod fenetre_windows;
 pub mod journal;
 pub mod journal_session;
 pub mod langue;
+mod machine;
 mod pret_agent;
 pub mod rdp;
 mod rdp_reception;

@@ -58,7 +58,8 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     vidé, rangée dans les données locales d'Avash, `reprises-envoi/`, sous une
     empreinte du serveur et des deux chemins, jamais dans l'arbre envoyé,
     retirée par l'envoi suivant après trente jours sans écriture ;
-    marqueur `.avash-part` à côté d'un dossier en cours), règle de noms
+    marqueur `.avash-part` à côté d'un dossier en cours, qui fait aussi foi
+    pour ses partiels sans carte), règle de noms
     du disque qui reçoit (`RegleDisque` : NTFS, APFS, sensible à la casse,
     relais), annulation coopérative, relais d'un serveur à un autre sans
     écrire sur la machine locale ;
@@ -641,10 +642,11 @@ tapée, est compté et dit en tête des documents.
 | Commandes Tauri (un fichier par domaine) | `crates/avash-ui/src/commands/` |
 | Lancement du sidecar RDP | `crates/avash-ui/src/rdp.rs` |
 | Consentement natif à la sécurité RDP standard (question née du refus du sidecar, boîte native, accord à usage unique, inscription « toujours » sur session ouverte) | `crates/avash-ui/src/rdp_standard.rs` |
-| Clé d'hôte SSH changée : question née du refus du cœur, boîte native, oubli de l'ancienne clé pour l'hôte nommé | `crates/avash-ui/src/cle_hote.rs` |
+| Clé d'hôte SSH changée : question née du refus du cœur, boîte native, remplacement de l'ancienne par la seule clé montrée | `crates/avash-ui/src/cle_hote.rs` |
 | Mot de passe mémorisé qui suivrait une fiche vers une autre adresse : boîte native | `crates/avash-ui/src/suivi_secret.rs` |
 | Reprendre l'enregistrement des sessions coupé (pour tous ou pour un hôte) : boîte native | `crates/avash-ui/src/reprise_journal.rs` |
-| Prêt de l'agent SSH à un hôte source (copie directe) : boîte native, accord par hôte pour la durée du processus | `crates/avash-ui/src/pret_agent.rs` |
+| Prêt de l'agent SSH à un hôte source (copie directe) : boîte native, accord par machine pour la durée du processus | `crates/avash-ui/src/pret_agent.rs` |
+| Quelle machine sert un onglet (accord de prêt de l'agent, origine d'une reprise SFTP) | `crates/avash-ui/src/machine.rs` |
 | Sidecar RDP : point d'entrée | `rdp-sidecar/src/main.rs` |
 | Sidecar RDP : ligne de commande, disposition clavier, résolution | `rdp-sidecar/src/args.rs` |
 | Sidecar RDP : connexion, négociation NLA/RDSTLS, redirections, coupures | `rdp-sidecar/src/connexion.rs` |

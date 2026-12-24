@@ -415,6 +415,8 @@ fn nom_de_secret(nom: &str) -> bool {
         "pwd",
         "token",
         "secret",
+        "authkey",
+        "auth_key",
         "api_key",
         "apikey",
         "credential",

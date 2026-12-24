@@ -193,12 +193,15 @@ d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
   `ssh` le lit : lignes hachées, motifs (`*.exemple.fr`), casse indifférente,
   marqueurs `@revoked` et `@cert-authority`, et fichier commun
   `/etc/ssh/ssh_known_hosts`. Un hôte derrière un `ProxyCommand` est refusé
-  plutôt que joint en direct. Oublier l'ancienne clé se décide dans une boîte
-  du système, qui montre l'empreinte présentée ; la connexion suivante
-  l'apprend alors comme un premier contact. Les autres décisions qui exposent
+  plutôt que joint en direct. Accepter la nouvelle clé se décide dans une boîte
+  du système, qui en montre l'empreinte ; une autre, présentée ensuite, est
+  refusée. Les autres décisions qui exposent
   un secret (reprendre un mot de passe mémorisé quand l'adresse d'une fiche
   change, prêter l'agent SSH pour une copie directe) se prennent aussi dans
-  une boîte du système. Même règle pour le serveur RDP,
+  une boîte du système. Une copie directe ne vise que la machine de l'onglet
+  choisi, reconnue à sa clé d'hôte : elle demande OpenSSH 8.5 ou suivant sur l'hôte
+  source, et se refuse vers un hôte joint par un rebond ; la copie par le poste,
+  elle, marche toujours. Même règle pour le serveur RDP,
   **avant** que CredSSP ne transmette le moindre identifiant. NLA est exigé :
   le repli vers TLS seul n'est proposé qu'après l'échec de NLA et n'a lieu que
   sur votre accord explicite, retenu pour ce bureau s'il est enregistré (pour

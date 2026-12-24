@@ -36,19 +36,22 @@ async fn onglet_reel(
         .expect("connexion au serveur de test");
     let pty = session.open_pty(80, 24, "xterm-256color").await.unwrap();
     let partagee: SessionPartagee = std::sync::Arc::new(tokio::sync::Mutex::new(session));
+    let (vie, vue) = tokio::sync::watch::channel(());
     let handle = SessionHandle {
         securite: None,
         epoch: SESSION_EPOCH.fetch_add(1, Ordering::Relaxed),
         input: pty.in_tx.clone(),
         resize: pty.resize_tx.clone(),
         sftp: std::sync::Mutex::new(None),
-        ouvrir_sftp: ouvreur_sftp(&partagee),
+        ouvrir_sftp: ouvreur_sftp(&partagee, vue),
         executer: executeur(&partagee, None),
         label: "serveur de test".into(),
         cible: ("127.0.0.1".into(), port, "testuser".into()),
+        machine: crate::machine::Machine::default(),
         enregistreur: std::sync::Arc::new(std::sync::Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
         coupure: pty.coupure.clone(),
+        vie,
     };
     enregistrer_session(&app.state::<SessionStore>(), id, handle).unwrap();
     (partagee, pty)
@@ -270,6 +273,31 @@ async fn fermer_l_onglet_ferme_le_canal_sftp() {
     assert!(app.state::<SessionStore>().inner.lock().unwrap().is_empty());
 }
 
+/// Un équipement qui ignore le second canal d'une session laisse l'ouverture du
+/// panneau en attente. Fermer l'onglet y met fin et déconnecte tout de suite.
+#[tokio::test]
+async fn fermer_l_onglet_deconnecte_malgre_une_ouverture_sftp_sans_reponse() {
+    let serveur = lancer_serveur().await;
+    let _g = with_ssh_config(&config_du_serveur(serveur.port).replace("testuser", "un-seul-canal"));
+    let app = app_de_test();
+    let store = || app.state::<SessionStore>();
+    pty_open(app.handle().clone(), store(), 3, "srv".into(), None, 80, 24)
+        .await
+        .unwrap();
+    let (liste, ()) = tokio::join!(sftp_list(store(), 3, "/".into()), async {
+        attendre("un second canal demandé", || {
+            serveur.canaux_ignores.load(Ordering::SeqCst) > 0
+        })
+        .await;
+        pty_close(app.handle().clone(), store(), 3).await.unwrap();
+        attendre("la déconnexion", || {
+            serveur.deconnexions.load(Ordering::SeqCst) == 1
+        })
+        .await;
+    });
+    assert!(liste.unwrap_err().contains("onglet"));
+}
+
 /// Un tunnel arrêté pendant qu'il s'ouvre ne s'installe pas, et
 /// sa socket d'écoute est refermée.
 #[tokio::test]
@@ -306,6 +334,112 @@ async fn un_tunnel_arrete_pendant_son_ouverture_n_est_pas_installe() {
     assert!(tunnel_status(tunnels()).is_empty(), "rien d'installé");
     std::net::TcpListener::bind(("127.0.0.1", port_local))
         .expect("la socket d'écoute du tunnel arrêté est refermée");
+}
+
+/// Occupe le seul fil bloquant du runtime, comme un portefeuille verrouillé
+/// retient la lecture du trousseau, jusqu'à ce que l'émetteur rendu tombe.
+fn trousseau_retenu() -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || rx.recv());
+    tx
+}
+
+fn un_seul_fil_bloquant() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+/// Fermer l'onglet pendant que le trousseau attend son mot de passe annule
+/// l'ouverture : la connexion ne part pas, et rien ne reste sans onglet. Le même
+/// numéro resservi se connecte.
+#[test]
+fn un_onglet_ferme_pendant_la_lecture_du_trousseau_ne_se_connecte_pas() {
+    un_seul_fil_bloquant().block_on(async {
+        let serveur = lancer_serveur().await;
+        let _g = with_ssh_config(&config_du_serveur(serveur.port));
+        let app = app_de_test();
+        let store = || app.state::<SessionStore>();
+        let ouvrir = || pty_open(app.handle().clone(), store(), 7, "srv".into(), None, 80, 24);
+        let trousseau = trousseau_retenu();
+        let (issue, ()) = tokio::join!(ouvrir(), async {
+            attendre("l'ouverture inscrite", || {
+                store().en_cours.lock().unwrap().contains(&7)
+            })
+            .await;
+            pty_close(app.handle().clone(), store(), 7).await.unwrap();
+            drop(trousseau);
+        });
+        assert_eq!(issue.err().as_deref(), Some(CONNEXION_ANNULEE));
+        assert!(open_sessions(store()).is_empty());
+        assert_eq!(serveur.connexions.load(Ordering::SeqCst), 0);
+        assert!(store().en_cours.lock().unwrap().is_empty());
+        assert!(store().annules.lock().unwrap().is_empty());
+
+        ouvrir().await.unwrap();
+        assert_eq!(open_sessions(store()).len(), 1);
+        pty_close(app.handle().clone(), store(), 7).await.unwrap();
+        // Un alias inconnu échoue sans rien laisser d'inscrit.
+        assert!(pty_open(
+            app.handle().clone(),
+            store(),
+            8,
+            "absent".into(),
+            None,
+            80,
+            24
+        )
+        .await
+        .is_err());
+        assert!(store().en_cours.lock().unwrap().is_empty());
+    });
+}
+
+/// De même pour un tunnel, neuf ou relancé alors que l'ancien tourne encore.
+#[test]
+fn un_tunnel_arrete_pendant_la_lecture_du_trousseau_ne_s_ouvre_pas() {
+    un_seul_fil_bloquant().block_on(async {
+        let serveur = lancer_serveur().await;
+        let _g = with_ssh_config(&config_du_serveur(serveur.port));
+        let app = app_de_test();
+        let tunnels = || app.state::<TunnelStore>();
+        let def = tunnel_def_save(
+            None,
+            "srv".into(),
+            "local".into(),
+            port_libre(),
+            Some("cible".into()),
+            Some(80),
+            None,
+        )
+        .unwrap();
+        let ouvrir = || tunnel_start(app.handle().clone(), tunnels(), def.id.clone(), None);
+        for relance in [false, true] {
+            if relance {
+                ouvrir().await.unwrap();
+            }
+            let avant = serveur.connexions.load(Ordering::SeqCst);
+            let trousseau = trousseau_retenu();
+            let (issue, ()) = tokio::join!(ouvrir(), async {
+                attendre("l'ouverture inscrite", || {
+                    tunnels().en_cours.lock().unwrap().contains_key(&def.id)
+                })
+                .await;
+                tunnel_stop(tunnels(), def.id.clone()).await.unwrap();
+                drop(trousseau);
+            });
+            assert_eq!(
+                issue.err().as_deref(),
+                Some("Tunnel arrêté pendant l'ouverture."),
+                "relance : {relance}"
+            );
+            assert!(tunnel_status(tunnels()).is_empty());
+            assert_eq!(serveur.connexions.load(Ordering::SeqCst), avant);
+            assert!(tunnels().en_cours.lock().unwrap().is_empty());
+        }
+    });
 }
 
 /// Un échec de `tunnel_start` (port local pris, serveur injoignable) retire
@@ -447,10 +581,10 @@ async fn sans_accord_natif_l_agent_n_est_pas_prete() {
         crate::pret_agent::REFUS
     );
     let accords = crate::pret_agent::AccordsAgent::default();
-    accords.accorder(crate::pret_agent::cle("10.0.0.6", 22));
+    accords.accorder("u@10.0.0.6:22".to_owned());
     let autre = executeur(
         &partagee,
-        Some((accords, crate::pret_agent::cle("127.0.0.1", serveur.port))),
+        Some((accords, format!("testuser@127.0.0.1:{}", serveur.port))),
     );
     assert_eq!(
         autre("true".into(), None).await.unwrap_err(),
@@ -460,12 +594,9 @@ async fn sans_accord_natif_l_agent_n_est_pas_prete() {
 
 // ---------- Téléchargements : cible locale ----------
 
-/// Le chemin local qu'un message de téléchargement réussi nomme.
-fn chemin_du_message(message: &str) -> std::path::PathBuf {
-    let (chemin, _) = message
-        .rsplit_once(" (")
-        .expect("message de téléchargement");
-    std::path::PathBuf::from(chemin)
+/// Le chemin local d'un téléchargement réussi.
+fn chemin_du_message(fait: &TransfertFait) -> std::path::PathBuf {
+    std::path::PathBuf::from(&fait.chemin)
 }
 
 /// Deux téléchargements de même nom menés de front (deux onglets, deux

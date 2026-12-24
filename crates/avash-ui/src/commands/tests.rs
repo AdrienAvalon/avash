@@ -14,6 +14,7 @@ fn target_with(password: Option<&str>) -> Target {
         label: "h".into(),
         jumps: Vec::new(),
         regles: avash::ssh::ReglesSsh::default(),
+        seule: false,
     }
 }
 
@@ -1030,9 +1031,11 @@ pub(crate) fn poignee_avec_clavier(
         }),
         label: "h".into(),
         cible: ("h".into(), 22, "u".into()),
+        machine: crate::machine::Machine::default(),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
         coupure: std::sync::Arc::default(),
+        vie: tokio::sync::watch::Sender::default(),
     };
     (h, clavier)
 }
@@ -1523,6 +1526,20 @@ async fn open_external_refuse_les_schemas_dangereux() {
 // La branche `direct` de `sftp_copier_vers` inscrit un drapeau d'annulation :
 // sans lui, le bouton « Annuler » du front ne couperait rien, sans le dire.
 
+/// La clé d'hôte des cibles de copie directe de ces tests.
+const CLE_DE_CIBLE: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZW+/8=";
+
+/// Une cible de copie directe : une session dont la clé d'hôte est vérifiée.
+fn cible_de_copie(adresse: &str) -> SessionHandle {
+    let mut h = poignee(1);
+    h.cible = (adresse.into(), 22, "admin".into());
+    h.securite = Some(avash::ssh::SecuriteSession {
+        cle_hote_publique: CLE_DE_CIBLE.into(),
+        ..Default::default()
+    });
+    h
+}
+
 /// Une poignée de session dont l'`executer` mime `run_avec_agent` : il tourne
 /// jusqu'à ce que l'interface lève le drapeau d'annulation, puis rend l'erreur
 /// `ANNULE` que le front reconnaît. C'est la source d'une copie directe.
@@ -1553,9 +1570,11 @@ pub(crate) fn poignee_scp_annulable(epoch: u64) -> SessionHandle {
         }),
         label: "src".into(),
         cible: ("s".into(), 22, "u".into()),
+        machine: crate::machine::Machine::default(),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
         coupure: std::sync::Arc::default(),
+        vie: tokio::sync::watch::Sender::default(),
     }
 }
 
@@ -1563,9 +1582,9 @@ pub(crate) fn poignee_scp_annulable(epoch: u64) -> SessionHandle {
 async fn une_copie_directe_s_annule_pendant_le_transfert() {
     let app = app_de_test();
     enregistrer_session(&app.state::<SessionStore>(), 1, poignee_scp_annulable(1)).unwrap();
-    // La cible ne sert que par son adresse (arguments de scp) : une poignée
-    // ordinaire suffit, son `executer` n'est jamais appelé.
-    enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+    // La cible ne sert que par son adresse et sa clé (arguments de scp) : son
+    // `executer` n'est jamais appelé.
+    enregistrer_session(&app.state::<SessionStore>(), 2, cible_de_copie("h")).unwrap();
 
     let copie = sftp_copier_vers(
         app.handle().clone(),
@@ -1625,15 +1644,19 @@ async fn une_copie_directe_terminee_ne_reste_pas_annulable() {
             Box::pin(async { Err("pas de transport dans ce test".to_owned()) })
         }),
         // scp « réussit » tout de suite (code 0).
-        executer: std::sync::Arc::new(|_c, _a| Box::pin(async { Ok((String::new(), 0u32)) })),
+        executer: std::sync::Arc::new(|_c, _a| {
+            Box::pin(async { Ok(("OpenSSH_9.6p1".to_owned(), 0u32)) })
+        }),
         label: "src".into(),
         cible: ("s".into(), 22, "u".into()),
+        machine: crate::machine::Machine::default(),
         enregistreur: std::sync::Arc::new(Mutex::new(None)),
         journal: crate::journal_session::JournalOnglet::default(),
         coupure: std::sync::Arc::default(),
+        vie: tokio::sync::watch::Sender::default(),
     };
     enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
-    enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+    enregistrer_session(&app.state::<SessionStore>(), 2, cible_de_copie("h")).unwrap();
 
     let cible = sftp_copier_vers(
         app.handle().clone(),
@@ -1774,7 +1797,7 @@ async fn ouvrir_le_sftp_pendant_une_copie_directe_repond_tout_de_suite() {
         });
     }
     enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
-    enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+    enregistrer_session(&app.state::<SessionStore>(), 2, cible_de_copie("h")).unwrap();
     let copie = sftp_copier_vers(
         app.handle().clone(),
         app.state::<SessionStore>(),
@@ -2534,29 +2557,24 @@ async fn une_cle_d_hote_changee_ne_s_oublie_pas_sans_la_boite_native() {
     );
 }
 
-/// Après l'accord, seule la clé de l'hôte de la question part, et elle
-/// seule.
+/// L'accord ne touche que l'hôte de la question, et seulement pour une clé
+/// que ce serveur a présentée : sans elle, rien ne s'oublie.
 #[test]
-fn l_accord_n_oublie_que_la_cle_de_l_hote_de_la_question() {
+fn l_accord_ne_vaut_que_pour_une_cle_presentee() {
     const CLE: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZTt57uQjti9xLGa1ZWBlI1FtsRw8E9NL4ayZQ9dcD0";
     let g = with_ssh_config("");
     let chemin = g.dir.join(".ssh").join("known_hosts");
-    std::fs::write(
-        &chemin,
-        format!("# commentaire\n[10.0.0.1]:2222 {CLE}\n10.0.0.9 {CLE}\n"),
-    )
-    .unwrap();
+    let contenu = format!("# commentaire\n[10.0.0.1]:2222 {CLE}\n10.0.0.9 {CLE}\n");
+    std::fs::write(&chemin, &contenu).unwrap();
     let q = crate::cle_hote::question_depuis_erreur(&format!(
         "{} LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.1:2222.\n\nx",
         avash::ssh::HOST_KEY_CHANGED
     ))
     .unwrap();
-    assert_eq!(crate::cle_hote::oublier_l_ancienne_cle(&q), Ok(1));
-    let reste = std::fs::read_to_string(&chemin).unwrap();
-    assert!(reste.contains("# commentaire"), "{reste}");
-    assert!(reste.contains("10.0.0.9"), "{reste}");
-    assert!(!reste.contains("[10.0.0.1]:2222"), "{reste}");
+    let e = crate::cle_hote::accepter_la_cle_montree(&q).unwrap_err();
+    assert!(e.contains("n'est plus en mémoire"), "{e}");
+    assert_eq!(std::fs::read_to_string(&chemin).unwrap(), contenu);
 }
 
 // ---------- Clés et hôtes enregistrés ----------
@@ -2906,13 +2924,17 @@ async fn le_journal_note_les_commandes_d_un_onglet_ssh_et_pas_d_une_console() {
 
 // ---------- Copie directe : chemin cible et shell de l'hôte cible ----------
 
-/// Une source dont `executer` retient la commande scp et rend `rendu`.
+/// Une source au `ssh` récent dont `executer` retient la commande scp et rend
+/// `rendu`.
 fn source_scp_qui_retient(
     retenue: std::sync::Arc<Mutex<Vec<String>>>,
     rendu: (String, u32),
 ) -> SessionHandle {
     let mut h = poignee_scp_annulable(1);
     h.executer = std::sync::Arc::new(move |commande, _| {
+        if commande == "ssh -V" {
+            return Box::pin(async { Ok(("OpenSSH_9.2p1 Debian-2".to_owned(), 0)) });
+        }
         retenue.lock().unwrap().push(commande);
         let rendu = rendu.clone();
         Box::pin(async move { Ok(rendu) })
@@ -2939,7 +2961,7 @@ async fn une_copie_directe_d_un_nom_non_sur_ne_passe_par_aucun_shell_distant() {
         let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
         let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
         enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
-        enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+        enregistrer_session(&app.state::<SessionStore>(), 2, cible_de_copie("h")).unwrap();
         sftp_copier_vers(
             app.handle().clone(),
             app.state::<SessionStore>(),
@@ -2977,7 +2999,7 @@ async fn un_scp_sans_mode_sftp_est_explique() {
         ),
     );
     enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
-    enregistrer_session(&app.state::<SessionStore>(), 2, poignee(1)).unwrap();
+    enregistrer_session(&app.state::<SessionStore>(), 2, cible_de_copie("h")).unwrap();
     let e = sftp_copier_vers(
         app.handle().clone(),
         app.state::<SessionStore>(),
@@ -3003,7 +3025,6 @@ async fn une_copie_directe_vers_une_cible_ipv6_met_l_adresse_entre_crochets() {
     for (adresse, attendu) in [
         ("2001:db8::7", "'admin'@'[2001:db8::7]':'/tmp/f.txt'"),
         ("[2001:db8::7]", "'admin'@'[2001:db8::7]':'/tmp/f.txt'"),
-        ("::1", "'admin'@'[::1]':'/tmp/f.txt'"),
         (
             "srv.essai.invalid",
             "'admin'@'srv.essai.invalid':'/tmp/f.txt'",
@@ -3013,9 +3034,7 @@ async fn une_copie_directe_vers_une_cible_ipv6_met_l_adresse_entre_crochets() {
         let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
         let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
         enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
-        let mut cible = poignee(1);
-        cible.cible = (adresse.into(), 22, "admin".into());
-        enregistrer_session(&app.state::<SessionStore>(), 2, cible).unwrap();
+        enregistrer_session(&app.state::<SessionStore>(), 2, cible_de_copie(adresse)).unwrap();
         sftp_copier_vers(
             app.handle().clone(),
             app.state::<SessionStore>(),
@@ -3039,9 +3058,7 @@ async fn une_copie_directe_vers_une_cible_ipv6_met_l_adresse_entre_crochets() {
         let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
         let source = source_scp_qui_retient(retenue.clone(), (String::new(), 0));
         enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
-        let mut cible = poignee(1);
-        cible.cible = (adresse.into(), 22, "admin".into());
-        enregistrer_session(&app.state::<SessionStore>(), 2, cible).unwrap();
+        enregistrer_session(&app.state::<SessionStore>(), 2, cible_de_copie(adresse)).unwrap();
         assert!(
             sftp_copier_vers(
                 app.handle().clone(),
@@ -3061,6 +3078,151 @@ async fn une_copie_directe_vers_une_cible_ipv6_met_l_adresse_entre_crochets() {
         );
         assert!(retenue.lock().unwrap().is_empty(), "{adresse} : scp lancé");
     }
+}
+
+/// Une copie directe vers `cible`, depuis une source au `ssh` de `version` qui
+/// rend `rendu` : l'issue, et les commandes scp lancées.
+async fn copier_en_direct(
+    cible: SessionHandle,
+    version: &'static str,
+    rendu: (&'static str, u32),
+) -> (Result<CopieFaite, String>, Vec<String>) {
+    let app = app_de_test();
+    let retenue = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let vues = retenue.clone();
+    let mut source = poignee_scp_annulable(1);
+    source.executer = std::sync::Arc::new(move |commande, _| {
+        if commande == "ssh -V" {
+            return Box::pin(async move { Ok((version.to_owned(), 0)) });
+        }
+        vues.lock().unwrap().push(commande);
+        Box::pin(async move { Ok((rendu.0.to_owned(), rendu.1)) })
+    });
+    enregistrer_session(&app.state::<SessionStore>(), 1, source).unwrap();
+    enregistrer_session(&app.state::<SessionStore>(), 2, cible).unwrap();
+    let issue = sftp_copier_vers(
+        app.handle().clone(),
+        app.state::<SessionStore>(),
+        app.state::<TransfertsStore>(),
+        1,
+        9,
+        "/srv/f.txt".into(),
+        false,
+        2,
+        "/tmp".into(),
+        true,
+    )
+    .await;
+    let lancees = retenue.lock().unwrap().clone();
+    (issue, lancees)
+}
+
+/// L'adresse d'une machine jointe par un rebond, ou d'un port redirigé sur le
+/// poste, désigne autre chose chez la source : `scp` n'y part pas.
+#[tokio::test]
+async fn une_copie_directe_ne_vise_que_la_machine_de_l_onglet() {
+    let mut par_rebond = cible_de_copie("10.0.0.5");
+    par_rebond.machine.par_rebond = true;
+    let mut sans_cle = cible_de_copie("10.0.0.5");
+    sans_cle.securite = None;
+    for (cible, dit) in [
+        (par_rebond, "rebond"),
+        (cible_de_copie("127.0.0.1"), "désigne ce poste"),
+        (cible_de_copie("::1"), "désigne ce poste"),
+        (cible_de_copie("localhost"), "désigne ce poste"),
+        (sans_cle, "clé d'hôte"),
+    ] {
+        let (issue, lancees) = copier_en_direct(cible, "OpenSSH_9.6p1", ("", 0)).await;
+        let e = issue.unwrap_err();
+        assert!(e.contains(dit) && e.contains("copie directe"), "{e}");
+        assert!(lancees.is_empty(), "{lancees:?}");
+    }
+}
+
+#[cfg(unix)]
+fn sortie_du_shell(script: &str) -> String {
+    let o = std::process::Command::new("sh")
+        .args(["-c", script])
+        .output()
+        .unwrap();
+    String::from_utf8(o.stdout).unwrap()
+}
+
+/// `scp` reçoit la clé vérifiée par Avash et n'en admet pas d'autre : ni celles
+/// de la source, ni une connexion qu'elle garde ouverte. Le tout traverse le
+/// shell de la source sans rien y écrire.
+#[tokio::test]
+async fn la_source_exige_la_cle_d_hote_verifiee_par_avash() {
+    let (issue, lancees) =
+        copier_en_direct(cible_de_copie("10.0.0.5"), "OpenSSH_8.5p1", ("", 0)).await;
+    issue.unwrap();
+    let commande = &lancees[0];
+    assert!(!commande.contains("accept-new"), "{commande}");
+    for option in [
+        "StrictHostKeyChecking=yes",
+        "UserKnownHostsFile=/dev/null",
+        "GlobalKnownHostsFile=/dev/null",
+        "ControlPath=none",
+    ] {
+        assert!(commande.contains(option), "{option} : {commande}");
+    }
+    #[cfg(unix)]
+    {
+        // Ce que `scp` reçoit du shell, puis ce que `ssh` lira de la commande.
+        let recus = sortie_du_shell(&format!("scp() {{ printf '%s\\n' \"$@\"; }}; {commande}"));
+        let cle = recus
+            .lines()
+            .find_map(|l| l.strip_prefix("KnownHostsCommand="))
+            .expect("la clé doit partir en un seul argument");
+        assert_eq!(sortie_du_shell(cle).trim_end(), format!("* {CLE_DE_CIBLE}"));
+    }
+}
+
+/// Un `ssh` qui ignorerait ou refuserait cette clé ne sert pas : la copie
+/// directe se refuse avant `scp`, et renvoie vers la copie par le poste.
+#[tokio::test]
+async fn un_ssh_trop_ancien_chez_la_source_fait_refuser_la_copie_directe() {
+    for version in [
+        "OpenSSH_8.4p1 Debian-5",
+        "OpenSSH_8.0p1, OpenSSL 1.1.1k",
+        "OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2",
+        "Dropbear v2022.83",
+        "sh: ssh: not found",
+    ] {
+        let (issue, lancees) = copier_en_direct(cible_de_copie("10.0.0.5"), version, ("", 0)).await;
+        let e = issue.unwrap_err();
+        assert!(e.contains("OpenSSH 8.5") && e.contains("décochez"), "{e}");
+        assert!(lancees.is_empty(), "{version} : {lancees:?}");
+    }
+    let (issue, _) = copier_en_direct(
+        cible_de_copie("10.0.0.5"),
+        "OpenSSH_10.0p2",
+        (
+            "Host key verification failed.\r\nscp: Connection closed",
+            255,
+        ),
+    )
+    .await;
+    let e = issue.unwrap_err();
+    assert!(e.contains("rien n'a été copié"), "{e}");
+}
+
+/// Deux machines de même adresse privée derrière deux bastions : ni l'accord de
+/// prêt de l'agent, ni une reprise SFTP ne passent de l'une à l'autre. Une
+/// reprise de la 0.25.2, qui les confondait, ne se reprend que sans doute.
+#[test]
+fn deux_machines_de_meme_adresse_ont_chacune_leur_origine() {
+    let conf = "Host a\n  HostName 10.0.0.5\n  User x\n  ProxyJump bastion-a\n\
+                Host b\n  HostName 10.0.0.5\n  User x\n  ProxyJump bastion-b\n\
+                Host c\n  HostName 10.0.0.5\n  User y\n";
+    let _g = with_ssh_config(conf);
+    let machine = |alias| Target::from_alias(alias).unwrap().machine();
+    let (a, b, c) = (machine("a"), machine("b"), machine("c"));
+    assert_ne!(a.nom(), b.nom());
+    assert_ne!(a.origine(), b.origine());
+    assert!(a.par_rebond && !c.par_rebond);
+    assert_eq!((a.ancienne_origine(), b.ancienne_origine()), (None, None));
+    assert_eq!(c.ancienne_origine(), Some("y@10.0.0.5:22"));
 }
 
 /// Deux machines de même adresse privée, chacune derrière son bastion : un

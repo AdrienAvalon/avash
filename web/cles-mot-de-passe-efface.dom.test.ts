@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Un mot de passe ne reste pas dans un champ caché une fois la fenêtre
-// fermée : déploiement de clé (refusé puis Échap) et fiche d'un bureau.
+// fermée : déploiement de clé (refusé puis Échap) et fiche d'un bureau. Et ce
+// que dit un déploiement refusé.
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import indexHtml from "./index.html?raw";
 
@@ -53,6 +54,31 @@ beforeEach(() => {
 });
 
 const champ = (id: string) => document.getElementById(id) as HTMLInputElement;
+
+describe("un déploiement de clé refusé", () => {
+  const refuser = async (message: string): Promise<string> => {
+    const cles = await import("./cles");
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- forme réelle d'un refus de commande Tauri
+    invoke.mockImplementation((cmd: string) => (cmd === "key_deploy" ? Promise.reject(message) : Promise.resolve([])));
+    await cles.keysOpen();
+    await cles.deploySubmit(new Event("submit"));
+    return document.getElementById("k-error")!.textContent;
+  };
+
+  it("dit le mot de passe refusé, sans le marqueur du cœur", async () => {
+    const { t } = await import("./i18n");
+    const dit = await refuser("[AVASH_PASSWORD_REFUSED] Authentification échouée pour root.");
+    expect(dit).toBe(t("cles-mdp-refuse"));
+  });
+
+  it("dit la clé d'hôte changée, et où l'accepter", async () => {
+    const { t } = await import("./i18n");
+    const dit = await refuser("[AVASH_HOST_KEY_CHANGED] LA CLÉ D'HÔTE A CHANGÉ pour 10.0.0.7:22.");
+    expect(dit).not.toContain("[AVASH_");
+    expect(dit).toContain("10.0.0.7:22");
+    expect(dit).toContain(t("cles-cle-hote-changee"));
+  });
+});
 
 describe("mots de passe effacés à la fermeture", () => {
   it("un déploiement de clé refusé puis la fenêtre fermée ne laisse pas le mot de passe", async () => {

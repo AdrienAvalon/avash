@@ -972,6 +972,14 @@ function warnIfDeaf(term: Terminal) {
   );
 }
 
+/** L'onglet s'est fermé juste avant que le cœur n'inscrive la connexion : il n'en
+ *  a rien su, et elle resterait ouverte sans onglet. Elle se ferme ici. */
+function sansOnglet(id: number): boolean {
+  if (state.sessions.has(id)) return false;
+  invoke("pty_close", { id }).catch(() => {});
+  return true;
+}
+
 /** Ouvre un port série du poste dans un onglet de terminal. */
 export async function openSerie(cible: { chemin: string; vitesse: number }) {
   await ensureFontLoaded();
@@ -987,6 +995,7 @@ export async function openSerie(cible: { chemin: string; vitesse: number }) {
     term.write(`\x1b[90m${nettoyerPourTerminal(tTexte("connexion-a", { cible: `${cible.chemin} @ ${cible.vitesse}` }))}\x1b[0m\r\n`);
     try {
       const label = await invoke<string>("serie_open", { id, chemin: cible.chemin, vitesse: cible.vitesse });
+      if (sansOnglet(id)) return;
       session.alias = label;
       session.tab.querySelector(".label")!.textContent = libelleSur(label);
       setSessionState(id, "live");
@@ -1102,6 +1111,7 @@ async function connectByAlias(s: Session, h: Host) {
     try {
       s.tailleCoeur = { cols: term.cols, rows: term.rows };
       await invoke("pty_open", { id, alias: h.alias, password, ...s.tailleCoeur });
+      if (sansOnglet(id)) return;
       setSessionState(id, "live");
       // On ne mémorise qu'après une connexion RÉUSSIE : enregistrer un mot
       // de passe refusé le ferait redemander à chaque fois sans jamais
@@ -1276,6 +1286,7 @@ async function connectManual(s: Session, cible: ManualTarget) {
     cols: term.cols,
     rows: term.rows,
   });
+  if (sansOnglet(id)) throw new Error("[AVASH_ANNULE]");
   // Le cœur renvoie toujours « utilisateur@adresse ». L'onglet, lui, a déjà été
   // nommé par `newSessionShell`, avec l'alias sous lequel l'hôte vient d'être
   // enregistré le cas échéant : ne pas l'écraser.

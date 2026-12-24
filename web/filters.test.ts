@@ -416,7 +416,15 @@ describe("rangOnglet", () => {
 
 describe("commandeCd", () => {
   it("sort la barre inverse des guillemets, que fish y interprète", () => {
-    expect(commandeCd("/srv/x\\'; id; #", false)).toBe("cd '/srv/x'\\\\''\\''; id; #'\r");
+    expect(commandeCd("/srv/x\\y", false)).toBe("cd '/srv/x'\\\\'y'\r");
+  });
+  // `pwsh` et `nu` tournent aussi sous Linux : `'\\''` n'y cite rien, et l'apostrophe
+  // typographique y ferme une chaîne.
+  it("cite entre guillemets doubles un nom à apostrophe, et refuse ce qui s'y interpréterait", () => {
+    expect(commandeCd("/srv/a'; id; '", false)).toBe("cd \"/srv/a'; id; '\"\r");
+    expect(commandeCd("/srv/L\u2019\u00e9t\u00e9", false)).toBe("cd \"/srv/L\u2019\u00e9t\u00e9\"\r");
+    for (const c of ['"', "$(id)", "`id`", "\\", "!!", "\u201d; id"]) expect(commandeCd(`/srv/a'${c}`, false), c).toBeNull();
+    expect(commandeCd("/srv/$HOME", false)).toBe("cd '/srv/$HOME'\r");
   });
   it("refuse un chemin Windows piégé même quand le système est inconnu", () => {
     expect(commandeCd("/C:/Partage/x&calc&", false)).toBeNull();
@@ -425,7 +433,7 @@ describe("commandeCd", () => {
   });
   it("cite le chemin et valide la ligne", () => {
     expect(commandeCd("/srv/mon dossier", false)).toBe("cd '/srv/mon dossier'\r");
-    expect(commandeCd("/srv/l'ami", false)).toBe("cd '/srv/l'\\''ami'\r");
+    expect(commandeCd("/srv/l'ami", false)).toBe("cd \"/srv/l'ami\"\r");
     expect(commandeCd("/srv/données/été", false)).toBe("cd '/srv/données/été'\r");
   });
 

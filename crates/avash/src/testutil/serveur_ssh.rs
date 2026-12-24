@@ -118,6 +118,20 @@ pub struct TestSshServer {
     pub sftp: ObservationSftp,
     /// Notifié, tue les sous-systèmes SFTP ouverts sans toucher à la session.
     pub sftp_a_tuer: Arc<tokio::sync::Notify>,
+    /// Connexions terminées.
+    pub deconnexions: Arc<std::sync::atomic::AtomicUsize>,
+    /// Ouvertures de canal laissées sans réponse (compte « un-seul-canal »).
+    pub canaux_ignores: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Compte la fin d'une connexion quand son gestionnaire tombe.
+#[derive(Default)]
+struct FinDeConnexion(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for FinDeConnexion {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl russh::server::Server for TestSshServer {
@@ -135,6 +149,8 @@ impl russh::server::Server for TestSshServer {
             depots_de_cle: self.depots_de_cle.clone(),
             sftp: self.sftp.clone(),
             sftp_a_tuer: self.sftp_a_tuer.clone(),
+            fin: FinDeConnexion(self.deconnexions.clone()),
+            canaux_ignores: self.canaux_ignores.clone(),
             ..Default::default()
         }
     }
@@ -166,6 +182,10 @@ pub struct TestSshSession {
     sftp_a_tuer: Arc<tokio::sync::Notify>,
     /// Discipline de ligne des PTY du compte [`COMPTE_TERMINAL`], par canal.
     terminaux: HashMap<ChannelId, LigneDeTerminal>,
+    #[allow(dead_code)] // sert par sa chute
+    fin: FinDeConnexion,
+    canaux_ouverts: usize,
+    canaux_ignores: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Compte dont les PTY se comportent comme un vrai terminal au lieu de
@@ -374,6 +394,14 @@ impl russh::server::Handler for TestSshSession {
         reply: russh::server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.canaux_ouverts += 1;
+        if self.user.as_deref() == Some("un-seul-canal") && self.canaux_ouverts > 1 {
+            // Lâchée, elle répondrait un refus.
+            std::mem::forget(reply);
+            self.canaux_ignores
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Ok(());
+        }
         reply.accept().await;
         self.channels.lock().await.insert(channel.id(), channel);
         Ok(())
@@ -1343,6 +1371,9 @@ impl russh_sftp::server::Handler for TestSftpSession {
                     return Err(StatusCode::PermissionDenied);
                 }
                 let existe = fs_lire(&filename).is_some();
+                if filename.contains("/scelle/") && !existe && pflags.contains(OpenFlags::CREATE) {
+                    return Err(StatusCode::NoSuchFile);
+                }
                 // Comme `open(2)` : un fichier sans droit d'écriture ne se rouvre
                 // pas en écriture, même par son propriétaire.
                 if existe
@@ -1586,6 +1617,10 @@ impl russh_sftp::server::Handler for TestSftpSession {
                 if fs_est_dossier(&path) {
                     return Err(StatusCode::Failure);
                 }
+                // Un dossier parent où l'on n'a pas le droit d'écrire.
+                if path.contains("/scelle/") {
+                    return Err(StatusCode::PermissionDenied);
+                }
                 fs_dossiers().as_mut().unwrap().insert(path);
                 return Ok(ok_status(id));
             }
@@ -1663,7 +1698,9 @@ impl russh_sftp::server::Handler for TestSftpSession {
                 // partiel, celle du renommage direct, qu'il faut aussi éprouver.
                 if newpath.contains("/posix/") {
                     g.as_mut().unwrap().remove(&newpath);
-                } else if g.as_ref().unwrap().contains_key(&newpath) {
+                } else if g.as_ref().unwrap().contains_key(&newpath)
+                    || fs_liens().as_ref().unwrap().contains_key(&newpath)
+                {
                     return Err(StatusCode::Failure);
                 }
                 return match g.as_mut().unwrap().remove(&oldpath) {
@@ -1817,6 +1854,29 @@ impl russh_sftp::server::Handler for TestSftpSession {
         }
     }
 
+    /// Un lien se décrit lui-même ; pour le reste, `stat`.
+    fn lstat(
+        &mut self,
+        id: u32,
+        path: String,
+    ) -> impl Future<Output = Result<russh_sftp::protocol::Attrs, Self::Error>> + Send {
+        let lien = fs_liens().as_ref().unwrap().get(&path).copied();
+        let suivi = lien.is_none().then(|| self.stat(id, path));
+        async move {
+            match suivi {
+                Some(attributs) => attributs.await,
+                None => Ok(russh_sftp::protocol::Attrs {
+                    id,
+                    attrs: FileAttributes {
+                        size: lien,
+                        permissions: Some(0o120_777),
+                        ..Default::default()
+                    },
+                }),
+            }
+        }
+    }
+
     fn stat(
         &mut self,
         id: u32,
@@ -1944,6 +2004,8 @@ pub struct ServeurDeTest {
     pub sous_systemes_sftp: Arc<std::sync::atomic::AtomicUsize>,
     pub sftp: ObservationSftp,
     pub sftp_a_tuer: Arc<tokio::sync::Notify>,
+    pub deconnexions: Arc<std::sync::atomic::AtomicUsize>,
+    pub canaux_ignores: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Démarre un serveur de test sur un port libre de 127.0.0.1.
@@ -1989,6 +2051,8 @@ pub async fn lancer_serveur_regle(
         sous_systemes_sftp: server.sous_systemes_sftp.clone(),
         sftp: server.sftp.clone(),
         sftp_a_tuer: server.sftp_a_tuer.clone(),
+        deconnexions: server.deconnexions.clone(),
+        canaux_ignores: server.canaux_ignores.clone(),
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;

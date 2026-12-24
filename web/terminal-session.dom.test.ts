@@ -403,6 +403,22 @@ describe("connexion", () => {
     expect(s.closed).toBe(false);
   });
 
+  it("une_connexion_aboutie_apres_la_fermeture_de_l_onglet_se_referme", async () => {
+    // La fermeture a pu arriver au cœur avant l'ouverture : il n'en a rien su.
+    let aboutir: (v: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "pty_open"
+      ? new Promise((ok) => { aboutir = ok; })
+      : Promise.resolve(reponsesParDefaut(cmd)));
+    const ouverture = main.openSession(hote("srv-1"));
+    await pause(20);
+    const { s } = derniere();
+    main.closeSession(s.id);
+    invoke.mockClear();
+    aboutir("srv-1");
+    await ouverture;
+    expect(appels("pty_close")).toEqual([["pty_close", { id: s.id }]]);
+  });
+
   it("refuser_une_cle_d_hote_changee_ferme_l_onglet_sans_nouvel_essai", async () => {
     invoke.mockImplementation((cmd: string) => {
       if (cmd === "pty_open") return Promise.reject(new Error("[AVASH_HOST_KEY_CHANGED] la clé a changé"));

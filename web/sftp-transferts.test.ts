@@ -3,15 +3,16 @@
 // se classe, ce que la ligne affiche.
 import { describe, it, expect } from "vitest";
 import {
-  aLancer, appliquerProgression, boutonAnnulerVisible, conclure, detailTransfert, effacableAuClic, incomplet,
-  cleElements, messageCopie, nouveauTransfert, pourcentage, PARALLELE, PARALLELE_TOTAL, type Transfert,
+  aLancer, appliquerProgression, boutonAnnulerVisible, conclure, detailTransfert, effacableAuClic,
+  cleElements, messageCopie, nouveauTransfert, pourcentage, PARALLELE, PARALLELE_TOTAL, type Issue, type Transfert,
 } from "./sftp-transferts";
 import { humanSize } from "./filters";
 import { langue, t, tTexte } from "./i18n";
-import { messageCoeur } from "./messages-coeur";
+
+const fait = (message: string): Issue => ({ message, incomplet: false });
 
 function transfert(id: number, champs: Partial<Transfert> = {}): Transfert {
-  return { ...nouveauTransfert(id, "download", `f${id}`, null, () => Promise.resolve("ok")), ...champs };
+  return { ...nouveauTransfert(id, "download", `f${id}`, null, () => Promise.resolve(fait("ok"))), ...champs };
 }
 
 /** Démarre ce que la file permet, comme `planifier` dans sftp.ts. */
@@ -34,7 +35,7 @@ describe("file des transferts : qui part", () => {
   it("une fin libère une place pour le premier en attente, dans l'ordre de la file", () => {
     const file = [1, 2, 3, 4, 5].map((i) => transfert(i));
     planifier(file);
-    conclure(file[1], { ok: true, message: "fait" });
+    conclure(file[1], { ok: true, fait: fait("fait") });
     expect(planifier(file).map((x) => x.id)).toEqual([4]);
   });
 
@@ -59,9 +60,9 @@ describe("file des transferts : qui part", () => {
     expect(planifier(file).map((x) => x.id)).toEqual([1, 2, 3, 5]);
     expect(file[3].etat).toBe("attente");
     // L'onglet A reste plein : seul un de ses transferts finis lui rend une place.
-    conclure(file[4], { ok: true, message: "fait" });
+    conclure(file[4], { ok: true, fait: fait("fait") });
     expect(planifier(file)).toEqual([]);
-    conclure(file[0], { ok: true, message: "fait" });
+    conclure(file[0], { ok: true, fait: fait("fait") });
     expect(planifier(file).map((x) => x.id)).toEqual([4]);
   });
 
@@ -80,7 +81,7 @@ describe("file des transferts : qui part", () => {
 describe("file des transferts : issue d'un transfert", () => {
   it("un succès remplit la barre même sans événement de progression", () => {
     const x = transfert(1, { etat: "en-cours", fait: 40, total: 100 });
-    conclure(x, { ok: true, message: "3 fichiers reçus" });
+    conclure(x, { ok: true, fait: fait("3 fichiers reçus") });
     expect(x.etat).toBe("fini");
     expect(x.fait).toBe(100);
     expect(x.message).toBe("3 fichiers reçus");
@@ -89,15 +90,19 @@ describe("file des transferts : issue d'un transfert", () => {
 
   it("un succès sans total connu garde ce qui a été compté", () => {
     const x = transfert(1, { etat: "en-cours", fait: 12, total: 0 });
-    conclure(x, { ok: true, message: "" });
+    conclure(x, { ok: true, fait: fait("") });
     expect(x.fait).toBe(12);
   });
 
   it("« Transfert annulé » du cœur classe la ligne en annulée, pas en erreur", () => {
     const x = transfert(1, { etat: "en-cours" });
-    conclure(x, { ok: false, erreur: "Error: Transfert annulé (reprise possible)" });
+    conclure(x, { ok: false, erreur: "Transfert annulé." });
     expect(x.etat).toBe("annule");
     expect(detailTransfert(x)).toBe(t("sftp-transfert-annule"));
+    // Un nom de fichier qui le dit n'annule rien.
+    const y = transfert(2, { etat: "en-cours" });
+    conclure(y, { ok: false, erreur: "Transfert annulé..txt: Lecture distante: Failure" });
+    expect(y.etat).toBe("erreur");
   });
 
   it("toute autre erreur reste une erreur et la ligne montre son motif", () => {
@@ -105,6 +110,12 @@ describe("file des transferts : issue d'un transfert", () => {
     conclure(x, { ok: false, erreur: "Permission refusée" });
     expect(x.etat).toBe("erreur");
     expect(detailTransfert(x)).toBe("Permission refusée");
+  });
+
+  it("un nom hostile dans une erreur s'affiche neutralisé, ses lignes gardées", () => {
+    const x = transfert(1, { etat: "en-cours" });
+    conclure(x, { ok: false, erreur: "facture\u202efdp.exe\u0007: refus\nseconde ligne" });
+    expect(x.message).toBe("facturefdp.exe\\x07: refus\nseconde ligne");
   });
 });
 
@@ -176,13 +187,14 @@ describe("file des transferts : ce que la ligne affiche", () => {
 
 describe("copie d'hôte à hôte : message de fin", () => {
   it("une copie sans écart dit seulement où elle est allée", () => {
-    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [], refuses: [] }, false, "srv")).toBe(tTexte("sftp-copie-faite", { cible: "srv" }));
-    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [], refuses: [] }, true, "srv")).toBe(tTexte("sftp-copie-directe-faite"));
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [], refuses: [] }, false, "srv")).toEqual({ message: tTexte("sftp-copie-faite", { cible: "srv" }), incomplet: false });
+    expect(messageCopie({ cible: "/tmp/a", ecartes: [], liens: [], refuses: [] }, true, "srv")).toEqual({ message: tTexte("sftp-copie-directe-faite"), incomplet: false });
   });
 
   it("une copie de dossier qui a écarté des entrées les compte et nomme les cinq premières", () => {
     const ecartes = ["a\\b", "c\\d", "e.avash-part", "f\\g", "h\\i", "j\\k", "l\\m"];
-    const m = messageCopie({ cible: "/tmp/d", ecartes, liens: ["courant"], refuses: [] }, false, "srv");
+    const { message: m, incomplet } = messageCopie({ cible: "/tmp/d", ecartes, liens: ["courant"], refuses: [] }, false, "srv");
+    expect(incomplet).toBe(true);
     expect(m).toContain(tTexte("sftp-copie-lien", { n: 1, noms: "courant" }));
     expect(m.startsWith(tTexte("sftp-copie-faite", { cible: "srv" }))).toBe(true);
     expect(m).toContain(tTexte("sftp-copie-ecartes", { n: 7, noms: "a\\b, c\\d, e.avash-part, f\\g, h\\i, …" }));
@@ -194,17 +206,5 @@ describe("nombre d'éléments d'un dossier : accord", () => {
   it("le français met 0 et 1 au singulier, l'anglais seulement 1", () => {
     expect([0, 1, 2, 12].map((n) => cleElements(n, "fr"))).toEqual(["sftp-element", "sftp-element", "sftp-elements", "sftp-elements"]);
     expect([0, 1, 2].map((n) => cleElements(n, "en"))).toEqual(["sftp-elements", "sftp-element", "sftp-elements"]);
-  });
-});
-
-describe("un dossier arrivé avec des éléments en moins", () => {
-  it("le dit sur sa ligne, au lieu de « terminé »", () => {
-    const x = nouveauTransfert(1, "download", "conf", null, () => Promise.resolve(""));
-    conclure(x, { ok: true, message: "/home/a/conf (12 octets)" });
-    expect(incomplet(x)).toBe(false);
-    const bilan = "/home/a/conf (12 octets) ; 3 lien(s) ou fichier(s) spécial(aux) non copié(s) : a";
-    conclure(x, { ok: true, message: bilan });
-    expect(incomplet(x)).toBe(true);
-    expect(detailTransfert(x)).toContain(messageCoeur(bilan));
   });
 });

@@ -1,14 +1,13 @@
-//! Clé d'hôte SSH changée : la question, ses textes et l'oubli de l'ancienne
-//! clé, côté natif.
+//! Clé d'hôte SSH changée : la question, ses textes et le remplacement de
+//! l'ancienne clé, côté natif.
 //!
-//! Oublier la clé mémorisée d'un hôte rend le contact suivant silencieux : la
-//! clé que présente le serveur est alors apprise comme au premier contact. Une
-//! commande de la page qui l'effacerait sur simple appel lèverait la
-//! vérification pour qui tient à la fois la page et le réseau. Comme pour la
+//! Une commande de la page qui remplacerait la clé d'un hôte sur simple appel
+//! lèverait la vérification pour qui tient à la fois la page et le réseau. Comme pour la
 //! sécurité RDP standard (`rdp_standard`), la question naît de l'échec d'une
 //! ouverture sur le marqueur du cœur, jamais d'un argument de la page ; la
-//! réponse vient d'une boîte native ; l'oubli ne porte que sur l'hôte et le
-//! port de la question, une fois.
+//! réponse vient d'une boîte native ; le remplacement ne porte que sur l'hôte et
+//! le port de la question, une fois, et ne met à la place de l'ancienne clé que
+//! celle dont la boîte a montré l'empreinte.
 
 use avash::Verrou as _;
 use std::collections::HashMap;
@@ -123,8 +122,8 @@ impl QuestionsCleHote {
     }
 }
 
-/// La boîte : ce que l'oubli fait, dit sans détour, et l'empreinte présentée.
-/// Seul le bouton du milieu oublie ; Entrée et Échap gardent l'ancienne clé.
+/// La boîte : ce que l'accord fait, dit sans détour, et l'empreinte présentée.
+/// Seul le bouton du milieu accepte ; Entrée et Échap gardent l'ancienne clé.
 pub(crate) fn boite_question(q: &Question, anglais: bool) -> Boite {
     let cible = rdp_standard::sur_une_ligne(&format!("{}:{}", q.hote, q.port), 270);
     let empreinte = q.empreinte.as_deref();
@@ -137,15 +136,15 @@ pub(crate) fn boite_question(q: &Question, anglais: bool) -> Boite {
             format!(
                 "The SSH host key of {cible} has changed{ligne}.\n\n\
                  Either the server was reinstalled, or someone is intercepting the \
-                 connection. Forgetting the old key makes the next connection accept \
-                 whatever key the server presents, as on a first contact.\n\n\
+                 connection. Accepting puts the key below in place of the old one: if \
+                 the server then presents yet another key, the connection is refused.\n\n\
                  New fingerprint presented:\n{}\n\n\
                  Only continue if the server's administrator confirmed this change, \
                  fingerprint included.",
                 empreinte.unwrap_or("(not read)")
             ),
             "Keep the old key",
-            "Forget the old key",
+            "Accept the new key",
             "Cancel",
         )
     } else {
@@ -157,30 +156,30 @@ pub(crate) fn boite_question(q: &Question, anglais: bool) -> Boite {
             format!(
                 "La clé d'hôte SSH de {cible} a changé{ligne}.\n\n\
                  Soit le serveur a été réinstallé, soit quelqu'un intercepte la \
-                 connexion. Oublier l'ancienne clé fait accepter, à la connexion \
-                 suivante, la clé que présentera le serveur, comme au premier \
-                 contact.\n\n\
+                 connexion. Accepter met la clé ci-dessous à la place de l'ancienne : si \
+                 le serveur en présente encore une autre, la connexion sera refusée.\n\n\
                  Nouvelle empreinte présentée :\n{}\n\n\
                  Ne continuez que si l'administrateur du serveur vous a confirmé ce \
                  changement, empreinte comprise.",
                 empreinte.unwrap_or("(non lue)")
             ),
             "Garder l'ancienne clé",
-            "Oublier l'ancienne clé",
+            "Accepter la nouvelle clé",
             "Annuler",
         )
     }
 }
 
-/// Oublie l'ancienne clé de l'hôte de la question, après l'accord.
-pub(crate) fn oublier_l_ancienne_cle(q: &Question) -> Result<usize, String> {
-    avash::ssh::forget_host_key(&q.hote, q.port).map_err(|e| format!("{e:#}"))
+/// Met la clé que la boîte a montrée à la place de l'ancienne, après l'accord.
+pub(crate) fn accepter_la_cle_montree(q: &Question) -> Result<usize, String> {
+    let empreinte = q.empreinte.as_deref().unwrap_or_default();
+    avash::ssh::accepter_cle_presentee(&q.hote, q.port, empreinte).map_err(|e| format!("{e:#}"))
 }
 
 /// Pose, dans une boîte NATIVE, la question de la clé d'hôte changée pour
 /// l'onglet `id`, dont l'ouverture vient d'échouer sur le marqueur du cœur.
-/// Rend `true` si l'utilisateur a choisi d'oublier l'ancienne clé, et qu'elle
-/// l'est : la page peut alors rappeler l'ouverture.
+/// Rend `true` si l'utilisateur a accepté la nouvelle clé, et qu'elle a pris la
+/// place de l'ancienne : la page peut alors rappeler l'ouverture.
 ///
 /// La page peut demander la boîte, pas y répondre : ni l'hôte, ni le texte,
 /// ni la réponse ne viennent d'elle. Une boîte de consentement à la fois pour
@@ -211,7 +210,7 @@ pub async fn ssh_accord_cle_changee<R: tauri::Runtime>(
         return Ok(false);
     }
     drop(garde);
-    crate::commands::bloquant(move || oublier_l_ancienne_cle(&q)).await?;
+    crate::commands::bloquant(move || accepter_la_cle_montree(&q)).await?;
     Ok(true)
 }
 
@@ -281,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn la_boite_dit_ce_que_l_oubli_fait_et_refuse_par_defaut() {
+    fn la_boite_dit_ce_que_l_accord_fait_et_refuse_par_defaut() {
         use tauri_plugin_dialog::MessageDialogResult as R;
         let q = question_depuis_erreur(&message("10.0.0.7:22")).unwrap();
         for anglais in [false, true] {
@@ -290,7 +289,11 @@ mod tests {
             assert!(texte.contains("10.0.0.7:22"), "{texte}");
             assert!(texte.contains("SHA256:q5lI0pX0"), "{texte}");
             assert!(
-                texte.contains(if anglais { "first contact" } else { "premier" }),
+                texte.contains(if anglais {
+                    "is refused"
+                } else {
+                    "sera refusée"
+                }),
                 "{texte}"
             );
             assert_eq!(

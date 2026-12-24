@@ -182,11 +182,14 @@ announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
   the way `ssh` reads it: hashed lines, patterns (`*.example.com`), any case,
   `@revoked` and `@cert-authority` markers, and the shared
   `/etc/ssh/ssh_known_hosts` file. A host behind a `ProxyCommand` is refused
-  rather than reached directly. Forgetting the old key is decided in a system
-  dialog that shows the fingerprint presented; the next connection then
-  learns it as a first contact. The other decisions that expose a secret
+  rather than reached directly. Accepting the new key is decided in a system
+  dialog that shows its fingerprint; any other key presented afterwards is
+  refused. The other decisions that expose a secret
   (reusing a saved password when an entry's address changes, lending the SSH
-  agent for a direct copy) are also made in a system dialog. Same rule for
+  agent for a direct copy) are also made in a system dialog. A direct copy only
+  targets the machine of the tab you chose, recognized by its host key: it needs
+  OpenSSH 8.5 or later on the source host, and is refused towards a host reached
+  through a jump host; the copy through this computer always works. Same rule for
   the RDP server,
   **before** CredSSP sends any credential. NLA is required: falling back to
   plain TLS is only offered after NLA fails and only happens with your

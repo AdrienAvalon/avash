@@ -16,9 +16,57 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   est épinglée, ou sous `StrictHostKeyChecking yes`.
 - La mise à jour intégrée ne prend plus une préversion signée pour la version
   finale du même numéro.
+- **La copie directe entre deux hôtes n'écrit que sur la machine de l'onglet
+  choisi.** L'hôte source pouvait joindre une autre machine à la même adresse.
+  Avash lui donne maintenant la clé d'hôte vérifiée, et il n'en accepte pas
+  d'autre ; il lui faut OpenSSH 8.5 ou suivant. Vers un hôte joint par un rebond ou
+  par une adresse locale, elle se refuse et propose la copie par le poste.
+- **Accepter la nouvelle clé d'un serveur n'accepte que celle dont vous avez vu
+  l'empreinte.** Après l'oubli de l'ancienne, n'importe quelle clé était apprise.
+  Sous `StrictHostKeyChecking yes`, elle se remplace à la main.
+- L'accord de prêt de l'agent SSH vaut pour une machine, rebonds et `HostKeyAlias`
+  compris : deux serveurs de même adresse privée se demandent chacun le leur.
+- Un téléchargement en cours ou interrompu n'est lisible que de votre compte, comme
+  le fichier fini quand l'original est privé.
+- Un envoi ne crée plus la cible d'un lien symbolique posé sous le nom du fichier :
+  il se refuse.
+- « Aller ici dans le terminal » cite les noms à apostrophe d'une façon que
+  PowerShell et Nushell sous Linux lisent aussi, et refuse les autres.
+- Journal des commandes : les mots de passe de `wmic`, `cmdkey`, `mongo`, `zip`,
+  `7z`, `ssh-keygen -N`, `az login`, `twine`, `psexec`, `ipmitool`, `mysqladmin`,
+  `enable secret`, `curl -b` et `--authkey` se masquent.
 
 ### Corrigé
 
+- **Fermer un onglet pendant que le trousseau demande son mot de passe annule la
+  connexion**, au lieu de la laisser ouverte sans onglet. De même pour un tunnel
+  arrêté ou supprimé à ce moment, ou relancé pendant qu'il tourne.
+- **Un serveur qui n'ouvre pas le terminal, le panneau des fichiers ou un tunnel
+  distant ne fait plus attendre sans fin** : l'échec se dit au bout d'une minute, et
+  fermer l'onglet déconnecte tout de suite.
+- Un serveur sans SFTP se dit aussitôt, et non au bout de 30 s comme une session
+  tombée.
+- **Un dossier de petits fichiers dont le téléchargement a été coupé net se
+  reprend**, au lieu d'échouer à chaque relance.
+- Télécharger le même dossier de deux serveurs de même adresse, derrière deux
+  bastions, ne mêle plus leurs fichiers.
+- Copier un dossier d'un hôte à l'autre continue quand la cible refuse un
+  sous-dossier, et le dit.
+- Tunnel distant : une destination qui ne répond pas ne fige plus les autres
+  connexions du tunnel.
+- Une clé d'hôte épinglée par le fichier commun du poste ne propose plus un
+  remplacement sans effet : le message nomme ce fichier.
+- Un commentaire en Latin-1 dans `~/.ssh/known_hosts` n'empêche plus toutes les
+  connexions.
+- Un nom de fichier distant ne change plus l'état affiché de son transfert, et le
+  bilan d'un transfert se lit entièrement en anglais dans l'interface anglaise.
+- Envoyer un dossier là où Avash ne peut pas lire ce qui existe déjà demande avant
+  de fusionner.
+- Installer une clé avec un mauvais mot de passe le dit clairement.
+- Windows : un réglage s'enregistre même si l'antivirus ou une synchronisation tient
+  le fichier un instant.
+- macOS : deux Mac du même compte ne partagent plus le fichier provisoire d'un
+  même envoi.
 - **Modifier un hôte dont le bloc contient un `Include` n'efface plus les lignes
   écrites après lui** (compte, port, clé, dossier). La fiche montre le bloc tel
   qu'il est écrit, et l'`Include` garde sa place : ce qu'un enregistrement ne

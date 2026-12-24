@@ -60,7 +60,10 @@ describe("Accessibilité des boîtes de dialogue", () => {
     const etat = await browser.execute(() => {
       const a = document.activeElement;
       const pastille = a && a.closest(".auth-switch .radio");
-      if (!pastille) return { type: a && a.type, trouve: false };
+      if (!pastille) {
+        const boite = document.getElementById("manual-modal").classList.contains("open");
+        return { type: a && a.type, trouve: false, ou: a && `${a.tagName}#${a.id}.${a.className}`, boite, fenetre: document.hasFocus() };
+      }
       return { type: a.type, trouve: true, contour: getComputedStyle(pastille).outlineStyle };
     });
     expect(etat).toEqual({ type: "radio", trouve: true, contour: "solid" });

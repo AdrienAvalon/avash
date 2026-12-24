@@ -197,3 +197,56 @@ fn un_temporaire_impossible_a_creer_remonte_sa_cause_au_premier_essai() {
     assert!(!e.contains("64 essais"), "{e}");
     assert!(!cible.exists());
 }
+
+/// Un échec passager se retente, un autre se rend tout de suite, et l'insistance
+/// finit.
+#[test]
+fn on_insiste_sur_un_fichier_tenu_et_sur_rien_d_autre() {
+    let tenu = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let passager = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let mut essais = 0;
+    let issue = super::insister(passager, || {
+        essais += 1;
+        if essais < 3 {
+            Err(tenu())
+        } else {
+            Ok(essais)
+        }
+    });
+    assert_eq!(issue.unwrap(), 3);
+    let mut essais = 0;
+    let issue = super::insister(passager, || {
+        essais += 1;
+        Err::<(), _>(std::io::Error::from(std::io::ErrorKind::StorageFull))
+    });
+    assert!(issue.is_err() && essais == 1);
+    let mut essais = 0;
+    let issue = super::insister(passager, || {
+        essais += 1;
+        Err::<(), _>(tenu())
+    });
+    assert!(issue.is_err() && essais == 7);
+}
+
+/// Un antivirus tient le fichier sans le partager : l'écriture attend qu'il le
+/// lâche.
+#[cfg(windows)]
+#[test]
+fn un_fichier_tenu_un_instant_s_ecrit_quand_meme() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let garde = crate::testutil::temp_home();
+    let cible = garde.dir().join("snippets.yaml");
+    std::fs::write(&cible, "avant").unwrap();
+    let tenu = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&cible)
+        .unwrap();
+    let lache = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(tenu);
+    });
+    super::ecrire_atomiquement(&cible, b"apres").unwrap();
+    lache.join().unwrap();
+    assert_eq!(std::fs::read_to_string(&cible).unwrap(), "apres");
+}

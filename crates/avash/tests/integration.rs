@@ -486,6 +486,12 @@ async fn l_etat_de_securite_dit_ce_que_la_poignee_de_main_a_etabli() {
         "l'empreinte affichée doit être celle de la clé du serveur"
     );
     assert!(etat.empreinte_cle_hote.starts_with("SHA256:"));
+    // La clé entière, sans commentaire : c'est elle qu'une copie directe exige.
+    let publique = russh::keys::PublicKey::from_openssh(&etat.cle_hote_publique).unwrap();
+    assert_eq!(publique.key_data(), CLE_HOTE.public_key().key_data());
+    assert_eq!(etat.cle_hote_publique.split(' ').count(), 2);
+    let pour_la_page = serde_json::to_string(&etat).unwrap();
+    assert!(!pour_la_page.contains("cle_hote_publique"));
     assert_ne!(etat.algorithme_cle_hote, "");
     assert!(
         !etat.echange_de_cles.is_empty(),
@@ -5061,6 +5067,309 @@ async fn l_origine_posee_separe_les_reprises_de_deux_serveurs() {
 
     let _ = std::fs::remove_dir_all(&d);
     sftp.close().await.unwrap();
+}
+
+/// Une reprise commencée avec une version précédente porte l'ancien nom du
+/// serveur. Elle continue s'il ne désigne que lui ; sinon elle se range à part,
+/// sans se mêler ni échouer.
+#[tokio::test]
+async fn une_reprise_d_une_version_precedente_continue_sans_se_meler() {
+    use avash::sftp::EtatCible::{Prise, Reprendre};
+    let source = "/fs/ancienne/etc";
+    fs_poser("/fs/ancienne/etc/hostname", b"machine\n");
+    let d = dossier_temp("ancienne");
+    let local = d.join("etc");
+    std::fs::create_dir_all(&local).unwrap();
+    let marque = d.join("etc.avash-part");
+    let ancienne = serde_json::json!({
+        "dossier_origine": "root@10.0.0.5:22", "dossier_source": source,
+    });
+    std::fs::write(&marque, ancienne.to_string()).unwrap();
+
+    let ambigu = sftp_de_test().await;
+    ambigu.poser_origine("machine root@10.0.0.5:22 (site-b)".to_owned());
+    assert_eq!(ambigu.etat_cible(&local, source, true), Prise);
+
+    let sur = sftp_de_test().await;
+    sur.poser_origine("machine root@10.0.0.5:22".to_owned());
+    sur.poser_ancienne_origine("root@10.0.0.5:22".to_owned());
+    assert_eq!(sur.etat_cible(&local, source, true), Reprendre);
+    sur.download_dir_with(source, &local, None, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(local.join("hostname")).unwrap(), b"machine\n");
+    assert!(!marque.exists());
+
+    // Un envoi, dont la carte se range sous une empreinte du serveur.
+    let gros = motif(9 * 1024 * 1024, 6);
+    let fichier = d.join("gros.bin");
+    std::fs::write(&fichier, &gros).unwrap();
+    let avant = sftp_de_test().await;
+    avant.poser_origine("root@10.0.0.5:22".to_owned());
+    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
+    let a = annulation.clone();
+    let lever = move |fait, _| {
+        if fait >= 6 * 1024 * 1024 {
+            a.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let distant = "/fs/ancienne/gros.bin";
+    let coupe = avant.upload_reprise(&fichier, distant, true, Some(&annulation), lever);
+    assert!(coupe.await.is_err());
+    let mut premiere = None;
+    sur.upload_reprise(&fichier, distant, true, None, |fait, _| {
+        premiere.get_or_insert(fait);
+    })
+    .await
+    .unwrap();
+    assert_eq!(premiere, Some(6 * 1024 * 1024), "l'envoi repart de zéro");
+    assert_eq!(fs_lire(distant).unwrap(), gros);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un lien sans cible occupe son nom, bien que `stat` le dise absent : l'envoi
+/// se refuse au lieu de créer la cible, même s'il est posé pendant l'envoi. Et ce
+/// refus ne passe pas pour un serveur qui ne sait pas renommer, sans quoi la
+/// session perdrait ses noms provisoires.
+#[tokio::test]
+async fn un_envoi_ne_traverse_pas_un_lien_sans_cible() {
+    let d = dossier_temp("lien-pendant");
+    let local = d.join("rapport.txt");
+    let contenu = motif(3 * 1024 * 1024, 8);
+    std::fs::write(&local, &contenu).unwrap();
+    let sftp = sftp_de_test().await;
+
+    fs_poser_lien("/fs/pendant/rapport.txt", 12);
+    let e = sftp
+        .upload_reprise(&local, "/fs/pendant/rapport.txt", true, None, |_, _| {})
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("existe déjà"), "{e:#}");
+    assert!(fs_lire("/fs/pendant/rapport.txt").is_none());
+
+    let e = sftp
+        .upload_reprise(&local, "/fs/pendant/tard.txt", true, None, |_, _| {
+            fs_poser_lien("/fs/pendant/tard.txt", 12);
+        })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("est apparu"), "{e:#}");
+    assert!(fs_lire("/fs/pendant/tard.txt").is_none());
+
+    let annulation: avash::sftp::Annulation = std::sync::Arc::default();
+    let a = annulation.clone();
+    let issue = sftp
+        .upload_reprise(
+            &local,
+            "/fs/pendant/suite.txt",
+            true,
+            Some(&annulation),
+            move |fait, _| {
+                if fait >= 1024 * 1024 {
+                    a.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        )
+        .await;
+    assert!(issue.is_err());
+    assert!(
+        fs_lire("/fs/pendant/suite.txt").is_none(),
+        "la session écrit désormais sous les noms définitifs"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un arrêt brutal laisse des partiels de petits fichiers sans carte de reprise.
+/// Dans un dossier dont le marqueur est le nôtre, ils sont à nous : la relance
+/// les reprend de zéro et finit le dossier.
+#[tokio::test]
+async fn un_dossier_coupe_net_se_reprend_malgre_ses_partiels_sans_carte() {
+    let source = "/fs/coupenet";
+    let gros = motif(700 * 1024, 5);
+    for i in 0..4 {
+        fs_poser(
+            &format!("{source}/f{i}.txt"),
+            format!("contenu {i}").as_bytes(),
+        );
+    }
+    fs_poser(&format!("{source}/gros.bin"), &gros);
+    let d = dossier_temp("coupenet");
+    let local = d.join("coupenet");
+    std::fs::create_dir_all(&local).unwrap();
+    let marque = serde_json::json!({ "dossier_origine": null, "dossier_source": source });
+    std::fs::write(d.join("coupenet.avash-part"), marque.to_string()).unwrap();
+    for reste in [
+        "f1.txt.avash-part",
+        "f3.txt.avash-part",
+        "gros.bin.avash-part",
+    ] {
+        std::fs::write(local.join(reste), b"debut tronque, plus long que le vrai").unwrap();
+    }
+    // Un lien posé sous le nom d'un partiel ne mène nulle part.
+    #[cfg(unix)]
+    {
+        std::fs::write(d.join("ailleurs"), b"intact").unwrap();
+        std::os::unix::fs::symlink(d.join("ailleurs"), local.join("f2.txt.avash-part")).unwrap();
+    }
+    let sftp = sftp_de_test().await;
+    let bilan = sftp
+        .download_dir_bilan(source, &local, None, |_| {})
+        .await
+        .unwrap();
+    assert!(bilan.refuses.is_empty(), "{bilan:?}");
+    for i in 0..4 {
+        let lu = std::fs::read_to_string(local.join(format!("f{i}.txt"))).unwrap();
+        assert_eq!(lu, format!("contenu {i}"));
+    }
+    assert_eq!(std::fs::read(local.join("gros.bin")).unwrap(), gros);
+    #[cfg(unix)]
+    assert_eq!(std::fs::read(d.join("ailleurs")).unwrap(), b"intact");
+    let restes: Vec<_> = std::fs::read_dir(&local)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains("avash-part"))
+        .collect();
+    assert!(restes.is_empty(), "{restes:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un partiel n'est lisible que de son propriétaire, pendant le transfert comme
+/// après une annulation ; le fichier fini a les droits du serveur, dans ce que
+/// l'umask permet.
+#[cfg(unix)]
+#[tokio::test]
+async fn un_partiel_ne_se_lit_pas_par_les_autres_comptes() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let droits = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let d = dossier_temp("prive");
+    std::fs::write(d.join("neuf"), b"").unwrap();
+    let ici = droits(&d.join("neuf"));
+    let sftp = sftp_de_test().await;
+    for (nom, chez_lui, attendu) in [
+        ("prive.sql", 0o600, 0o600),
+        ("public.sql", 0o644, 0o644 & ici),
+        ("script.sh", 0o755, 0o755 & (ici | ((ici & 0o444) >> 2))),
+    ] {
+        let distant = format!("/fs/prive/{nom}");
+        fs_poser(&distant, &motif(700 * 1024, 7));
+        fs_poser_attributs(&distant, (chez_lui, 1000, 1000));
+        let local = d.join(nom);
+        let partiel = d.join(format!("{nom}.avash-part"));
+        let annulation: avash::sftp::Annulation = std::sync::Arc::default();
+        let mut vus = Vec::new();
+        let issue = sftp
+            .download_reprise(&distant, &local, Some(&annulation), |fait, _| {
+                vus.push(droits(&partiel));
+                if fait > 0 {
+                    annulation.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            })
+            .await;
+        assert!(issue.is_err());
+        assert!(vus.iter().all(|v| *v == 0o600), "{nom} : {vus:?}");
+        assert_eq!(droits(&partiel), 0o600, "{nom}");
+        // Une version précédente l'aurait laissé ouvert : la reprise le referme.
+        std::fs::set_permissions(&partiel, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut repris = Vec::new();
+        sftp.download_reprise(&distant, &local, None, |_, _| repris.push(droits(&partiel)))
+            .await
+            .unwrap();
+        assert!(repris.iter().all(|v| *v == 0o600), "{nom} : {repris:?}");
+        assert_eq!(droits(&local), attendu, "{nom}");
+    }
+    // Sans droits annoncés (`download`), ceux d'un fichier neuf, comme avant.
+    sftp.download("/fs/prive/prive.sql", &d.join("simple"))
+        .await
+        .unwrap();
+    assert_eq!(droits(&d.join("simple")), ici);
+    let restes = std::fs::read_dir(&d)
+        .unwrap()
+        .filter(|e| {
+            let nom = e.as_ref().unwrap().file_name();
+            nom.to_string_lossy().contains("avash-part")
+        })
+        .count();
+    assert_eq!(restes, 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un sous-dossier que la cible refuse de créer se dit, et le reste du dossier
+/// se copie, comme à l'envoi.
+#[tokio::test]
+async fn un_sous_dossier_refuse_n_arrete_pas_un_relais() {
+    fs_poser("/fs/relais-src/app/a/1", b"un");
+    fs_poser("/fs/relais-src/app/scelle/c/2", b"deux");
+    fs_poser("/fs/relais-dst/app/scelle/deja", b"la");
+    let (source, cible) = (sftp_de_test().await, sftp_de_test().await);
+    let bilan = source
+        .relayer_dir_bilan(
+            "/fs/relais-src/app",
+            &cible,
+            "/fs/relais-dst/app",
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(fs_lire("/fs/relais-dst/app/a/1").unwrap(), b"un");
+    assert_eq!(bilan.refuses, ["scelle/c", "scelle/c/2"]);
+}
+
+/// Accepter la clé qu'un serveur vient de présenter n'accepte qu'elle : si une
+/// autre se présente à la connexion suivante, elle se refuse, comme en RDP.
+#[tokio::test]
+async fn accepter_une_cle_changee_n_en_laisse_pas_entrer_une_autre() {
+    use avash::ssh::{accepter_cle_presentee, AvashSession, EtatCleHote};
+    let mut auth = test_auth();
+    auth.regles.nom_de_cle = Some("machine-remplacee".into());
+    let neuve = || PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let vrai = spawn_test_sshd().await;
+    let cle_intrus = neuve();
+    let empreinte_intrus = cle_intrus
+        .public_key()
+        .fingerprint(russh::keys::HashAlg::Sha256)
+        .to_string();
+    let intrus = lancer_serveur_regle(|c| c.keys = vec![cle_intrus])
+        .await
+        .port;
+    let connus = avash::ssh::chemin_known_hosts().unwrap();
+    avash::testutil::memoriser_cle_hote("machine-remplacee", 22, neuve().public_key(), &connus)
+        .unwrap();
+    let connecter = |port| {
+        let auth = auth.clone();
+        async move { AvashSession::connect("127.0.0.1", port, &auth).await }
+    };
+    let refus = |issue: anyhow::Result<AvashSession>| format!("{:#}", issue.err().unwrap());
+
+    assert!(refus(connecter(vrai).await).contains(avash::ssh::HOST_KEY_CHANGED));
+    let empreinte = CLE_HOTE
+        .public_key()
+        .fingerprint(russh::keys::HashAlg::Sha256)
+        .to_string();
+    assert!(accepter_cle_presentee("machine-remplacee", 22, "SHA256:autre").is_err());
+    assert_eq!(
+        accepter_cle_presentee("machine-remplacee", 22, &empreinte).unwrap(),
+        1
+    );
+
+    // Sous `StrictHostKeyChecking yes`, rien ne se propose ni ne s'accepte.
+    let mut stricte = auth.clone();
+    stricte.regles.cle_connue_exigee = true;
+    let e = refus(AvashSession::connect("127.0.0.1", intrus, &stricte).await);
+    assert!(!e.contains(avash::ssh::HOST_KEY_CHANGED), "{e}");
+    assert!(e.contains("à la main"), "{e}");
+    assert!(accepter_cle_presentee("machine-remplacee", 22, &empreinte_intrus).is_err());
+
+    let e = refus(connecter(intrus).await);
+    assert!(e.contains(avash::ssh::HOST_KEY_CHANGED), "{e}");
+    let session = connecter(vrai).await.unwrap();
+    // Montrée une fois comme apprise à l'instant, puis connue.
+    assert_eq!(
+        session.securite().cle_hote,
+        Some(EtatCleHote::PremierContact)
+    );
+    let session = connecter(vrai).await.unwrap();
+    assert_eq!(session.securite().cle_hote, Some(EtatCleHote::Connue));
 }
 
 /// Relancé, le téléchargement d'un dossier reprend dans le dossier que son

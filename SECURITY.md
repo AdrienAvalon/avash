@@ -246,11 +246,13 @@ répondent.
     flux caché ou un périphérique. Un chemin de destination imposé obéit aux
     mêmes règles que le nom dérivé : absolu, et jamais un fichier déjà présent,
     qui vaut un nom libre à côté. Un téléchargement écrit dans un partiel
-    (`nom.avash-part`) créé en exclusif, réservé à lui seul pour sa durée, et
+    (`nom.avash-part`) créé en exclusif, lisible de son seul propriétaire (0600
+    sous Linux et macOS), réservé à lui seul pour sa durée, et
     ne le promeut que sur un nom libre : deux téléchargements de même nom,
     même lancés ensemble, reçoivent deux noms, et un fichier déjà présent
     (le vôtre, ou un `.part` de navigateur) n'est ni tronqué ni remplacé. Une
-    carte de reprise ne vaut que pour son serveur et son chemin distant. Une
+    carte de reprise ne vaut que pour son serveur (compte, adresse, port,
+    `HostKeyAlias` et rebonds) et son chemin distant. Une
     carte de reprise d'envoi est rangée dans les données locales d'Avash,
     jamais dans le dossier envoyé, et retirée au bout de trente jours sans
     écriture (un envoi abandonné ne la laisse pas indéfiniment), et une carte `*.envoi.reprise` qu'une
@@ -260,6 +262,9 @@ répondent.
     s'écrit sous un nom provisoire propre au poste, au compte et au fichier
     (`nom.<marque>.avash-part`), toujours créé neuf : un lien ou un fichier posé
     là par un autre est retiré, jamais suivi. Il prend son nom une fois complet.
+    Un lien sans cible posé sous le nom demandé fait refuser l'envoi, qui créerait
+    sinon sa cible ; dans un dossier que vous acceptez de fusionner, les liens se
+    suivent.
     Un fichier remplacé, un petit fichier d'un dossier, et tout envoi vers un
     serveur qui refuse le nom provisoire s'écrivent sous le nom définitif, comme
     `scp` : interrompus, ils y laissent un fichier incomplet. Deux
@@ -275,10 +280,17 @@ répondent.
   elle, les octets traversent la machine locale sans y être écrits, et aucune clé n'est
   prêtée. Cocher la case ne suffit pas : au premier prêt à un hôte source,
   une **boîte native** dit ce que ce serveur pourra faire de vos clés, et seul
-  « Prêter l'agent » l'accorde, pour cet hôte (« hôte:port ») et jusqu'à la
-  fermeture d'Avash. Sans cet accord, le natif refuse la commande avant toute
+  « Prêter l'agent » l'accorde, pour cette machine (compte, adresse, port,
+  `HostKeyAlias` et rebonds) et jusqu'à la fermeture d'Avash. Sans cet accord, le natif refuse la commande avant toute
   redirection, quoi que la page demande. Ne prêtez l'agent qu'à un hôte
-  source que vous administrez. Le chemin d'arrivée ne passe par aucun shell
+  source que vous administrez. La source ne copie que vers la machine de
+  l'onglet cible : `scp` y reçoit la clé d'hôte qu'Avash a vérifiée, sur sa
+  ligne de commande (`KnownHostsCommand`, sans fichier), et n'en accepte aucune
+  autre, ni celles des `known_hosts` de la source, ni une connexion qu'elle
+  garderait ouverte. Il lui faut OpenSSH 8.5 ou suivant, hors Windows : sinon,
+  la copie directe se refuse. Elle se refuse aussi vers une cible jointe à
+  travers un rebond ou par une adresse de bouclage, qui désignerait autre chose
+  chez la source. Le chemin d'arrivée ne passe par aucun shell
   de l'hôte cible : un nom qui contient un caractère qu'un shell
   interpréterait part en mode SFTP de scp (`scp -s`, sans shell chez la
   cible), et un scp trop ancien pour ce mode (OpenSSH antérieur à 8.7) fait
@@ -532,16 +544,19 @@ avec la distinction que fait OpenSSH (voir `check_server_key` dans
 - **clé changée** : la connexion est **refusée**, avec un message explicite
   (réinstallation du serveur ou interception possible) et l'empreinte SHA-256
   présentée. La clé n'est **jamais réapprise en silence** : l'interface
-  propose d'oublier l'ancienne clé, mais la question se pose dans une **boîte
+  propose de la remplacer, mais la question se pose dans une **boîte
   native** (hôte, port, empreinte présentée ; Entrée et Échap gardent
   l'ancienne clé). Elle naît du refus que le cœur vient d'émettre pour cet
   onglet, jamais d'un argument de la page : aucune commande de la page
-  n'efface une ligne de `known_hosts`. Sur « Oublier l'ancienne clé », seules
-  les lignes de l'hôte et du port nommés par le refus sont retirées, une
-  fois, et la connexion suivante apprend la clé présentée **comme un premier
-  contact** (mention orange de la barre d'état) : ne l'accordez que si
-  l'administrateur du serveur vous a confirmé le changement, empreinte
-  comprise ;
+  n'efface une ligne de `known_hosts`. Sur « Accepter la nouvelle clé », les
+  lignes de l'hôte et du port nommés par le refus laissent place, d'une seule
+  écriture, à la clé dont la boîte a montré l'empreinte, **et à elle seule** : si
+  le serveur en présente une autre à la connexion suivante, elle se refuse. La
+  session porte alors la mention orange du premier contact. Ne l'accordez que si
+  l'administrateur du serveur vous a confirmé le changement, empreinte comprise.
+  Sous `StrictHostKeyChecking yes`, rien ne se propose : la clé se remplace à la
+  main. Une clé épinglée par le fichier commun du poste ne se remplace pas non
+  plus d'ici : le refus nomme ce fichier ;
 - **`known_hosts` illisible, ou certificat d'hôte non validable** : refus par
   défaut (mieux vaut refuser qu'accepter à l'aveugle) ;
 - **`known_hosts` inécrivable au premier contact** (`~/.ssh` en lecture seule,
@@ -578,7 +593,9 @@ fait donc la recherche lui-même :
   `%PROGRAMDATA%\ssh\ssh_known_hosts`) est lu après celui de l'utilisateur :
   une clé qu'il épingle est vérifiée de la même façon. Avash n'y écrit jamais ;
 - une ligne qui vise l'hôte mais dont la clé ne se lit pas fait refuser la
-  connexion : l'ignorer ferait d'un hôte épinglé un premier contact.
+  connexion : l'ignorer ferait d'un hôte épinglé un premier contact. Un
+  commentaire en Latin-1 ne gêne pas ; un fichier en UTF-16 fait refuser la
+  connexion, aucune de ses lignes ne pouvant se lire.
 
 **Les marqueurs d'OpenSSH sont honorés**, jokers compris :
 
@@ -592,11 +609,11 @@ fait donc la recherche lui-même :
   présentée à sa place serait croire n'importe qui. Si la clé présentée est
   déjà épinglée par une ligne ordinaire, la connexion passe.
 
-**Oublier une clé changée** : sur une clé changée, l'interface propose d'oublier
-l'ancienne clé et de réessayer. L'oubli retire, comme `ssh-keygen -R`, les
+**Remplacer une clé changée** : sur une clé changée, l'interface propose d'accepter
+la nouvelle et de réessayer. L'ancienne part comme avec `ssh-keygen -R` : les
 lignes qui citent l'hôte (casse indifférente, lignes hachées comprises), jamais
 une ligne marquée. Une ligne qui ne couvre l'hôte que par un motif
-(`*.prod …`) épingle aussi d'autres hôtes : l'oubli est alors refusé en entier,
+(`*.prod …`) épingle aussi d'autres hôtes : le remplacement est alors refusé en entier,
 en nommant la ligne, et la correction se fait à la main.
 
 ### La route vers l'hôte est celle de `ssh`, ou rien
@@ -1283,7 +1300,11 @@ Sont aussi masqués : `NOM = "…"` avec des blancs (`$password = "…"` de
 PowerShell), `ConvertTo-SecureString "…"`, la valeur d'un nom de secret après
 `set` ou `setx`, `IDENTIFIED BY '…'` et `PASSWORD '…'` en SQL, une variable en
 capitales finissant par `_KEY`, et l'option de mot de passe de `plink`, `pscp`,
-`ldapsearch`, `sqlcmd`, `smbclient` et `xfreerdp`.
+`ldapsearch`, `sqlcmd`, `smbclient` et `xfreerdp`. De même, chez le programme que
+la commande lance et chez lui seul (`-p` est un port pour `ssh` et `docker run`) :
+`mongo -p`, `twine -p`, `psexec -p`, `az login -p`, `zip -P`, `7z -pX`,
+`ipmitool -P`, `ssh-keygen -N` et `-P`, `mysqladmin password`, `enable secret`,
+`wmic /password:`, `cmdkey /pass:` et les cookies de `curl -b`.
 C'est une heuristique, et elle a des limites : un secret passé sans nom qui le
 désigne (argument positionnel, `echo motdepasse | sudo -S …`) ressemble à
 n'importe quel mot et reste dans le journal, comme il reste déjà dans
@@ -2157,7 +2178,7 @@ valeur héritée quoi que dise la variable.
 
 **Les autres variables lues par un binaire publié.** `AVASH_LANGUE` (`fr` ou
 `en`) fixe la langue de l'interface, `AVASH_SSH_DELAI` le délai de connexion
-SSH en secondes, `AVASH_JOURNAL` le niveau du journal de l'application,
+SSH en secondes (le double pour ouvrir un canal), `AVASH_JOURNAL` le niveau du journal de l'application,
 `AVASH_RDP_BIN` (chemin absolu seulement) le processus de bureau distant,
 `AVASH_RDP_LAYOUT` la disposition du clavier annoncée et `AVASH_EGFX` la
 politique du canal graphique. Quatre servent au diagnostic :

@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { $ } from "./etat";
+import { isHostKeyChanged, nettoyerMarqueurs } from "./filters";
 import { t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
 
@@ -176,7 +177,11 @@ export async function deploySubmit(ev: Event) {
     // Le mot de passe ne doit pas trainer dans le formulaire une fois servi.
     ($("d-password") as HTMLInputElement).value = "";
   } catch (e) {
-    keyFeedback(messageCoeur(e), "error");
+    const msg = String(e);
+    // Les marqueurs du cœur s'adressent à l'interface. Une clé d'hôte changée se
+    // tranche dans la boîte native d'une session, pas ici.
+    const dit = msg.includes("[AVASH_PASSWORD_REFUSED]") ? t("cles-mdp-refuse") : nettoyerMarqueurs(messageCoeur(msg));
+    keyFeedback(isHostKeyChanged(msg) ? `${dit}\n\n${t("cles-cle-hote-changee")}` : dit, "error");
   } finally {
     btn.disabled = false;
     btn.textContent = t("installer-la-cle");

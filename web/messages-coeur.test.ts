@@ -54,13 +54,6 @@ describe("en anglais", () => {
     }
   });
 
-  it("traduit un bilan de transfert, le chemin et les noms intacts", () => {
-    expect(messageCoeur("/r/conf (12 octets) ; 3 lien(s) ou fichier(s) spécial(aux) non copié(s) : a, $&"))
-      .toBe("/r/conf (12 bytes); 3 link(s) or special file(s) not copied: a, $&");
-    expect(messageCoeur("/r/conf ; 2 élément(s) laissé(s), accès refusé ou disparu(s) : a, b"))
-      .toBe("/r/conf; 2 item(s) skipped, access denied or gone: a, b");
-  });
-
   it("ne lit un nom en tête de ligne que là où l'on en attend un", () => {
     expect(messageNomme("a : b.txt : incomplet, 3 octets reçus sur 10")).toBe("a : b.txt: incomplete, 3 bytes received out of 10");
     expect(messageNomme("f : taille inconnue")).toBe("f: unknown size");

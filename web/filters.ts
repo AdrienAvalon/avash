@@ -619,18 +619,28 @@ const CONTROLES = /[\u0000-\u001f\u007f-\u009f]/;
 /** Ce qu'un shell Windows (cmd.exe, PowerShell) interprète même derrière une
  *  apostrophe, qui n'y cite rien ou pas de la même façon. */
 const META_WINDOWS = /[&|<>^%!"'`$();]/;
+/** Ce que `PowerShell` lit comme une apostrophe, sous Linux aussi : elle y ferme
+ *  la citation, et la suite du nom s'exécuterait. */
+const APOSTROPHES = /['\u2018-\u201b]/;
+/** Ce qu'un shell ou un autre interprète entre guillemets doubles. */
+const META_GUILLEMETS = /["\u201c-\u201e$`\\!]/;
 
 /** La ligne que « Aller ici dans le terminal » tape dans le PTY, ou `null`
  *  si le chemin ne peut pas y être tapé sans risque. Le chemin vient du
  *  serveur : un nom de dossier créé par un tiers peut porter un Ctrl+C suivi
  *  d'une commande et d'un retour chariot, que la discipline de ligne
  *  exécuterait comme des frappes, apostrophes ou non. `windows` : le système
- *  distant est Windows, où l'apostrophe ne protège pas. */
+ *  distant est Windows, où l'apostrophe ne protège pas.
+ *
+ *  Le shell n'est pas connu. Une apostrophe se cite à la manière POSIX, que ni
+ *  `pwsh` ni `nu` ne lisent ainsi : un tel nom va entre guillemets doubles, que
+ *  tous lisent de même quand rien ne s'y interprète, et se refuse sinon. */
 export function commandeCd(chemin: string, windows: boolean): string | null {
   if (CONTROLES.test(chemin)) return null;
   // `/C:/…` ne vient que d'un serveur Windows, même quand sa sonde a échoué ou
   // que l'onglet porte un autre nom que celui qu'elle a retenu.
   if ((windows || /^\/?[A-Za-z]:/.test(chemin)) && META_WINDOWS.test(chemin)) return null;
+  if (APOSTROPHES.test(chemin)) return META_GUILLEMETS.test(chemin) ? null : `cd "${chemin}"\r`;
   return `cd ${shellQuote(chemin)}\r`;
 }
 

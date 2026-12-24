@@ -1748,3 +1748,90 @@ fn une_valeur_json_coupee_par_le_shell_reste_masquee() {
     let masquee = masquer_secrets(&commande);
     assert!(!masquee.contains(FAUX), "{masquee}");
 }
+
+/// Les options qui portent un mot de passe chez un seul programme : `wmic
+/// /password:`, `mongo -p`, `zip -P`, `ssh-keygen -N`…
+#[test]
+fn les_options_de_mot_de_passe_propres_a_un_programme_se_masquent() {
+    for commande in [
+        "wmic /node:h /user:a /password:§ os get name",
+        "cmdkey /add:h /user:a /pass:§",
+        "tailscale up --authkey §",
+        "tailscale up --auth-key=§ --ssh",
+        "curl -b 'session=§' https://h",
+        "curl -sb session=§ https://h",
+        "curl --cookie=a=§ https://h",
+        "mongo -u a -p § h",
+        "sudo -u ada mongosh -p§ h",
+        "docker exec -it -e A=b db mongo -u a -p §",
+        "kubectl exec -n prod pod-1 -- mongodump -u a -p §",
+        "ssh h 'mongo -u a -p §'",
+        "az login -u a -p §",
+        "twine upload -u a -p § dist/a.whl",
+        "psexec.exe \\\\h -u a -p § cmd",
+        "zip -P § a.zip b",
+        "zip -rP § a.zip b",
+        "unzip -P§ a.zip",
+        "7z x -p§ a.7z",
+        "ssh-keygen -t ed25519 -N § -f k",
+        "ssh-keygen -p -P '§' -N \"§\" -f k",
+        "cd /tmp && ssh-keygen -N§ -f k",
+        "ipmitool -I lanplus -H h -U a -P § sol activate",
+        "mysqladmin -u root password §",
+        "enable secret §",
+        "enable secret 5 §",
+        "A=1 env B=2 twine upload -p § d",
+    ] {
+        let commande = &commande.replace('§', "Zq9x");
+        let masquee = masquer_secrets(commande);
+        assert!(!masquee.contains("Zq9x"), "{commande} : {masquee}");
+        assert!(masquee.contains(MASQUE), "{commande} : {masquee}");
+    }
+    assert_eq!(
+        masquer_secrets("ssh-keygen -t ed25519 -N Zq9x -f k"),
+        format!("ssh-keygen -t ed25519 -N {MASQUE} -f k")
+    );
+}
+
+/// Les mêmes lettres ailleurs, et ces programmes sans secret, restent lisibles.
+#[test]
+fn les_memes_options_ailleurs_restent_lisibles() {
+    for commande in [
+        "ssh -p 2222 h",
+        "ssh mongo -p 2222",
+        "ssh -p 2222 zip",
+        "mkdir -p /srv/a/b",
+        "docker run -p 80:80 img",
+        "docker run --name mongo -p 27017:27017 mongo",
+        "docker run -d -p 27017:27017 mongo",
+        "cp -p a b",
+        "cp -rp mongo mongosh",
+        "tar -p -xf a.tar",
+        "scp -P 2222 zip h:",
+        "patch -p1 < a.diff",
+        "ps -p 1",
+        "netstat -p",
+        "nmap -p 22,80 h",
+        "rsync -aP zip h:/x",
+        "sudo -p invite: mongo h",
+        "mongo -u a -p --host h",
+        "zip -r a.zip b",
+        "unzip -p a.zip b",
+        "7z a -p a.7z b",
+        "7z x a.7z -oout",
+        "curl -b cookies.txt -c cookies.txt https://h",
+        "curl --cookie-jar a=b.txt https://h",
+        "ssh-keygen -N '' -f k",
+        "ssh-keygen -p -f k",
+        "az vm list -p x",
+        "mysqladmin ping",
+        "enable",
+        "twine check dist/a.whl",
+        "psexec \\\\h cmd",
+        "wmic os get name",
+        "docker run -v /password:/data img",
+        "git log --author Ada",
+    ] {
+        assert_eq!(masquer_secrets(commande), commande);
+    }
+}

@@ -166,6 +166,8 @@ impl Drop for OuvertureEnCours<'_> {
     }
 }
 
+const ARRETE_PENDANT_L_OUVERTURE: &str = "Tunnel arrêté pendant l'ouverture.";
+
 /// Ouvre un tunnel. `password` suit la même convention que `pty_open` : les
 /// marqueurs `PASSWORD_REQUIRED` (aucun mot de passe) et `PASSWORD_REFUSED`
 /// (mot de passe refusé, le serveur en prend encore un) dans l'erreur invitent
@@ -177,6 +179,13 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     id: String,
     password: Option<String>,
 ) -> Result<TunnelStatus, String> {
+    // Inscrite avant la lecture du trousseau, qui peut attendre longtemps un
+    // portefeuille à déverrouiller : arrêter le tunnel pendant ce temps l'annule.
+    // Tout chemin qui sort sans l'installer retire l'ouverture en vol.
+    let mut ouverture = {
+        let _inner = tunnels.inner.verrou();
+        OuvertureEnCours::inscrire(&tunnels, &id)
+    };
     // Définitions (disque) et cible (trousseau) hors des fils du runtime.
     let cherche = id.clone();
     let (def, mut target, panne) = super::bloquant(move || {
@@ -195,12 +204,12 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     target.override_password(password);
     // Un tunnel déjà ouvert (ou mort) sous cet id est remplacé : c'est le
     // geste « relancer » de l'interface.
-    // Tout chemin qui sort sans installer le tunnel (connexion ou ouverture en
-    // échec, commande abandonnée) retire l'ouverture en vol.
-    let (mut ouverture, previous) = {
+    let previous = {
         let mut inner = tunnels.inner.verrou();
-        let ouverture = OuvertureEnCours::inscrire(&tunnels, &id);
-        (ouverture, inner.remove(&id))
+        if tunnels.annules.verrou().contains(&id) {
+            return Err(ARRETE_PENDANT_L_OUVERTURE.to_owned());
+        }
+        inner.remove(&id)
     };
     if let Some(t) = previous {
         t.close().await;
@@ -232,7 +241,7 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     if let Some(t) = evince {
         t.close().await;
         if !tunnels.inner.verrou().contains_key(&id) {
-            return Err("Tunnel arrêté pendant l'ouverture.".to_owned());
+            return Err(ARRETE_PENDANT_L_OUVERTURE.to_owned());
         }
     }
     Ok(TunnelStatus { id, snapshot })
@@ -243,10 +252,10 @@ pub async fn tunnel_stop(tunnels: tauri::State<'_, TunnelStore>, id: String) -> 
     let t = {
         let mut inner = tunnels.inner.verrou();
         let t = inner.remove(&id);
-        // Rien à retirer alors qu'une ouverture est en cours : on note l'arrêt
-        // pour que `tunnel_start` le voie en arrivant, au lieu d'installer un
-        // tunnel que l'utilisateur vient d'arrêter.
-        if t.is_none() && tunnels.en_cours.verrou().contains_key(&id) {
+        // Une ouverture est en cours : on note l'arrêt pour que `tunnel_start` le
+        // voie en arrivant, au lieu d'installer un tunnel que l'utilisateur vient
+        // d'arrêter. Même si l'ancien, qu'elle relance, tourne encore.
+        if tunnels.en_cours.verrou().contains_key(&id) {
             tunnels.annules.verrou().insert(id.clone());
         }
         t

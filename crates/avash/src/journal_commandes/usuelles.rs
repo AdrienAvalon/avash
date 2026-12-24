@@ -3,7 +3,9 @@
 //! `ConvertTo-SecureString "…"`, `set -gx NOM …` et `setx NOM …`,
 //! `IDENTIFIED BY '…'` (SQL), `plink -pw …`.
 
-use super::{mots, nom_de_secret, nu, redirection, variable_de_cle, Lecture, Plage, MASQUE};
+use super::{
+    allure_d_option, mots, nom_de_secret, nu, redirection, variable_de_cle, Lecture, Plage, MASQUE,
+};
 
 /// Les plages à masquer. `sortie` : un texte affiché, où `set password …` est
 /// une phrase et non une commande.
@@ -14,6 +16,7 @@ pub(super) fn plages(commande: &str, sortie: bool) -> Vec<Plage> {
     sql(commande, &mut plages);
     if !sortie {
         par_mots(commande, &mut plages);
+        par_programme(commande, &mut plages);
     }
     plages.sort_by_key(|p| p.0);
     // Deux règles peuvent viser la même valeur (`SET PASSWORD = '…'`).
@@ -269,6 +272,207 @@ fn par_mots(commande: &str, plages: &mut Vec<Plage>) {
             i = valeur_de_set(commande, &positions, i, plages);
         }
     }
+}
+
+/// Comment une option porte le mot de passe de son programme.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Forme {
+    /// `-P X`, `-PX`, ou en fin de groupe : `-rP X`.
+    Suit,
+    /// `-p X`, mais `-p` seul demande le mot de passe à l'invite.
+    SuitOuInvite,
+    /// `-pX` seulement : séparé, ce qui suit est un argument.
+    Collee,
+}
+
+/// Les options d'une lettre qui portent un mot de passe, chez les programmes où
+/// elles ne veulent rien dire d'autre.
+fn options_de_tete(tete: &str) -> &'static [(char, Forme)] {
+    match tete {
+        "mongo" | "mongosh" | "mongodump" | "mongorestore" | "mongoexport" | "mongoimport" => {
+            &[('p', Forme::SuitOuInvite)]
+        }
+        "twine" | "psexec" | "psexec64" => &[('p', Forme::Suit)],
+        "zip" | "unzip" | "ipmitool" => &[('P', Forme::Suit)],
+        "7z" | "7za" | "7zr" | "7zz" => &[('p', Forme::Collee)],
+        "ssh-keygen" => &[('N', Forme::Suit), ('P', Forme::Suit)],
+        _ => &[],
+    }
+}
+
+/// Les programmes devant la commande qu'ils lancent.
+const PREFIXES: &[&str] = &[
+    "sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "winpty",
+];
+
+/// Les mots de passe portés par une option qui n'a ce sens que chez un programme
+/// donné. Il doit être celui que la commande lance, et non un mot de plus : `-p`
+/// est un port pour `ssh` et `docker run`, quel que soit le nom de l'hôte ou du
+/// conteneur.
+fn par_programme(commande: &str, plages: &mut Vec<Plage>) {
+    let positions = mots(commande, Lecture::Shell);
+    let texte = |k: usize| &commande[positions[k].0..positions[k].1];
+    let mut debut = 0;
+    while debut < positions.len() {
+        let fin = (debut..positions.len())
+            .find(|&k| matches!(texte(k), "|" | ";" | ";;" | "&&" | "||" | "&" | "|&"))
+            .unwrap_or(positions.len());
+        if let Some(rang) = rang_de_tete(debut, fin, &texte) {
+            let segment = &positions[rang..fin];
+            segment_de_programme(commande, segment, plages);
+        }
+        debut = fin + 1;
+    }
+}
+
+/// Le rang du programme qu'un segment lance : après les affectations, `sudo -u
+/// root`, `docker exec -it conteneur` ou `kubectl exec pod --`.
+fn rang_de_tete<'a>(debut: usize, fin: usize, texte: &impl Fn(usize) -> &'a str) -> Option<usize> {
+    let mut k = debut;
+    while k < fin {
+        let mot = nu(texte(k));
+        let nom = programme(mot);
+        if PREFIXES.contains(&nom.as_str()) {
+            k += 1;
+            while k < fin && texte(k).starts_with('-') {
+                let avec_valeur: &[&str] = match nom.as_str() {
+                    "sudo" => &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t"],
+                    "doas" | "env" => &["-u", "-C"],
+                    "nice" => &["-n"],
+                    _ => &[],
+                };
+                k += if avec_valeur.contains(&texte(k)) {
+                    2
+                } else {
+                    1
+                };
+            }
+        } else if matches!(
+            nom.as_str(),
+            "docker" | "podman" | "nerdctl" | "kubectl" | "oc"
+        ) {
+            let exec = (k + 1..fin).find(|&j| texte(j) == "exec");
+            let Some(exec) = exec else { return Some(k) };
+            if let Some(tirets) = (exec..fin).find(|&j| texte(j) == "--") {
+                k = tirets + 1;
+                continue;
+            }
+            k = exec + 1;
+            while k < fin && texte(k).starts_with('-') {
+                let valeur = matches!(texte(k), "-e" | "-u" | "-w" | "-n" | "-c");
+                k += if valeur { 2 } else { 1 };
+            }
+            k += 1; // le conteneur
+        } else if mot.contains('=') && !mot.starts_with('-') {
+            k += 1;
+        } else {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// Les secrets d'un segment dont le premier mot est le programme.
+fn segment_de_programme(commande: &str, segment: &[(usize, usize)], plages: &mut Vec<Plage>) {
+    let texte = |k: usize| &commande[segment[k].0..segment[k].1];
+    let nom = programme(texte(0));
+    let mut masquer = |k: usize, saut: usize| {
+        let (d, f) = segment[k];
+        // Une valeur vide (`ssh-keygen -N ''`) ne cache rien, et le dire est utile.
+        if !nu(&commande[d + saut..f]).is_empty() {
+            plages.push((d + saut, f, MASQUE.to_owned()));
+        }
+    };
+    let valeur = |k: usize| k < segment.len() && redirection(texte(k)).is_none();
+    let options = match nom.as_str() {
+        "az" if (1..segment.len()).any(|k| texte(k) == "login") => &[('p', Forme::Suit)][..],
+        autre => options_de_tete(autre),
+    };
+    let mut k = 1;
+    while k < segment.len() {
+        let mot = texte(k);
+        k += 1;
+        match nom.as_str() {
+            // Un fichier (`-b cookies.txt`) n'a pas de `=`.
+            "curl" => {
+                let suit = mot == "--cookie" || court(mot, 'b', "sSkLfivIgG") == Some(mot.len());
+                if suit && valeur(k) && texte(k).contains('=') {
+                    masquer(k, 0);
+                    k += 1;
+                } else if let Some(p) = mot
+                    .strip_prefix("--cookie=")
+                    .or_else(|| court(mot, 'b', "sSkLfivIgG").map(|p| &mot[p..]))
+                    .filter(|v| v.contains('='))
+                {
+                    masquer(k - 1, mot.len() - p.len());
+                }
+                continue;
+            }
+            "wmic" | "cmdkey" => {
+                let bas = mot.to_ascii_lowercase();
+                if let Some(o) = ["/password:", "/pass:"]
+                    .iter()
+                    .find(|o| bas.starts_with(*o))
+                {
+                    masquer(k - 1, o.len());
+                }
+                continue;
+            }
+            "mysqladmin" | "mariadb-admin" => {
+                if mot == "password" && valeur(k) && !allure_d_option(texte(k)) {
+                    masquer(k, 0);
+                    k += 1;
+                }
+                continue;
+            }
+            // Équipements réseau : `enable secret [level 15] [5] X`.
+            "enable" => {
+                if k == 2 && matches!(mot, "secret" | "password") && valeur(segment.len() - 1) {
+                    if segment.len() > 2 {
+                        masquer(segment.len() - 1, 0);
+                    }
+                    return;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        for &(lettre, forme) in options {
+            let Some(p) = court(mot, lettre, "").or_else(|| {
+                // `zip -rP X` : la lettre finit un groupe.
+                (forme == Forme::Suit && groupe_fini_par(mot, lettre)).then_some(mot.len())
+            }) else {
+                continue;
+            };
+            if p < mot.len() {
+                masquer(k - 1, p);
+            } else if valeur(k)
+                && match forme {
+                    Forme::Suit => true,
+                    Forme::SuitOuInvite => !allure_d_option(texte(k)),
+                    Forme::Collee => false,
+                }
+            {
+                masquer(k, 0);
+                k += 1;
+            }
+            break;
+        }
+    }
+}
+
+/// Où commence la valeur collée à l'option `lettre` dans `mot` (sa fin si rien
+/// n'est collé), des lettres de `drapeaux` admises devant elle.
+fn court(mot: &str, lettre: char, drapeaux: &str) -> Option<usize> {
+    let groupe = mot.strip_prefix('-').filter(|g| !g.starts_with('-'))?;
+    let p = groupe.find(|c| !drapeaux.contains(c))?;
+    groupe[p..].starts_with(lettre).then_some(p + 2)
+}
+
+fn groupe_fini_par(mot: &str, lettre: char) -> bool {
+    mot.strip_prefix('-').is_some_and(|g| {
+        g.ends_with(lettre) && g.len() > 1 && g.chars().all(|c| c.is_ascii_alphabetic())
+    })
 }
 
 /// Après `set` (fish, `aws configure set`) ou `setx` : ce qui suit un nom de

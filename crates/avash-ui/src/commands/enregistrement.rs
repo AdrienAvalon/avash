@@ -135,7 +135,7 @@ pub async fn pty_close<R: tauri::Runtime>(
         // Sinon, fermer un onglet dont la connexion avait déjà échoué
         // sèmerait un identifiant qui figerait, après rechargement, l'onglet
         // qui en hérite.
-        if h.is_none() && state.en_cours.verrou().contains(&id) {
+        if state.en_cours.verrou().contains(&id) {
             state.annules.verrou().insert(id);
         }
         h

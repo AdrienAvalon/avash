@@ -53,6 +53,11 @@ pub const SUFFIXE_PARTIEL: &str = ".avash-part";
 /// Suffixe de la carte de reprise, après celui du partiel.
 const SUFFIXE_CARTE: &str = ".reprise";
 
+/// Le dossier qui reçoit `local`.
+fn dossier_de(local: &Path) -> &Path {
+    local.parent().unwrap_or(Path::new(""))
+}
+
 /// Nom du fichier temporaire d'un téléchargement : `rapport.pdf.avash-part`.
 fn chemin_partiel(local: &Path) -> PathBuf {
     let nom = local
@@ -154,10 +159,19 @@ fn nom_du_poste() -> String {
         .iter()
         .find_map(|f| std::fs::read_to_string(f).ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| nom_sans_domaine(&whoami::hostname().ok()?))
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_default()
         .trim()
         .to_owned()
+}
+
+/// macOS n'a ni l'un ni l'autre de ces fichiers, et une application lancée du
+/// Finder, aucune de ces variables. Le nom qu'il rend suit le réseau
+/// (`mac.local`, `mac.lan`) : seul son début est stable.
+fn nom_sans_domaine(nom: &str) -> Option<String> {
+    let court = nom.split('.').next().unwrap_or_default();
+    (!court.is_empty()).then(|| court.to_owned())
 }
 
 /// Un refus qui ne vaut que pour l'élément demandé : droits, ou disparu depuis le
@@ -320,6 +334,36 @@ async fn source_d_envoi(local: &Path) -> Result<(u64, Option<u64>)> {
     Ok((meta.len(), mtime))
 }
 
+/// Où se range la carte de reprise de l'envoi de `local` vers `remote` chez le
+/// serveur `origine` (voir [`SftpHandle::carte_d_envoi`]).
+fn carte_d_envoi_depuis(origine: Option<&str>, local: &Path, remote: &str) -> Option<PathBuf> {
+    use sha2::Digest as _;
+    let local = std::fs::canonicalize(local).unwrap_or_else(|_| local.to_path_buf());
+    let mut empreinte = sha2::Sha256::new();
+    for partie in [
+        origine.unwrap_or_default().as_bytes(),
+        local.as_os_str().as_encoded_bytes(),
+        remote.as_bytes(),
+    ] {
+        // Chaque partie précédée de sa longueur : pas d'ambiguïté de découpe.
+        empreinte.update((partie.len() as u64).to_le_bytes());
+        empreinte.update(partie);
+    }
+    let nom = empreinte
+        .finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut nom, o| {
+            use std::fmt::Write as _;
+            let _ = write!(nom, "{o:02x}");
+            nom
+        });
+    crate::donnees_locales::repertoire_de_base().map(|b| {
+        b.join("avash")
+            .join("reprises-envoi")
+            .join(format!("{nom}.json"))
+    })
+}
+
 /// Un nom qu'Avash dérive d'un autre pour ses partiels et ses cartes de reprise.
 fn nom_derive(nom: &str) -> bool {
     nom.ends_with(SUFFIXE_PARTIEL)
@@ -374,28 +418,95 @@ fn partiel_etranger(partiel: &Path) -> anyhow::Error {
 
 /// Ouvre le partiel d'un téléchargement qui part de zéro. Il est créé s'il
 /// n'existe pas ; s'il existe, il n'est vidé que s'il vient d'un essai
-/// précédent de ce même téléchargement (`a_nous` : sa carte de reprise le
-/// dit), et refusé sinon. Jamais un fichier étranger n'est tronqué.
+/// précédent de ce même téléchargement (`a_nous` : sa carte de reprise, ou le
+/// marqueur de son dossier, le dit), et refusé sinon. Jamais un fichier étranger
+/// n'est tronqué.
+///
+/// Il n'est lisible que de son propriétaire : un fichier privé ne se lit pas par
+/// d'autres, même le temps du transfert, même s'il s'interrompt.
 async fn partiel_neuf(partiel: &Path, a_nous: bool) -> Result<tokio::fs::File> {
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
     if a_nous {
+        // Un lien posé là depuis ne se suit pas : il se retire.
+        if tokio::fs::symlink_metadata(partiel)
+            .await
+            .is_ok_and(|m| m.is_symlink())
+        {
+            let _ = tokio::fs::remove_file(partiel).await;
+        }
         options.create(true).truncate(true);
     } else {
         options.create_new(true);
     }
-    options.open(partiel).await.map_err(|e| {
+    let fichier = options.open(partiel).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             partiel_etranger(partiel)
         } else {
             anyhow!(e).context(format!("Création local {}", partiel.display()))
         }
-    })
+    })?;
+    if a_nous {
+        fermer_aux_autres(partiel).await;
+    }
+    Ok(fichier)
 }
 
-/// Comment promouvoir un partiel complet, et ce qu'on fait du fichier rendu.
+/// Un partiel laissé par une version précédente était lisible par tous.
+#[cfg_attr(not(unix), allow(clippy::unused_async))]
+async fn fermer_aux_autres(partiel: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = tokio::fs::set_permissions(partiel, std::fs::Permissions::from_mode(0o600)).await;
+    }
+    #[cfg(not(unix))]
+    let _ = partiel;
+}
+
+/// Les droits que prend un fichier neuf dans `dossier` (umask, ACL par défaut).
+/// Le partiel naît fermé et ne les dit plus : ils se lisent sur un fichier vide,
+/// aussitôt retiré.
+#[cfg_attr(not(unix), allow(clippy::unused_async))]
+async fn droits_d_un_fichier_neuf(dossier: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        static RANG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let rang = RANG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let essai = dossier.join(format!(
+            ".droits-{}-{rang}{SUFFIXE_PARTIEL}",
+            std::process::id()
+        ));
+        tokio::task::spawn_blocking(move || {
+            let f = std::fs::File::create_new(&essai).ok()?;
+            let droits = f.metadata().map(|m| m.permissions().mode() & 0o777);
+            let _ = std::fs::remove_file(&essai);
+            droits.ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dossier;
+        None
+    }
+}
+
+/// D'où part un partiel, et ce qu'on fait du fichier rendu.
 #[derive(Debug, Clone, Copy, Default)]
 struct Promotion {
+    /// Le partiel est dans un dossier dont le marqueur est le nôtre : même sans
+    /// carte de reprise (petit fichier, arrêt brutal), il est à nous.
+    a_nous: bool,
+    /// Les droits que l'umask donne ici (voir [`droits_d_un_fichier_neuf`]).
+    /// Inconnus, le fichier reste à son seul propriétaire.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    ici: Option<u32>,
     /// Date de modification à poser sur le fichier (celle du serveur), pour
     /// qu'une reprise de dossier reconnaisse un fichier déjà arrivé.
     date: Option<u64>,
@@ -409,14 +520,11 @@ struct Promotion {
 /// permet : les bits d'exécution suivent ceux de lecture. Un échec est sans
 /// conséquence.
 #[cfg(unix)]
-async fn restreindre_comme(chemin: &Path, droits: u32) {
+async fn ouvrir_comme(chemin: &Path, ici: u32, droits: Option<u32>) {
     use std::os::unix::fs::PermissionsExt as _;
-    if let Ok(m) = tokio::fs::metadata(chemin).await {
-        let ici = m.permissions().mode() & 0o777;
-        let permis = ici | ((ici & 0o444) >> 2);
-        let voulu = std::fs::Permissions::from_mode((droits | 0o600) & permis);
-        let _ = tokio::fs::set_permissions(chemin, voulu).await;
-    }
+    let permis = ici | ((ici & 0o444) >> 2);
+    let voulu = droits.map_or(ici, |d| (d | 0o600) & permis);
+    let _ = tokio::fs::set_permissions(chemin, std::fs::Permissions::from_mode(voulu)).await;
 }
 
 /// Un dossier incomplet garde sa marque : le relancer le complète.
@@ -462,8 +570,8 @@ async fn promouvoir_partiel(partiel: &Path, local: &Path, promotion: Promotion) 
         dater(partiel, mtime).await;
     }
     #[cfg(unix)]
-    if let Some(droits) = promotion.droits {
-        restreindre_comme(partiel, droits).await;
+    if let Some(ici) = promotion.ici {
+        ouvrir_comme(partiel, ici, promotion.droits).await;
     }
     if tokio::fs::symlink_metadata(local).await.is_ok() {
         anyhow::bail!(
@@ -568,10 +676,12 @@ pub struct SftpHandle {
     _session: Option<AvashSession>,
     /// Budget d'octets de lecture en vol de cette session (`BUDGET_LECTURES`).
     lectures: tokio::sync::Semaphore,
-    /// Le serveur derrière cette session (`utilisateur@hôte:port`), que
-    /// l'interface pose : une carte de reprise ou le marqueur d'un dossier ne
-    /// valent que pour le même serveur et le même chemin distant.
+    /// Le serveur derrière cette session (compte, adresse, port, alias de clé
+    /// et rebonds), que l'interface pose : une carte de reprise ou le marqueur
+    /// d'un dossier ne valent que pour le même serveur et le même chemin distant.
     origine: std::sync::OnceLock<String>,
+    /// Son nom dans les reprises d'une version précédente, s'il est sûr.
+    ancienne_origine: std::sync::OnceLock<String>,
     /// Les fichiers provisoires qu'un serveur a refusé de retirer.
     restes: std::sync::Mutex<Vec<String>>,
     /// Ce serveur ne renomme pas : un nom provisoire n'y servirait qu'à envoyer
@@ -589,15 +699,28 @@ impl SftpHandle {
             _session: Some(session),
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
+            ancienne_origine: std::sync::OnceLock::new(),
             restes: std::sync::Mutex::default(),
             sans_renommage: std::sync::atomic::AtomicBool::default(),
         })
     }
 
-    /// Nomme le serveur de cette session (`utilisateur@hôte:port`), une fois.
-    /// Sans origine, une reprise ne se fie qu'au chemin distant.
+    /// Nomme le serveur de cette session, une fois. Sans origine, une reprise ne
+    /// se fie qu'au chemin distant.
     pub fn poser_origine(&self, origine: String) {
         let _ = self.origine.set(origine);
+    }
+
+    /// Le nom que ce serveur portait dans les reprises d'une version précédente :
+    /// à ne donner que s'il ne peut désigner aucun autre serveur.
+    pub fn poser_ancienne_origine(&self, origine: String) {
+        let _ = self.ancienne_origine.set(origine);
+    }
+
+    /// Une carte ou un marqueur est-il de ce serveur, sous son nom ou sous
+    /// l'ancien ?
+    fn est_d_ici(&self, est_de: impl Fn(Option<&str>) -> bool) -> bool {
+        est_de(self.origine()) || self.ancienne_origine.get().is_some_and(|a| est_de(Some(a)))
     }
 
     fn origine(&self) -> Option<&str> {
@@ -611,31 +734,19 @@ impl SftpHandle {
     /// données : l'envoi se fait alors sans reprise.
     #[must_use]
     pub fn carte_d_envoi(&self, local: &Path, remote: &str) -> Option<PathBuf> {
-        use sha2::Digest as _;
-        let local = std::fs::canonicalize(local).unwrap_or_else(|_| local.to_path_buf());
-        let mut empreinte = sha2::Sha256::new();
-        for partie in [
-            self.origine().unwrap_or_default().as_bytes(),
-            local.as_os_str().as_encoded_bytes(),
-            remote.as_bytes(),
-        ] {
-            // Chaque partie précédée de sa longueur : pas d'ambiguïté de découpe.
-            empreinte.update((partie.len() as u64).to_le_bytes());
-            empreinte.update(partie);
+        carte_d_envoi_depuis(self.origine(), local, remote)
+    }
+
+    /// Un envoi commencé avec une version précédente a sa carte sous l'ancien nom
+    /// du serveur : elle prend le nouveau. Un échec ne coûte que la reprise.
+    async fn adopter_l_ancienne_carte(&self, local: &Path, remote: &str, carte: &Path) {
+        let ancienne = self.ancienne_origine.get().map(String::as_str);
+        if ancienne.is_none() || carte.exists() {
+            return;
         }
-        let nom = empreinte
-            .finalize()
-            .iter()
-            .fold(String::with_capacity(64), |mut nom, o| {
-                use std::fmt::Write as _;
-                let _ = write!(nom, "{o:02x}");
-                nom
-            });
-        crate::donnees_locales::repertoire_de_base().map(|b| {
-            b.join("avash")
-                .join("reprises-envoi")
-                .join(format!("{nom}.json"))
-        })
+        if let Some(a) = carte_d_envoi_depuis(ancienne, local, remote) {
+            let _ = tokio::fs::rename(a, carte).await;
+        }
     }
 
     /// La carte de reprise d'un téléchargement de `remote`, si elle est là et
@@ -643,7 +754,7 @@ impl SftpHandle {
     async fn carte_a_nous(&self, carte: &Path, remote: &str) -> Option<Reprise> {
         Reprise::lire_async(carte)
             .await
-            .filter(|r| r.est_de(self.origine(), remote))
+            .filter(|r| self.est_d_ici(|o| r.est_de(o, remote)))
     }
 
     /// Ce qu'est `local` pour un téléchargement de `remote` (un `dossier` ou
@@ -662,8 +773,8 @@ impl SftpHandle {
         }
         let existe = |p: &Path| std::fs::symlink_metadata(p).is_ok();
         if dossier {
-            let a_nous =
-                MarqueDossier::lire(&partiel).is_some_and(|m| m.est_de(self.origine(), remote));
+            let a_nous = MarqueDossier::lire(&partiel)
+                .is_some_and(|m| self.est_d_ici(|o| m.est_de(o, remote)));
             return match (existe(local), existe(&partiel)) {
                 (_, true) if a_nous => EtatCible::Reprendre,
                 (false, false) => EtatCible::Libre,
@@ -671,7 +782,7 @@ impl SftpHandle {
             };
         }
         let carte = chemin_reprise(&partiel);
-        let a_nous = Reprise::lire(&carte).is_some_and(|r| r.est_de(self.origine(), remote));
+        let a_nous = Reprise::lire(&carte).is_some_and(|r| self.est_d_ici(|o| r.est_de(o, remote)));
         if existe(local) || ((existe(&partiel) || existe(&carte)) && !a_nous) {
             EtatCible::Prise
         } else if a_nous {
@@ -694,6 +805,7 @@ impl SftpHandle {
             _session: None,
             lectures: tokio::sync::Semaphore::new(BUDGET_LECTURES),
             origine: std::sync::OnceLock::new(),
+            ancienne_origine: std::sync::OnceLock::new(),
             restes: std::sync::Mutex::default(),
             sans_renommage: std::sync::atomic::AtomicBool::default(),
         })
@@ -808,7 +920,11 @@ impl SftpHandle {
     ) -> Result<u64> {
         cible_locale_nommable(local, cfg!(windows))?;
         let total = self.sftp.metadata(remote).await.map_or(0, |m| m.len());
-        self.telecharger_connu(remote, local, total, None, Promotion::default(), progress)
+        let promotion = Promotion {
+            ici: droits_d_un_fichier_neuf(dossier_de(local)).await,
+            ..Promotion::default()
+        };
+        self.telecharger_connu(remote, local, total, None, promotion, progress)
             .await
     }
 
@@ -835,7 +951,7 @@ impl SftpHandle {
         // fichier était plus gros. Son partiel peut repartir de zéro.
         let carte = chemin_reprise(&partiel);
         let a_nous = self.carte_a_nous(&carte, remote).await.is_some();
-        let mut local_file = partiel_neuf(&partiel, a_nous).await?;
+        let mut local_file = partiel_neuf(&partiel, a_nous || promotion.a_nous).await?;
         if a_nous {
             let _ = tokio::fs::remove_file(&carte).await;
         }
@@ -1164,6 +1280,24 @@ const ENTREES_MAX: usize = 100_000;
 /// Message de l'erreur d'annulation, que l'interface reconnaît.
 pub const ANNULE: &str = "Transfert annulé.";
 
+/// L'annulation, reconnue à son type : le texte d'une erreur porte des noms de
+/// fichiers, qui peuvent dire la même chose.
+#[derive(Debug)]
+struct Annule;
+
+impl std::fmt::Display for Annule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(ANNULE)
+    }
+}
+
+impl std::error::Error for Annule {}
+
+/// L'erreur d'un transfert que l'utilisateur annule.
+pub(crate) fn annule() -> anyhow::Error {
+    anyhow::Error::new(Annule)
+}
+
 /// Fichiers d'un dossier transférés à la fois.
 ///
 /// Un petit fichier coûte plusieurs allers-retours strictement séquentiels :
@@ -1232,16 +1366,27 @@ impl Rapporteur {
     }
 }
 
+/// Le texte d'une erreur de transfert, causes comprises. Celui d'une annulation,
+/// et de rien d'autre, est [`ANNULE`] : l'interface la reconnaît ainsi.
+#[must_use]
+pub fn erreur_de_transfert(e: &anyhow::Error) -> String {
+    if est_annule(e) {
+        ANNULE.to_owned()
+    } else {
+        format!("{e:#}")
+    }
+}
+
 /// L'erreur est-elle (au fond) une annulation ?
 fn est_annule(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| c.to_string() == ANNULE)
+    e.is::<Annule>()
 }
 
 /// Ce qu'un fichier en vol rend en erreur : l'annulation telle quelle (que
 /// l'interface reconnaît), toute autre erreur avec le nom du fichier.
 fn avec_le_fichier(e: anyhow::Error, nom: &str) -> anyhow::Error {
     if est_annule(&e) {
-        anyhow!(ANNULE)
+        annule()
     } else {
         e.context(nom.to_owned())
     }
@@ -1358,7 +1503,7 @@ where
 
 fn verifier(annulation: Option<&Annulation>) -> Result<()> {
     if annulation.is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed)) {
-        anyhow::bail!(ANNULE);
+        return Err(annule());
     }
     Ok(())
 }
@@ -1386,7 +1531,7 @@ pub enum EtatCible {
 /// téléchargement reprend dans ce dossier au lieu de repartir de zéro ailleurs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 struct MarqueDossier {
-    /// Serveur (`utilisateur@hôte:port`) et dossier distant téléchargés.
+    /// Serveur (voir `SftpHandle::poser_origine`) et dossier distant téléchargés.
     dossier_origine: Option<String>,
     dossier_source: String,
 }
@@ -1422,10 +1567,10 @@ struct Reprise {
     /// vaut alors pour aucune cible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cible: Option<String>,
-    /// Téléchargement : le serveur (`utilisateur@hôte:port`) et le chemin
-    /// distant d'où vient le partiel. Deux serveurs qui servent un fichier de
-    /// même nom, même taille et même date n'ont pas pour autant le même
-    /// contenu : une carte ne vaut que pour sa source.
+    /// Téléchargement : le serveur et le chemin distant d'où vient le partiel.
+    /// Deux serveurs qui servent un fichier de même nom, même taille et même date
+    /// n'ont pas pour autant le même contenu : une carte ne vaut que pour sa
+    /// source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1761,7 +1906,7 @@ impl SftpHandle {
         let marque = chemin_partiel(local);
         let _reserve = PartielReserve::prendre(&marque)?;
         let lue = MarqueDossier::lire_async(marque.clone()).await;
-        let a_nous = lue.map(|m| m.est_de(self.origine(), remote_dir));
+        let a_nous = lue.map(|m| self.est_d_ici(|o| m.est_de(o, remote_dir)));
         let reprise =
             a_nous == Some(true) && tokio::fs::metadata(local).await.is_ok_and(|m| m.is_dir());
         if a_nous != Some(true) && tokio::fs::symlink_metadata(&marque).await.is_ok() {
@@ -1796,6 +1941,7 @@ impl SftpHandle {
             .filter(|(e, _)| !e.dossier)
             .map(|paire| (paire, places_pour(paire.0.taille)))
             .collect();
+        let ici = droits_d_un_fichier_neuf(local).await;
         let differents = std::sync::Mutex::new(Vec::new());
         let gardes = &differents;
         let refuses = Refuses::default();
@@ -1834,6 +1980,8 @@ impl SftpHandle {
                         e.mtime,
                         Some(&arret),
                         Promotion {
+                            a_nous: reprise,
+                            ici,
                             date: e.mtime,
                             droits: e.droits,
                         },
@@ -2010,6 +2158,8 @@ impl SftpHandle {
             mtime,
             annulation,
             Promotion {
+                a_nous: false,
+                ici: droits_d_un_fichier_neuf(dossier_de(local)).await,
                 date: None,
                 droits: meta.and_then(|m| m.permissions),
             },
@@ -2070,7 +2220,9 @@ impl SftpHandle {
             deja.faites.clear();
         }
         if deja.faites.is_empty() {
-            drop(partiel_neuf(&partiel, a_nous.is_some()).await?);
+            drop(partiel_neuf(&partiel, a_nous.is_some() || promotion.a_nous).await?);
+        } else {
+            fermer_aux_autres(&partiel).await;
         }
         let mut reprise = Reprise {
             taille: total,
@@ -2417,11 +2569,23 @@ impl SftpHandle {
         let (total, _) = source_d_envoi(local).await?;
         // Un petit fichier de dossier tient en une salve : le nom provisoire lui
         // coûterait deux allers-retours de plus, mille fois pour mille fichiers.
-        let sur_place = (!refuser_ecrasement && total <= (2 * CHUNK) as u64)
-            || self
-                .sans_renommage
-                .load(std::sync::atomic::Ordering::Relaxed)
-            || self.sftp.metadata(remote).await.is_ok();
+        let mut sur_place = !refuser_ecrasement && total <= (2 * CHUNK) as u64;
+        if !sur_place {
+            let mut en_place = self.sftp.metadata(remote).await.is_ok();
+            // Un lien sans cible occupe le nom sans que `stat` le dise : y écrire
+            // créerait sa cible, où qu'elle soit.
+            if !en_place && self.sftp.symlink_metadata(remote).await.is_ok() {
+                anyhow::ensure!(
+                    !refuser_ecrasement,
+                    "Le fichier distant « {remote} » existe déjà : envoi refusé pour ne pas l'écraser."
+                );
+                en_place = true;
+            }
+            sur_place = en_place
+                || self
+                    .sans_renommage
+                    .load(std::sync::atomic::Ordering::Relaxed);
+        }
         if sur_place {
             return self
                 .envoyer(local, remote, refuser_ecrasement, annulation, progress)
@@ -2461,12 +2625,12 @@ impl SftpHandle {
         }
         // Sans remplacer : `rename` refuse une cible chez OpenSSH, et l'on revérifie
         // pour les serveurs qui remplaceraient.
-        let apparu = self.sftp.metadata(remote).await.is_ok();
+        let apparu = self.existe(remote).await;
         if !apparu && self.sftp.rename(&partiel, remote).await.is_ok() {
             return Ok(n);
         }
         anyhow::ensure!(
-            !apparu && self.sftp.metadata(remote).await.is_err(),
+            !apparu && !self.existe(remote).await,
             "« {remote} » est apparu pendant l'envoi : il n'est pas écrasé (l'envoi \
              complet est dans {partiel})"
         );
@@ -2527,6 +2691,9 @@ impl SftpHandle {
 
         let (total, mtime) = source_d_envoi(local).await?;
         let carte = self.carte_d_envoi(local, remote);
+        if let Some(c) = &carte {
+            self.adopter_l_ancienne_carte(local, remote, c).await;
+        }
         purger_les_vieilles_cartes(carte.clone()).await;
         // Reprise éventuelle et refus d'un écrasement silencieux (voir
         // `plan_envoi`) : `deja` est l'octet où l'envoi doit reprendre.
@@ -2601,7 +2768,7 @@ impl SftpHandle {
         if let Err(e) = envoi {
             // Ce qui a été vidé est acquis ; on l'inscrit pour la reprise. Une
             // annulation vide d'abord : tout ce qui est parti compte.
-            if e.to_string().contains(ANNULE) && distant.flush().await.is_ok() {
+            if est_annule(&e) && distant.flush().await.is_ok() {
                 reprise.faites = vec![(0, fait)];
                 if let Some(c) = &carte {
                     reprise.ecrire_async(c).await;
@@ -2659,7 +2826,7 @@ impl SftpHandle {
         // copie de DOSSIER fusionne (`refuser_ecrasement = false`), comme
         // l'envoi.
         let en_place = cible.sftp.metadata(remote_cible).await.ok();
-        if refuser_ecrasement && en_place.is_some() {
+        if refuser_ecrasement && (en_place.is_some() || cible.existe(remote_cible).await) {
             anyhow::bail!(
                 "Le fichier « {remote_cible} » existe déjà chez la cible : copie refusée pour ne pas l'écraser."
             );
@@ -2696,7 +2863,7 @@ impl SftpHandle {
     ) -> Result<()> {
         if refuser_ecrasement {
             anyhow::ensure!(
-                self.sftp.metadata(cible).await.is_err(),
+                !self.existe(cible).await,
                 "« {cible} » est apparu pendant la copie : il n'est pas écrasé (la copie \
                  complète est dans {partiel})"
             );
@@ -3020,7 +3187,7 @@ impl SftpHandle {
         let Parcours {
             entrees: parcours,
             liens,
-            refuses: illisibles,
+            refuses: mut illisibles,
         } = self.parcourir(remote_dir).await?;
         let NomsLocaux {
             gardees, ecartes, ..
@@ -3036,7 +3203,12 @@ impl SftpHandle {
             verifier(annulation)?;
             let chez_cible = joindre(remote_cible, &e.chemin);
             if cible.sftp.metadata(&chez_cible).await.is_err() {
-                cible.mkdir(&chez_cible).await?;
+                match cible.mkdir(&chez_cible).await {
+                    // Comme à l'envoi : ce qu'il contient se refusera à son tour,
+                    // et se dira.
+                    Err(err) if refus_isole(&err) => illisibles.push(e.chemin.clone()),
+                    autre => autre?,
+                }
             }
         }
         let fichiers: Vec<(&EntreeDistante, u32)> = entrees
@@ -4324,7 +4496,7 @@ mod tests_bandes {
         std::fs::write(&local, b"a moi").unwrap();
         let promotion = Promotion {
             date: Some(1_700_000_000),
-            droits: None,
+            ..Promotion::default()
         };
         let e = mener(promouvoir_partiel(&partiel, &local, promotion))
             .expect_err("un fichier présent n'est pas remplacé");
@@ -4381,20 +4553,38 @@ mod tests_bandes {
         );
     }
 
+    /// Le nom que macOS donne au poste change de domaine avec le réseau : la
+    /// reprise d'un envoi doit retrouver son partiel.
+    #[test]
+    fn le_nom_du_poste_ne_suit_pas_le_reseau() {
+        use super::{nom_du_poste, nom_sans_domaine};
+        for nom in ["mac-ada.local", "mac-ada.lan", "mac-ada"] {
+            assert_eq!(nom_sans_domaine(nom).as_deref(), Some("mac-ada"));
+        }
+        assert_eq!(nom_sans_domaine(""), None);
+        assert_ne!(nom_du_poste(), "");
+    }
+
     /// L'annulation se reconnaît sous les contextes qu'on lui ajoute, et un
     /// fichier en vol la rend telle quelle (l'interface la reconnaît à son
     /// texte) ; toute autre erreur reçoit le nom du fichier.
     #[test]
     fn une_annulation_se_reconnait_sous_son_contexte() {
-        use super::{avec_le_fichier, est_annule, ANNULE};
+        use super::{annule, avec_le_fichier, erreur_de_transfert, est_annule, ANNULE};
         use anyhow::anyhow;
-        assert!(est_annule(&anyhow!(ANNULE)));
-        assert!(est_annule(&anyhow!(ANNULE).context("Lecture distante")));
+        assert!(est_annule(&annule()));
+        assert!(est_annule(&annule().context("Lecture distante")));
         assert!(!est_annule(&anyhow!("disque plein")));
         assert_eq!(
-            avec_le_fichier(anyhow!(ANNULE).context("Lecture distante"), "a.bin").to_string(),
+            avec_le_fichier(annule().context("Lecture distante"), "a.bin").to_string(),
             ANNULE
         );
+        // Un fichier qui porte ce nom n'annule rien.
+        let refus = avec_le_fichier(anyhow!("refus"), ANNULE);
+        assert!(!est_annule(&refus));
+        assert_eq!(erreur_de_transfert(&refus), "Transfert annulé.: refus");
+        let annulee = annule().context("Lecture distante");
+        assert_eq!(erreur_de_transfert(&annulee), ANNULE);
         let e = avec_le_fichier(anyhow!("disque plein"), "a.bin");
         assert_eq!(format!("{e:#}"), "a.bin: disque plein");
     }
@@ -4413,7 +4603,11 @@ mod tests_bandes {
                 while !en_premier && !arret.load(Relaxed) {
                     tokio::task::yield_now().await;
                 }
-                Err(anyhow::anyhow!(texte))
+                Err(if texte == super::ANNULE {
+                    super::annule()
+                } else {
+                    anyhow::anyhow!(texte)
+                })
             },
         ));
         issue.expect_err("le dossier échoue").to_string()
