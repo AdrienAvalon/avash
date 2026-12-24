@@ -628,7 +628,9 @@ Ces directives de clé s'appliquent aussi, à l'hôte comme à chaque rebond
 (`regles_dans`) : `HostKeyAlias` donne le nom sous lequel la clé se cherche et
 s'apprend ; `StrictHostKeyChecking yes` refuse un hôte inconnu au lieu
 d'apprendre sa clé ; une clé épinglée dans un fichier de `UserKnownHostsFile` vaut
-comme celles de `~/.ssh/known_hosts`, sans qu'Avash y écrive ; `IdentitiesOnly
+comme celles de `~/.ssh/known_hosts`, sans qu'Avash y écrive, et si la directive ne
+nomme pas ce dernier, une clé que lui seul connaît se refuse devant une autre clé
+épinglée, ou sous `StrictHostKeyChecking yes` ; `IdentitiesOnly
 yes` ne laisse l'agent présenter que les clés déclarées, qui passent de toute façon
 en premier. Une clé déclarée dont la partie publique ne se lit pas (ancien format
 chiffré sans fichier `.pub`) suspend ce filtre, plutôt que d'écarter la bonne.

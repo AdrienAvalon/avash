@@ -877,6 +877,75 @@ async fn une_cle_epinglee_dans_un_autre_fichier_compte() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `UserKnownHostsFile` sans le fichier de l'utilisateur : une clé que lui seul
+/// connaît ne suffit ni devant une autre clé épinglée, ni sous
+/// `StrictHostKeyChecking yes`, comme chez `ssh`.
+#[tokio::test]
+async fn un_fichier_declare_l_emporte_sur_known_hosts() {
+    let port = spawn_test_sshd().await;
+    std::sync::LazyLock::force(&HOME_POSE);
+    let d = dossier_temp("remplace-known-hosts");
+    let autre = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    let (bon, mauvais) = (d.join("bon"), d.join("mauvais"));
+    for (cle, fichier) in [
+        (CLE_HOTE.public_key(), &known_hosts),
+        (CLE_HOTE.public_key(), &bon),
+        (autre.public_key(), &mauvais),
+    ] {
+        avash::testutil::memoriser_cle_hote("127.0.0.1", port, cle, fichier).unwrap();
+    }
+    let absent = d.join("absent");
+    // (fichier déclaré, celui de l'utilisateur est remplacé, strict, refus attendu)
+    for (fichier, remplace, stricte, refus) in [
+        (&mauvais, true, false, Some("n'est pas celle de")),
+        (&mauvais, false, true, None),
+        (&absent, true, true, Some("Aucun fichier de")),
+        (&absent, true, false, None),
+        (&absent, false, true, None),
+        (&bon, true, true, None),
+    ] {
+        let mut auth = test_auth();
+        auth.regles.cle_connue_exigee = stricte;
+        auth.regles.known_hosts_remplace = remplace;
+        auth.regles.autres_known_hosts = vec![fichier.clone()];
+        let issue = avash::ssh::AvashSession::connect("127.0.0.1", port, &auth).await;
+        let vu = issue.err().map(|e| format!("{e:#}"));
+        match (refus, &vu) {
+            (None, None) => {}
+            (Some(attendu), Some(e)) if e.contains(attendu) => {}
+            _ => panic!("{} {remplace} {stricte} : {vu:?}", fichier.display()),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Le fichier déclaré épingle la clé ECDSA, `known_hosts` connaît l'Ed25519 : le
+/// type épinglé se négocie, sans refus à tort.
+#[tokio::test]
+async fn le_type_epingle_se_negocie_avant_celui_de_known_hosts() {
+    let nouvelle = |algo| PrivateKey::random(&mut rand::rng(), algo).unwrap();
+    let ecdsa = nouvelle(russh::keys::Algorithm::Ecdsa {
+        curve: russh::keys::EcdsaCurve::NistP256,
+    });
+    let ed = nouvelle(russh::keys::Algorithm::Ed25519);
+    let (cle_ecdsa, cle_ed) = (ecdsa.public_key().clone(), ed.public_key().clone());
+    let serveur = lancer_serveur_regle(|c| c.keys = vec![ed, ecdsa]).await;
+    std::sync::LazyLock::force(&HOME_POSE);
+    let d = dossier_temp("type-epingle");
+    let epingle = d.join("epingle");
+    let known_hosts = avash::ssh::chemin_known_hosts().unwrap();
+    avash::testutil::memoriser_cle_hote("127.0.0.1", serveur.port, &cle_ed, &known_hosts).unwrap();
+    avash::testutil::memoriser_cle_hote("127.0.0.1", serveur.port, &cle_ecdsa, &epingle).unwrap();
+    let mut auth = test_auth();
+    auth.regles.known_hosts_remplace = true;
+    auth.regles.autres_known_hosts = vec![epingle];
+    avash::ssh::AvashSession::connect("127.0.0.1", serveur.port, &auth)
+        .await
+        .expect("la clé épinglée n'a pas été négociée");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// `known_hosts` ne porte que la clé ECDSA d'un serveur qui offre aussi une
 /// Ed25519 : comme `ssh`, on négocie le type connu au lieu de crier au
 /// changement de clé.

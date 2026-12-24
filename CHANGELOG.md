@@ -11,6 +11,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 - La clé convertie d'un import PuTTY ne s'écrit plus à travers un lien
   symbolique sans cible posé sous son nom dans `~/.ssh`.
+- Un `UserKnownHostsFile` qui remplace `~/.ssh/known_hosts` l'emporte sur lui,
+  comme avec `ssh` : une clé que seul `known_hosts` connaît se refuse si une autre
+  est épinglée, ou sous `StrictHostKeyChecking yes`.
 - La mise à jour intégrée ne prend plus une préversion signée pour la version
   finale du même numéro.
 

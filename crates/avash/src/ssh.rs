@@ -184,21 +184,20 @@ fn known_hosts_de_l_utilisateur() -> std::result::Result<(PathBuf, String), Stri
 }
 
 /// Les types de clé déjà enregistrés pour `hote:port`, fichier commun compris.
-/// Vide si un fichier ne se lit pas : la vérification le refusera ensuite.
-fn types_de_cle_connus(hote: &str, port: u16, autres: &[PathBuf]) -> Vec<russh::keys::Algorithm> {
+/// Vide si un fichier ne se lit pas : la vérification le refusera ensuite. Quand
+/// les fichiers déclarés remplacent celui de l'utilisateur et connaissent l'hôte,
+/// eux seuls comptent : le type négocié doit être celui de la clé qu'ils épinglent.
+fn types_de_cle_connus(hote: &str, port: u16, regles: &ReglesSsh) -> Vec<russh::keys::Algorithm> {
     let hote = hote.to_ascii_lowercase();
-    let perso = known_hosts_de_l_utilisateur().map_or_default(|(_, contenu)| contenu);
-    [perso, lire_known_hosts_global().0]
-        .into_iter()
-        .chain(
-            autres
-                .iter()
-                .filter_map(|c| lire_known_hosts_declare(c).ok()),
-        )
-        .collect::<Vec<_>>()
-        .iter()
-        .flat_map(|contenu| crate::known_hosts::types_enregistres(contenu, &hote, port))
-        .collect()
+    let types = |contenu: &str| crate::known_hosts::types_enregistres(contenu, &hote, port);
+    let mut connus = types(&lire_known_hosts_global().0);
+    for fichier in &regles.autres_known_hosts {
+        connus.extend(lire_known_hosts_declare(fichier).map_or_default(|c| types(&c)));
+    }
+    if !regles.known_hosts_remplace || connus.is_empty() {
+        connus.extend(known_hosts_de_l_utilisateur().map_or_default(|(_, c)| types(&c)));
+    }
+    connus
 }
 
 /// Ce que disent les `known_hosts` (celui de l'utilisateur, puis le fichier
@@ -209,6 +208,9 @@ struct Jugement {
     autorite: Option<String>,
     /// Les clés enregistrées viennent-elles du fichier de l'utilisateur ?
     de_l_utilisateur: bool,
+    /// La clé présentée est-elle dans le fichier commun, que
+    /// `UserKnownHostsFile` ne remplace pas ?
+    connue_du_commun: bool,
     chemin_global: String,
 }
 
@@ -258,12 +260,14 @@ fn juger_dans_known_hosts(
     }
     let autorite = ou(perso.autorite, true).or_else(|| ou(global.autorite, false));
     let de_l_utilisateur = !perso.enregistrees.is_empty();
+    let connue_du_commun = global.enregistrees.iter().any(|(_, k)| k == cle);
     let mut enregistrees = perso.enregistrees;
     enregistrees.extend(global.enregistrees);
     Ok(Jugement {
         verdict: juger_cle_hote(&enregistrees, cle),
         autorite,
         de_l_utilisateur,
+        connue_du_commun,
         chemin_global,
     })
 }
@@ -405,6 +409,10 @@ pub struct ReglesSsh {
     /// Les fichiers de `UserKnownHostsFile` autres que celui de l'utilisateur :
     /// une clé épinglée là compte, mais rien ne s'y écrit.
     pub autres_known_hosts: Vec<PathBuf>,
+    /// `UserKnownHostsFile` est déclaré sans nommer le fichier de l'utilisateur :
+    /// une clé connue de lui seul ne suffit plus devant ce que disent les
+    /// fichiers déclarés, comme chez `ssh`.
+    pub known_hosts_remplace: bool,
     /// `IdentitiesOnly yes` : l'agent ne présente que les clés déclarées.
     pub identites_seules: bool,
     /// Tous les `IdentityFile` de l'hôte, dans l'ordre : `ssh` les essaie tous,
@@ -1168,6 +1176,7 @@ struct AvashAuth {
     port: u16,
     cle_connue_exigee: bool,
     autres_known_hosts: Vec<PathBuf>,
+    known_hosts_remplace: bool,
     verdict: HostKeyVerdict,
     /// Rempli au fil de la poignée de main, relu par [`AvashSession::securite`].
     securite: SecuritePartagee,
@@ -1325,12 +1334,27 @@ impl AvashAuth {
     ) -> std::result::Result<Option<Option<String>>, String> {
         let ailleurs = self.juger_ailleurs(hote, cle)?;
         let autorite = jugement.autorite.clone();
+        // Connue du seul fichier que `UserKnownHostsFile` remplace.
+        let ecartee = self.known_hosts_remplace
+            && !jugement.connue_du_commun
+            && matches!(jugement.verdict, VerdictCle::Connue);
         Ok(match (&jugement.verdict, ailleurs) {
             (VerdictCle::PremierContact | VerdictCle::Changee { .. }, Ailleurs::Connue) => {
                 self.noter_cle_hote(EtatCleHote::Connue, cle);
                 None
             }
             (VerdictCle::PremierContact, Ailleurs::Autre(refus)) => return Err(refus),
+            (VerdictCle::Connue, Ailleurs::Autre(refus)) if ecartee => return Err(refus),
+            (VerdictCle::Connue, Ailleurs::Rien) if ecartee && self.cle_connue_exigee => {
+                return Err(format!(
+                    "Aucun fichier de `UserKnownHostsFile` ne connaît {}:{}, et \
+                     `StrictHostKeyChecking yes` demande de refuser dans ce cas. \
+                     Empreinte présentée :\n{}",
+                    self.host,
+                    self.port,
+                    cle.fingerprint(russh::keys::HashAlg::Sha256)
+                ));
+            }
             (_, Ailleurs::Autorite(ou)) => Some(autorite.or(Some(ou))),
             _ => Some(autorite),
         })
@@ -2269,6 +2293,7 @@ impl AvashSession {
             port,
             cle_connue_exigee: regles.cle_connue_exigee,
             autres_known_hosts: regles.autres_known_hosts.clone(),
+            known_hosts_remplace: regles.known_hosts_remplace,
             verdict: verdict.clone(),
             securite: securite.clone(),
             forwards: forwards.clone(),
@@ -2405,11 +2430,7 @@ impl AvashSession {
         let (nom_de_cle, port_de_cle) = auth.regles.sous(host, port);
         let (handler, verdict, securite, forwards, agent_redirige, relais_agent, coupure) =
             Self::handler(&nom_de_cle, port_de_cle, &auth.regles);
-        let config = Self::config(&types_de_cle_connus(
-            &nom_de_cle,
-            port_de_cle,
-            &auth.regles.autres_known_hosts,
-        ));
+        let config = Self::config(&types_de_cle_connus(&nom_de_cle, port_de_cle, &auth.regles));
         let poignee = russh::client::connect_stream(config, flux, handler);
         let mut session = match tokio::time::timeout_at(echeance, poignee).await {
             Ok(Ok(s)) => s,

@@ -1040,7 +1040,8 @@ fn regles_pour(
     ssh::ReglesSsh {
         nom_de_cle: nom,
         cle_connue_exigee: stricte.unwrap_or(false),
-        autres_known_hosts: fichiers.unwrap_or_default(),
+        known_hosts_remplace: fichiers.as_ref().is_some_and(|(_, le_sien)| !le_sien),
+        autres_known_hosts: fichiers.map_or_default(|(autres, _)| autres),
         identites_seules: seules.unwrap_or(false),
         cles_declarees,
         cles_usuelles,
@@ -1050,18 +1051,20 @@ fn regles_pour(
 }
 
 /// Les fichiers d'un `UserKnownHostsFile`, sauf celui de l'utilisateur, déjà lu,
-/// et `/dev/null` (`NUL` sous Windows), l'usage pour n'en avoir aucun.
-fn fichiers_known_hosts(valeur: &str, hote: &SshHost, nom_k: &str) -> Vec<PathBuf> {
+/// et `/dev/null` (`NUL` sous Windows), l'usage pour n'en avoir aucun ; puis si
+/// celui de l'utilisateur y est nommé.
+fn fichiers_known_hosts(valeur: &str, hote: &SshHost, nom_k: &str) -> (Vec<PathBuf>, bool) {
     let le_sien = ssh::chemin_known_hosts();
     let nul = |c: &Path| {
         c == Path::new("/dev/null") || (cfg!(windows) && c.as_os_str().eq_ignore_ascii_case("nul"))
     };
-    mots_cites(valeur)
+    let (siens, mut autres): (Vec<_>, Vec<_>) = mots_cites(valeur)
         .iter()
         .filter(|m| !m.eq_ignore_ascii_case("none"))
         .map(|m| developper_chemin(m, hote, nom_k))
-        .filter(|c| Some(c) != le_sien.as_ref() && !nul(c))
-        .collect()
+        .partition(|c| Some(c) == le_sien.as_ref());
+    autres.retain(|c| !nul(c));
+    (autres, !siens.is_empty())
 }
 
 /// Refus d'une cible qu'Avash ne saurait joindre par la route que `ssh`

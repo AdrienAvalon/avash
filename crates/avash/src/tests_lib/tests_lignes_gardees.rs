@@ -344,6 +344,13 @@ fn les_regles_de_cle_suivent_la_configuration() {
         db.autres_known_hosts,
         [Path::new("/k/prod"), Path::new("/k/avec espace")]
     );
+    assert!(db.known_hosts_remplace);
+    let sien = regles_dans(
+        "Host db\n    UserKnownHostsFile ~/.ssh/known_hosts /k/prod\n",
+        "db",
+    );
+    assert!(!sien.known_hosts_remplace);
+    assert_eq!(sien.autres_known_hosts, [Path::new("/k/prod")]);
     let autre = regles_dans(conf, "autre");
     assert_eq!(autre.nom_de_cle.as_deref(), Some("tous"));
     assert!(!autre.cle_connue_exigee && !autre.identites_seules);
