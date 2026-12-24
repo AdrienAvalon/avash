@@ -38,7 +38,11 @@ type OptionsAvis = {
   sansAction?: () => void;
 };
 
-export function notify(message: string, nature: NatureAvis = "info", options: OptionsAvis = {}): void {
+/** Comment retirer chaque bandeau affiché, son `sansAction` compris. */
+const retraits = new WeakMap<Element, () => void>();
+
+/** Rend de quoi retirer le bandeau avant son heure. */
+export function notify(message: string, nature: NatureAvis = "info", options: OptionsAvis = {}): () => void {
   const zone = $("toasts");
   const insistant = nature === "erreur" || nature === "attention";
   zone.setAttribute("aria-live", insistant ? "assertive" : "polite");
@@ -78,8 +82,10 @@ export function notify(message: string, nature: NatureAvis = "info", options: Op
   const retirer = () => {
     window.clearTimeout(minuteur);
     el.remove();
-    if (!parti && !agi) options.sansAction?.();
-    parti = true;
+    if (!parti) {
+      parti = true;
+      if (!agi) options.sansAction?.();
+    }
     if (zone.children.length === 0) zone.setAttribute("aria-live", "polite");
   };
   el.addEventListener("click", retirer);
@@ -107,6 +113,8 @@ export function notify(message: string, nature: NatureAvis = "info", options: Op
   el.addEventListener("focusin", () => { focalise = true; armer(); });
   el.addEventListener("focusout", () => { focalise = false; armer(); });
   zone.appendChild(el);
-  while (zone.children.length > AVIS_MAX) zone.firstElementChild?.remove();
+  retraits.set(el, retirer);
+  while (zone.children.length > AVIS_MAX) retraits.get(zone.children[0])?.();
   armer();
+  return retirer;
 }

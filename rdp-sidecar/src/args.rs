@@ -325,7 +325,8 @@ fn disposition_pour_code(code: &str) -> Option<u32> {
         "fr" => 0x0000_040C,
         "be" => 0x0000_080C,
         "ca" => 0x0000_0C0C,
-        "ch" => 0x0000_100C,
+        // Sans variante, c'est l'allemand de Suisse.
+        "ch" => 0x0000_0807,
         "de" => 0x0000_0407,
         "at" => 0x0000_0C07,
         "us" => 0x0000_0409,
@@ -368,7 +369,7 @@ fn disposition_pour_variante(code: &str, variante: &str) -> Option<u32> {
         ("cz", "qwerty" | "qwerty_bksl" | "qwerty-mac" | "winkeys-qwerty") => 0x0001_0405,
         ("pl", "qwertz") => 0x0001_0415,
         ("tr", "f" | "ku_f") => 0x0001_041F,
-        ("ch", v) if v.starts_with("de_") => 0x0000_0807,
+        ("ch", v) if v.starts_with("fr") => 0x0000_100C,
         // « fr(us) », « de(us) » : un QWERTY américain et des accents en plus.
         (_, "us") => 0x0000_0409,
         _ => return None,
@@ -466,7 +467,8 @@ fn disposition_macos_depuis_id(id: &str) -> Option<u32> {
         "French" | "French-PC" | "French-numerical" => "fr",
         "Belgian" => "be",
         "Canadian" | "Canadian-CSA" => "ca",
-        "SwissFrench" | "SwissGerman" => "ch",
+        "SwissFrench" => return Some(0x0000_100C),
+        "SwissGerman" => "ch",
         "German" => "de",
         "Austrian" => "at",
         "US" | "USExtended" | "ABC" => "us",
@@ -814,6 +816,8 @@ mod tests_disposition {
             ("cz", "qwerty", 0x0001_0405),
             ("tr", "f", 0x0001_041F),
             ("ch", "de_nodeadkeys", 0x0000_0807),
+            ("ch", "", 0x0000_0807),
+            ("ch", "fr_nodeadkeys", 0x0000_100C),
             // Rien ne bouge pour qui n'a pas de variante, ou une qui ne déplace
             // pas les lettres.
             ("fr", "", 0x0000_040C),

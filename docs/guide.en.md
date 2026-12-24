@@ -75,8 +75,8 @@ announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
 - **Finding a host**: the hosts screen searches several words at once in the
   name, address, folder and tags. A name or an address typed in full comes
   first, then names that start that way, then the most recently used; the palette
-  sorts the same way. `Enter` opens the marked row, which the keys of the bottom
-  bar act on too; `↓` moves into the table, where `Enter` opens, `Space` selects, `F2` edits, `Delete` deletes
+  sorts the same way. Once you search, `Enter` opens the marked row, which the keys of
+  the bottom bar act on too; `↓` moves into the table, where `Enter` opens, `Space` selects, `F2` edits, `Delete` deletes
   and `/` goes back to the search.
 - **Keeping a search**: “Keep this view…” stores the words, the filter and the
   folder under a name, in the left column; the palette opens it too. Its count
@@ -194,8 +194,8 @@ announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
   (reusing a saved password when an entry's address changes, lending the SSH
   agent for a direct copy) are also made in a system dialog. A direct copy only
   targets the machine of the tab you chose, recognized by its host key: it needs
-  OpenSSH 8.5 or later on the source host, and is refused towards a host reached
-  through a jump host; the copy through this computer always works. Same rule for
+  OpenSSH 8.5 or later on the source host, which must reach the target by itself;
+  the copy through this computer always works. Same rule for
   the RDP server,
   **before** CredSSP sends any credential. NLA is required: falling back to
   plain TLS is only offered after NLA fails and only happens with your

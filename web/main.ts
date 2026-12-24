@@ -1797,7 +1797,11 @@ function retraduire(): void {
   rendreEpingles();
   for (const s of state.sessions.values()) direEtat(s.tab, s.etat, s.coupee === true, premierContact(s));
   // Un bureau coupé l'a été après s'être connecté ; sinon, il n'a pas abouti.
-  for (const r of rdpSessions.values()) direEtat(r.tab, r.etat, r.ws !== null && r.finVolontaire !== true);
+  for (const r of rdpSessions.values()) {
+    direEtat(r.tab, r.etat, r.ws !== null && r.finVolontaire !== true);
+    r.canvas.setAttribute("aria-label", tTexte("bureau-distant-nomme", { nom: r.tab.querySelector(".label")?.textContent ?? "" }));
+  }
+  refreshEmptyHint();
   setTitlebar();
   applyTheme();
   sftpRetraduire();
@@ -1949,12 +1953,13 @@ const ouvrirCle = (cle: string) => {
 };
 /** Bureaux demandés dont l'onglet n'existe pas encore : le trousseau peut mettre
  *  un moment à répondre, et une seconde Entrée poserait deux fois la question. */
-const bureauxDemandes = new Map<string, number>();
+const bureauxDemandes = new Set<string>();
 function ouvrirBureau(h: RdpHostT): void {
-  const onglets = () => [...rdpSessions.values()].filter((r) => r.hostId === h.id).length;
-  if (bureauxDemandes.get(h.id) === onglets()) return;
-  bureauxDemandes.set(h.id, onglets());
-  void connectRdpSaved(h).finally(() => bureauxDemandes.delete(h.id));
+  if (bureauxDemandes.has(h.id)) return;
+  bureauxDemandes.add(h.id);
+  const servi = () => void bureauxDemandes.delete(h.id);
+  // Libéré dès que l'onglet existe : fermé en pleine connexion, il se redemande.
+  void connectRdpSaved(h, false, servi).finally(servi);
 }
 /** Le menu d'un hôte. `origine` : la ligne d'où il s'ouvre au clavier, à qui le
  *  focus revient. */

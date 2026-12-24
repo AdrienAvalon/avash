@@ -62,7 +62,9 @@ export function rendreChemin(bureau: string | null = null): void {
   const enfants: HTMLElement[] = [morceau("maillon depart", t("chemin-poste"))];
   for (const maillon of (h?.proxy_jump ?? "").split(",").map((m) => m.trim()).filter((m) => m && m.toLowerCase() !== "none")) {
     const nom = nomRebond(maillon);
-    enfants.push(fleche(), morceau("maillon fort rebond", libelleSur(nom)));
+    const vers = fleche();
+    vers.classList.add("vers-rebond");
+    enfants.push(vers, morceau("maillon fort rebond", libelleSur(nom)));
     if (e) {
       const mention = badge(vientDEtreAppris(nom, appris));
       mention.classList.add("rebond");

@@ -344,7 +344,7 @@ export function brancherEcranHotes(g: Gestes): void {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       rattraper();
-      rangees()[0]?.focus();
+      (marquee() ?? rangees()[0])?.focus();
     } else if (e.key === "Escape" && champ().value) {
       e.stopPropagation();
       champ().value = "";

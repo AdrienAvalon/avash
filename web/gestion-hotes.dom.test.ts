@@ -224,6 +224,16 @@ describe("ce qui dépend d'un hôte", () => {
     $id("confirm-cancel").click();
   });
 
+  it("un dossier qui part avec ses hôtes ne se plaint pas de lui-même", async () => {
+    reponses.hotes_cites = { hotes: [], dossiers: ["prod", "prod/base"], tunnels: [] };
+    $id("folder-context").dataset.path = "prod";
+    $id("folder-context").querySelector<HTMLElement>('[data-act="delete-all"]')!.click();
+    await vi.waitFor(() => expect($id("confirm-modal").classList.contains("open")).toBe(true));
+    expect(appels("hotes_cites")).toHaveLength(1);
+    expect($id("confirm-box").textContent).not.toContain("ne pourra plus se connecter");
+    $id("confirm-cancel").click();
+  });
+
   it("Suppr pressée deux fois pendant la lecture ne pose la question qu'une fois", async () => {
     let lire: (v: unknown) => void = () => {};
     reponses.hotes_cites = new Promise((r) => { lire = r; });
@@ -250,6 +260,8 @@ describe("modifier un hôte", () => {
     prefs.setJournalGlobal(true);
     if (prefs.journalActifPour("db-1")) prefs.basculerJournalPour("db-1");
     reponses.host_update = { id: 12, avis: null, alertes: [{ genre: "secret-non-deplace", detail: "bus absent" }] };
+    // Les fichiers reviennent, pas le mot de passe : les réglages suivent quand même.
+    reponses.operation_annuler = "Hôtes rétablis, mais un mot de passe n'a pas pu être rendu au trousseau : il sera redemandé.";
     const onglet = document.createElement("div");
     onglet.innerHTML = '<span class="label">db-1</span>';
     const session = {
@@ -259,6 +271,7 @@ describe("modifier un hôte", () => {
     state.sessions.set(1, session as never);
     enregistrer("db-1", "base");
     await vi.waitFor(() => expect(bandeau()).not.toBeNull());
+    expect(appels("onglets_memoriser").length).toBeGreaterThan(0);
     // L'onglet ouvert suit : sous l'ancien nom, il ne serait plus exclu du journal.
     expect([session.alias, onglet.textContent]).toEqual(["base", "base"]);
     expect($id("edit-modal").classList.contains("open")).toBe(false);
@@ -268,6 +281,7 @@ describe("modifier un hôte", () => {
     await vi.waitFor(() => expect(prefs.exceptionJournal("base")).toBeNull());
     expect(prefs.journalActifPour("db-1")).toBe(false);
     expect(session.alias).toBe("db-1");
+    expect($id("toasts").textContent).toContain("il sera redemandé");
     state.sessions.clear();
     expect(appels("operation_annuler")).toEqual([{ id: 12 }]);
   });
@@ -311,6 +325,18 @@ describe("nouvel hôte", () => {
 });
 
 describe("réglages d'un hôte supprimé", () => {
+  it("un seul « Annuler » s'affiche, celui de la dernière opération", async () => {
+    const { annoncer } = await import("./gestion-hotes");
+    const premiere = vi.fn();
+    annoncer({ id: 1, avis: null }, "première", premiere);
+    annoncer({ id: 2, avis: null }, "seconde");
+    expect(document.querySelectorAll("#toasts .avis-action")).toHaveLength(1);
+    expect($id("toasts").textContent).toContain("seconde");
+    expect(premiere).toHaveBeenCalledTimes(1);
+    bandeau()!.click();
+    await vi.waitFor(() => expect(appels("operation_annuler")).toEqual([{ id: 2 }]));
+  });
+
   it("ne partent qu'une fois le bandeau « Annuler » refermé", async () => {
     const prefs = await import("./prefs");
     prefs.setJournalGlobal(true);

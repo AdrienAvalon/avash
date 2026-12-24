@@ -139,13 +139,18 @@ fn lire_known_hosts(chemin: &std::path::Path) -> std::result::Result<String, Str
     })
 }
 
-/// Le texte d'un `known_hosts`. Un commentaire en Latin-1 n'empêche pas de lire
-/// les clés, qui sont en ASCII. Un fichier en UTF-16 (le `>>` de `PowerShell`), si :
-/// aucune de ses lignes ne se lirait, et chaque hôte passerait pour inconnu.
+/// Le texte d'un `known_hosts`, dont les clés sont en ASCII. Un commentaire en
+/// Latin-1 n'empêche pas de les lire. Les octets nuls se sautent : une coupure de
+/// courant en laisse en fin de fichier, et le `>>` de `PowerShell` écrit en UTF-16
+/// des lignes que `ssh` ignorerait, mais dont la clé épingle quand même son hôte.
 fn texte_de_known_hosts(chemin: &std::path::Path) -> std::io::Result<String> {
-    let octets = std::fs::read(chemin)?;
+    let mut octets = std::fs::read(chemin)?;
     if octets.contains(&0) {
-        return Err(std::io::ErrorKind::InvalidData.into());
+        // La marque d'ordre d'un fichier tout en UTF-16 collerait au premier nom.
+        if octets.starts_with(&[0xFF, 0xFE]) || octets.starts_with(&[0xFE, 0xFF]) {
+            octets.drain(..2);
+        }
+        octets.retain(|o| *o != 0);
     }
     Ok(String::from_utf8_lossy(&octets).into_owned())
 }
@@ -158,7 +163,7 @@ fn lire_known_hosts_global() -> (String, String) {
         return (String::new(), String::new());
     };
     let contenu = if est_fichier_ordinaire(&chemin) {
-        std::fs::read_to_string(&chemin).unwrap_or_default()
+        texte_de_known_hosts(&chemin).unwrap_or_default()
     } else {
         String::new()
     };
@@ -1406,6 +1411,11 @@ impl AvashAuth {
                 None
             }
             (VerdictCle::PremierContact, Ailleurs::Autre(refus)) => return Err(refus),
+            // Remplacer la clé de `known_hosts` n'y changerait rien : c'est cet autre
+            // fichier qui décide, et le refus le nomme.
+            (VerdictCle::Changee { .. }, Ailleurs::Autre(refus)) if self.known_hosts_remplace => {
+                return Err(refus);
+            }
             (VerdictCle::Connue, Ailleurs::Autre(refus)) if ecartee => return Err(refus),
             (VerdictCle::Connue, Ailleurs::Rien) if ecartee && self.cle_connue_exigee => {
                 return Err(format!(
@@ -1763,9 +1773,11 @@ struct LecteurEnAvance {
 
 impl LecteurEnAvance {
     /// Lit le canal sans fin et met de côté ce qu'il porte ; rend la main au-delà
-    /// de `RETENUE_MAX_TUNNEL`. Annulable entre deux blocs.
+    /// de la moitié de `RETENUE_MAX_TUNNEL` : le relais compte ce qu'il en reprend,
+    /// et couperait un client pour l'avoir laissé attendre. Annulable entre deux
+    /// blocs.
     async fn prendre_de_l_avance(&mut self) {
-        while self.retenus <= RETENUE_MAX_TUNNEL {
+        while self.retenus <= RETENUE_MAX_TUNNEL / 2 {
             if self.ferme {
                 std::future::pending::<()>().await;
             }
@@ -1808,11 +1820,14 @@ async fn relayer_vers_le_poste(
         DELAI_DESTINATION,
         joindre_tcp(&target.host, target.port, DELAI_DESTINATION),
     );
+    tokio::pin!(connexion);
+    // Au plafond de ce qui se lit en avance, on attend sans plus lire : la session
+    // se fige alors, le temps que la destination réponde, sans rien perdre.
     let jointe = tokio::select! {
-        jointe = connexion => jointe.ok().and_then(std::result::Result::ok),
-        () = lecteur.prendre_de_l_avance() => None,
+        jointe = &mut connexion => jointe,
+        () = lecteur.prendre_de_l_avance() => connexion.await,
     };
-    let Some(mut local) = jointe else {
+    let Some(mut local) = jointe.ok().and_then(std::result::Result::ok) else {
         let _ = ecriture.close().await;
         return;
     };
@@ -3594,7 +3609,9 @@ impl AvashSession {
         self.forwards.verrou().insert(u32::from(port), dest.clone());
         let demande = async {
             let ecoute = self.session.tcpip_forward(bind_addr, u32::from(port));
-            Ok(ecoute.await?)
+            ecoute
+                .await
+                .with_context(|| format!("Le serveur refuse d'écouter sur {bind_addr}:{port}"))
         };
         let demande = self.borner(delai_canal(), Etape::Ecoute, demande).await;
         let bound = match demande {
@@ -3604,9 +3621,7 @@ impl AvashSession {
                 // port 0, elle ferait attendre pour rien toute connexion
                 // inconnue.
                 self.forwards.verrou().remove(&u32::from(port));
-                return Err(e).with_context(|| {
-                    format!("Le serveur refuse d'écouter sur {bind_addr}:{port}")
-                });
+                return Err(e);
             }
         };
         // Port 0 : le serveur a choisi, on retient le vrai numéro.
@@ -5609,6 +5624,10 @@ mod serveur_a_scenarios {
     /// client envoie quatre cents petits blocs sans rien lire. Répond `envoye`.
     pub(super) const ENVOI_BAVARD: &str = "envoi bavard sur ";
 
+    /// Préfixe de commande, suivi d'un port : une connexion « reçue » dont le
+    /// client envoie 12 Mio d'un trait, puis finit. Répond `envoye`.
+    pub(super) const GROS_ENVOI: &str = "gros envoi sur ";
+
     /// Ce que le serveur a vu, lisible par le test qui l'a lancé.
     #[derive(Clone, Default)]
     pub(super) struct Observe {
@@ -5849,6 +5868,22 @@ mod serveur_a_scenarios {
                     }
                     observe.canaux_d_agent.lock().unwrap().push(relaye);
                     "envoye".to_owned()
+                } else if let Some(port) = commande
+                    .strip_prefix(GROS_ENVOI)
+                    .and_then(|p| p.parse::<u32>().ok())
+                {
+                    let relaye = poignee
+                        .channel_open_forwarded_tcpip("localhost", port, "10.9.8.7", 5555)
+                        .await
+                        .unwrap();
+                    let (mut lecture, ecriture) = relaye.split();
+                    tokio::spawn(async move { while lecture.wait().await.is_some() {} });
+                    let bloc = vec![7u8; 32 * 1024];
+                    for _ in 0..384 {
+                        let _ = ecriture.data(&bloc[..]).await;
+                    }
+                    let _ = ecriture.eof().await;
+                    "envoye".to_owned()
                 } else {
                     format!("inconnue:{commande}")
                 };
@@ -6027,9 +6062,9 @@ mod tests_conversation_pam {
 
 #[cfg(test)]
 mod tests_redirection_distante {
-    #[cfg(target_os = "linux")]
-    use super::serveur_a_scenarios::ENVOI_BAVARD;
     use super::serveur_a_scenarios::{lancer, ServeurAScenarios, COMPTE_A_CLE, CONNEXION_SUR};
+    #[cfg(target_os = "linux")]
+    use super::serveur_a_scenarios::{ENVOI_BAVARD, GROS_ENVOI};
     use super::{AvashSession, ClientAuth, ForwardCounters, MESSAGE_CLIENT_MUET};
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
@@ -6162,6 +6197,67 @@ mod tests_redirection_distante {
         }
     }
 
+    /// Une destination lente à accepter reçoit tout, même au-delà de ce qui se
+    /// lit en avance.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn une_destination_lente_recoit_un_gros_envoi() {
+        use tokio::io::AsyncReadExt as _;
+        let _garde = crate::testutil::temp_home();
+        let sourde =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        let locale: std::net::SocketAddr = ([127, 0, 0, 1], 0).into();
+        sourde.bind(&locale.into()).unwrap();
+        sourde.listen(0).unwrap();
+        let sourde: std::net::TcpListener = sourde.into();
+        let port = sourde.local_addr().unwrap().port();
+        let mut bouchons = Vec::new();
+        let court = std::time::Duration::from_millis(200);
+        while let Ok(Ok(b)) =
+            tokio::time::timeout(court, tokio::net::TcpStream::connect(("127.0.0.1", port))).await
+        {
+            bouchons.push(b);
+        }
+        drop(bouchons);
+
+        let serveur = lancer().await;
+        let mut session = session_sur(&serveur).await;
+        session
+            .remote_forward("localhost", PORT_DISTANT, "127.0.0.1", port, Arc::default())
+            .await
+            .unwrap();
+        let recu = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let compte = recu.clone();
+        // La file ne se vide qu'après deux secondes et demie : la demande de
+        // connexion, ignorée d'abord, passe à sa relance.
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            sourde.set_nonblocking(true).unwrap();
+            let ecoute = tokio::net::TcpListener::from_std(sourde).unwrap();
+            while let Ok((mut s, _)) = ecoute.accept().await {
+                let compte = compte.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(n @ 1..) = s.read(&mut buf).await {
+                        compte.fetch_add(n, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        let commande = format!("{GROS_ENVOI}{PORT_DISTANT}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), session.run(&commande))
+            .await
+            .expect("la session ne répond plus");
+        let voulu = 384 * 32 * 1024;
+        for _ in 0..150 {
+            if recu.load(Ordering::Relaxed) == voulu {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(recu.load(Ordering::Relaxed), voulu);
+    }
+
     /// Ce que le client a envoyé pendant l'attente, et sa fermeture même, arrivent
     /// à la destination dans l'ordre.
     #[tokio::test]
@@ -6254,10 +6350,11 @@ mod tests_cle_changee {
     }
 
     /// Un commentaire en Latin-1 n'arrête pas les connexions, et l'oubli d'une clé
-    /// le laisse tel quel. Un fichier en UTF-16, dont aucune ligne ne se lirait,
-    /// se refuse au lieu de faire passer chaque hôte pour inconnu.
+    /// le laisse tel quel. Des octets nuls en fin de fichier, ou des lignes en
+    /// UTF-16, ne font ni refuser les hôtes connus, ni passer un hôte épinglé pour
+    /// inconnu.
     #[test]
-    fn un_commentaire_latin_1_se_tolere_mais_pas_un_fichier_utf_16() {
+    fn un_known_hosts_en_latin_1_en_utf_16_ou_fini_par_des_nuls_se_lit() {
         let garde = crate::testutil::temp_home();
         let chemin = garde.dir().join("known_hosts");
         let ligne = |h: &str| format!("{h} {}", super::cle_sans_commentaire(&cle()));
@@ -6274,8 +6371,16 @@ mod tests_cle_changee {
 
         let utf16: Vec<u8> = b.encode_utf16().flat_map(u16::to_le_bytes).collect();
         std::fs::write(&chemin, [&[0xFF, 0xFE][..], &utf16].concat()).unwrap();
-        let refus = lire_known_hosts(&chemin).unwrap_err();
-        assert!(refus.contains("Connexion refusée"), "{refus}");
+        assert_eq!(lire_known_hosts(&chemin).unwrap(), b);
+
+        // Une fin en UTF-16 derrière de l'ASCII, puis les nuls d'une coupure.
+        let octets = [a.as_bytes(), b"\n", &utf16, b"\n", &[0; 200]].concat();
+        std::fs::write(&chemin, octets).unwrap();
+        assert_eq!(lire_known_hosts(&chemin).unwrap(), format!("{a}\n{b}\n"));
+        assert_eq!(reecrire_cles_hote("srv-b", 22, &chemin, None).unwrap(), 1);
+        let reste = std::fs::read(&chemin).unwrap();
+        assert!(reste.starts_with(format!("{a}\n").as_bytes()), "{reste:?}");
+        assert!(lire_known_hosts(&chemin).unwrap().trim_end().ends_with(&a));
     }
 }
 

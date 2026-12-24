@@ -141,19 +141,27 @@ impl<'a> OuvertureEnCours<'a> {
         }
     }
 
+    /// Un arrêt a-t-il été demandé depuis (l'appelant tient `inner`) ? Une
+    /// ouverture plus récente déjà close a pu emporter la demande qui visait
+    /// celle-ci : elle est dépassée, et ne doit rien installer.
+    pub(crate) fn arretee(&self) -> bool {
+        self.store.en_cours.verrou().get(self.id).is_none()
+            || self.store.annules.verrou().contains(self.id)
+    }
+
     /// Clôt l'ouverture (l'appelant tient `inner`) : si elle est la dernière
     /// inscrite, retire l'identifiant et consomme l'annulation ; sinon, une
     /// ouverture plus récente reste en vol et garde les deux. Rend `true` si
     /// un arrêt a été demandé pendant l'ouverture.
-    fn clore(&mut self) -> bool {
+    pub(crate) fn clore(&mut self) -> bool {
         self.en_vol = false;
+        let arretee = self.arretee();
         let mut en_cours = self.store.en_cours.verrou();
         if en_cours.get(self.id) == Some(&self.generation) {
             en_cours.remove(self.id);
-            self.store.annules.verrou().remove(self.id)
-        } else {
-            self.store.annules.verrou().contains(self.id)
+            self.store.annules.verrou().remove(self.id);
         }
+        arretee
     }
 }
 
@@ -206,7 +214,9 @@ pub async fn tunnel_start<R: tauri::Runtime>(
     // geste « relancer » de l'interface.
     let previous = {
         let mut inner = tunnels.inner.verrou();
-        if tunnels.annules.verrou().contains(&id) {
+        if ouverture.arretee() {
+            // La garde reprend `inner` en tombant.
+            drop(inner);
             return Err(ARRETE_PENDANT_L_OUVERTURE.to_owned());
         }
         inner.remove(&id)

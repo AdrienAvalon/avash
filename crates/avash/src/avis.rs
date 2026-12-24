@@ -92,6 +92,9 @@ pub(crate) fn sans_effet(conf: &str, voulu: &SshHost) -> Vec<Avis> {
     voulu.hostname = voulu
         .hostname
         .map(|v| crate::developper_nom(v.trim(), alias));
+    voulu.user = voulu
+        .user
+        .map(|v| crate::developper_compte(v.trim(), &resolu));
     CHAMPS
         .into_iter()
         .filter_map(|champ| {

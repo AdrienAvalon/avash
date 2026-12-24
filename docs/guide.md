@@ -75,8 +75,8 @@ d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
 - **Trouver un hôte** : l'écran des hôtes cherche plusieurs mots à la fois dans
   le nom, l'adresse, le dossier et les étiquettes. Un nom ou une adresse écrits
   en entier passent devant, puis les noms qui commencent ainsi, puis les
-  derniers utilisés ; la palette range pareil. `Entrée` ouvre la ligne marquée,
-  que visent aussi les touches de la barre du bas ; `↓` descend dans le tableau,
+  derniers utilisés ; la palette range pareil. Dès qu'on cherche, `Entrée` ouvre la
+  ligne marquée, que visent aussi les touches de la barre du bas ; `↓` descend dans le tableau,
   où `Entrée` ouvre, `Espace` choisit, `F2` modifie, `Suppr` supprime et `/`
   revient à la recherche.
 - **Garder une recherche** : « Garder cette vue… » retient les mots cherchés, le
@@ -205,8 +205,8 @@ d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
   change, prêter l'agent SSH pour une copie directe) se prennent aussi dans
   une boîte du système. Une copie directe ne vise que la machine de l'onglet
   choisi, reconnue à sa clé d'hôte : elle demande OpenSSH 8.5 ou suivant sur l'hôte
-  source, et se refuse vers un hôte joint par un rebond ; la copie par le poste,
-  elle, marche toujours. Même règle pour le serveur RDP,
+  source, qui doit joindre lui-même la cible ; la copie par le poste, elle, marche
+  toujours. Même règle pour le serveur RDP,
   **avant** que CredSSP ne transmette le moindre identifiant. NLA est exigé :
   le repli vers TLS seul n'est proposé qu'après l'échec de NLA et n'a lieu que
   sur votre accord explicite, retenu pour ce bureau s'il est enregistré (pour

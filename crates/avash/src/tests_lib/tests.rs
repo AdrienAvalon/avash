@@ -415,15 +415,13 @@ fn la_premiere_occurrence_dans_un_meme_bloc_est_retenue() {
     assert_eq!(r.identity_file.as_deref(), Some("~/.ssh/premiere"));
     assert_eq!(r.proxy_jump.as_deref(), Some("bastion"));
 
-    // Un port refusé par OpenSSH (`Port 0`, « Bad port ») ne compte pas comme
-    // une première valeur : Avash l'ignore, et le port suivant valide sert.
-    // L'ordre inverse est le cas qui discrimine : sans la règle « premier
-    // gagnant », le `Port 0` final effaçait le 2222 déjà lu.
+    // Un port refusé par OpenSSH (`Port 0`, « Bad port ») l'emporte comme chez lui :
+    // le suivant ne passe pas pour celui de l'hôte, qui n'est pas joint. L'ordre
+    // inverse est le cas qui discrimine : sans la règle « premier gagnant », le
+    // `Port 0` final effaçait le 2222 déjà lu.
     let cfg_port_nul = "Host prod\n  HostName 10.0.0.1\n  Port 0\n  Port 2222\n";
-    assert_eq!(
-        resoudre_hote_dans(cfg_port_nul, "prod").unwrap().port,
-        Some(2222)
-    );
+    assert_eq!(resoudre_hote_dans(cfg_port_nul, "prod").unwrap().port, None);
+    assert!(route_refusee(cfg_port_nul, "prod").is_some());
     let cfg_port_nul_apres = "Host prod\n  HostName 10.0.0.1\n  Port 2222\n  Port 0\n";
     assert_eq!(
         resoudre_hote_dans(cfg_port_nul_apres, "prod").unwrap().port,

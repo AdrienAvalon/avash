@@ -63,3 +63,12 @@ describe("avis qu'on a le temps de lire", () => {
     expect(bandeaux()[bandeaux().length - 1].textContent).toContain("avertissement 19");
   });
 });
+
+describe("un bandeau chassé par les suivants", () => {
+  it("joue ce qu'il devait faire en partant", () => {
+    const parti = vi.fn();
+    notify("à défaire", "succes", { action: { libelle: "Annuler", agir: () => {} }, sansAction: parti });
+    for (let i = 0; i < AVIS_MAX; i++) notify(`n${i}`);
+    expect(parti).toHaveBeenCalledTimes(1);
+  });
+});

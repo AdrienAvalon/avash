@@ -251,6 +251,26 @@ describe("ce qu'on ouvre depuis l'écran des hôtes", () => {
     await vi.waitFor(() => expect(rdp.rdpSessions.size).toBe(2));
   });
 
+  it("un bureau fermé en pleine connexion se redemande aussitôt", async () => {
+    reponses.rdp_open = () => new Promise(() => {});
+    touche(ligne("rdp:b1"), "Enter");
+    await vi.waitFor(() => expect(rdp.rdpSessions.size).toBe(1));
+    rdp.closeRdp([...rdp.rdpSessions.keys()][0]);
+    touche(ligne("rdp:b1"), "Enter");
+    await vi.waitFor(() => expect(rdp.rdpSessions.size).toBe(1));
+    expect(appels("rdp_open")).toHaveLength(2);
+  });
+
+  it("triée par nom, la flèche du bas va à la ligne marquée", async () => {
+    $id("hotes-th-nom").querySelector("button")!.click();
+    $id("hotes-th-nom").querySelector("button")!.click();
+    await chercher("web-1");
+    expect(marquees()).toEqual(["ssh:web-1"]);
+    touche($id("hotes-q"), "ArrowDown");
+    expect((document.activeElement as HTMLElement).dataset.cle).toBe("ssh:web-1");
+    $id("hotes-th-vu").querySelector("button")!.click();
+  });
+
   it("une sonde ne bouge pas la vue ; une autre recherche repart du haut", async () => {
     const defile = $id("hotes-defile");
     // jsdom ne met rien en page : vider le tableau y laisserait le défilement.

@@ -267,13 +267,14 @@ fn regler(chemin: &str, user: &str, cle: &str, rebond: &str) -> Result<Operation
     })
 }
 
-/// Défait l'opération `id`, si c'est encore la dernière.
+/// Défait l'opération `id`, si c'est encore la dernière. Rend ce qui n'a pas pu
+/// revenir avec les fichiers : un mot de passe.
 #[tauri::command]
-pub async fn operation_annuler(id: u64) -> Result<(), String> {
+pub async fn operation_annuler(id: u64) -> Result<Option<String>, String> {
     bloquant(move || annuler(id)).await
 }
 
-fn annuler(id: u64) -> Result<(), String> {
+fn annuler(id: u64) -> Result<Option<String>, String> {
     let Some(op) = DERNIERE.verrou().take_if(|a| a.id == id) else {
         return Err(
             "Trop tard pour annuler : le délai est passé, ou une autre opération a suivi."
@@ -295,22 +296,20 @@ fn annuler(id: u64) -> Result<(), String> {
             perdus += 1;
         }
     }
-    if perdus > 0 {
-        return Err(
-            "Hôtes rétablis, mais un mot de passe n'a pas pu être rendu au trousseau : il sera redemandé."
-                .to_owned(),
-        );
-    }
-    Ok(())
+    // Les fichiers sont revenus : ce n'est pas un échec, sans quoi la page croirait
+    // l'hôte resté sous son nouveau nom.
+    Ok((perdus > 0).then(|| {
+        "Hôtes rétablis, mais un mot de passe n'a pas pu être rendu au trousseau : il sera redemandé."
+            .to_owned()
+    }))
 }
 
 /// Retire du trousseau la copie qu'une modification annulée y avait faite, sauf si
-/// un hôte emploie ce compte ou si son mot de passe a changé depuis.
+/// son mot de passe a changé depuis. Le compte n'en avait pas : un autre hôte qui
+/// l'emploie ne perd rien, et enverrait sinon celui d'un autre serveur.
 fn reprendre_un_secret(compte: &str, mdp: &str) {
-    let conf = avash::configuration_resolue().unwrap_or_default();
-    let hotes = avash::parse_config_str(&conf);
     let intact = matches!(avash::secrets::charger(compte), Ok(Some(lu)) if lu.as_str() == mdp);
-    if intact && !identifiant_encore_utilise(&conf, &hotes, "", compte) {
+    if intact {
         if let Err(e) = avash::secrets::forget(compte) {
             tracing::warn!("mot de passe copié non repris après une annulation : {e:#}");
         }

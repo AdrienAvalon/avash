@@ -1424,7 +1424,8 @@ fn une_valeur_ecrite_se_relit_telle_quelle() {
         (r"DOMAINE\alice", r"DOMAINE\alice"),
         ("~/ma clé", "\"~/ma clé\""),
         (r"~/ma\ cle", r#""~/ma\ cle""#),
-        ("fini\\", "fini\\"),
+        // Une note reposée derrière elle serait avalée avec l'espace.
+        ("fini\\", r"fini\\"),
     ] {
         assert_eq!(citer(valeur), ecrite);
         for windows in [false, true] {

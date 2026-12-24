@@ -2817,6 +2817,29 @@ async fn l_echec_d_une_ouverture_ne_retire_pas_celle_qui_la_suit() {
     assert!(tunnels().annules.lock().unwrap().is_empty());
 }
 
+/// Annulée pendant que le trousseau attend, puis relancée et arrêtée : la première
+/// ouverture, qui revient après la fin de la seconde, ne rouvre pas le tunnel.
+#[tokio::test]
+async fn une_ouverture_depassee_ne_rouvre_pas_un_tunnel_arrete() {
+    let app = app_de_test();
+    let store = app.state::<TunnelStore>();
+    let mut premiere = OuvertureEnCours::inscrire(&store, "t");
+    tunnel_stop(app.state::<TunnelStore>(), "t".into())
+        .await
+        .unwrap();
+    let seconde = OuvertureEnCours::inscrire(&store, "t");
+    assert!(
+        !premiere.arretee(),
+        "la seconde est en vol, rien n'est arrêté"
+    );
+    tunnel_stop(app.state::<TunnelStore>(), "t".into())
+        .await
+        .unwrap();
+    drop(seconde);
+    assert!(premiere.arretee());
+    assert!(premiere.clore());
+}
+
 #[tokio::test]
 async fn une_definition_de_tunnel_exige_un_alias_declare_et_un_type_connu() {
     let _g = with_ssh_config("Host h\n  HostName 10.0.0.1\n");
@@ -3124,16 +3147,13 @@ async fn copier_en_direct(
     (issue, lancees)
 }
 
-/// L'adresse d'une machine jointe par un rebond, ou d'un port redirigé sur le
-/// poste, désigne autre chose chez la source : `scp` n'y part pas.
+/// L'adresse d'un port redirigé sur le poste désigne autre chose chez la source :
+/// `scp` n'y part pas.
 #[tokio::test]
 async fn une_copie_directe_ne_vise_que_la_machine_de_l_onglet() {
-    let mut par_rebond = cible_de_copie("10.0.0.5");
-    par_rebond.machine.par_rebond = true;
     let mut sans_cle = cible_de_copie("10.0.0.5");
     sans_cle.securite = None;
     for (cible, dit) in [
-        (par_rebond, "rebond"),
         (cible_de_copie("127.0.0.1"), "désigne ce poste"),
         (cible_de_copie("::1"), "désigne ce poste"),
         (cible_de_copie("localhost"), "désigne ce poste"),
@@ -3165,6 +3185,10 @@ async fn la_source_exige_la_cle_d_hote_verifiee_par_avash() {
     issue.unwrap();
     let commande = &lancees[0];
     assert!(!commande.contains("accept-new"), "{commande}");
+    assert!(
+        commande.starts_with("scp -rp -o LogLevel=ERROR "),
+        "{commande}"
+    );
     for option in [
         "StrictHostKeyChecking=yes",
         "UserKnownHostsFile=/dev/null",
@@ -3227,7 +3251,6 @@ fn deux_machines_de_meme_adresse_ont_chacune_leur_origine() {
     let (a, b, c) = (machine("a"), machine("b"), machine("c"));
     assert_ne!(a.nom(), b.nom());
     assert_ne!(a.origine(), b.origine());
-    assert!(a.par_rebond && !c.par_rebond);
     assert_eq!((a.ancienne_origine(), b.ancienne_origine()), (None, None));
     assert_eq!(c.ancienne_origine(), Some("y@10.0.0.5:22"));
 }

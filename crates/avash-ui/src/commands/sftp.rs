@@ -680,17 +680,11 @@ fn verdict_de_scp(sortie: &str, code: u32, mode_sftp: bool) -> Result<(), String
 }
 
 /// La clé d'hôte que la source doit exiger de la cible, ou pourquoi elle ne peut
-/// pas la joindre elle-même : l'adresse d'une machine derrière un rebond, ou d'un
-/// port redirigé sur le poste, désigne autre chose chez la source.
+/// pas la joindre elle-même : l'adresse d'un port redirigé sur le poste désigne
+/// autre chose chez la source. Une cible derrière un rebond passe : deux serveurs
+/// du même réseau privé se joignent, et ailleurs la clé fait refuser la machine
+/// qui répondrait à cette adresse.
 pub(crate) fn cle_exigee(cible: &super::SessionHandle) -> Result<String, String> {
-    if cible.machine.par_rebond {
-        return Err(
-            "L'hôte cible est joint à travers un rebond, que l'hôte source ne connaît pas : \
-             il pourrait joindre une autre machine à la même adresse. Copie directe refusée ; \
-             décochez « copie directe » pour copier par le poste."
-                .to_owned(),
-        );
-    }
     if crate::machine::est_bouclage(&cible.cible.0) {
         return Err(
             "L'adresse de l'hôte cible désigne ce poste : chez l'hôte source, elle le \
@@ -766,7 +760,8 @@ fn chemin_sur_pour_shell(chemin: &str) -> bool {
 /// refuse, et la copie avec lui (`SCP_SANS_MODE_SFTP`). Un chemin sûr garde le
 /// mode historique, qui marche avec tous les scp.
 ///
-/// `cle` : la seule clé d'hôte que `scp` acceptera de la cible (`CLE_SEULE`).
+/// `cle` : la seule clé d'hôte que `scp` acceptera de la cible (`CLE_SEULE`). Pas
+/// de `-q` : il tairait la raison d'un échec, clé refusée comprise.
 fn commande_copie_directe(
     remote: &str,
     user: &str,
@@ -810,7 +805,7 @@ fn commande_copie_directe(
     };
     let mode_sftp = !chemin_sur_pour_shell(chez_cible);
     let commande = format!(
-        "scp {}-rpq -o BatchMode=yes {CLE_SEULE} -o {} -P {port} -- {} {}@{}:{}",
+        "scp {}-rp -o LogLevel=ERROR -o BatchMode=yes {CLE_SEULE} -o {} -P {port} -- {} {}@{}:{}",
         if mode_sftp { "-s " } else { "" },
         citer(&format!("KnownHostsCommand=/bin/sh -c \"echo '* {cle}'\"")),
         citer(remote),

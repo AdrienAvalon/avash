@@ -42,6 +42,10 @@ fn endroits(ligne: &str, nom: &str) -> Vec<Range<usize>> {
     let base = ligne.len() - brut.len();
     let mut trouves = Vec::new();
     if cle.eq_ignore_ascii_case("proxyjump") {
+        // `none` n'est jamais un hôte ici, même si l'un d'eux porte ce nom.
+        if crate::valeur_de_rebond(brut).eq_ignore_ascii_case("none") {
+            return trouves;
+        }
         let mut debut = base;
         for morceau in brut.split('#').next().unwrap_or_default().split(',') {
             let maillon = morceau.trim();

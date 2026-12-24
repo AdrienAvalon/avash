@@ -173,3 +173,12 @@ fn on_sait_qui_passe_par_un_hote() {
     assert_eq!(ensemble.hotes, ["*", "db"]);
     assert_eq!(citations(&["web".into()]).unwrap(), Citations::default());
 }
+
+/// Un hôte peut s'appeler `none` : le renommer ne donne pas un rebond à ceux qui
+/// écrivent `ProxyJump none`.
+#[test]
+fn proxyjump_none_ne_cite_personne() {
+    let conf = "Host none\nHost web\n  ProxyJump none\nHost db\n  ProxyJump none,web\n";
+    let suivi = super::suivre(conf, "none", "relais").unwrap();
+    assert!(suivi.contains("Host web\n  ProxyJump none\n"), "{suivi}");
+}

@@ -13,6 +13,7 @@ import { basculerEpingle, deplacerEpingle, libelleEpingle } from "./epingles";
 import { closeMoveModal, openMoveModal } from "./dossiers";
 import { fermerReglagesDossier, montrerHeritage } from "./reglages-dossier";
 import { loadHosts, openSession } from "./main";
+import { majMemoireOnglets } from "./onglets-restauration";
 import { notify, notifyErreur } from "./notifications";
 import { snippetsClose, snippetsModal } from "./snippets";
 import { tunnelsClose, tunnelsOpen } from "./tunnels";
@@ -358,7 +359,14 @@ $("edit-form").addEventListener("submit", async (e) => {
     closeEditHost();
     await loadHosts();
     if (ancien === nouveau) direAvis(op.alertes);
-    else annoncer(op, tTexte("avis-renomme", { ancien, nouveau }), undefined, () => deplacerReglages(nouveau, ancien));
+    else {
+      // Une fois la liste relue : la mémoire des onglets écarte un hôte absent.
+      majMemoireOnglets();
+      annoncer(op, tTexte("avis-renomme", { ancien, nouveau }), undefined, () => {
+        deplacerReglages(nouveau, ancien);
+        void loadHosts().then(majMemoireOnglets);
+      });
+    }
   } catch (ex) {
     err.textContent = messageCoeur(ex);
     err.hidden = false;

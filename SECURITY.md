@@ -288,9 +288,10 @@ répondent.
   ligne de commande (`KnownHostsCommand`, sans fichier), et n'en accepte aucune
   autre, ni celles des `known_hosts` de la source, ni une connexion qu'elle
   garderait ouverte. Il lui faut OpenSSH 8.5 ou suivant, hors Windows : sinon,
-  la copie directe se refuse. Elle se refuse aussi vers une cible jointe à
-  travers un rebond ou par une adresse de bouclage, qui désignerait autre chose
-  chez la source. Le chemin d'arrivée ne passe par aucun shell
+  la copie directe se refuse. Elle se refuse aussi vers une adresse de bouclage,
+  qui désignerait la source elle-même. Une cible jointe par un rebond s'admet : si
+  une autre machine répond à cette adresse chez la source, sa clé la fait refuser
+  avant toute authentification. Le chemin d'arrivée ne passe par aucun shell
   de l'hôte cible : un nom qui contient un caractère qu'un shell
   interpréterait part en mode SFTP de scp (`scp -s`, sans shell chez la
   cible), et un scp trop ancien pour ce mode (OpenSSH antérieur à 8.7) fait
@@ -595,8 +596,9 @@ fait donc la recherche lui-même :
   une clé qu'il épingle est vérifiée de la même façon. Avash n'y écrit jamais ;
 - une ligne qui vise l'hôte mais dont la clé ne se lit pas fait refuser la
   connexion : l'ignorer ferait d'un hôte épinglé un premier contact. Un
-  commentaire en Latin-1 ne gêne pas ; un fichier en UTF-16 fait refuser la
-  connexion, aucune de ses lignes ne pouvant se lire.
+  commentaire en Latin-1 ne gêne pas, dans l'un ou l'autre fichier. Les octets
+  nuls se sautent : une clé écrite en UTF-16 (le `>>` de PowerShell), que `ssh`
+  ignore, épingle son hôte.
 
 **Les marqueurs d'OpenSSH sont honorés**, jokers compris :
 
@@ -634,7 +636,7 @@ Les motifs de `Host`, guillemets compris, se découpent comme `argv_split`, et c
 d'`Include` comme `glob(3)`. Un hôte est refusé aussi quand un `Include` qui
 s'applique à lui désigne un fichier qu'Avash ne peut pas lire ou ne sait pas
 trouver (`%h.conf`), puisqu'il peut porter une autre route, et quand son `Port` est
-un nom de service, qu'Avash ne traduit pas. Une note sous la liste nomme le fichier
+un nom de service, qu'Avash ne traduit pas, ou un nombre hors bornes. Une note sous la liste nomme le fichier
 ou le port.
 
 Avash n'évalue pas les conditions des blocs `Match` (hôte cible, utilisateur

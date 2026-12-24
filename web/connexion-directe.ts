@@ -238,7 +238,17 @@ function reprendreClavier(): void {
   ($("m-addr") as HTMLInputElement).focus();
 }
 
+/** Le nom proposé suit l'adresse, tant qu'on n'en a pas écrit un autre. */
+function proposerNom(): void {
+  const alias = $("m-alias") as HTMLInputElement;
+  if (alias.value.trim() && alias.value !== nomPropose) return;
+  nomPropose = ($("m-addr") as HTMLInputElement).value.trim();
+  alias.value = nomPropose;
+}
+
 async function soumettre() {
+  // Entrée dans l'adresse valide sans quitter le champ.
+  proposerNom();
   const submit = $("m-submit") as HTMLButtonElement;
   const proto = protocoleChoisi();
   if (proto === "serie") {
@@ -415,10 +425,15 @@ async function soumettre() {
       // La question se pose dans une boîte NATIVE, retenue pour l'onglet de
       // la tentative : la page la demande, n'y répond pas.
       const onglet = e instanceof EchecOuverture ? e.onglet : null;
+      let echec = "";
       const ok = onglet !== null
-        && (await invoke<boolean>("ssh_accord_cle_changee", { id: onglet, anglais: langue() === "en" }).catch(() => false));
+        && (await invoke<boolean>("ssh_accord_cle_changee", { id: onglet, anglais: langue() === "en" }).catch((x) => {
+          // L'accord donné n'a pas pris : le dire, au lieu de répéter le refus.
+          echec = tTexte("cle-hote-oubli-impossible", { e: messageCoeur(x) });
+          return false;
+        }));
       if (!ok) {
-        manualError().textContent = clean;
+        manualError().textContent = echec || clean;
         manualError().hidden = false;
         return;
       }
@@ -453,12 +468,7 @@ $("m-cancel").addEventListener("click", annulerOuFermer);
 $("manual-form").addEventListener("submit", manualSubmit);
 $("m-save").addEventListener("change", manualSyncSaveRow);
 // Pre-remplir le nom avec l'adresse : c'est presque toujours ce qu'on veut.
-$("m-addr").addEventListener("blur", () => {
-  const alias = $("m-alias") as HTMLInputElement;
-  if (alias.value.trim() && alias.value !== nomPropose) return;
-  nomPropose = ($("m-addr") as HTMLInputElement).value.trim();
-  alias.value = nomPropose;
-});
+$("m-addr").addEventListener("blur", proposerNom);
 document
   .querySelectorAll('input[name="auth"]')
   .forEach((r) => r.addEventListener("change", manualSyncAuthRows));

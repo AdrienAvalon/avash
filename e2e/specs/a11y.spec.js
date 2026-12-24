@@ -2,6 +2,7 @@
 // Vérifié sur l'application compilée, seul endroit où le focus se comporte
 // comme en usage.
 
+import { EMBARQUE } from "../wdio.conf.js";
 import { trouverLigne } from "./helpers.js";
 
 describe("Accessibilité des boîtes de dialogue", () => {
@@ -56,7 +57,15 @@ describe("Accessibilité des boîtes de dialogue", () => {
   it("l'interrupteur segmenté montre le focus clavier", async () => {
     await $("#manual-btn").click();
     await $("#manual-modal").waitForDisplayed({ timeout: 5000 });
-    await browser.keys(["Shift", "Tab"]);
+    if (EMBARQUE) {
+      // Ce serveur rend le focus au bouton cliqué, et son Maj+Tab est un
+      // événement nu, qui ne déplace rien : on part du dernier bouton, d'où le
+      // piège de focus ramène au premier contrôle, l'interrupteur.
+      await browser.execute(() => document.getElementById("m-submit").focus());
+      await browser.keys("Tab");
+    } else {
+      await browser.keys(["Shift", "Tab"]);
+    }
     const etat = await browser.execute(() => {
       const a = document.activeElement;
       const pastille = a && a.closest(".auth-switch .radio");

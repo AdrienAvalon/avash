@@ -54,13 +54,13 @@ function citer(cles: readonly string[]): string {
 }
 
 /** Ce qui passe par ces hôtes et ne pourra plus se connecter, à la suite de la
- *  question ; rien si rien n'en dépend. */
-async function avertirCites(alias: string[]): Promise<string> {
+ *  question ; rien si rien n'en dépend. `parti` : le dossier supprimé avec eux. */
+async function avertirCites(alias: string[], parti?: string): Promise<string> {
   if (alias.length === 0) return "";
   const c = await invoke<Partial<Citations> | null>("hotes_cites", { alias }).catch(() => null);
   const noms = [
     ...(c?.hotes ?? []),
-    ...(c?.dossiers ?? []).map((nom) => tTexte("cites-dossier", { nom })),
+    ...(c?.dossiers ?? []).filter((d) => parti === undefined || (d !== parti && !d.startsWith(`${parti}/`))).map((nom) => tTexte("cites-dossier", { nom })),
     ...(c?.tunnels ?? []).map((nom) => tTexte("cites-tunnel", { nom })),
   ];
   return noms.length === 0 ? "" : `\n\n${tTexte("cites-attention", { noms: noms.join(", ") })}`;
@@ -70,15 +70,19 @@ let questionEnVue = false;
 
 /** Pose la question de suppression, dépendances comprises. Le temps de les lire,
  *  une touche répétée n'en pose pas une seconde. */
-async function confirmerSuppression(question: string, alias: string[]): Promise<boolean> {
+async function confirmerSuppression(question: string, alias: string[], parti?: string): Promise<boolean> {
   if (questionEnVue) return false;
   questionEnVue = true;
-  const suite = await avertirCites(alias);
+  const suite = await avertirCites(alias, parti);
   questionEnVue = false;
   return askConfirm(question + suite, { ok: t("supprimer") });
 }
 
-/** Annonce une opération et propose de la défaire. `definitif` se joue si le
+/** Retire le bandeau « Annuler » affiché. */
+let retirerAnnuler = () => {};
+
+/** Annonce une opération et propose de la défaire, à la place de la précédente :
+ *  seule la dernière s'annule. `definitif` se joue si le
  *  bandeau s'en va sans que rien n'ait été annulé, `defait` si tout l'a été. */
 export function annoncer(op: Operation, message: string, definitif: () => void = () => {}, defait: () => void = () => {}): void {
   if (op.avis) notify(messageCoeur(op.avis), "attention");
@@ -88,14 +92,17 @@ export function annoncer(op: Operation, message: string, definitif: () => void =
     definitif();
     return;
   }
-  notify(message, "succes", {
+  retirerAnnuler();
+  retirerAnnuler = notify(message, "succes", {
     duree: DUREE_ANNULER,
     action: {
       libelle: t("annuler"),
-      agir: () => void invoke("operation_annuler", { id })
-        .then(() => {
+      agir: () => void invoke<string | null>("operation_annuler", { id })
+        .then((reste) => {
+          // Fichiers rendus, même si un mot de passe ne l'est pas : les réglages suivent.
           defait();
-          notify(t("operation-annulee"), "succes");
+          if (reste) notify(messageCoeur(reste), "attention");
+          else notify(t("operation-annulee"), "succes");
         })
         .catch((e) => notifyErreur(tTexte("annulation-impossible", { e: messageCoeur(e) })))
         .finally(() => void loadHosts()),
@@ -166,7 +173,7 @@ export async function supprimerDossier(chemin: string, avecHotes: boolean): Prom
   const question = avecHotes
     ? tTexte("dossier-et-hotes-question", { chemin, n: dedans })
     : tTexte("dossiers-supprimer-question", { chemin });
-  if (!(await confirmerSuppression(question, avecHotes ? alias : []))) return;
+  if (!(await confirmerSuppression(question, avecHotes ? alias : [], chemin))) return;
   try {
     const op = await invoke<Operation>("dossier_supprimer", { chemin, avecHotes });
     viderSelection();

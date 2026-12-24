@@ -101,6 +101,14 @@ const INCLUDES: &[&str] = &[
     "absent.conf",
 ];
 
+const NUES: &[&str] = &[
+    "User nu\n",
+    "Port 2022\n",
+    "ProxyCommand nc relais %p\n",
+    "ProxyJump u@bast:23\n",
+    "IdentityFile ~/knue\n",
+];
+
 fn bloc(r: &mut Hasard, dir: Option<&str>) -> String {
     let mut s = format!("{}\n", r.parmi(BLOCS));
     let retrait = r.parmi(&["    ", "  ", "\t", ""]);
@@ -322,6 +330,10 @@ fn jouer(graine: u64, bilan: &mut Bilan, sabotage: Sabotage) {
     ] {
         // Le commentaire est en Latin-1, comme l'écrivent de vieux éditeurs.
         let mut octets = b"# acc\xe8s\n".to_vec();
+        // Avant tout `Host` : pour l'appelant, et non pour le fichier précédent.
+        if r.sur_cent(25) {
+            octets.extend(r.parmi(NUES).bytes());
+        }
         octets.extend(bloc(&mut r, None).bytes());
         std::fs::write(ssh.join(nom), octets).unwrap();
     }

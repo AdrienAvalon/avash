@@ -266,3 +266,19 @@ fn une_alerte_garde_la_forme_que_lit_la_page() {
         r#"{"genre":"sans-effet","champ":"User","voulu":"a","effectif":"b"}"#
     );
 }
+
+/// La copie faite par un renommage annulé ne reste pas à un autre hôte.
+#[tokio::test]
+async fn annuler_un_renommage_ne_laisse_pas_le_mot_de_passe_a_un_autre() {
+    let avant = "Host web\n    HostName 10.0.0.1\n    User alice\n\nHost autre\n    HostName 10.0.0.1\n    User bob\n";
+    let _g = with_ssh_config(avant);
+    let secret =
+        |user: &str| avash::secrets::load(&avash::secrets::account_id(user, "10.0.0.1", 22));
+    avash::secrets::save(&compte("10.0.0.1"), &valeur()).unwrap();
+    let op = enregistrer("web", "front", "10.0.0.1", "bob")
+        .await
+        .unwrap();
+    annuler(op.id.unwrap()).unwrap();
+    assert_eq!(config(), avant);
+    assert_eq!((secret("alice"), secret("bob")), (Some(valeur()), None));
+}

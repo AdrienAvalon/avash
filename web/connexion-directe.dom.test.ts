@@ -121,6 +121,17 @@ describe("connexion directe : clé d'hôte changée", () => {
     expect(openManualSession).toHaveBeenCalledTimes(1);
   });
 
+  it("accord donné mais clé non remplacée : la raison se dit", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    openManualSession.mockRejectedValueOnce(new EchecOuverture(HOST_KEY_CHANGED, 7));
+    invoke.mockRejectedValue("disque plein");
+
+    await soumettre(manualSubmit);
+
+    expect((document.getElementById("m-error") as HTMLElement).textContent).toContain("disque plein");
+    expect(openManualSession).toHaveBeenCalledTimes(1);
+  });
+
   it("sans numéro d'onglet, rien n'est demandé ni repris", async () => {
     const { manualSubmit } = await import("./connexion-directe");
     openManualSession.mockRejectedValueOnce(new Error(HOST_KEY_CHANGED));
@@ -604,6 +615,19 @@ describe("connexion directe : le nom de l'onglet est celui du serveur joint", ()
     champ("m-alias").value = "prod";
     taper("10.0.0.7");
     expect(champ("m-alias").value).toBe("prod");
+  });
+
+  it("Entrée dans l'adresse corrigée enregistre le nom qui va avec", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    invoke.mockResolvedValue({ alertes: [] });
+    openManualSession.mockResolvedValue(undefined);
+    champ("m-user").value = "root";
+    champ("m-save").checked = true;
+    taper("10.0.0.5");
+    // Validé sans quitter le champ.
+    champ("m-addr").value = "10.0.0.6";
+    await manualSubmit(new Event("submit"));
+    expect(invoke).toHaveBeenCalledWith("host_save", expect.objectContaining({ alias: "10.0.0.6", addr: "10.0.0.6" }));
   });
 
   it("après un enregistrement, une autre adresse ne prend pas le nom enregistré", async () => {

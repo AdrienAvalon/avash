@@ -22,8 +22,11 @@ pub(crate) fn trouver(motif: &str, base: &Path) -> Cible {
         // Une variable absente : `ssh` ignore cet `Include`.
         return Cible::Fichiers(Vec::new());
     };
+    // `~moi/` vaut `~/`. Le dossier d'un autre compte n'est pas connu d'ici.
+    let moi = format!("~{}/", crate::ssh::current_username());
     let personnel = motif
         .strip_prefix("~/")
+        .or_else(|| motif.strip_prefix(&moi))
         .or_else(|| cfg!(windows).then(|| motif.strip_prefix("~\\")).flatten());
     let chemin = if let Some(reste) = personnel {
         crate::repertoire_personnel()
@@ -298,6 +301,7 @@ mod tests {
             "%d/absent-avash",
             "${AVASH_ABSENTE}/x",
             "a%%b",
+            &format!("~{}/absent-avash", crate::ssh::current_username()),
         ] {
             assert!(
                 matches!(trouver(m, base), Cible::Fichiers(f) if f.is_empty()),

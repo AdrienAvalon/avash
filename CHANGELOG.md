@@ -19,8 +19,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **La copie directe entre deux hôtes n'écrit que sur la machine de l'onglet
   choisi.** L'hôte source pouvait joindre une autre machine à la même adresse.
   Avash lui donne maintenant la clé d'hôte vérifiée, et il n'en accepte pas
-  d'autre ; il lui faut OpenSSH 8.5 ou suivant. Vers un hôte joint par un rebond ou
-  par une adresse locale, elle se refuse et propose la copie par le poste.
+  d'autre ; il lui faut OpenSSH 8.5 ou suivant. Sinon, ou vers une adresse locale,
+  elle se refuse et propose la copie par le poste.
 - **Accepter la nouvelle clé d'un serveur n'accepte que celle dont vous avez vu
   l'empreinte.** Après l'oubli de l'ancienne, n'importe quelle clé était apprise.
   Sous `StrictHostKeyChecking yes`, elle se remplace à la main.
@@ -38,6 +38,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Un hôte sous `ProxyCommand` n'est plus joint en direct** quand la commande suit
   un `ProxyJump none`, se trouve sous un `Host` entre guillemets, ou vient d'un
   `Include` à crochets (`[0-9]*.conf`) ou d'un fichier en Latin-1.
+- **Un `Include` qui lit plusieurs fichiers applique chacun à l'hôte qu'il faut** : un
+  `ProxyCommand`, un compte ou un port écrit en tête du deuxième n'allait qu'au
+  dernier hôte du premier, et les autres se joignaient en direct.
 - Un fichier inclus par `~/.ssh/config` qu'Avash ne peut pas lire est nommé sous la
   liste, et les hôtes qu'il peut concerner sont refusés : leur route s'y trouve
   peut-être.
@@ -70,7 +73,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **Un dossier de petits fichiers dont le téléchargement a été coupé net se
   reprend**, au lieu d'échouer à chaque relance.
 - Télécharger le même dossier de deux serveurs de même adresse, derrière deux
-  bastions, ne mêle plus leurs fichiers.
+  bastions, ne mêle plus leurs fichiers. Un transfert coupé en 0.25.2 peut repartir
+  de zéro (serveur déclaré deux fois, connexion directe, envoi depuis macOS).
 - Copier un dossier d'un hôte à l'autre continue quand la cible refuse un
   sous-dossier, et le dit.
 - Tunnel distant : une destination qui ne répond pas ne fige plus les autres
@@ -78,7 +82,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Une clé d'hôte épinglée par le fichier commun du poste ne propose plus un
   remplacement sans effet : le message nomme ce fichier.
 - Un commentaire en Latin-1 dans `~/.ssh/known_hosts` n'empêche plus toutes les
-  connexions.
+  connexions, et ne fait plus ignorer le fichier commun du poste. Une clé que
+  PowerShell y a ajoutée en UTF-16 compte.
 - Un nom de fichier distant ne change plus l'état affiché de son transfert, et le
   bilan d'un transfert se lit entièrement en anglais dans l'interface anglaise.
 - Envoyer un dossier là où Avash ne peut pas lire ce qui existe déjà demande avant
@@ -100,11 +105,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Supprimer ou renommer un hôte aussi nommé avec d'autres (`Host web db`) est refusé,
   au lieu de laisser un hôte sans adresse.
 - Changer la casse d'un nom ne fusionne plus deux hôtes (`prod` et `Prod`).
-- `Port https` n'est plus ignoré ni effacé : Avash demande un numéro.
+- `Port https` n'est plus ignoré ni effacé : Avash demande un numéro. `User %u-adm` se
+  développe comme avec `ssh`.
 - `ProxyJump ssh://compte@hôte:port` se lit comme avec `ssh`.
 - La fiche d'un hôte écrit en plusieurs blocs montre l'adresse de la connexion, et
   l'enregistrer n'en écrit plus une autre.
-- Annuler une suppression garde un mot de passe mémorisé depuis.
+- Annuler une suppression garde un mot de passe mémorisé depuis, et un seul bouton
+  « Annuler » se montre, celui de la dernière opération.
 - Vider la clé d'un hôte ou d'un dossier dit laquelle prend sa place.
 - Deux enregistrements simultanés (bureaux, dossiers, snippets, tunnels) ne
   s'effacent plus l'un l'autre.
@@ -153,8 +160,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   plus comme un texte : il pouvait vider celui d'une session xrdp reprise.
 - **Un nom ou une adresse écrits en entier ouvrent cet hôte**, et non un autre qui
   a servi plus récemment, dans la recherche comme dans la palette.
-- La ligne qu'`Entrée`, `F2`, `F6`, `F8` et la barre du bas visent se voit dans le
-  tableau des hôtes, et c'est la même pour tous.
+- La ligne que `F2`, `F6`, `F8`, la barre du bas et, dès qu'on cherche, `Entrée`
+  visent se voit dans le tableau des hôtes, et c'est la même pour tous.
 - **Le terminal suit la place qu'il a** quand le panneau des fichiers s'ouvre avec
   les animations réduites, et dans les deux volets de la vue partagée.
 - Le bouton « ··· » d'un hôte ouvre son menu.
@@ -176,6 +183,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Envoyer un snippet sans session ouverte le dit, au lieu de ne rien faire.
 - Un snippet ou un tunnel supprimé pendant qu'on le modifie ne revient plus à
   l'enregistrement.
+- Un clavier suisse sans variante s'annonce aux bureaux distants comme suisse
+  allemand, et non romand.
+- Changer de langue traduit aussi l'accueil sans hôte et le bandeau d'un bureau fermé.
+- Connexion directe : une nouvelle clé d'hôte acceptée qui n'a pas pu être
+  enregistrée dit pourquoi.
 - Beaucoup d'étiquettes ne cachent plus les dossiers : elles défilent dans leur barre.
 - Dans une fenêtre étroite, l'en-tête garde le nom du serveur et le mot
   « protégé » quand la connexion passe par un rebond.

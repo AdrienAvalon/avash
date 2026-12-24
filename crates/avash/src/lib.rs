@@ -361,9 +361,10 @@ pub fn ports_incompris(content: &str) -> Vec<String> {
     vus
 }
 
-/// Un nom de service là où Avash attend un numéro (`Port https`).
-fn port_en_lettres(valeur: &str) -> bool {
-    !valeur.is_empty() && !valeur.bytes().all(|c| c.is_ascii_digit() || c == b'+')
+/// Un port écrit qu'Avash ne lit pas : un nom de service (`Port https`), ou un
+/// nombre hors bornes, que `ssh` refuse.
+fn port_illisible(valeur: &str) -> bool {
+    !valeur.is_empty() && lire_port(valeur).is_none()
 }
 
 /// Un port écrit en chiffres. OpenSSH refuse « Port 0 » (« Bad port »).
@@ -384,7 +385,9 @@ fn resolve_includes_borne(
         return out;
     }
     let mut out = String::with_capacity(content.len());
-    // Le bloc en cours dans CE fichier, rétabli après chaque inclusion.
+    // Le bloc en cours dans CE fichier, rétabli après chaque fichier inclus : ce que
+    // le suivant écrit avant son premier `Host` vaut pour l'appelant, et non pour le
+    // dernier bloc du précédent.
     let mut contexte = contexte_appelant.to_owned();
     for raw in content.lines() {
         let (cle, patterns) = decouper_directive(raw.trim());
@@ -405,6 +408,14 @@ fn resolve_includes_borne(
             out.push_str(&contexte);
             out.push('\n');
         }
+        let retablir = |out: &mut String| {
+            out.push_str(RETOUR_DE_CONTEXTE);
+            if !contexte.is_empty() {
+                out.push(' ');
+                out.push_str(&contexte);
+            }
+            out.push('\n');
+        };
         for pattern in mots_cites(patterns) {
             let inclus::Cible::Fichiers(chemins) = inclus::trouver(&pattern, base) else {
                 signaler_un_inclus(&mut out, &pattern);
@@ -439,6 +450,7 @@ fn resolve_includes_borne(
                         &contexte,
                     ));
                     out.push('\n');
+                    retablir(&mut out);
                 }
             }
         }
@@ -446,12 +458,7 @@ fn resolve_includes_borne(
             out.push_str(INCLUS_FIN);
             out.push('\n');
         }
-        out.push_str(RETOUR_DE_CONTEXTE);
-        if !contexte.is_empty() {
-            out.push(' ');
-            out.push_str(&contexte);
-        }
-        out.push('\n');
+        retablir(&mut out);
     }
     out
 }
@@ -570,8 +577,8 @@ fn citer(valeur: &str) -> String {
         let barres = reste.len() - reste.trim_start_matches('\\').len();
         if barres > 0 {
             reste = &reste[barres..];
-            let double =
-                barres > 1 || reste.starts_with(['\'', '"']) || (guillemets && reste.is_empty());
+            // En fin de valeur, elle protégerait le guillemet ou l'espace d'une note.
+            let double = barres > 1 || reste.is_empty() || reste.starts_with(['\'', '"']);
             out.push_str(&"\\".repeat(if double { 2 * barres } else { 1 }));
             continue;
         }
@@ -985,7 +992,7 @@ impl Bloc {
         }
         if key == "port" && self.hote.port.is_none() {
             let port = dequote(value);
-            if port_en_lettres(&port) {
+            if port_illisible(&port) {
                 self.port_illisible = Some(port.into_owned());
             }
             if self.port_illisible.is_some() {
@@ -1277,8 +1284,8 @@ fn inclus_non_lu(content: &str, alias: &str) -> Option<String> {
 fn port_refuse(content: &str, alias: &str) -> Option<String> {
     let port = port_incompris(content, alias)?;
     Some(format!(
-        "Le port de l'hôte « {alias} » est écrit « {port} » dans ~/.ssh/config : Avash ne \
-         lit pas les noms de service. Écrivez son numéro."
+        "Le port de l'hôte « {alias} » est écrit « {port} » dans ~/.ssh/config : Avash n'y \
+         lit qu'un numéro de 1 à 65535, pas un nom de service."
     ))
 }
 
@@ -1440,7 +1447,27 @@ fn resoudre_dans_les_blocs(blocs: &[Bloc], alias: &str) -> (SshHost, bool) {
     if let Some(nom) = &mut resolu.hostname {
         *nom = developper_nom(nom, alias);
     }
+    resolu.user = resolu
+        .user
+        .as_deref()
+        .map(|u| developper_compte(u, &resolu));
     (resolu, trouve)
+}
+
+/// Un `User` tel que `ssh` (10.0 et suivants) le développe pour `hote`.
+fn developper_compte(brut: &str, hote: &SshHost) -> String {
+    if !brut.contains(['%', '$']) {
+        return brut.to_owned();
+    }
+    let (adresse, port, _) = adresse_de(hote);
+    developper_jetons(&developper_variables(brut), |j| match j {
+        'd' => repertoire_personnel().map(|p| p.display().to_string()),
+        'h' => Some(adresse.clone()),
+        'n' => Some(hote.alias.clone()),
+        'p' => Some(port.to_string()),
+        'u' => Some(ssh::current_username()),
+        _ => None,
+    })
 }
 
 fn developper_nom(nom: &str, alias: &str) -> String {
@@ -1473,6 +1500,23 @@ fn developper_jetons(texte: &str, valeur_de: impl Fn(char) -> Option<String>) ->
 /// Un chemin de `IdentityFile`, `UserKnownHostsFile` ou `IdentityAgent`, tel que
 /// `ssh` le développe pour `hote` : `~`, `${VARIABLE}`, puis les jetons.
 fn developper_chemin(brut: &str, hote: &SshHost, nom_k: &str) -> PathBuf {
+    let texte = developper_variables(brut);
+    let (adresse, port, compte) = adresse_de(hote);
+    let texte = developper_jetons(&texte, |j| match j {
+        'd' => repertoire_personnel().map(|p| p.display().to_string()),
+        'h' => Some(adresse.clone()),
+        'n' => Some(hote.alias.clone()),
+        'k' => Some(nom_k.to_owned()),
+        'p' => Some(port.to_string()),
+        'r' => Some(compte.clone()),
+        'u' => Some(ssh::current_username()),
+        _ => None,
+    });
+    developper_tilde(&texte)
+}
+
+/// Remplace `${VARIABLE}` ; celles qui n'existent pas restent telles quelles.
+fn developper_variables(brut: &str) -> String {
     let mut texte = String::with_capacity(brut.len());
     let mut reste = brut;
     while let Some((avant, apres)) = reste.split_once("${") {
@@ -1487,18 +1531,7 @@ fn developper_chemin(brut: &str, hote: &SshHost, nom_k: &str) -> PathBuf {
         reste = suite;
     }
     texte.push_str(reste);
-    let (adresse, port, compte) = adresse_de(hote);
-    let texte = developper_jetons(&texte, |j| match j {
-        'd' => repertoire_personnel().map(|p| p.display().to_string()),
-        'h' => Some(adresse.clone()),
-        'n' => Some(hote.alias.clone()),
-        'k' => Some(nom_k.to_owned()),
-        'p' => Some(port.to_string()),
-        'r' => Some(compte.clone()),
-        'u' => Some(ssh::current_username()),
-        _ => None,
-    });
-    developper_tilde(&texte)
+    texte
 }
 
 /// Comme [`resoudre_hote_dans`], en lisant `~/.ssh/config` (Include résolus).
@@ -2122,7 +2155,7 @@ impl<'a> BlocCible<'a> {
             && self.host.identity_file.as_deref() == Some(&*dequote(valeur));
         // Un port qu'Avash ne comprend pas, et que la fiche montre vide : lui et
         // ceux qui le suivent restent.
-        if cle == "port" && port_en_lettres(&dequote(valeur)) {
+        if cle == "port" && port_illisible(&dequote(valeur)) {
             self.port_opaque = !self.rangs.iter().any(|(k, _)| *k == cle);
         }
         let port_garde = cle == "port" && self.port_opaque && self.host.port.is_none();

@@ -454,3 +454,91 @@ fn deux_ecritures_ensemble_ne_se_perdent_pas() {
     assert_eq!(load_snippets_from(&snip).unwrap().len(), 2 * TOURS);
     assert_eq!(load_defs_from(&tun).unwrap().len(), 2 * TOURS);
 }
+
+/// `ssh` rétablit le contexte après chaque fichier d'un même `Include`.
+#[test]
+fn chaque_fichier_d_un_include_repart_du_contexte_appelant() {
+    let _h = crate::testutil::temp_home();
+    voisin("10-web.conf", "Host web\n  HostName 10.0.0.1\n");
+    voisin("20-commun.conf", "ProxyCommand nc relais %p\nUser deploy\n");
+    for include in ["[12]0-*.conf", "10-web.conf 20-commun.conf"] {
+        poser(&format!(
+            "Include {include}\n\nHost db\n  HostName 10.0.0.3\n"
+        ));
+        let conf = configuration_resolue().unwrap();
+        assert_eq!(
+            resoudre_hote_dans(&conf, "db").unwrap().user.as_deref(),
+            Some("deploy"),
+            "{include}"
+        );
+        assert!(route_refusee(&conf, "db").is_some(), "{include}");
+    }
+}
+
+/// Un second fichier illisible peut concerner tous les hôtes.
+#[cfg(unix)]
+#[test]
+fn un_second_inclus_illisible_refuse_tous_les_hotes() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _h = crate::testutil::temp_home();
+    let prive = voisin("20-prive.conf", "User x\n");
+    std::fs::set_permissions(&prive, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&prive).is_ok() {
+        return; // lancé en root
+    }
+    for premier in [
+        "Host web\n  HostName 10.0.0.1\n",
+        "Match exec \"false\"\n  Port 9\n",
+    ] {
+        voisin("10-web.conf", premier);
+        poser("Include [12]0-*.conf\n\nHost db\n  HostName 10.0.0.3\n");
+        let conf = configuration_resolue().unwrap();
+        assert!(route_refusee(&conf, "db").is_some(), "{premier}");
+    }
+}
+
+/// Un port hors bornes ne passe pas pour 22 : gardé, et refusé.
+#[test]
+fn un_port_hors_bornes_est_garde_et_refuse_la_connexion() {
+    let _h = crate::testutil::temp_home();
+    let path = poser("Host web\n  HostName 10.0.0.1\n  Port 70000\n");
+    let refus = route_refusee(&configuration_resolue().unwrap(), "web").unwrap();
+    assert!(refus.contains("70000"), "{refus}");
+    let mut h = fiche("web");
+    h.tags.push("neuf".into());
+    update_host("web", &h).unwrap();
+    assert!(lire(&path).contains("  Port 70000\n"), "{}", lire(&path));
+}
+
+/// `ssh` 10 développe les jetons d'un `User` ; la fiche, elle, garde ce qui est
+/// écrit, et l'enregistrer ne prétend pas que la valeur est sans effet.
+#[test]
+fn les_jetons_d_un_compte_se_developpent() {
+    let _h = crate::testutil::temp_home();
+    let path = poser("Host web\n  HostName 10.0.0.1\n  User %u-%n%%\n");
+    let moi = crate::ssh::current_username();
+    let conf = configuration_resolue().unwrap();
+    let lu = resoudre_hote_dans(&conf, "web").unwrap().user.unwrap();
+    assert_eq!(lu, format!("{moi}-web%"));
+    let mut h = fiche("web");
+    assert_eq!(h.user.as_deref(), Some("%u-%n%%"));
+    h.tags.push("neuf".into());
+    assert_eq!(update_host("web", &h).unwrap(), []);
+    assert!(lire(&path).contains("  User %u-%n%%\n"), "{}", lire(&path));
+}
+
+/// Une valeur finie par `\` n'avale ni l'espace d'une note, ni la note.
+#[test]
+fn une_barre_finale_ne_protege_pas_la_note_qui_suit() {
+    let _h = crate::testutil::temp_home();
+    let path = poser("Host web\n  HostName 10.0.0.1\n  IdentityFile ~/k # note\n");
+    let mut h = fiche("web");
+    h.identity_file = Some(r"C:\cles\".into());
+    update_host("web", &h).unwrap();
+    let ecrit = lire(&path);
+    assert!(
+        ecrit.contains("IdentityFile C:\\cles\\\\ # note\n"),
+        "{ecrit}"
+    );
+    assert_eq!(fiche("web").identity_file.as_deref(), Some(r"C:\cles\"));
+}

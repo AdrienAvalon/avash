@@ -1807,9 +1807,11 @@ function montrerFinVolontaire(id: number): void {
   const ligne = document.createElement("p");
   ligne.className = "rdp-fin";
   ligne.setAttribute("role", "status");
+  // `data-i18n` : ces textes suivent un changement de langue.
   ligne.innerHTML =
-    `${t("session-terminee")} · <kbd>${t("touche-entree")}</kbd> : ${t("se-reconnecter")} · ` +
-    `<kbd>Ctrl+W</kbd> : ${t("fermer-l-onglet")}`;
+    `<span data-i18n="session-terminee">${t("session-terminee")}</span> · ` +
+    `<kbd data-i18n="touche-entree">${t("touche-entree")}</kbd> : <span data-i18n="se-reconnecter">${t("se-reconnecter")}</span> · ` +
+    `<kbd>Ctrl+W</kbd> : <span data-i18n="fermer-l-onglet">${t("fermer-l-onglet")}</span>`;
   ligne.prepend(`${horodatage()} · `);
   wrap.appendChild(ligne);
 }
@@ -1830,19 +1832,22 @@ function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string)
   ov.className = "rdp-closed";
   ov.setAttribute("role", "alert");
   // Ordre des boutons : l'action qui ne conclut pas à gauche, le principal
-  // en dernier.
+  // en dernier. `data-i18n` : ces textes suivent un changement de langue.
   ov.innerHTML =
     `<div class="rdp-closed-box"><div class="rdp-closed-texte">` +
-    `<p class="rdp-closed-titre">${t(s.target?.vnc ? "vnc-connexion-fermee" : "rdp-connexion-fermee")}</p>` +
+    `<p class="rdp-closed-titre"></p>` +
     `<p class="rdp-closed-heure"></p>` +
     `<p class="rdp-closed-cause" hidden></p>` +
-    `<details class="rdp-closed-detail" hidden><summary>${t("detail-technique")}</summary>` +
+    `<details class="rdp-closed-detail" hidden><summary data-i18n="detail-technique">${t("detail-technique")}</summary>` +
     `<pre class="rdp-closed-diag"></pre></details></div>` +
     `<div class="rdp-closed-actions">` +
-    `<button type="button" class="btn-ghost" data-act="identifiants">${t("rdp-autres-identifiants")}</button>` +
-    `<button type="button" class="btn-ghost" data-act="close">${t("fermer-l-onglet-maj")}</button>` +
-    `<button type="button" class="btn-primary" data-act="reconnect">${t("rdp-reconnecter")}</button>` +
+    `<button type="button" class="btn-ghost" data-act="identifiants" data-i18n="rdp-autres-identifiants">${t("rdp-autres-identifiants")}</button>` +
+    `<button type="button" class="btn-ghost" data-act="close" data-i18n="fermer-l-onglet-maj">${t("fermer-l-onglet-maj")}</button>` +
+    `<button type="button" class="btn-primary" data-act="reconnect" data-i18n="rdp-reconnecter">${t("rdp-reconnecter")}</button>` +
     `</div></div>`;
+  const titre = ov.querySelector<HTMLElement>(".rdp-closed-titre")!;
+  titre.dataset.i18n = s.target?.vnc ? "vnc-connexion-fermee" : "rdp-connexion-fermee";
+  titre.textContent = t(titre.dataset.i18n);
   ov.querySelector(".rdp-closed-heure")!.textContent = horodatage();
   const cause = ov.querySelector<HTMLElement>(".rdp-closed-cause")!;
   const detail = ov.querySelector<HTMLDetailsElement>(".rdp-closed-detail")!;
@@ -1915,7 +1920,8 @@ function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string)
 }
 
 /** Connexion à un bureau RDP enregistré (mot de passe du trousseau, sinon demandé). */
-export async function connectRdpSaved(h: RdpHostT, derriere = false) {
+/** `ongletCree` : appelé une fois les identifiants connus, quand l'onglet naît. */
+export async function connectRdpSaved(h: RdpHostT, derriere = false, ongletCree: () => void = () => {}) {
   // On demande au cœur s'il connaît ce compte, sans jamais rapatrier le secret :
   // un mot de passe vide indique à `rdp_open` de le lire lui-même dans le
   // trousseau. Il ne traverse donc pas l'IPC et ne séjourne pas dans le tas de
@@ -1933,7 +1939,7 @@ export async function connectRdpSaved(h: RdpHostT, derriere = false) {
     // Mémorisé une fois la session ouverte (`memoriserApresConnexion`).
     memoriser = rep.remember && !!pw;
   }
-  await openRdp({
+  const ouverture = openRdp({
     host: h.host, port: h.port, user: h.user, password: pw,
     hostId: h.id, name: h.name,
     // Choix déjà donné pour ce bureau : on ne le redemande pas à chaque fois.
@@ -1943,6 +1949,8 @@ export async function connectRdpSaved(h: RdpHostT, derriere = false) {
     partage: h.partage,
     memoriser,
   }, derriere);
+  ongletCree();
+  await ouverture;
 }
 
 export function openRdpMenu(h: RdpHostT, e: MouseEvent) {

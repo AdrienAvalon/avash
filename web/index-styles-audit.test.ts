@@ -179,7 +179,9 @@ describe("place comptée", () => {
     const base = cede(".chemin > :not(.fleche, .protege)");
     // Une fraction de pixel prise au nom y met des points de suspension.
     expect(cede(".chemin .badge") / base).toBeGreaterThanOrEqual(10000);
-    expect(cede(".chemin :is(.depart, .rebond)") / cede(".chemin .badge")).toBeGreaterThanOrEqual(10000);
+    // Une clé connue cède avant une mention à vérifier, celle d'un rebond comprise.
+    expect(cede(".chemin .badge.connu") / cede(".chemin .badge")).toBeGreaterThanOrEqual(10000);
+    expect(cede(".chemin :is(.depart, .maillon.rebond, .connu.rebond)") / cede(".chemin .badge.connu")).toBeGreaterThanOrEqual(10000);
     expect(regle(":is(.chemin, .send-targets) .protege")).toMatch(/flex: none/);
   });
 });

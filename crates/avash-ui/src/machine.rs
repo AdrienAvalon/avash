@@ -15,8 +15,6 @@ pub struct Machine {
     /// autre hôte déclaré ne la partage : partagée, on ne sait plus à qui est une
     /// reprise qui la porte.
     ancienne_origine: Option<String>,
-    /// Est-elle jointe à travers un rebond ?
-    pub(crate) par_rebond: bool,
 }
 
 /// `compte@adresse:port`, suivi du `HostKeyAlias` s'il y en a un.
@@ -44,7 +42,6 @@ impl Machine {
         Self {
             nom,
             ancienne_origine: seule.then(|| maillon(user, addr, port, None)),
-            par_rebond: !rebonds.is_empty(),
         }
     }
 
