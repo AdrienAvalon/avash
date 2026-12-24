@@ -15,7 +15,11 @@ const principal = vi.hoisted(() => ({
   closeSession: vi.fn(), focusSession: vi.fn(), openSession: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+// Les tunnels se relisent toutes les cinq secondes : sur une machine chargée, la
+// minuterie tombe au milieu d'un essai, et le cœur rend toujours des listes.
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: unknown) => (cmd.startsWith("tunnel_") ? Promise.resolve([]) : invoke(cmd, args)),
+}));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }) }));
 // La fenêtre : `isMinimized` et ses deux événements sont pilotés par les tests
 // de la pause.

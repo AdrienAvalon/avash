@@ -306,16 +306,17 @@ coupe la session de pilotage embarquée (la page ne répond plus, `ECONNRESET`).
 
 ## Dépendances : les `overrides` de `package.json`
 
-Quatre `overrides` restent. C'est du code de test, jamais embarqué, et
+Cinq `overrides` restent. C'est du code de test, jamais embarqué, et
 `npm audit` n'y bloque que sur « critique » pour cette raison.
 
-Il y signale aujourd'hui `domutils` 3 (GHSA-42h4-gpjh-8xhf et avis voisins :
-lenteur ou pile épuisée sur un document très imbriqué), corrigé à partir de la
-4.1.0. Il n'est pas forcé : la 4 ne donne plus `isTag`, que `cheerio-select` 2
-y prend, et cheerio échoue dès le chargement. Seul `getHTML` de WebdriverIO
-charge cheerio, et aucun scénario ne l'appelle. À reprendre dès que cheerio
-demandera la 4.1 ou plus. `web/`, où l'audit bloque sur « élevé », la force :
-`postcss-html` n'en emploie que `getFeed`, qui y est toujours.
+Le premier est pour `domutils`, que cheerio demande en `^3.2.2`, une ligne visée
+par GHSA-42h4-gpjh-8xhf et des avis voisins (lenteur ou pile épuisée sur un
+document très imbriqué), corrigés à partir de la 4.1.0. Il est forcé en
+`^4.1.2`, ce qui a un prix : la 4 ne donne plus `isTag`, que `cheerio-select` 2
+y prend, et cheerio échoue dès son premier usage. Seul `getHTML` de WebdriverIO
+charge cheerio : **aucun scénario ne doit l'appeler** (lire `innerHTML` par
+`browser.execute`). `web/` force la même version : `postcss-html` n'en emploie que
+`getFeed`, qui y est toujours.
 
 Deux sont pour mocha, que WebdriverIO 10 tire en version 12 : il demande
 `minimatch` `^10.2.2` et `glob` `^13.0.0`, des lignes visées par des avis que
@@ -323,7 +324,7 @@ seules les suivantes corrigent. Ils sont forcés en `minimatch` `^11.0.9` et
 `glob` `^14.0.6`, les versions que `@wdio/cli` et `@wdio/config` demandent
 déjà d'eux-mêmes ; la suite tourne pareil.
 
-Le troisième est pour `css-what`, l'analyseur de sélecteurs de cheerio, que
+Le quatrième est pour `css-what`, l'analyseur de sélecteurs de cheerio, que
 WebdriverIO tire. `css-select` 5 et `cheerio-select` 2 le demandent en
 `^6.1.0`, une ligne visée par GHSA-4x64-245j-54h4 (délimiteurs CSS réémis
 tels quels), corrigé à partir de la 8.1.0. Il est forcé en `^8.1.0` : ce que
@@ -331,11 +332,12 @@ ces deux paquets en emploient (`parse`, `isTraversal`, `SelectorType`,
 `AttributeAction`) y est toujours. La 8 est un module ES, que Node 22 charge
 aussi par `require`.
 
-Le quatrième est pour `parse5`, l'analyseur HTML de cheerio, qui le demande en
+Le cinquième est pour `parse5`, l'analyseur HTML de cheerio, qui le demande en
 `^7.3.0`, une ligne visée par GHSA-wp8c-jm64-5g84 (déni de service), corrigé à
 partir de la 8.1.1. Il est forcé en `^8.1.1`.
 
-Conditions de retrait : retirer ceux de mocha dès qu'il exigera lui-même
+Conditions de retrait : retirer celui de `domutils` dès que cheerio demandera la
+4.1 ou plus ; retirer ceux de mocha dès qu'il exigera lui-même
 `minimatch` 11 ou `glob` 14, ou plus ; retirer celui de `css-what` dès que
 `css-select` et `cheerio-select`, tels que WebdriverIO les tire, demanderont
 la 8.1 ou plus ; retirer celui de `parse5` dès que cheerio demandera la 8.1.1
