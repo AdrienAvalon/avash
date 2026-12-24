@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { causeEchec, causeSftp, expliquerBureau, expliquerEchec, messageSftp, phraseEchec } from "./erreurs-connexion";
 import { EN, FR, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 describe("causeEchec", () => {
   it("reconnaît une connexion refusée par son code, sur les trois systèmes", () => {
@@ -36,7 +37,7 @@ describe("causeEchec", () => {
   it("explique un mot de passe refusé sans montrer le marqueur interne", () => {
     const e = expliquerEchec("[AVASH_PASSWORD_REFUSED] Authentification échouée pour root. Le serveur propose encore : password.");
     expect(e.action).not.toBeNull();
-    expect(e.detail).toContain("Authentification échouée pour root");
+    expect(e.detail).toContain(messageCoeur("Authentification échouée pour root. Le serveur propose encore : password."));
     expect(e.detail).not.toContain("[AVASH_");
   });
 
@@ -54,14 +55,14 @@ describe("expliquerEchec", () => {
     const e = expliquerEchec(brut);
     expect(e.resume).toBe(tTexte("echec-refusee"));
     expect(e.action).toBe(tTexte("echec-refusee-action"));
-    expect(e.detail).toContain(brut);
+    expect(e.detail).toContain(messageCoeur(brut));
     expect(phraseEchec(brut)).toBe(`${e.resume} ${e.action} ${e.detail}`);
   });
 
   it("laisse une erreur inconnue sous sa forme d'avant", () => {
     const brut = "Répertoire personnel introuvable";
     const e = expliquerEchec(brut);
-    expect(e).toEqual({ resume: tTexte("echec-connexion", { e: brut }), action: null, detail: null });
+    expect(e).toEqual({ resume: tTexte("echec-connexion", { e: messageCoeur(brut) }), action: null, detail: null });
     expect(phraseEchec(brut)).toBe(e.resume);
   });
 
@@ -155,9 +156,9 @@ describe("erreurs SFTP", () => {
 
   it("garde le message d'origine, et ne touche pas à un message inconnu", () => {
     const brut = "Lecture répertoire distant /root: Permission denied: Permission denied";
-    expect(messageSftp(brut)).toBe(`${tTexte("sftp-echec-droits-serveur")} ${tTexte("echec-detail", { e: brut })}`);
+    expect(messageSftp(brut)).toBe(`${tTexte("sftp-echec-droits-serveur")} ${tTexte("echec-detail", { e: messageCoeur(brut) })}`);
     expect(causeSftp("Suppression du dossier /a (doit être vide): Failure: ")).toBeNull();
-    expect(messageSftp("Suppression du dossier /a (doit être vide): Failure: ")).toBe("Suppression du dossier /a (doit être vide): Failure: ");
+    expect(messageSftp("Suppression du dossier /a (doit être vide): Failure: ")).toBe(messageCoeur("Suppression du dossier /a (doit être vide): Failure: "));
   });
 
   it("chaque cause a sa phrase dans les deux langues", () => {

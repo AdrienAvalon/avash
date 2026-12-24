@@ -10,6 +10,7 @@ import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
 import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { accueilVisible, sessionCouverte } from "./calque";
 import {
   aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic, incomplet,
@@ -77,7 +78,7 @@ function terminer(x: Transfert): void {
   if (sftpSession() === x.session && (x.kind === "upload" || x.kind === "copie") && x.etat === "fini") void sftpNavigate(x.session.sftpPath || ".", true);
   if (x.etat === "fini") {
     const manque = incomplet(x);
-    sftpStatus(`${manque ? "⚠️" : "✅"} ${nomAffichable(x.nom)} : ${x.message}`, manque ? "err" : "ok");
+    sftpStatus(`${manque ? "⚠️" : "✅"} ${nomAffichable(x.nom)} : ${messageCoeur(x.message)}`, manque ? "err" : "ok");
     if (!manque) window.setTimeout(() => { if (x.etat === "fini") retirerTransfert(x); }, 8000);
   } else if (x.etat === "annule") {
     sftpStatus(`${nomAffichable(x.nom)} : ${detailTransfert(x)}`, "");
@@ -611,7 +612,7 @@ async function sftpPickAndUpload() {
   try {
     picked = await invoke<string[]>("choisir_fichiers_locaux", { titre: t("sftp-fichiers-a-envoyer"), dossiers: false });
   } catch (e) {
-    sftpStatus("⚠️ " + tTexte("selecteur-indisponible", { e: String(e) }), "err");
+    sftpStatus("⚠️ " + tTexte("selecteur-indisponible", { e: messageCoeur(e) }), "err");
     return;
   }
   if (picked.length === 0) return;

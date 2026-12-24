@@ -301,7 +301,7 @@ async fn choisir<R: Runtime>(app: &AppHandle<R>, sauver: bool) -> Result<Option<
     }
     let choisi = rx
         .await
-        .map_err(|_| "La boîte de choix du fichier s'est fermée sans répondre.".to_owned())?;
+        .map_err(|_| "La boîte de sélection de fichier s'est fermée sans répondre.".to_owned())?;
     Ok(choisi.and_then(|f| f.into_path().ok()))
 }
 
@@ -671,7 +671,7 @@ async fn choisir_export<R: Runtime>(
     });
     let choisi = rx
         .await
-        .map_err(|_| "La boîte de choix du fichier s'est fermée sans répondre.".to_owned())?;
+        .map_err(|_| "La boîte de sélection de fichier s'est fermée sans répondre.".to_owned())?;
     Ok(choisi.and_then(|f| f.into_path().ok()))
 }
 

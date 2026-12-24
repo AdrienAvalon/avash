@@ -995,7 +995,8 @@ describe("port par défaut : caché dans l'onglet, toujours dit pour un identifi
 describe("raisonDesCles", () => {
   it("dit pourquoi la clé n'a pas servi, chemins à parenthèses compris", () => {
     const e = "[AVASH_PASSWORD_REQUIRED] Aucune méthode n'a abouti. Un mot de passe est nécessaire. (la clé C:\\x (1)\\cle a une phrase de passe : chargez-la dans l'agent SSH (ssh-add))";
-    expect(raisonDesCles(e)).toBe("La clé C:\\x (1)\\cle a une phrase de passe : chargez-la dans l'agent SSH (ssh-add)");
-    expect(raisonDesCles("[AVASH_PASSWORD_REQUIRED] Un mot de passe est nécessaire.")).toBeNull();
+    expect(raisonDesCles(e, (s) => s)).toBe("La clé C:\\x (1)\\cle a une phrase de passe : chargez-la dans l'agent SSH (ssh-add)");
+    expect(raisonDesCles(e, () => "the key")).toBe("The key");
+    expect(raisonDesCles("[AVASH_PASSWORD_REQUIRED] Un mot de passe est nécessaire.", (s) => s)).toBeNull();
   });
 });

@@ -10,6 +10,7 @@ import { $ } from "./etat";
 import { notify, notifyErreur } from "./notifications";
 import { loadHosts } from "./main";
 import { pluriel, t, tTexte } from "./i18n";
+import { messageCoeur, messageNomme } from "./messages-coeur";
 
 type Candidat = {
   source: "putty" | "mobaxterm";
@@ -111,7 +112,8 @@ function ligneImport(o: {
   detail.className = "import-detail";
   detail.textContent = o.detail;
   row.append(coche, label, detail);
-  const remarques = o.doublon ? [tTexte("import-doublon", { alias: o.doublon }), ...o.remarques] : o.remarques;
+  const remarques = o.remarques.map(messageCoeur);
+  if (o.doublon) remarques.unshift(tTexte("import-doublon", { alias: o.doublon }));
   for (const r of remarques) {
     const el = document.createElement("div");
     el.className = "import-remarque";
@@ -147,7 +149,7 @@ async function analyser(chemin?: string) {
   } catch (e) {
     liste().innerHTML = "";
     $("import-bilan").textContent = "";
-    notifyErreur(tTexte("import-impossible", { e: String(e) }));
+    notifyErreur(tTexte("import-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -172,7 +174,7 @@ async function importChoisir() {
       titreDossier: t("import-titre-dossier"),
     });
   } catch (e) {
-    notifyErreur(tTexte("selecteur-indisponible", { e: String(e) }));
+    notifyErreur(tTexte("selecteur-indisponible", { e: messageCoeur(e) }));
     return;
   }
   if (!choisi) return;
@@ -196,11 +198,11 @@ async function importSubmit() {
     const av = bilan.avertissements;
     if (av.length > 0) {
       const reste = av.length - 3;
-      notifyErreur(av.slice(0, 3).join(" · ") + (reste > 0 ? " · " + tTexte(pluriel(reste) ? "import-avertissements-reste-pluriel" : "import-avertissements-reste", { n: reste }) : ""));
+      notifyErreur(av.slice(0, 3).map(messageNomme).join(" · ") + (reste > 0 ? " · " + tTexte(pluriel(reste) ? "import-avertissements-reste-pluriel" : "import-avertissements-reste", { n: reste }) : ""));
     }
     await loadHosts();
   } catch (e) {
-    notifyErreur(tTexte("import-interrompu", { e: String(e) }));
+    notifyErreur(tTexte("import-interrompu", { e: messageCoeur(e) }));
   } finally {
     btn.disabled = false;
   }

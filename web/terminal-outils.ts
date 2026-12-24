@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { $, FONT_MAX, FONT_MIN, type Session, state } from "./etat";
 import { notify, notifyErreur } from "./notifications";
 import { t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { collerPressePapiers, copierSelection } from "./dialogues";
 import { placerMenu } from "./menu-hote";
 import { setTailleTexte } from "./prefs";
@@ -159,7 +160,7 @@ async function demarrerEnregistrement(s: Session) {
     s.tab.classList.add("rec");
     notify(tTexte("enregistrement-demarre", { chemin }), "succes");
   } catch (e) {
-    notifyErreur(tTexte("enregistrement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("enregistrement-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -176,6 +177,6 @@ async function arreterEnregistrement(s: Session) {
     // (fichier incomplet) alors que l'enregistreur a déjà été retiré côté back ;
     // sans cela l'onglet gardait un « rec » qui ne correspondait plus à rien.
     s.tab.classList.remove("rec");
-    notifyErreur(tTexte("enregistrement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("enregistrement-impossible", { e: messageCoeur(e) }));
   }
 }

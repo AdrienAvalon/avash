@@ -28,6 +28,9 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - Choisir comme première clé d'un hôte celle qui suivait ne l'écrit plus deux fois.
 - Journal des commandes : une valeur JSON masquée qui finit par `\\n` ou `\\t`
   n'emporte plus la suite de la commande.
+- **En anglais, les messages d'erreur s'affichent en anglais** (connexion,
+  transferts, trousseau, tunnels, bureaux distants, journaux) ; ils restaient en
+  français.
 
 ## [0.25.2] - 2026-12-24
 

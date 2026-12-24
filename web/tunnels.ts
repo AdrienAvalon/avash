@@ -8,6 +8,7 @@ import { askConfirm, askPassword } from "./dialogues";
 import { notifyErreur } from "./notifications";
 import { rafraichirLignes } from "./main";
 import { langue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 // ---------- Tunnels SSH ----------
 
@@ -55,7 +56,7 @@ async function tunnelsRefresh() {
     tunnels.status = new Map(status.map((s) => [s.id, s]));
     refreshEnEchec = false;
   } catch (e) {
-    if (!refreshEnEchec) notifyErreur(tTexte("tunnels-etat-indisponible", { e: String(e) }));
+    if (!refreshEnEchec) notifyErreur(tTexte("tunnels-etat-indisponible", { e: messageCoeur(e) }));
     refreshEnEchec = true;
     return;
   }
@@ -165,7 +166,7 @@ export function renderTunnels() {
     else stats.textContent = t("tunnels-arrete");
     const err = row.querySelector(".terr") as HTMLElement;
     if (st?.last_error) {
-      err.textContent = `⚠️ ${st.last_error}`;
+      err.textContent = `⚠️ ${messageCoeur(st.last_error)}`;
       err.hidden = false;
     } else if (tunnels.erreurs.has(d.id)) {
       // Un tunnel_start en échec ne crée aucune entrée de statut (le cœur renvoie Err avant d'insérer),
@@ -227,7 +228,7 @@ async function tunnelToggle(d: TunnelDef) {
       await invoke("tunnel_stop", { id: d.id });
       tunnels.erreurs.delete(d.id);
     } catch (e) {
-      notifyErreur(tTexte("tunnels-arret-impossible", { e: String(e) }));
+      notifyErreur(tTexte("tunnels-arret-impossible", { e: messageCoeur(e) }));
     }
     await tunnelsRefresh();
     return;
@@ -275,7 +276,7 @@ async function tunnelStart(d: TunnelDef) {
             // Le tunnel s'ouvre, mais le trousseau a refusé (Secret Service
             // absent, portefeuille verrouillé) : le dire, sinon le mot de passe
             // serait redemandé « sans raison ». Même message que le chemin SSH.
-            notifyErreur(tTexte("memorisation-impossible", { e: String(e) }));
+            notifyErreur(tTexte("memorisation-impossible", { e: messageCoeur(e) }));
           });
         }
         return;
@@ -288,8 +289,9 @@ async function tunnelStart(d: TunnelDef) {
         if (relance === null) {
           // #t-error vit dans le <details> « Nouveau tunnel », souvent refermé :
           // le motif va sur la ligne du tunnel (.terr) et dans un bandeau.
-          tunnels.erreurs.set(d.id, tTexte("tunnels-demarrage-impossible", { e: msg }));
-          notifyErreur(tTexte("tunnels-demarrage-impossible", { e: msg }));
+          const dit = tTexte("tunnels-demarrage-impossible", { e: messageCoeur(msg) });
+          tunnels.erreurs.set(d.id, dit);
+          notifyErreur(dit);
           return;
         }
         // Trois mots de passe refusés au plus, comme pour un onglet
@@ -329,7 +331,7 @@ async function tunnelAnnulerOuverture(d: TunnelDef) {
   try {
     await invoke("tunnel_stop", { id: d.id });
   } catch (e) {
-    notifyErreur(tTexte("tunnels-arret-impossible", { e: String(e) }));
+    notifyErreur(tTexte("tunnels-arret-impossible", { e: messageCoeur(e) }));
     return;
   }
   ouvertures.delete(d.id);
@@ -347,7 +349,7 @@ async function tunnelDelete(d: TunnelDef) {
     await invoke("tunnel_def_delete", { id: d.id });
     tunnels.erreurs.delete(d.id);
   } catch (e) {
-    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
+    notifyErreur(tTexte("suppression-impossible", { e: messageCoeur(e) }));
   }
   await tunnelsRefresh();
 }
@@ -487,7 +489,7 @@ $("tunnel-form").addEventListener("submit", async (e) => {
     await tunnelsRefresh();
     renderTunnels();
   } catch (ex) {
-    err.textContent = String(ex);
+    err.textContent = messageCoeur(ex);
     err.hidden = false;
   } finally {
     submit.disabled = false;

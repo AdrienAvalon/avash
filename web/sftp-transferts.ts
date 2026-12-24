@@ -7,6 +7,7 @@
 import { humanSize } from "./filters";
 import { messageSftp } from "./erreurs-connexion";
 import { langue, pluriel, t, tTexte, type Langue } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 export type EtatTransfert = "attente" | "en-cours" | "fini" | "erreur" | "annule";
 export type SorteTransfert = "download" | "upload" | "copie";
@@ -146,7 +147,7 @@ export function detailTransfert(x: Transfert): string {
       : `${humanSize(x.fait, l)}${x.total ? ` / ${humanSize(x.total, l)}` : ""}${vit}`;
   }
   if (x.etat === "attente") return "…";
-  if (x.etat === "fini") return incomplet(x) ? `${t("sftp-transfert-incomplet")} · ${x.message}` : t("sftp-transfert-fini");
+  if (x.etat === "fini") return incomplet(x) ? `${t("sftp-transfert-incomplet")} · ${messageCoeur(x.message)}` : t("sftp-transfert-fini");
   // Une copie d'hôte à hôte annulée ne laisse rien à reprendre.
   if (x.etat === "annule") return t(x.kind === "copie" ? "sftp-copie-annulee" : "sftp-transfert-annule");
   return x.message;

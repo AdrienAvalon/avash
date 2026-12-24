@@ -8,6 +8,7 @@ import { type Operation, annoncer } from "./gestion-hotes";
 import { loadHosts } from "./main";
 import { notifyErreur } from "./notifications";
 import { pluriel, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 type Valeurs = { user: string | null; identity_file: string | null; proxy_jump: string | null };
 /** Reflet de `avash::reglages_dossier::Etat`. */
@@ -65,7 +66,7 @@ export async function ouvrirReglagesDossier(chemin: string): Promise<void> {
     $("folder-settings-modal").classList.add("open");
     setTimeout(() => champ("fr-user").focus(), 30);
   } catch (e) {
-    notifyErreur(tTexte("dossier-reglages-illisibles", { e: String(e) }));
+    notifyErreur(tTexte("dossier-reglages-illisibles", { e: messageCoeur(e) }));
   }
 }
 
@@ -88,7 +89,7 @@ $("folder-settings-form").addEventListener("submit", async (ev) => {
     // Rien n'a changé : rien à annoncer.
     if (op.id !== null) annoncer(op, tTexte("avis-dossier-regle", { dossier: chemin }));
   } catch (e) {
-    $("fr-error").textContent = String(e);
+    $("fr-error").textContent = messageCoeur(e);
     $("fr-error").hidden = false;
   } finally {
     envoyer.disabled = false;

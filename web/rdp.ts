@@ -37,6 +37,7 @@ import { openMoveModal } from "./dossiers";
 import { sftp, sftpAppliquerVue } from "./sftp";
 import { noterBureauEnClair, rendreBarreSecurite } from "./securite-session";
 import { t } from "./i18n";
+import { diagnosticCoeur, messageCoeur, messageNomme } from "./messages-coeur";
 import { dossierBureau } from "./protection";
 
 // ---------- RDP (bureau distant, via le sidecar avash-rdp) ----------
@@ -187,7 +188,7 @@ function appliquerPressePapiers(texte: string): void {
   lastClipText = texte; // ne pas le renvoyer aussitôt au distant
   avecReessais(() => clipWriteText(texte)).catch((e: unknown) => {
     // Jamais silencieux : sinon le collage échoue sans explication.
-    notifyErreur(tTexte("clip-ecriture-impossible", { e: String(e) }));
+    notifyErreur(tTexte("clip-ecriture-impossible", { e: messageCoeur(e) }));
   });
 }
 
@@ -280,7 +281,7 @@ export async function recevoirFichiers(id: number): Promise<void> {
   if (!f) { notify(t("rdp-fichiers-aucun")); return; }
   if (s.reception) return;
   const ok = await invoke<boolean>("rdp_recevoir_fichiers", { id, anglais: langue() === "en" })
-    .catch((e: unknown) => { notifyErreur(String(e)); return false; });
+    .catch((e: unknown) => { notifyErreur(messageCoeur(e)); return false; });
   if (!ok) return;
   if (envoyerJson(s.ws, 16, {})) {
     s.reception = true;
@@ -306,7 +307,7 @@ export async function choisirEtOffrirFichiers(): Promise<void> {
   try {
     choisis = await invoke<string[]>("choisir_fichiers_locaux", { titre: t("rdp-fichiers-a-envoyer"), dossiers: false });
   } catch (e) {
-    notifyErreur(tTexte("selecteur-indisponible", { e: String(e) }));
+    notifyErreur(tTexte("selecteur-indisponible", { e: messageCoeur(e) }));
     return;
   }
   if (choisis.length === 0) return;
@@ -318,7 +319,7 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
   const s = rdpSessions.get(id);
   if (!s) return;
   if (b.sens === "offre") {
-    if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-offre-impossible", { e: b.erreurs.join(" · ") }));
+    if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-offre-impossible", { e: b.erreurs.map(messageCoeur).join(" · ") }));
     else notify(tTexte(pluriel(b.fichiers) ? "rdp-fichiers-offerts-pluriel" : "rdp-fichiers-offerts", { n: b.fichiers, taille: humanSize(b.octets, langue()) }), "succes");
     const n = b.ecartes ?? 0;
     if (n > 0) notifyErreur(tTexte(pluriel(n) ? "rdp-fichiers-ecartes-pluriel" : "rdp-fichiers-ecartes", { n }));
@@ -329,12 +330,12 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
   s.reception = false;
   s.fichiers = null;
   if (s.badge) { s.badge.hidden = true; s.badge.classList.remove("en-cours"); }
-  if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-erreurs", { e: b.erreurs.join(" · ") }));
+  if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-erreurs", { e: b.erreurs.map(messageNomme).join(" · ") }));
   const ouvrir = await askConfirm(
     `${tTexte(pluriel(b.fichiers) ? "rdp-fichiers-recus-titre-pluriel" : "rdp-fichiers-recus-titre", { n: b.fichiers })}\n\n${tTexte("rdp-fichiers-recus-detail", { taille: humanSize(b.octets, langue()), dossier: b.dossier ?? "" })}`,
     { ok: t("rdp-ouvrir-dossier"), danger: false },
   );
-  if (ouvrir && b.dossier) await invoke("rdp_ouvrir_dossier", { chemin: b.dossier }).catch((e) => notifyErreur(String(e)));
+  if (ouvrir && b.dossier) await invoke("rdp_ouvrir_dossier", { chemin: b.dossier }).catch((e) => notifyErreur(messageCoeur(e)));
 }
 
 /** Retire de la page ce qu'un onglet SSH pose autour de la zone des sessions
@@ -1003,7 +1004,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
         }
         case "erreur":
           poserEtat(id, "closed");
-          notifyErreur(`${cible.vnc ? "VNC" : "RDP"} : ${tr.texte}`);
+          notifyErreur(`${cible.vnc ? "VNC" : "RDP"} : ${messageCoeur(tr.texte)}`);
           break;
         case "son":
         case "volume": {
@@ -1180,9 +1181,9 @@ const RAISONS_SANS_NLA: [string, string][] = [
   ["n'a pas abouti", "rdp-sans-nla-delai"],
 ];
 
-function raisonSansNla(raison: string): string {
+function raisonSansNla(raison: string): string | null {
   const connue = RAISONS_SANS_NLA.find(([motif]) => raison.includes(motif));
-  return connue ? t(connue[1]) : raison;
+  return connue ? t(connue[1]) : null;
 }
 
 /** Demande s'il faut se connecter à un serveur qui ne propose pas NLA.
@@ -1202,7 +1203,8 @@ async function proposerSansNla(cible: RdpTarget, erreur: string, encoreVoulu: ()
   // Nettoyée, comme pour la connexion directe : reprise du serveur, elle peut
   // porter des retours à la ligne qui repousseraient les boutons hors de
   // l'écran.
-  const raison = raisonSansNla(nettoyerPourTerminal(erreur.replace(/^.*\[AVASH_RDP_SANS_NLA\]\s*/s, "")));
+  const phrase = (e: string): string => nettoyerPourTerminal(e.replace(/^.*\[AVASH_RDP_SANS_NLA\]\s*/s, ""));
+  const raison = raisonSansNla(phrase(erreur)) ?? phrase(messageCoeur(erreur));
   const ok = await askConfirm(
     `${cible.name ?? cible.host} — ${raison}\n\n` + t("rdp-sans-nla-explication"),
     { ok: t("rdp-se-connecter-sans-nla"), encoreVoulu },
@@ -1273,7 +1275,7 @@ function marquerVncClair(id: number, tab: HTMLElement) {
  *  nommer plutôt que d'agiter un avertissement vague.
  */
 async function proposerTlsHerite(cible: RdpTarget, erreur: string, encoreVoulu: () => boolean): Promise<boolean> {
-  const raison = nettoyerPourTerminal(erreur.replace(/^.*\[AVASH_RDP_TLS_HERITE\]\s*/s, "")); // cf. proposerSansNla
+  const raison = nettoyerPourTerminal(messageCoeur(erreur).replace(/^.*\[AVASH_RDP_TLS_HERITE\]\s*/s, "")); // cf. proposerSansNla
   const ok = await askConfirm(
     `${cible.name ?? cible.host} — ${raison}\n\n` + t("rdp-tls-herite-explication"),
     { ok: t("rdp-se-connecter-tls-herite"), encoreVoulu },
@@ -1603,7 +1605,7 @@ function memoriserApresConnexion(id: number): void {
       },
       // L'échec se dit : sans message, le mot de passe serait redemandé
       // « sans raison » à la connexion suivante.
-      (e) => notifyErreur(tTexte("memorisation-impossible", { e: String(e) })),
+      (e) => notifyErreur(tTexte("memorisation-impossible", { e: messageCoeur(e) })),
     );
 }
 
@@ -1698,17 +1700,21 @@ function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string)
     cause.hidden = false;
   }
   const brut = erreurDemarrage ? nettoyerMarqueurs(erreurDemarrage).trim() : "";
+  // Le texte d'origine sert à reconnaître ; `dit`, à montrer.
+  const dit = erreurDemarrage ? nettoyerMarqueurs(messageCoeur(erreurDemarrage)).trim() : "";
   if (erreurDemarrage) {
     direCause(erreurDemarrage);
-    if (brut) montrerDetail(brut);
+    if (brut) montrerDetail(dit);
   }
   const lecture = lireDiagnosticRdp(id).then((diag) => {
     // L'utilisateur a pu reconnecter ou fermer l'onglet pendant les relances :
     // ne rien écrire dans un bandeau déjà retiré du document.
     if (!zone.isConnected || !diag) return;
-    const queue = diag.split("\n").slice(-4).join("\n");
+    const fin = (d: string): string => d.split("\n").slice(-4).join("\n");
+    const queue = fin(diag);
+    const queueDite = fin(diagnosticCoeur(diag));
     // L'échec de démarrage reste en tête s'il n'est pas déjà dans le journal.
-    montrerDetail(brut && !queue.includes(brut) ? `${brut}\n${queue}` : queue);
+    montrerDetail(brut && !queue.includes(brut) ? `${dit}\n${queueDite}` : queueDite);
     // Le diagnostic reste le détail technique ; quand il dit sans ambiguïté
     // ce qui s'est passé (identifiants refusés, compte verrouillé, port
     // fermé), on le dit d'abord en clair, avec l'action à mener.
@@ -1786,7 +1792,7 @@ $("rdp-context").addEventListener("click", async (e) => {
     // cf. le volet SSH : une action muette ne se distingue pas d'un clic raté.
     await invoke("rdp_password_forget", { host: h.host, port: h.port, user: h.user, protocole: protocoleDe(h) })
       .then(() => notify(tTexte("hote-mdp-oublie", { alias: h.name }), "succes"))
-      .catch((err) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(err) })));
+      .catch((err) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: messageCoeur(err) })));
   } else if (act === "delete") {
     await supprimerHotes(cibles(`rdp:${h.id}`));
   }
@@ -1853,7 +1859,7 @@ export async function choisirDossierPartage(champ: HTMLInputElement) {
   try {
     choix = await invoke<string[]>("choisir_fichiers_locaux", { titre: t("dossier-partage-titre"), dossiers: true });
   } catch (e) {
-    notifyErreur(tTexte("selecteur-indisponible", { e: String(e) }));
+    notifyErreur(tTexte("selecteur-indisponible", { e: messageCoeur(e) }));
     return;
   }
   if (choix[0]) champ.value = choix[0];
@@ -1902,17 +1908,17 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
       partage: protocole === "vnc" ? null : (val("re-partage") || null),
       reprendreMotDePasse: !pw, anglais: langue() === "en",
     });
-    if (enregistre?.avertissement) notifyErreur(enregistre.avertissement);
+    if (enregistre?.avertissement) notifyErreur(messageCoeur(enregistre.avertissement));
     // Accord de sécurité RDP standard décoché : il se retire, après la fiche
     // (qui le garde tant que le serveur et le compte ne changent pas).
     if (!$("re-securite-standard-row").hidden && !($("re-securite-standard") as HTMLInputElement).checked) {
       await invoke("rdp_host_retirer_securite_standard", { id: val("re-id") })
-        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
+        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: messageCoeur(ex) })));
     }
     // Même retrait pour l'accord au VNC en clair.
     if (!$("re-vnc-clair-row").hidden && !($("re-vnc-clair") as HTMLInputElement).checked) {
       await invoke("rdp_host_retirer_vnc_clair", { id: val("re-id") })
-        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
+        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: messageCoeur(ex) })));
     }
     const oldHost = f.dataset.oldHost ?? host;
     const oldPort = Number(f.dataset.oldPort ?? String(port));
@@ -1925,20 +1931,20 @@ $("rdp-edit-form").addEventListener("submit", async (e) => {
     // bureau, lui, est bien sauvé.
     if (pw) {
       await invoke("rdp_password_save", { host, port, user, password: pw, protocole })
-        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: String(ex) })));
+        .catch((ex) => notifyErreur(tTexte("memorisation-impossible", { e: messageCoeur(ex) })));
       // À la création, l'« ancien » compte n'est que la saisie d'avant : il peut
       // être celui d'un autre bureau.
       const partage = state.rdpHosts.some((h) => h.id !== val("re-id")
         && h.host === oldHost && h.port === oldPort && h.user === oldUser && protocoleDe(h) === oldProtocole);
       if (accountChanged && val("re-id") && !partage) {
         await invoke("rdp_password_forget", { host: oldHost, port: oldPort, user: oldUser, protocole: oldProtocole })
-          .catch((ex) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(ex) })));
+          .catch((ex) => notifyErreur(tTexte("hote-mdp-non-oublie", { e: messageCoeur(ex) })));
       }
     }
     closeEditRdp();
     await loadHosts();
   } catch (ex) {
-    err.textContent = String(ex);
+    err.textContent = messageCoeur(ex);
     err.hidden = false;
   } finally {
     submit.disabled = false;

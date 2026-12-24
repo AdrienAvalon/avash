@@ -729,7 +729,7 @@ async fn choisir_cible<R: Runtime>(
     }
     let choisi = rx
         .await
-        .map_err(|_| "La boîte de choix du fichier s'est fermée sans répondre.".to_owned())?;
+        .map_err(|_| "La boîte de sélection de fichier s'est fermée sans répondre.".to_owned())?;
     let Some(chemin) = choisi.and_then(|f| f.into_path().ok()) else {
         return Ok(None);
     };

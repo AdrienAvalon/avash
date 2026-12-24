@@ -14,6 +14,7 @@ import { nouvelHote } from "./menu-hote";
 import { ouvrirReglagesDossier } from "./reglages-dossier";
 import { notifyErreur } from "./notifications";
 import { t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { deplacerFiltre } from "./ecran-hotes";
 
 // ---------- Gestion des dossiers (création, menu, déplacement) ----------
@@ -41,7 +42,7 @@ async function createFolder(parent: string) {
     saveCollapsed();
     await loadHosts();
   } catch (e) {
-    notifyErreur(tTexte("dossiers-creation-impossible", { e: String(e) }));
+    notifyErreur(tTexte("dossiers-creation-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -106,7 +107,7 @@ async function renommerDossier(de: string, voulu: string, echec: "dossiers-renom
     deplacerFiltre(de, vers);
     await loadHosts();
   } catch (e) {
-    notifyErreur(tTexte(echec, { e: String(e) }));
+    notifyErreur(tTexte(echec, { e: messageCoeur(e) }));
   }
 }
 

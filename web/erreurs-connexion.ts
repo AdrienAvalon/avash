@@ -11,6 +11,7 @@
 
 import { nettoyerMarqueurs } from "./filters";
 import { tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 export type CauseEchec =
   | "refusee"
@@ -68,13 +69,14 @@ export function expliquerEchec(message: string): EchecExplique {
   // l'interface : ni à classer, ni à montrer.
   const brut = nettoyerMarqueurs(message);
   const cause = causeEchec(brut);
+  const e = nettoyerMarqueurs(messageCoeur(message));
   if (cause === null) {
-    return { resume: tTexte("echec-connexion", { e: brut }), action: null, detail: null };
+    return { resume: tTexte("echec-connexion", { e }), action: null, detail: null };
   }
   return {
     resume: tTexte(`echec-${cause}`),
     action: tTexte(`echec-${cause}-action`),
-    detail: tTexte("echec-detail", { e: brut }),
+    detail: tTexte("echec-detail", { e }),
   };
 }
 
@@ -150,5 +152,6 @@ export function causeSftp(brut: string): string | null {
 /** Le message à afficher : la phrase claire suivie du détail, ou le brut. */
 export function messageSftp(brut: string): string {
   const cle = causeSftp(brut);
-  return cle === null ? brut : `${tTexte(cle)} ${tTexte("echec-detail", { e: brut })}`;
+  const e = messageCoeur(brut);
+  return cle === null ? e : `${tTexte(cle)} ${tTexte("echec-detail", { e })}`;
 }

@@ -17,6 +17,7 @@ import { deplacerEpingle } from "./epingles";
 import { oublierProtection } from "./protection";
 import { openMoveModal } from "./dossiers";
 import { pluriel, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 /** Reflet de `commands::gestion::Operation`. */
 export type Operation = { id: number | null; avis: string | null };
@@ -63,7 +64,7 @@ export function annoncer(op: Operation, message: string, definitif: () => void =
       libelle: t("annuler"),
       agir: () => void invoke("operation_annuler", { id })
         .then(() => notify(t("operation-annulee"), "succes"))
-        .catch((e) => notifyErreur(tTexte("annulation-impossible", { e: String(e) })))
+        .catch((e) => notifyErreur(tTexte("annulation-impossible", { e: messageCoeur(e) })))
         .finally(() => void loadHosts()),
     },
     sansAction: definitif,
@@ -87,7 +88,7 @@ export async function supprimerHotes(cles: string[]): Promise<void> {
     // Les réglages rangés par alias ne partent que si la suppression tient.
     annoncer(op, tTexte("avis-supprime", { quoi }), () => oublierReglages(alias, bureaux));
   } catch (e) {
-    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
+    notifyErreur(tTexte("suppression-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -119,7 +120,7 @@ export async function rangerHotes(cles: string[], dossier: string): Promise<void
     await loadHosts();
     annoncer(op, tTexte(dossier ? "avis-deplace" : "avis-sorti", { quoi: citer(bougent), dossier }));
   } catch (e) {
-    notifyErreur(tTexte("deplacement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("deplacement-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -142,7 +143,7 @@ export async function supprimerDossier(chemin: string, avecHotes: boolean): Prom
       if (avecHotes) oublierReglages(alias, bureaux);
     });
   } catch (e) {
-    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
+    notifyErreur(tTexte("suppression-impossible", { e: messageCoeur(e) }));
   }
 }
 

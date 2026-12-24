@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import { $, state, type Session } from "./etat";
 import { langue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { CapteurCommandes } from "./journal-capteur";
 import { enFile, suivre } from "./journal-en-vol";
 import { notify, notifyErreur } from "./notifications";
@@ -32,7 +33,7 @@ let echecSignale = false;
 function signalerEchec(e: unknown) {
   if (echecSignale) return;
   echecSignale = true;
-  notifyErreur(tTexte("journal-ecriture-impossible", { e: String(e) }));
+  notifyErreur(tTexte("journal-ecriture-impossible", { e: messageCoeur(e) }));
 }
 
 /** Le capteur relève-t-il les commandes de cet onglet pour le journal de
@@ -289,7 +290,7 @@ export async function journalOpen() {
     $("journal-avertissement").hidden = !f.sessions_indisponibles;
   } catch (e) {
     entrees = [];
-    notifyErreur(tTexte("journal-lecture-impossible", { e: String(e) }));
+    notifyErreur(tTexte("journal-lecture-impossible", { e: messageCoeur(e) }));
   }
   rendre();
 }
@@ -315,13 +316,13 @@ $("journal-bascule").addEventListener("click", basculerJournal);
 // Même parcours que dans les Paramètres : raccourcir se confirme, puis purge.
 $("journal-duree").addEventListener("change", () => void changerDureeJournal($("journal-duree") as HTMLSelectElement));
 $("journal-dossier").addEventListener("click", () => {
-  invoke<string>("journal_ouvrir_dossier").catch((e) => notifyErreur(tTexte("journal-dossier-impossible", { e: String(e) })));
+  invoke<string>("journal_ouvrir_dossier").catch((e) => notifyErreur(tTexte("journal-dossier-impossible", { e: messageCoeur(e) })));
 });
 $("journal-exporter").addEventListener("click", () => {
   // L'heure locale de l'export : minutes à ajouter au temps universel.
   invoke<string | null>("journal_exporter", { decalageMinutes: -new Date().getTimezoneOffset(), jours: dureeJournal() }).then(
     (chemin) => { if (chemin) notify(tTexte("journal-exporte", { chemin }), "succes"); },
-    (e) => notifyErreur(tTexte("journal-export-impossible", { e: String(e) })),
+    (e) => notifyErreur(tTexte("journal-export-impossible", { e: messageCoeur(e) })),
   );
 });
 window.addEventListener("keydown", (e) => {

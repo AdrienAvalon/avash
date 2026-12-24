@@ -377,6 +377,10 @@ gardes_autres() {
   # dans le code : gabarits, icônes ic() et textes t(). Une autre valeur passe
   # par textContent, pour qu'un oubli d'échappement n'ouvre pas d'injection.
   run "interface : innerHTML sans valeur insérée" "$ROOT" ./scripts/tests/innerhtml-sans-valeur.sh
+  # Le cœur écrit en français, l'interface anglaise traduit à l'affichage :
+  # une phrase du Rust sans traduction, une traduction sans phrase ou une
+  # erreur affichée sans messageCoeur() est refusée.
+  run "i18n : messages du cœur traduits" "$ROOT" ./scripts/tests/messages-coeur-traduits.sh
   # Le site ne pose en lien de téléchargement qu'une URL de version du dépôt en
   # https : la réponse de l'API GitHub n'est pas prise telle quelle.
   run "site : liens de téléchargement sûrs" "$ROOT" node --test scripts/tests/site-liens-telechargement.test.mjs

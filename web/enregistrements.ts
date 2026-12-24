@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { $ } from "./etat";
 import { humanSize, shortDate } from "./filters";
 import { langue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { notify, notifyErreur } from "./notifications";
 
 type Info = { chemin: string; nom: string; octets: number; modifie: number };
@@ -47,7 +48,7 @@ export async function enregistrementsOpen() {
   try {
     rendre(await invoke<Info[]>("enregistrements_lister"));
   } catch (e) {
-    notifyErreur(tTexte("enregistrements-lecture-impossible", { e: String(e) }));
+    notifyErreur(tTexte("enregistrements-lecture-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -57,7 +58,7 @@ function enregistrementsClose() {
 
 $("enregistrements-close").addEventListener("click", enregistrementsClose);
 $("enregistrements-dossier").addEventListener("click", () => {
-  invoke<string>("enregistrements_ouvrir_dossier").catch((e) => notifyErreur(tTexte("enregistrements-dossier-impossible", { e: String(e) })));
+  invoke<string>("enregistrements_ouvrir_dossier").catch((e) => notifyErreur(tTexte("enregistrements-dossier-impossible", { e: messageCoeur(e) })));
 });
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && modal().classList.contains("open")) enregistrementsClose();

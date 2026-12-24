@@ -372,7 +372,10 @@ Deux corollaires :
 
 - **Langue.** La documentation, les commentaires de code, les noms de tests et
   les messages destinés à l'utilisateur sont en français (l'interface a aussi
-  sa traduction anglaise dans `web/i18n.ts`). Les contributions sont acceptées
+  sa traduction anglaise dans `web/i18n.ts`). Une phrase écrite par le Rust et
+  montrée à l'utilisateur a la sienne dans `web/messages-coeur-en.ts`, que le
+  front applique par `messageCoeur()` au moment d'afficher ; une garde refuse la
+  phrase sans traduction. Les contributions sont acceptées
   en français ou en anglais : issues, descriptions de PR et messages de commit
   dans l'une ou l'autre langue, les responsables du projet pouvant reformuler à la fusion.
   Identifiants techniques et termes consacrés restent tels quels. Orthographe

@@ -7,6 +7,7 @@ import { $ } from "./etat";
 import { askChoix, askConfirm } from "./dialogues";
 import { notify, notifyErreur } from "./notifications";
 import { pluriel, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { estWindows } from "./vnc-clavier";
 
 /** La mise à jour rendue par `check`, nommée ici plutôt qu'importée : la
@@ -89,7 +90,7 @@ async function installerSousWindows(update: Update): Promise<void> {
   try {
     await update.download();
   } catch (e) {
-    notifyErreur(tTexte("maj-installation-impossible", { e: String(e) }));
+    notifyErreur(tTexte("maj-installation-impossible", { e: messageCoeur(e) }));
     return;
   }
   // L'installeur ferme toutes les fenêtres d'Avash, pas seulement celle-ci.
@@ -101,7 +102,7 @@ async function installerSousWindows(update: Update): Promise<void> {
   try {
     await update.install(); // ne revient pas : l'installeur prend la main
   } catch (e) {
-    notifyErreur(tTexte("maj-installation-impossible", { e: String(e) }));
+    notifyErreur(tTexte("maj-installation-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -234,7 +235,7 @@ async function checkForUpdates() {
     try {
       await update.downloadAndInstall();
     } catch (e) {
-      notifyErreur(tTexte("maj-installation-impossible", { e: String(e) }));
+      notifyErreur(tTexte("maj-installation-impossible", { e: messageCoeur(e) }));
       return;
     }
     // La mise à jour est sur le disque : si le redémarrage échoue, le
@@ -246,14 +247,14 @@ async function checkForUpdates() {
         await cloreLeJournal();
         await relaunch();
       } catch (e) {
-        notifyErreur(tTexte("maj-redemarrage-impossible", { e: String(e) }));
+        notifyErreur(tTexte("maj-redemarrage-impossible", { e: messageCoeur(e) }));
       }
     }
   } catch (e) {
     // Endpoint injoignable / pas encore configuré / hors ligne : on le dit
     // sans dramatiser. Ne reste ici que l'échec de vérification (checkUpdate).
     montrer(null);
-    notifyErreur(tTexte("maj-verification-impossible", { e: String(e) }));
+    notifyErreur(tTexte("maj-verification-impossible", { e: messageCoeur(e) }));
   } finally {
     updateBusy = false;
     if (bouton) bouton.disabled = false;

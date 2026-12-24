@@ -185,7 +185,9 @@ Le front vit dans `web/` (paquet `avash-web`, `type: module`) :
   journal), `journal-doc.ts` (fenêtre « Générer un document », écran de
   relecture du compte rendu, repère posé par `Ctrl+Maj+M`), `i18n.ts` (dictionnaires français et anglais, `t()` qui
   échappe ses valeurs pour le HTML et `tTexte()` qui les rend brutes pour
-  `textContent` et le terminal, application à la page), `collage.ts` (décision de collage sûr, testée sans terminal),
+  `textContent` et le terminal, application à la page), `messages-coeur.ts`
+  (messages français du cœur traduits à l'affichage, par motifs, sans toucher aux
+  noms ni aux textes de serveur ; dictionnaire `messages-coeur-en.ts`), `collage.ts` (décision de collage sûr, testée sans terminal),
   `vue-partagee.ts` (le seul endroit qui décide ce que la zone centrale
   montre : l'onglet actif, ou deux volets), `onglets-memoire.ts` (pur : ce
   qui vaut la peine d'être retenu) et `onglets-restauration.ts` (la mémoire

@@ -8,6 +8,7 @@ import {
 } from "./sftp-transferts";
 import { humanSize } from "./filters";
 import { langue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 function transfert(id: number, champs: Partial<Transfert> = {}): Transfert {
   return { ...nouveauTransfert(id, "download", `f${id}`, null, () => Promise.resolve("ok")), ...champs };
@@ -201,8 +202,9 @@ describe("un dossier arrivé avec des éléments en moins", () => {
     const x = nouveauTransfert(1, "download", "conf", null, () => Promise.resolve(""));
     conclure(x, { ok: true, message: "/home/a/conf (12 octets)" });
     expect(incomplet(x)).toBe(false);
-    conclure(x, { ok: true, message: "/home/a/conf (12 octets) ; 3 lien(s) ou fichier(s) spécial(aux) non copié(s) : a" });
+    const bilan = "/home/a/conf (12 octets) ; 3 lien(s) ou fichier(s) spécial(aux) non copié(s) : a";
+    conclure(x, { ok: true, message: bilan });
     expect(incomplet(x)).toBe(true);
-    expect(detailTransfert(x)).toContain("3 lien(s)");
+    expect(detailTransfert(x)).toContain(messageCoeur(bilan));
   });
 });

@@ -16,6 +16,7 @@ import { listen } from "@tauri-apps/api/event";
 import { askConfirm, askPassword, type OptionsMotDePasse } from "./dialogues";
 import { $ } from "./etat";
 import { langue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { humanSize } from "./filters";
 import { notify, notifyErreur } from "./notifications";
 import { copierSecretPuisEffacer } from "./secret-presse-papiers";
@@ -106,7 +107,7 @@ const ERREURS_CONNUES: [string, string][] = [
 export function expliquer(e: unknown): string {
   const brut = String(e);
   const connu = ERREURS_CONNUES.find(([motif]) => brut.includes(motif));
-  return connu ? t(connu[1]) : brut;
+  return connu ? t(connu[1]) : messageCoeur(brut);
 }
 
 // ---------- Voyant de l'onglet ----------
@@ -123,7 +124,7 @@ function appliquer(el: HTMLElement, a: Annonce | undefined): void {
   el.className = `jsess-voyant ${etat}`;
   el.hidden = etat === "inactif";
   const base = etat === "inactif" ? "" : t(`jsess-voyant-${etat}`);
-  const titre = a?.detail && etat !== "actif" ? `${base}\n${a.detail}` : base;
+  const titre = a?.detail && etat !== "actif" ? `${base}\n${messageCoeur(a.detail)}` : base;
   el.title = titre;
   el.setAttribute("aria-label", titre);
 }
@@ -170,7 +171,7 @@ function notifierAlerte(id: number): void {
   vues.add(cle);
   notifiees.set(id, vues);
   const onglet = el.parentElement?.querySelector(".label")?.textContent ?? String(id);
-  const cause = connue ? t(connue[1]) : (a.detail ?? "");
+  const cause = connue ? t(connue[1]) : messageCoeur(a.detail ?? "");
   notify(tTexte("jsess-alerte-notif", { onglet, cause }).trim(), "erreur");
 }
 
@@ -331,7 +332,7 @@ async function annoncerBascule(): Promise<void> {
     /* relu impossible : on dit ce que la commande a dit, sans plus */
   }
   if (r?.seconde_instance) notify(t("jsess-phrase-posee-seconde"), "info");
-  else if (r?.alerte) notify(tTexte("jsess-phrase-posee-alerte", { detail: r.alerte }), "info");
+  else if (r?.alerte) notify(tTexte("jsess-phrase-posee-alerte", { detail: messageCoeur(r.alerte) }), "info");
   else notify(t("jsess-phrase-posee"), "succes");
 }
 
@@ -494,7 +495,7 @@ export function afficherVerification(sessions: SessionVerifiee[]): void {
     const nom = document.createElement("code");
     nom.textContent = s.fichier || s.id;
     li.append(nom, document.createTextNode(` : ${explication(s)}`));
-    if (s.raison) li.title = s.raison;
+    if (s.raison) li.title = messageCoeur(s.raison);
     ul.append(li);
   }
   if (defauts.length > LIGNES_MAX) {

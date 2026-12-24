@@ -20,7 +20,7 @@ vi.mock("./dialogues", () => ({ askConfirm, askChoix }));
 vi.mock("./notifications", () => ({ notify, notifyErreur }));
 vi.mock("./vnc-clavier", () => ({ estWindows }));
 const traduction = vi.hoisted(() => (cle: string, v?: Record<string, unknown>) => (v ? `${cle} ${JSON.stringify(v)}` : cle));
-vi.mock("./i18n", () => ({ t: traduction, tTexte: traduction, pluriel: (n: number) => n > 1 }));
+vi.mock("./i18n", () => ({ t: traduction, tTexte: traduction, pluriel: (n: number) => n > 1, langue: () => "fr" }));
 
 type Maj = typeof import("./maj");
 

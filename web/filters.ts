@@ -151,10 +151,14 @@ export function relanceMotDePasse(
 
 /** Pourquoi les clés n'ont pas servi, telle que le cœur la met entre parenthèses
  *  en fin d'erreur. Sans elle, la boîte « Mot de passe » passerait pour une
- *  demande de phrase de passe, et la phrase tapée partirait au serveur. */
-export function raisonDesCles(errorMessage: string): string | null {
+ *  demande de phrase de passe, et la phrase tapée partirait au serveur.
+ *  Reconnue dans le message d'origine, elle s'affiche par `dire`
+ *  (`messageCoeur`). */
+export function raisonDesCles(errorMessage: string, dire: (raison: string) => string): string | null {
   const m = /\((la clé [\s\S]*)\)\s*$/.exec(errorMessage);
-  return m ? m[1].charAt(0).toUpperCase() + m[1].slice(1) : null;
+  if (!m) return null;
+  const raison = dire(m[1]);
+  return raison.charAt(0).toUpperCase() + raison.slice(1);
 }
 
 /**

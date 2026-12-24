@@ -16,6 +16,7 @@ import { notify, notifyErreur } from "./notifications";
 import { snippetsClose, snippetsModal } from "./snippets";
 import { tunnelsClose, tunnelsOpen } from "./tunnels";
 import { langue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { basculerJournalPour, deplacerExceptionJournal, journalActifPour } from "./prefs";
 import { basculerEnregistrementHote, sessionsEnregistreesPour } from "./journal-session";
 import { majReperesJournal } from "./journal-commandes";
@@ -181,7 +182,7 @@ $("host-context").addEventListener("click", async (e) => {
       });
       notify(tTexte("hote-mdp-oublie", { alias: h.alias }), "succes");
     } catch (err) {
-      notifyErreur(tTexte("hote-mdp-non-oublie", { e: String(err) }));
+      notifyErreur(tTexte("hote-mdp-non-oublie", { e: messageCoeur(err) }));
     }
   }
 });
@@ -244,7 +245,7 @@ async function openEditHost(alias: string) {
     preparerFiche(false, h.folder ?? "");
     setTimeout(() => ($("e-alias") as HTMLInputElement).focus(), 30);
   } catch (e) {
-    notifyErreur(tTexte("hote-chargement-impossible", { e: String(e) }));
+    notifyErreur(tTexte("hote-chargement-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -308,7 +309,7 @@ $("edit-form").addEventListener("submit", async (e) => {
     closeEditHost();
     await loadHosts();
   } catch (ex) {
-    err.textContent = String(ex);
+    err.textContent = messageCoeur(ex);
     err.hidden = false;
   } finally {
     submit.disabled = false;

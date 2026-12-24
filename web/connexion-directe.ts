@@ -7,6 +7,7 @@ import { choisirDossierPartage, openRdp } from "./rdp";
 import { askPassword } from "./dialogues";
 import { cibleIdentifiants, EchecOuverture, isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
 import { langue, pluriel, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { defautCibleDirecte } from "./onglets-memoire";
 
 type PortSerie = { chemin: string; description: string };
@@ -51,7 +52,7 @@ async function listerPortsSerie(): Promise<void> {
     // `serialport`) se dit, au lieu de passer pour « aucun port série ». Le
     // chemin reste saisissable à la main.
     liste.textContent = "";
-    $("m-serie-hint").textContent = tTexte("serie-enumeration-impossible", { e: String(e) });
+    $("m-serie-hint").textContent = tTexte("serie-enumeration-impossible", { e: messageCoeur(e) });
     return;
   }
   liste.textContent = "";
@@ -297,7 +298,7 @@ async function soumettre() {
       }
       if (enregistrer) await loadHosts();
     } catch (e) {
-      manualError().textContent = e instanceof Error ? e.message : String(e);
+      manualError().textContent = messageCoeur(e instanceof Error ? e.message : e);
       manualError().hidden = false;
       return;
     } finally {
@@ -393,7 +394,7 @@ async function soumettre() {
     if (isHostKeyChanged(msg)) {
       // `nettoyerPourTerminal` en plus : le message peut porter du texte du serveur, dont des retours à la ligne en
       // nombre qui repousseraient le reste du formulaire hors de l'écran.
-      const clean = nettoyerPourTerminal(nettoyerMarqueurs(msg));
+      const clean = nettoyerPourTerminal(nettoyerMarqueurs(messageCoeur(msg)));
       // La question se pose dans une boîte NATIVE, retenue pour l'onglet de
       // la tentative : la page la demande, n'y répond pas.
       const onglet = e instanceof EchecOuverture ? e.onglet : null;
@@ -411,14 +412,14 @@ async function soumettre() {
         connexionEnVol = null;
         manualClose();
       } catch (fe) {
-        manualError().textContent = nettoyerMarqueurs(fe instanceof Error ? fe.message : String(fe));
+        manualError().textContent = nettoyerMarqueurs(messageCoeur(fe instanceof Error ? fe.message : fe));
         manualError().hidden = false;
       }
     } else {
       // La case vient peut-être d'être décochée après un enregistrement réussi :
       // on le rappelle, sinon ce décochage silencieux laisserait croire que
       // l'hôte n'a pas été sauvé.
-      const clean = nettoyerMarqueurs(msg);
+      const clean = nettoyerMarqueurs(messageCoeur(msg));
       manualError().textContent = enregistre ? `${t("cd-hote-enregistre")} ${clean}` : clean;
       manualError().hidden = false;
     }

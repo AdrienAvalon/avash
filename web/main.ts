@@ -57,6 +57,7 @@ import { purgerJournalAuDemarrage } from "./conservation-journal";
 import { oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
 import "./panneaux";
 import { pluriel, appliquerLangue, langue, setLangue, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 import { direCoupure, texteFinSession, type Coupure } from "./fin-session";
 import { creerEcrivainOrdonne } from "./ecriture-ordonnee";
 import { expliquerEchec, phraseEchec } from "./erreurs-connexion";
@@ -498,7 +499,7 @@ export function renderHosts() {
     bandeau.className = "host-empty host-erreur";
     bandeau.setAttribute("role", "alert");
     const p = document.createElement("p");
-    p.textContent = tTexte(cle, { e: erreur });
+    p.textContent = tTexte(cle, { e: messageCoeur(erreur) });
     bandeau.appendChild(p);
     list.appendChild(bandeau);
   }
@@ -926,7 +927,7 @@ async function newSessionShell(label: string, derriere = false) {
   const s: Session = { id, alias: label, term, fit, tab, search, serialiser, closed: false, etat: "connecting", reconnect: null, sftpPath: "",
     ecrire: creerEcrivainOrdonne(
       (data, secret) => invoke("pty_write", secret ? { id, data, secret: true } : { id, data }),
-      (e) => term.write(`\r\n⚠️ ${nettoyerPourTerminal(tTexte("ecriture-impossible", { e: String(e) }))}\r\n`),
+      (e) => term.write(`\r\n⚠️ ${nettoyerPourTerminal(tTexte("ecriture-impossible", { e: messageCoeur(e) }))}\r\n`),
     ) };
   s.capteur = brancherJournal(s, term);
   s.dossier = state.hosts.find((h) => h.alias === label)?.folder;
@@ -980,7 +981,7 @@ export async function openSerie(cible: { chemin: string; vitesse: number }) {
     } catch (e) {
       // « echec-connexion » (variable {e}), comme le chemin SSH : le message du
       // cœur (port occupé, chemin absent, droits) reste visible.
-      term.write(`\r\n\x1b[31m${nettoyerPourTerminal(tTexte("echec-connexion", { e: String(e) }))}\x1b[0m\r\n`);
+      term.write(`\r\n\x1b[31m${nettoyerPourTerminal(tTexte("echec-connexion", { e: messageCoeur(e) }))}\x1b[0m\r\n`);
       session.closed = true;
       setSessionState(id, "closed");
       throw e;
@@ -1026,7 +1027,7 @@ export async function openDoom() {
       });
     } catch (e) {
       // Une fin de partie pendant le chargement est déjà écrite par `surFin`.
-      if (!session.closed) markClosed(session, tTexte("echec-connexion", { e: String(e) }));
+      if (!session.closed) markClosed(session, tTexte("echec-connexion", { e: messageCoeur(e) }));
       return;
     }
     // L'onglet a pu être fermé pendant le chargement.
@@ -1100,7 +1101,7 @@ async function connectByAlias(s: Session, h: Host) {
           port: h.port,
           user: h.user ?? null,
           password,
-        }).catch((e) => term.write(`\r\n\x1b[33m⚠️ ${nettoyerPourTerminal(tTexte("memorisation-impossible", { e: String(e) }))}\x1b[0m\r\n`));
+        }).catch((e) => term.write(`\r\n\x1b[33m⚠️ ${nettoyerPourTerminal(tTexte("memorisation-impossible", { e: messageCoeur(e) }))}\x1b[0m\r\n`));
       }
       return;
     } catch (e) {
@@ -1109,7 +1110,7 @@ async function connectByAlias(s: Session, h: Host) {
         // Le message peut porter du texte venu du serveur : on retire tous les
         // marqueurs internes (pas seulement celui-ci) et les caractères de
         // contrôle avant de le montrer dans la boîte de confirmation.
-        const clean = nettoyerPourTerminal(nettoyerMarqueurs(msg));
+        const clean = nettoyerPourTerminal(nettoyerMarqueurs(messageCoeur(msg)));
         if (cleReapprise) {
           markClosed(s, clean);
           return;
@@ -1123,7 +1124,7 @@ async function connectByAlias(s: Session, h: Host) {
         try {
           ok = await invoke<boolean>("ssh_accord_cle_changee", { id, anglais: langue() === "en" });
         } catch (fe) {
-          markClosed(s, tTexte("cle-hote-oubli-impossible", { e: String(fe) }));
+          markClosed(s, tTexte("cle-hote-oubli-impossible", { e: messageCoeur(fe) }));
           return;
         }
         // Onglet fermé pendant la question : rien ne se réessaie pour lui.
@@ -1154,7 +1155,7 @@ async function connectByAlias(s: Session, h: Host) {
       }
       const rep = await askPassword(
         label,
-        [relance.message === null ? null : t(relance.message), raisonDesCles(msg)].filter(Boolean).join(" ") || undefined,
+        [relance.message === null ? null : t(relance.message), raisonDesCles(msg, messageCoeur)].filter(Boolean).join(" ") || undefined,
         () => state.sessions.has(id),
         { memoriser: relance.memoriser },
       );
@@ -1399,7 +1400,7 @@ async function listenPty() {
     listen<{ id: number; chemin: string; erreur: string }>("enregistrement-erreur", (ev) => {
       const s = state.sessions.get(ev.payload.id);
       s?.tab.classList.remove("rec");
-      notifyErreur(tTexte("enregistrement-erreur", { e: ev.payload.erreur }));
+      notifyErreur(tTexte("enregistrement-erreur", { e: messageCoeur(ev.payload.erreur) }));
     }),
     ]);
   } catch (e) {
@@ -1419,14 +1420,14 @@ let ptyListenError: string | null = null;
 // panne ne passe pas pour « aucun mot de passe mémorisé ». La phrase est
 // composée par le cœur (`message_trousseau`, commands/secrets.rs).
 void listen<{ message: string }>("trousseau-indisponible", (ev) => {
-  notifyErreur(ev.payload.message);
+  notifyErreur(messageCoeur(ev.payload.message));
 }).catch((e) => console.warn("Écoute du trousseau indisponible :", e));
 
 // Un accord « toujours » (sécurité RDP standard, VNC en clair) n'a pas pu
 // s'inscrire dans la fiche du bureau : la phrase, cause comprise, vient du
 // cœur (`signaler_si_non_inscrit`, rdp.rs).
 void listen<{ message: string }>("rdp-accord-non-inscrit", (ev) => {
-  notifyErreur(ev.payload.message);
+  notifyErreur(messageCoeur(ev.payload.message));
 }).catch((e) => console.warn("Écoute des accords non inscrits :", e));
 
 // Windows : Avash lancé sur l'écran du poste puis repris par RDP, ou
@@ -1475,8 +1476,8 @@ export async function loadHosts() {
     invoke<string[]>("folders_list").catch(() => [] as string[]),
     invoke<Partial<AvertissementsConfig> | null>("config_ssh_avertissements").catch(() => null),
   ]);
-  if (erreurConfigSsh && erreurConfigSsh !== avantSsh) notifyErreur(tTexte("config-ssh-illisible", { e: erreurConfigSsh }));
-  if (erreurRdpYaml && erreurRdpYaml !== avantRdp) notifyErreur(tTexte("rdp-yaml-illisible", { e: erreurRdpYaml }));
+  if (erreurConfigSsh && erreurConfigSsh !== avantSsh) notifyErreur(tTexte("config-ssh-illisible", { e: messageCoeur(erreurConfigSsh) }));
+  if (erreurRdpYaml && erreurRdpYaml !== avantRdp) notifyErreur(tTexte("rdp-yaml-illisible", { e: messageCoeur(erreurRdpYaml) }));
   state.hosts = hotes;
   state.rdpHosts = bureaux;
   state.folders = dossiers;
@@ -1547,7 +1548,7 @@ function titreSante(cle: string, maintenant: number): string {
   if (!s) return "";
   const vu = s.etat === "joignable"
     ? tTexte("sante-joignable", { ms: s.latence_ms })
-    : tTexte(s.etat === "inconnu" ? "sante-inconnu" : "sante-injoignable", { raison: s.raison });
+    : tTexte(s.etat === "inconnu" ? "sante-inconnu" : "sante-injoignable", { raison: messageCoeur(s.raison) });
   if (!santePerimee(s, maintenant) || typeof s.quand !== "number") return vu;
   return `${vu} · ${tTexte("sante-sondee", { quand: ilYA(maintenant - s.quand, langue()) })}`;
 }
@@ -1591,7 +1592,7 @@ async function verifierSante(silencieux = false) {
     const up = r.filter((x) => x.sante.etat === "joignable").length;
     if (!silencieux) notify(tTexte("sante-bilan", { up, down: r.length - up }), up === r.length ? "succes" : "info");
   } catch (e) {
-    if (!silencieux) notifyErreur(tTexte("sante-impossible", { e: String(e) }));
+    if (!silencieux) notifyErreur(tTexte("sante-impossible", { e: messageCoeur(e) }));
   } finally {
     santeEnCours = false;
   }
@@ -1610,7 +1611,7 @@ async function exporterDiagnostic(): Promise<void> {
     const ecrit = await invoke<string | null>("diagnostic_exporter");
     if (ecrit) notify(tTexte("diagnostic-ecrit", { chemin: ecrit }), "succes");
   } catch (e) {
-    notifyErreur(tTexte("diagnostic-erreur", { e: String(e) }));
+    notifyErreur(tTexte("diagnostic-erreur", { e: messageCoeur(e) }));
   }
 }
 

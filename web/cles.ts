@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $ } from "./etat";
 import { t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 // ---------- Clés SSH : lister, générer, déployer ----------
 
@@ -53,7 +54,7 @@ async function keysRefresh() {
   try {
     keys = await invoke<KeyEntry[]>("keys_list");
   } catch (e) {
-    keyFeedback(String(e), "error");
+    keyFeedback(messageCoeur(e), "error");
     return;
   }
   if (keys.length === 0) {
@@ -147,7 +148,7 @@ async function keygenSubmit(ev: Event) {
     ($("keygen-form") as HTMLFormElement).reset();
     await keysRefresh();
   } catch (e) {
-    keyFeedback(String(e), "error");
+    keyFeedback(messageCoeur(e), "error");
   } finally {
     btn.disabled = false;
   }
@@ -171,11 +172,11 @@ export async function deploySubmit(ev: Event) {
       password: ($("d-password") as HTMLInputElement).value,
       publicLine: ($("d-key") as HTMLSelectElement).value,
     });
-    keyFeedback(msg, "ok");
+    keyFeedback(messageCoeur(msg), "ok");
     // Le mot de passe ne doit pas trainer dans le formulaire une fois servi.
     ($("d-password") as HTMLInputElement).value = "";
   } catch (e) {
-    keyFeedback(String(e), "error");
+    keyFeedback(messageCoeur(e), "error");
   } finally {
     btn.disabled = false;
     btn.textContent = t("installer-la-cle");

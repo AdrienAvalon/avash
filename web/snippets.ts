@@ -10,6 +10,7 @@ import { sessionProtegee } from "./protection";
 import { collageAValider } from "./collage";
 import { notify, notifyErreur } from "./notifications";
 import { pluriel, t, tTexte } from "./i18n";
+import { messageCoeur } from "./messages-coeur";
 
 // ---------- Snippets ----------
 
@@ -25,7 +26,7 @@ async function snippetsRefresh() {
   try {
     snip.list = await invoke<Snippet[]>("snippet_list");
   } catch (e) {
-    $("sn-error").textContent = String(e);
+    $("sn-error").textContent = messageCoeur(e);
     $("sn-error").hidden = false;
     return;
   }
@@ -111,7 +112,7 @@ async function snippetDelete(sn: Snippet) {
     await invoke("snippet_delete", { id: sn.id });
     await snippetsRefresh();
   } catch (e) {
-    notifyErreur(tTexte("suppression-impossible", { e: String(e) }));
+    notifyErreur(tTexte("suppression-impossible", { e: messageCoeur(e) }));
   }
 }
 
@@ -145,7 +146,7 @@ $("snippet-form").addEventListener("submit", async (e) => {
     ($("snippet-block") as HTMLDetailsElement).open = false;
     await snippetsRefresh();
   } catch (ex) {
-    err.textContent = String(ex);
+    err.textContent = messageCoeur(ex);
     err.hidden = false;
   } finally {
     submit.disabled = false;
@@ -327,7 +328,7 @@ $("send-form").addEventListener("submit", async (e) => {
     const cible = ids.find((id) => state.sessions.has(id));
     if (cible !== undefined) focusSession(cible);
   } catch (ex) {
-    $("send-error").textContent = String(ex);
+    $("send-error").textContent = messageCoeur(ex);
     $("send-error").hidden = false;
   } finally {
     envoiEnCours = false;
