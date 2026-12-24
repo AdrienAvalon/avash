@@ -82,6 +82,10 @@ pub enum VncEvent {
     /// According to [RFC6143](https://www.rfc-editor.org/rfc/rfc6143.html#section-7.6.4)
     ///
     Text(String),
+    /// Portage avash : le serveur annonce un texte de presse-papiers trop long. Il
+    /// est lu et jeté, la session continue. Émis dès l'annonce, avant que ses octets
+    /// n'arrivent : l'image attend derrière eux.
+    TexteTropLong,
     /// Émis à la fin de chaque `FramebufferUpdate` du serveur, y compris quand
     /// la mise à jour ne portait aucun pixel (zéro rectangle, ou un seul
     /// pseudo-rectangle DesktopSize). Le client ne redemande qu'après une image,

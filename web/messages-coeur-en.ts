@@ -200,6 +200,7 @@ export const CONTEXTES: Record<string, string> = {
   "encodage egfx": "encoding egfx",
   "écriture egfx": "writing egfx",
   "envoi son": "sending sound",
+  "envoi copie trop longue": "sending the copy-too-long notice",
   "envoi presse-papiers": "sending the clipboard",
   "envoi presse-papiers distant vidé": "sending the emptied remote clipboard",
   "lecture PDU": "reading a PDU",
@@ -809,6 +810,9 @@ export const MESSAGES: Record<string, string> = {
   "egfx : annonce des capacités sur le canal {}": "egfx: announcing capabilities on channel {}",
   "le presse-papiers distant a changé pendant la réception": "the remote clipboard changed while receiving",
   "Le serveur n'a pas achevé la réactivation de l'affichage (changement de résolution) en {} s : la session est fermée.": "The server did not finish reactivating the display (resolution change) within {} s: the session is closed.",
+  "le partage du presse-papiers est coupé": "clipboard sharing is off",
+  "le bureau distant a copié autre chose entre-temps": "the remote desktop has copied something else in the meantime",
+  "canal local rompu : {}": "local channel broken: {}",
   "le partage du presse-papiers est coupé : rien n'est offert au bureau distant": "clipboard sharing is off: nothing is offered to the remote desktop",
   "déconnexion demandée par l'utilisateur": "disconnection requested by the user",
   "déconnexion décidée par le serveur": "disconnection decided by the server",
@@ -872,6 +876,7 @@ export const MESSAGES: Record<string, string> = {
   // rdp-sidecar/vendor/vnc-rs/src/client/messages.rs
   "texte du presse-papiers de {} octets, plus que la borne de {}": "clipboard text of {} bytes, more than the limit of {}",
   // rdp-sidecar/vendor/vnc-rs/src/codec/mod.rs
+  "le serveur annonce un texte de presse-papiers de {} octets, plus que la borne de {}": "the server announces a clipboard text of {} bytes, more than the limit of {}",
   "le serveur annonce un texte de {} octets, plus que la borne de {}": "the server announces a text of {} bytes, more than the limit of {}",
   "le serveur annonce {} octets d'un coup, plus que la borne de {}": "the server announces {} bytes at once, more than the limit of {}",
   // rdp-sidecar/vendor/vnc-rs/src/codec/zlib.rs

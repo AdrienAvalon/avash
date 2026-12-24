@@ -25,6 +25,13 @@ pub(crate) const TAMPON_MAX: usize = 8192 * 8192 * 4;
 /// presse-papiers raisonnable ; le processus n'en relaie que 8 à l'interface.
 pub(crate) const TEXTE_MAX: usize = 16 << 20;
 
+/// Plus long texte de presse-papiers que le client lit pour le jeter, entre
+/// [`TEXTE_MAX`] et cette borne (256 Mio). RFB n'a qu'un flux : rien d'autre
+/// n'arrive tant que le texte n'est pas passé, et rien ne permet de le sauter.
+/// Au-delà, une vingtaine de secondes à 100 Mbit/s, la session se ferme en le
+/// disant plutôt que de rester figée jusqu'à 4 Gio.
+pub(crate) const TEXTE_JETE_MAX: u32 = 256 << 20;
+
 /// Un tampon de texte de `len` octets, mis à zéro, ou une erreur au-delà de
 /// [`TEXTE_MAX`], avant toute allocation.
 pub(crate) fn tampon_texte(len: usize) -> Result<Vec<u8>, crate::VncError> {

@@ -157,6 +157,22 @@ pub(super) enum ServerMsg {
     Bell,
     /// Les octets bruts : leur codage se décide dans `crate::presse_papiers`.
     ServerCutText(Vec<u8>),
+    /// Un texte trop long pour être gardé, et sa longueur : ses octets sont encore
+    /// dans le flux, à passer par [`jeter`].
+    TexteTropLong(u32),
+}
+
+/// Lit et jette `len` octets, par petits morceaux : rien n'est alloué à la mesure
+/// de ce qu'annonce le serveur.
+pub(super) async fn jeter<S>(reader: &mut S, len: u32) -> Result<(), VncError>
+where
+    S: AsyncRead + Unpin,
+{
+    let lus = tokio::io::copy(&mut reader.take(u64::from(len)), &mut tokio::io::sink()).await?;
+    if lus < u64::from(len) {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    Ok(())
 }
 
 impl ServerMsg {
@@ -220,7 +236,19 @@ impl ServerMsg {
                 let len = reader.read_u32().await?;
                 // Borne propre au texte : la longueur vient du serveur, et
                 // celle des pixels (256 Mio) serait bien trop large pour un
-                // presse-papiers.
+                // presse-papiers. Il suffit de copier là-bas un grand texte pour
+                // la dépasser : il est jeté, la session continue. La forme
+                // étendue (longueur négative) n'est jamais annoncée par ce
+                // client : lue comme une longueur de plus de 2 Gio, elle ferme.
+                if len > crate::codec::TEXTE_JETE_MAX {
+                    return Err(VncError::General(format!(
+                        "le serveur annonce un texte de presse-papiers de {len} octets, plus que la borne de {}",
+                        crate::codec::TEXTE_JETE_MAX
+                    )));
+                }
+                if len as usize > crate::codec::TEXTE_MAX {
+                    return Ok(Self::TexteTropLong(len));
+                }
                 let mut buffer_str = crate::codec::tampon_texte(len as usize)?;
                 reader.read_exact(&mut buffer_str).await?;
                 // Le codage (Latin-1 ou UTF-8) se décide à la lecture de

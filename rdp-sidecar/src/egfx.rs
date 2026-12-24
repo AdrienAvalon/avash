@@ -489,9 +489,10 @@ fn octets_surface(largeur: u16, hauteur: u16) -> usize {
 /// `process` (un segment ZGFX). Sans lui, un segment de milliers de PDU plein
 /// écran empilerait des centaines de gigaoctets dans la file avant que la
 /// boucle de session ne la vide (OOM du sidecar).
-/// La première zone d'un appel passe toujours (le test précède l'extraction) :
-/// une trame plein écran isolée n'est jamais perdue ; seul un flot au-delà du
-/// budget cesse d'être empilé. 64 Mio dépassent de loin une image légitime.
+/// La première zone d'un appel passe toujours (le test précède l'extraction).
+/// Au-delà du budget (dès la deuxième zone plein écran en 5K), plus rien ne
+/// s'empile : les zones restantes se fusionnent, surface par surface, et leur
+/// état final part une seule fois en fin de segment (`publier_restes`).
 const OCTETS_PUBLIES_MAX: usize = 64 * 1024 * 1024;
 
 /// Aire d'une zone, en pixels.
@@ -539,6 +540,9 @@ pub struct Egfx {
     /// `OCTETS_PUBLIES_MAX` pour qu'un segment portant beaucoup de zones ou
     /// beaucoup de PDU ne puisse pas faire enfler la file sans limite.
     octets_publies: usize,
+    /// Par surface, la boîte englobante de ce qui a été peint au-delà de
+    /// `OCTETS_PUBLIES_MAX` dans le segment en cours.
+    restes: std::collections::BTreeMap<u16, Zone>,
     cache: Cache,
     planaire: ironrdp::graphics::rdp6::BitmapStreamDecoder,
     clair: ironrdp::graphics::clearcodec::ClearCodecDecoder,
@@ -763,6 +767,7 @@ impl Egfx {
                     return None;
                 }
                 self.octets_surfaces = apres;
+                self.restes.remove(&id);
                 self.surfaces.insert(id, Surface::nouvelle(l, h));
             }
             CMD_DELETE_SURFACE if c.len() >= 2 => {
@@ -771,6 +776,7 @@ impl Egfx {
                     self.octets_surfaces -= octets_surface(s.largeur, s.hauteur);
                 }
                 self.origines.remove(&id);
+                self.restes.remove(&id);
             }
             CMD_MAP_SURFACE_TO_OUTPUT if c.len() >= 12 => {
                 let id = u16::from_le_bytes([c[0], c[1]]);
@@ -843,7 +849,7 @@ impl Egfx {
     /// puisque `peindre_egfx!` refusionne la zone sale en `RECTS_MAX` rectangles :
     /// au-delà de `RECTS_MAX` zones on ne publie que leur boîte englobante (la
     /// surface en porte déjà l'état final), et un budget d'octets par appel à
-    /// `process` borne le cumul.
+    /// `process` borne le cumul ; ce qui le dépasse attend `publier_restes`.
     fn publier(&mut self, id: u16, zones: &[Zone]) {
         let Some(surface) = self.surfaces.get(&id) else {
             return;
@@ -858,10 +864,12 @@ impl Egfx {
         };
         let mut sortie = self.file.verrou();
         for &z in a_publier {
-            // La première zone passe toujours : une trame plein écran isolée
-            // n'est jamais perdue, seul un flot au-delà du budget cesse d'empiler.
             if self.octets_publies >= OCTETS_PUBLIES_MAX {
-                break;
+                let reste = self.restes.get(&id).copied().unwrap_or(z);
+                if let Some(z) = boite_englobante(&[reste, z]) {
+                    self.restes.insert(id, z);
+                }
+                continue;
             }
             let Some((z, pixels)) = surface.extraire(z) else {
                 continue;
@@ -874,6 +882,15 @@ impl Egfx {
                 hauteur: z.hauteur,
                 pixels,
             });
+        }
+    }
+
+    /// Fin de segment : l'état final de ce que le budget a retenu, une trame par
+    /// surface. Hors budget, mais borné par les pixels des surfaces vivantes.
+    fn publier_restes(&mut self) {
+        for (id, z) in std::mem::take(&mut self.restes) {
+            self.octets_publies = 0;
+            self.publier(id, &[z]);
         }
     }
 
@@ -1122,20 +1139,23 @@ impl Egfx {
             eprintln!("egfx : codec {codec} non pris en charge, image ignorée");
             return;
         }
+        let budget = self.budget_de_travail();
         let Some(surface) = self.surfaces.get_mut(&id) else {
             eprintln!("egfx : image pour une surface inconnue ({id})");
             return;
         };
-        let zones = match self.decodeur.decoder(&c[13..], surface) {
+        // Compté tuile par tuile, dans la boucle : une tuile répétée coûte son
+        // décodage à chaque fois, et ne donne qu'une zone.
+        let issue = self
+            .decodeur
+            .decoder(&c[13..], surface, &mut self.travail, budget);
+        let zones = match issue {
             Ok(z) => z,
             Err(e) => {
                 eprintln!("egfx : image illisible ({e:#})");
                 return;
             }
         };
-        self.travail = zones
-            .iter()
-            .fold(self.travail, |t, z| t.saturating_add(aire(*z)));
         // Le même chemin que toutes les autres commandes, budget et boîte
         // englobante compris : une région porte jusqu'à 65 535 tuiles, et
         // répéter la tuile (0, 0) empilerait un gigaoctet pour un seul PDU. La
@@ -1301,6 +1321,7 @@ impl DvcProcessor for Egfx {
                 ));
             }
         }
+        self.publier_restes();
         Ok(reponses)
     }
 }
@@ -2118,6 +2139,100 @@ mod tests {
             e.octets_publies,
             super::OCTETS_PUBLIES_MAX,
             "le budget est exactement atteint puis tenu"
+        );
+    }
+
+    /// Un segment ZGFX d'un seul tenant, non compressé, fait de ces PDU.
+    fn segment(pdus: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut o = vec![0xE0, 0x04];
+        for (id, c) in pdus {
+            o.extend_from_slice(&id.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.extend_from_slice(&u32::try_from(8 + c.len()).unwrap().to_le_bytes());
+            o.extend_from_slice(c);
+        }
+        o
+    }
+
+    /// Un bureau en 5K puis en 8K, peint trois fois dans le même segment : le
+    /// budget de publication est dépassé dès la deuxième fois, et l'écran doit
+    /// quand même finir dans l'état de la surface.
+    #[test]
+    fn au_dela_du_budget_l_ecran_finit_dans_l_etat_de_la_surface() {
+        use ironrdp::dvc::DvcProcessor as _;
+        for (l, h) in [(5120u16, 2880u16), (7680, 4320)] {
+            let (mut e, _canal, file) = super::Egfx::nouveau();
+            let mut creer = vec![1, 0];
+            creer.extend_from_slice(&l.to_le_bytes());
+            creer.extend_from_slice(&h.to_le_bytes());
+            creer.push(0x20);
+            let remplir = |bgr: [u8; 3], bords: [u16; 4]| {
+                let mut c = vec![1, 0, bgr[0], bgr[1], bgr[2], 0, 1, 0];
+                c.extend(bords.iter().flat_map(|v| v.to_le_bytes()));
+                c
+            };
+            let fond = remplir([0, 0, 0], [0, 0, l, h]);
+            let bureau = remplir([200, 100, 50], [0, 0, l, h]);
+            let fenetre = remplir([255, 255, 255], [100, 100, 900, 700]);
+            e.process(
+                1,
+                &segment(&[
+                    (super::CMD_CREATE_SURFACE, &creer),
+                    (super::CMD_SOLIDFILL, &fond),
+                    (super::CMD_SOLIDFILL, &bureau),
+                    (super::CMD_SOLIDFILL, &fenetre),
+                ]),
+            )
+            .expect("segment honnête");
+            let mut ecran = ironrdp::session::image::DecodedImage::new(
+                ironrdp::graphics::image_processing::PixelFormat::RgbA32,
+                l,
+                h,
+            );
+            for t in std::mem::take(&mut file.verrou().trames) {
+                ecran.peindre_rgba(t.x, t.y, t.largeur, t.hauteur, &t.pixels);
+            }
+            assert!(
+                ecran.data() == e.surfaces[&1].pixels.as_slice(),
+                "{l}x{h} : l'écran n'a pas l'état final de la surface"
+            );
+            // Rien ne reste dû au segment suivant.
+            e.process(1, &segment(&[])).expect("segment vide");
+            assert!(file.verrou().trames.is_empty());
+        }
+    }
+
+    /// Des tuiles répétées à la même place, ou recopiées sur des rectangles qui
+    /// se recouvrent, ne donnent qu'une zone mais coûtent chacune leur décodage :
+    /// le budget de dessin les compte, et le segment est refusé.
+    #[test]
+    fn des_tuiles_repetees_epuisent_le_budget_de_travail() {
+        use ironrdp::dvc::DvcProcessor as _;
+        let (mut e, _canal, _file) = super::Egfx::nouveau();
+        e.traiter(&pdu(super::CMD_CREATE_SURFACE, &[1, 0, 64, 0, 64, 0, 0x20]));
+        let budget = e.budget_de_travail();
+        let image = |tuiles: u16| {
+            let flux = flux_progressif(tuiles);
+            let mut c = vec![1, 0];
+            c.extend_from_slice(&super::CODEC_CAPROGRESSIVE.to_le_bytes());
+            c.extend_from_slice(&[0, 0, 0, 0, 0x20]);
+            c.extend_from_slice(&u32::try_from(flux.len()).unwrap().to_le_bytes());
+            c.extend_from_slice(&flux);
+            c
+        };
+        let a_l_aise = image(100);
+        assert!(e
+            .process(1, &segment(&[(super::CMD_WIRE_TO_SURFACE_2, &a_l_aise)]))
+            .is_ok());
+        assert_eq!(e.travail, 100 * 64 * 64, "une tuile compte ses pixels");
+        let demesure = image(5_000);
+        e.travail = 0;
+        e.traiter(&pdu(super::CMD_WIRE_TO_SURFACE_2, &demesure));
+        assert!(e.travail > budget, "{} pour {budget}", e.travail);
+        assert!(
+            e.travail <= budget + 2 * 64 * 64,
+            "le décodage ne s'est pas arrêté au budget : {} pour {budget}",
+            e.travail
         );
     }
 

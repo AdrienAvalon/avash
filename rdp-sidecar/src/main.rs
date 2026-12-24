@@ -22,6 +22,10 @@
 //!                       quitté la session lui-même ; précède la fermeture
 //!                     · [26]=VNC EN CLAIR (sans charge) : la session VNC n'est
 //!                       pas chiffrée et sort de la boucle locale
+//!                     · [27]=COPIE DISTANTE TROP LONGUE (sans charge) : écartée,
+//!                       la session continue
+//!                     · [28]=CLAVIER SANS ÉQUIVALENT utf8 (RDP seulement) : la
+//!                       variante du poste n'existe pas sous Windows
 //!                     ([3]=ERROR est réservé et géré côté front, mais nous ne
 //!                      l'émettons pas : un échec avant connexion sort sur
 //!                      stderr, un échec en session ferme le WebSocket et le

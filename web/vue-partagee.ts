@@ -16,6 +16,7 @@ import { marquerVisibilite, rdpSessions } from "./rdp";
 import { montrerAccueil } from "./calque";
 import { focusTab, orderedTabs } from "./raccourcis";
 import { setTitlebar } from "./titre";
+import { estWindows } from "./vnc-clavier";
 
 export type Onglet = { kind: "ssh" | "rdp"; id: number };
 
@@ -43,6 +44,29 @@ export function ongletsAffiches(): Onglet[] {
 
 export function estAffiche(o: Onglet): boolean {
   return ongletsAffiches().some((x) => meme(x, o));
+}
+
+/** L'onglet auquel vont des fichiers déposés en `position` : l'actif, ou en vue
+ *  partagée celui du volet sous le pointeur. `null` quand la position ne désigne
+ *  aucun volet : mieux vaut ne rien envoyer qu'envoyer à la mauvaise machine.
+ *
+ *  Tauri dit `position` en pixels physiques, mais relaie telles quelles les
+ *  coordonnées de wry : physiques sous Windows seulement (`ScreenToClient`),
+ *  déjà celles de la page sous GTK et macOS. */
+export function ongletDuDepot(position: { x: number; y: number } | undefined): Onglet | null {
+  if (!volets) return actif();
+  if (!position) return null;
+  const echelle = estWindows() ? window.devicePixelRatio || 1 : 1;
+  const [x, y] = [position.x / echelle, position.y / echelle];
+  const sous = (el: Element | null): boolean => {
+    const r = el?.getBoundingClientRect();
+    return !!r && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+  };
+  for (const nom of ["gauche", "droit"] as const) {
+    if (sous(document.querySelector(`#terminal > .volet.${nom}`))) return volets[nom];
+  }
+  // Le panneau SFTP, à côté des volets, montre les fichiers de la session active.
+  return sous(document.querySelector("#sftp-panel.open")) ? actif() : null;
 }
 
 function conteneur(o: Onglet): HTMLElement | null {

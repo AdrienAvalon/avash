@@ -2,12 +2,11 @@
 
 import { expliquerBureau } from "./erreurs-connexion";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readText as clipReadText, writeText as clipWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { ic } from "./icons";
 import { partageClipboard, sonBureau } from "./prefs";
-import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, FileCollage, LECTURE_MAX_MS } from "./collage-rdp";
+import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, estLettre, FileCollage, LECTURE_MAX_MS } from "./collage-rdp";
 import { LecteurAudio } from "./audio";
 import { estRaccourciApplicatif, rangOnglet, rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
@@ -18,7 +17,7 @@ import { supprimerHotes } from "./gestion-hotes";
 import { majTouches } from "./touches";
 import { rendreEcranHotes } from "./ecran-hotes";
 import { horodatage } from "./fin-session";
-import { accueilVisible, apresCalque, calqueOuvert, montrerAccueil, sessionCouverte } from "./calque";
+import { accueilVisible, apresCalque, calqueOuvert, montrerAccueil } from "./calque";
 import { noterUsage } from "./usages";
 import { basculerEpingle, libelleEpingle } from "./epingles";
 import { teinteDossier } from "./teinte-dossier";
@@ -57,9 +56,33 @@ const sansNlaAccepte = new Set<string>();
  *  le temps de la session (un bureau enregistré retient le choix, lui). */
 const tlsHeriteAccepte = new Set<string>();
 
-/** Le plus long texte collé dans un bureau VNC : la borne du client porté
- *  (`vnc-rs`, 16 Mio), que le processus applique aussi. */
-const COLLAGE_VNC_MAX = 16 * 1024 * 1024;
+/** Le plus long texte du poste transmis à un bureau, en octets UTF-8. C'est la
+ *  borne du client VNC porté (`vnc-rs`, 16 Mio) ; celle du canal local
+ *  (`MESSAGE_MAX`, acces_local.rs) est au-dessus : un message qui la dépasse
+ *  ferme la session. */
+const TEXTE_POSTE_MAX = 16 * 1024 * 1024;
+
+/** Le plus long texte repris d'un bureau (`TEXTE_VERS_INTERFACE_MAX`, côté
+ *  processus) : au-delà, il annonce [27] à la place. */
+const TEXTE_DU_BUREAU_MAX = 8 * 1024 * 1024;
+
+/** La taille d'un texte du poste trop long pour partir, 0 s'il passe. */
+function tailleEnTrop(texte: string): number {
+  if (texte.length * 3 <= TEXTE_POSTE_MAX) return 0;
+  const taille = new TextEncoder().encode(texte).length;
+  return taille > TEXTE_POSTE_MAX ? taille : 0;
+}
+
+/** Le dernier texte trop long signalé : chaque clic dans un bureau relit le
+ *  presse-papiers, l'avis ne revient pas à chaque fois. */
+let tropLongSignale = "";
+
+function direTropLong(taille: number): void {
+  notifyErreur(tTexte("bureau-texte-trop-long", { taille: humanSize(taille, langue()), max: humanSize(TEXTE_POSTE_MAX, langue()) }));
+}
+
+/** Les dispositions de clavier sans équivalent déjà signalées. */
+const claviersSignales = new Set<string>();
 
 const RDP_ACK = new Uint8Array([6]); // accusé de rendu (cadencement adaptatif)
 
@@ -79,6 +102,7 @@ async function pushLocalClipboard(force = false, id: number | null = state.activ
   // où l'événement du canevas part) ; à défaut, l'onglet actif.
   if (!partageClipboard()) return;
   if (id === null || !rdpSessions.has(id)) return;
+  await rdpSessions.get(id)?.miseEnPlace;
   let text: string;
   try {
     text = (await avecReessais(() => clipReadText())) ?? "";
@@ -91,9 +115,16 @@ async function pushLocalClipboard(force = false, id: number | null = state.activ
   // Le bureau l'a déjà : le lui réannoncer lui ferait oublier ce qu'on vient d'y
   // copier (un fichier, une image, un tableau). En VNC, [8] n'annonce rien.
   if (s && !s.target?.vnc && text === s.texteDistant) return;
+  const enTrop = tailleEnTrop(text);
+  if (s && enTrop > 0 && !s.target?.vnc) {
+    if (text !== tropLongSignale) direTropLong(enTrop);
+    tropLongSignale = text;
+    return;
+  }
   if (s?.ws && s.ws.readyState === WebSocket.OPEN) {
     lastClipText = text;
-    envoyerTextePoste(s.ws, text);
+    // En VNC, un texte trop long se dit au collage, qui ne partira pas non plus.
+    if (enTrop === 0) envoyerTextePoste(s.ws, text);
     s.texteAnnonce = text;
     // En VNC l'annonce ne quitte pas le poste : le texte reste à envoyer, sauf si
     // le bureau l'a déjà (il vient de le copier, ou on l'y a collé).
@@ -121,7 +152,7 @@ async function annoncerAvantCollage(id: number): Promise<void> {
   let text: string;
   try {
     const lu = await Promise.race([
-      avecReessais(() => clipReadText()),
+      (s.miseEnPlace ?? Promise.resolve()).then(() => avecReessais(() => clipReadText())),
       new Promise<null>((r) => window.setTimeout(() => r(null), LECTURE_MAX_MS)),
     ]);
     text = lu ?? "";
@@ -131,6 +162,8 @@ async function annoncerAvantCollage(id: number): Promise<void> {
   // Déjà sur le bureau (il vient de le copier, ou on le lui a annoncé) : rien à
   // annoncer, la touche part sans attendre.
   if (!text || text === s.texteDistant) return;
+  const enTrop = tailleEnTrop(text);
+  if (enTrop > 0) { direTropLong(enTrop); return; }
   lastClipText = text;
   envoyerTextePoste(s.ws, text);
   s.texteDistant = text;
@@ -163,11 +196,13 @@ export function pousseAuGeste(vnc: boolean, evenement: "focus" | "mousedown" | "
 /** `etat` : où en est le bureau, comme l'onglet l'affiche ; la pastille de la
  *  barre latérale, le titre et la confirmation de fermeture le lisent.
  *  `presseEnAttente` : texte copié par ce bureau pendant qu'il était en
- *  arrière-plan, appliqué au presse-papiers du poste à son prochain focus.
+ *  arrière-plan, et ce que tenait alors le presse-papiers du poste (voir
+ *  `mettreEnPlace`). `miseEnPlace` : son application en cours, à attendre avant
+ *  de relire le presse-papiers.
  *  `texteDistant` : le dernier texte que ce bureau a dans son presse-papiers à
  *  notre connaissance (copié par lui, ou annoncé par nous), pour ne pas le
  *  réannoncer à chaque Ctrl+V. */
-export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: string | null; texteDistant?: string; texteAnnonce?: string; aColler?: boolean; dernierGeste?: number; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; dossier?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio; finVolontaire?: boolean }>();
+export const rdpSessions = new Map<number, { canvas: HTMLCanvasElement; tab: HTMLElement; ws: WebSocket | null; etat: "connecting" | "live" | "closed"; affiche?: boolean; presseEnAttente?: { texte: string; poste: Promise<string | null> } | null; miseEnPlace?: Promise<void>; texteDistant?: string; texteAnnonce?: string; aColler?: boolean; dernierGeste?: number; ro?: ResizeObserver; detachRect?: () => void; hostId?: string; dossier?: string; syncSize?: () => void; target?: RdpTarget; badge?: HTMLElement; fichiers?: FichiersDistants | null; reception?: boolean; audio?: LecteurAudio; finVolontaire?: boolean }>();
 
 /** État d'un bureau enregistré pour sa pastille : `live` si l'une de ses
  *  sessions est connectée, `connecting` si l'une se connecte, rien sinon.
@@ -184,12 +219,22 @@ export function etatBureau(hostId: string): "live" | "connecting" | "" {
 }
 
 /** Applique au poste ce qu'un bureau distant a copié. */
-function appliquerPressePapiers(texte: string): void {
+function appliquerPressePapiers(texte: string): Promise<void> {
   lastClipText = texte; // ne pas le renvoyer aussitôt au distant
-  avecReessais(() => clipWriteText(texte)).catch((e: unknown) => {
+  return avecReessais(() => clipWriteText(texte)).catch((e: unknown) => {
     // Jamais silencieux : sinon le collage échoue sans explication.
     notifyErreur(tTexte("clip-ecriture-impossible", { e: messageCoeur(e) }));
   });
+}
+
+/** Le texte du presse-papiers du poste, `null` s'il n'en tient pas. */
+const lireTextePoste = (): Promise<string | null> => avecReessais(() => clipReadText()).then((x) => x || null, () => null);
+
+/** Applique un texte retenu, sauf si l'utilisateur a copié autre chose sur le
+ *  poste depuis qu'il attend : le plus récent l'emporte. */
+async function mettreEnPlace(attente: { texte: string; poste: Promise<string | null> }): Promise<void> {
+  const [alors, maintenant] = await Promise.all([attente.poste, lireTextePoste()]);
+  if (alors === maintenant) await appliquerPressePapiers(attente.texte);
 }
 
 /** Montre (ou met à jour) l'incrustation « connexion en cours » d'un bureau,
@@ -262,6 +307,13 @@ export function bureauActif(): number | null {
   return state.active !== null && rdpSessions.has(state.active) ? state.active : null;
 }
 
+/** Le bureau actif prend-il des fichiers ? En RDP seulement : RFB n'en
+ *  transporte pas. */
+export function bureauPrendDesFichiers(): boolean {
+  const id = bureauActif();
+  return id !== null && !rdpSessions.get(id)?.target?.vnc;
+}
+
 /** Le bureau actif a-t-il des fichiers copiés à recevoir ? */
 export function fichiersARecevoir(): boolean {
   const id = bureauActif();
@@ -283,6 +335,9 @@ export async function recevoirFichiers(id: number): Promise<void> {
   const ok = await invoke<boolean>("rdp_recevoir_fichiers", { id, anglais: langue() === "en" })
     .catch((e: unknown) => { notifyErreur(messageCoeur(e)); return false; });
   if (!ok) return;
+  // Une autre copie là-bas pendant que la boîte attendait : l'accord visait la
+  // première, que le processus a oubliée.
+  if (s.fichiers !== f) { notifyErreur(t("rdp-fichiers-changes")); return; }
   if (envoyerJson(s.ws, 16, {})) {
     s.reception = true;
     if (s.badge) { s.badge.classList.add("en-cours"); s.badge.textContent = "⬇︎ …"; }
@@ -290,9 +345,10 @@ export async function recevoirFichiers(id: number): Promise<void> {
 }
 
 /** Propose des fichiers du poste au bureau distant : ils se collent là-bas. */
-function offrirFichiers(id: number, chemins: string[]): void {
+export function offrirFichiers(id: number, chemins: string[]): void {
   const s = rdpSessions.get(id);
   if (!s || chemins.length === 0) return;
+  if (s.target?.vnc) { notifyErreur(t("vnc-fichiers-impossible")); return; }
   envoyerJson(s.ws, 19, chemins);
 }
 
@@ -327,10 +383,15 @@ async function bilanFichiers(id: number, b: BilanFichiers): Promise<void> {
     if (liens > 0) notifyErreur(tTexte(pluriel(liens) ? "rdp-fichiers-liens-pluriel" : "rdp-fichiers-liens", { n: liens }));
     return;
   }
-  s.reception = false;
-  s.fichiers = null;
-  if (s.badge) { s.badge.hidden = true; s.badge.classList.remove("en-cours"); }
+  // Un refus, sans dossier, après l'arrivée d'une liste plus récente : elle a déjà
+  // remplacé celle qu'on demandait, et reste à recevoir.
+  if (b.dossier !== undefined || s.reception) {
+    s.reception = false;
+    s.fichiers = null;
+    if (s.badge) { s.badge.hidden = true; s.badge.classList.remove("en-cours"); }
+  }
   if (b.erreurs.length) notifyErreur(tTexte("rdp-fichiers-erreurs", { e: b.erreurs.map(messageNomme).join(" · ") }));
+  if (b.dossier === undefined) return; // refusée : rien reçu, aucun dossier à ouvrir
   const ouvrir = await askConfirm(
     `${tTexte(pluriel(b.fichiers) ? "rdp-fichiers-recus-titre-pluriel" : "rdp-fichiers-recus-titre", { n: b.fichiers })}\n\n${tTexte("rdp-fichiers-recus-detail", { taille: humanSize(b.octets, langue()), dossier: b.dossier ?? "" })}`,
     { ok: t("rdp-ouvrir-dossier"), danger: false },
@@ -540,7 +601,10 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   // Souris/clavier → sidecar via le WebSocket (binaire). Ignoré si non prêt.
   const send = (bytes: number[]) => {
     const s = rdpSessions.get(id);
-    if (s?.ws && s.ws.readyState === WebSocket.OPEN) s.ws.send(new Uint8Array(bytes));
+    // Pendant une reprise ([23], jusqu'à 35 s), le processus ne lit rien : ce
+    // qu'on tape sans rien voir se rejouerait d'un bloc dans la session neuve.
+    if (s?.etat !== "live") return;
+    if (s.ws && s.ws.readyState === WebSocket.OPEN) s.ws.send(new Uint8Array(bytes));
   };
   // Les frappes passent par cette file : un Ctrl+V y fait attendre la touche,
   // et tout ce qui suit, le temps d'annoncer le texte du poste (collage-rdp.ts).
@@ -562,6 +626,8 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     for (const m of tenues.relacherTout()) send(m);
     keysymsVnc.vider();
     filtreClavier.oublier();
+    modifsTenus.clear();
+    modifsAjoutes.clear();
     // Un glissé commencé sur le canvas et relâché ailleurs (barre d'onglets,
     // panneau SFTP, hors de la fenêtre) ne produit jamais de mouseup ici : le
     // bouton resterait enfoncé côté distant. Message [2] bouton, relâché.
@@ -613,7 +679,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     movePending = true;
     requestAnimationFrame(() => { movePending = false; send([1, ...le16(moveX), ...le16(moveY)]); });
   });
-  canvas.addEventListener("mousedown", (e) => { e.preventDefault(); canvas.focus(); const [x, y] = pos(e); boutonsTenus.add(e.button); send([2, e.button, 1, ...le16(x), ...le16(y)]);
+  canvas.addEventListener("mousedown", (e) => { e.preventDefault(); canvas.focus(); alignerModifs(e); const [x, y] = pos(e); boutonsTenus.add(e.button); send([2, e.button, 1, ...le16(x), ...le16(y)]);
     // Un clic dans le bureau = geste réel : on annonce le presse-papiers du poste
     // (le seul chemin qui le fait en RDP). Forcé pour couvrir un second bureau
     // dont le sidecar n'a pas encore reçu ce texte. Cf. `pousseAuGeste`.
@@ -689,8 +755,38 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     else codesTenus.delete(e.code);
     return code;
   };
+  // Ctrl ou Maj enfoncé avant que le bureau n'ait le clavier : le clic en porte la
+  // marque, mais la touche n'est jamais partie. On l'enfonce là-bas avant le clic,
+  // et on la relâche avec la vraie, de quelque côté qu'elle soit.
+  const modifsTenus = new Set<string>();
+  const modifsAjoutes = new Set<string>();
+  const emettreModif = (nom: "Control" | "Shift", enfonce: boolean) => {
+    const code = `${nom}Left`;
+    if (enfonce) modifsAjoutes.add(nom);
+    else modifsAjoutes.delete(nom);
+    if (cible.vnc) { emettreVnc({ key: nom, code }, enfonce); return; }
+    if (enfonce) tenues.enfoncer(code);
+    else tenues.relacher(code);
+    send([4, ...le16(rdpScancode(code)!), enfonce ? 1 : 0]);
+  };
+  const alignerModifs = (e: MouseEvent) => {
+    // AltGr sous Windows se dit Ctrl + Alt : un caractère, pas un raccourci.
+    for (const [nom, tenu] of [["Control", e.ctrlKey && !e.altKey], ["Shift", e.shiftKey]] as const) {
+      const connu = modifsTenus.has(`${nom}Left`) || modifsTenus.has(`${nom}Right`) || modifsAjoutes.has(nom);
+      if (tenu && !connu) emettreModif(nom, true);
+      else if (!tenu && modifsAjoutes.has(nom)) emettreModif(nom, false);
+    }
+  };
+  const suivreModif = (code: string, enfonce: boolean) => {
+    const nom = /^(Control|Shift)(?:Left|Right)$/.exec(code)?.[1] as "Control" | "Shift" | undefined;
+    if (!nom) return;
+    if (enfonce) modifsTenus.add(code);
+    else modifsTenus.delete(code);
+    if (!enfonce && modifsAjoutes.has(nom)) emettreModif(nom, false);
+  };
   const uneTouche = (e: KeyboardEvent, enfonce: boolean) => {
     const code = codeDe(e, enfonce);
+    suivreModif(code, enfonce);
     if (cible.vnc) {
       filtreClavier.traiter({ key: e.key, code }, enfonce);
     } else {
@@ -708,20 +804,22 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   // serveur que sur ce geste explicite. Le sidecar mémorise l'annonce [8] (le
   // focus la pousse) et n'émet le ClientCutText que sur ce message [22].
   const estCollageVnc = (e: KeyboardEvent): boolean =>
-    cible.vnc === true && ((e.ctrlKey && e.code === "KeyV") || (e.shiftKey && e.code === "Insert"));
+    cible.vnc === true && ((e.ctrlKey && estLettre(e, "v")) || (e.shiftKey && e.code === "Insert"));
   canvas.addEventListener("keydown", (e) => {
     if (calqueOuvert()) return; // la frappe est pour la boîte
     if (e.code === "F11") { e.preventDefault(); return; } // géré globalement (plein écran)
     // Un raccourci d'Avash (Ctrl+W, Ctrl+Tab, Ctrl+1…) n'agit pas aussi là-bas ;
     // celui dont il n'a rien à faire (un seul onglet) va au bureau.
     if (raccourciPris(e)) return;
-    if (((e.ctrlKey || e.metaKey) && /^(KeyC|KeyX|Insert)$/.test(e.code)) || /^(PrintScreen|ContextMenu|Enter)$/.test(e.code)) noterGeste(id);
+    const copie = /^(KeyC|KeyX|Insert)$/.test(e.code) || estLettre(e, "c") || estLettre(e, "x");
+    if (((e.ctrlKey || e.metaKey) && copie) || /^(PrintScreen|ContextMenu|Enter)$/.test(e.code)) noterGeste(id);
     e.preventDefault();
     // Bureau fermé : Entrée reconnecte, comme dans un terminal SSH terminé.
     if (rdpSessions.get(id)?.etat === "closed") {
       if (e.key === "Enter" && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) reconnecter(id);
       return;
     }
+    if (rdpSessions.get(id)?.etat !== "live") return; // voir `send`
     // Émis AVANT la frappe : l'ordre FIFO du WebSocket garantit que le texte est
     // posé côté serveur avant la touche qui le colle. Sans ce geste explicite,
     // rien ne part au serveur VNC.
@@ -732,9 +830,9 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
       // tomber la session sans un mot : on ne le demande pas, et on dit
       // pourquoi.
       const annonce = rdpSessions.get(id)?.texteAnnonce ?? "";
-      const taille = annonce.length * 3 <= COLLAGE_VNC_MAX ? 0 : new TextEncoder().encode(annonce).length;
-      if (taille > COLLAGE_VNC_MAX) {
-        notifyErreur(tTexte("vnc-collage-trop-long", { taille: humanSize(taille, langue()), max: humanSize(COLLAGE_VNC_MAX, langue()) }));
+      const taille = tailleEnTrop(annonce);
+      if (taille > 0) {
+        notifyErreur(tTexte("vnc-collage-trop-long", { taille: humanSize(taille, langue()), max: humanSize(TEXTE_POSTE_MAX, langue()) }));
       } else {
         send([22]);
         const s = rdpSessions.get(id)!;
@@ -773,21 +871,56 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   let resizeTimer: number | undefined;
   let resizeInFlight = false; // une seule renégociation RDP à la fois
   let resizeGuard: number | undefined;
+  // La taille demandée, et si le serveur y a répondu. Sans réponse (canal pas
+  // encore prêt), elle se redemande un nombre borné de fois. S'il répond par une
+  // autre, une seule fois : elle a pu croiser une ouverture de session, mais un
+  // serveur qui plafonne la définition referait à chaque demande une
+  // désactivation et une réactivation.
+  let demandee: [number, number] | null = null;
+  let repondue = false;
+  let relances = 0;
+  // Celle d'avant, si une autre l'a remplacée avant sa réponse : cette réponse-là
+  // ne dit rien de la nouvelle.
+  let precedente: [number, number] | null = null;
+  const memeTaille = (a: [number, number] | null, l: number, h: number) => !!a && Math.abs(a[0] - l) < 8 && Math.abs(a[1] - h) < 8;
+  const oublierDemande = () => {
+    demandee = precedente = null;
+    repondue = resizeInFlight = false;
+    relances = 0;
+    window.clearTimeout(resizeGuard);
+  };
+  const tailleVoulue = () => tailleBureau(wrap.getBoundingClientRect(), window.devicePixelRatio);
   const sendResize = () => {
+    if (rdpSessions.get(id)?.etat !== "live") return; // rien ne partirait ; le [1] rejouera
     // Seul un bureau affiché se redimensionne : l'actif, ou l'autre volet de la
     // vue partagée. La taille est celle de son conteneur, pas de toute la zone.
     const a = wrap.getBoundingClientRect();
     const taille = prochainRedimensionnement(cible.vnc === true, estAffiche({ kind: "rdp", id }), a.width, a.height, rdpW, rdpH);
     if (!taille) return;
     if (resizeInFlight) return; // une renégociation en cours ; le filet rejouera la taille courante
+    if (memeTaille(demandee, ...taille)) {
+      if (relances >= (repondue ? 1 : RELANCES_TAILLE_MAX)) return;
+      relances++;
+    } else {
+      precedente = repondue ? null : demandee;
+      demandee = taille;
+      repondue = false;
+      relances = 0;
+    }
     resizeInFlight = true;
     window.clearTimeout(resizeGuard);
     // Filet : si le serveur ne confirme pas par [1] (son canal Display Control
     // n'avait pas encore reçu ses capacités quand le [5] est parti, et le
     // sidecar l'ignore alors en silence), on relâche le drapeau ET on rejoue la
     // taille courante. Sans ce rejeu, un redimensionnement demandé avant
-    // l'ouverture du canal resterait perdu.
-    resizeGuard = window.setTimeout(() => { resizeInFlight = false; sendResize(); }, 3000);
+    // l'ouverture du canal resterait perdu. La même taille se rejoue de plus en
+    // plus tard ; une nouvelle, elle, part dès le drapeau relâché.
+    resizeGuard = window.setTimeout(() => {
+      resizeInFlight = false;
+      const a = memeTaille(demandee, ...tailleVoulue()) ? DELAI_TAILLE_MS * (2 ** relances - 1) : 0;
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(sendResize, a);
+    }, DELAI_TAILLE_MS);
     // L'échelle avec la taille : sans elle, une fenêtre passée sur un écran à
     // 200 % demande deux fois plus de pixels et le texte distant rapetisse.
     send([5, ...le16(taille[0]), ...le16(taille[1]), ...le16(Math.round(window.devicePixelRatio * 100))]);
@@ -956,12 +1089,19 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
           { const s = rdpSessions.get(id); if (s) annoncerEtat(s); }
           // Aligner les verrous du bureau distant sur ceux du poste.
           void currentLocks().then((l) => { if (l !== null) send([10, l]); });
+          // La réponse à une demande déjà remplacée : celle qui compte reste en vol.
+          if (memeTaille(precedente, rdpW, rdpH) && !memeTaille(demandee, rdpW, rdpH)) {
+            precedente = null;
+            break;
+          }
           // Renégociation terminée : si la fenêtre a encore bougé entre-temps, on
           // applique la taille finale (une seule fois, évite les cascades).
+          precedente = null;
+          repondue = demandee !== null;
           resizeInFlight = false;
           window.clearTimeout(resizeGuard);
           window.clearTimeout(resizeTimer);
-          resizeTimer = window.setTimeout(sendResize, 120);
+          resizeTimer = window.setTimeout(sendResize, memeTaille(demandee, ...tailleVoulue()) ? DELAI_TAILLE_MS : 120);
           break;
         }
         case "securite-standard":
@@ -970,6 +1110,20 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
         case "vnc-clair":
           marquerVncClair(id, tab);
           break;
+        case "clavier-sans-equivalent":
+          // Une fois par lancement : c'est le poste, pas ce bureau.
+          if (claviersSignales.has(tr.disposition)) break;
+          claviersSignales.add(tr.disposition);
+          notify(tTexte("rdp-clavier-sans-equivalent", { disposition: tr.disposition }), "attention");
+          break;
+        case "copie-trop-longue": {
+          if (!partageClipboard()) return;
+          // Ce qu'on colle en VNC est désormais ce texte-là, pas celui du poste.
+          const s = rdpSessions.get(id);
+          if (s) s.aColler = false;
+          notifyErreur(tTexte("bureau-copie-trop-longue", { max: humanSize(TEXTE_DU_BUREAU_MAX, langue()) }));
+          break;
+        }
         case "fin-volontaire": {
           // L'utilisateur a quitté la session lui-même : la fermeture qui suit
           // n'est pas une erreur à afficher.
@@ -983,6 +1137,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
           // 35 s : l'onglet repasse « connexion » et le dit ; le [1] suivant le
           // remet « live ».
           poserEtat(id, "connecting");
+          oublierDemande(); // le [1] qui suit portera la taille d'origine
           // Son presse-papiers repart de rien : le texte du poste se réannonce.
           { const s = rdpSessions.get(id); if (s) { s.finVolontaire = false; s.texteDistant = undefined; } }
           montrerConnexion(id, t("rdp-reprise"));
@@ -995,11 +1150,22 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
           if (!partageClipboard()) return;
           // Et seulement pour le bureau qu'on regarde : en arrière-plan, il
           // écraserait ce qu'on vient de copier ailleurs. Le texte attend son
-          // prochain focus.
+          // prochain focus, sauf s'il suit de près un geste dans ce bureau : on
+          // l'a copié puis changé d'onglet avant qu'il n'arrive.
           const s = rdpSessions.get(id);
-          if (s) { s.texteDistant = tr.texte; s.aColler = false; }
-          if (state.active === id) appliquerPressePapiers(tr.texte);
-          else if (s) s.presseEnAttente = tr.texte;
+          if (!s) return;
+          s.texteDistant = tr.texte;
+          s.aColler = false;
+          if (state.active === id || Date.now() - (s.dernierGeste ?? 0) < GESTE_DE_COPIE_MS) {
+            s.presseEnAttente = null;
+            void appliquerPressePapiers(tr.texte).then(() => {
+              // Un bureau VNC passé devant entre-temps a mémorisé l'ancien texte.
+              const devantLui = bureauActif();
+              if (devantLui !== null && devantLui !== id && rdpSessions.get(devantLui)?.target?.vnc) void pushLocalClipboard(true, devantLui);
+            });
+          } else {
+            s.presseEnAttente = { texte: tr.texte, poste: lireTextePoste() };
+          }
           break;
         }
         case "erreur":
@@ -1377,6 +1543,11 @@ function suivreFenetre(): void {
 /** Ce qu'on copie là-bas change son presse-papiers dans la foulée du geste. */
 const GESTE_DE_COPIE_MS = 3000;
 
+/** Ce qu'on laisse au serveur pour confirmer une taille, et le nombre de fois où
+ *  la même se redemande sans réponse : une minute et demie en tout. */
+const DELAI_TAILLE_MS = 3000;
+const RELANCES_TAILLE_MAX = 5;
+
 function noterGeste(id: number): void {
   const s = rdpSessions.get(id);
   if (s) s.dernierGeste = Date.now();
@@ -1430,10 +1601,11 @@ export function focusRdp(id: number) {
   state.active = id;
   surFocus({ kind: "rdp", id }, precedent);
   // Ce que ce bureau a copié pendant qu'il était en arrière-plan.
-  const enAttente = rdpSessions.get(id)?.presseEnAttente;
-  if (enAttente != null) {
-    rdpSessions.get(id)!.presseEnAttente = null;
-    if (partageClipboard()) appliquerPressePapiers(enAttente);
+  const session = rdpSessions.get(id);
+  const enAttente = session?.presseEnAttente;
+  if (session && enAttente) {
+    session.presseEnAttente = null;
+    if (partageClipboard()) session.miseEnPlace = mettreEnPlace(enAttente);
   }
   // On relève, AVANT d'appliquer la vue, l'état du bureau qui prend le focus :
   // était-il déjà affiché, et sous quel parent ? `appliquerVue` peut le
@@ -1470,9 +1642,9 @@ export function focusRdp(id: number) {
   // ferait annoncer un mot de passe fraîchement copié à un serveur qu'on ne fait
   // que traverser (Ctrl+Tab). Le contenu part alors au premier clic dans le
   // canvas.
-  // Ce que ce bureau a copié en arrière-plan rejoint juste le presse-papiers du
-  // poste : le relire maintenant rendrait encore l'ancien.
-  if (enAttente == null && pousseAuGeste(rdpSessions.get(id)?.target?.vnc === true, "bascule")) void pushLocalClipboard(true);
+  // Ce que ce bureau a copié en arrière-plan rejoint d'abord le presse-papiers du
+  // poste (`miseEnPlace`).
+  if (pousseAuGeste(rdpSessions.get(id)?.target?.vnc === true, "bascule")) void pushLocalClipboard(true);
   // Un bureau distant n'a pas de système de fichiers : on grise le bouton
   // « Fichiers (SFTP) » et on masque le panneau, hérités de l'onglet SSH
   // précédent. `sftp.open` reste la préférence, restaurée au retour sur le SSH.
@@ -1964,19 +2136,5 @@ export async function toggleRdpFullscreen() {
 window.addEventListener("keydown", (e) => {
   if (e.key === "F11") { e.preventDefault(); void toggleRdpFullscreen(); }
 });
-
-// ----- Glisser-déposer sur le bureau distant -----
-//
-// Des fichiers déposés depuis le poste sur un bureau actif lui sont offerts
-// par le presse-papiers : ils se collent ensuite dans son Explorateur. Le
-// panneau SFTP a son propre écouteur, qui ne réagit que sur un onglet SSH.
-getCurrentWebview()
-  .onDragDropEvent((ev) => {
-    if (ev.payload.type !== "drop" || sessionCouverte()) return;
-    const id = bureauActif();
-    if (id === null) return;
-    offrirFichiers(id, ev.payload.paths);
-  })
-  .catch(() => { /* hors Tauri (tests) : pas de glisser-déposer */ });
 
 /** Table minimale code clavier → scancode PC (set 1). Suffisant pour saisir. */

@@ -19,6 +19,8 @@
 //        authentifié (sans charge)
 //   [25] l'utilisateur a quitté la session lui-même (sans charge) ; précède
 //        la fermeture
+//   [27] ce que le bureau distant a copié est trop long : écarté (sans charge)
+//   [28] la variante du clavier du poste n'existe pas sous Windows : son nom, UTF-8
 
 type Rect = { x: number; y: number; largeur: number; hauteur: number; decalage: number };
 
@@ -46,6 +48,8 @@ type Trame =
   | { type: "securite-standard" }
   | { type: "fin-volontaire" }
   | { type: "vnc-clair" }
+  | { type: "copie-trop-longue" }
+  | { type: "clavier-sans-equivalent"; disposition: string }
   | { type: "invalide"; code: number; raison: string }
   | { type: "inconnue"; code: number };
 
@@ -151,6 +155,10 @@ export function decoderTrame(buf: ArrayBuffer): Trame {
       return { type: "fin-volontaire" };
     case 26:
       return { type: "vnc-clair" };
+    case 27:
+      return { type: "copie-trop-longue" };
+    case 28:
+      return { type: "clavier-sans-equivalent", disposition: utf8(buf) };
     default:
       return { type: "inconnue", code };
   }

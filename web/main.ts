@@ -31,7 +31,7 @@ import { dossierProtege } from "./protection";
 import { teinteDossier } from "./teinte-dossier";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
-import { annoncerPartageClip, bureauActif, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers, toggleRdpFullscreen } from "./rdp";
+import { annoncerPartageClip, bureauActif, bureauPrendDesFichiers, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers, toggleRdpFullscreen } from "./rdp";
 import { accueilVisible, calqueOuvert, montrerAccueil, quitterPleinEcran } from "./calque";
 import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
 import { activerLien, texteAffiche } from "./lien-terminal";
@@ -1658,8 +1658,9 @@ function commandesPalette(): EntreePalette[] {
       icone: "film",
       ouvrir: () => void enregistrementsOpen(),
     },
-    // Fichiers par le presse-papiers RDP : seulement sur un bureau distant actif.
-    ...(bureauActif() !== null
+    // Fichiers par le presse-papiers RDP : seulement sur un bureau distant actif,
+    // et pas en VNC, qui n'en transporte pas.
+    ...(bureauPrendDesFichiers()
       ? [
           {
             nom: t("palette-rdp-envoyer-fichiers"),

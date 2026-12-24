@@ -12,6 +12,10 @@ import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
 import { accueilVisible, sessionCouverte } from "./calque";
+import { notifyErreur } from "./notifications";
+import { focusTab } from "./raccourcis";
+import { offrirFichiers } from "./rdp";
+import { ongletDuDepot, vuePartagee } from "./vue-partagee";
 import {
   aLancer, appliquerProgression, boutonAnnulerVisible, cleElements, conclure, detailTransfert, effacableAuClic, incomplet,
   messageCopie, nomAffichable, nouveauTransfert, pourcentage, type CopieFaite, type Progression, type SorteTransfert,
@@ -477,6 +481,12 @@ export function sftpAppliquerVue() {
 export async function sftpOpenAt(s: Session, path: string) {
   const start = path && path !== "." ? path : "";
   if (start) { void sftpNavigate(start); return; }
+  // La liste de l'onglet précédent part tout de suite : le temps d'une réponse,
+  // un double-clic y viserait un de ses chemins sur ce serveur-ci.
+  if (sftpSession() === s) {
+    $("sftp-list").innerHTML = `<div class="sftp-status">${t("chargement")}</div>`;
+    ($("sftp-path") as HTMLInputElement).value = "";
+  }
   try {
     const home = await invoke<string>("sftp_realpath", { id: s.id, path: "." });
     if (sftpSession() === s) void sftpNavigate(home || ".");
@@ -777,19 +787,57 @@ listen<Progression>("sftp-progress", (ev) => {
 // Tauri livre les chemins des fichiers deposes sur la fenetre. Le panneau
 // s'ouvre de lui-meme si besoin : deposer un fichier dit assez clairement
 // ce qu'on veut.
+//
+// Un seul écouteur pour les deux destinations, SFTP et bureau distant : rendre
+// un volet actif ouvre ou ferme le panneau et déplace les volets, un second
+// écouteur viserait alors l'autre session.
+
+/** Envoie des fichiers déposés à la session sous le pointeur, qui devient
+ *  l'active : par SFTP dans son dossier courant, ou offerts au bureau distant
+ *  par le presse-papiers. */
+function deposer(chemins: string[], position: { x: number; y: number } | undefined): void {
+  const cible = ongletDuDepot(position);
+  if (!cible) {
+    if (vuePartagee()) notifyErreur(t("depot-hors-volet"));
+    return;
+  }
+  if (cible.id !== state.active) focusTab(cible);
+  if (cible.kind === "rdp") {
+    offrirFichiers(cible.id, chemins);
+    return;
+  }
+  const s = sftpSession();
+  if (!s) return;
+  if (!sftp.open) sftpToggle();
+  void dossierConnu(s).then((dir) => sftpUploadPaths(chemins, s, dir));
+}
+
+/** Le dossier courant d'une session, en chemin absolu. Le panneau jamais ouvert,
+ *  il n'est pas encore connu : c'est son dossier de départ, demandé pour elle, que
+ *  l'on change d'onglet ou non pendant qu'un serveur lent répond. « . » mènerait
+ *  au même endroit, mais des serveurs refusent de le lister, et la question
+ *  « fusionner ? » ne se poserait pas. */
+async function dossierConnu(s: Session): Promise<string> {
+  if (s.sftpPath) return s.sftpPath;
+  return (await invoke<string>("sftp_realpath", { id: s.id, path: "." }).catch(() => "")) || ".";
+}
+
 getCurrentWebview()
   .onDragDropEvent((ev) => {
     const panel = $("sftp-panel");
     const t = ev.payload.type;
     if (t === "enter" || t === "over") {
       if (!sftpSession() || sessionCouverte()) return;
-      if (!sftp.open) sftpToggle();
-      panel.classList.add("dragging");
+      // En vue partagée, ouvrir le panneau déplacerait les volets sous le
+      // pointeur : il attend le dépôt.
+      if (!sftp.open && !vuePartagee()) sftpToggle();
+      const cible = ongletDuDepot(ev.payload.position);
+      panel.classList.toggle("dragging", cible?.kind === "ssh" && cible.id === state.active);
     } else if (t === "leave") {
       panel.classList.remove("dragging");
     } else if (t === "drop") {
       panel.classList.remove("dragging");
-      if (!sessionCouverte()) void sftpUploadPaths(ev.payload.paths);
+      if (!sessionCouverte()) deposer(ev.payload.paths, ev.payload.position);
     }
   })
   .catch(() => { /* hors Tauri (tests) : pas de glisser-deposer */ });

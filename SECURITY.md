@@ -236,7 +236,8 @@ répondent.
     sélection est ouverte par lui, le dépôt sur la fenêtre lui est signalé
     avant la webview, et rien d'autre ne part, ni par SFTP ni vers un bureau
     distant, même à la demande d'un script qui aurait pris la main sur la
-    webview.
+    webview. En vue partagée, un dépôt va à la session du volet sous le
+    pointeur ; hors des volets, il ne va nulle part.
   - **SFTP.** Un serveur qui nomme une entrée « ../x » ou « a/b » dans un
     dossier que vous téléchargez ou relayez est refusé : rien ne s'écrit hors
     du dossier choisi. Le nom du fichier ou du dossier téléchargé lui-même est
@@ -739,8 +740,13 @@ Toute allocation pilotable par un serveur a un plafond :
 - **réassemblage des morceaux d'un canal statique** (`dechunkify`
   d'`ironrdp-svc` : presse-papiers, rdpdr, rdpsnd, drdynvc) : plafond de
   16 Mio, en amont de toute allocation, refus au-delà, contre un serveur qui
-  enverrait des morceaux sans jamais poser `CHANNEL_FLAG_LAST`. Le plafond de
-  8 Mio du texte du presse-papiers ne borne que la transmission au front ;
+  enverrait des morceaux sans jamais poser `CHANNEL_FLAG_LAST`. Sur le canal du
+  presse-papiers, un message annoncé plus long est sauté morceau par morceau,
+  sans rien garder : il suffit de copier là-bas un grand texte pour en produire
+  un, et la session n'a pas à se fermer. Le plafond de 8 Mio du texte du
+  presse-papiers borne la transmission au front. L'interface dit les deux ;
+- **canal local** entre l'interface et le processus de bureau distant : 32 Mio
+  par message. L'interface n'y envoie pas de texte de plus de 16 Mio ;
 - **réassemblage d'un message de canal dynamique** (`DATA_FIRST` puis `DATA`,
   `ironrdp-dvc` porté) : plafond de 16 Mio, refusé dès l'annonce de sa taille ;
   **mise à jour fragmentée du chemin rapide** : plafond du `MaxRequestSize`
@@ -759,7 +765,8 @@ Toute allocation pilotable par un serveur a un plafond :
   l'aire des surfaces vivantes (plus 16 Mpx), sans quoi il est abandonné et la
   session fermée ; un `SolidFill` de 65 535 rectangles plein cadre tient en
   524 Ko et demanderait sinon des heures d'écriture dans la tâche qui sert
-  aussi l'interface ;
+  aussi l'interface. Une tuile progressive compte à chaque décodage, même
+  répétée à la même place ;
 - **lecteur partagé** : au plus 512 fichiers ouverts, 256 requêtes en attente
   du disque et 64 Mio d'écritures en vol ; au-delà, la session est fermée ;
 - **VNC** : seuls les codages qu'Avash annonce (ZRLE, CopyRect, Raw,
@@ -1132,6 +1139,11 @@ partage n'est ni annoncé ni réclamé au serveur : le processus RDP en est
 informé, pas seulement l'interface, et une offre de fichiers déposée pendant
 que le partage est coupé ne part pas (pas même la liste des noms).
 
+Un bureau en arrière-plan ne change pas le presse-papiers du poste : ce qu'il
+copie attend qu'on y revienne, et ne s'applique pas si le poste a copié autre
+chose entre-temps. Seule exception, les trois secondes qui suivent un geste dans
+ce bureau (clic, `Ctrl+C`, `Entrée`), pour qui copie puis change d'onglet aussitôt.
+
 Un fichier que le serveur offre sans en donner la taille est reçu sous un
 accord donné pour une taille inconnue, que la boîte de consentement dit telle
 (« taille inconnue », ou « au moins » la somme des tailles connues) plutôt
@@ -1153,9 +1165,14 @@ Windows (« ’ », « “ », « € », « – »). Une fois l'UTF-8 vu, la se
 aussi ses `ClientCutText` en UTF-8 ; jusque-là en windows-1252, sauf un texte
 que 1252 ne sait pas écrire (un idéogramme), envoyé en UTF-8 plutôt
 qu'amputé : un serveur strictement Latin-1 en affichera les octets (« 漢 »
-devient « æ¼¢ »). Le texte reçu est borné à 16 Mio avant toute allocation ; un
-collage de plus de 16 Mio n'est pas envoyé : l'interface le dit, le processus
-l'écrit dans son journal, et la session continue. Limites connues : un texte
+devient « æ¼¢ »). Le texte reçu est borné à 16 Mio avant toute allocation.
+Au-delà, jusqu'à 256 Mio, il est lu et jeté par petits morceaux : l'interface le
+dit dès l'annonce et la session continue, l'image attendant derrière lui puisque
+RFB n'a qu'un flux. Plus long encore (le protocole va jusqu'à 4 Gio), la session
+se ferme aussitôt en le disant. Un serveur qui annonce un texte sans l'envoyer
+fige sa propre image, pas l'application : l'onglet se ferme toujours. Un
+collage de plus de 16 Mio n'est pas envoyé, en RDP non plus : l'interface le
+dit, et la session continue. Limites connues : un texte
 1252 qui se trouve former de l'UTF-8 valide (« Ã© ») est relu à tort ; un
 serveur UTF-8 qui n'a encore rien envoyé d'accentué reçoit le premier collage
 accentué en 1252, que certains serveurs (dont rustvncserver) écartent sans

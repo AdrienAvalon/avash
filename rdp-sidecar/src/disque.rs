@@ -286,7 +286,8 @@ struct Ouvert {
     /// Le fichier lui-même ; `None` pour un dossier.
     fichier: Option<std::fs::File>,
     repertoire: bool,
-    /// `FileDispositionInformation` : à supprimer quand le serveur fermera.
+    /// `FileDispositionInformation`, ou `FILE_DELETE_ON_CLOSE` à l'ouverture :
+    /// à supprimer quand le serveur fermera.
     supprimer: bool,
     /// Énumération en cours (`IRP_MN_QUERY_DIRECTORY`), servie en flux.
     enumeration: Option<Enumeration>,
@@ -518,6 +519,16 @@ impl Lecteur {
         let veut_dossier = req
             .create_options
             .contains(CreateOptions::FILE_DIRECTORY_FILE);
+        // Un fichier temporaire s'ouvre ainsi : le serveur compte sur nous pour le
+        // retirer. Jamais la racine, et seulement avec le droit de supprimer
+        // (MS-SMB2 2.2.13 l'exige), sinon l'option est ignorée.
+        let supprimer = req
+            .create_options
+            .contains(CreateOptions::FILE_DELETE_ON_CLOSE)
+            && chemin != la_racine()
+            && req.desired_access.intersects(
+                DesiredAccess::DELETE | DesiredAccess::GENERIC_ALL | DesiredAccess::MAXIMUM_ALLOWED,
+            );
         // Un bit d'écriture explicitement demandé : le refuser si le fichier ne
         // l'accorde pas. `MAXIMUM_ALLOWED` en est tenu à part (voir plus bas).
         let ecriture_explicite = req.desired_access.intersects(
@@ -573,7 +584,7 @@ impl Lecteur {
                     perime: false,
                     fichier: None,
                     repertoire: true,
-                    supprimer: false,
+                    supprimer,
                     enumeration: None,
                 }),
                 information,
@@ -672,7 +683,7 @@ impl Lecteur {
                 perime: false,
                 fichier: Some(fichier),
                 repertoire: false,
-                supprimer: false,
+                supprimer,
                 enumeration: None,
             }),
             information,
@@ -2077,6 +2088,58 @@ mod tests {
 
     /// Supprimer passe par la disposition puis la fermeture ; renommer par
     /// `FileRenameInformation`, qui refuse d'écraser sans qu'on le lui dise.
+    /// `FILE_DELETE_ON_CLOSE` : un fichier temporaire ouvert ainsi disparaît à
+    /// la fermeture, pas avant ; la racine partagée, elle, reste.
+    #[test]
+    fn un_fichier_ouvert_pour_disparaitre_est_supprime_a_la_fermeture() {
+        let d = bac("a-la-fermeture");
+        std::fs::write(d.join("garde.txt"), b"x").unwrap();
+        let mut l = Lecteur::nouveau(&d).unwrap();
+        let ouvrir_avec = |l: &mut Lecteur, chemin: &str, disposition, dossier, suppression| {
+            let mut demande = match demande_creation(chemin, disposition, dossier, true) {
+                ServerDriveIoRequest::ServerCreateDriveRequest(r) => r,
+                _ => unreachable!(),
+            };
+            if suppression {
+                demande.desired_access |= DesiredAccess::DELETE;
+            }
+            demande.create_options |= CreateOptions::FILE_DELETE_ON_CLOSE;
+            match l
+                .traiter(ServerDriveIoRequest::ServerCreateDriveRequest(demande))
+                .pop()
+            {
+                Some(RdpdrPdu::DeviceCreateResponse(c)) => {
+                    assert_eq!(c.device_io_reply.io_status, NtStatus::SUCCESS, "{chemin}");
+                    c.file_id
+                }
+                _ => panic!("une réponse de création"),
+            }
+        };
+        let creer = CreateDisposition::FILE_CREATE;
+        let h = ouvrir_avec(&mut l, "\\~tmp1234.tmp", creer, false, true);
+        assert!(
+            d.join("~tmp1234.tmp").exists(),
+            "présent tant qu'il est ouvert"
+        );
+        assert_eq!(fermer(&mut l, h), NtStatus::SUCCESS);
+        assert!(!d.join("~tmp1234.tmp").exists(), "supprimé à la fermeture");
+
+        let h = ouvrir_avec(&mut l, "\\tmp", creer, true, true);
+        assert_eq!(fermer(&mut l, h), NtStatus::SUCCESS);
+        assert!(!d.join("tmp").exists(), "un dossier vide aussi");
+
+        // Sans le droit de supprimer, l'option ne vaut rien ; ni sur la racine.
+        let existant = CreateDisposition::FILE_OPEN;
+        let h = ouvrir_avec(&mut l, "\\garde.txt", existant, false, false);
+        assert_eq!(fermer(&mut l, h), NtStatus::SUCCESS);
+        assert!(d.join("garde.txt").exists());
+        let _ = std::fs::remove_file(d.join("garde.txt"));
+        let h = ouvrir_avec(&mut l, "\\", existant, true, true);
+        assert_eq!(fermer(&mut l, h), NtStatus::SUCCESS);
+        assert!(d.exists(), "la racine partagée reste");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn supprimer_et_renommer_passent_par_set_information() {
         let d = bac("modifier");

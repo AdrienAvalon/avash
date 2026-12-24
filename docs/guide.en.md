@@ -39,7 +39,7 @@ French).
 | `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Close (asks first if the session is live), next, go to a tab |
 | `Ctrl+Shift+C` · `Ctrl+Shift+V` | Copy, paste in a terminal; on Windows, `Ctrl+C` (with a selection) and `Ctrl+V` too, as in Windows Terminal |
 | `Ctrl+Shift+B` | File panel (SFTP) |
-| `Ctrl+Shift+E` | Split view: two tabs side by side; the pane you click becomes the active tab (accent line) |
+| `Ctrl+Shift+E` | Split view: two tabs side by side; the pane you click becomes the active tab (accent line), and a dropped file goes to the pane under the pointer |
 | `↑` `↓` `Enter` `Shift+F10` | The whole sidebar from the keyboard: sessions, pinned hosts, folders |
 | `Ctrl+click` · `Shift+click` · `Ctrl+A` | Select several hosts in the sidebar; `Esc` clears the selection |
 | `F2` · `Delete` | Edit the host; delete the host or the selection |
@@ -53,6 +53,13 @@ keys go to the server, except `F11` on a remote desktop (full screen).
 A QEMU or libvirt console (VNC) receives the key, not the character: set the
 remote system to the same layout as your keyboard. To other VNC desktops
 from a Mac, Option is AltGr and left Cmd is Alt.
+
+An RDP desktop translates keys with the layout Avash announces to it, your own.
+On Linux the variant counts: bépo and Colemak are known from Windows 11 on,
+Dvorak by every Windows. A variant Windows does not have (Workman, Neo) is
+reported when you connect: the `AVASH_RDP_LAYOUT` environment variable then
+announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
+(`0x00010409`).
 
 - **Settings**: “Settings”, at the bottom of the sidebar, gathers every setting
   (language, look, theme, text size, `Ctrl+C`/`Ctrl+V`, remote desktop clipboard and

@@ -4,6 +4,12 @@ use anyhow::Result;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 
+/// Plus long message accepté de l'interface. Le presse-papiers du poste y voyage
+/// en une trame : l'interface l'écarte au-delà de 16 Mio (`TEXTE_POSTE_MAX`,
+/// `web/rdp.ts`), et cette borne doit rester au-dessus. Celle de la bibliothèque
+/// (16 Mio par trame) ne l'était pas : un message refusé ferme la session.
+const MESSAGE_MAX: usize = 32 << 20;
+
 /// Extrait la valeur d'un jeton de routage.
 ///
 /// Le serveur envoie le jeton complet (`Cookie: msts=1234567890\r\n`), tandis
@@ -111,7 +117,11 @@ pub(crate) async fn attendre_client(listener: &TcpListener, token: &str) -> Post
                     // jeton reste requis.
                     let Ok(Ok(ws)) = tokio::time::timeout(
                         DELAI_POIGNEE,
-                        tokio_tungstenite::accept_hdr_async(tcp, verifier_origine),
+                        tokio_tungstenite::accept_hdr_async_with_config(
+                            tcp,
+                            verifier_origine,
+                            Some(bornes_du_canal()),
+                        ),
                     )
                     .await
                     else {
@@ -133,6 +143,13 @@ pub(crate) async fn attendre_client(listener: &TcpListener, token: &str) -> Post
             }
         }
     }
+}
+
+/// Les bornes du canal local, voir [`MESSAGE_MAX`].
+fn bornes_du_canal() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_frame_size(Some(MESSAGE_MAX))
+        .max_message_size(Some(MESSAGE_MAX))
 }
 
 /// Délai global laissé à l'interface pour se présenter sur le canal local.
@@ -353,6 +370,30 @@ mod tests_attendre_client {
             .await
             .expect("poignée WebSocket cliente");
         ws
+    }
+
+    /// Le plus long texte que l'interface envoie (16 Mio et son code) passe en
+    /// une seule trame, sans fermer le canal.
+    #[tokio::test]
+    async fn le_plus_long_presse_papiers_du_poste_passe() {
+        let ecoute = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = ecoute.local_addr().unwrap().port();
+        let interface = tokio::spawn(async move {
+            let mut ws = se_connecter(port).await;
+            ws.send(Message::Binary(b"jeton".to_vec().into()))
+                .await
+                .unwrap();
+            let mut m = vec![b'x'; (16 << 20) + 1];
+            m[0] = 8;
+            ws.send(Message::Binary(m.into())).await.unwrap();
+            ws
+        });
+        let (_sink, mut stream) = attendre_client(&ecoute, "jeton").await;
+        match stream.next().await {
+            Some(Ok(Message::Binary(b))) => assert_eq!((b[0], b.len()), (8, (16 << 20) + 1)),
+            autre => panic!("le canal s'est fermé : {:?}", autre.map(|r| r.map(|_| ()))),
+        }
+        drop(interface.await.unwrap());
     }
 
     /// Si l'application disparaît avant de connecter sa WebSocket, l'attente

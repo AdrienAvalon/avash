@@ -342,23 +342,38 @@ impl Decodeur {
     /// Les tampons manipulés ne sont que des pixels et des coefficients : une
     /// interruption au milieu laisse au pire une tuile à moitié peinte, jamais
     /// un état incohérent.
-    pub fn decoder(&mut self, flux: &[u8], surface: &mut Surface) -> Result<Vec<Zone>> {
+    ///
+    /// `travail` reçoit les pixels décodés et recopiés, tuile par tuile ; passé
+    /// `budget`, le décodage s'arrête là et l'appelant abandonne le segment.
+    pub fn decoder(
+        &mut self,
+        flux: &[u8],
+        surface: &mut Surface,
+        travail: &mut usize,
+        budget: usize,
+    ) -> Result<Vec<Zone>> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.decoder_interne(flux, surface)
+            self.decoder_interne(flux, surface, travail, budget)
         }))
         .unwrap_or_else(|_| {
             anyhow::bail!("Le décodeur s'est interrompu sur cette image : flux corrompu.")
         })
     }
 
-    fn decoder_interne(&mut self, flux: &[u8], surface: &mut Surface) -> Result<Vec<Zone>> {
+    fn decoder_interne(
+        &mut self,
+        flux: &[u8],
+        surface: &mut Surface,
+        travail: &mut usize,
+        budget: usize,
+    ) -> Result<Vec<Zone>> {
         let blocs = decode_progressive_stream(flux)
             .map_err(|e| anyhow::anyhow!("{e}"))
             .context("analyse du flux progressif")?;
         let mut zones = Vec::new();
         for bloc in &blocs {
             if let ProgressiveBlock::Region(region) = bloc {
-                self.decoder_region(region, surface, &mut zones)?;
+                self.decoder_region(region, surface, &mut zones, travail, budget)?;
             }
         }
         Ok(zones)
@@ -369,6 +384,8 @@ impl Decodeur {
         region: &ProgressiveRegion<'_>,
         surface: &mut Surface,
         zones: &mut Vec<Zone>,
+        travail: &mut usize,
+        budget: usize,
     ) -> Result<()> {
         let extrapoler = region.uses_reduce_extrapolate();
         let quant = |i: u8| -> Result<ComponentCodecQuant> {
@@ -391,6 +408,10 @@ impl Decodeur {
         let rects = rectangles_peints(region, surface);
 
         for tuile in &region.tiles {
+            if *travail > budget {
+                return Ok(());
+            }
+            *travail = travail.saturating_add(COEFFS);
             let (x_idx, y_idx) = match tuile {
                 ProgressiveTile::Simple(t) => (t.x_idx, t.y_idx),
                 ProgressiveTile::First(t) => (t.x_idx, t.y_idx),
@@ -473,7 +494,10 @@ impl Decodeur {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))
             .context("conversion YCbCr")?;
-            reporter(&self.tuile, x_idx, y_idx, &rects, surface, zones);
+            let recopies = reporter(&self.tuile, x_idx, y_idx, &rects, surface, zones);
+            // Des rectangles qui se recouvrent font recopier la même tuile
+            // plusieurs fois ; une fois est déjà comptée avec le décodage.
+            *travail = travail.saturating_add(recopies.saturating_sub(COEFFS));
         }
         Ok(())
     }
@@ -626,7 +650,8 @@ fn ajouter_zone(zones: &mut Vec<Zone>, z: Zone) {
 }
 
 /// Recopie une tuile 64×64 dans la surface, sur sa seule intersection avec les
-/// rectangles de la région, et ajoute à `zones` ce qui a été peint.
+/// rectangles de la région, et ajoute à `zones` ce qui a été peint. Rend le
+/// nombre de pixels recopiés.
 ///
 /// Une surface dont les côtés ne sont pas multiples de 64 reçoit des tuiles qui
 /// débordent : les recopier sans rogner écrirait dans la ligne suivante et
@@ -639,12 +664,12 @@ fn reporter(
     rects: &[Zone],
     surface: &mut Surface,
     zones: &mut Vec<Zone>,
-) {
+) -> usize {
     let (Some(x0), Some(y0)) = (
         x_idx.checked_mul(COTE as u16),
         y_idx.checked_mul(COTE as u16),
     ) else {
-        return;
+        return 0;
     };
     let bornes = Zone {
         x: x0,
@@ -653,6 +678,7 @@ fn reporter(
         hauteur: COTE as u16,
     };
     let sl = usize::from(surface.largeur);
+    let mut recopies = 0;
     for z in rects.iter().filter_map(|r| r.intersection(bornes)) {
         let (dx, dy) = (usize::from(z.x - x0), usize::from(z.y - y0));
         let largeur = usize::from(z.largeur) * 4;
@@ -662,7 +688,9 @@ fn reporter(
             surface.pixels[dst..dst + largeur].copy_from_slice(&tuile[src..src + largeur]);
         }
         ajouter_zone(zones, z);
+        recopies += usize::from(z.largeur) * usize::from(z.hauteur);
     }
+    recopies
 }
 
 #[cfg(test)]
@@ -855,6 +883,24 @@ mod tests {
         assert_eq!(s.pixels[(100) * 4], 0x00);
     }
 
+    /// Des rectangles qui se recouvrent font recopier la même tuile plusieurs
+    /// fois : chaque recopie compte, pas seulement la zone finale.
+    #[test]
+    fn chaque_recopie_d_une_tuile_est_comptee() {
+        let mut s = Surface::nouvelle(64, 64);
+        let tuile = vec![0x22u8; COTE * COTE * 4];
+        let rect = |hauteur| Zone {
+            x: 0,
+            y: 0,
+            largeur: 64,
+            hauteur,
+        };
+        let rects = [rect(62), rect(63), rect(64)];
+        let n = reporter(&tuile, 0, 0, &rects, &mut s, &mut Vec::new());
+        assert_eq!(n, 64 * (62 + 63 + 64));
+        assert_eq!(reporter(&tuile, 9, 0, &rects, &mut s, &mut Vec::new()), 0);
+    }
+
     #[test]
     fn une_tuile_hors_surface_est_ignoree() {
         // Un serveur qui annonce une tuile au-delà de la surface ne doit pas
@@ -944,7 +990,9 @@ mod tests {
         ] {
             // Refusé, ou lu sans rien produire : dans les deux cas l'appel rend
             // la main, et aucun pixel n'est peint à partir de n'importe quoi.
-            let zones = d.decoder(&flux, &mut s).unwrap_or_default();
+            let zones = d
+                .decoder(&flux, &mut s, &mut 0, usize::MAX)
+                .unwrap_or_default();
             assert!(zones.is_empty(), "du bruit ne peut pas produire une image");
         }
         assert!(s.pixels.iter().all(|&o| o == 0), "la surface reste intacte");

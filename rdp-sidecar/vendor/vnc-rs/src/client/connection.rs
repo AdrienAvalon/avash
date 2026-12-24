@@ -30,7 +30,7 @@ use tokio::spawn;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::spawn_local as spawn;
 
-use super::messages::{ClientMsg, ServerMsg};
+use super::messages::{jeter, ClientMsg, ServerMsg};
 
 struct ImageRect {
     rect: Rect,
@@ -672,13 +672,21 @@ where
                 }
                 output_func(VncEvent::Text(text)).await?;
             }
+            ServerMsg::TexteTropLong(len) => {
+                output_func(VncEvent::TexteTropLong).await?;
+                jeter(stream, len).await?;
+            }
         }
     }
     Ok(())
 }
 
+/// Portage avash : lecture et écriture avancent chacune de leur côté. La boucle
+/// attendait la fin de l'écriture d'un message avant de relire : un grand texte
+/// collé pendant que le serveur envoie une grande image les bloquait tous les
+/// deux, chacun attendant que l'autre lise.
 async fn async_connection_process_loop<S>(
-    mut stream: S,
+    stream: S,
     mut input_ch: Receiver<ClientMsg>,
     conn_ch: Sender<std::io::Result<Vec<u8>>>,
     mut stop_ch: oneshot::Receiver<()>,
@@ -687,6 +695,24 @@ async fn async_connection_process_loop<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let (mut lecture, mut ecriture) = tokio::io::split(stream);
+    // Rend l'erreur qui l'arrête. Sans plus de message à écrire (client lâché),
+    // elle ne finit pas : la lecture décide seule de la fin.
+    let ecrire = async {
+        while let Some(msg) = input_ch.recv().await {
+            let ecrit = match msg.write(&mut ecriture).await {
+                Ok(()) => ecriture.flush().await,
+                Err(VncError::IoError(e)) => Err(e),
+                Err(autre) => Err(std::io::Error::other(autre.to_string())),
+            };
+            if let Err(e) = ecrit {
+                return e;
+            }
+        }
+        std::future::pending().await
+    };
+    tokio::pin!(ecrire);
+
     let mut buffer = [0; 65535];
     let mut pending = 0;
     // Ce que le décodeur reçoit en fin de boucle : une fin de flux propre, ou
@@ -718,7 +744,7 @@ where
                     Err(_) => break,
                 }
             }
-            result = stream.read(&mut buffer), if pending == 0 => {
+            result = lecture.read(&mut buffer), if pending == 0 => {
                 match result {
                     Ok(nread) => {
                         if nread > 0 {
@@ -742,14 +768,9 @@ where
                     }
                 }
             }
-            Some(msg) = input_ch.recv() => {
-                if let Err(e) = msg.write(&mut stream).await {
-                    fin = match e {
-                        VncError::IoError(e) => e,
-                        autre => std::io::Error::other(autre.to_string()),
-                    };
-                    break;
-                }
+            e = &mut ecrire => {
+                fin = e;
+                break;
             }
         }
     }
@@ -830,3 +851,52 @@ mod tests_reprise_de_l_envoi {
     }
 }
 
+
+#[cfg(test)]
+mod tests_ecriture_et_lecture {
+    use super::{async_connection_process_loop, ClientMsg};
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    /// Un serveur qui ne relit qu'après avoir tout envoyé, et un grand texte
+    /// collé pendant ce temps : la lecture continue sous l'écriture, et les deux
+    /// aboutissent.
+    #[tokio::test]
+    async fn un_grand_collage_n_arrete_pas_la_lecture() {
+        const IMAGE: usize = 1 << 20;
+        let (client, mut serveur) = tokio::io::duplex(4096);
+        let (conn_tx, mut conn_rx) = tokio::sync::mpsc::channel(4);
+        let (input_tx, input_rx) = tokio::sync::mpsc::channel(1);
+        let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let fin = AtomicBool::new(false);
+            let _ = async_connection_process_loop(client, input_rx, conn_tx, stop_rx, &fin).await;
+        });
+        let texte = "x".repeat(IMAGE);
+        input_tx
+            .send(ClientMsg::ClientCutText(texte, false))
+            .await
+            .unwrap();
+        // Le collage est en route, son tampon plein, avant que l'image parte.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let echange = async {
+            let ecrire = async {
+                serveur.write_all(&vec![9u8; IMAGE]).await.unwrap();
+                // Type, remplissage et longueur (8 octets), puis le texte.
+                let mut colle = vec![0u8; 8 + IMAGE];
+                serveur.read_exact(&mut colle).await.unwrap();
+                assert_eq!((colle[0], colle[8 + IMAGE - 1]), (6, b'x'));
+            };
+            let lire = async {
+                let mut recu = 0;
+                while recu < IMAGE {
+                    recu += conn_rx.recv().await.unwrap().unwrap().len();
+                }
+            };
+            tokio::join!(ecrire, lire);
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), echange)
+            .await
+            .expect("collage et image se bloquent l'un l'autre");
+    }
+}

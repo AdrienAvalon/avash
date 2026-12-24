@@ -38,7 +38,7 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 | `Ctrl+W` · `Ctrl+Tab` · `Ctrl+1`…`9` | Fermer (confirmation si la session est ouverte), suivant, aller à un onglet |
 | `Ctrl+Maj+C` · `Ctrl+Maj+V` | Copier, coller dans un terminal ; sous Windows, `Ctrl+C` (avec une sélection) et `Ctrl+V` aussi, comme dans Windows Terminal |
 | `Ctrl+Maj+B` | Panneau de fichiers (SFTP) |
-| `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte ; le volet cliqué devient l'onglet actif (trait d'accent) |
+| `Ctrl+Maj+E` | Vue partagée : deux onglets côte à côte ; le volet cliqué devient l'onglet actif (trait d'accent), et un fichier déposé va au volet sous le pointeur |
 | `↑` `↓` `Entrée` `Maj+F10` | La barre latérale entière au clavier : sessions, épinglés, dossiers |
 | `Ctrl+clic` · `Maj+clic` · `Ctrl+A` | Choisir plusieurs hôtes dans la barre latérale ; `Échap` désélectionne |
 | `F2` · `Suppr` | Modifier l'hôte ; supprimer l'hôte ou la sélection |
@@ -53,6 +53,13 @@ touches de fonction vont au serveur, sauf `F11` sur un bureau distant (plein
 Une console QEMU ou libvirt (VNC) reçoit la touche, pas le caractère : réglez le
 système distant sur la même disposition que votre clavier. Vers les autres
 bureaux VNC depuis un Mac, Option vaut AltGr et Cmd gauche vaut Alt.
+
+Un bureau RDP traduit les touches selon la disposition qu'Avash lui annonce,
+celle de votre poste. Sous Linux, la variante compte : le bépo et le Colemak se
+reconnaissent à partir de Windows 11, le Dvorak sur tous les Windows. Une
+variante que Windows n'a pas (Workman, Neo) se dit à la connexion : la variable
+d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
+(`fr`, `us(dvorak)`) ou par son identifiant Windows (`0x00010409`).
 
 - **Réglages** : en bas de la barre latérale, une seule fenêtre pour la langue,
   l'habillage, le thème, la taille du texte, `Ctrl+C`/`Ctrl+V`, le presse-papiers

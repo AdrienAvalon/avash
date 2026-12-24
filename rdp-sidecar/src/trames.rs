@@ -32,6 +32,16 @@ pub(crate) const FIN_VOLONTAIRE: u8 = 25;
 /// premier `[1] CONNECTED`.
 pub(crate) const VNC_CLAIR: u8 = 26;
 
+/// `[27]` COPIE DISTANTE TROP LONGUE, du processus vers l'interface, sans charge :
+/// ce que le bureau distant vient de copier dépasse ce qui se reprend. Rien n'en
+/// est relayé, la session continue, et l'interface le dit.
+pub(crate) const COPIE_TROP_LONGUE: u8 = 27;
+
+/// `[28]` CLAVIER SANS ÉQUIVALENT, du processus vers l'interface, en UTF-8 : la
+/// variante du clavier du poste (« us(workman) ») n'existe pas sous Windows, le
+/// serveur a reçu la disposition de base. Suit le `[1] CONNECTED`.
+pub(crate) const CLAVIER_SANS_EQUIVALENT: u8 = 28;
+
 /// Nouvelle taille d'écran annoncée par le serveur : ne remplace l'image que si
 /// la taille change vraiment, et dit s'il faut l'annoncer à l'interface.
 ///

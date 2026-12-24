@@ -16,9 +16,19 @@ export const ATTENTE_APRES_ANNONCE_MS = 150;
  *  part quand même, plutôt que de rester en suspens. */
 export const LECTURE_MAX_MS = 500;
 
-/** Ctrl+V ou Maj+Inser : les deux gestes de collage d'un bureau Windows. */
-export function estCollage(e: { ctrlKey: boolean; shiftKey: boolean; altKey: boolean; code: string }): boolean {
-  return (e.ctrlKey && !e.altKey && e.code === "KeyV") || (e.shiftKey && !e.ctrlKey && e.code === "Insert");
+/** Cette touche donne-t-elle la lettre d'un raccourci (le v de Ctrl+V) ? C'est
+ *  le caractère obtenu qui compte : en bépo ou en Dvorak, le v n'est pas à sa
+ *  place du QWERTY. La place ne tranche que sans lettre latine (« м » en russe). */
+export function estLettre(e: { key?: string; code: string }, lettre: "c" | "v" | "x"): boolean {
+  if (e.key && /^[ -~]$/.test(e.key)) return e.key.toLowerCase() === lettre;
+  return e.code === `Key${lettre.toUpperCase()}`;
+}
+
+/** Ctrl+V ou Maj+Inser : les deux gestes de collage d'un bureau Windows. La
+ *  place du V compte aussi : c'est elle qui part au serveur, qui la traduit selon
+ *  sa disposition. Une annonce de trop est moins grave qu'un collage périmé. */
+export function estCollage(e: { ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key?: string; code: string }): boolean {
+  return (e.ctrlKey && !e.altKey && (e.code === "KeyV" || estLettre(e, "v"))) || (e.shiftKey && !e.ctrlKey && e.code === "Insert");
 }
 
 /** Ordonne les frappes d'un bureau autour d'un collage : tant qu'une annonce

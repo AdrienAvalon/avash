@@ -26,7 +26,9 @@
 
 use crate::acces_local::{etablir_poste, Poste};
 use crate::args::{taille_sure, Args};
-use crate::trames::{ajouter_rect, nouvelle_taille, TamponTrames, FIN_VOLONTAIRE, VNC_CLAIR};
+use crate::trames::{
+    ajouter_rect, nouvelle_taille, TamponTrames, COPIE_TROP_LONGUE, FIN_VOLONTAIRE, VNC_CLAIR,
+};
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use ironrdp::graphics::image_processing::PixelFormat;
@@ -287,8 +289,8 @@ fn message(e: vnc::VncError) -> anyhow::Error {
 }
 
 /// Le message `[8]` d'un texte copié par le serveur VNC, ou `None` si le
-/// partage est coupé ou si le texte dépasse le plafond de l'interface (le même
-/// qu'en RDP : au-delà, la webview gèle). Le refus se dit dans le journal.
+/// partage est coupé. Un texte qui dépasse le plafond de l'interface (le même
+/// qu'en RDP : au-delà, la webview gèle) devient `[27]`, que l'interface dit.
 fn message_texte_distant(texte: &str, partage: bool) -> Option<Vec<u8>> {
     if !partage {
         return None;
@@ -299,12 +301,18 @@ fn message_texte_distant(texte: &str, partage: bool) -> Option<Vec<u8>> {
             texte.len(),
             crate::presse_papiers::TEXTE_VERS_INTERFACE_MAX
         );
-        return None;
+        return message_copie_trop_longue(partage);
     }
     let mut m = Vec::with_capacity(1 + texte.len());
     m.push(8u8);
     m.extend_from_slice(texte.as_bytes());
     Some(m)
+}
+
+/// Le message `[27]` d'une copie trop longue, relayée ou jetée par le client VNC
+/// avant même d'arriver ici, ou `None` si le partage est coupé.
+fn message_copie_trop_longue(partage: bool) -> Option<Vec<u8>> {
+    partage.then(|| vec![COPIE_TROP_LONGUE])
 }
 
 /// Le plus long texte que le poste peut coller dans un bureau VNC : la borne
@@ -672,7 +680,11 @@ pub async fn executer(args: &Args) -> Result<()> {
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Err(e)) => {
+                        eprintln!("canal local rompu : {e}");
+                        break;
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}
                 }
             }
@@ -734,6 +746,11 @@ pub async fn executer(args: &Args) -> Result<()> {
                         VncEvent::Text(texte) => {
                             if let Some(m) = message_texte_distant(&texte, partage_clip) {
                                 sink.send(Message::Binary(m.into())).await.context("envoi presse-papiers")?;
+                            }
+                        }
+                        VncEvent::TexteTropLong => {
+                            if let Some(m) = message_copie_trop_longue(partage_clip) {
+                                sink.send(Message::Binary(m.into())).await.context("envoi copie trop longue")?;
                             }
                         }
                         VncEvent::UpdateDone => {
@@ -1020,10 +1037,14 @@ mod tests_presse_papiers {
         let limite = crate::presse_papiers::TEXTE_VERS_INTERFACE_MAX;
         let m = message_texte_distant(&"a".repeat(limite), true).expect("au plafond, il passe");
         assert_eq!((m[0], m.len()), (8, limite + 1));
-        assert!(
-            message_texte_distant(&"a".repeat(limite + 1), true).is_none(),
-            "au-delà du plafond, rien ne part vers l'interface"
+        assert_eq!(
+            message_texte_distant(&"a".repeat(limite + 1), true),
+            Some(vec![27]),
+            "au-delà du plafond, le texte ne part pas : l'interface l'apprend"
         );
+        assert!(message_texte_distant(&"a".repeat(limite + 1), false).is_none());
+        assert_eq!(super::message_copie_trop_longue(true), Some(vec![27]));
+        assert_eq!(super::message_copie_trop_longue(false), None);
         assert!(
             message_texte_distant("court", false).is_none(),
             "partage coupé"

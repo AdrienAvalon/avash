@@ -31,6 +31,35 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - **En anglais, les messages d'erreur s'affichent en anglais** (connexion,
   transferts, trousseau, tunnels, bureaux distants, journaux) ; ils restaient en
   français.
+- **En vue partagée, un fichier déposé va au volet sous le pointeur**, qui devient
+  l'actif. Il partait à l'autre session, bureau ou serveur SSH. Il arrive dans le
+  dossier de cette session, même si son panneau SFTP n'a jamais été ouvert.
+- **Un très grand texte dans le presse-papiers ne ferme plus un bureau distant**,
+  RDP ou VNC. Copié sur le poste (plus de 16 Mio), il n'est pas transmis ; copié
+  là-bas (plus de 8 Mio), il n'est pas repris. Avash le dit, et la session
+  continue, sauf en VNC au-delà de 256 Mio.
+- Copier dans un bureau puis changer d'onglet aussitôt donne bien ce texte à
+  coller ailleurs, et revenir sur ce bureau n'écrase plus un texte copié depuis.
+- Copier d'autres fichiers sur un bureau distant n'interrompt plus la réception
+  en cours : ils se proposent quand elle est finie.
+- Ctrl+V transmet le texte du poste aussi en bépo, en Dvorak et sur les autres
+  claviers où le V n'est pas à sa place habituelle.
+- **RDP, poste Linux : la variante du clavier compte** (bépo, Dvorak, Colemak,
+  tchèque QWERTY, turc F). Le serveur la prenait pour de l'AZERTY ou du QWERTY,
+  mot de passe compris. Sans équivalent sous Windows, Avash le dit.
+- Un serveur RDP qui limite la définition ne reçoit plus de demandes de
+  redimensionnement sans fin.
+- VNC : un grand collage pendant une grande image ne fige plus le bureau.
+- Bureau RDP au-delà de la 4K : des zones pouvaient rester à l'ancienne image.
+- Lecteur partagé : un fichier temporaire que le bureau ouvre pour le supprimer à
+  la fermeture ne reste plus dans le dossier.
+- Déposer un fichier sur un bureau VNC dit que ce n'est pas possible, et la
+  palette ne le propose plus.
+- Ce qu'on tape pendant la reprise d'une connexion RDP ne se rejoue plus dans la
+  session qui s'ouvre, et Ctrl ou Maj enfoncé avant de cliquer dans un bureau
+  accompagne le clic.
+- À la connexion d'un bureau RDP, un presse-papiers vide sur le poste ne s'annonce
+  plus comme un texte : il pouvait vider celui d'une session xrdp reprise.
 
 ## [0.25.2] - 2026-12-24
 

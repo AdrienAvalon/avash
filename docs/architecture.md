@@ -288,6 +288,8 @@ Entiers en little-endian.
 | `24` | Sécurité RDP standard | (aucune) : la session est chiffrée en RC4, serveur non authentifié |
 | `25` | Fin voulue par l'utilisateur | (aucune) : fermeture de session ou déconnexion côté RDP (`ErrorInfo`), fin de flux propre côté VNC ; précède la fermeture, l'interface n'affiche alors aucune erreur |
 | `26` | Session VNC non chiffrée | (aucune) : la session VNC ouverte est en clair et sort de la boucle locale ; suit le premier `1`, l'interface en marque l'onglet et la barre de sécurité |
+| `27` | Copie distante trop longue | (aucune) : ce que le distant vient de copier dépasse 8 Mio de texte, ou 16 Mio sur le canal RDP ou dans un `ServerCutText` ; rien n'en est relayé, la session continue |
+| `28` | Clavier sans équivalent | texte UTF-8 : la variante XKB du poste (`us(workman)`), absente de Windows ; le serveur a reçu la disposition de base (RDP seulement) |
 
 Le son passe par le canal statique RDPSND ([MS-RDPEA]) : `rdp-sidecar/src/son.rs`
 n'annonce qu'un format, du PCM 16 bits à 44,1 kHz en stéréo, reçoit les

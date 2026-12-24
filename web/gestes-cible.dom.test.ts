@@ -6,7 +6,7 @@ import indexHtml from "./index.html?raw";
 import type { Host } from "./filters";
 
 const invoke = vi.hoisted(() => vi.fn());
-const depot = vi.hoisted(() => ({ ecouteurs: [] as ((e: { payload: { type: string; paths: string[] } }) => void)[] }));
+const depot = vi.hoisted(() => ({ ecouteurs: [] as ((e: { payload: { type: string; paths: string[]; position?: { x: number; y: number } } }) => void)[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/api/window", () => ({
@@ -239,6 +239,112 @@ describe("envoyer des fichiers", () => {
     $id("sftp-up-btn").click();
     await vi.waitFor(() => expect(ligneFichier()).not.toBe(avant));
     expect(document.activeElement).toBe(ligneFichier());
+  });
+
+  describe("déposés en vue partagée sur un terminal qui n'est pas l'actif", () => {
+    /** web-1 à gauche, actif, dans /srv/web-1 ; zed à droite, panneau jamais ouvert. */
+    async function partager(ouvert: boolean) {
+      const vue = await import("./vue-partagee");
+      const { sftp } = await import("./sftp");
+      onglet(1, "web-1");
+      onglet(2, "zed");
+      for (const s of state.sessions.values()) {
+        const boite = document.createElement("div");
+        boite.append((s.term as unknown as { element: HTMLElement }).element);
+        $id("terminal").append(boite);
+        s.tab.className = "tab";
+        $id("tabs").append(s.tab); // l'ordre des onglets se lit là
+      }
+      state.sessions.get(2)!.sftpPath = "";
+      state.active = 1;
+      $id("terminal-empty").style.display = "none";
+      sftp.open = ouvert;
+      vue.basculerPartage();
+      expect(vue.ongletsAffiches().map((o) => o.id)).toEqual([1, 2]);
+      const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        const [x, l] = this.classList.contains("gauche") ? [0, 800] : this.classList.contains("droit") ? [800, 800] : [0, 0];
+        return { left: x, right: x + l, top: 0, bottom: 900, width: l, height: 900 } as DOMRect;
+      });
+      return () => { for (const s of state.sessions.values()) s.tab.remove(); rect.mockRestore(); if (vue.vuePartagee()) vue.basculerPartage(); sftp.open = false; };
+    }
+    const lacher = (x: number, chemin = "/tmp/a.txt") => { for (const f of depot.ecouteurs) f({ payload: { type: "drop", paths: [chemin], position: { x, y: 400 } } }); };
+    const envois = () => appels("sftp_upload").map((a) => [a.id, a.remoteDir]);
+
+    it.each([["fermé", false], ["ouvert", true]])("vont dans son dossier de départ, serveur lent et panneau %s", async (_nom, ouvert) => {
+      const defaire = await partager(ouvert);
+      const attentes: ((v: string) => void)[] = [];
+      invoke.mockImplementation((cmd: string, a?: { id: number }) => cmd === "sftp_realpath" && a?.id === 2
+        ? new Promise((r) => { attentes.push(r); }) : Promise.resolve(reponses[cmd] ?? []));
+      try {
+        lacher(1200);
+        await attendre();
+        expect(state.active).toBe(2);
+        // Dossier pas encore connu : rien ne part, surtout pas dans celui de web-1.
+        expect(envois()).toEqual([]);
+        // On revient sur web-1 avant que le serveur ne réponde.
+        main.focusSession(1);
+        for (const r of attentes) r("/home/zed");
+        await attendre();
+        expect(envois()).toEqual([[2, "/home/zed"]]);
+      } finally {
+        defaire();
+        invoke.mockImplementation((cmd: string) => Promise.resolve(reponses[cmd] ?? []));
+      }
+    });
+
+    it("vont dans le dossier où il en était, et reviennent à « . » si le serveur ne le dit pas", async () => {
+      const defaire = await partager(false);
+      invoke.mockImplementation((cmd: string) => cmd === "sftp_realpath" ? Promise.reject(new Error("refusé")) : Promise.resolve(reponses[cmd] ?? []));
+      try {
+        lacher(1200);
+        await attendre();
+        expect(envois()).toEqual([[2, "."]]);
+        state.sessions.get(2)!.sftpPath = "/var/zed";
+        main.focusSession(1);
+        lacher(1200);
+        await attendre();
+        expect(envois()).toEqual([[2, "."], [2, "/var/zed"]]);
+      } finally {
+        defaire();
+        invoke.mockImplementation((cmd: string) => Promise.resolve(reponses[cmd] ?? []));
+      }
+    });
+
+    it("la liste d'un autre serveur ne reste pas sous la main pendant l'attente", async () => {
+      const sftp = await import("./sftp");
+      onglet(1, "web-1");
+      onglet(2, "zed");
+      state.active = 2;
+      $id("sftp-list").innerHTML = `<div class="sftp-entry" data-i="0">secret-de-web-1</div>`;
+      ($id("sftp-path") as HTMLInputElement).value = "/srv/web-1";
+      invoke.mockImplementation((cmd: string) => cmd === "sftp_realpath" ? new Promise(() => {}) : Promise.resolve(reponses[cmd] ?? []));
+      void sftp.sftpOpenAt(state.sessions.get(2)!, ".");
+      expect($id("sftp-list").querySelector(".sftp-entry")).toBeNull();
+      expect(($id("sftp-path") as HTMLInputElement).value).toBe("");
+      invoke.mockImplementation((cmd: string) => Promise.resolve(reponses[cmd] ?? []));
+    });
+
+    it("un dossier déjà là demande à fusionner, même panneau jamais ouvert", async () => {
+      const defaire = await partager(false);
+      // Un serveur qui refuse de lister « . », comme il en existe.
+      invoke.mockImplementation((cmd: string, a?: { path?: string }) => cmd === "sftp_list" && a?.path === "."
+        ? Promise.reject(new Error("refusé")) : Promise.resolve(reponses[cmd] ?? []));
+      reponses.sftp_realpath = "/home/zed";
+      reponses.dossiers_designes = ["/tmp/site"];
+      reponses.sftp_list = [{ name: "site", is_dir: true, size: 0, modified: 0, mode: 0o40755 }];
+      try {
+        lacher(1200, "/tmp/site");
+        await attendre();
+        expect($id("confirm-modal").classList.contains("open")).toBe(true);
+        expect(envois()).toEqual([]);
+        $id("confirm-cancel").click();
+        await attendre();
+        expect(envois()).toEqual([]);
+      } finally {
+        defaire();
+        invoke.mockImplementation((cmd: string) => Promise.resolve(reponses[cmd] ?? []));
+      }
+    });
   });
 
   it("déposés sur l'écran des hôtes ou une boîte, ne partent nulle part", async () => {

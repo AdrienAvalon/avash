@@ -7,10 +7,15 @@ use crate::capture::{run_shot, Graphique};
 use crate::connexion::{connect, erreur_de_session, NLA_INDISPONIBLE};
 use crate::entrees::{input_ops, lock_sync_event};
 use crate::fichiers::{self, Offre, Reception};
-use crate::presse_papiers::{ClipBackend, ClipReq, LocalClip};
+use crate::presse_papiers::{
+    formats_du_poste, morceau_trop_long, ClipBackend, ClipReq, ListeDifferee, LocalClip, TropLong,
+};
 use crate::reactivation::{autre_canal, dessin_precoce, Differees};
 use crate::son::{Son, SonBackend};
-use crate::trames::{nouvelle_taille, TamponTrames, FIN_VOLONTAIRE, REPRISE, SECURITE_STANDARD};
+use crate::trames::{
+    nouvelle_taille, TamponTrames, CLAVIER_SANS_EQUIVALENT, COPIE_TROP_LONGUE, FIN_VOLONTAIRE,
+    REPRISE, SECURITE_STANDARD,
+};
 use crate::verrou::Verrou as _;
 use crate::{egfx, magnetoscope};
 use anyhow::{Context, Result};
@@ -251,6 +256,13 @@ pub async fn executer(
         annoncer_session_standard(&mut std::io::stdout());
     }
 
+    // CLAVIER SANS ÉQUIVALENT [28] : le serveur a reçu la disposition de base.
+    if let Some(variante) = crate::args::SANS_EQUIVALENT.get() {
+        let mut m = vec![CLAVIER_SANS_EQUIVALENT];
+        m.extend_from_slice(variante.as_bytes());
+        sink.send(Message::Binary(m.into())).await?;
+    }
+
     let mut db = Database::new();
 
     // --- Cadencement adaptatif sur ACK (anti-lag), pause et suspension -----
@@ -263,6 +275,10 @@ pub async fn executer(
         etat.pause.load(std::sync::atomic::Ordering::Relaxed),
         Instant::now(),
     );
+    // Une demande de taille ([5]) est partie, l'interface attend un [1]. Un serveur
+    // qui plafonne la définition garde la sienne : sans réponse, l'interface
+    // redemanderait, et chaque demande relance une réactivation.
+    let mut taille_demandee = false;
     // Le serveur dessine-t-il par le chemin classique ? Voir ATTENTE_EGFX.
     let mut dessin_classique = false;
     let mut silence: Option<Instant> = None;
@@ -283,6 +299,7 @@ pub async fn executer(
     // accordé au tour précédent ne vaut pour ce qui sera annoncé.
     fichiers::ACCORDS.vider();
     let mut reception: Option<Reception> = None;
+    let mut liste_differee = ListeDifferee::default();
     let mut offre: Option<std::sync::Arc<Offre>> = None;
     // Une offre déposée pendant que le canal du presse-papiers n'était pas
     // prêt (juste après un collage, le temps que la bibliothèque termine son
@@ -342,13 +359,15 @@ pub async fn executer(
         () => {{
             let sortie = std::mem::take(&mut *file_egfx.verrou());
             if let Some((nl, nh)) = sortie.taille {
+                let attendue = std::mem::take(&mut taille_demandee);
                 if nouvelle_taille(
                     &mut image,
                     &mut cadence.dirty,
                     &mut cadence.awaiting_ack,
                     nl,
                     nh,
-                ) {
+                ) || attendue
+                {
                     let mut hello = vec![1u8];
                     hello.extend_from_slice(&nl.to_le_bytes());
                     hello.extend_from_slice(&nh.to_le_bytes());
@@ -460,6 +479,18 @@ pub async fn executer(
                         })
                     );
                 }
+                // Des fichiers copiés là-bas entre-temps se proposent maintenant.
+                let format = liste_differee
+                    .reprendre()
+                    .filter(|_| partage_clip.load(std::sync::atomic::Ordering::Relaxed));
+                if let Some(format) = format {
+                    let msgs = active
+                        .get_svc_processor_mut::<CliprdrClient>()
+                        .and_then(|c| c.initiate_paste(format).ok());
+                    if let Some(msgs) = msgs {
+                        send_svc!(msgs);
+                    }
+                }
             }
         }};
     }
@@ -485,6 +516,7 @@ pub async fn executer(
                         if let Some(res) = active.encode_resize(aw, ah, echelle, None) {
                             let bytes = res.context("encodage resize")?;
                             framed.write_all(&bytes).await.context("écriture resize")?;
+                            taille_demandee = true;
                         }
                     }
                     Some(Ok(Message::Binary(b))) if b.first() == Some(&6) => {
@@ -530,22 +562,29 @@ pub async fn executer(
                         // (`fichiers::Accords`), jamais du message.
                         // Partage coupé depuis l'arrivée de la liste : rien ne
                         // se reçoit.
-                        if reception.is_none() && partage_clip.load(std::sync::atomic::Ordering::Relaxed) {
-                            if let Some(distants) = fichiers_distants.as_ref() {
-                                match fichiers::demande_de_reception(&b[1..], distants, &fichiers::ACCORDS, plage_flux).await {
-                                    Ok(mut r) => {
-                                        let reqs = r.demarrer().await;
-                                        reception = Some(r);
-                                        demander_contenus!(reqs);
-                                        suivre_reception!();
-                                    }
-                                    Err(e) => {
-                                        eprintln!("avash-rdp : réception refusée : {e}");
-                                        envoyer_json!(
-                                            18u8,
-                                            serde_json::json!({ "sens": "reception", "fichiers": 0, "octets": 0, "erreurs": [e] })
-                                        );
-                                    }
+                        let refus = refus_de_reception(
+                            partage_clip.load(std::sync::atomic::Ordering::Relaxed),
+                            fichiers_distants.is_some(),
+                        );
+                        if reception.is_some() {
+                            // Déjà en cours : son propre bilan répondra.
+                        } else if let Some(refus) = refus {
+                            // Dit, sinon la pastille resterait sur « en cours ».
+                            envoyer_json!(18u8, refus);
+                        } else if let Some(distants) = fichiers_distants.as_ref() {
+                            match fichiers::demande_de_reception(&b[1..], distants, &fichiers::ACCORDS, plage_flux).await {
+                                Ok(mut r) => {
+                                    let reqs = r.demarrer().await;
+                                    reception = Some(r);
+                                    demander_contenus!(reqs);
+                                    suivre_reception!();
+                                }
+                                Err(e) => {
+                                    eprintln!("avash-rdp : réception refusée : {e}");
+                                    envoyer_json!(
+                                        18u8,
+                                        serde_json::json!({ "sens": "reception", "fichiers": 0, "octets": 0, "erreurs": [e] })
+                                    );
                                 }
                             }
                         }
@@ -660,7 +699,11 @@ pub async fn executer(
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => break, // fin/erreur
+                    Some(Err(e)) => {
+                        eprintln!("canal local rompu : {e}");
+                        break;
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}
                 }
             }
@@ -786,17 +829,22 @@ pub async fn executer(
             Some(req) = clip_rx.recv() => {
                 match req {
                     ClipReq::Advertise => {
-                        let msgs = active.get_svc_processor_mut::<CliprdrClient>().and_then(|c| {
-                            c.initiate_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]).ok()
-                        });
+                        let msgs = active
+                            .get_svc_processor_mut::<CliprdrClient>()
+                            .and_then(|c| c.initiate_copy(&formats_du_poste(&local_text)).ok());
                         if let Some(msgs) = msgs {
                             send_svc!(msgs);
                         }
                     }
                     ClipReq::RequestPaste(fmt) => {
-                        let msgs = active
-                            .get_svc_processor_mut::<CliprdrClient>()
-                            .and_then(|c| c.initiate_paste(fmt).ok());
+                        let msgs = liste_differee
+                            .demander(fmt, reception.is_some())
+                            .and_then(|fmt| {
+                                active
+                                    .get_svc_processor_mut::<CliprdrClient>()?
+                                    .initiate_paste(fmt)
+                                    .ok()
+                            });
                         if let Some(msgs) = msgs {
                             send_svc!(msgs);
                         }
@@ -815,7 +863,13 @@ pub async fn executer(
                         m.extend_from_slice(text.as_bytes());
                         sink.send(Message::Binary(m.into())).await.context("envoi presse-papiers")?;
                     }
+                    ClipReq::TexteTropLong => {
+                        sink.send(Message::Binary(vec![COPIE_TROP_LONGUE].into()))
+                            .await
+                            .context("envoi copie trop longue")?;
+                    }
                     ClipReq::PressePapiersDistantChange => {
+                        liste_differee.oublier();
                         // Le distant a changé son presse-papiers : la liste de
                         // fichiers offerte est caduque. On l'oublie et on efface
                         // la pastille du front, sauf réception en cours (ses
@@ -929,6 +983,12 @@ pub async fn executer(
                 if let Some(m) = magneto.as_mut() {
                     m.ajouter(action, &payload);
                 }
+                if let Some(morceau) = morceau_trop_long(action, &payload, canal_clip) {
+                    if morceau == TropLong::Fin {
+                        let _ = clip_tx.send(ClipReq::TexteTropLong);
+                    }
+                    continue;
+                }
                 // Un ultimatum que la session n'attendait pas remonte en erreur
                 // de décodage : c'est pourtant le serveur qui raccroche.
                 let sorties = active.process(&mut image, action, &payload).map_err(|e| {
@@ -982,6 +1042,12 @@ pub async fn executer(
                                     let (action, trame) = avant(echeance, framed.read_pdu())
                                         .await?
                                         .map_err(|e| reactivation(e.into()))?;
+                                    if let Some(morceau) = morceau_trop_long(action, &trame, canal_clip) {
+                                        if morceau == TropLong::Fin {
+                                            let _ = clip_tx.send(ClipReq::TexteTropLong);
+                                        }
+                                        continue;
+                                    }
                                     if dessin_precoce(action, &trame) || autre_canal(action, &trame, io_channel_id) {
                                         differees.garder(action, &trame).map_err(reactivation)?;
                                         continue;
@@ -1009,7 +1075,8 @@ pub async fn executer(
                             // `nouvelle_taille`. Sur le chemin classique, la taille
                             // change vraiment et le serveur renvoie un
                             // rafraîchissement complet.
-                            if nouvelle_taille(&mut image, &mut cadence.dirty, &mut cadence.awaiting_ack, nw, nh) {
+                            let attendue = std::mem::take(&mut taille_demandee);
+                            if nouvelle_taille(&mut image, &mut cadence.dirty, &mut cadence.awaiting_ack, nw, nh) || attendue {
                                 // Annonce la nouvelle taille à Avash (réutilise CONNECTED [1][w][h]).
                                 let mut msg = vec![1u8];
                                 msg.extend_from_slice(&nw.to_le_bytes());
@@ -1137,6 +1204,22 @@ fn refus_d_offre(partage: bool) -> Option<serde_json::Value> {
             "le partage du presse-papiers est coupé : rien n'est offert au bureau distant",
         )
     })
+}
+
+/// Le bilan d'une réception demandée (`[16]`) alors qu'il n'y a rien à recevoir :
+/// le distant a copié autre chose pendant que la boîte de l'application
+/// attendait, ou le partage est coupé. `None` quand elle peut commencer.
+fn refus_de_reception(partage: bool, une_liste: bool) -> Option<serde_json::Value> {
+    let raison = if !partage {
+        "le partage du presse-papiers est coupé"
+    } else if !une_liste {
+        "le bureau distant a copié autre chose entre-temps"
+    } else {
+        return None;
+    };
+    Some(
+        serde_json::json!({ "sens": "reception", "fichiers": 0, "octets": 0, "erreurs": [raison] }),
+    )
 }
 
 /// L'annonce de capacités graphiques à écrire, s'il y en a une.
@@ -1294,6 +1377,19 @@ mod tests_presse_papiers_distant {
 #[cfg(test)]
 mod tests_offre_en_attente {
     use super::*;
+
+    /// Un `[16]` qui n'a rien à recevoir reçoit un bilan d'échec, sans dossier :
+    /// l'interface quitte « en cours » au lieu d'attendre sans fin.
+    #[test]
+    fn une_reception_sans_liste_ou_partage_coupe_est_refusee_et_dite() {
+        for (partage, liste) in [(true, false), (false, true), (false, false)] {
+            let refus = refus_de_reception(partage, liste).expect("un refus");
+            assert_eq!(refus["sens"], "reception");
+            assert!(refus.get("dossier").is_none());
+            assert!(!refus["erreurs"][0].as_str().unwrap().is_empty());
+        }
+        assert!(refus_de_reception(true, true).is_none());
+    }
 
     /// Partage du presse-papiers coupé : une offre de fichiers est refusée
     /// avec un accusé, ouvert elle passe.

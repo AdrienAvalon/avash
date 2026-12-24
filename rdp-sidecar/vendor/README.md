@@ -466,7 +466,7 @@ Copie de `vnc-rs` 0.5.3 (client RFB : poignée de main, authentification VNC
 classique, ZRLE, Tight, Raw, CopyRect), qui sert la session VNC d'Avash
 (`src/vnc.rs`). Les dépendances de développement (`minifb`, qui tire X11) et
 le profil de compilation, ignoré hors racine, sont retirés du `Cargo.toml`.
-Cinq familles de changements, chacune avec son test dans
+Six familles de changements, chacune avec son test, à côté du code ou dans
 `src/client/tests_hostiles.rs` (un serveur entier scénarisé dans un tampon) :
 
 - **Ce qu'un serveur fait allouer.** Chaque longueur lue sur le fil (ZRLE,
@@ -479,8 +479,15 @@ Cinq familles de changements, chacune avec son test dans
   rectangle qui déborde du cadre est refusé avant qu'un décodeur n'alloue.
   Le texte (presse-papiers `ServerCutText`, nom du bureau) a sa propre borne,
   `codec::TEXTE_MAX` (16 Mio), celle des pixels laissant un serveur faire
-  allouer 256 Mio de texte à tout moment (test
-  `un_texte_du_presse_papiers_demesure_est_refuse_avant_toute_allocation`).
+  allouer 256 Mio de texte à tout moment. Un `ServerCutText` plus long n'est pas
+  une attaque pour autant (il suffit de copier un grand journal) : il est lu et
+  jeté, `VncEvent::TexteTropLong` le dit dès l'annonce, et la session continue.
+  Au-delà de `codec::TEXTE_JETE_MAX` (256 Mio), la session se ferme par une
+  erreur : le flux n'a rien pour sauter un message, et rien d'autre n'arrive tant
+  qu'il dure. La forme étendue (longueur négative), que le portage n'annonce pas,
+  tombe dans ce cas. Tests `un_texte_trop_long_est_jete_et_la_session_continue`,
+  `un_texte_trop_long_qui_ne_vient_pas_se_dit_et_laisse_fermer` et
+  `un_texte_demesure_ferme_la_session_sans_attendre_ses_octets`.
 - **Deux comportements indéfinis et deux paniques.** Le résultat
   d'authentification (un `u32` du serveur) était transmuté vers une
   énumération à deux variantes ; un message `SetColorMapEntries` tombait sur
@@ -507,6 +514,13 @@ Cinq familles de changements, chacune avec son test dans
   (`connection.rs`) lui transmet désormais l'erreur elle-même :
   elle sort en `VncEvent::Error`, et seule une vraie fin de flux ferme la file
   sans erreur. Le sidecar s'en sert pour taire une fin de session voulue.
+- **Lire pendant qu'on écrit.** La boucle réseau attendait la fin de l'écriture
+  d'un message avant de relire le flux. Un grand texte collé pendant que le
+  serveur envoie une grande image bloquait les deux côtés, quand le serveur ne
+  relit pas tant qu'il écrit. `async_connection_process_loop` partage le flux
+  (`tokio::io::split`) et mène l'écriture à part, dans la même tâche ; chaque
+  message écrit est aussi vidé (`flush`), pour que TLS n'en garde pas la fin.
+  Test `un_grand_collage_n_arrete_pas_la_lecture`, dans `connection.rs`.
 
 Et un détail de protocole : le texte du presse-papiers voyage en Latin-1
 (RFC 6143, 7.5.6), un octet par caractère, mais beaucoup de serveurs y mettent

@@ -924,33 +924,80 @@ async fn une_raison_de_refus_demesuree_est_bornee() {
     );
 }
 
-/// Le texte `ServerCutText` a sa propre borne, 16 Mio, tenue avant toute
-/// allocation : borné par le seul tampon des pixels (256 Mio), un serveur ferait
-/// allouer 200 Mio de texte à tout moment, puis le double une fois en UTF-8.
-#[tokio::test]
-async fn un_texte_du_presse_papiers_demesure_est_refuse_avant_toute_allocation() {
-    let mut s = script_sans_auth(4, 4);
-    s.extend_from_slice(&[3, 0, 0, 0]); // ServerCutText, bourrage
-    s.extend_from_slice(&u32::try_from(crate::codec::TEXTE_MAX + 1).unwrap().to_be_bytes());
-    // ...et pas un octet de texte : la borne doit tomber avant toute lecture.
-    let flux = serveur(&s).await;
-    let client = connecteur(flux)
-        .try_start()
-        .await
-        .unwrap()
-        .finish()
-        .unwrap();
-    let mut evenements = client.take_events().await.expect("file des événements");
+/// Un `ServerCutText` de `len` octets annoncés, sans son texte.
+fn annonce_de_texte(len: u32) -> Vec<u8> {
+    let mut s = vec![3, 0, 0, 0];
+    s.extend_from_slice(&len.to_be_bytes());
+    s
+}
+
+/// La file des événements d'un client branché sur `flux`, et le client.
+async fn client_et_evenements(flux: DuplexStream) -> (crate::VncClient, tokio::sync::mpsc::Receiver<VncEvent>) {
+    let client = connecteur(flux).try_start().await.unwrap().finish().unwrap();
+    let evenements = client.take_events().await.expect("file des événements");
+    (client, evenements)
+}
+
+/// Le prochain événement qui compte pour ces essais, en trois secondes au plus ;
+/// `None` quand la file se ferme.
+async fn prochain(evenements: &mut tokio::sync::mpsc::Receiver<VncEvent>) -> Option<VncEvent> {
     loop {
         match tokio::time::timeout(std::time::Duration::from_secs(3), evenements.recv()).await {
-            Ok(Some(VncEvent::Error(m))) => {
-                assert!(m.contains("borne"), "{m}");
-                break;
-            }
-            Ok(Some(VncEvent::Text(_))) => panic!("un texte de 16 Mio + 1 a été accepté"),
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("la file s'est fermée sans erreur"),
-            Err(_) => panic!("aucune erreur : le client attend les octets d'un texte démesuré"),
+            Ok(Some(VncEvent::SetResolution(_) | VncEvent::SetPixelFormat(_) | VncEvent::UpdateDone)) => {}
+            Ok(e) => return e,
+            Err(_) => panic!("rien en trois secondes"),
+        }
+    }
+}
+
+/// Un grand texte copié sur le serveur (plus de 16 Mio) est lu et jeté : il se
+/// dit, et ce qui le suit dans le flux, texte et image, arrive intact.
+#[tokio::test]
+async fn un_texte_trop_long_est_jete_et_la_session_continue() {
+    let trop = crate::codec::TEXTE_MAX + 1;
+    let mut s = script_sans_auth(4, 4);
+    s.extend(annonce_de_texte(u32::try_from(trop).unwrap()));
+    s.resize(s.len() + trop, b'x');
+    s.extend(annonce_de_texte(2));
+    s.extend_from_slice(b"ok");
+    s.extend_from_slice(&[0, 0, 0, 1]);
+    s.extend_from_slice(&[0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0]);
+    s.extend_from_slice(&[7; 16]);
+    let (flux, _ecrit) = serveur_attentif(s);
+    let (_client, mut evenements) = client_et_evenements(flux).await;
+    assert!(matches!(prochain(&mut evenements).await, Some(VncEvent::TexteTropLong)));
+    assert!(matches!(prochain(&mut evenements).await, Some(VncEvent::Text(t)) if t == "ok"));
+    assert!(matches!(prochain(&mut evenements).await, Some(VncEvent::RawImage(_, p)) if p.len() == 16));
+}
+
+/// Le texte annoncé n'arrive jamais : l'utilisateur le sait dès l'annonce, et
+/// fermer la session reste possible tout de suite.
+#[tokio::test]
+async fn un_texte_trop_long_qui_ne_vient_pas_se_dit_et_laisse_fermer() {
+    let mut s = script_sans_auth(4, 4);
+    s.extend(annonce_de_texte(crate::codec::TEXTE_JETE_MAX));
+    let (flux, mut serveur) = duplex(1 << 16);
+    serveur.write_all(&s).await.unwrap();
+    let (client, mut evenements) = client_et_evenements(flux).await;
+    assert!(matches!(prochain(&mut evenements).await, Some(VncEvent::TexteTropLong)));
+    client.close().await.unwrap();
+    assert!(prochain(&mut evenements).await.is_none(), "la file se ferme, sans erreur");
+}
+
+/// Au-delà de ce qui se jette, jusqu'aux 4 Gio du protocole et à la forme étendue
+/// (longueur négative) que ce client n'annonce pas, la session se ferme en le
+/// disant, sans attendre un seul octet du texte.
+#[tokio::test]
+async fn un_texte_demesure_ferme_la_session_sans_attendre_ses_octets() {
+    for len in [crate::codec::TEXTE_JETE_MAX + 1, (-4i32) as u32, u32::MAX] {
+        let mut s = script_sans_auth(4, 4);
+        s.extend(annonce_de_texte(len));
+        let (flux, mut serveur) = duplex(1 << 16);
+        serveur.write_all(&s).await.unwrap();
+        let (_client, mut evenements) = client_et_evenements(flux).await;
+        match prochain(&mut evenements).await {
+            Some(VncEvent::Error(m)) => assert!(m.contains("borne"), "{m}"),
+            autre => panic!("{len} octets annoncés : {autre:?}"),
         }
     }
 }

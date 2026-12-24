@@ -12,6 +12,96 @@ use ironrdp::core::IntoOwned;
 /// la webview gèle à le recevoir puis à l'écrire. Partagé par RDP et VNC.
 pub(crate) const TEXTE_VERS_INTERFACE_MAX: usize = 8 * 1024 * 1024;
 
+/// Plus long message du canal du presse-papiers : la borne de réassemblage
+/// d'`ironrdp-svc` (`REASSEMBLAGE_MAX`), qui rend au-delà une erreur fatale à la
+/// session. Il suffit pour cela de copier là-bas un grand journal : le texte est
+/// réclamé d'office, et voyage en UTF-16.
+const MESSAGE_MAX: u32 = 16 * 1024 * 1024;
+
+/// Un morceau d'un message trop long du presse-papiers, à écarter avant la
+/// bibliothèque.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TropLong {
+    /// La suite arrive.
+    Suite,
+    /// Le dernier morceau : c'est le moment de le dire à l'interface.
+    Fin,
+}
+
+/// Cette trame porte-t-elle un morceau d'un message trop long du canal
+/// `presse_papiers` ? Chaque morceau redit la longueur du message entier
+/// (MS-RDPBCGR 2.2.6.1.1) : rien à retenir d'une trame à l'autre. Les autres
+/// canaux gardent l'erreur, un message pareil n'y a pas de cause honnête.
+pub(crate) fn morceau_trop_long(
+    action: ironrdp::pdu::Action,
+    trame: &[u8],
+    presse_papiers: Option<u16>,
+) -> Option<TropLong> {
+    use ironrdp::pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
+    if action != ironrdp::pdu::Action::X224 {
+        return None;
+    }
+    let ctx = ironrdp::pdu::mcs::decode_send_data_indication(trame).ok()?;
+    if Some(ctx.channel_id) != presse_papiers {
+        return None;
+    }
+    let entete: ChannelPduHeader = ironrdp::core::decode(ctx.user_data).ok()?;
+    (entete.length > MESSAGE_MAX).then(|| {
+        if entete.flags.contains(ChannelControlFlags::FLAG_LAST) {
+            TropLong::Fin
+        } else {
+            TropLong::Suite
+        }
+    })
+}
+
+/// Les formats que le poste annonce à la connexion : du texte s'il en a donné
+/// un, rien sinon. Annoncer un texte qu'on n'a pas remplace le presse-papiers
+/// d'une session reprise par une promesse que rien ne tient.
+pub(crate) fn formats_du_poste(texte: &LocalClip) -> Vec<ClipboardFormat> {
+    if texte.lock().is_ok_and(|t| t.is_some()) {
+        vec![ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// La liste de fichiers que le distant a copiée pendant une réception, pas
+/// encore réclamée.
+///
+/// IronRDP contrôle chaque requête de contenu contre la dernière liste REÇUE,
+/// sans regarder le verrou qu'elle nomme : réclamer la seconde liste ferait
+/// refuser la suite de la première. Tant qu'elle n'est pas réclamée, il n'a
+/// aucune liste à opposer, et le verrou suffit au serveur pour servir la bonne.
+#[derive(Debug, Default)]
+pub(crate) struct ListeDifferee(Option<ClipboardFormatId>);
+
+impl ListeDifferee {
+    /// Le format à réclamer tout de suite, ou `None` quand il attend la fin de la
+    /// réception. Le texte ne touche pas à la liste : il n'attend jamais.
+    pub(crate) fn demander(
+        &mut self,
+        format: ClipboardFormatId,
+        reception_en_cours: bool,
+    ) -> Option<ClipboardFormatId> {
+        if reception_en_cours && format != ClipboardFormatId::CF_UNICODETEXT {
+            self.0 = Some(format);
+            return None;
+        }
+        Some(format)
+    }
+
+    /// Le distant a copié autre chose : la liste en attente n'existe plus.
+    pub(crate) fn oublier(&mut self) {
+        self.0 = None;
+    }
+
+    /// La réception est finie : le format à réclamer maintenant, s'il y en a un.
+    pub(crate) fn reprendre(&mut self) -> Option<ClipboardFormatId> {
+        self.0.take()
+    }
+}
+
 /// Presse-papiers local partagé (texte), alimenté par le front, servi au serveur.
 pub(crate) type LocalClip = std::sync::Arc<std::sync::Mutex<Option<String>>>;
 
@@ -20,7 +110,8 @@ pub(crate) type LocalClip = std::sync::Arc<std::sync::Mutex<Option<String>>>;
 /// canal, la boucle exécute l'action SVC correspondante.
 #[derive(Debug)]
 pub(crate) enum ClipReq {
-    /// Annoncer au serveur qu'on a du texte (initiate_copy).
+    /// Annoncer au serveur ce qu'a le poste (initiate_copy), voir
+    /// [`formats_du_poste`].
     Advertise,
     /// Servir des données réclamées par le serveur (submit_format_data).
     ServeData(OwnedFormatDataResponse),
@@ -28,6 +119,8 @@ pub(crate) enum ClipReq {
     RequestPaste(ClipboardFormatId),
     /// Texte reçu du serveur → à pousser vers le presse-papiers du poste.
     RemoteText(String),
+    /// Texte reçu du serveur, trop long pour l'interface : écarté, et dit.
+    TexteTropLong,
     /// Le presse-papiers distant a changé (nouvelle FormatList, quel que soit
     /// le format annoncé) : toute liste de fichiers offerte auparavant est
     /// caduque, ses verrous côté serveur vont expirer. La boucle l'oublie et
@@ -199,6 +292,8 @@ impl CliprdrBackend for ClipBackend {
                 // REASSEMBLAGE_MAX à 16 Mio) : ici, `text` est déjà décodé.
                 if text.len() <= TEXTE_VERS_INTERFACE_MAX {
                     let _ = self.tx.send(ClipReq::RemoteText(text));
+                } else {
+                    let _ = self.tx.send(ClipReq::TexteTropLong);
                 }
             }
         }
@@ -312,5 +407,242 @@ mod tests_partage_coupe {
             ClipReq::ServirContenu(req) => assert_eq!(req.stream_id, 7),
             autre => panic!("attendu ServirContenu, reçu {autre:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_du_canal {
+    use super::*;
+    use crate::fichiers::{self, Reception};
+    use ironrdp::cliprdr::pdu::{ClipboardPdu, FormatList, FormatListResponse, PackedFileList};
+    use ironrdp::cliprdr::CliprdrClient;
+    use ironrdp::core::encode_vec;
+    use ironrdp::pdu::mcs::SendDataIndication;
+    use ironrdp::pdu::x224::X224;
+    use ironrdp::pdu::Action;
+    use ironrdp::svc::SvcProcessor as _;
+
+    type Demandes = tokio::sync::mpsc::UnboundedReceiver<ClipReq>;
+
+    /// Le canal du presse-papiers tel que la session le monte, prêt.
+    fn canal() -> (CliprdrClient, Demandes) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = CliprdrClient::new(Box::new(ClipBackend {
+            local_text: LocalClip::default(),
+            tx,
+            partage: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }));
+        dit(&mut c, &ClipboardPdu::MonitorReady);
+        dit(
+            &mut c,
+            &ClipboardPdu::FormatListResponse(FormatListResponse::Ok),
+        );
+        (c, rx)
+    }
+
+    fn dit(c: &mut CliprdrClient, p: &ClipboardPdu<'_>) {
+        c.process(&encode_vec(p).unwrap()).unwrap();
+    }
+
+    fn format_de_liste() -> ClipboardFormatId {
+        ClipboardFormatId::new(0xC0A1)
+    }
+
+    /// Le distant copie des fichiers ; ce que le dos en demande.
+    fn copier_la_bas(c: &mut CliprdrClient) {
+        let formats =
+            [ClipboardFormat::new(format_de_liste()).with_name(ClipboardFormatName::FILE_LIST)];
+        dit(
+            c,
+            &ClipboardPdu::FormatList(FormatList::new_unicode(&formats, true).unwrap()),
+        );
+    }
+
+    /// La liste réclamée arrive : celle que la session présente, et son verrou.
+    fn servir_la_liste(
+        c: &mut CliprdrClient,
+        rx: &mut Demandes,
+        fichiers: &[(&str, u64)],
+    ) -> (Vec<FileDescriptor>, Option<u32>) {
+        c.initiate_paste(format_de_liste()).unwrap();
+        let liste = PackedFileList {
+            files: fichiers
+                .iter()
+                .map(|(n, t)| FileDescriptor::new(*n).with_file_size(*t))
+                .collect(),
+        };
+        dit(
+            c,
+            &ClipboardPdu::FormatDataResponse(FormatDataResponse::new_file_list(&liste).unwrap()),
+        );
+        while let Ok(r) = rx.try_recv() {
+            if let ClipReq::FichiersDistants(l, v) = r {
+                return (l, v);
+            }
+        }
+        panic!("aucune liste");
+    }
+
+    /// Une seconde copie de fichiers là-bas, plus petite, pendant une réception :
+    /// la première va à son terme, puis la seconde se réclame.
+    #[tokio::test]
+    async fn une_seconde_copie_laisse_finir_la_reception_en_cours() {
+        let (mut c, mut rx) = canal();
+        let morceau = u64::from(fichiers::MORCEAU);
+        copier_la_bas(&mut c);
+        let (liste, verrou) =
+            servir_la_liste(&mut c, &mut rx, &[("a.txt", 5), ("film.mkv", 10 * morceau)]);
+        assert!(verrou.is_some());
+        let d = std::env::temp_dir().join(format!("avash-seconde-copie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut r = Reception::nouvelle(d.clone(), liste, verrou, 1);
+        let mut differee = ListeDifferee::default();
+        let mut file: std::collections::VecDeque<_> = r.demarrer().await.into();
+        let mut servies = 0;
+        while let Some(q) = file.pop_front() {
+            if servies == 3 {
+                copier_la_bas(&mut c);
+                // Le dos réclame par la session, qui retient la demande.
+                while let Ok(demande) = rx.try_recv() {
+                    if let ClipReq::RequestPaste(f) = demande {
+                        if let Some(f) = differee.demander(f, !r.terminee()) {
+                            c.initiate_paste(f).unwrap();
+                            servir_la_liste(&mut c, &mut rx, &[("note.txt", 12)]);
+                        }
+                    }
+                }
+            }
+            let (flux, n) = (q.stream_id, q.requested_size as usize);
+            c.request_file_contents(q).expect("la requête part");
+            servies += 1;
+            file.extend(r.recevoir(flux, Some(&vec![7u8; n])).await);
+        }
+        assert!(r.terminee());
+        assert!(r.erreurs().is_empty(), "{:?}", r.erreurs());
+        assert_eq!(
+            std::fs::metadata(d.join("film.mkv")).unwrap().len(),
+            10 * morceau
+        );
+        // La seconde liste se propose à son tour, sous son propre verrou.
+        assert_eq!(differee.reprendre(), Some(format_de_liste()));
+        let (seconde, autre) = servir_la_liste(&mut c, &mut rx, &[("note.txt", 12)]);
+        assert_eq!(seconde[0].name, "note.txt");
+        assert_ne!(autre, verrou);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Seule une liste de fichiers attend, et une copie plus récente l'annule.
+    #[test]
+    fn seule_une_liste_de_fichiers_attend_la_fin_d_une_reception() {
+        let mut l = ListeDifferee::default();
+        let texte = ClipboardFormatId::CF_UNICODETEXT;
+        assert_eq!(l.demander(texte, true), Some(texte));
+        assert_eq!(
+            l.demander(format_de_liste(), false),
+            Some(format_de_liste())
+        );
+        assert_eq!(l.reprendre(), None);
+        assert_eq!(l.demander(format_de_liste(), true), None);
+        l.oublier();
+        assert_eq!(l.reprendre(), None);
+    }
+
+    /// Les trames d'une réponse de presse-papiers de `caracteres` lettres, en
+    /// morceaux de 1600 octets, comme un serveur les envoie.
+    fn trames(caracteres: usize) -> Vec<Vec<u8>> {
+        let pdu = encode_vec(&ClipboardPdu::FormatDataResponse(
+            FormatDataResponse::new_unicode_string(&"a".repeat(caracteres)),
+        ))
+        .unwrap();
+        let total = u32::try_from(pdu.len()).unwrap();
+        let n = pdu.chunks(1600).count();
+        pdu.chunks(1600)
+            .enumerate()
+            .map(|(i, m)| {
+                let drapeaux = 0x10u32 | u32::from(i == 0) | (u32::from(i + 1 == n) << 1);
+                let mut o = total.to_le_bytes().to_vec();
+                o.extend_from_slice(&drapeaux.to_le_bytes());
+                o.extend_from_slice(m);
+                encode_vec(&X224(SendDataIndication {
+                    initiator_id: 1002,
+                    channel_id: 1005,
+                    user_data: std::borrow::Cow::Owned(o),
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// Un grand texte copié là-bas est écarté morceau par morceau et se dit, au
+    /// lieu de fermer la session ; à la borne même, la bibliothèque le prend.
+    #[test]
+    fn un_texte_trop_long_copie_la_bas_est_ecarte_sans_fermer_la_session() {
+        // Huit octets d'en-tête et deux de fin : le message fait 16 Mio juste.
+        let a_la_borne = (MESSAGE_MAX as usize - 10) / 2;
+        let (c, mut rx) = canal();
+        let mut voie = ironrdp::svc::StaticVirtualChannel::new(c);
+        while rx.try_recv().is_ok() {}
+        let mut servir = |caracteres| {
+            let mut fins = 0;
+            for t in trames(caracteres) {
+                match morceau_trop_long(Action::X224, &t, Some(1005)) {
+                    Some(TropLong::Fin) => fins += 1,
+                    Some(TropLong::Suite) => {}
+                    None => {
+                        let ctx = ironrdp::pdu::mcs::decode_send_data_indication(&t).unwrap();
+                        voie.process(ctx.user_data).expect("la session vit");
+                    }
+                }
+            }
+            fins
+        };
+        assert_eq!(servir(a_la_borne), 0);
+        assert_eq!(servir(a_la_borne + 1), 1, "écarté, et dit une fois");
+        assert_eq!(servir(3), 0, "le canal sert toujours");
+        assert!(matches!(rx.try_recv(), Ok(ClipReq::RemoteText(t)) if t.len() == a_la_borne));
+        assert!(matches!(rx.try_recv(), Ok(ClipReq::RemoteText(t)) if t == "aaa"));
+    }
+
+    /// Un texte accentué passe le canal et dépasse ce que l'interface prend : il
+    /// se dit aussi, au lieu de disparaître.
+    #[test]
+    fn un_texte_trop_long_pour_l_interface_se_dit() {
+        let (mut c, mut rx) = canal();
+        while rx.try_recv().is_ok() {}
+        let texte = "é".repeat(TEXTE_VERS_INTERFACE_MAX / 2 + 1);
+        dit(
+            &mut c,
+            &ClipboardPdu::FormatDataResponse(FormatDataResponse::new_unicode_string(&texte)),
+        );
+        assert!(matches!(rx.try_recv(), Ok(ClipReq::TexteTropLong)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// Les autres canaux, et le chemin rapide, ne sont pas du ressort de ce tri.
+    #[test]
+    fn le_tri_ne_regarde_que_le_canal_du_presse_papiers() {
+        let t = &trames(9_000_000)[0];
+        let trie = |a, canal| morceau_trop_long(a, t, canal);
+        assert_eq!(trie(Action::X224, Some(1005)), Some(TropLong::Suite));
+        assert_eq!(trie(Action::X224, Some(1004)), None);
+        assert_eq!(trie(Action::X224, None), None);
+        assert_eq!(trie(Action::FastPath, Some(1005)), None);
+    }
+
+    /// Un poste qui n'a donné aucun texte n'en annonce pas : une session xrdp
+    /// reprise garde son presse-papiers.
+    #[test]
+    fn sans_texte_du_poste_rien_n_est_annonce() {
+        let texte = LocalClip::default();
+        assert!(formats_du_poste(&texte).is_empty());
+        *texte.lock().unwrap() = Some("x".to_owned());
+        let formats = formats_du_poste(&texte);
+        assert_eq!(formats.len(), 1);
+        assert_eq!(formats[0].id, ClipboardFormatId::CF_UNICODETEXT);
+        // La liste vide se code : la poignée du canal aboutit sans texte.
+        let mut c = canal().0;
+        assert!(c
+            .initiate_copy(&formats_du_poste(&LocalClip::default()))
+            .is_ok());
     }
 }

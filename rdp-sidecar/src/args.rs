@@ -348,6 +348,88 @@ fn disposition_pour_code(code: &str) -> Option<u32> {
     })
 }
 
+/// La disposition de Windows pour une variante XKB qui déplace les lettres
+/// (« bepo », « dvorak »), ou `None` si Windows n'en a pas.
+///
+/// Identifiants de la table « Windows keyboard layouts » de Microsoft. BÉPO et
+/// Colemak n'y sont que depuis Windows 11 ; un serveur plus ancien retombe sur
+/// sa propre disposition, là où l'AZERTY ou le QWERTY annoncés étaient faux de
+/// toute façon.
+fn disposition_pour_variante(code: &str, variante: &str) -> Option<u32> {
+    Some(match (code, variante) {
+        // Les autres Dvorak américains ont les mêmes lettres ; seuls des signes
+        // et des chiffres y changent de place.
+        ("us", "dvorak-l") => 0x0003_0409,
+        ("us", "dvorak-r") => 0x0004_0409,
+        ("us", v) if v.starts_with("dvorak") || v == "dvp" => 0x0001_0409,
+        ("gb" | "uk", "dvorak" | "dvorakukp") => 0x0001_0409,
+        ("us" | "gb" | "uk", "colemak") => 0x0006_0409,
+        ("fr", "bepo" | "bepo_latin9" | "bepo_afnor") => 0x0002_040C,
+        ("cz", "qwerty" | "qwerty_bksl" | "qwerty-mac" | "winkeys-qwerty") => 0x0001_0405,
+        ("pl", "qwertz") => 0x0001_0415,
+        ("tr", "f" | "ku_f") => 0x0001_041F,
+        ("ch", v) if v.starts_with("de_") => 0x0000_0807,
+        // « fr(us) », « de(us) » : un QWERTY américain et des accents en plus.
+        (_, "us") => 0x0000_0409,
+        _ => return None,
+    })
+}
+
+/// Cette variante déplace-t-elle les lettres ? Les autres (`nodeadkeys`, `oss`,
+/// `mac`) ne changent que des signes : la disposition de base leur convient.
+fn variante_deplace_les_lettres(variante: &str) -> bool {
+    const MOTIFS: [&str; 11] = [
+        "dvorak", "dvp", "bepo", "colemak", "workman", "norman", "neo", "ergol", "nativo",
+        "qwerty", "phonetic",
+    ];
+    MOTIFS.iter().any(|m| variante.contains(m))
+}
+
+/// La disposition à annoncer pour un code XKB et sa variante, lue dans le code
+/// (« fr(bepo) ») ou à part (`variantes`, une liste dans l'ordre des codes), et
+/// la variante quand elle déplace les lettres sans équivalent sous Windows.
+fn disposition_et_variante(code: &str, variantes: &str) -> Option<(u32, Option<String>)> {
+    let premier = code.split(',').next()?.trim();
+    let (base, entre_parentheses) = premier.split_once('(').unwrap_or((premier, ""));
+    let base = base.trim();
+    let variante = match entre_parentheses.trim_end_matches(')').trim() {
+        "" => variantes.split(',').next().unwrap_or_default().trim(),
+        v => v,
+    };
+    let de_base = disposition_pour_code(base)?;
+    Some(match disposition_pour_variante(base, variante) {
+        Some(id) => (id, None),
+        None => (
+            de_base,
+            variante_deplace_les_lettres(variante).then(|| format!("{base}({variante})")),
+        ),
+    })
+}
+
+/// La disposition du poste, quand elle déplace les lettres sans équivalent sous
+/// Windows : l'interface le dit (`[28]`). Posée par la détection seule, jamais
+/// quand l'utilisateur a choisi (`--layout`, `AVASH_RDP_LAYOUT`).
+pub(crate) static SANS_EQUIVALENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// [`disposition_et_variante`], la variante sans équivalent retenue pour l'interface.
+#[cfg(unix)]
+fn disposition_du_poste(code: &str, variantes: &str) -> Option<u32> {
+    let (id, sans_equivalent) = disposition_et_variante(code, variantes)?;
+    if let Some(v) = sans_equivalent {
+        let _ = SANS_EQUIVALENT.set(v);
+    }
+    Some(id)
+}
+
+/// La valeur d'une ligne « clé valeur » d'un texte, blancs ôtés.
+#[cfg(unix)]
+fn valeur_de_ligne<'a>(texte: &'a str, cle: &str) -> Option<&'a str> {
+    texte
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(cle))
+        .map(str::trim)
+}
+
 /// Le chemin complet d'un outil de Windows. Par son seul nom, il se chercherait
 /// d'abord à côté d'`avash-rdp.exe`, où une copie piégée s'exécuterait.
 #[cfg(windows)]
@@ -365,7 +447,7 @@ fn analyser_disposition(v: &str) -> Option<u32> {
     if let Ok(n) = v.parse::<u32>() {
         return Some(n);
     }
-    disposition_pour_code(v)
+    disposition_et_variante(v, "").map(|(id, _)| id)
 }
 
 /// Traduit l'identifiant de source de saisie HIToolbox de macOS
@@ -479,7 +561,10 @@ fn disposition_detectee() -> u32 {
     {
         if let Some(v) = std::env::var_os("XKB_DEFAULT_LAYOUT")
             .and_then(|v| v.into_string().ok())
-            .and_then(|v| disposition_pour_code(&v))
+            .and_then(|v| {
+                let variantes = std::env::var("XKB_DEFAULT_VARIANT").unwrap_or_default();
+                disposition_du_poste(&v, &variantes)
+            })
         {
             return v;
         }
@@ -488,9 +573,10 @@ fn disposition_detectee() -> u32 {
             .map(|c| c.join("kxkbrc"))
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|t| {
-                t.lines()
-                    .find_map(|l| l.strip_prefix("LayoutList="))
-                    .and_then(disposition_pour_code)
+                disposition_du_poste(
+                    valeur_de_ligne(&t, "LayoutList=")?,
+                    valeur_de_ligne(&t, "VariantList=").unwrap_or_default(),
+                )
             })
         {
             return v;
@@ -501,9 +587,10 @@ fn disposition_detectee() -> u32 {
         )
         .and_then(|o| String::from_utf8(o).ok())
         .and_then(|t| {
-            t.lines()
-                .find_map(|l| l.trim().strip_prefix("X11 Layout:"))
-                .and_then(disposition_pour_code)
+            disposition_du_poste(
+                valeur_de_ligne(&t, "X11 Layout:")?,
+                valeur_de_ligne(&t, "X11 Variant:").unwrap_or_default(),
+            )
         }) {
             return v;
         }
@@ -694,7 +781,7 @@ mod tests_echelle {
 
 #[cfg(test)]
 mod tests_disposition {
-    use super::{analyser_disposition, disposition_pour_code};
+    use super::{analyser_disposition, disposition_et_variante, disposition_pour_code};
 
     #[test]
     fn les_dispositions_courantes_sont_reconnues() {
@@ -710,6 +797,66 @@ mod tests_disposition {
         assert_eq!(disposition_pour_code("fr,us"), Some(0x0000_040C));
         // Et setxkbmap rend parfois « fr(azerty) ».
         assert_eq!(disposition_pour_code("fr(azerty)"), Some(0x0000_040C));
+    }
+
+    /// La variante compte autant que le code : un bépo annoncé AZERTY fait
+    /// traduire chaque touche de travers, mot de passe compris.
+    #[test]
+    fn la_variante_change_la_disposition_annoncee() {
+        let id = |code, variantes| disposition_et_variante(code, variantes).map(|(id, _)| id);
+        for (code, variantes, attendu) in [
+            ("us", "dvorak", 0x0001_0409),
+            ("us(dvorak)", "", 0x0001_0409),
+            ("us", "dvorak-l", 0x0003_0409),
+            ("us", "colemak", 0x0006_0409),
+            ("fr", "bepo", 0x0002_040C),
+            ("fr(bepo_afnor)", "", 0x0002_040C),
+            ("cz", "qwerty", 0x0001_0405),
+            ("tr", "f", 0x0001_041F),
+            ("ch", "de_nodeadkeys", 0x0000_0807),
+            // Rien ne bouge pour qui n'a pas de variante, ou une qui ne déplace
+            // pas les lettres.
+            ("fr", "", 0x0000_040C),
+            ("fr", "oss", 0x0000_040C),
+            ("de", "nodeadkeys", 0x0000_0407),
+            ("us", "altgr-intl", 0x0000_0409),
+            ("ch", "fr", 0x0000_100C),
+            // Les listes se lisent rang par rang : la première n'a pas de variante.
+            ("fr,us", ",dvorak", 0x0000_040C),
+            ("us,fr", "dvorak,", 0x0001_0409),
+        ] {
+            assert_eq!(id(code, variantes), Some(attendu), "{code} / {variantes}");
+        }
+        assert_eq!(analyser_disposition("fr(bepo)"), Some(0x0002_040C));
+    }
+
+    /// Sans équivalent sous Windows, la disposition de base part et la variante
+    /// se dit ; une variante sans effet sur les lettres ne dérange personne.
+    #[test]
+    fn une_variante_sans_equivalent_se_dit() {
+        let dite = |code, variante| disposition_et_variante(code, variante).unwrap();
+        assert_eq!(
+            dite("us", "workman"),
+            (0x0000_0409, Some("us(workman)".to_owned()))
+        );
+        assert_eq!(
+            dite("de(neo)", ""),
+            (0x0000_0407, Some("de(neo)".to_owned()))
+        );
+        for (code, variante) in [("fr", "oss"), ("fr", "bepo"), ("fr", ""), ("us", "intl")] {
+            assert_eq!(dite(code, variante).1, None, "{code}({variante})");
+        }
+    }
+
+    /// `localectl` et KDE rangent la variante sur sa propre ligne.
+    #[cfg(unix)]
+    #[test]
+    fn la_variante_se_lit_sur_sa_ligne() {
+        let t = "   System Locale: LANG=fr_FR.UTF-8\n      X11 Layout: fr\n       X11 Model: pc105\n     X11 Variant: bepo\n";
+        assert_eq!(super::valeur_de_ligne(t, "X11 Layout:"), Some("fr"));
+        assert_eq!(super::valeur_de_ligne(t, "X11 Variant:"), Some("bepo"));
+        assert_eq!(super::valeur_de_ligne(t, "X11 Options:"), None);
+        assert_eq!(super::disposition_du_poste("fr", "bepo"), Some(0x0002_040C));
     }
 
     #[test]
