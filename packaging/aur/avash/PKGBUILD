@@ -9,7 +9,7 @@
 # à la suivante une fois celle-ci publiée (RELEASE.md, section 8).
 
 pkgname=avash
-pkgver=0.25.1
+pkgver=0.25.2
 pkgrel=1
 pkgdesc="Gestionnaire de connexions à distance (SSH, RDP, VNC, SFTP, série) ouvert, sûr et rapide"
 arch=('x86_64')
@@ -26,7 +26,7 @@ makedepends=('cargo' 'nodejs' 'npm' 'pkgconf')
 # Rust fait son propre LTO.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('7eb6ce655fca57982b69b89aa06b03c6adb71aeaeb576e4fc3df116b677d6e20')
+sha256sums=('a78c71bae7de1728997b55ac77a6061c059230defbbb4d83daa48d85758647bb')
 
 prepare() {
   cd "$pkgname-$pkgver"
