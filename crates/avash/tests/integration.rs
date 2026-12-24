@@ -5261,7 +5261,9 @@ async fn un_partiel_ne_se_lit_pas_par_les_autres_comptes() {
         ("script.sh", 0o755, 0o755 & (ici | ((ici & 0o444) >> 2))),
     ] {
         let distant = format!("/fs/prive/{nom}");
-        fs_poser(&distant, &motif(700 * 1024, 7));
+        // Assez gros pour que l'annulation arrive avant la fin : un petit
+        // fichier peut être entier dès la première progression.
+        fs_poser(&distant, &motif(8 * 1024 * 1024, 7));
         fs_poser_attributs(&distant, (chez_lui, 1000, 1000));
         let local = d.join(nom);
         let partiel = d.join(format!("{nom}.avash-part"));
