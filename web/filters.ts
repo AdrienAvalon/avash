@@ -290,6 +290,12 @@ export function rangOnglet(e: Touche & { code?: string }): number | null {
   return chiffre ? Number(chiffre) - 1 : null;
 }
 
+/** La touche Tab. Sous WebKitGTK, Maj+Tab arrive sans nom (`Unidentified`) :
+ *  seule sa place la dit. */
+export function estTab(e: { key: string; code?: string }): boolean {
+  return e.key === "Tab" || (e.key === "Unidentified" && e.code === "Tab");
+}
+
 /**
  * Cette touche, pressée dans un terminal, appartient-elle à l'application ?
  * Vrai : xterm ne doit pas l'envoyer au shell, elle remonte aux écouteurs de la
@@ -304,7 +310,7 @@ export function rangOnglet(e: Touche & { code?: string }): number | null {
  */
 export function estRaccourciApplicatif(e: Touche & { code?: string }): boolean {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
-  if (e.key === "Tab") return true;
+  if (estTab(e)) return true;
   const k = e.key.toLowerCase();
   if (k === "w") return true;
   if (rangOnglet(e) !== null) return true;

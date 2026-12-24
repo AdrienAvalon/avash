@@ -2,6 +2,7 @@
 // sur chaque fond, en sombre et dans les deux blocs clairs. axe ne voit ni les
 // états (ligne courante, dossier choisi) ni la barre de touches.
 import { describe, expect, it } from "vitest";
+import { THEME_CONSOLE_DARK, THEME_CONSOLE_LIGHT, THEME_DARK, THEME_LIGHT } from "./etat";
 import indexHtml from "./index.html?raw";
 
 /** Vitest vide les feuilles importées, `?raw` compris : celle-ci se lit sur le
@@ -83,5 +84,53 @@ describe("habillage Console : contraste AA", () => {
       expect(contraste(j["dossier-encre"], teinte), `encre sur dossier ${i}`).toBeGreaterThanOrEqual(4.5);
       expect(contraste(teinte, j["bg-soft"]), `dossier ${i}`).toBeGreaterThanOrEqual(3);
     }
+  });
+});
+
+/** Les deux habillages, avec les jetons qu'ils posent réellement. */
+const encreSombre = regles(indexHtml, ":root").find((r) => "bg" in r)!;
+const encreClairs = [
+  regles(indexHtml, ':root:not([data-theme="dark"])')[0],
+  regles(indexHtml, ':root[data-theme="light"]')[0],
+];
+const tous: [string, Jetons, { background: string; brightBlack: string }][] = [
+  ["Encre sombre", encreSombre, THEME_DARK],
+  ["Encre clair du système", { ...encreSombre, ...encreClairs[0] }, THEME_LIGHT],
+  ["Encre clair choisi", { ...encreSombre, ...encreClairs[1] }, THEME_LIGHT],
+  ["Console sombre", themes[0][1], THEME_CONSOLE_DARK],
+  ["Console clair du système", themes[1][1], THEME_CONSOLE_LIGHT],
+  ["Console clair choisi", themes[2][1], THEME_CONSOLE_LIGHT],
+];
+/** Le corps d'une règle d'index.html, sélecteur exact. */
+const corps = (selecteur: string): string => {
+  const m = new RegExp(`(?:^|[\\s}])${selecteur.replace(/[[\](){}.*+?^$|\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(indexHtml);
+  expect(m, `règle « ${selecteur} » introuvable`).not.toBeNull();
+  return m![1];
+};
+
+describe("les deux habillages : contrôles à 3:1, textes gris à 4,5:1", () => {
+  it.each(tous)("%s : bord des champs, anneau de focus, croix d'un onglet", (_nom, j) => {
+    for (const fond of ["bg", "panel", "card"]) expect(contraste(j.champ, j[fond]), `champ sur ${fond}`).toBeGreaterThanOrEqual(3);
+    for (const fond of ["bg", "bg-soft", "panel", "card", "card-hover"]) {
+      expect(contraste(j.accent, j[fond]), `anneau sur ${fond}`).toBeGreaterThanOrEqual(3);
+      expect(contraste(j["text-dim"], j[fond]), `croix sur ${fond}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(tous)("%s : les messages gris d'Avash se lisent dans le terminal", (_nom, _j, terminal) => {
+    expect(contraste(terminal.brightBlack, terminal.background)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("les règles emploient ces jetons, sans opacité qui les délaverait", () => {
+    expect(corps(":focus-visible")).toContain("2px solid var(--accent);");
+    for (const champ of ['.modal input:not([type="checkbox"], [type="radio"]), .modal select', ".modal textarea", ".hotes-recherche"]) {
+      expect(corps(champ), champ).toContain("1px solid var(--champ)");
+    }
+    expect(indexHtml).not.toMatch(/\.host-empty \.sub\s*\{[^}]*opacity/);
+  });
+
+  it("sur la barre du bas colorée, l'anneau prend son encre", () => {
+    expect(consoleCss).toMatch(/\.touche:focus-visible span \{ outline: 2px solid currentcolor;/);
+    expect(consoleCss).toMatch(/\.bs-deplier:focus-visible \{ outline-color: currentcolor;/);
   });
 });

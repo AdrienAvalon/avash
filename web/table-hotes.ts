@@ -78,13 +78,39 @@ export function filtrer(lignes: readonly LigneHote[], f: Filtre, injoignable: (c
     && correspond(l, f.texte));
 }
 
-export function trier(lignes: readonly LigneHote[], tri: Tri): LigneHote[] {
+/** Ce que vaut une ligne pour le texte cherché, du meilleur au moins bon : le nom
+ *  écrit en entier, l'adresse écrite en entier (avec ou sans utilisateur et
+ *  port), un nom qui commence ainsi, puis le reste. */
+export function rang(l: LigneHote, texte: string): number {
+  const mots = motsDe(texte);
+  if (mots.length === 0) return 3;
+  mots.push(plat(texte.trim())); // un nom de bureau peut porter des espaces
+  const nom = plat(l.nom);
+  if (mots.includes(nom)) return 0;
+  const sansUtilisateur = l.adresse.replace(/^.*@/, "");
+  const adresses = [l.adresse, sansUtilisateur, adresseSaisie(sansUtilisateur)?.addr ?? sansUtilisateur];
+  if (adresses.some((a) => mots.includes(plat(a)))) return 1;
+  return mots.some((m) => nom.startsWith(m)) ? 2 : 3;
+}
+
+/** La ligne qu'Entrée ouvrira : la meilleure pour ce texte, la plus haute à égalité. */
+export function meilleure(lignes: readonly LigneHote[], texte: string): LigneHote | undefined {
+  const rangs = lignes.map((l) => rang(l, texte));
+  return lignes[rangs.indexOf(Math.min(...rangs))];
+}
+
+/** Trié par dernier usage, le tableau met d'abord ce qui répond le mieux au
+ *  `texte` cherché ; une autre colonne, choisie exprès, garde son ordre. */
+export function trier(lignes: readonly LigneHote[], tri: Tri, texte = ""): LigneHote[] {
   // `numeric` : web-2 avant web-10.
   const ordre = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   const sens = tri.croissant ? 1 : -1;
   const parNom = (a: LigneHote, b: LigneHote) => ordre.compare(a.nom, b.nom) || ordre.compare(a.cle, b.cle);
+  const rangs = new Map(lignes.map((l) => [l, rang(l, texte)]));
   return [...lignes].sort((a, b) => {
     if (tri.colonne === "vu") {
+      const ecart = rangs.get(a)! - rangs.get(b)!;
+      if (ecart !== 0) return ecart;
       // Jamais ouvert : en fin de liste dans les deux sens.
       if (a.vu === null || b.vu === null) return a.vu === b.vu ? parNom(a, b) : a.vu === null ? 1 : -1;
       return (a.vu - b.vu) * sens || parNom(a, b);

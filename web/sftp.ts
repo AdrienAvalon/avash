@@ -214,9 +214,13 @@ function sftpSession(): Session | null {
 
 function sftpStatus(msg: string, kind: "" | "ok" | "err" = "") {
   const el = $("sftp-status");
+  // Le conseil d'accueil suit la langue de lui-même ; ce qui le remplace, non.
+  el.removeAttribute("data-i18n");
   el.textContent = msg;
   el.className = "sftp-status" + (kind ? ` ${kind}` : "");
 }
+
+const focusPerdu = (): boolean => !document.activeElement || document.activeElement === document.body;
 
 /** Montre un dossier distant. `relecture` : le même, relu parce qu'un transfert
  *  s'est fini ; le chemin en cours de saisie et la ligne visée restent. */
@@ -227,6 +231,9 @@ async function sftpNavigate(path: string, relecture = false) {
   const champ = $("sftp-path") as HTMLInputElement;
   if (!relecture || document.activeElement !== champ) champ.value = path;
   const list = $("sftp-list");
+  // Relevé avant le vidage, qui rend le focus à la page et le défilement à zéro.
+  const auClavier = !relecture && list.contains(document.activeElement);
+  const defilement = relecture ? list.scrollTop : 0;
   if (!relecture) list.innerHTML = `<div class="sftp-status">${t("chargement")}</div>`;
   try {
     const entries = await invoke<SftpEntry[]>("sftp_list", { id: s.id, path });
@@ -311,7 +318,9 @@ async function sftpNavigate(path: string, relecture = false) {
       : [...list.querySelectorAll<HTMLElement>(".sftp-entry")].find((el) => el.getAttribute("aria-label") === visee);
     const premier = retrouvee ?? list.querySelector<HTMLElement>(".sftp-entry");
     if (premier) premier.tabIndex = 0;
-    if (visee !== null) premier?.focus();
+    list.scrollTop = defilement;
+    // Parti ailleurs pendant la lecture, le focus y reste.
+    if (visee !== null || (auClavier && focusPerdu())) premier?.focus({ preventScroll: relecture });
     navClavier.focalisable = premier;
     navClavier.surlignee = null;
     sftpStatus(tTexte(cleElements(entries.length), { n: entries.length }));
@@ -320,6 +329,7 @@ async function sftpNavigate(path: string, relecture = false) {
     // rejette ne doit pas vider la liste courante ni y afficher son erreur.
     if (sftpSession() !== s || s.sftpPath !== path) return;
     list.innerHTML = "";
+    if (auClavier && focusPerdu()) champ.focus();
     sftpStatus(`⚠️ ${messageSftp(String(e))}`, "err");
   }
 }
@@ -448,6 +458,13 @@ function sftpToggle(force?: boolean) {
   if (sftp.open) void sftpOpenAt(s, s.sftpPath);
 }
 
+/** La langue a changé : la liste, ses infobulles et son compte se redisent. Une
+ *  session close garde sa liste, que le serveur ne redonnerait pas. */
+export function sftpRetraduire(): void {
+  const s = sftpSession();
+  if (sftp.open && s?.etat === "live") void sftpNavigate(s.sftpPath || ".", true);
+}
+
 /** Reflete l'etat du bouton SFTP selon l'onglet courant. */
 export function sftpSyncButton() {
   const has = sftpSession() !== null;
@@ -496,12 +513,6 @@ export async function sftpOpenAt(s: Session, path: string) {
     if (sftpSession() === s) void sftpNavigate(".");
   }
 }
-// Le panneau prend sa place par une transition : le terminal ne recoit pas
-// d'evenement resize et resterait coupe a droite. On l'ajuste a la fin.
-$("sftp-panel").addEventListener("transitionend", (e) => {
-  if (e.propertyName === "width") sftpSession()?.fit.fit();
-});
-
 /** Télécharge un fichier ou un dossier distant, dans la file. */
 function sftpDownload(remote: string, name: string, isDir = false) {
   const s = sftpSession();

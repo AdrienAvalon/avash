@@ -832,6 +832,9 @@ describe("estRaccourciApplicatif (touche pressée dans un terminal)", () => {
   it("ctrl_tab_est_un_raccourci_de_l_application", () => {
     expect(estRaccourciApplicatif(touche("Tab", { ctrlKey: true }))).toBe(true);
     expect(estRaccourciApplicatif(touche("Tab", { ctrlKey: true, shiftKey: true }))).toBe(true);
+    // Sous WebKitGTK, Maj+Tab n'a pas de nom.
+    expect(estRaccourciApplicatif({ ...touche("Unidentified", { ctrlKey: true, shiftKey: true }), code: "Tab" })).toBe(true);
+    expect(estRaccourciApplicatif({ ...touche("Unidentified", { ctrlKey: true }), code: "KeyQ" })).toBe(false);
   });
   it("Ctrl+W et Ctrl+1..9 restent à l'application", () => {
     expect(estRaccourciApplicatif(touche("w", { ctrlKey: true }))).toBe(true);

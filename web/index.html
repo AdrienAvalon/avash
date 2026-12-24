@@ -74,6 +74,9 @@
       --accent-glow: rgb(74,222,159,.22);
       --accent-line: rgb(74,222,159,.5);
       --accent-tint: rgb(74,222,159,.1);
+
+      /* Bord des champs : 3:1 au moins sur la boîte et sur le fond du champ. */
+      --champ: #66728a;
       --dossier-1: #ff968e;
       --dossier-2: #bcaaff;
       --dossier-3: #d8c08c;
@@ -126,6 +129,7 @@
       --accent: #0f7a52; --accent-soft: #0b6846; --accent-ink: #fff; --accent-hover: #0b6846;
       --accent-glow: rgb(15,122,82,.16); --accent-line: rgb(15,122,82,.42);
       --accent-tint: rgb(15,122,82,.10);
+      --champ: #7f889c;
 
       /* En clair, --accent-soft et ces trois jetons servent AUSSI d'encre de
          petits textes (noms de dossiers SFTP, badge « rebond », pastille de tag
@@ -159,6 +163,7 @@
       --accent: #0f7a52; --accent-soft: #0b6846; --accent-ink: #fff; --accent-hover: #0b6846;
       --accent-glow: rgb(15,122,82,.16); --accent-line: rgb(15,122,82,.42);
       --accent-tint: rgb(15,122,82,.10);
+      --champ: #7f889c;
 
       /* En clair, --accent-soft et ces trois jetons servent AUSSI d'encre de
          petits textes (noms de dossiers SFTP, badge « rebond », pastille de tag
@@ -211,7 +216,7 @@
     }
     button, input, select { font: inherit; color: inherit; }
     button { cursor: pointer; }
-    :focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     code { font-family: var(--mono); font-size: .92em; }
 
     /* Barres de défilement fines partout (WebKit). */
@@ -303,7 +308,13 @@
     .cote { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 8px 8px; }
     .panneau { position: relative; flex: none; }
     .panneau-dossiers { flex: 0 1 auto; min-height: 132px; display: flex; flex-direction: column; }
-    .panneau-dossiers > :not(.host-list) { flex: none; }
+    .panneau-dossiers > :not(.host-list, .tag-bar) { flex: none; }
+
+    /* Une rangée d'étiquettes, la barre de sélection : elles s'ajoutent aux trois
+       dossiers que le panneau garde en vue ; au-delà, la colonne défile. */
+    .panneau-dossiers:has(> .tag-bar:not([hidden])) { min-height: 174px; }
+    .panneau-dossiers:has(> .selection-barre:not([hidden])) { min-height: 210px; }
+    .panneau-dossiers:has(> .tag-bar:not([hidden])):has(> .selection-barre:not([hidden])) { min-height: 250px; }
     #epingles, #vues { max-height: 22vh; overflow-y: auto; }
     .panneau h2 { padding: 0 11px; height: 26px; display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--text-dim); }
     .panneau h2 .compte:empty { display: none; }
@@ -367,7 +378,10 @@
     }
     .theme-toggle:hover { background: var(--card-hover); color: var(--text); border-color: var(--border-soft); }
     .theme-toggle .ic-svg { width: 16px; height: 16px; }
-    .tag-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 12px 8px; }
+
+    /* Beaucoup d'étiquettes défilent dans leur barre et cèdent la place, jusqu'à
+       une rangée : les dossiers restent en vue. */
+    .tag-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 12px 8px; flex: 0 1 auto; min-height: 35px; max-height: 22vh; overflow-y: auto; }
 
     /* <button> pour être atteignables au clavier : la police et l'alignement
        ne s'héritent pas d'un bouton. 24 px de haut au moins (WCAG 2.5.8). */
@@ -380,7 +394,11 @@
     .tag-pill:hover { color: var(--text); border-color: var(--accent-line); }
     .tag-pill.on { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-soft); }
     .tag-pill.clear { color: var(--text-faint); }
-    .host-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 2px 0 4px; }
+
+    /* La barre défile : elle rognerait un anneau posé au large. */
+    .tag-bar .tag-pill { outline-offset: 0; }
+
+    .host-list { flex: 0 10 auto; min-height: 84px; overflow-y: auto; padding: 2px 0 4px; }
 
     .host {
       position: relative; padding: 7px 10px; border-radius: var(--r-md);
@@ -528,7 +546,6 @@
     }
     .host-empty { padding: 14px 12px; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
     .host-empty p { margin: 0 0 6px; }
-    .host-empty .sub { opacity: .8; }
 
     /* Configuration illisible : dit pourquoi la liste est vide ou incomplète. */
     .host-empty.host-erreur { color: var(--err-text); }
@@ -570,14 +587,34 @@
     .tabbar-btn:hover:not(:disabled) { background: var(--card-hover); color: var(--text); }
     .tabbar-btn:disabled { opacity: .4; }
     .tabbar-btn.active { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-soft); }
-    .chemin { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0 8px; overflow: hidden; white-space: nowrap; font-size: 13px; }
-    .chemin .maillon { overflow: hidden; text-overflow: ellipsis; }
+    .chemin { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0 8px; overflow: hidden; white-space: nowrap; font-size: 13px; container-type: inline-size; }
+
+    /* Faute de place, le chemin cède du poste vers la cible : ce qui précède
+       elle, puis sa mention, enfin son nom et son dossier ; « protégé » jamais.
+       Les écarts sont grands exprès : une fraction de pixel prise au nom suffit
+       à y mettre des points de suspension. */
+    .chemin > :not(.fleche, .protege) { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .chemin .badge { flex-shrink: 10000; }
+    .chemin :is(.depart, .rebond) { flex-shrink: 100000000; }
+    .chemin .fleche { flex: none; }
+
+    @media (width <= 960px) {
+      .chemin { gap: 6px; }
+    }
+
+    @container (max-width: 560px) {
+      .chemin .connu.rebond { display: none; }
+    }
+
+    @container (max-width: 450px) {
+      .chemin:has(.rebond) .depart { display: none; }
+    }
     .chemin .fort { font-weight: 700; }
     .chemin .fleche { color: var(--text-faint); }
     .chemin .connu { color: var(--ok); }
     .chemin .a-verifier { color: var(--warn); }
     :is(.chemin, .send-targets) .protege { flex: none; font-size: 12px; font-weight: 700; color: var(--err-text); }
-    .chemin .dossier { flex: none; padding: 1px 8px; font-size: 12px; font-weight: 700; color: var(--dossier-encre); background: var(--teinte); border-radius: var(--r-sm); }
+    .chemin .dossier { padding: 1px 8px; font-size: 12px; font-weight: 700; color: var(--dossier-encre); background: var(--teinte); border-radius: var(--r-sm); }
     .tabbar-btn.tb-icon { padding: 0 8px; }
     .tabbar-btn.tb-icon svg { width: 16px; height: 16px; }
     .tabs .no-session { padding: 5px 11px; font-size: 12px; color: var(--text-faint); }
@@ -616,12 +653,12 @@
        la session par erreur, et l'on voit qu'un onglet inactif se ferme sans
        l'activer. */
     .tab .close {
-      opacity: .35; font-size: 12px; line-height: 1; width: 24px; height: 24px; margin-right: -6px;
+      color: var(--text-dim); font-size: 12px; line-height: 1; width: 24px; height: 24px; margin-right: -6px;
       border-radius: var(--r-sm); display: inline-flex; align-items: center; justify-content: center;
-      transition: opacity var(--t-fast), background var(--t-fast), color var(--t-fast);
+      transition: background var(--t-fast), color var(--t-fast);
     }
-    .tab:hover .close, .tab.active .close { opacity: .55; }
-    .tab .close:hover { opacity: 1; background: var(--err); color: var(--err-ink); }
+    .tab:hover .close, .tab.active .close { color: var(--text); }
+    .tab .close:hover { background: var(--err); color: var(--err-ink); }
 
     /* `min-height: 0` : sans lui la zone refuse de rétrécir sous la hauteur de
        son contenu et pousse la barre d'état hors de la fenêtre. */
@@ -648,6 +685,7 @@
     .touches:empty { display: none; }
     .touche { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; font-size: 12px; color: var(--text-dim); background: none; border: 0; }
     .touche:hover { color: var(--text); background: var(--card-hover); }
+    .touche:focus-visible { outline-offset: -2px; }
     .hotes-recherche :is(.invite, .curseur) { display: none; }
 
     .barre-securite .bs-cle {
@@ -862,7 +900,7 @@
 
     .hotes-recherche {
       display: flex; align-items: center; gap: 12px; padding: 0 14px;
-      border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card);
+      border: 1px solid var(--champ); border-radius: var(--r-md); background: var(--card);
     }
     .hotes-recherche:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
     .hotes-recherche input { flex: 1; min-width: 0; height: 42px; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 14px; }
@@ -870,7 +908,7 @@
     .hotes-recherche span { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
     .hotes-genres { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .hotes-genres [aria-pressed="true"] { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-sur-teinte); }
-    .hotes-defile { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; }
+    .hotes-defile { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; scroll-padding-top: 32px; }
 
     /* Étroit, le tableau garde ce qui sert à choisir un hôte : son nom d'abord. */
     @container (max-width: 620px) {
@@ -908,21 +946,22 @@
     .col-menu { width: 40px; }
 
     /* La case dit ce qu'aria-selected dit déjà ; elle s'offre à la souris. */
-    .hotes-table .case { display: inline-block; vertical-align: -3px; width: 15px; height: 15px; border: 1px solid var(--border); border-radius: 3px; background: var(--card); }
+    .hotes-table .case { display: inline-block; vertical-align: -3px; width: 15px; height: 15px; border: 1px solid var(--champ); border-radius: 3px; background: var(--card); }
     .hotes-table [aria-selected="true"] .case { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); }
     .hotes-table tbody .col-menu { padding: 0; text-align: center; }
     .hotes-table .plus { color: var(--text-dim); letter-spacing: 1px; cursor: pointer; }
     .hotes-table .plus:hover { color: var(--text); }
 
-    /* Une ligne hors de l'écran ne se met pas en page : des milliers d'hôtes
-       défilent sans à-coup. */
-    .hotes-table tbody tr { content-visibility: auto; contain-intrinsic-size: auto 30px; cursor: default; }
+    .hotes-table tbody tr { cursor: default; }
     .hotes-table tbody th, .hotes-table tbody td { height: 30px; padding: 0 10px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .hotes-table tbody th { font-weight: 600; }
     .hotes-table .attenue { color: var(--text-dim); }
     .hotes-table .etat, .hotes-table thead .col-etat { text-align: right; color: var(--text-dim); }
     .hotes-table .injoignable { color: var(--err-text); }
-    .hotes-table tbody tr:hover { background: var(--card-hover); }
+    .hotes-table tbody tr:is(:hover, [aria-current="true"]) { background: var(--card-hover); }
+
+    /* La ligne que visent Entrée et les touches du bas. */
+    .hotes-table tbody tr[aria-current="true"] > :first-child { box-shadow: inset 3px 0 var(--accent); }
     .hotes-table tbody tr[aria-selected="true"] { background: var(--accent-tint); }
     .hotes-table tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .hotes-table mark { background: var(--accent-tint); color: var(--accent-sur-teinte); border-radius: 3px; }
@@ -1119,6 +1158,9 @@
        <details> à overflow:hidden se ferait rogner, bouton compris). */
     .modal > *, .modal > form > * { flex-shrink: 0; }
 
+    /* La boîte tient le clavier à l'ouverture ; elle n'est pas un contrôle. */
+    .modal:focus-visible { outline: none; }
+
     /* La question passe devant la fiche d'où elle vient. */
     #confirm-modal { z-index: 51; }
     .modal h2 { font-family: var(--titre); font-size: 17px; font-weight: 600; letter-spacing: -.2px; }
@@ -1126,7 +1168,7 @@
     .modal label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-dim); }
 
     .modal input:not([type="checkbox"], [type="radio"]), .modal select {
-      background: var(--bg); border: 1px solid var(--border-soft); border-radius: var(--r-md);
+      background: var(--bg); border: 1px solid var(--champ); border-radius: var(--r-md);
       padding: 8px 11px; height: 36px; color: var(--text); font-size: 13px;
       transition: border-color var(--t-base), box-shadow var(--t-base);
     }
@@ -1148,7 +1190,7 @@
        cases à cocher (WCAG 2.4.7). Même liste d'exclusion qu'au style de
        base. */
     .modal input:not([type="checkbox"], [type="radio"]):focus, .modal select:focus {
-      outline: none; border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-glow);
+      outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow);
     }
 
     /* --bg et non --card : en clair, --card est le fond même de la boîte, et
@@ -1176,7 +1218,7 @@
        `:focus-visible` (pas `:focus-within`) pour ne s'allumer qu'au clavier.
        Offset négatif : `.auth-switch` a padding:3px et .modal-wide défile,
        un offset positif se ferait rogner. */
-    .auth-switch .radio:has(input:focus-visible) { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+    .auth-switch .radio:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
     .auth-switch .radio:has(input:checked) { background: var(--card); color: var(--text); box-shadow: var(--shadow-soft); }
     .auth-switch .radio code { font-size: 11px; color: var(--text-faint); background: none; padding: 0; }
     .auth-switch .radio:has(input:checked) code { color: var(--accent-soft); }
@@ -1234,11 +1276,11 @@
     .champ-et-bouton > input { flex: 1; min-width: 0; }
 
     .modal textarea {
-      background: var(--bg); border: 1px solid var(--border-soft); border-radius: var(--r-md);
+      background: var(--bg); border: 1px solid var(--champ); border-radius: var(--r-md);
       padding: 9px 11px; color: var(--text); font-family: var(--mono); font-size: 13px;
       resize: vertical; min-height: 64px; transition: border-color var(--t-base), box-shadow var(--t-base);
     }
-    .modal textarea:focus { outline: none; border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-glow); }
+    .modal textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
 
     /* ===== Snippets ===== */
     .snippet-list { display: flex; flex-direction: column; gap: 6px; }
@@ -1424,11 +1466,11 @@
 
     .sftp-path {
       flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: var(--r-sm);
-      background: var(--card); border: 1px solid var(--border-soft); outline: none;
+      background: var(--card); border: 1px solid var(--champ); outline: none;
       font-family: var(--mono); font-size: 12px; color: var(--text-dim);
       transition: border-color var(--t-base), color var(--t-base);
     }
-    .sftp-path:focus { border-color: var(--accent-line); color: var(--text); }
+    .sftp-path:focus { border-color: var(--accent); color: var(--text); }
     .sftp-list { flex: 1; overflow-y: auto; padding: 6px; container-type: inline-size; }
 
     .sftp-entry {
@@ -1494,8 +1536,8 @@
     }
     .term-search.open { display: flex; }
     .term-search:has(~ .sftp-panel.open) { right: clamp(0px, calc(min(var(--sftp-w, 320px), 45vw) + 16px), calc(100% - 300px)); }
-    .term-search input { background: var(--bg); border: 1px solid var(--border-soft); border-radius: var(--r-sm); padding: 5px 9px; font-size: 13px; width: 190px; outline: none; }
-    .term-search input:focus { border-color: var(--accent-line); }
+    .term-search input { background: var(--bg); border: 1px solid var(--champ); border-radius: var(--r-sm); padding: 5px 9px; font-size: 13px; width: 190px; outline: none; }
+    .term-search input:focus { border-color: var(--accent); }
     .term-search button { background: transparent; border: none; color: var(--text-dim); font-size: 13px; width: 24px; height: 24px; border-radius: var(--r-sm); transition: background var(--t-fast), color var(--t-fast); }
     .term-search button:hover { background: var(--card-hover); color: var(--text); }
 
@@ -1632,6 +1674,7 @@
                 <span class="invite" aria-hidden="true"><b data-i18n="invite-qui">vous@poste</b>:<i>~</i>$ ssh</span><span class="curseur" aria-hidden="true"></span>
                 <input id="hotes-q" type="text" autocomplete="off" spellcheck="false" placeholder="hôte, dossier ou adresse" data-i18n-placeholder="hotes-invite" aria-label="Chercher un hôte, ou saisir une adresse pour s'y connecter" data-i18n-aria="hotes-chercher" aria-controls="hotes-table" />
                 <span id="hotes-compte" role="status"></span>
+                <span id="hotes-marquee" class="sr" role="status"></span>
               </div>
               <div class="hotes-genres" id="hotes-genres" role="group" aria-label="Filtrer" data-i18n-aria="hotes-filtrer">
                 <button class="tag-pill" type="button" data-genre="recents" aria-pressed="false" data-i18n="hotes-recents">Récents</button>
@@ -1726,7 +1769,7 @@
             <button class="btn-mini" id="sftp-mkdir-btn" type="button" data-icon="plus" data-i18n="dossier-2">Dossier</button>
           </div>
           <div class="sftp-transferts" id="sftp-transferts" role="list" aria-label="Transferts" data-i18n-aria="sftp-transferts"></div>
-          <div class="sftp-status" id="sftp-status" role="status" aria-live="polite" data-i18n="sftp-deposer-ou-telecharger">Glissez des fichiers ici, ou cliquez sur un fichier pour le télécharger.</div>
+          <div class="sftp-status" id="sftp-status" role="status" aria-live="polite" data-i18n="sftp-deposer-ou-telecharger">Glissez des fichiers ici, ou double-cliquez sur un fichier pour le télécharger.</div>
         </aside>
         <div class="modal-backdrop" id="sftp-copier-modal">
           <div class="modal" role="dialog" aria-modal="true" aria-labelledby="sftp-copier-title">
@@ -1744,7 +1787,7 @@
               <span data-i18n="sftp-copie-directe">Copie directe entre les deux hôtes</span>
             </label>
             <p class="modal-hint" data-i18n="sftp-copie-directe-detail">Sans cette case, les octets traversent cet ordinateur sans y être écrits. Avec, l'hôte source envoie lui-même par scp, avec les clés de votre agent SSH prêtées le temps de la copie ; il doit pouvoir joindre l'hôte de destination.</p>
-            <p class="modal-error" id="sc-error" hidden></p>
+            <p class="modal-error" id="sc-error" role="alert" hidden></p>
             <div class="modal-actions">
               <button type="button" class="btn-ghost" id="sc-cancel" data-i18n="annuler">Annuler</button>
               <button type="submit" class="btn-primary" id="sc-submit" data-i18n="sftp-copier-bouton">Copier</button>
@@ -1855,7 +1898,7 @@
           <span class="field-hint" data-i18n="utilisable-ensuite-avec">Utilisable ensuite avec <code>ssh prod-web</code>.</span>
         </label>
 
-        <p class="modal-error" id="m-error" hidden></p>
+        <p class="modal-error" id="m-error" role="alert" hidden></p>
 
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="m-cancel" data-i18n="annuler">Annuler</button>
@@ -2163,7 +2206,7 @@
             </form>
           </details>
 
-          <p class="modal-error" id="k-error" hidden></p>
+          <p class="modal-error" id="k-error" role="alert" hidden></p>
           <p class="modal-ok" id="k-ok" hidden></p>
 
         </div>
@@ -2191,7 +2234,7 @@
           <input type="checkbox" id="pass-remember" />
           <span data-i18n="memoriser-dans-le-trousseau-du-systeme">Mémoriser dans le trousseau du système</span>
         </label>
-        <p class="modal-error" id="pass-error" hidden></p>
+        <p class="modal-error" id="pass-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="pass-generate" hidden></button>
           <button type="button" class="btn-ghost" id="pass-cancel" data-i18n="annuler">Annuler</button>
@@ -2274,7 +2317,7 @@
               <label><span data-i18n="nom">Nom <span class="field-hint" data-i18n="optionnel">(facultatif)</span></span>
                 <input id="t-name" placeholder="Base de prod" data-i18n-placeholder="base-de-prod" />
               </label>
-              <p class="modal-error" id="t-error" hidden></p>
+              <p class="modal-error" id="t-error" role="alert" hidden></p>
               <div class="modal-actions">
                 <button type="button" class="btn-ghost" id="t-reset" hidden data-i18n="annuler-la-modification">Annuler la modification</button>
                 <button type="submit" class="btn-primary" id="t-submit" data-i18n="enregistrer">Enregistrer</button>
@@ -2309,7 +2352,7 @@
                 <input type="checkbox" id="sn-run" checked />
                 <span data-i18n="executer-envoyer-avec-entree-sinon-inserer">Exécuter (envoyer avec Entrée), sinon insérer sans valider</span>
               </label>
-              <p class="modal-error" id="sn-error" hidden></p>
+              <p class="modal-error" id="sn-error" role="alert" hidden></p>
               <div class="modal-actions">
                 <button type="button" class="btn-ghost" id="sn-reset" hidden data-i18n="annuler-la-modification">Annuler la modification</button>
                 <button type="submit" class="btn-primary" id="sn-submit" data-i18n="enregistrer">Enregistrer</button>
@@ -2336,7 +2379,7 @@
           <input type="checkbox" id="send-run" />
           <span data-i18n="executer-avec-entree">Exécuter (avec Entrée)</span>
         </label>
-        <p class="modal-error" id="send-error" hidden></p>
+        <p class="modal-error" id="send-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="send-cancel" data-i18n="annuler">Annuler</button>
           <button type="submit" class="btn-primary" id="send-submit" data-i18n="envoyer-2">Envoyer</button>
@@ -2351,7 +2394,7 @@
         <label><span id="ask-label" data-i18n="nom">Nom</span>
           <input id="ask-input" required spellcheck="false" />
         </label>
-        <p class="modal-error" id="ask-error" hidden></p>
+        <p class="modal-error" id="ask-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="ask-cancel" data-i18n="annuler">Annuler</button>
           <button type="submit" class="btn-primary" id="ask-submit" data-i18n="ok">OK</button>
@@ -2400,10 +2443,10 @@
         <label><span data-i18n="rebond-proxyjump">Rebond ProxyJump <span class="field-hint" data-i18n="optionnel-bastion-s-ex">(facultatif) : un ou plusieurs bastions, ex. <code>jump</code><span data-i18n="ou"> ou </span><code>user@bastion:22</code></span></span>
           <input id="e-jump" placeholder="bastion, deploy@10.0.0.1:2222" data-i18n-placeholder="bastion-deploy-10-0-0-1-2222" />
         </label>
-        <label><span data-i18n="tags">Étiquettes <span class="field-hint" data-i18n="optionnel-separes-par-des-virgules">(facultatif), séparés par des virgules</span></span>
+        <label><span data-i18n="tags">Étiquettes <span class="field-hint" data-i18n="optionnel-separes-par-des-virgules">(facultatif), séparées par des virgules</span></span>
           <input id="e-tags" placeholder="prod, web" data-i18n-placeholder="prod-web" />
         </label>
-        <p class="modal-error" id="e-error" hidden></p>
+        <p class="modal-error" id="e-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="e-cancel" data-i18n="annuler">Annuler</button>
           <button type="submit" class="btn-primary" id="e-submit" data-i18n="enregistrer">Enregistrer</button>
@@ -2455,7 +2498,7 @@
           <label class="check"><input type="checkbox" id="re-vnc-clair" aria-describedby="re-vnc-clair-aide" /><span data-i18n="vnc-clair-accord">Session VNC non chiffrée acceptée pour ce bureau (image, frappes et presse-papiers en clair)</span></label>
           <p class="field-hint" id="re-vnc-clair-aide" data-i18n="vnc-clair-accord-aide">Décochez puis enregistrez pour retirer l'accord : Avash refusera de nouveau une session en clair et reposera la question.</p>
         </div>
-        <p class="modal-error" id="re-error" hidden></p>
+        <p class="modal-error" id="re-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="re-cancel" data-i18n="annuler">Annuler</button>
           <button type="submit" class="btn-primary" id="re-submit" data-i18n="enregistrer">Enregistrer</button>
@@ -2495,7 +2538,7 @@
           <input id="fr-jump" />
         </label>
         <p class="field-hint" id="fr-portee"></p>
-        <p class="modal-error" id="fr-error" hidden></p>
+        <p class="modal-error" id="fr-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="fr-cancel" data-i18n="annuler">Annuler</button>
           <button type="submit" class="btn-primary" id="fr-submit" data-i18n="enregistrer">Enregistrer</button>
@@ -2511,7 +2554,7 @@
         <label><span data-i18n="nouveau-dossier-2">Nouveau dossier <span class="field-hint" data-i18n="ex">(ex. <code>prod/web</code>)</span></span>
           <input id="move-new" placeholder="prod/web" />
         </label>
-        <p class="modal-error" id="move-error" hidden></p>
+        <p class="modal-error" id="move-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" id="move-cancel" data-i18n="annuler">Annuler</button>
           <button type="submit" class="btn-primary" id="move-submit" data-i18n="creer-et-deplacer">Créer et déplacer</button>

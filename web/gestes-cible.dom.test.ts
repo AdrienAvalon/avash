@@ -260,7 +260,7 @@ describe("envoyer des fichiers", () => {
       $id("terminal-empty").style.display = "none";
       sftp.open = ouvert;
       vue.basculerPartage();
-      expect(vue.ongletsAffiches().map((o) => o.id)).toEqual([1, 2]);
+      expect([1, 2].every((id) => vue.estAffiche({ kind: "ssh", id }))).toBe(true);
       const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
         const [x, l] = this.classList.contains("gauche") ? [0, 800] : this.classList.contains("droit") ? [800, 800] : [0, 0];
         return { left: x, right: x + l, top: 0, bottom: 900, width: l, height: 900 } as DOMRect;

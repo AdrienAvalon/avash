@@ -171,7 +171,7 @@ export const THEME_DARK = {
   // Palette ANSI : contrastee sur fond sombre, sans saturation criarde.
   black: "#1b1e29", red: "#ef6b73", green: "#4ad295", yellow: "#e8b765",
   blue: "#6e9df8", magenta: "#b98cf7", cyan: "#5fd0e8", white: "#c8cddb",
-  brightBlack: "#59617a", brightRed: "#ff8a91", brightGreen: "#71e6ae",
+  brightBlack: "#7a839e", brightRed: "#ff8a91", brightGreen: "#71e6ae",
   brightYellow: "#ffd083", brightBlue: "#97bcff", brightMagenta: "#d5adff",
   brightCyan: "#8ce4f7", brightWhite: "#ffffff",
 };
@@ -186,7 +186,7 @@ export const THEME_LIGHT = {
   selectionForeground: "#0b0d14",
   black: "#2c3140", red: "#c8353d", green: "#1f9d57", yellow: "#9a6a15",
   blue: "#3059c8", magenta: "#8043c8", cyan: "#0d7d97", white: "#5a6478",
-  brightBlack: "#7a8296", brightRed: "#e0555d", brightGreen: "#28b26a",
+  brightBlack: "#666e82", brightRed: "#e0555d", brightGreen: "#28b26a",
   brightYellow: "#b3841f", brightBlue: "#4a76e8", brightMagenta: "#9a5fe0",
   brightCyan: "#1596b0", brightWhite: "#1f2430",
 };

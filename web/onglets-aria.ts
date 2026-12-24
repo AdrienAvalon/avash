@@ -3,18 +3,18 @@
 // Les onglets (terminal, bureau, série) sont créés et activés depuis plusieurs
 // modules, qui posent la classe `active`. Plutôt que d'instrumenter chacun, on
 // observe la barre : chaque onglet reçoit `role="tab"`, `aria-selected` suit
-// la classe, et seul l'onglet actif est dans l'ordre de tabulation (tabindex
-// glissant). Au clavier : flèches, Début et Fin d'un onglet
+// la classe, et un seul onglet, l'actif s'il y en a un, est dans l'ordre de
+// tabulation (tabindex glissant). Au clavier : flèches, Début et Fin d'un onglet
 // à l'autre, Entrée ou Espace pour l'activer, Suppr pour le fermer. La croix
 // est nommée pour le lecteur d'écran.
 
 import { t } from "./i18n";
 
-function majOnglet(tab: HTMLElement): void {
+function majOnglet(tab: HTMLElement, atteint: boolean): void {
   const actif = tab.classList.contains("active");
   if (tab.getAttribute("role") !== "tab") tab.setAttribute("role", "tab");
   if (tab.getAttribute("aria-selected") !== String(actif)) tab.setAttribute("aria-selected", String(actif));
-  const index = actif ? "0" : "-1";
+  const index = atteint ? "0" : "-1";
   if (tab.getAttribute("tabindex") !== index) tab.setAttribute("tabindex", index);
   const croix = tab.querySelector<HTMLElement>(".close");
   if (croix && croix.getAttribute("role") !== "button") {
@@ -58,7 +58,11 @@ function majBarre(barre: HTMLElement, aDesOnglets: boolean): void {
 function majOngletsAria(barre: HTMLElement): void {
   const tabs = barre.querySelectorAll<HTMLElement>(":scope > .tab");
   majBarre(barre, tabs.length > 0);
-  for (const tab of tabs) majOnglet(tab);
+  // Aucun onglet actif (le dernier vu a été fermé depuis l'écran des hôtes) : Tab
+  // en atteint quand même un, celui où l'on était ou le premier.
+  const liste = [...tabs];
+  const arret = liste.find((x) => x.classList.contains("active")) ?? liste.find((x) => x.tabIndex === 0) ?? liste[0];
+  for (const tab of tabs) majOnglet(tab, tab === arret);
   const compte = document.getElementById("sessions-compte");
   if (compte) compte.textContent = tabs.length > 0 ? String(tabs.length) : "";
 }

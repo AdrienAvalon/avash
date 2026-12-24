@@ -1,14 +1,9 @@
 // Panneaux redimensionnables (barre latérale et SFTP).
 
-import { $, state } from "./etat";
+import { $ } from "./etat";
+import { ajusterTerminaux } from "./vue-partagee";
 
 // ---------- Panneaux redimensionnables (barre latérale + SFTP) ----------
-
-/** Ajuste le terminal actif à la nouvelle taille (le canvas RDP suit en CSS). */
-function fitActive() {
-  if (state.active === null) return;
-  state.sessions.get(state.active)?.fit.fit();
-}
 
 const root = document.documentElement;
 function loadPanelPrefs() {
@@ -25,7 +20,7 @@ const clampSftp = (n: number) => Math.max(220, Math.min(640, n));
 
 /**
  * Rend une poignée glissable. `compute(dx, startW)` donne la nouvelle largeur ;
- * le rendu est throttlé au rAF et ré-ajuste le terminal actif à chaque frame.
+ * le rendu est throttlé au rAF et ré-ajuste les terminaux affichés à chaque frame.
  */
 function attachResizer(
   handle: HTMLElement,
@@ -48,7 +43,7 @@ function attachResizer(
       raf = requestAnimationFrame(() => {
         raf = 0;
         root.style.setProperty(cssVar, `${pending}px`);
-        fitActive();
+        ajusterTerminaux();
       });
     };
     const onUp = () => {
@@ -58,7 +53,7 @@ function attachResizer(
       document.body.classList.remove("resizing");
       root.style.setProperty(cssVar, `${pending}px`);
       try { localStorage.setItem(storeKey, String(Math.round(pending))); } catch { /* */ }
-      fitActive();
+      ajusterTerminaux();
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -67,7 +62,7 @@ function attachResizer(
   handle.addEventListener("dblclick", () => {
     root.style.removeProperty(cssVar);
     try { localStorage.removeItem(storeKey); } catch { /* */ }
-    fitActive();
+    ajusterTerminaux();
   });
 }
 
@@ -83,7 +78,7 @@ function initPanels() {
     const collapsed = document.body.classList.toggle("side-collapsed");
     try { localStorage.setItem("avash.side.collapsed", collapsed ? "1" : "0"); } catch { /* */ }
     // Le repli change la largeur sans event resize : on ajuste à la fin.
-    setTimeout(fitActive, 0);
+    setTimeout(ajusterTerminaux, 0);
   };
   $("side-toggle").addEventListener("click", toggleSidebar);
   window.addEventListener("keydown", (e) => {

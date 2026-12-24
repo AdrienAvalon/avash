@@ -28,7 +28,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ readText: vi.fn().mockR
 // Collaborateurs d'`openRdp` sans intérêt ici : on les neutralise pour n'exercer
 // que le chemin de fermeture (ordre des appels et incrustation).
 vi.mock("./main", () => ({ loadHosts: vi.fn(), renderHosts: vi.fn(), rafraichirLignes: vi.fn(), moveHostTo: vi.fn(), setupFolderDrop: vi.fn(), closeSession: vi.fn(), focusSession: vi.fn(), openSession: vi.fn() }));
-vi.mock("./vue-partagee", () => ({ appliquerVue: vi.fn(), estAffiche: () => false, surFermeture: vi.fn(), surFocus: vi.fn() }));
+vi.mock("./vue-partagee", () => ({ appliquerVue: vi.fn(), estAffiche: () => false, surFermeture: vi.fn(), surFocus: vi.fn(), retenirVolet: vi.fn(), reprendreVolet: vi.fn(), oublierVolet: vi.fn() }));
 vi.mock("./verrous", () => ({ currentLocks: () => Promise.resolve(null) }));
 vi.mock("./raccourcis", () => ({ orderedTabs: () => [], focusTab: vi.fn(), fermerOnglet: vi.fn(), devant: () => ({ remettre: vi.fn() }) }));
 vi.mock("./onglets-restauration", () => ({ majMemoireOnglets: vi.fn() }));

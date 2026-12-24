@@ -19,6 +19,7 @@ import { langue, t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
 import { humanSize } from "./filters";
 import { notify, notifyErreur } from "./notifications";
+import { libelleDuree } from "./conservation-journal";
 import { copierSecretPuisEffacer } from "./secret-presse-papiers";
 
 type EtatOnglet = "actif" | "alerte" | "ephemere" | "inactif" | "coupe";
@@ -565,21 +566,37 @@ async function basculerEnregistrement(voulu: boolean): Promise<void> {
   await rendreJournalSession();
 }
 
+/** Change la durée de conservation. Plus courte que l'actuelle, elle se confirme
+ *  d'abord, comme celle du journal en clair : le cœur efface de lui-même, à la
+ *  purge suivante, les sessions plus vieilles. */
+async function changerRetention(jours: number): Promise<void> {
+  const avant = dernier?.retention_jours ?? jours;
+  if (jours < avant && !(await askConfirm(
+    tTexte("journal-duree-raccourcir-question", { apres: libelleDuree(jours) }) +
+      "\n\n" +
+      tTexte("jsess-duree-raccourcir-detail", { apres: libelleDuree(jours), avant: libelleDuree(avant) }),
+    { ok: t("journal-duree-raccourcir-ok") },
+  ))) {
+    afficher(); // la liste revient à la durée actuelle
+    return;
+  }
+  try {
+    const retenue = await invoke<number>("journal_retention", { jours });
+    // Une copie : l'objet relu peut être partagé (réponse mise en cache,
+    // ou réutilisée par un test), il ne change pas sous son détenteur.
+    if (dernier) dernier = { ...dernier, retention_jours: retenue };
+    afficher();
+  } catch (e) {
+    notifyErreur(expliquer(e));
+  }
+}
+
 /** Pose les écouteurs de la section. */
 export function brancherJournalSession(): void {
   const actif = $("param-jsess-actif") as HTMLInputElement;
   actif.addEventListener("change", () => void basculerEnregistrement(actif.checked));
   const liste = $("param-jsess-retention") as HTMLSelectElement;
-  liste.addEventListener("change", () => {
-    void invoke<number>("journal_retention", { jours: Number(liste.value) })
-      .then((retenue) => {
-        // Une copie : l'objet relu peut être partagé (réponse mise en cache,
-        // ou réutilisée par un test), il ne change pas sous son détenteur.
-        if (dernier) dernier = { ...dernier, retention_jours: retenue };
-        afficher();
-      })
-      .catch((e: unknown) => notifyErreur(expliquer(e)));
-  });
+  liste.addEventListener("change", () => void changerRetention(Number(liste.value)));
   $("param-jsess-exporter").addEventListener("click", () => void exporter());
   $("param-jsess-importer").addEventListener("click", () => void importer());
   $("param-jsess-renouveler").addEventListener("click", () => void renouveler());

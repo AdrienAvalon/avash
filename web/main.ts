@@ -8,11 +8,11 @@ import type { Terminal } from "@xterm/xterm";
 import { chargerXterm } from "./xterm-charge";
 import { invoke } from "@tauri-apps/api/core";
 import { majMemoireOnglets, proposerRestauration, rouvrirConnexionDirecte } from "./onglets-restauration";
-import { appliquerVue, basculerPartage, ongletsAffiches, surFermeture, surFocus, vuePartagee } from "./vue-partagee";
+import { ajusterTerminaux, appliquerVue, basculerPartage, surFermeture, surFocus, vuePartagee } from "./vue-partagee";
 import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal, lecteurEcran } from "./prefs";
-import { allTags, filterHosts, relanceMotDePasse, raisonDesCles, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
+import { allTags, filterHosts, relanceMotDePasse, raisonDesCles, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estTab, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirGenerationDoc } from "./journal-doc";
@@ -23,7 +23,8 @@ import { focaliserMenuOuvert, modifierHote, nouvelHote, openHostMenu } from "./m
 import { majSelection, rangerHotes, supprimerDepuis } from "./gestion-hotes";
 import { agirSurCourante, brancherEcranHotes, marquerDossier, montrerVue, rendreEcranHotes, trouver } from "./ecran-hotes";
 import { manualOpenAvec } from "./connexion-directe";
-import { noterUsage } from "./usages";
+import { noterUsage, usages } from "./usages";
+import { TRI_INITIAL, correspond, lignesHotes, rang, trier, type LigneHote } from "./table-hotes";
 import { brancherEpingles, rendreEpingles } from "./epingles";
 import { brancherVues, criteres, listeVues } from "./vues";
 import { brancherTouches, majTouches } from "./touches";
@@ -32,7 +33,7 @@ import { teinteDossier } from "./teinte-dossier";
 import { choisis, cibles, cliquer, estHote, garderExistants, toutChoisir, viderSelection } from "./selection";
 import { type ManualTarget } from "./connexion-directe";
 import { annoncerPartageClip, bureauActif, bureauPrendDesFichiers, choisirEtOffrirFichiers, connectRdpSaved, etatBureau, openRdp, fichiersARecevoir, openRdpMenu, rdpSessions, recevoirFichiers, toggleRdpFullscreen } from "./rdp";
-import { accueilVisible, calqueOuvert, montrerAccueil, quitterPleinEcran } from "./calque";
+import { accueilVisible, apresCalque, calqueOuvert, montrerAccueil, quitterPleinEcran } from "./calque";
 import { askConfirm, askPassword, collerPressePapiers, copierSelection, intercepterCollageNatif } from "./dialogues";
 import { activerLien, texteAffiche } from "./lien-terminal";
 import { annoncer, brancherOngletsAria } from "./onglets-aria";
@@ -42,7 +43,7 @@ import { openFolderMenu, openMoveModal } from "./dossiers";
 import { openTermSearch, setFontSize } from "./terminal-outils";
 import { setTitlebar, setupWindowControls } from "./titre";
 import type { SecuriteSession } from "./securite-session";
-import { sftp, sftpOpenAt, sftpSyncButton, sftpAppliquerVue } from "./sftp";
+import { sftp, sftpOpenAt, sftpRetraduire, sftpSyncButton, sftpAppliquerVue } from "./sftp";
 import { tunnels } from "./tunnels";
 import "./import";
 import "./fleches-boutons";
@@ -54,7 +55,7 @@ import { basculerJournal, brancherJournal, journalOpen, majReperesJournal } from
 import { purgerJournalAuDemarrage } from "./conservation-journal";
 // Écoute `journal-etat` dès le chargement : le premier état d'un onglet
 // part avant la réponse de `pty_open`.
-import { oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
+import { majVoyants, oublierVoyant, poserVoyant, proposerPhraseJournal } from "./journal-session";
 import "./panneaux";
 import { pluriel, appliquerLangue, langue, setLangue, t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
@@ -157,6 +158,8 @@ function rendreAtteignableAuClavier(
     majTabulation(el);
   });
   el.addEventListener("keydown", (e) => {
+    // Sous une boîte, le clavier est à elle.
+    if (calqueOuvert()) return;
     // Ctrl+Espace choisit sans ouvrir, comme Ctrl+clic.
     if (e.key === " " && e.ctrlKey && estHote(cle)) {
       e.preventDefault();
@@ -337,12 +340,12 @@ function rdpHostElement(h: RdpHostT, ctx: ContexteLignes): HTMLElement {
     for (const n of $("host-list").querySelectorAll(".host.picked")) n.classList.remove("picked");
     el.classList.add("picked");
   });
-  el.addEventListener("dblclick", () => connectRdpSaved(h));
+  el.addEventListener("dblclick", () => ouvrirBureau(h));
   el.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     openRdpMenu(h, e as MouseEvent);
   });
-  rendreAtteignableAuClavier(el, cle, () => void connectRdpSaved(h), (p) =>
+  rendreAtteignableAuClavier(el, cle, () => ouvrirBureau(h), (p) =>
     openRdpMenu(h, p as MouseEvent));
   makeHostDraggable(el, cle);
   lignes.set(cle, { el, maj });
@@ -599,13 +602,9 @@ function setSessionState(id: number, st: SessionState) {
   // connue », le temps que le cœur réponde.
   s.securite = undefined;
   const dot = s.tab.querySelector(".state") as HTMLElement | null;
-  if (dot) {
-    dot.className = `state ${st}`;
-    dot.title =
-      st === "connecting" ? t("session-connexion-en-cours") : st === "live" ? t("session-connectee") : t(s.coupee ? "session-coupee" : "session-terminee");
-  }
+  if (dot) dot.className = `state ${st}`;
   s.tab.classList.toggle("dead", st === "closed");
-  poserMot(s.tab, st === "closed" ? t(s.coupee ? "session-mot-coupee" : "session-mot-terminee") : "");
+  direEtat(s.tab, st, s.coupee === true);
   if (st === "live" && state.hosts.some((h) => h.alias === s.alias)) {
     noterUsage(`ssh:${s.alias}`);
     rendreEcranHotes();
@@ -619,6 +618,20 @@ function setSessionState(id: number, st: SessionState) {
   sftpSyncButton();
   setTitlebar();
 }
+
+/** L'état d'un onglet en toutes lettres ; redit quand la langue change. */
+function direEtat(tab: HTMLElement, etat: SessionState, coupee: boolean, aVerifier = false): void {
+  const dot = tab.querySelector<HTMLElement>(".state");
+  if (dot) {
+    dot.title =
+      etat === "connecting" ? t("session-connexion-en-cours") : etat === "live" ? t("session-connectee") : t(coupee ? "session-coupee" : "session-terminee");
+  }
+  poserMot(tab, etat === "closed" ? t(coupee ? "session-mot-coupee" : "session-mot-terminee") : aVerifier ? t("session-mot-a-verifier") : "");
+}
+
+/** Une clé d'hôte, la sienne ou celle d'un rebond, vient d'être apprise. */
+const premierContact = (s: Session): boolean =>
+  s.securite?.cle_hote === "premier-contact" || (s.securite?.rebonds_premier_contact?.length ?? 0) > 0;
 
 /** Ce qu'une session demande de savoir, en un mot dans la liste : rien quand
  *  tout va bien. */
@@ -647,8 +660,7 @@ async function releverSecurite(s: Session): Promise<void> {
   } catch {
     s.securite = null;
   }
-  const premier = s.securite?.cle_hote === "premier-contact" || (s.securite?.rebonds_premier_contact?.length ?? 0) > 0;
-  if (s.etat === "live") poserMot(s.tab, premier ? t("session-mot-a-verifier") : "");
+  if (s.etat === "live") direEtat(s.tab, "live", false, premierContact(s));
   if (s.securite?.mot_de_passe_perime) notify(tTexte("mdp-perime", { hote: libelleSur(s.alias) }), "info");
   setTitlebar();
 }
@@ -823,7 +835,7 @@ async function newSessionShell(label: string, derriere = false) {
     if (estRaccourciApplicatif(e)) {
       // Sans cela, Ctrl+Tab ferait sortir le focus du terminal quand il n'y a
       // pas d'autre onglet où aller.
-      if (e.key === "Tab") e.preventDefault();
+      if (estTab(e)) e.preventDefault();
       return false;
     }
     // Ctrl+C et Ctrl+V comme dans Windows Terminal, si l'option est active
@@ -1275,7 +1287,15 @@ async function connectManual(s: Session, cible: ManualTarget) {
 }
 
 function focusTerminal(s: Session) {
-  s.term.focus();
+  // Sous une boîte, le clavier reste à elle ; il vient au terminal quand elle se
+  // ferme, s'il est encore devant et que personne n'écrit ailleurs.
+  if (calqueOuvert()) {
+    apresCalque(() => {
+      const champ = document.activeElement?.closest("input, textarea");
+      const ecritAilleurs = champ != null && champ.closest(".xterm") === null;
+      if (state.active === s.id && !accueilVisible() && !ecritAilleurs) s.term.focus();
+    });
+  } else s.term.focus();
   requestAnimationFrame(() => s.fit.fit());
 }
 
@@ -1735,15 +1755,43 @@ function commandesPalette(): EntreePalette[] {
       icone: "book",
       ouvrir: () => {
         setLangue(anglais ? "fr" : "en");
-        // Les textes produits par le code se retraduisent au prochain rendu :
-        // on en provoque un tout de suite pour la barre latérale.
-        renderHosts();
-        rendreEcranHotes();
+        retraduire();
         majReperesJournal();
+        majVoyants();
         notify(t("langue-changee"), "succes");
       },
     },
   ];
+}
+
+/** Les textes produits par le code, qu'`appliquerLangue` ne voit pas. */
+function retraduire(): void {
+  renderHosts();
+  rendreEcranHotes();
+  rendreEpingles();
+  for (const s of state.sessions.values()) direEtat(s.tab, s.etat, s.coupee === true, premierContact(s));
+  // Un bureau coupé l'a été après s'être connecté ; sinon, il n'a pas abouti.
+  for (const r of rdpSessions.values()) direEtat(r.tab, r.etat, r.ws !== null && r.finVolontaire !== true);
+  setTitlebar();
+  applyTheme();
+  sftpRetraduire();
+}
+
+/** L'entrée de palette d'une ligne du tableau. */
+function entreeHote(l: LigneHote): EntreePalette[] {
+  const h = trouver(l.cle);
+  if (!h) return [];
+  if ("ssh" in h) {
+    return [{ nom: h.ssh.alias, detail: `${h.ssh.user ?? "?"}@${h.ssh.hostname ?? h.ssh.alias}`, icone: "terminal", ouvrir: () => void openSession(h.ssh) }];
+  }
+  const b = h.bureau;
+  return [{
+    nom: b.name,
+    // Comme la barre latérale : pas de « @ » orphelin pour un VNC sans utilisateur.
+    detail: `${b.protocole === "vnc" ? "VNC · " : ""}${b.user ? `${b.user}@` : ""}${b.host}:${b.port}`,
+    icone: "monitor",
+    ouvrir: () => ouvrirBureau(b),
+  }];
 }
 
 function renderPalette() {
@@ -1751,8 +1799,13 @@ function renderPalette() {
   const res = $("palette-results");
   res.innerHTML = "";
 
-  // Les deux protocoles, comme dans la barre latérale.
+  // Les hôtes de l'écran des hôtes, trouvés et rangés comme lui. Un nom ou une
+  // adresse écrits en entier passent même devant les commandes.
+  const toutes = lignesHotes(state.hosts, state.rdpHosts, usages);
+  const trouvees = q.trim() ? trier(toutes.filter((l) => correspond(l, q)), TRI_INITIAL, q) : toutes;
+  const exact = (l: LigneHote) => rang(l, q) < 2;
   paletteEntrees = [
+    ...trouvees.filter(exact).flatMap(entreeHote),
     ...commandesPalette().filter((c) => !q || c.nom.toLowerCase().includes(q)),
     ...listeVues().filter((v) => !q || v.nom.toLowerCase().includes(q)).map((v) => ({
       nom: v.nom,
@@ -1760,21 +1813,7 @@ function renderPalette() {
       icone: "search",
       ouvrir: () => montrerVue(v),
     })),
-    ...filterHosts(state.hosts, q).map((h) => ({
-      nom: h.alias,
-      detail: `${h.user ?? "?"}@${h.hostname ?? h.alias}`,
-      icone: "terminal",
-      ouvrir: () => void openSession(h),
-    })),
-    ...state.rdpHosts
-      .filter((h) => !q || h.name.toLowerCase().includes(q) || h.host.toLowerCase().includes(q))
-      .map((h) => ({
-        nom: h.name,
-        // Comme la barre latérale : pas de « @ » orphelin pour un VNC sans utilisateur.
-        detail: `${h.protocole === "vnc" ? "VNC · " : ""}${h.user ? `${h.user}@` : ""}${h.host}:${h.port}`,
-        icone: "monitor",
-        ouvrir: () => void connectRdpSaved(h),
-      })),
+    ...trouvees.filter((l) => !exact(l)).flatMap(entreeHote),
   ];
 
   if (paletteEntrees.length === 0) {
@@ -1859,9 +1898,7 @@ window.addEventListener("resize", () => {
   if (resizeRaf) return;
   resizeRaf = requestAnimationFrame(() => {
     resizeRaf = 0;
-    // Tous les terminaux affichés, pas seulement l'actif : en vue partagée,
-    // l'autre volet change de taille aussi.
-    for (const o of ongletsAffiches()) if (o.kind === "ssh") state.sessions.get(o.id)?.fit.fit();
+    ajusterTerminaux();
   });
 });
 
@@ -1877,11 +1914,22 @@ hydrateIcons();
 $("theme-toggle").addEventListener("click", cycleTheme);
 // La taille du texte retenue, avant le premier terminal.
 state.terminalFontSize = tailleTexte();
-brancherParametres({ langue: () => { renderHosts(); rendreEcranHotes(); } });
+brancherParametres({ langue: retraduire });
 const ouvrirCle = (cle: string) => {
   const h = trouver(cle);
-  if (h) void ("ssh" in h ? openSession(h.ssh) : connectRdpSaved(h.bureau));
+  if (!h) return;
+  if ("ssh" in h) void openSession(h.ssh);
+  else ouvrirBureau(h.bureau);
 };
+/** Bureaux demandés dont l'onglet n'existe pas encore : le trousseau peut mettre
+ *  un moment à répondre, et une seconde Entrée poserait deux fois la question. */
+const bureauxDemandes = new Map<string, number>();
+function ouvrirBureau(h: RdpHostT): void {
+  const onglets = () => [...rdpSessions.values()].filter((r) => r.hostId === h.id).length;
+  if (bureauxDemandes.get(h.id) === onglets()) return;
+  bureauxDemandes.set(h.id, onglets());
+  void connectRdpSaved(h).finally(() => bureauxDemandes.delete(h.id));
+}
 /** Le menu d'un hôte. `origine` : la ligne d'où il s'ouvre au clavier, à qui le
  *  focus revient. */
 const menuCle = (cle: string, e: MouseEvent, origine?: HTMLElement) => {

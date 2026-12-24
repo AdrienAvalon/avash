@@ -144,9 +144,17 @@ export function etatsSessionsParHote(): Map<string, "live" | "connecting"> {
   return etats;
 }
 
+/** L'étiquette qui filtrait au dernier rendu : « ✕ » lui rend le clavier. */
+let dernierFiltre: string | null = null;
+
 /** Barre de filtres par tag, sous l'en-tete « Hôtes ». */
 export function renderTagBar() {
   const bar = $("tag-bar");
+  // La barre est recréée : l'étiquette au clavier et le défilement se retrouvent.
+  const auClavier = document.activeElement?.closest("#tag-bar .tag-pill");
+  const visee = auClavier?.classList.contains("clear") ? dernierFiltre : auClavier?.textContent;
+  dernierFiltre = state.tagFilter;
+  const defilement = bar.scrollTop;
   const tags = allTags(state.hosts);
   if (tags.length === 0) { bar.hidden = true; return; }
   bar.hidden = false;
@@ -176,4 +184,8 @@ export function renderTagBar() {
     clear.addEventListener("click", () => { state.tagFilter = null; renderHosts(); });
     bar.appendChild(clear);
   }
+  bar.scrollTop = defilement;
+  if (!auClavier) return;
+  const pastilles = [...bar.querySelectorAll<HTMLElement>(".tag-pill")];
+  (pastilles.find((c) => c.textContent === visee) ?? pastilles[0]).focus();
 }

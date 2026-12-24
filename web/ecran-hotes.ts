@@ -3,11 +3,11 @@
 // revient par la ligne « Tous » quand des sessions sont ouvertes.
 
 import { $, type RdpHostT, state } from "./etat";
-import { montrerAccueil } from "./calque";
+import { calqueOuvert, montrerAccueil } from "./calque";
 import { ilYA, type Host } from "./filters";
 import { langue, pluriel, t, tTexte } from "./i18n";
 import { ic } from "./icons";
-import { TRI_INITIAL, adresseSaisie, decouper, filtrer, lignesHotes, trier, type Colonne, type Genre, type LigneHote, type Tri } from "./table-hotes";
+import { TRI_INITIAL, adresseSaisie, decouper, filtrer, lignesHotes, meilleure, trier, type Colonne, type Genre, type LigneHote, type Tri } from "./table-hotes";
 import { choisis, cibles, cliquer, toutChoisir, viderSelection } from "./selection";
 import { teinteDossier } from "./teinte-dossier";
 import { majTouches } from "./touches";
@@ -111,6 +111,10 @@ function rangee(l: LigneHote, maintenant: number): HTMLElement {
   return tr;
 }
 
+/** Ce que montrait le dernier rendu : tant que ça ne change pas, la vue ne bouge
+ *  pas sous les yeux (sonde, suppression). */
+let montre = "";
+
 /** Redessine le tableau : liste, filtre, tri, langue ou santé ont changé.
  *  `dossier` le restreint à un dossier. */
 export function rendreEcranHotes(dossier?: string): void {
@@ -124,10 +128,16 @@ export function rendreEcranHotes(dossier?: string): void {
   // Une vue dont le dossier a disparu reste vide : l'élargir à tous les hôtes
   // la ferait mentir.
   if (filtre.dossier && !vueDe(filtre) && !toutes.some((l) => l.dossier === filtre.dossier || l.dossier.startsWith(`${filtre.dossier}/`))) filtre.dossier = "";
-  const lignes = trier(filtrer(toutes, filtre, injoignable), tri);
+  const lignes = trier(filtrer(toutes, filtre, injoignable), tri, filtre.texte);
   const ligneVisee = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#hotes-corps tr[data-cle]");
   const rang = ligneVisee ? rangees().indexOf(ligneVisee) : -1;
   const maintenant = Date.now();
+  const demande = JSON.stringify([filtre, tri]);
+  const memeVue = demande === montre;
+  montre = demande;
+  // Relevé avant de vider le tableau, qui ramène le défilement à zéro.
+  const defile = $("hotes-defile");
+  const defilement = memeVue ? defile.scrollTop : 0;
   corps().replaceChildren(...lignes.map((l) => rangee(l, maintenant)));
   const vue = vueDe(filtre);
   $("hotes-titre").textContent = vue?.nom ?? (filtre.dossier || t("hotes-tous"));
@@ -146,11 +156,33 @@ export function rendreEcranHotes(dossier?: string): void {
   $("hotes-table").hidden = lignes.length === 0;
   rendreVide(lignes.length === 0);
   const nouvelles = rangees();
-  const retrouvee = nouvelles.find((r) => r.dataset.cle === courante);
+  const parCle = (cle?: string) => nouvelles.find((r) => r.dataset.cle === cle);
+  const retrouvee = parCle(courante);
   // La ligne au clavier a disparu (supprimée) : sa voisine prend la suite.
   const visee = retrouvee ?? (ligneVisee ? nouvelles[Math.min(rang, nouvelles.length - 1)] : undefined);
-  arret(visee);
-  if (ligneVisee) visee?.focus();
+  arret(visee ?? (filtre.texte.trim() ? parCle(meilleure(lignes, filtre.texte)?.cle) : undefined));
+  defile.scrollTop = defilement;
+  if (ligneVisee) visee?.focus({ preventScroll: memeVue });
+  else if (!memeVue) montrerMarquee(defile);
+  direMarquee();
+}
+
+/** La ligne marquée : celle que Tab atteint, que les touches de la recherche et la
+ *  barre du bas visent. */
+const marquee = () => rangees().find((r) => r.tabIndex === 0);
+
+/** Amène la ligne marquée dans la partie visible du tableau, sans toucher au
+ *  défilement de ce qui l'entoure. */
+function montrerMarquee(defile: HTMLElement): void {
+  const sous = (marquee()?.getBoundingClientRect().bottom ?? 0) - defile.getBoundingClientRect().bottom;
+  if (sous > 0) defile.scrollTop += sous;
+}
+
+/** Dit au lecteur d'écran ce qu'Entrée ouvrira depuis la recherche. */
+function direMarquee(): void {
+  const nom = filtre.texte.trim() && !corps().contains(document.activeElement) ? marquee()?.querySelector("th")?.textContent : null;
+  const texte = nom ? tTexte("hotes-entree-ouvre", { nom }) : "";
+  if ($("hotes-marquee").textContent !== texte) $("hotes-marquee").textContent = texte;
 }
 
 /** La ligne de la colonne de gauche que montre le tableau. */
@@ -183,7 +215,11 @@ function arret(visee?: HTMLElement): void {
   const toutes = rangees();
   const cible = visee ?? toutes[0];
   if (visee) courante = visee.dataset.cle;
-  for (const r of toutes) r.tabIndex = r === cible ? 0 : -1;
+  for (const r of toutes) {
+    r.tabIndex = r === cible ? 0 : -1;
+    if (r === cible) r.setAttribute("aria-current", "true");
+    else r.removeAttribute("aria-current");
+  }
 }
 
 /** Un dossier renommé ou déplacé reste celui que montre le tableau. */
@@ -192,6 +228,8 @@ export function deplacerFiltre(de: string, vers: string): void {
 }
 
 function chercher(texte: string): void {
+  // Une autre recherche vise sa meilleure ligne, pas celle d'avant.
+  if (texte !== filtre.texte) courante = undefined;
   filtre.texte = texte;
   rendreEcranHotes();
 }
@@ -278,14 +316,19 @@ function toucheRangee(e: KeyboardEvent, r: HTMLElement): void {
   }
 }
 
+/** Applique la frappe encore en attente : une touche agit sur ce qu'on vient
+ *  d'écrire, pas sur le résultat d'avant. */
+function rattraper(): void {
+  if (champ().value !== filtre.texte) chercher(champ().value);
+}
+
 /** Une touche de la barre du bas vaut la même touche sur la ligne courante, celle
  *  que Tab atteindrait. */
 export function agirSurCourante(touche: string): void {
   if (touche === "F5") gestes?.verifier();
   else if (touche === "F7") gestes?.dossier();
   else {
-    const r = rangees().find((x) => x.tabIndex === 0);
-    r?.dispatchEvent(new KeyboardEvent("keydown", { key: touche, bubbles: true, cancelable: true }));
+    marquee()?.dispatchEvent(new KeyboardEvent("keydown", { key: touche, bubbles: true, cancelable: true }));
   }
 }
 
@@ -295,11 +338,12 @@ export function brancherEcranHotes(g: Gestes): void {
   let attente = 0;
   champ().addEventListener("input", () => {
     window.clearTimeout(attente);
-    attente = window.setTimeout(() => chercher(champ().value), 40);
+    attente = window.setTimeout(rattraper, 40);
   });
   champ().addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      rattraper();
       rangees()[0]?.focus();
     } else if (e.key === "Escape" && champ().value) {
       e.stopPropagation();
@@ -307,22 +351,21 @@ export function brancherEcranHotes(g: Gestes): void {
       chercher("");
     } else if (/^F[25678]$/.test(e.key)) {
       e.preventDefault();
+      rattraper();
       agirSurCourante(e.key);
     } else if (e.key === "Enter") {
-      // La frappe encore en attente d'abord : Entrée ouvre ce qu'on vient
-      // d'écrire, pas le résultat d'avant.
-      window.clearTimeout(attente);
-      chercher(champ().value);
-      const premiere = rangees()[0]?.dataset.cle;
+      rattraper();
+      const visee = marquee()?.dataset.cle;
       const cible = adresseSaisie(champ().value);
-      if (premiere !== undefined && champ().value.trim()) {
+      if (visee !== undefined && champ().value.trim()) {
         // La recherche a servi : au retour, le tableau est entier.
         champ().value = "";
         chercher("");
-        g.ouvrir(premiere);
+        g.ouvrir(visee);
       } else if (cible) g.joindre(cible);
     }
   });
+  champ().addEventListener("focus", direMarquee);
   $("hotes-joindre").addEventListener("click", () => {
     const cible = adresseSaisie(filtre.texte);
     if (cible) g.joindre(cible);
@@ -361,6 +404,8 @@ export function brancherEcranHotes(g: Gestes): void {
     if (!r) return;
     const cle = r.dataset.cle ?? "";
     if ((e.target as HTMLElement).closest(".plus")) {
+      // Le même clic, remonté à la fenêtre, refermerait le menu qu'il ouvre.
+      e.stopPropagation();
       g.menu(cle, e);
       return;
     }
@@ -383,7 +428,8 @@ export function brancherEcranHotes(g: Gestes): void {
   table.addEventListener("focusin", (e) => arret(visee(e) ?? undefined));
   table.addEventListener("keydown", (e) => {
     const r = visee(e);
-    if (r) toucheRangee(e, r);
+    // Sous une boîte, le clavier est à elle.
+    if (r && !calqueOuvert()) toucheRangee(e, r);
   });
   table.addEventListener("dragstart", (e) => {
     const cle = visee(e)?.dataset.cle;

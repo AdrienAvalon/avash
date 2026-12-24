@@ -36,7 +36,7 @@ function actif(): Onglet | null {
 }
 
 /** Les onglets affichés : les deux volets, ou le seul actif. */
-export function ongletsAffiches(): Onglet[] {
+function ongletsAffiches(): Onglet[] {
   if (volets) return [volets.gauche, volets.droit];
   const a = actif();
   return a ? [a] : [];
@@ -128,6 +128,29 @@ export function surFermeture(o: Onglet): void {
   }
 }
 
+/** Un bureau qui se reconnecte ferme son onglet pour en rouvrir un autre : son
+ *  volet l'attend, l'autre onglet garde le sien. */
+let place: { nom: "gauche" | "droit"; autre: Onglet } | null = null;
+
+export function retenirVolet(o: Onglet): void {
+  place = null;
+  if (volets && meme(volets.gauche, o)) place = { nom: "gauche", autre: volets.droit };
+  else if (volets && meme(volets.droit, o)) place = { nom: "droit", autre: volets.gauche };
+}
+
+export function oublierVolet(): void {
+  place = null;
+}
+
+/** `o`, qui s'ouvre, prend la place retenue, si l'autre onglet est toujours là.
+ *  À appeler avant de lui donner le focus, qui applique la vue. */
+export function reprendreVolet(o: Onglet): void {
+  const p = place;
+  place = null;
+  if (!p || volets || !orderedTabs().some((x) => meme(x, p.autre))) return;
+  volets = p.nom === "gauche" ? { gauche: o, droit: p.autre } : { gauche: p.autre, droit: o };
+}
+
 /** Un conteneur ne doit vivre que dans un volet qui existe encore : tout
  *  revient à la racine avant de replacer. */
 function ramenerALaRacine(zone: HTMLElement): void {
@@ -194,7 +217,26 @@ export function appliquerVue(): void {
   // Tout changement d'onglet (`focusSession`, `focusRdp`, partage) passe par
   // ici sans être une transition d'état : le titre se repeint donc ici.
   setTitlebar();
-  requestAnimationFrame(() => {
-    for (const o of affiches) if (o.kind === "ssh") state.sessions.get(o.id)?.fit.fit();
+  suivreTaille(zone);
+  requestAnimationFrame(ajusterTerminaux);
+}
+
+/** Ajuste chaque terminal affiché à la place qu'il a, l'autre volet compris. */
+export function ajusterTerminaux(): void {
+  for (const o of ongletsAffiches()) if (o.kind === "ssh") state.sessions.get(o.id)?.fit.fit();
+}
+
+/** Tout ce qui prend ou rend de la place sans redimensionner la fenêtre (panneau
+ *  des fichiers, colonne repliée, barre de sécurité dépliée) passe par la taille
+ *  de la zone. Une seule fois, quand elle se pose : pendant une animation, chaque
+ *  image remettrait en page tout l'historique et le dirait au serveur. */
+let observateur: ResizeObserver | null = null;
+function suivreTaille(zone: HTMLElement): void {
+  if (observateur || typeof ResizeObserver === "undefined") return;
+  let pose = 0;
+  observateur = new ResizeObserver(() => {
+    window.clearTimeout(pose);
+    pose = window.setTimeout(ajusterTerminaux, 50);
   });
+  observateur.observe(zone);
 }

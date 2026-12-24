@@ -50,8 +50,10 @@ describe("cibles de pointage (WCAG 2.5.8)", () => {
     const croix = regle(".tab .close");
     expect(px(croix, "width")).toBeGreaterThanOrEqual(24);
     expect(px(croix, "height")).toBeGreaterThanOrEqual(24);
-    const opacite = Number(/opacity\s*:\s*([\d.]+)/.exec(croix)?.[1] ?? "0");
-    expect(opacite).toBeGreaterThan(0);
+    // Une encre du thème, dont contraste-console.test.ts mesure le contraste :
+    // une opacité la ramènerait sous 3:1.
+    expect(croix).toMatch(/(?:^|[;\s])color: var\(--text-dim\)/);
+    expect(croix).not.toMatch(/opacity/);
   });
 
   it("les_pastilles_de_tag_font_au_moins_24_px_de_haut", () => {
@@ -158,5 +160,26 @@ describe("boîtes", () => {
     }
     expect(regle(".btn-primary:disabled")).toMatch(/cursor\s*:\s*not-allowed/);
     expect(regle('.btn-primary[aria-busy="true"]')).toMatch(/cursor\s*:\s*progress/);
+  });
+});
+
+// Ces mises en page se mesurent dans un vrai moteur ; ici, on garde les règles qui
+// les tiennent.
+describe("place comptée", () => {
+  it("les_etiquettes_defilent_et_laissent_la_place_aux_dossiers", () => {
+    const barre = regle(".tag-bar");
+    expect(barre).toMatch(/max-height:/);
+    expect(barre).toMatch(/overflow-y: auto/);
+    expect(barre).toMatch(/flex: 0 1 auto/);
+    expect(px(regle(".host-list"), "min-height")).toBeGreaterThanOrEqual(84);
+  });
+
+  it("le_chemin_cede_avant_le_nom_de_la_cible_et_jamais_protege", () => {
+    const cede = (sel: string) => Number(/flex-shrink:\s*(\d+)/.exec(regle(sel))?.[1]);
+    const base = cede(".chemin > :not(.fleche, .protege)");
+    // Une fraction de pixel prise au nom y met des points de suspension.
+    expect(cede(".chemin .badge") / base).toBeGreaterThanOrEqual(10000);
+    expect(cede(".chemin :is(.depart, .rebond)") / cede(".chemin .badge")).toBeGreaterThanOrEqual(10000);
+    expect(regle(":is(.chemin, .send-targets) .protege")).toMatch(/flex: none/);
   });
 });

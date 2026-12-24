@@ -54,6 +54,24 @@ describe("barre d'onglets accessible", () => {
     expect(barre.hasAttribute("role")).toBe(false);
   });
 
+  // L'actif fermé depuis l'écran des hôtes, aucun autre ne le devient.
+  it("sans onglet actif, Tab en atteint encore un", async () => {
+    const a = onglet(true);
+    const b = onglet(false);
+    const c = onglet(false);
+    await microtache();
+    a.remove();
+    await microtache();
+    expect([b.tabIndex, c.tabIndex]).toEqual([0, -1]);
+    expect(b.getAttribute("aria-selected")).toBe("false");
+    // Celui où l'on est allé aux flèches garde l'arrêt au rendu suivant.
+    b.focus();
+    b.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    b.classList.add("dead");
+    await microtache();
+    expect([b.tabIndex, c.tabIndex]).toEqual([-1, 0]);
+  });
+
   it("la sélection suit la classe active", async () => {
     const a = onglet(true);
     const b = onglet(false);

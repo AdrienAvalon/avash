@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ic } from "./icons";
 import { libelleSur, snippetPreview, snippetVars, renderSnippet, resultatEnvoi, type Snippet } from "./filters";
 import { $, state } from "./etat";
-import { askConfirm } from "./dialogues";
+import { askConfirm, garderClavier } from "./dialogues";
 import { focusSession } from "./main";
 import { sessionProtegee } from "./protection";
 import { collageAValider } from "./collage";
@@ -110,7 +110,10 @@ async function snippetDelete(sn: Snippet) {
   if (!(await askConfirm(tTexte("snippets-supprimer-question", { nom: sn.name }), { ok: t("supprimer") }))) return;
   try {
     await invoke("snippet_delete", { id: sn.id });
+    // Enregistrer une fiche ouverte sur lui le recréerait.
+    if (($("sn-id") as HTMLInputElement).value === sn.id) snippetFormReset();
     await snippetsRefresh();
+    garderClavier();
   } catch (e) {
     notifyErreur(tTexte("suppression-impossible", { e: messageCoeur(e) }));
   }
@@ -165,8 +168,8 @@ async function snippetSendFlow(sn: Snippet) {
     sessions = [];
   }
   if (sessions.length === 0) {
-    $("sn-error").textContent = t("snippets-ouvre-session");
-    $("sn-error").hidden = false;
+    // En bandeau : `sn-error` est dans le bloc replié du formulaire.
+    notify(t("snippets-ouvre-session"), "attention");
     return;
   }
   sendCtx = { snippet: sn, sessions };

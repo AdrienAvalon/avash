@@ -213,12 +213,46 @@ export function nouvelHote(dossier: string): void {
 $("e-type").addEventListener("change", () => {
   const protocole = ($("e-type") as HTMLSelectElement).value;
   if (protocole !== "rdp" && protocole !== "vnc") return;
+  const port = Number(($("e-port") as HTMLInputElement).value);
   closeEditHost();
+  proposerSsh();
   openEditRdp({
     id: "", name: ($("e-alias") as HTMLInputElement).value.trim(), host: ($("e-addr") as HTMLInputElement).value.trim(),
-    port: protocole === "vnc" ? 5900 : 3389, user: ($("e-user") as HTMLInputElement).value.trim(),
+    // Un port tapé pour ce serveur le suit ; celui de SSH, non.
+    port: port && port !== PORTS.ssh ? port : PORTS[protocole], user: ($("e-user") as HTMLInputElement).value.trim(),
     folder: ($("edit-form") as HTMLFormElement).dataset.folder ?? "", protocole, width: 0, height: 0,
   });
+});
+
+const PORTS = { ssh: 22, rdp: 3389, vnc: 5900 };
+
+/** À la création, la fiche d'un bureau propose aussi SSH : un mauvais choix se
+ *  corrige sans tout retaper. `openEditRdp` la retire pour un bureau enregistré,
+ *  qui ne devient pas un hôte SSH. */
+function proposerSsh(): void {
+  const choix = $("re-proto") as HTMLSelectElement;
+  if (choix.querySelector('option[value="ssh"]')) return;
+  choix.prepend(new Option("SSH", "ssh"));
+}
+
+// Le port d'usage suit le protocole ; un port saisi reste.
+$("re-proto").addEventListener("change", () => {
+  const protocole = ($("re-proto") as HTMLSelectElement).value as keyof typeof PORTS;
+  const port = $("re-port") as HTMLInputElement;
+  const usuel = Object.values(PORTS).includes(Number(port.value));
+  if (protocole !== "ssh") {
+    if (usuel) port.value = String(PORTS[protocole]);
+    return;
+  }
+  // Retour à la fiche SSH, dont la clé, le rebond et les étiquettes sont restés.
+  for (const [de, vers] of [["re-name", "e-alias"], ["re-addr", "e-addr"], ["re-user", "e-user"]]) {
+    ($(vers) as HTMLInputElement).value = ($(de) as HTMLInputElement).value;
+  }
+  ($("e-port") as HTMLInputElement).value = usuel ? "" : port.value;
+  const dossier = ($("rdp-edit-form") as HTMLFormElement).dataset.folder ?? "";
+  closeEditRdp();
+  preparerFiche(true, dossier);
+  setTimeout(() => $("e-type").focus(), 30);
 });
 
 /** F2 : la fiche de l'hôte ou du bureau. */

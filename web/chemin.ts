@@ -59,13 +59,18 @@ export function rendreChemin(bureau: string | null = null): void {
   const badge = (premier: boolean) =>
     morceau(premier ? "badge a-verifier" : "badge connu", `[${t(premier ? "chemin-premier" : "chemin-connue")}]`);
 
-  const enfants: HTMLElement[] = [morceau("maillon", t("chemin-poste"))];
+  const enfants: HTMLElement[] = [morceau("maillon depart", t("chemin-poste"))];
   for (const maillon of (h?.proxy_jump ?? "").split(",").map((m) => m.trim()).filter((m) => m && m.toLowerCase() !== "none")) {
     const nom = nomRebond(maillon);
-    enfants.push(fleche(), morceau("maillon fort", libelleSur(nom)));
-    if (e) enfants.push(badge(vientDEtreAppris(nom, appris)));
+    enfants.push(fleche(), morceau("maillon fort rebond", libelleSur(nom)));
+    if (e) {
+      const mention = badge(vientDEtreAppris(nom, appris));
+      mention.classList.add("rebond");
+      enfants.push(mention);
+    }
   }
-  enfants.push(fleche(), morceau("maillon fort", libelleSur(s.alias)));
+  if (enfants.length > 1) enfants[1].classList.add("depart");
+  enfants.push(fleche(), morceau("maillon fort cible", libelleSur(s.alias)));
   if (e?.cle_hote === "connue" || e?.cle_hote === "premier-contact") enfants.push(badge(e.cle_hote === "premier-contact"));
   else if (s.etat === "connecting") enfants.push(morceau("badge a-verifier", `[${t("chemin-en-cours")}]`));
   zone.replaceChildren(...enfants, ...etiquettes(dossierSession(s)));

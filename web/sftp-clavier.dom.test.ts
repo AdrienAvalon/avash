@@ -154,6 +154,31 @@ describe("panneau SFTP : entrées atteignables au clavier", () => {
     );
   });
 
+  it("garde le clavier dans la liste en changeant de dossier, sans le reprendre à qui est parti", async () => {
+    await ouvrir("/root");
+    entrees()[1].focus();
+    touche(entrees()[1], "Enter");
+    // La ligne visée est déjà partie : « Chargement… » a pris la place.
+    expect(document.activeElement).toBe(document.body);
+    await vi.waitFor(() => expect(document.activeElement).toBe(entrees()[0]));
+    touche(entrees()[0], "ArrowDown");
+    expect(document.activeElement).toBe(entrees()[1]);
+    touche(entrees()[1], "Enter");
+    const ailleurs = document.getElementById("hotes-q")!;
+    document.getElementById("terminal-empty")!.removeAttribute("inert");
+    ailleurs.focus();
+    await vi.waitFor(() => expect(entrees().length).toBe(3));
+    expect(document.activeElement).toBe(ailleurs);
+  });
+
+  it("un dossier refusé laisse le clavier sur le chemin, à corriger", async () => {
+    await ouvrir("/root");
+    entrees()[1].focus();
+    invoke.mockImplementation((cmd: string) => cmd === "sftp_list" ? Promise.reject(new Error("Permission denied")) : Promise.resolve([]));
+    touche(entrees()[1], "Enter");
+    await vi.waitFor(() => expect(document.activeElement).toBe(document.getElementById("sftp-path")));
+  });
+
   it("télécharge un fichier avec Entrée", async () => {
     await ouvrir("/root");
     const fichier = entrees()[2]; // « hosts.txt »

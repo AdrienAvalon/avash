@@ -72,9 +72,12 @@ d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
   au choix dans les réglages ; chacun en **sombre ou clair**, d'un clic en bas
   de la barre latérale. Les polices sont embarquées, l'interface ne charge rien du réseau.
 - **Trouver un hôte** : l'écran des hôtes cherche plusieurs mots à la fois dans
-  le nom, l'adresse, le dossier et les étiquettes. `Entrée` ouvre le premier
-  trouvé ; `↓` descend dans le tableau, où `Entrée` ouvre, `Espace` choisit,
-  `F2` modifie, `Suppr` supprime et `/` revient à la recherche.
+  le nom, l'adresse, le dossier et les étiquettes. Un nom ou une adresse écrits
+  en entier passent devant, puis les noms qui commencent ainsi, puis les
+  derniers utilisés ; la palette range pareil. `Entrée` ouvre la ligne marquée,
+  que visent aussi les touches de la barre du bas ; `↓` descend dans le tableau,
+  où `Entrée` ouvre, `Espace` choisit, `F2` modifie, `Suppr` supprime et `/`
+  revient à la recherche.
 - **Garder une recherche** : « Garder cette vue… » retient les mots cherchés, le
   filtre et le dossier, sous un nom, dans la colonne de gauche ; la palette
   l'ouvre aussi. Son compte suit vos hôtes, et « Tous » en sort. Clic droit,
@@ -128,7 +131,7 @@ d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
   reprendre se confirme dans une boîte du système, et le changement vaut pour
   les sessions ouvertes ensuite. La clé
   s'exporte et s'importe sous phrase de passe, la conservation se règle (30
-  jours par défaut), et une session s'exporte en asciicast, les frappes
+  jours par défaut ; la raccourcir se confirme), et une session s'exporte en asciicast, les frappes
   seulement dans une archive zip chiffrée. Ce qu'il garde et ce qu'il
   garantit est dans [SECURITY.md](../SECURITY.md).
 - **Générer un document** de session à partir du journal des sessions, sans

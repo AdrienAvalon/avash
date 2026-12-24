@@ -48,6 +48,8 @@ let gestes: Gestes | null = null;
 export function brancherEpingles(g: Gestes): void {
   gestes = g;
   $("epingles").addEventListener("click", (e) => {
+    // Le second clic d'un double-clic, le geste du tableau, rouvrirait l'hôte.
+    if (e.detail > 1) return;
     const cle = (e.target as HTMLElement).closest<HTMLElement>("[data-epingle]")?.dataset.epingle;
     if (cle) gestes?.ouvrir(cle);
   });

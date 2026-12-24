@@ -9,7 +9,7 @@ import { basculerPartage } from "./vue-partagee";
 import { askConfirm } from "./dialogues";
 import { accueilVisible, montrerAccueil } from "./calque";
 import { majTouches } from "./touches";
-import { libelleSur, rangOnglet } from "./filters";
+import { estTab, libelleSur, rangOnglet } from "./filters";
 import { pluriel, t, tTexte } from "./i18n";
 import { confirmerFermetureOnglet } from "./prefs";
 import { installerGardesRechargement } from "./rechargement";
@@ -137,6 +137,8 @@ window.addEventListener("keydown", (e) => {
   if (document.querySelector(".modal-backdrop.open, .palette-backdrop.open")) return;
   e.preventDefault();
   e.stopPropagation();
+  // Sur l'écran des hôtes, une session qu'on ne voit pas ne surgit pas.
+  if (accueilVisible()) return;
   basculerPartage();
 }, true);
 
@@ -165,7 +167,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   const tabs = orderedTabs();
-  if (e.key === "Tab") {
+  if (estTab(e)) {
     if (tabs.length < 2) return;
     e.preventDefault();
     const i = tabs.findIndex((t) => t.id === state.active);

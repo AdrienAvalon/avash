@@ -71,8 +71,10 @@ announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
   the settings; each one **dark or light**, with one click at the bottom of the
   sidebar. Fonts are bundled, the interface loads nothing from the network.
 - **Finding a host**: the hosts screen searches several words at once in the
-  name, address, folder and tags. `Enter` opens the first match; `↓` moves into
-  the table, where `Enter` opens, `Space` selects, `F2` edits, `Delete` deletes
+  name, address, folder and tags. A name or an address typed in full comes
+  first, then names that start that way, then the most recently used; the palette
+  sorts the same way. `Enter` opens the marked row, which the keys of the bottom
+  bar act on too; `↓` moves into the table, where `Enter` opens, `Space` selects, `F2` edits, `Delete` deletes
   and `/` goes back to the search.
 - **Keeping a search**: “Keep this view…” stores the words, the filter and the
   folder under a name, in the left column; the palette opens it too. Its count
@@ -121,7 +123,7 @@ announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
   (its menu); turning it back on is confirmed in a system dialog, and the
   change applies to the sessions opened afterwards. The
   key exports and imports under a passphrase, retention is adjustable (30
-  days by default), and a session exports to asciicast, keystrokes only in an
+  days by default; shortening it asks first), and a session exports to asciicast, keystrokes only in an
   encrypted zip archive. What it keeps and what it guarantees is in
   [SECURITY.md](../SECURITY.md).
 - **Generate a document** of a session from the session log, without

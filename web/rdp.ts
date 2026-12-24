@@ -8,7 +8,7 @@ import { ic } from "./icons";
 import { partageClipboard, sonBureau } from "./prefs";
 import { ATTENTE_APRES_ANNONCE_MS, avecReessais, estCollage, estLettre, FileCollage, LECTURE_MAX_MS } from "./collage-rdp";
 import { LecteurAudio } from "./audio";
-import { estRaccourciApplicatif, rangOnglet, rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
+import { estRaccourciApplicatif, estTab, rangOnglet, rdpScancode, le16, rdpMousePos, humanSize, debitLisible, tailleBureau, libelleSur, libelleOnglet, cibleIdentifiants, nettoyerPourTerminal, nettoyerMarqueurs } from "./filters";
 import { decoderTrame, type BilanFichiers, type FichiersDistants } from "./trames-bureau";
 import { pluriel, langue, tTexte } from "./i18n";
 import { appuisMac, codeIsoMac, estMac, FiltreCtrlAltGrWindows, estWindows, keysymDe, messageKeysym } from "./vnc-clavier";
@@ -25,7 +25,7 @@ import { cibles } from "./selection";
 import { $, type RdpHostT, state } from "./etat";
 import { askConfirm, askPassword } from "./dialogues";
 import { majMemoireOnglets } from "./onglets-restauration";
-import { appliquerVue, estAffiche, surFermeture, surFocus } from "./vue-partagee";
+import { appliquerVue, estAffiche, oublierVolet, reprendreVolet, retenirVolet, surFermeture, surFocus } from "./vue-partagee";
 import { closeAllContextMenus, placerMenu } from "./menu-hote";
 import { currentLocks } from "./verrous";
 import { devant, fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
@@ -586,6 +586,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   rdpSessions.set(id, { canvas, tab, ws: null, etat: "connecting", hostId: cible.hostId, dossier: dossierBureau({ hostId: cible.hostId }), target: cible, badge, fichiers: null });
   majMemoireOnglets();
+  reprendreVolet({ kind: "rdp", id });
   // Le clavier tout de suite, pas une fois connecté : il resterait sinon à la
   // session que ce bureau recouvre, et la frappe d'attente partirait chez elle.
   // Le canevas jette ce qu'il reçoit tant que rien n'est ouvert.
@@ -1281,7 +1282,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     // en commun avec rustls (suites TLS anciennes seulement). La pile du
     // système sait lui parler, mais c'est à l'utilisateur d'en décider.
     if (marqueEnTete(e, "[AVASH_RDP_TLS_HERITE]") && (await proposerTlsHerite(cible, String(e), () => rdpSessions.has(id)))) {
-      closeRdp(id);
+      closeRdp(id, true);
       await openRdp({ ...cible, tlsHerite: true });
       return;
     }
@@ -1302,7 +1303,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     // simplement : `rdp_open` trouvera l'accord, ou refusera de nouveau.
     if (marqueEnTete(e, "[AVASH_RDP_SECURITE_STANDARD]")
       && (await invoke<boolean>("rdp_accord_securite_standard", { id, anglais: langue() === "en" }).catch(() => false))) {
-      closeRdp(id);
+      closeRdp(id, true);
       await openRdp(cible);
       return;
     }
@@ -1310,7 +1311,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     // parcours, même boîte native, et l'accord reste côté natif.
     if (marqueEnTete(e, "[AVASH_VNC_CLAIR]")
       && (await invoke<boolean>("rdp_accord_vnc_clair", { id, anglais: langue() === "en" }).catch(() => false))) {
-      closeRdp(id);
+      closeRdp(id, true);
       await openRdp(cible);
       return;
     }
@@ -1318,7 +1319,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
     // forcément une attaque (un xrdp dont le module PAM n'est pas configuré
     // est dans ce cas), mais ce n'est pas à nous d'en décider en silence.
     if (marqueEnTete(e, "[AVASH_RDP_SANS_NLA]") && (await proposerSansNla(cible, String(e), () => rdpSessions.has(id)))) {
-      closeRdp(id);
+      closeRdp(id, true);
       await openRdp({ ...cible, sansNla: true });
       return;
     }
@@ -1557,7 +1558,7 @@ function noterGeste(id: number): void {
 function raccourciPris(e: KeyboardEvent): boolean {
   if (!estRaccourciApplicatif(e)) return false;
   const n = orderedTabs().length;
-  if (e.key === "Tab") return n > 1;
+  if (estTab(e)) return n > 1;
   if (e.key.toLowerCase() === "b") return false; // le panneau SFTP est à un terminal
   const rang = rangOnglet(e);
   // L'onglet demandé est déjà là : la touche est pour le bureau (Ctrl+1 d'Excel).
@@ -1664,10 +1665,13 @@ export function terminerSession(s: { ro?: ResizeObserver; detachRect?: () => voi
   s.audio?.fermer();
 }
 
-export function closeRdp(id: number) {
+/** `rouvre` : l'onglet se ferme pour se rouvrir ; en vue partagée, son volet
+ *  l'attend. */
+export function closeRdp(id: number, rouvre = false) {
   const s = rdpSessions.get(id);
   if (!s) return;
   const surLAccueil = accueilVisible();
+  if (rouvre) retenirVolet({ kind: "rdp", id });
   surFermeture({ kind: "rdp", id });
   if (surLAccueil) {
     montrerAccueil(true);
@@ -1784,14 +1788,14 @@ function memoriserApresConnexion(id: number): void {
 /** Reconnecte un bureau fermé : un onglet neuf vers la même cible. */
 function reconnecter(id: number): void {
   const cible = rdpSessions.get(id)?.target;
-  closeRdp(id);
+  closeRdp(id, true);
   if (!cible) return;
   // La fiche a pu être corrigée depuis : c'est elle qu'on rejoint.
   const fiche = state.rdpHosts.find((h) => h.id === cible.hostId);
   const avant = cible.fiche;
   const changee = fiche !== undefined && avant !== undefined
     && (fiche.host !== avant.host || fiche.port !== avant.port || fiche.user !== avant.user);
-  void (changee ? connectRdpSaved(fiche) : openRdp(cible));
+  void (changee ? connectRdpSaved(fiche) : openRdp(cible)).finally(oublierVolet);
 }
 
 /** Fin voulue par l'utilisateur (fermeture de session, déconnexion) : pas
@@ -1901,7 +1905,7 @@ function showRdpClosed(id: number, erreurDemarrage?: string, causeDite?: string)
     if (!t) return;
     void autresIdentifiants(t).then((cible) => {
       if (!cible || !rdpSessions.has(id)) return;
-      closeRdp(id);
+      closeRdp(id, true);
       void openRdp(cible);
     });
   });
@@ -1979,6 +1983,7 @@ export function openEditRdp(h: RdpHostT) {
   f.dataset.oldPort = String(h.port);
   f.dataset.oldUser = h.user;
   f.dataset.oldProto = protocoleDe(h);
+  if (h.id) $("re-proto").querySelector('option[value="ssh"]')?.remove(); // voir `proposerSsh`
   ($("re-proto") as HTMLSelectElement).value = protocoleDe(h);
   syncProtoEdition();
   ($("re-id") as HTMLInputElement).value = h.id;

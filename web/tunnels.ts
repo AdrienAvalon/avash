@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ic } from "./icons";
 import { etiquetteHote, relanceMotDePasse, describeTunnel, tunnelFlag, tunnelTraffic, activeTunnelsByHost, type TunnelDef, type TunnelStatus, type TunnelKind } from "./filters";
 import { $, state } from "./etat";
-import { askConfirm, askPassword } from "./dialogues";
+import { askConfirm, askPassword, garderClavier } from "./dialogues";
 import { notifyErreur } from "./notifications";
 import { rafraichirLignes } from "./main";
 import { langue, t, tTexte } from "./i18n";
@@ -52,8 +52,10 @@ async function tunnelsRefresh() {
       invoke<TunnelDef[]>("tunnel_defs"),
       invoke<TunnelStatus[]>("tunnel_status"),
     ]);
-    tunnels.defs = defs;
-    tunnels.status = new Map(status.map((s) => [s.id, s]));
+    // L'un et l'autre, ou rien : une réponse inattendue garde l'état d'avant.
+    const etats = new Map(status.map((s) => [s.id, s]));
+    tunnels.defs = [...defs];
+    tunnels.status = etats;
     refreshEnEchec = false;
   } catch (e) {
     if (!refreshEnEchec) notifyErreur(tTexte("tunnels-etat-indisponible", { e: messageCoeur(e) }));
@@ -348,10 +350,13 @@ async function tunnelDelete(d: TunnelDef) {
   try {
     await invoke("tunnel_def_delete", { id: d.id });
     tunnels.erreurs.delete(d.id);
+    // Enregistrer une fiche ouverte sur lui le recréerait.
+    if (($("t-id") as HTMLInputElement).value === d.id) tunnelFormReset();
   } catch (e) {
     notifyErreur(tTexte("suppression-impossible", { e: messageCoeur(e) }));
   }
   await tunnelsRefresh();
+  garderClavier();
 }
 
 // ----- Formulaire -----

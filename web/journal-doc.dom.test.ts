@@ -581,6 +581,7 @@ describe("repère (Ctrl+Maj+M)", () => {
   function sessionActive(id: number): void {
     etat.state.sessions.set(id, {} as never);
     etat.state.active = id;
+    $("terminal-empty").style.display = "none";
     tauri.ecouteurs.get("journal-etat")!({ payload: { id, etat: "actif", detail: null } });
   }
 
@@ -633,6 +634,14 @@ describe("repère (Ctrl+Maj+M)", () => {
     dialogues.askText.mockResolvedValueOnce("x");
     await jd.poserRepere(4);
     expect(avis.notifyErreur).toHaveBeenCalledWith("The marker title is empty.");
+  });
+
+  it("sur l'écran des hôtes, pas de repère pour la session qu'il cache", () => {
+    sessionActive(4);
+    dialogues.askText.mockClear();
+    $("terminal-empty").style.display = "flex";
+    expect(ctrlMajM().defaultPrevented).toBe(true);
+    expect(dialogues.askText).not.toHaveBeenCalled();
   });
 
   it("sans onglet de terminal actif, la touche passe", () => {

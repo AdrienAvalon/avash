@@ -83,6 +83,10 @@ export function hydrateIcons(root: ParentNode = document): void {
       if (label) {
         const txt = document.createElement("span");
         txt.textContent = label;
+        // La traduction suit le texte : posée sur le bouton entier, elle
+        // effacerait l'icône au changement de langue.
+        if (el.dataset.i18n) txt.dataset.i18n = el.dataset.i18n;
+        delete el.dataset.i18n;
         el.append(txt);
       }
     }

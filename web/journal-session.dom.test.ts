@@ -310,6 +310,24 @@ describe("section « Journal des sessions » des Paramètres", () => {
     expect($("param-jsess-phrase").textContent).toBe("Définir une phrase de passe…");
   });
 
+  it("raccourcir la durée se demande d'abord ; refusé, la liste revient et rien ne part", async () => {
+    repondre({ journal_reglages: { ...REGLAGES, retention_jours: 3650 }, journal_retention: 30 });
+    await js.rendreJournalSession();
+    const liste = $("param-jsess-retention") as HTMLSelectElement;
+    const raccourcir = () => { liste.value = "30"; liste.dispatchEvent(new Event("change")); };
+    dialogues.askConfirm.mockResolvedValueOnce(false);
+    raccourcir();
+    await vi.waitFor(() => expect(liste.value).toBe("3650"));
+    expect(tauri.invoke).not.toHaveBeenCalledWith("journal_retention", expect.anything());
+    const question = dialogues.askConfirm.mock.calls[0][0] as string;
+    expect(question).toContain("Ne conserver que 30 jours de journal ?");
+    expect(question).toContain("La durée actuelle est de 10 ans.");
+    dialogues.askConfirm.mockResolvedValueOnce(true);
+    raccourcir();
+    await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("journal_retention", { jours: 30 }));
+    await vi.waitFor(() => expect(liste.value).toBe("30"));
+  });
+
   it("la durée passe par la commande, qui rend la valeur retenue", async () => {
     repondre({ journal_reglages: REGLAGES, journal_retention: 3650 });
     await js.rendreJournalSession();
@@ -318,6 +336,8 @@ describe("section « Journal des sessions » des Paramètres", () => {
     liste.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("journal_retention", { jours: 3650 }));
     await vi.waitFor(() => expect(liste.value).toBe("3650"));
+    // Allonger n'efface rien : pas de question.
+    expect(dialogues.askConfirm).not.toHaveBeenCalled();
   });
 
   it("la case suit le cœur : couper passe par la commande, et la case montre l'état retenu", async () => {

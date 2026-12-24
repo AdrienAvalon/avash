@@ -218,7 +218,15 @@ export async function manualSubmit(ev: Event) {
     await soumettre();
   } finally {
     soumissionEnCours = false;
+    reprendreClavier();
   }
+}
+
+/** La boîte encore ouverte (refus, annulation) reprend le clavier que l'onglet
+ *  refermé ou le bouton grisé ont laissé à la page. */
+function reprendreClavier(): void {
+  if (!manualModal().classList.contains("open") || (document.activeElement && document.activeElement !== document.body)) return;
+  ($("m-addr") as HTMLInputElement).focus();
 }
 
 async function soumettre() {

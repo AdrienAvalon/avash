@@ -60,6 +60,44 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   accompagne le clic.
 - À la connexion d'un bureau RDP, un presse-papiers vide sur le poste ne s'annonce
   plus comme un texte : il pouvait vider celui d'une session xrdp reprise.
+- **Un nom ou une adresse écrits en entier ouvrent cet hôte**, et non un autre qui
+  a servi plus récemment, dans la recherche comme dans la palette.
+- La ligne qu'`Entrée`, `F2`, `F6`, `F8` et la barre du bas visent se voit dans le
+  tableau des hôtes, et c'est la même pour tous.
+- **Le terminal suit la place qu'il a** quand le panneau des fichiers s'ouvre avec
+  les animations réduites, et dans les deux volets de la vue partagée.
+- Le bouton « ··· » d'un hôte ouvre son menu.
+- Sous Linux, `Ctrl+Maj+Tab` revient à l'onglet précédent.
+- Un double-clic sur un hôte épinglé n'ouvre plus deux sessions, ni deux `Entrée`
+  rapprochées deux demandes de mot de passe pour un même bureau.
+- Le tableau des hôtes ne remonte plus en haut à chaque vérification d'état ou
+  suppression.
+- **Au clavier, une fenêtre qui s'ouvre prend la main** (tunnels, snippets, clés,
+  import, enregistrements) : les touches n'agissent plus sur la liste restée
+  derrière. `Maj+Tab` n'en sort plus sous Linux.
+- Le clavier ne se perd plus après une connexion directe refusée, l'ouverture d'un
+  dossier distant, le choix d'une étiquette ou « Ignorer », et les sessions
+  restent atteignables par `Tab` quand on ferme l'active depuis l'écran des hôtes.
+- `Ctrl+Maj+E` et `Ctrl+Maj+M` n'agissent plus sur une session que l'écran des
+  hôtes cache.
+- Dans une petite fenêtre, l'erreur d'une fiche se montre au lieu de rester sous le
+  bord, et les lecteurs d'écran l'annoncent.
+- Envoyer un snippet sans session ouverte le dit, au lieu de ne rien faire.
+- Un snippet ou un tunnel supprimé pendant qu'on le modifie ne revient plus à
+  l'enregistrement.
+- Beaucoup d'étiquettes ne cachent plus les dossiers : elles défilent dans leur barre.
+- Dans une fenêtre étroite, l'en-tête garde le nom du serveur et le mot
+  « protégé » quand la connexion passe par un rebond.
+- Raccourcir la conservation du journal des sessions se confirme d'abord, comme
+  celle du journal des commandes.
+- La fiche d'un nouveau bureau prend le port d'usage du protocole choisi, garde un
+  port saisi à la main, et permet de revenir à SSH.
+- « Reconnecter » un bureau en vue partagée lui rend son volet.
+- Changer de langue retraduit aussi l'état des sessions, le chemin, la barre de
+  sécurité, les épinglés et le panneau des fichiers, et n'efface plus les icônes
+  des boutons.
+- Contrastes relevés dans les deux habillages : bord des champs, anneau de focus,
+  croix des onglets, notes sous la liste et messages gris du terminal.
 
 ## [0.25.2] - 2026-12-24
 

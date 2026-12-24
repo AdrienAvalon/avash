@@ -18,6 +18,8 @@ const LIBELLES: Record<number, string> = {
   180: "journal-duree-180j",
   365: "journal-duree-1an",
   730: "journal-duree-2ans",
+  1095: "jsess-duree-3ans",
+  3650: "jsess-duree-10ans",
 };
 
 /** « 90 jours », « 1 an », ou « 45 jours » pour une durée hors liste. */

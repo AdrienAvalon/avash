@@ -10,6 +10,7 @@
 // le cœur revalide le bandeau du document : la page ne fait que proposer.
 
 import { invoke } from "@tauri-apps/api/core";
+import { accueilVisible } from "./calque";
 import { askText } from "./dialogues";
 import { $, state } from "./etat";
 import { horodatage } from "./fin-session";
@@ -500,6 +501,8 @@ export function installerRaccourciRepere(cible: Window): void {
       if (id === null || !state.sessions.has(id)) return;
       e.preventDefault();
       e.stopPropagation();
+      // Pas de repère pour une session que l'écran des hôtes cache.
+      if (accueilVisible()) return;
       void poserRepere(id);
     },
     true,

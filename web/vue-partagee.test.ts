@@ -54,6 +54,42 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Taille des terminaux", () => {
+  it("la_zone_qui_change_de_taille_ajuste_une_fois_chaque_terminal_affiche", async () => {
+    // Ni `resize` ni fin d'animation n'accompagnent un panneau qui s'ouvre quand
+    // le système réduit les animations.
+    vi.resetModules();
+    const zones: Element[] = [];
+    let changer = (): void => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(f: () => void) { changer = f; }
+      observe(z: Element) { zones.push(z); }
+    });
+    const vue = await import("./vue-partagee");
+    const { state: neuf } = await import("./etat");
+    neuf.active = 1;
+    const compte = [0, 0, 0];
+    for (const id of [1, 2, 3]) {
+      monterSession(id);
+      neuf.sessions.set(id, { ...state.sessions.get(id)!, fit: { fit: () => { compte[id - 1]++; } } } as unknown as Session);
+    }
+    vue.appliquerVue();
+    vue.basculerPartage();
+    expect(zones).toEqual([document.getElementById("terminal")]);
+    compte.fill(0);
+    vi.useFakeTimers();
+    try {
+      // Une animation : une image toutes les 16 ms, un seul ajustement après.
+      for (let i = 0; i < 10; i++) { changer(); vi.advanceTimersByTime(16); }
+      expect(compte).toEqual([0, 0, 0]);
+      vi.advanceTimersByTime(50);
+      expect(compte).toEqual([1, 1, 0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("Vue partagée : fin du partage", () => {
   it("fermer_le_volet_inactif_met_fin_au_partage", () => {
     basculerPartage(); // 1 (actif, gauche) | 2 (droit)

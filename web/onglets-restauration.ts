@@ -131,6 +131,8 @@ export async function proposerRestauration(rouvrir: (o: OngletMemorise, derriere
   };
   $("restaurer-non").onclick = () => {
     fermer();
+    // Le bouton disparaît avec le bandeau : le clavier passe à la suite.
+    $($("terminal-empty").classList.contains("avec-hotes") ? "hotes-q" : "empty-connect").focus();
     void memoriser([]);
   };
 }

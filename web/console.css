@@ -23,6 +23,7 @@
   --accent-glow: rgb(138 226 52 / 18%);
   --accent-line: rgb(138 226 52 / 55%);
   --accent-tint: rgb(138 226 52 / 12%);
+  --champ: #737b86;
   --ok: #8ae234;
   --warn: #fce94f;
   --warn-ink: #14171a;
@@ -72,6 +73,7 @@
     --accent-glow: rgb(58 107 10 / 16%);
     --accent-line: rgb(58 107 10 / 50%);
     --accent-tint: rgb(58 107 10 / 10%);
+    --champ: #858b80;
     --ok: #3a6b0a;
     --warn: #7a5600;
     --warn-ink: #fff;
@@ -111,6 +113,7 @@
   --accent-glow: rgb(58 107 10 / 16%);
   --accent-line: rgb(58 107 10 / 50%);
   --accent-tint: rgb(58 107 10 / 10%);
+  --champ: #858b80;
   --ok: #3a6b0a;
   --warn: #7a5600;
   --warn-ink: #fff;
@@ -189,6 +192,12 @@
 [data-look="console"] .touche:hover { background: none; }
 [data-look="console"] .touche:hover span { background: var(--touches-survol); }
 [data-look="console"] .bas .barre-securite { background: var(--touches); }
+
+/* Sur la barre colorée, l'anneau prend l'encre de la barre : l'accent s'y perd. */
+[data-look="console"] .touche:focus-visible { outline: 0; }
+[data-look="console"] .touche:focus-visible span { outline: 2px solid currentcolor; outline-offset: -3px; }
+[data-look="console"] .bs-deplier:focus-visible { outline-color: currentcolor; outline-offset: -3px; }
+
 [data-look="console"] .bas .barre-securite :is(.bs-cle, .bs-mono, .bs-auth, .bs-etat, .bs-detail, .bs-deplier) { color: var(--touches-encre); }
 
 /* Sur une ligne, l'utile du moment : l'empreinte tant que la clé n'est pas

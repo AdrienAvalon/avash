@@ -6,7 +6,7 @@ import { apercuCollage, effectuerCollage } from "./collage";
 import { avecReessais } from "./collage-rdp";
 import { readText as lirePressePapiers, writeText as ecrirePressePapiers } from "@tauri-apps/plugin-clipboard-manager";
 import { $, state } from "./etat";
-import { libelleSur } from "./filters";
+import { estTab, libelleSur } from "./filters";
 import { pluriel, t, tTexte } from "./i18n";
 import { sessionProtegee } from "./protection";
 
@@ -320,7 +320,7 @@ window.addEventListener("keydown", (e) => {
 //  - tant qu'une modale est ouverte, Tab et Maj+Tab bouclent à l'intérieur : la
 //    page derrière est masquée visuellement mais reste sinon atteignable.
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]),' +
+  'a[href], summary, button:not([disabled]), input:not([disabled]), select:not([disabled]),' +
   ' textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Éléments réellement atteignables (on écarte ceux que le CSS masque). */
@@ -359,7 +359,7 @@ function openDialogBox(): HTMLElement | null {
 window.addEventListener(
   "keydown",
   (e) => {
-    if (e.key !== "Tab") return;
+    if (!estTab(e)) return;
     const box = openDialogBox();
     if (!box) return;
     const items = focusablesIn(box);
@@ -368,7 +368,7 @@ window.addEventListener(
     const last = items[items.length - 1];
     const cur = document.activeElement as HTMLElement | null;
     const inside = cur ? box.contains(cur) : false;
-    if (e.shiftKey && (cur === first || !inside)) {
+    if (e.shiftKey && (cur === first || cur === box || !inside)) {
       e.preventDefault();
       last.focus();
     } else if (!e.shiftKey && (cur === last || !inside)) {
@@ -384,10 +384,30 @@ window.addEventListener(
 // ci-dessous ne s'exécute qu'ensuite (microtâche). On garde donc en permanence
 // le dernier élément focalisé HORS dialogue : c'est lui, le déclencheur.
 let lastOutsideFocus: HTMLElement | null = null;
+/** Le dernier élément focalisé dans chaque boîte : une question posée par-dessus
+ *  l'y rend, au lieu de le rendre à la page restée derrière. */
+const dernierDans = new WeakMap<Element, HTMLElement>();
 window.addEventListener("focusin", (e) => {
   const el = e.target as HTMLElement | null;
-  if (el && !el.closest(".modal-backdrop, .palette-backdrop")) lastOutsideFocus = el;
+  const fond = el?.closest(".modal-backdrop, .palette-backdrop");
+  if (el && fond) dernierDans.set(fond, el);
+  else if (el) lastOutsideFocus = el;
 });
+
+/** Donne le clavier à la boîte elle-même : le lecteur d'écran dit son titre, et
+ *  aucune touche n'agit derrière. Pas à son premier bouton, qu'une seconde Entrée
+ *  presserait. */
+function prendreClavier(boite: HTMLElement): void {
+  boite.tabIndex = -1;
+  boite.focus({ preventScroll: true });
+}
+
+/** Après une suppression dans une boîte : le bouton pressé est parti avec sa
+ *  ligne, et le clavier serait resté à la page. */
+export function garderClavier(): void {
+  const boite = openDialogBox();
+  if (boite && (!document.activeElement || document.activeElement === document.body)) prendreClavier(boite);
+}
 
 for (const back of document.querySelectorAll<HTMLElement>(".modal-backdrop, .palette-backdrop")) {
   let opener: HTMLElement | null = null;
@@ -395,15 +415,32 @@ for (const back of document.querySelectorAll<HTMLElement>(".modal-backdrop, .pal
     const isOpen = back.classList.contains("open");
     if (isOpen) {
       opener ??= lastOutsideFocus;
+      // Une fenêtre qui ne prend pas le clavier d'elle-même le reçoit ici.
+      const boite = openDialogBox();
+      if (boite && back.contains(boite) && !back.contains(document.activeElement)) prendreClavier(boite);
     } else if (opener) {
       // Le focus était dans la modale qui vient de se fermer : on le rend au
       // déclencheur, s'il est encore dans le document. Déjà parti ailleurs (la
       // recherche des hôtes, la session qui vient de s'ouvrir), il y reste.
       const actif = document.activeElement;
-      if (opener.isConnected && (!actif || actif === document.body || back.contains(actif))) opener.focus();
+      const perdu = !actif || actif === document.body || back.contains(actif);
+      const dessous = openDialogBox();
+      if (perdu && dessous) {
+        dernierDans.get(dessous.closest(".modal-backdrop, .palette-backdrop") ?? dessous)?.focus();
+        if (!dessous.contains(document.activeElement)) prendreClavier(dessous);
+      } else if (perdu && opener.isConnected) opener.focus();
       opener = null;
     }
   }).observe(back, { attributes: true, attributeFilter: ["class"] });
+}
+
+// Dans une petite fenêtre, la boîte défile et son message d'erreur, tout en bas,
+// se montrait hors de vue. Observé, comme l'ouverture, plutôt que posé à chacun
+// des endroits qui écrivent une erreur.
+for (const erreur of document.querySelectorAll<HTMLElement>(".modal-error")) {
+  new MutationObserver(() => {
+    if (!erreur.hidden && erreur.textContent) erreur.scrollIntoView?.({ block: "nearest" });
+  }).observe(erreur, { attributes: true, attributeFilter: ["hidden"], childList: true });
 }
 
 // Version affichee (barre laterale) : lue depuis l'app, jamais ecrite en

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RdpHostT } from "./etat";
 import type { Host } from "./filters";
-import { TRI_INITIAL, adresseSaisie, correspond, decouper, filtrer, lignesHotes, trier, type Filtre } from "./table-hotes";
+import { TRI_INITIAL, adresseSaisie, correspond, decouper, filtrer, lignesHotes, meilleure, rang, trier, type Filtre } from "./table-hotes";
 
 const hote = (alias: string, h: Partial<Host> = {}): Host =>
   ({ alias, hostname: `${alias}.lan`, user: "ops", port: 22, identity_file: null, proxy_jump: null, tags: [], folder: "", ...h });
@@ -72,6 +72,42 @@ describe("tri", () => {
   it("range web-2 avant web-10", () => {
     expect(tries("nom", true)).toEqual(["bastion", "compta", "ecran", "web-1", "web-2", "web-10"]);
     expect(tries("nom", false)[0]).toBe("web-10");
+  });
+});
+
+describe("ce qui répond le mieux", () => {
+  const TOUTES = lignesHotes(
+    [
+      hote("web-10", { hostname: "10.0.0.10" }), hote("web-1", { hostname: "10.0.0.1", folder: "prod" }), hote("miroir", { hostname: "10.0.0.1", port: 2222 }),
+      hote("v6", { hostname: "2001:db8::1" }), hote("v6-port", { hostname: "2001:db8::1", port: 2200 }), hote("mon-web", {}),
+    ],
+    [bureau("Bureau compta", { host: "10.0.0.1" })],
+    new Map([["ssh:web-10", 900], ["ssh:mon-web", 800], ["ssh:miroir", 100]]),
+  );
+  const rangDe = (nom: string, texte: string) => rang(TOUTES.find((l) => l.nom === nom)!, texte);
+  const tries = (texte: string) => trier(TOUTES.filter((l) => correspond(l, texte)), TRI_INITIAL, texte).map((l) => l.nom);
+
+  it("le nom entier, l'adresse entière, un nom qui commence ainsi, puis le reste", () => {
+    expect(["web-1", "miroir", "web-10", "mon-web"].map((n) => rangDe(n, "WEB-1"))).toEqual([0, 3, 2, 3]);
+    for (const texte of ["10.0.0.1", "ops@10.0.0.1", "10.0.0.1 prod"]) expect(rangDe("web-1", texte), texte).toBe(1);
+    expect(["10.0.0.1", "10.0.0.1:2222", "ops@10.0.0.1:2222"].map((x) => rangDe("miroir", x))).toEqual([1, 1, 1]);
+    expect(["v6", "v6-port"].map((n) => rangDe(n, "2001:db8::1"))).toEqual([1, 1]);
+    expect(rangDe("Bureau compta", "bureau COMPTA")).toBe(0);
+    expect(rangDe("web-10", "10.0.0.1")).toBe(3);
+  });
+
+  it("passe avant l'usage récent, qui départage à égalité", () => {
+    expect(tries("web-1")).toEqual(["web-1", "web-10"]);
+    expect(tries("10.0.0.1")).toEqual(["miroir", "Bureau compta", "web-1", "web-10"]);
+    expect(tries("web")).toEqual(["web-10", "web-1", "mon-web"]);
+  });
+
+  it("une colonne choisie garde son ordre ; la meilleure ligne se désigne à part", () => {
+    const parNom = trier(TOUTES, { colonne: "nom", croissant: false }, "web-1");
+    expect(parNom[0].nom).toBe("web-10");
+    expect(meilleure(parNom, "web-1")!.nom).toBe("web-1");
+    expect(meilleure(parNom, "")).toBe(parNom[0]);
+    expect(meilleure([], "web-1")).toBeUndefined();
   });
 });
 

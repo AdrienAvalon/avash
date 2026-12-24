@@ -193,6 +193,7 @@ describe("nouvel hôte", () => {
     expect($id("rdp-edit-modal-title").textContent).toBe("Nouvel hôte");
     expect(($id("re-addr") as HTMLInputElement).value).toBe("10.0.0.8");
     expect(($id("re-port") as HTMLInputElement).value).toBe("5900");
+    $id("re-cancel").click();
   });
 });
 
