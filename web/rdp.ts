@@ -84,7 +84,14 @@ function direTropLong(taille: number): void {
 /** Les dispositions de clavier sans équivalent déjà signalées. */
 const claviersSignales = new Set<string>();
 
-const RDP_ACK = new Uint8Array([6]); // accusé de rendu (cadencement adaptatif)
+/** L'accusé de rendu (cadencement adaptatif) : le code 6 et le nombre d'images
+ *  peintes depuis l'ouverture du WebSocket. */
+function accuseDeRendu(peintes: number): Uint8Array<ArrayBuffer> {
+  const m = new Uint8Array(5);
+  m[0] = 6;
+  new DataView(m.buffer).setUint32(1, peintes, true);
+  return m;
+}
 
 // Presse-papiers poste -> bureau distant (CLIPRDR). On lit le presse-papiers
 // local et on l'annonce à la session RDP active (voir `pousseAuGeste` pour
@@ -1015,6 +1022,7 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
         window.setTimeout(() => { if (state.active === id) void pushLocalClipboard(true, id); }, 600);
       }
     };
+    let peintes = 0;
     ws.onmessage = (ev) => {
       if (!rdpSessions.has(id)) return;
       const buf = ev.data as ArrayBuffer;
@@ -1037,7 +1045,8 @@ export async function openRdp(cible: RdpTarget, derriere = false) {
           }
           if (!tr.complete) console.warn("trame RDP incomplète : une partie annoncée manquait");
           // ACK de rendu (même si la trame était invalide, pour ne pas figer le flux).
-          if (ws.readyState === WebSocket.OPEN) ws.send(RDP_ACK);
+          peintes++;
+          if (ws.readyState === WebSocket.OPEN) ws.send(accuseDeRendu(peintes));
           break;
         }
         case "qualite": {

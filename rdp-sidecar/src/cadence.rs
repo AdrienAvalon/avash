@@ -5,17 +5,29 @@
 //! faut-il émettre ? » et « que faut-il dire au serveur ? », et les tests
 //! pilotent la machine sans réseau ni horloge.
 
-use crate::trames::ajouter_rect;
+use crate::trames::{ajouter_rect, nouvelle_taille};
 use ironrdp::connector::connection_activation::DisplayUpdateSupport;
 use ironrdp::pdu::geometry::InclusiveRectangle;
 use ironrdp::pdu::rdp::headers::ShareDataPdu;
 use ironrdp::pdu::rdp::refresh_rectangle::RefreshRectanglePdu;
 use ironrdp::pdu::rdp::suppress_output::SuppressOutputPdu;
+use ironrdp::session::image::DecodedImage;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// Filet anti-gel : si un ACK de rendu se perd, on renvoie l'état courant
-/// passé ce délai plutôt que de figer l'affichage.
+/// Filet anti-gel : sans envoi ni ACK de rendu pendant ce délai, voie pleine, une
+/// trame de plus est permise plutôt que de figer l'affichage. Il double à chaque
+/// recours tant que la page n'a pas rattrapé son retard : une page lente, qui
+/// accusera tout, n'est pas inondée.
 pub(crate) const ACK_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Trames parties sans accusé, au plus.
+///
+/// Une grande image passe par trois processus à la suite (celui-ci, le réseau de
+/// la webview, puis la page) : avec une seule en vol, deux attendent toujours
+/// le troisième. Deux leur donnent du travail à tous ; davantage ne ferait
+/// qu'ajouter du retard entre un geste et son effet.
+pub(crate) const EN_VOL_MAX: usize = 2;
 
 /// Combien de temps l'onglet doit rester masqué avant qu'on suspende le
 /// serveur : un passage d'onglet au clavier ne doit pas coûter deux PDU et une
@@ -36,17 +48,24 @@ pub(crate) enum Ordre {
 
 /// L'état du cadencement d'une session.
 ///
-/// Au plus une trame « en vol ». Les mises à jour qui arrivent pendant le rendu
-/// de la webview sont fusionnées (union des rectangles) ; à l'ACK, on envoie
+/// Au plus deux trames « en vol » (`EN_VOL_MAX`). Les mises à jour qui arrivent
+/// pendant leur rendu sont fusionnées (union des rectangles) ; à l'ACK, on envoie
 /// l'état le plus récent. Rapide : chaque trame part aussitôt ; lent : on
 /// fusionne, jamais de file qui s'accumule.
 pub(crate) struct Cadence {
-    /// La zone sale, en attente d'envoi. Publique dans le crate pour
-    /// `nouvelle_taille`, qui la vide quand l'image change de taille.
-    pub(crate) dirty: Vec<InclusiveRectangle>,
-    /// Une trame est partie, son accusé n'est pas revenu.
-    pub(crate) awaiting_ack: bool,
-    last_send: Instant,
+    /// La zone sale, en attente d'envoi.
+    dirty: Vec<InclusiveRectangle>,
+    /// L'heure d'envoi des trames dont l'accusé n'est pas revenu, la plus
+    /// ancienne devant.
+    en_vol: VecDeque<Instant>,
+    /// Trames parties vers la page depuis l'ouverture du WebSocket. L'accusé dit
+    /// combien elle en a peint : ce qui reste en vol se déduit, sans dériver.
+    envoyees: u32,
+    /// Trames permises par le filet au-delà de `EN_VOL_MAX`.
+    accordees: usize,
+    filet: Duration,
+    /// Dernier envoi ou dernier accusé.
+    dernier_signe: Instant,
     /// Onglet masqué (message `[11, 1]`) : le canvas n'est pas à l'écran, on
     /// accumule la zone sale sans rien émettre.
     en_pause: bool,
@@ -61,16 +80,21 @@ pub(crate) struct Cadence {
 impl Cadence {
     /// Une session neuve. `en_pause` vient du tour précédent quand il y en a
     /// un (redirection, reprise avec le canal graphique) : un onglet quitté
-    /// avant la reprise doit rester en pause après elle.
+    /// avant la reprise doit rester en pause après elle. `envoyees` en vient
+    /// aussi : la page continue son compte sur le même WebSocket.
     pub(crate) fn nouvelle(
         affichage: DisplayUpdateSupport,
         en_pause: bool,
+        envoyees: u32,
         maintenant: Instant,
     ) -> Self {
         Self {
             dirty: Vec::new(),
-            awaiting_ack: false,
-            last_send: maintenant,
+            en_vol: VecDeque::with_capacity(EN_VOL_MAX + 1),
+            envoyees,
+            accordees: 0,
+            filet: ACK_TIMEOUT,
+            dernier_signe: maintenant,
             en_pause,
             pause_depuis: en_pause.then_some(maintenant),
             suspendu: false,
@@ -86,22 +110,55 @@ impl Cadence {
     /// La zone à émettre maintenant, s'il y en a une et que la voie est libre.
     /// Rendre une zone vaut envoi : la trame est désormais en vol.
     pub(crate) fn a_emettre(&mut self, maintenant: Instant) -> Option<Vec<InclusiveRectangle>> {
-        if self.awaiting_ack || self.en_pause || self.dirty.is_empty() {
+        if self.voie_pleine() || self.en_pause || self.dirty.is_empty() {
             return None;
         }
-        self.awaiting_ack = true;
-        self.last_send = maintenant;
+        self.noter_envoi(maintenant);
         Some(std::mem::take(&mut self.dirty))
     }
 
-    /// L'accusé de rendu de la page : la voie est libre. Rend le temps écoulé
-    /// depuis l'envoi, en millisecondes (latence de bout en bout).
-    pub(crate) fn accuse(&mut self, maintenant: Instant) -> f32 {
-        self.awaiting_ack = false;
-        maintenant
-            .saturating_duration_since(self.last_send)
-            .as_secs_f32()
-            * 1000.0
+    fn voie_pleine(&self) -> bool {
+        self.en_vol.len() >= EN_VOL_MAX + self.accordees
+    }
+
+    fn noter_envoi(&mut self, maintenant: Instant) {
+        self.en_vol.push_back(maintenant);
+        self.envoyees = self.envoyees.wrapping_add(1);
+        self.dernier_signe = maintenant;
+    }
+
+    /// L'accusé de rendu de la page : `peintes` images depuis l'ouverture du
+    /// WebSocket, ou une de plus sans ce compte. Rend le temps écoulé depuis
+    /// l'envoi de la dernière d'entre elles, en millisecondes (latence de bout en
+    /// bout, attente derrière la trame précédente comprise), ou `None` si
+    /// l'accusé n'apprend rien : une trame d'avant la reprise, par exemple.
+    pub(crate) fn accuse(&mut self, peintes: Option<u32>, maintenant: Instant) -> Option<f32> {
+        let en_vol = u32::try_from(self.en_vol.len()).unwrap_or(u32::MAX);
+        let deja = self.envoyees.wrapping_sub(en_vol);
+        let neuves = peintes.map_or(1, |p| p.wrapping_sub(deja));
+        if neuves == 0 || neuves > en_vol {
+            return None;
+        }
+        let neuves = usize::try_from(neuves).ok()?;
+        let envoi = self.en_vol.drain(..neuves).next_back()?;
+        self.dernier_signe = maintenant;
+        self.accordees = self.accordees.saturating_sub(neuves);
+        if self.en_vol.len() < EN_VOL_MAX {
+            self.accordees = 0;
+            self.filet = ACK_TIMEOUT;
+        }
+        Some(maintenant.saturating_duration_since(envoi).as_secs_f32() * 1000.0)
+    }
+
+    /// `trames::nouvelle_taille`. Les trames parties à l'ancienne restent en vol :
+    /// la page les peint et les accuse comme les autres.
+    pub(crate) fn nouvelle_taille(
+        &mut self,
+        image: &mut DecodedImage,
+        largeur: u16,
+        hauteur: u16,
+    ) -> bool {
+        nouvelle_taille(image, &mut self.dirty, largeur, hauteur)
     }
 
     /// `[11]` : l'onglet passe à l'arrière-plan (`true`) ou revient.
@@ -123,8 +180,7 @@ impl Cadence {
     /// oubliait de la lever explicitement.
     pub(crate) fn rafraichir(&mut self, maintenant: Instant) -> Option<Ordre> {
         self.dirty.clear();
-        self.awaiting_ack = true;
-        self.last_send = maintenant;
+        self.noter_envoi(maintenant);
         self.lever_pause()
     }
 
@@ -137,15 +193,21 @@ impl Cadence {
         std::mem::take(&mut self.suspendu).then_some(Ordre::Reprendre)
     }
 
-    /// Le tic de 100 ms de la boucle. Libère la voie si un accusé s'est perdu,
+    /// Le tic de 100 ms de la boucle. Permet une trame de plus si la page se tait,
     /// et suspend le serveur quand l'onglet est masqué depuis assez longtemps.
     ///
     /// `dessine` : une première image a été reçue. Suspendre avant risque une
     /// surface jamais initialisée (voir `display_suppressed_handle` dans
     /// ironrdp-server), et `ATTENTE_EGFX` prendrait le bureau pour un serveur muet.
     pub(crate) fn tic(&mut self, maintenant: Instant, dessine: bool) -> Option<Ordre> {
-        if self.awaiting_ack && maintenant.saturating_duration_since(self.last_send) > ACK_TIMEOUT {
-            self.awaiting_ack = false;
+        if self.voie_pleine()
+            && !self.en_pause
+            && !self.dirty.is_empty()
+            && maintenant.saturating_duration_since(self.dernier_signe) > self.filet
+        {
+            self.accordees += 1;
+            self.filet = self.filet.saturating_mul(2);
+            self.dernier_signe = maintenant;
         }
         let assez_longtemps = self
             .pause_depuis
@@ -213,6 +275,7 @@ mod tests {
     //! Pause d'un bureau masqué : retenir l'envoi à la page ne suffit pas, le
     //! serveur doit cesser d'envoyer, sinon le processus continue de décoder.
     use super::*;
+    use ironrdp::graphics::image_processing::PixelFormat;
 
     const TOUT: DisplayUpdateSupport = DisplayUpdateSupport {
         suppress_output: true,
@@ -239,7 +302,7 @@ mod tests {
     #[test]
     fn en_pause_aucune_trame_ne_part_et_la_zone_sale_s_accumule() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, false, t0);
+        let mut c = Cadence::nouvelle(TOUT, false, 0, t0);
         assert_eq!(c.pause(true, t0), None);
         c.ajouter(&rect(0, 0, 9, 9));
         c.ajouter(&rect(100, 100, 109, 109));
@@ -250,60 +313,165 @@ mod tests {
     #[test]
     fn a_la_reprise_une_seule_trame_couvre_les_zones_accumulees() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, true, t0);
+        let mut c = Cadence::nouvelle(TOUT, true, 0, t0);
         c.ajouter(&rect(0, 0, 9, 9));
         c.ajouter(&rect(5, 5, 19, 19));
         c.pause(false, t0);
         let zones = c.a_emettre(t0).expect("la reprise émet");
         assert!(!zones.is_empty());
-        assert!(c.a_emettre(t0).is_none(), "une seule trame en vol");
+        assert!(c.a_emettre(t0).is_none(), "plus rien à émettre");
     }
 
+    /// Deux trames en vol bloquent la troisième : ce qui arrive ensuite se fusionne
+    /// et part au premier accusé.
     #[test]
-    fn une_trame_en_vol_bloque_la_suivante_jusqu_a_l_accuse() {
+    fn deux_trames_en_vol_bloquent_la_troisieme_jusqu_a_un_accuse() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, false, t0);
+        let mut c = Cadence::nouvelle(TOUT, false, 0, t0);
         c.ajouter(&rect(0, 0, 9, 9));
         assert!(c.a_emettre(t0).is_some());
         c.ajouter(&rect(20, 20, 29, 29));
-        assert!(c.a_emettre(apres(t0, 10)).is_none(), "voie occupée");
-        let rtt = c.accuse(apres(t0, 40));
-        assert!((rtt - 40.0).abs() < 1.0, "latence mesurée : {rtt}");
-        assert!(
-            c.a_emettre(apres(t0, 41)).is_some(),
-            "l'accusé libère la voie"
-        );
+        assert!(c.a_emettre(apres(t0, 10)).is_some(), "une seconde part");
+        c.ajouter(&rect(40, 40, 49, 49));
+        c.ajouter(&rect(140, 140, 149, 149));
+        assert!(c.a_emettre(apres(t0, 20)).is_none(), "voie occupée");
+        assert_eq!(c.accuse(Some(1), apres(t0, 40)), Some(40.0));
+        let zones = c.a_emettre(apres(t0, 41)).expect("l'accusé libère la voie");
+        assert_eq!(zones.len(), 2, "tout ce qui attendait part ensemble");
+        assert_eq!(c.accuse(Some(2), apres(t0, 60)), Some(50.0));
+    }
+
+    /// Le compte de la page fait foi : un accusé perdu est rattrapé par le suivant,
+    /// un accusé d'avant la reprise, répété ou impossible n'ouvre rien.
+    #[test]
+    fn seul_un_accuse_qui_apprend_quelque_chose_libere_la_voie() {
+        let t0 = Instant::now();
+        // Trois trames d'un tour précédent, que la page n'a pas toutes peintes.
+        let mut c = Cadence::nouvelle(TOUT, false, 3, t0);
+        for ms in [0, 10] {
+            c.ajouter(&rect(0, 0, 9, 9));
+            assert!(c.a_emettre(apres(t0, ms)).is_some());
+        }
+        for peintes in [0, 2, 3, 6, u32::MAX] {
+            assert_eq!(c.accuse(Some(peintes), apres(t0, 20)), None, "{peintes}");
+        }
+        assert_eq!(c.en_vol.len(), 2);
+        assert_eq!(c.accuse(Some(5), apres(t0, 30)), Some(20.0), "les deux");
+        assert!(c.en_vol.is_empty());
+        assert_eq!(c.accuse(None, apres(t0, 30)), None, "rien en vol");
     }
 
     #[test]
-    fn un_accuse_perdu_ne_gele_pas_l_affichage() {
+    fn le_compte_des_trames_passe_le_tour_du_u32() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, false, t0);
-        c.ajouter(&rect(0, 0, 9, 9));
-        assert!(c.a_emettre(t0).is_some());
-        c.ajouter(&rect(0, 0, 9, 9));
-        c.tic(apres(t0, 100), true);
+        let mut c = Cadence::nouvelle(TOUT, false, u32::MAX, t0);
+        for _ in 0..2 {
+            c.ajouter(&rect(0, 0, 9, 9));
+            assert!(c.a_emettre(t0).is_some());
+        }
+        assert_eq!(c.accuse(Some(0), apres(t0, 5)), Some(5.0));
+        assert_eq!(c.accuse(None, apres(t0, 6)), Some(6.0), "sans compte : une");
+        assert!(c.en_vol.is_empty());
+    }
+
+    /// Joue `duree` ms d'un écran sali en continu devant une page qui peint une
+    /// image en `peinture` ms (ou jamais), une à la fois. `incident` agit à chaque
+    /// tour. Rend les images envoyées, et la plus longue file vue par la page.
+    fn jouer(
+        duree: u64,
+        peinture: Option<u64>,
+        mut incident: impl FnMut(u64, &mut Cadence) -> bool,
+    ) -> (u32, usize) {
+        let t0 = Instant::now();
+        let mut c = Cadence::nouvelle(TOUT, false, 0, t0);
+        let (mut file, mut peintes, mut libre_a, mut pire) = (0usize, 0u32, 0u64, 0usize);
+        for ms in 0..duree {
+            let maintenant = apres(t0, ms);
+            if file > 0 && ms >= libre_a {
+                if let Some(p) = peinture {
+                    if libre_a > 0 {
+                        file -= 1;
+                        peintes += 1;
+                        c.accuse(Some(peintes), maintenant);
+                    }
+                    libre_a = if file > 0 { ms + p } else { 0 };
+                }
+            }
+            if incident(ms, &mut c) {
+                file += 1;
+            }
+            if ms % 16 == 0 {
+                c.ajouter(&rect(0, 0, 9, 9));
+            }
+            if ms % 100 == 0 {
+                c.tic(maintenant, true);
+            }
+            if c.a_emettre(maintenant).is_some() {
+                file += 1;
+            }
+            if file > 0 && libre_a == 0 {
+                libre_a = ms + peinture.unwrap_or(0);
+            }
+            pire = pire.max(file);
+        }
+        (c.envoyees, pire)
+    }
+
+    /// Ni un changement de taille ni un rafraîchissement complet n'ajoute une image
+    /// à demeure dans la file de la page.
+    #[test]
+    fn la_file_de_la_page_reste_bornee_apres_tailles_et_rafraichissements() {
+        let mut image = DecodedImage::new(PixelFormat::RgbA32, 8, 8);
+        let mut taille = 8;
+        let (_, pire) = jouer(10_000, Some(50), |ms, c| {
+            if ms % 1000 == 520 {
+                taille = 24 - taille;
+                assert!(c.nouvelle_taille(&mut image, taille, taille));
+            }
+            false
+        });
+        assert_eq!(pire, 2, "changements de taille");
+
+        let t0 = Instant::now();
+        let (_, pire) = jouer(10_000, Some(50), |ms, c| {
+            let rafraichi = ms % 1000 == 520;
+            if rafraichi {
+                c.rafraichir(apres(t0, ms));
+            }
+            rafraichi
+        });
+        assert_eq!(pire, 3, "l'image entière, une seule en plus");
+    }
+
+    #[test]
+    fn une_page_lente_n_est_pas_inondee() {
+        for peinture in [300, 500, 1500] {
+            let (_, pire) = jouer(60_000, Some(peinture), |_, _| false);
+            assert!(pire <= 4, "{peinture} ms par image : {pire} en file");
+        }
+    }
+
+    /// Une page qui n'accuse rien reçoit encore des images, de plus en plus
+    /// espacées.
+    #[test]
+    fn une_page_muette_ne_gele_pas_et_ne_se_remplit_pas() {
+        let (envoyees, _) = jouer(60_000, None, |_, _| false);
         assert!(
-            c.a_emettre(apres(t0, 100)).is_none(),
-            "encore dans le délai"
-        );
-        c.tic(apres(t0, 300), true);
-        assert!(
-            c.a_emettre(apres(t0, 300)).is_some(),
-            "délai passé : voie libre"
+            (5..=12).contains(&envoyees),
+            "{envoyees} images en une minute"
         );
     }
 
     #[test]
     fn un_refresh_leve_la_pause_meme_sans_message_de_reprise() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, false, t0);
+        let mut c = Cadence::nouvelle(TOUT, false, 0, t0);
         c.pause(true, t0);
         c.ajouter(&rect(0, 0, 9, 9));
         c.rafraichir(apres(t0, 10));
         assert!(!c.en_pause);
         assert!(c.dirty.is_empty(), "l'image entière couvre la zone sale");
-        assert!(c.awaiting_ack, "l'image entière est en vol");
+        assert_eq!(c.en_vol.len(), 1, "l'image entière est en vol");
     }
 
     /// `[11, 1]`, puis l'anti-rebond écoulé, produit
@@ -311,7 +479,7 @@ mod tests {
     #[test]
     fn un_bureau_masque_suspend_le_serveur_une_seule_fois_apres_l_anti_rebond() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, false, t0);
+        let mut c = Cadence::nouvelle(TOUT, false, 0, t0);
         c.pause(true, t0);
         assert_eq!(c.tic(apres(t0, 500), true), None, "trop tôt : anti-rebond");
         assert_eq!(c.tic(apres(t0, 1000), true), Some(Ordre::Suspendre));
@@ -324,7 +492,7 @@ mod tests {
     #[test]
     fn un_passage_bref_sur_un_autre_onglet_ne_suspend_rien() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, false, t0);
+        let mut c = Cadence::nouvelle(TOUT, false, 0, t0);
         c.pause(true, t0);
         c.tic(apres(t0, 300), true);
         assert_eq!(c.pause(false, apres(t0, 400)), None);
@@ -339,7 +507,7 @@ mod tests {
     #[test]
     fn un_serveur_qui_n_annonce_pas_la_capacite_n_est_jamais_suspendu() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(RIEN, false, t0);
+        let mut c = Cadence::nouvelle(RIEN, false, 0, t0);
         c.pause(true, t0);
         assert_eq!(c.tic(apres(t0, 5000), true), None);
         assert_eq!(c.pause(false, apres(t0, 6000)), None);
@@ -348,7 +516,7 @@ mod tests {
     #[test]
     fn rien_n_est_suspendu_avant_la_premiere_image() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, true, t0);
+        let mut c = Cadence::nouvelle(TOUT, true, 0, t0);
         assert_eq!(
             c.tic(apres(t0, 5000), false),
             None,
@@ -360,7 +528,7 @@ mod tests {
     #[test]
     fn un_refresh_reprend_un_serveur_suspendu() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, true, t0);
+        let mut c = Cadence::nouvelle(TOUT, true, 0, t0);
         assert_eq!(c.tic(apres(t0, 1000), true), Some(Ordre::Suspendre));
         assert_eq!(c.rafraichir(apres(t0, 2000)), Some(Ordre::Reprendre));
     }
@@ -368,7 +536,7 @@ mod tests {
     #[test]
     fn une_reactivation_resuspend_un_serveur_suspendu_et_oublie_celui_qui_ne_l_annonce_plus() {
         let t0 = Instant::now();
-        let mut c = Cadence::nouvelle(TOUT, true, t0);
+        let mut c = Cadence::nouvelle(TOUT, true, 0, t0);
         assert_eq!(c.reactivation(TOUT), None, "pas encore suspendu");
         assert_eq!(c.tic(apres(t0, 1000), true), Some(Ordre::Suspendre));
         assert_eq!(c.reactivation(TOUT), Some(Ordre::Suspendre));

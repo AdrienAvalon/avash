@@ -710,7 +710,9 @@ pub async fn executer(args: &Args) -> Result<()> {
                         VncEvent::SetResolution(s) => {
                             let (nl, nh) = taille_sure(s.width, s.height)?;
                             client.set_screen(nl, nh).await;
-                            if nouvelle_taille(&mut image, &mut dirty, &mut awaiting_ack, nl, nh) {
+                            if nouvelle_taille(&mut image, &mut dirty, nl, nh) {
+                                // Un accusé laissé en suspens gèlerait la reprise.
+                                awaiting_ack = false;
                                 let mut msg = vec![1u8];
                                 msg.extend_from_slice(&nl.to_le_bytes());
                                 msg.extend_from_slice(&nh.to_le_bytes());

@@ -264,7 +264,7 @@ Entiers en little-endian.
 | `3`  | Molette      | `delta:i16` (+ remplissage) |
 | `4`  | Clavier      | `scancode:u16`, `pressé:u8` |
 | `5`  | Redimensionner | `largeur:u16`, `hauteur:u16` |
-| `6`  | ACK de rendu | (aucune, cadencement adaptatif) |
+| `6`  | ACK de rendu | nombre d'images peintes depuis l'ouverture (u32 LE), cadencement adaptatif |
 | `8`  | Presse-papiers (local → distant) | texte UTF-8 |
 | `9`  | Redemander l'image complète | (aucune) |
 | `10` | État des verrous clavier | `bits:u8` (Verr. num / maj / défil.) |
@@ -362,9 +362,16 @@ Dans les deux cas **une trame, un accusé de rendu** : le cadencement ci-dessous
 reste exact.
 
 Le code `6` (ACK de rendu) implémente un **cadencement adaptatif** : le front
-accuse réception de chaque frame, et le sidecar n'envoie la suivante qu'une fois
-l'ACK reçu (avec un `ACK_TIMEOUT` de garde), ce qui évite d'inonder une machine
-plus lente que le débit du serveur.
+dit combien d'images il a peintes depuis l'ouverture, et le sidecar n'en laisse
+qu'un nombre borné sans accusé, ce qui évite d'inonder une machine plus lente que
+le débit du serveur. Le compte de la page fait foi, si bien que rien ne dérive
+après une reprise, un rafraîchissement ou un changement de taille. Une page qui se
+tait reçoit encore une trame après 250 ms (`ACK_TIMEOUT`), puis de plus en plus
+rarement. La latence du bandeau va de l'envoi à la peinture. Ce qui arrive entre-temps se fusionne et part
+au premier accusé. En RDP, deux trames au plus sont en vol (`EN_VOL_MAX`) : une
+grande image traverse trois processus à la suite (le sidecar, le réseau de la
+webview, la page), et une seule en vol en laissait toujours deux à attendre. En
+VNC, où chaque mise à jour se demande, une seule.
 
 Le code `11` complète ce cadencement pour les onglets d'arrière-plan : un
 onglet masqué accuse réception de chaque trame, et le sidecar pousserait sinon

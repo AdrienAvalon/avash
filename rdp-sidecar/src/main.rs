@@ -31,7 +31,7 @@
 //!                      stderr, un échec en session ferme le WebSocket et le
 //!                      diagnostic est relu par `rdp_diagnostic`)
 //!   app -> sidecar : [1]MOUSE_MOVE x,y · [2]BUTTON b,down,x,y · [3]WHEEL delta:i16
-//!                     · [4]KEY sc:u16,down · [5]RESIZE w,h · [6]ACK · [8]CLIPBOARD utf8
+//!                     · [4]KEY sc:u16,down · [5]RESIZE w,h · [6]ACK images:u32 · [8]CLIPBOARD utf8
 //!                     · [9]REFRESH · [10]LOCKS bits:u8 · [11]PAUSE pause:u8
 //!                     · [12]CLIPBOARD_AUTORISE autorise:u8
 //!                     · [14]KEYSYM keysym:u32,down (VNC seulement)

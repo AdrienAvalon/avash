@@ -227,7 +227,11 @@ describe("messages du bureau", () => {
     ws.recoit(15, ...new TextEncoder().encode('{"fichiers":"a.txt"}'));
     ws.recoit(2, ...u16(0), ...u16(0), ...u16(1), ...u16(1), 1, 2, 3, 255);
     expect(contexte.putImageData).toHaveBeenCalledTimes(1);
-    expect(ws.envoyes.at(-1)).toEqual(new Uint8Array([6])); // accusé de rendu
+    // L'accusé de rendu compte les images depuis l'ouverture ; une trame
+    // incomplète compte aussi, le processus l'attend.
+    expect(ws.envoyes.at(-1)).toEqual(new Uint8Array([6, 1, 0, 0, 0]));
+    ws.recoit(2, ...u16(0), ...u16(0), ...u16(1), ...u16(1), 1);
+    expect(ws.envoyes.at(-1)).toEqual(new Uint8Array([6, 2, 0, 0, 0]));
   });
 
   it("une_liste_de_fichiers_copies_trop_longue_reste_bornee_dans_la_pastille", async () => {

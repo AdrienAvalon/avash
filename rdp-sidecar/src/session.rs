@@ -13,8 +13,8 @@ use crate::presse_papiers::{
 use crate::reactivation::{autre_canal, dessin_precoce, Differees};
 use crate::son::{Son, SonBackend};
 use crate::trames::{
-    nouvelle_taille, TamponTrames, CLAVIER_SANS_EQUIVALENT, COPIE_TROP_LONGUE, FIN_VOLONTAIRE,
-    REPRISE, SECURITE_STANDARD,
+    TamponTrames, CLAVIER_SANS_EQUIVALENT, COPIE_TROP_LONGUE, FIN_VOLONTAIRE, REPRISE,
+    SECURITE_STANDARD,
 };
 use crate::verrou::Verrou as _;
 use crate::{egfx, magnetoscope};
@@ -39,7 +39,8 @@ use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Ce que l'interface a dit au processus et qui doit survivre à une reprise :
-/// le partage du presse-papiers (`[12]`) et la pause de l'onglet (`[11]`).
+/// le partage du presse-papiers (`[12]`) et la pause de l'onglet (`[11]`). Et le
+/// compte des images envoyées, que la page tient de son côté (`[6]`).
 ///
 /// Créé une fois par `main` et partagé par tous les tours : une redirection ou
 /// une reprise ne doit ni réactiver un partage coupé (voir `SECURITY.md`) ni
@@ -47,6 +48,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub struct EtatInterface {
     pub(crate) partage: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) pause: std::sync::atomic::AtomicBool,
+    pub(crate) images: std::sync::atomic::AtomicU32,
 }
 
 impl EtatInterface {
@@ -59,6 +61,7 @@ impl EtatInterface {
                 !args.sans_presse_papiers,
             )),
             pause: std::sync::atomic::AtomicBool::new(false),
+            images: std::sync::atomic::AtomicU32::new(0),
         }
     }
 }
@@ -273,6 +276,7 @@ pub async fn executer(
     let mut cadence = Cadence::nouvelle(
         affichage,
         etat.pause.load(std::sync::atomic::Ordering::Relaxed),
+        etat.images.load(std::sync::atomic::Ordering::Relaxed),
         Instant::now(),
     );
     // Une demande de taille ([5]) est partie, l'interface attend un [1]. Un serveur
@@ -318,6 +322,8 @@ pub async fn executer(
         () => {
             if let Some(zones) = cadence.a_emettre(Instant::now()) {
                 let msg = tampon.frames(&image, &zones);
+                etat.images
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 stat_bytes += msg.len() as u64;
                 stat_frames += 1;
                 sink.send(Message::Binary(msg))
@@ -360,14 +366,7 @@ pub async fn executer(
             let sortie = std::mem::take(&mut *file_egfx.verrou());
             if let Some((nl, nh)) = sortie.taille {
                 let attendue = std::mem::take(&mut taille_demandee);
-                if nouvelle_taille(
-                    &mut image,
-                    &mut cadence.dirty,
-                    &mut cadence.awaiting_ack,
-                    nl,
-                    nh,
-                ) || attendue
-                {
+                if cadence.nouvelle_taille(&mut image, nl, nh) || attendue {
                     let mut hello = vec![1u8];
                     hello.extend_from_slice(&nl.to_le_bytes());
                     hello.extend_from_slice(&nh.to_le_bytes());
@@ -521,8 +520,10 @@ pub async fn executer(
                     }
                     Some(Ok(Message::Binary(b))) if b.first() == Some(&6) => {
                         // ACK de rendu : RTT de bout en bout, lissé.
-                        let rtt = cadence.accuse(Instant::now());
-                        lat_ms = if lat_ms == 0.0 { rtt } else { lat_ms.mul_add(0.8, rtt * 0.2) };
+                        let peintes = b.get(1..5).and_then(|o| o.try_into().ok()).map(u32::from_le_bytes);
+                        if let Some(rtt) = cadence.accuse(peintes, Instant::now()) {
+                            lat_ms = if lat_ms == 0.0 { rtt } else { lat_ms.mul_add(0.8, rtt * 0.2) };
+                        }
                         flush_dirty!();
                     }
                     Some(Ok(Message::Binary(b))) if b.first() == Some(&8) => {
@@ -675,6 +676,7 @@ pub async fn executer(
                             bottom: image.height().saturating_sub(1),
                         };
                         let msg = tampon.frame(&image, &full);
+                        etat.images.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         stat_bytes += msg.len() as u64;
                         stat_frames += 1;
                         sink.send(Message::Binary(msg)).await.context("envoi refresh")?;
@@ -1076,7 +1078,7 @@ pub async fn executer(
                             // change vraiment et le serveur renvoie un
                             // rafraîchissement complet.
                             let attendue = std::mem::take(&mut taille_demandee);
-                            if nouvelle_taille(&mut image, &mut cadence.dirty, &mut cadence.awaiting_ack, nw, nh) || attendue {
+                            if cadence.nouvelle_taille(&mut image, nw, nh) || attendue {
                                 // Annonce la nouvelle taille à Avash (réutilise CONNECTED [1][w][h]).
                                 let mut msg = vec![1u8];
                                 msg.extend_from_slice(&nw.to_le_bytes());

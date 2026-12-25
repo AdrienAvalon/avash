@@ -57,7 +57,6 @@ pub(crate) const CLAVIER_SANS_EQUIVALENT: u8 = 28;
 pub(crate) fn nouvelle_taille(
     image: &mut DecodedImage,
     dirty: &mut Vec<InclusiveRectangle>,
-    awaiting_ack: &mut bool,
     largeur: u16,
     hauteur: u16,
 ) -> bool {
@@ -71,10 +70,9 @@ pub(crate) fn nouvelle_taille(
         return false;
     }
     *image = etirer(image, largeur, hauteur);
-    // Une trame en vol à l'ancienne taille n'a plus de sens, et un accusé
-    // laissé en suspens gèlerait la reprise.
+    // La zone sale parle de l'ancienne taille. Aux appelants d'oublier aussi
+    // les trames en vol.
     dirty.clear();
-    *awaiting_ack = false;
     true
 }
 
@@ -131,11 +129,9 @@ mod tests_nouvelle_taille {
             right: 1,
             bottom: 1,
         }];
-        let mut attente = true;
-        assert!(!nouvelle_taille(&mut image, &mut dirty, &mut attente, 2, 2));
+        assert!(!nouvelle_taille(&mut image, &mut dirty, 2, 2));
         assert_eq!(image.data(), &avant[..], "l'image a été vidée");
         assert_eq!(dirty.len(), 1, "la zone sale a été jetée");
-        assert!(attente);
     }
 
     #[test]
@@ -147,11 +143,9 @@ mod tests_nouvelle_taille {
             right: 1,
             bottom: 1,
         }];
-        let mut attente = true;
-        assert!(nouvelle_taille(&mut image, &mut dirty, &mut attente, 4, 4));
+        assert!(nouvelle_taille(&mut image, &mut dirty, 4, 4));
         assert_eq!((image.width(), image.height()), (4, 4));
         assert!(dirty.is_empty());
-        assert!(!attente);
         // Coins : l'ancien pixel (0,0) en haut à gauche, l'ancien (1,1) en bas
         // à droite. Pas de noir.
         let px = |x: usize, y: usize| &image.data()[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
@@ -174,10 +168,9 @@ mod tests_nouvelle_taille {
             right: 1,
             bottom: 1,
         }];
-        let mut attente = true;
         for (l, h) in [(8193, 8193), (20000, 20000), (65535, 65535), (0, 5)] {
             assert!(
-                !nouvelle_taille(&mut image, &mut dirty, &mut attente, l, h),
+                !nouvelle_taille(&mut image, &mut dirty, l, h),
                 "{l}×{h} aurait dû être refusée"
             );
             assert_eq!(
@@ -188,7 +181,6 @@ mod tests_nouvelle_taille {
             assert_eq!((image.width(), image.height()), (2, 2));
         }
         assert_eq!(dirty.len(), 1, "la zone sale a été jetée");
-        assert!(attente);
     }
 
     #[test]
