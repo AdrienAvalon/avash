@@ -484,7 +484,9 @@ cœur, `journal/doc/lancements.rs` relève les lancements que le shell annonce
 d'une étape suit son lancement quand la fenêtre par événements (d'une
 Entrée à la suivante) ne tombe pas dessus, les deux fenêtres étant alors
 jugées pour les secrets. Un lancement sans `cmd`, précédé d'une ligne
-tapée, est compté et dit en tête des documents.
+tapée, est compté et dit en tête des documents. Quand le shell n'annonce que des
+fins (`D` sans `C`, bash avant 4.4), la ligne réaffichée tient lieu de début
+(`Lances::sans_debut`, `modele.rs`).
 
 ## Choix techniques notables
 

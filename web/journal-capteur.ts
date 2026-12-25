@@ -506,7 +506,10 @@ export class CapteurCommandes {
     const [genre, ...reste] = data.split(";");
     // La ligne validée attend peut-être encore sa lecture : le marqueur est lu
     // dans la même écriture que ce qui la suit, avant `onWriteParsed`.
-    if (genre !== "C" && this.attente && !this.enCommande) this.verifierAttente(true);
+    // Un shell qui n'envoie jamais `C` (bash avant 4.4, sans PS0) finit ici la
+    // commande d'avant : la ligne tapée en avance n'est réaffichée qu'après, et
+    // garde donc son délai.
+    if (genre !== "C" && this.attente && !this.enCommande) this.verifierAttente(this.oscComplet);
     // La commande écartée finit à une invite ou à une fin (après la lecture
     // de sa dernière ligne, juste au-dessus), ou à son lancement (plus bas).
     if (genre === "A" || genre === "D") this.ligneEcartee = false;

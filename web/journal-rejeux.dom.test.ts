@@ -81,7 +81,7 @@ describe("rejeu des sessions enregistrées : le capteur note ce que le fichier d
 
   it("le corpus existe pour chaque shell", () => {
     expect(FICHIERS).toEqual(expect.arrayContaining(["corpus-bash.json", "corpus-zsh.json", "corpus-fish.json", "corpus-pwsh.json", "corpus-cmd.json"]));
-    expect(FICHIERS).toEqual(expect.arrayContaining(["avance-bash.json", "avance-bash-nu.json", "avance-zsh.json", "avance-fish.json"]));
+    expect(FICHIERS).toEqual(expect.arrayContaining(["avance-bash.json", "avance-bash-nu.json", "avance-bash-fin.json", "avance-zsh.json", "avance-fish.json"]));
   });
 
   for (const nom of FICHIERS) {

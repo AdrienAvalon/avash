@@ -54,6 +54,7 @@ pub(super) fn rejeu(nom: &str) -> &'static str {
         "corpus-fish-inconnue" => include_str!("rejeux/corpus-fish-inconnue.json"),
         "avance-bash" => include_str!("rejeux/avance-bash.json"),
         "avance-bash-nu" => include_str!("rejeux/avance-bash-nu.json"),
+        "avance-bash-fin" => include_str!("rejeux/avance-bash-fin.json"),
         "avance-zsh" => include_str!("rejeux/avance-zsh.json"),
         "avance-fish" => include_str!("rejeux/avance-fish.json"),
         _ => unreachable!("rejeu inconnu : {nom}"),

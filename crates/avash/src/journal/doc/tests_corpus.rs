@@ -733,11 +733,12 @@ fn sans_marqueur_l_echo_repeint_de_la_commande_n_est_pas_sa_sortie() {
 /// que soit le shell. Le compte rendu refuse les mots de passe en clair.
 #[test]
 fn aucune_combinaison_d_options_ne_montre_un_mot_de_passe_hors_de_la_procedure_en_clair() {
-    const SESSIONS: [(&str, &[&str]); 12] = [
+    const SESSIONS: [(&str, &[&str]); 13] = [
         // Le mot de passe tapé à sudo, une commande tapée en avance derrière
         // lui.
         ("avance-bash", &[MDP_SUDO]),
         ("avance-bash-nu", &[MDP_SUDO]),
+        ("avance-bash-fin", &[MDP_SUDO]),
         ("avance-zsh", &[MDP_SUDO]),
         ("avance-fish", &[MDP_SUDO]),
         ("corpus-bash", &[MDP_SUDO]),

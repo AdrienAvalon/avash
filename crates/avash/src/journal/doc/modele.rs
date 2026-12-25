@@ -144,6 +144,10 @@
 //!   [`super::lancements`]) ne tombe pas dans cette fenêtre, la sortie
 //!   montrée est celle du lancement, à l'octet près : c'est le cas d'une
 //!   commande tapée en avance, et de celle pendant laquelle on l'a tapée.
+//!   Un shell qui dit la fin des commandes sans leur début (`D` sans `C` :
+//!   bash avant 4.4, dont celui de macOS) n'a pas de lancement : pour ces
+//!   commandes-là, la ligne qu'il réaffiche en les prenant en tient lieu
+//!   ([`Lances::sans_debut`]), et la fin qui la suit porte leur code.
 //!   L'écho brut des lignes tapées en avance, devenues
 //!   depuis des commandes, en est retiré. Les deux fenêtres sont alors
 //!   jugées pour les secrets : la seconde ne peut que marquer davantage.
@@ -185,7 +189,7 @@ use super::super::secrets_terminal::{
 };
 use super::super::{Evenement, OrigineSecret};
 use super::couleurs::{a_du_style, Style};
-use super::lancements::{attribuer, lancements, marques, Lancement, Reperes};
+use super::lancements::{attribuer, lancements, marques, Lancement, Marque, Reperes};
 use super::lecture::{ResumeSession, SessionLue};
 use std::ops::Range;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -204,6 +208,10 @@ const COLONNE_MAX: usize = 4096;
 /// ligne ferait rendre 450 fois ce qu'elle envoie. Au-delà, le curseur
 /// reste au bout de la ligne : le texte n'est pas perdu, seulement décalé.
 const COMBLEMENT_MIN: usize = COLONNE_MAX;
+
+/// Au-delà, ce qui suit la fin d'une commande n'est pas une invite et la
+/// commande suivante ([`apres_la_ligne`]).
+const LIGNE_REAFFICHEE_MAX: usize = 2048;
 /// Ce qu'on garde du contenu d'une chaîne OSC pour y reconnaître `133;X`.
 const OSC_GARDE: usize = 16;
 /// Paramètres lus au plus d'une séquence SGR : au-delà, elle est ignorée.
@@ -1277,7 +1285,7 @@ pub fn etapes(session: &SessionLue) -> SessionEtapes {
             machine: machine.clone(),
             commande: Some(c.ligne),
             cwd: c.cwd,
-            code: b.code,
+            code: lances.code(evenements, rang).or(b.code),
             sortie: std::mem::take(&mut rendu.lignes),
             couleurs: std::mem::take(&mut rendu.couleurs),
             plein_ecran: rendu.plein_ecran,
@@ -1357,9 +1365,107 @@ struct Lances {
     sans_releve: usize,
     /// Les lignes tapées précédées d'une espace (voir [`Ecartee`]).
     ecartees: Vec<Ecartee>,
+    /// `tous` vient de [`Lances::sans_debut`], pas de marqueurs `C`.
+    reconstruits: bool,
 }
 
 impl Lances {
+    /// Les lancements d'un shell qui n'écrit que la fin de ses commandes, pour
+    /// celles tapées en avance et celles pendant lesquelles on les a tapées ; la
+    /// fenêtre par événements suffit aux autres.
+    ///
+    /// Une commande d'avance commence après la ligne que le shell réaffiche en
+    /// la prenant (invite, puis la commande) juste après la fin de la précédente.
+    /// Sans cette ligne, ou si une ligne écartée a pu passer avant elle, rien
+    /// n'est attribué, ni à elle ni à la précédente si rien ne l'avait confirmée :
+    /// la sortie d'une autre ne doit pas leur revenir. Le fil reprend à la
+    /// première commande qu'une fin sépare de la précédente.
+    fn sans_debut(
+        evenements: &[Evenement],
+        marques: &[Marque],
+        reperes: &[Reperes],
+        lignes: &[Zeroizing<String>],
+        ecartees: &[usize],
+    ) -> (Vec<Lancement>, Vec<Option<usize>>) {
+        let mut tous = Vec::new();
+        let mut de = vec![None; reperes.len()];
+        // La fin de la commande précédente, parmi les marqueurs ; `None` quand
+        // on ne la connaît pas.
+        let mut finie: Option<usize> = None;
+        // Le shell l'avait réaffichée.
+        let mut confirmee = false;
+        for (k, r) in reperes.iter().enumerate() {
+            let precedente = k.checked_sub(1).map(|p| reperes[p].entree);
+            let avant = marques.partition_point(|m| m.ev < r.entree);
+            let depuis = finie.map_or(avant, |n| n + 1);
+            // La précédente a fini après l'Entrée de celle-ci.
+            let en_avance = finie.filter(|&n| n >= avant);
+            let debut = if let (Some(invite), Some(precedente)) = (en_avance, precedente) {
+                let invite = &marques[invite];
+                let doute = ecartees
+                    .iter()
+                    .any(|&e| (precedente..=invite.ev).contains(&e));
+                let trouve = (!doute && !lignes[k].is_empty())
+                    .then(|| apres_la_ligne(evenements, invite, &lignes[k]))
+                    .flatten();
+                if trouve.is_none() {
+                    finie = None;
+                    if !std::mem::take(&mut confirmee) {
+                        de[k - 1] = None;
+                    }
+                    continue;
+                }
+                trouve
+            } else {
+                let separee = precedente
+                    .is_none_or(|p| avant.checked_sub(1).is_some_and(|n| marques[n].ev > p));
+                (finie.is_some() || separee).then_some(Marque {
+                    ev: r.entree,
+                    fin: 0,
+                    genre: b'C',
+                    alterne: false,
+                })
+            };
+            let fin = debut.and_then(|d| {
+                (depuis..marques.len()).find(|&n| {
+                    marques[n].genre == b'D' && (marques[n].ev, marques[n].fin) > (d.ev, d.fin)
+                })
+            });
+            finie = fin;
+            confirmee = en_avance.is_some();
+            let (Some(debut), Some(fin)) = (debut, fin) else {
+                continue;
+            };
+            // La suivante a été tapée pendant que celle-ci tournait.
+            let coupee = reperes
+                .get(k + 1)
+                .is_some_and(|s| s.entree <= marques[fin].ev);
+            if en_avance.is_some() || coupee {
+                de[k] = Some(tous.len());
+                tous.push(Lancement {
+                    c: debut,
+                    fin: Some(marques[fin]),
+                });
+            }
+        }
+        (tous, de)
+    }
+
+    /// Le code que porte la fin du lancement reconstruit de la commande `rang`.
+    fn code(&self, evenements: &[Evenement], rang: usize) -> Option<i32> {
+        if !self.reconstruits {
+            return None;
+        }
+        let fin = self.tous.get((*self.de.get(rang)?)?)?.fin?;
+        let Some(Evenement::Out { data, .. }) = evenements.get(fin.ev) else {
+            return None;
+        };
+        let (_, code) = data.get(..fin.fin)?.rsplit_once("133;D;")?;
+        code.trim_end_matches(['\x07', '\x1b', '\\', '\u{9c}'])
+            .parse()
+            .ok()
+    }
+
     /// `cmds` : pour chaque commande, sa place, son ancre, le début de ses
     /// frappes et celui de ce qui a été tapé après sa ligne.
     fn relever(
@@ -1369,7 +1475,7 @@ impl Lances {
         cmds: &[(usize, usize, usize, usize)],
     ) -> Self {
         let ecartees = lignes_ecartees(entrees);
-        let tous = lancements(&marques(evenements));
+        let marques = marques(evenements);
         let reperes: Vec<Reperes> = cmds
             .iter()
             .map(|&(indice, _, _, apres_sa_ligne)| Reperes {
@@ -1378,19 +1484,29 @@ impl Lances {
             })
             .collect();
         let entrees_ecartees: Vec<usize> = ecartees.iter().map(|l| l.entree).collect();
-        let (de, pris) = attribuer(&tous, &reperes, &entrees_ecartees);
-        let lignes = brouillons
+        let lignes: Vec<Zeroizing<String>> = brouillons
             .iter()
             .filter_map(|b| b.cmd.as_ref())
             .map(|c| Zeroizing::new(c.ligne.trim().to_owned()))
             .collect();
-        let sans_releve = sans_releve(&tous, &pris, entrees);
+        let reconstruits = !marques.iter().any(|m| m.genre == b'C');
+        let (tous, de, sans_releve) = if reconstruits {
+            let (tous, de) =
+                Self::sans_debut(evenements, &marques, &reperes, &lignes, &entrees_ecartees);
+            (tous, de, 0)
+        } else {
+            let tous = lancements(&marques);
+            let (de, pris) = attribuer(&tous, &reperes, &entrees_ecartees);
+            let sans_releve = sans_releve(&tous, &pris, entrees);
+            (tous, de, sans_releve)
+        };
         Self {
             tous,
             de,
             lignes,
             sans_releve,
             ecartees,
+            reconstruits,
         }
     }
 
@@ -1408,7 +1524,7 @@ impl Lances {
             .copied()
             .flatten()
             .and_then(|n| self.tous.get(n))
-            .filter(|l| !fenetre_sur_le_lancement(&self.tous, fenetre, l))
+            .filter(|l| self.reconstruits || !fenetre_sur_le_lancement(&self.tous, fenetre, l))
             .map(|l| rendre_lancement(evenements, l))
     }
 
@@ -1434,7 +1550,44 @@ impl Lances {
             }
         }
         retirer_les_echos_ecartes(&self.ecartees, f, r);
+        if self.reconstruits {
+            // Parti de l'Entrée, faute de `C` : son propre écho peut le suivre.
+            r.marquee = false;
+            retirer_l_echo_de_la_commande(r, &self.lignes[rang], None);
+        }
     }
+}
+
+/// Où commence la sortie d'une commande que le shell réaffiche après la fin
+/// `depuis` : l'octet qui suit cette ligne, si elle finit bien par `ligne`.
+fn apres_la_ligne(evenements: &[Evenement], depuis: &Marque, ligne: &str) -> Option<Marque> {
+    let mut texte = Zeroizing::new(String::new());
+    for (ev, e) in evenements.iter().enumerate().skip(depuis.ev) {
+        let Evenement::Out { data, .. } = e else {
+            continue;
+        };
+        let de = if ev == depuis.ev { depuis.fin } else { 0 };
+        let avant = texte.len();
+        texte.push_str(data.get(de..)?);
+        let mut ecran = Ecran::default();
+        if let Some(pos) = ecran.avaler(&texte, true) {
+            return ecran
+                .lignes
+                .last()
+                .is_some_and(|l| l.trim_end().ends_with(ligne))
+                .then(|| Marque {
+                    ev,
+                    fin: de + pos.saturating_sub(avant),
+                    genre: b'C',
+                    alterne: depuis.alterne,
+                });
+        }
+        // Une invite et une commande tiennent dans bien moins.
+        if texte.len() > LIGNE_REAFFICHEE_MAX {
+            return None;
+        }
+    }
+    None
 }
 
 /// La fenêtre par événements rend-elle déjà ce lancement ? Son `C` est le

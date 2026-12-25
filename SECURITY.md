@@ -1264,7 +1264,11 @@ son code de retour restent justes. Windows Server 2025 transmet le tout dans
 l'ordre.
 
 **Une commande tapée en avance** (pendant que la précédente tourne) est notée,
-et elle seule. Avec les marqueurs OSC 133, une ligne validée pendant qu'une
+et elle seule. Un shell qui annonce la fin de ses commandes sans leur début (bash
+avant 4.4, dont celui de macOS, n'a pas de quoi) se lit comme un shell sans
+marqueur ; dans un document, sa commande d'avance retrouve sa sortie et son code
+par la ligne que le shell réaffiche, et une ligne écartée entre les deux arrête
+cette recherche. Avec les marqueurs OSC 133, une ligne validée pendant qu'une
 commande tourne va soit au programme (un mot de passe, une réponse), soit au
 shell, qui la lira à son retour : on ne le sait qu'après. Le relevé garde donc
 ces lignes en mémoire dans la page (les seize dernières, 4096 caractères

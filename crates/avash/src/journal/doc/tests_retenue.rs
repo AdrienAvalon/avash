@@ -11,13 +11,14 @@ use crate::journal::secrets_terminal::{DetecteurSecrets, PlageSecrete};
 use crate::journal::Evenement;
 
 /// Chaque session enregistrée et les mots de passe qui y sont tapés.
-const SESSIONS: [(&str, &[&str]); 16] = [
+const SESSIONS: [(&str, &[&str]); 17] = [
     ("bash", &["Temoin-Mdp-71"]),
     ("bash133", &["Temoin-Mdp-71"]),
     ("zsh", &["Temoin-Mdp-71"]),
     ("fish", &["Temoin-Mdp-71"]),
     ("avance-bash", &["Sudo-Temoin-42"]),
     ("avance-bash-nu", &["Sudo-Temoin-42"]),
+    ("avance-bash-fin", &["Sudo-Temoin-42"]),
     ("avance-zsh", &["Sudo-Temoin-42"]),
     ("avance-fish", &["Sudo-Temoin-42"]),
     ("corpus-bash", &["Sudo-Temoin-42"]),

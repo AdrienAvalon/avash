@@ -12,7 +12,8 @@
 //
 // Les sessions de `rejeux/avance-*.json` sont enregistrées dans un pty par
 // `scripts/enregistrer-rejeu.py <shell>-avance` (bash, zsh et fish avec les
-// marqueurs OSC 133 de la suite bout en bout, et `bash-nu` sans marqueur ;
+// marqueurs OSC 133 de la suite bout en bout, `bash-nu` sans marqueur, et
+// `bash-fin` avec la seule fin des commandes, faute de PS0 avant bash 4.4 ;
 // dans le conteneur neutre de `conformite/Containerfile.rejeux`), puis
 // rejouées dans le vrai capteur, qui y place les `cmd` et les codes.
 
@@ -72,7 +73,10 @@ fn procedure(evenements: Vec<Evenement>, profil: Profil) -> String {
 /// étapes, dans l'ordre où elles ont été lancées.
 #[test]
 fn chaque_commande_tapee_en_avance_est_une_etape() {
-    for nom in MARQUES.into_iter().chain(["avance-bash-nu"]) {
+    for nom in MARQUES
+        .into_iter()
+        .chain(["avance-bash-nu", "avance-bash-fin"])
+    {
         let s = session_rejouee(nom);
         assert_eq!(
             commandes(&s.etapes),
@@ -153,7 +157,10 @@ fn une_sortie_melee_a_la_frappe_reste_entiere() {
 /// montre.
 #[test]
 fn une_ligne_dont_l_echo_est_coupe_par_la_sortie_reste_retiree_et_comptee() {
-    for nom in MARQUES.into_iter().chain(["avance-bash-nu"]) {
+    for nom in MARQUES
+        .into_iter()
+        .chain(["avance-bash-nu", "avance-bash-fin"])
+    {
         let s = session_rejouee(nom);
         for e in &s.etapes {
             let coupee = e.commande.as_deref() == Some("echo coupee");
@@ -174,7 +181,10 @@ fn une_ligne_dont_l_echo_est_coupe_par_la_sortie_reste_retiree_et_comptee() {
 /// une commande comme les autres.
 #[test]
 fn le_mot_de_passe_tape_avant_une_ligne_d_avance_n_est_dans_aucune_etape() {
-    for nom in MARQUES.into_iter().chain(["avance-bash-nu"]) {
+    for nom in MARQUES
+        .into_iter()
+        .chain(["avance-bash-nu", "avance-bash-fin"])
+    {
         let s = session_rejouee(nom);
         assert!(!s.plages_secretes.is_empty(), "{nom}");
         for e in &s.etapes {
@@ -204,6 +214,140 @@ fn sans_marqueur_la_sortie_change_d_etape_mais_ne_se_perd_pas() {
     ] {
         assert!(toutes.contains(&attendue), "{attendue} : {toutes:?}");
     }
+}
+
+/// bash avant 4.4 (celui de macOS) dit la fin des commandes, pas leur début :
+/// la ligne que le shell réaffiche avant chaque commande d'avance borne sa
+/// sortie, et la fin qui suit porte son code.
+#[test]
+fn avec_la_seule_fin_chaque_commande_d_avance_garde_sa_sortie() {
+    let s = session_rejouee("avance-bash-fin");
+    for (commande, sortie) in [
+        ("sleep 2; echo termine", &["termine"][..]),
+        ("echo avance", &["avance"]),
+        ("sleep 2", &[]),
+        ("echo seule", &["seule"]),
+        ("echo un", &["un"]),
+        ("echo deux", &["deux"]),
+        ("sleep 3", &[]),
+        ("echo trois", &["trois"]),
+        ("echo quatre", &["quatre"]),
+        ("echo fin", &["fin"]),
+    ] {
+        let e = etape(&s.etapes, commande);
+        assert_eq!(e.sortie, sortie, "{commande}");
+        assert_eq!(e.code, Some(0), "{commande}");
+    }
+    assert_eq!(s.sans_releve, 0);
+}
+
+/// Les marqueurs n'arrivent qu'en cours de session (le shell préparé à la main) :
+/// les premières commandes gardent leur propre sortie, et l'attribution reprend
+/// dès qu'une fin sépare deux commandes.
+#[test]
+fn avec_la_seule_fin_l_attribution_reprend_apres_un_debut_sans_marqueur() {
+    let mut ev = vec![Evenement::Out {
+        t: 0,
+        data: "$ ".into(),
+    }];
+    let mut jouer = |ligne: &str, sortie: &str| {
+        ev.push(Evenement::In {
+            t: 0,
+            data: format!("{ligne}\r"),
+            paste: false,
+        });
+        ev.push(Evenement::Out {
+            t: 0,
+            data: format!("{ligne}\r\n"),
+        });
+        ev.push(Evenement::Cmd {
+            t: 0,
+            line: ligne.into(),
+            cwd: None,
+        });
+        if !sortie.is_empty() {
+            ev.push(Evenement::Out {
+                t: 0,
+                data: sortie.into(),
+            });
+        }
+    };
+    jouer("bash", "bienvenue\r\n$ ");
+    jouer("PS1=x; echo pret", "pret\r\n\x1b]133;D;0\x07> ");
+    jouer("sleep 3; echo termine", "");
+    jouer(
+        "echo avance",
+        "termine\r\n\x1b]133;D;0\x07> echo avance\r\navance\r\n\x1b]133;D;0\x07> ",
+    );
+    jouer("echo fin", "fin\r\n\x1b]133;D;0\x07> ");
+    let s = session_de(ev);
+    for (commande, sortie) in [
+        ("bash", "bienvenue"),
+        ("PS1=x; echo pret", "pret"),
+        ("sleep 3; echo termine", "termine"),
+        ("echo avance", "avance"),
+        ("echo fin", "fin"),
+    ] {
+        assert_eq!(etape(&s.etapes, commande).sortie, [sortie], "{commande}");
+    }
+}
+
+/// Une commande d'avance qui échoue garde son échec, et une ligne écartée
+/// (précédée d'une espace) ne prête sa sortie à personne.
+#[test]
+fn avec_la_seule_fin_les_codes_et_les_lignes_ecartees_restent_a_leur_place() {
+    let cmd = |line: &str| Evenement::Cmd {
+        t: 0,
+        line: line.into(),
+        cwd: None,
+    };
+    let frappe = |data: &str| Evenement::In {
+        t: 0,
+        data: data.into(),
+        paste: false,
+    };
+    let sortie = |data: &str| Evenement::Out {
+        t: 0,
+        data: data.into(),
+    };
+    let s = session_de(vec![
+        sortie("\x1b]133;D;0\x07$ "),
+        frappe("sleep 2; false\r"),
+        sortie("sleep 2; false\r\n"),
+        cmd("sleep 2; false"),
+        frappe("echo ok\r"),
+        sortie("echo ok\r\n"),
+        cmd("echo ok"),
+        sortie("\x1b]133;D;1\x07$ echo ok\r\nok\r\n\x1b]133;D;0\x07$ "),
+        Evenement::Exit { t: 0, code: 1 },
+        frappe("echo fin\r"),
+        sortie("echo fin\r\n"),
+        cmd("echo fin"),
+        sortie("fin\r\n\x1b]133;D;0\x07$ "),
+        Evenement::Exit { t: 0, code: 0 },
+    ]);
+    assert_eq!(etape(&s.etapes, "sleep 2; false").code, Some(1));
+    assert_eq!(etape(&s.etapes, "echo ok").code, Some(0));
+    assert_eq!(etape(&s.etapes, "echo ok").sortie, ["ok"]);
+    assert_eq!(etape(&s.etapes, "echo fin").sortie, ["fin"]);
+
+    let s = session_de(vec![
+        sortie("\x1b]133;D;0\x07$ "),
+        frappe("sleep 2\r"),
+        sortie("sleep 2\r\n"),
+        cmd("sleep 2"),
+        frappe(" cat discret\r"),
+        sortie(" cat discret\r\n"),
+        frappe("echo ok\r"),
+        sortie("echo ok\r\n"),
+        cmd("echo ok"),
+        sortie("\x1b]133;D;0\x07$  cat discret\r\ntu-ne-me-vois-pas\r\n\x1b]133;D;0\x07$ echo ok\r\nok\r\n\x1b]133;D;0\x07$ "),
+    ]);
+    assert!(
+        !format!("{:?}", s.etapes).contains("tu-ne-me-vois-pas"),
+        "{:?}",
+        s.etapes
+    );
 }
 
 /// Pour toute commande que le front ne sait pas relever : le shell l'a

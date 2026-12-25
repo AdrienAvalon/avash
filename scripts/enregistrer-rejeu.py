@@ -216,6 +216,9 @@ def commande_conteneur(argv, env):
 # Ce que chaque shell tape pour poser l'intégration OSC 133 (codes de retour).
 INIT = {
     "bash": ["PS0='\\e]133;C\\a'; PS1='\\[\\e]133;D;$?\\a\\]\\u:\\w$ '"],
+    # bash avant 4.4 (celui de macOS, 3.2) n'a pas PS0 : la fin de chaque
+    # commande se dit, pas son début.
+    "bash-fin": ["PS1='\\[\\e]133;D;$?\\a\\]\\u:\\w$ '"],
     "session-bash133": ["PS0='\\e]133;C\\a'; PS1='\\[\\e]133;D;$?\\a\\]> '"],
     "session-bash": [],
     "session-zsh": [],
@@ -235,6 +238,7 @@ INIT = {
 ARGV = {
     "bash": ["bash", "--norc", "-i"],
     "bash-nu": ["bash", "--norc", "-i"],
+    "bash-fin": ["bash", "--norc", "-i"],
     "zsh": ["zsh", "-f", "-i"],
     "fish": ["fish", "--no-config", "--private"],
     "tmux": ["bash", "--norc", "-i"],
