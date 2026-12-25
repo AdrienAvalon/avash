@@ -379,6 +379,21 @@ window.addEventListener(
   true, // en capture : on passe avant les raccourcis des champs
 );
 
+/** Appuyer sur un bouton d'une fenêtre qui défile lui donne le clavier sans la
+ *  faire bouger : sinon un autre bouton viendrait sous le pointeur avant qu'il ne
+ *  se relève, et le clic serait perdu. `preventScroll` ne suffit pas : WebKit
+ *  fait aussi défiler la fenêtre quand un champ de texte perd le clavier. */
+window.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || !(e.target instanceof Element)) return;
+  const bouton = e.target.closest<HTMLElement>(".modal button");
+  if (!bouton) return;
+  e.preventDefault();
+  const places: [Element, number][] = [];
+  for (let el = bouton.parentElement; el && !el.classList.contains("modal-backdrop"); el = el.parentElement) places.push([el, el.scrollTop]);
+  bouton.focus({ preventScroll: true });
+  for (const [el, haut] of places) if (el.scrollTop !== haut) el.scrollTop = haut;
+});
+
 // Le déclencheur ne peut pas être lu au moment de l'ouverture : le code qui
 // ouvre une modale y place aussitôt le focus (champ de saisie), et l'observateur
 // ci-dessous ne s'exécute qu'ensuite (microtâche). On garde donc en permanence
