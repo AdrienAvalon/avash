@@ -62,12 +62,14 @@ export async function findHostRow(alias, timeout = 8000) {
 // macOS, ou E2E_EMBARQUE=1), l'action « doubleClick » du protocole n'arrive
 // jamais au DOM : on émet l'événement `dblclick` nous-mêmes. Ailleurs, l'action
 // WebDriver garde sa valeur (elle traverse le pilote).
+import { exigerAtteignable } from "../clics.js";
 import { EMBARQUE } from "../wdio.conf.js";
 export async function doubleCliquer(el) {
   if (!EMBARQUE) {
     await el.doubleClick();
     return;
   }
+  await exigerAtteignable(el);
   await browser.execute((e) => {
     e.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, view: window, detail: 2, button: 0 }));
   }, el);

@@ -151,6 +151,15 @@ describe("Écran des hôtes", () => {
       return perdus;
     });
     expect(recouverts).toEqual([]);
+    // La suite entière refuse de cliquer ce que la souris n'atteindrait pas.
+    await browser.execute(() => {
+      const calque = document.createElement("div");
+      calque.id = "calque-d-essai";
+      calque.style.cssText = "position:fixed;inset:0;z-index:2147483647";
+      document.body.append(calque);
+    });
+    await expect($("#hotes-verifier").click()).rejects.toThrow("calque-d-essai");
+    await browser.execute(() => document.getElementById("calque-d-essai").remove());
     // Ni le clavier : Tab ne mène pas au terminal caché, où la frappe suivante
     // partirait au serveur.
     await browser.execute(() => document.querySelector("#hotes-corps tr[data-cle]").focus());

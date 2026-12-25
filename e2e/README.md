@@ -97,6 +97,13 @@ relevé, une régression ne se verrait qu'à l'œil. Seul refus admis : les
 feuilles construites (`web/styles-xterm.ts`) ; un `<style>` inséré ailleurs
 est relevé à son insertion, même retiré aussitôt.
 
+**Un clic doit pouvoir se faire à la souris.** Le pilote vise l'élément, pas ce
+qui le recouvre : un calque invisible bloquerait l'utilisateur sans faire
+échouer un scénario. `clics.js` vérifie avant chaque `click()` et
+`doubleClick()` que le milieu de l'élément reçoit le pointeur, et nomme sinon ce
+qui le couvre. Un clic émis par `browser.execute` échappe à ce contrôle : à
+réserver aux éléments que le pilote ne sait pas viser.
+
 ## Isolation
 
 `wdio.conf.js` (`onPrepare`) crée un `HOME`/`XDG_CONFIG_HOME` temporaire et y **sème**

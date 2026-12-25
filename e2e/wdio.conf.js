@@ -15,6 +15,7 @@ import { spawn, execSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, chmodSync, rmSync, copyFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { surveillerLesClics } from "./clics.js";
 // Vérifie au démarrage que le sshd de test écoute (cf. onPrepare).
 import { waitForPort, supprimerDossier } from "./specs/helpers.js";
 
@@ -544,6 +545,7 @@ export const config = {
   // moitié câblé. `#host-list` reçoit toujours au moins un enfant à la fin du
   // rendu (une ligne d'hôte ou le message d'accueil).
   before: async () => {
+    surveillerLesClics();
     await browser.waitUntil(
       async () =>
         browser.execute(() => {
