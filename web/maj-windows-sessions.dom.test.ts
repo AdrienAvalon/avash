@@ -217,4 +217,37 @@ describe("mise à jour sous Windows avec des sessions ouvertes", () => {
     expect(fermerTout).not.toHaveBeenCalled();
     expect(u.install).not.toHaveBeenCalled();
   });
+
+  const REPORT = "avash.maj.au-prochain-lancement";
+  const pause = () => new Promise((r) => setTimeout(r, 0));
+
+  it("sans report, le lancement ne vérifie rien", async () => {
+    await charger();
+    await pause();
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("un report d'une autre installation (portable, autre système) s'oublie sans rien demander", async () => {
+    for (const [canal, windows] of [["archive", true], ["greffon", false]] as const) {
+      localStorage.setItem(REPORT, "9.9.9");
+      invoke.mockResolvedValue(canal);
+      estWindows.mockReturnValue(windows);
+      await charger();
+      await vi.waitFor(() => expect(localStorage.getItem(REPORT)).toBeNull());
+    }
+    expect([check.mock.calls.length, askChoix.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it("hors ligne au lancement, le report tient ; déjà à jour, il s'oublie", async () => {
+    localStorage.setItem(REPORT, "9.9.9");
+    check.mockRejectedValueOnce(new Error("hors ligne"));
+    await charger();
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    await pause();
+    expect(localStorage.getItem(REPORT)).toBe("9.9.9");
+    check.mockResolvedValueOnce(null);
+    await charger();
+    await vi.waitFor(() => expect(localStorage.getItem(REPORT)).toBeNull());
+    expect(askChoix).not.toHaveBeenCalled();
+  });
 });

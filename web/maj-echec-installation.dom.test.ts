@@ -99,4 +99,39 @@ describe("un échec d'installation ou de redémarrage n'est pas annoncé comme u
     expect(notifyErreur).toHaveBeenCalledWith("maj-verification-impossible");
     expect(notifyErreur).not.toHaveBeenCalledWith("maj-installation-impossible");
   });
+
+  it("« Annuler » n'installe rien", async () => {
+    const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
+    check.mockResolvedValue({ version: "9.9.9", currentVersion: "1.2.3", body: "notes", downloadAndInstall });
+    askConfirm.mockResolvedValue(false);
+    await chargerEtCliquer();
+    await vi.waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(downloadAndInstall).not.toHaveBeenCalled();
+    expect(relaunch).not.toHaveBeenCalled();
+    expect(document.getElementById("app-version")!.textContent).toBe("1.2.3");
+  });
+
+  // Redémarrer couperait les sessions ouvertes.
+  it("refuser le redémarrage laisse Avash tourner, journal ouvert", async () => {
+    check.mockResolvedValue({ version: "9.9.9", currentVersion: "1.2.3", body: "notes", downloadAndInstall: vi.fn().mockResolvedValue(undefined) });
+    askConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await chargerEtCliquer();
+    await vi.waitFor(() => expect(askConfirm).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(relaunch).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("journal_arreter");
+  });
+
+  it("un second clic pendant la vérification n'en lance pas une autre", async () => {
+    let repondre: (u: null) => void = () => {};
+    check.mockReturnValue(new Promise((r) => { repondre = r; }));
+    await chargerEtCliquer();
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    document.getElementById("app-version")!.dispatchEvent(new Event("click"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(check).toHaveBeenCalledTimes(1);
+    repondre(null);
+    await vi.waitFor(() => expect(document.getElementById("app-version")!.textContent).toBe("maj-a-jour"));
+  });
 });

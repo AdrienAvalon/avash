@@ -359,3 +359,68 @@ describe("ouvrir depuis la recherche", () => {
     await vi.waitFor(() => expect(document.querySelector(".tab .label")?.textContent).toBe("essai"));
   });
 });
+
+describe("souris", () => {
+  // Le menu d'un hôte lit les réglages du journal.
+  beforeEach(() => {
+    invoke.mockImplementation((nom: string) => Promise.resolve(nom === "journal_reglages" ? { hotes_non_enregistres: [] } : []));
+  });
+  const cellule = (cle: string, sel: string) => ligne(cle).querySelector<HTMLElement>(sel)!;
+  const envoyer = (el: Element, type: string, g: MouseEventInit = {}) => {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, ...g });
+    el.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const choisies = () => [...document.querySelectorAll<HTMLElement>('#hotes-corps [aria-selected="true"]')].map((r) => r.dataset.cle);
+  const menuOuvert = (id: string) => $id(id).classList.contains("open");
+
+  it("la case ajoute à la sélection, le nom n'en garde qu'un", () => {
+    envoyer(cellule("ssh:web-2", ".col-choix"), "click");
+    envoyer(cellule("ssh:essai", ".col-choix"), "click");
+    expect(choisies()).toEqual(["ssh:essai", "ssh:web-2"]);
+    envoyer(cellule("ssh:essai", ".col-choix"), "click");
+    expect(choisies()).toEqual(["ssh:web-2"]);
+    envoyer(cellule("ssh:essai", "th"), "click");
+    expect(choisies()).not.toContain("ssh:web-2");
+    expect(document.activeElement).toBe(ligne("ssh:essai"));
+  });
+
+  it("Maj+clic prend les lignes affichées entre les deux", () => {
+    envoyer(cellule("ssh:essai", ".col-choix"), "click");
+    envoyer(cellule("ssh:web-10", ".col-choix"), "click", { shiftKey: true });
+    expect(choisies()).toEqual(["ssh:essai", "ssh:web-2", "ssh:web-10"]);
+  });
+
+  it("un double-clic ouvre l'hôte, sauf sur la case et le menu", async () => {
+    envoyer(cellule("ssh:web-2", ".col-choix"), "dblclick");
+    envoyer(cellule("ssh:web-2", ".plus"), "dblclick");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(appels("pty_open")).toEqual([]);
+    envoyer(cellule("ssh:web-2", "th"), "dblclick");
+    await vi.waitFor(() => expect(appels("pty_open").map((a) => a.alias)).toEqual(["web-2"]));
+  });
+
+  it("clic droit et « ··· » ouvrent le menu de la ligne visée", () => {
+    expect(envoyer(cellule("ssh:web-2", "th"), "contextmenu")).toBe(true);
+    expect([menuOuvert("host-context"), $id("host-context").dataset.alias]).toEqual([true, "web-2"]);
+    envoyer(cellule("ssh:essai", ".plus"), "click");
+    expect([menuOuvert("host-context"), $id("host-context").dataset.alias]).toEqual([true, "essai"]);
+    expect(choisies()).toEqual([]);
+    envoyer(cellule("rdp:r1", "th"), "contextmenu");
+    expect([menuOuvert("host-context"), menuOuvert("rdp-context")]).toEqual([false, true]);
+  });
+
+  it("glisser une ligne emporte la sélection dont elle fait partie, sinon elle seule", () => {
+    const glisser = (cle: string) => {
+      const e = new Event("dragstart", { bubbles: true }) as Event & { dataTransfer: unknown };
+      const setData = vi.fn();
+      e.dataTransfer = { setData, effectAllowed: "" };
+      cellule(cle, "th").dispatchEvent(e);
+      return setData.mock.calls;
+    };
+    envoyer(cellule("ssh:web-2", ".col-choix"), "click");
+    envoyer(cellule("ssh:essai", ".col-choix"), "click");
+    expect(glisser("ssh:essai")).toEqual([["text/avash-host", expect.stringMatching(/^\[(?=.*ssh:web-2)(?=.*ssh:essai).*\]$/)]]);
+    expect(glisser("ssh:web-10")).toEqual([["text/avash-host", '["ssh:web-10"]']]);
+  });
+});
