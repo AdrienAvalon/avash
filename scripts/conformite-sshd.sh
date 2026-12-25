@@ -60,12 +60,18 @@ demarrer() {
   sudo ip -n "$ESPACE" link set lo up
   # Le port 22, sans privilège, dans ce seul espace.
   sudo ip netns exec "$ESPACE" sysctl -qw net.ipv4.ip_unprivileged_port_start=0
+  # `interne-<nom>` ne se résout que dans les conteneurs : un hôte joint par
+  # rebond sous ce nom ne peut pas l'avoir été en direct.
+  local internes=()
+  while IFS='|' read -r nom _ _ adresse; do
+    internes+=(--add-host "interne-$nom:$adresse")
+  done < <(lignes)
   while IFS='|' read -r nom base serveur adresse; do
     sudo ip -n "$ESPACE" addr add "$adresse/32" dev lo
     # shellcheck disable=SC2086  # plusieurs options possibles, à découper
     "$MOTEUR" build -q --build-arg "BASE=$base" --build-arg "SERVEUR=$serveur" ${CONFORMITE_SSHD_BUILD:-} \
       -t "localhost/avash-sshd-$nom" -f conformite/Containerfile.sshd conformite >/dev/null
-    dedans "$MOTEUR" run -d --name "avash-sshd-$nom" --network host \
+    dedans "$MOTEUR" run -d --name "avash-sshd-$nom" --network host "${internes[@]}" \
       -e "ADRESSE=$adresse" -e "CLE_AUTORISEE=$(cat "$ETAT/cle.pub")" "localhost/avash-sshd-$nom" >/dev/null
   done < <(lignes)
   while IFS='|' read -r nom _ _ adresse; do
@@ -83,17 +89,20 @@ case "${1:-tout}" in
   up) demarrer ;;
   down) arreter ;;
   tout)
+    # La copie directe prête l'agent du poste : un agent neuf, avec la seule clé
+    # d'essai, jamais celui de qui lance le script. Oublié avant le `trap`, qui
+    # arrêterait sinon l'agent de l'appelant quand le démarrage échoue.
+    unset SSH_AGENT_PID SSH_AUTH_SOCK
     trap 'arreter; [ -z "${SSH_AGENT_PID:-}" ] || ssh-agent -k >/dev/null' EXIT
     demarrer
-    # La copie directe prête l'agent du poste : un agent neuf, avec la seule clé
-    # d'essai, jamais celui de qui lance le script.
-    unset SSH_AGENT_PID SSH_AUTH_SOCK
     eval "$(ssh-agent -s)" >/dev/null
     ssh-add -q "$ETAT/cle"
     CONFORMITE_SSHD_SERVEURS="$(lignes | cut -d'|' -f1,4 | paste -sd' ')"
     export CONFORMITE_SSHD_SERVEURS CONFORMITE_SSHD_CLE="$ETAT/cle"
     cargo test --locked -p avash-ui --lib --no-run
-    dedans "$(command -v cargo)" test --locked -p avash-ui --lib -- --ignored --nocapture --test-threads=1 conformite_sshd
+    dedans "$(command -v cargo)" test --locked -p avash-ui --lib -- --ignored --nocapture --test-threads=1 conformite_sshd | tee "$ETAT/essais.log"
+    # Un filtre qui ne désigne plus rien rend 0 lui aussi.
+    grep -q '^test result: ok\. 2 passed' "$ETAT/essais.log" || { echo "✗ deux essais attendus" >&2; exit 1; }
     ;;
   *) echo "usage : $0 [up|down]" >&2; exit 2 ;;
 esac

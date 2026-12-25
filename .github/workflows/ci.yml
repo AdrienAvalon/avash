@@ -709,15 +709,6 @@ jobs:
             e2e/.tmp/visuel
           if-no-files-found: ignore
 
-  # Conformité RDP contre des serveurs xrdp en conteneurs.
-  #
-  # Les tests unitaires vérifient nos fonctions, la suite bout en bout
-  # l'interface ; entre les deux, le dialogue avec un vrai serveur RDP
-  # (décodage d'image, disposition du clavier, ouverture de session) n'est
-  # éprouvé qu'ici.
-  #
-  # XFCE et GNOME sont éprouvés tous les deux : ils ne dessinent pas pareil, et
-  # c'est cette diversité qui fait sortir les défauts de décodage.
   # Les commandes SSH et SFTP de l'application contre les serveurs de cinq
   # distributions (OpenSSH de plusieurs âges, Dropbear), relues par le client
   # `ssh` : un serveur en mémoire ne montre que notre lecture du protocole.
@@ -750,6 +741,15 @@ jobs:
       - name: Transferts, rebonds et copies entre vrais serveurs
         run: scripts/conformite-sshd.sh
 
+  # Conformité RDP contre des serveurs xrdp en conteneurs.
+  #
+  # Les tests unitaires vérifient nos fonctions, la suite bout en bout
+  # l'interface ; entre les deux, le dialogue avec un vrai serveur RDP
+  # (décodage d'image, disposition du clavier, ouverture de session) n'est
+  # éprouvé qu'ici.
+  #
+  # XFCE et GNOME sont éprouvés tous les deux : ils ne dessinent pas pareil, et
+  # c'est cette diversité qui fait sortir les défauts de décodage.
   conformite:
     name: Conformité (xrdp en conteneur XFCE + GNOME, sshd PAM)
     runs-on: ubuntu-24.04

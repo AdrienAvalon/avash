@@ -136,8 +136,9 @@ scripts/conformite-rdp.sh up tous && CONFORMITE_RDP=1 CONFORMITE_SERVEURS=tous .
 
 `scripts/conformite-sshd.sh` démarre en conteneurs les serveurs SSH de Debian 13,
 Ubuntu 22.04, Rocky Linux 8 et Alpine, et Dropbear, puis joue contre eux les
-commandes de l'application : dossier envoyé, rapporté après une coupure franche,
-chaque machine jointe par rebond à travers chacune des autres, dossier copié de
+commandes de l'application : dossier envoyé, rapporté après une coupure en plein transfert,
+chaque machine jointe par rebond à travers chacune des autres (sous un nom que le
+poste ne sait pas résoudre), dossier copié de
 chacune vers chacune (directement depuis un OpenSSH 8.5 ou suivant, par le poste
 sinon). La commande `ssh` de la machine relit ce qui a été écrit. Un essai en
 mémoire n'y suffit pas : `sshd` n'accepte qu'une demande de redirection d'agent

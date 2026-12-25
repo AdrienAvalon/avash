@@ -43,7 +43,8 @@ fn serveurs() -> Vec<Serveur> {
 }
 
 /// Chaque serveur sous son nom, et une fois derrière chacun des autres
-/// (`cible-par-rebond`).
+/// (`cible-par-rebond`), sous un nom que seul le rebond sait résoudre : sans
+/// rebond, la connexion échouerait.
 fn configuration(serveurs: &[Serveur]) -> String {
     let mut c = format!(
         "Host *\n  User essai\n  IdentityFile {}\n",
@@ -54,8 +55,8 @@ fn configuration(serveurs: &[Serveur]) -> String {
         for r in serveurs.iter().filter(|r| r.nom != s.nom) {
             let _ = write!(
                 c,
-                "\nHost {}-par-{}\n  HostName {}\n  ProxyJump {}\n",
-                s.nom, r.nom, s.adresse, r.nom
+                "\nHost {}-par-{}\n  HostName interne-{}\n  ProxyJump {}\n",
+                s.nom, r.nom, s.nom, r.nom
             );
         }
     }
@@ -190,27 +191,28 @@ async fn conformite_sshd_transferts_et_rebonds() {
         );
 
         let retour = ici.join(format!("retour-{}", s.nom));
-        // Coupé net pendant le gros fichier, sans rien prévenir.
-        let coupe = tokio::time::timeout(
-            std::time::Duration::from_millis(25),
-            sftp.download_dir_bilan(&distant, &retour, None, |_| {}),
-        )
-        .await;
+        // Coupé net dès les premiers octets reçus, sans rien prévenir.
+        let recu = tokio::sync::Notify::new();
+        tokio::select! {
+            biased;
+            () = recu.notified() => {}
+            r = sftp.download_dir_bilan(&distant, &retour, None, |_| recu.notify_one()) => {
+                panic!("{} : fini avant la coupure : {r:?}", s.nom)
+            }
+        }
+        assert_ne!(
+            empreintes_ici(&retour),
+            attendu,
+            "{} : rien à reprendre",
+            s.nom
+        );
         let bilan = sftp
             .download_dir_bilan(&distant, &retour, None, |_| {})
             .await
             .unwrap_or_else(|e| panic!("{} : retour : {e:#}", s.nom));
         assert!(bilan.refuses.is_empty(), "{} : {bilan:?}", s.nom);
         assert_eq!(empreintes_ici(&retour), attendu, "{} : retour", s.nom);
-        println!(
-            "  ✓ {} : dossier envoyé puis rapporté{}",
-            s.nom,
-            if coupe.is_err() {
-                ", coupure comprise"
-            } else {
-                ""
-            }
-        );
+        println!("  ✓ {} : dossier envoyé, coupé, repris", s.nom);
     }
     let mut id = 100;
     for s in &serveurs {
@@ -270,7 +272,8 @@ async fn conformite_sshd_copies_entre_hotes() {
                 directe.unwrap_or_else(|e| panic!("{trajet} : {e}"));
                 directes += 1;
             } else {
-                assert!(directe.is_err(), "{trajet} : directe sans clé exigée");
+                let refus = directe.expect_err(&trajet);
+                assert!(refus.contains("OpenSSH 8.5"), "{trajet} : {refus}");
                 assert_eq!(arbitre(cible, "ls -A recu"), "", "{trajet} : refus");
                 copier(&app, i, &lot, j, false)
                     .await

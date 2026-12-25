@@ -12,7 +12,8 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/e2e"
 export ROBOT_GESTES="${1:-200}"
 export ROBOT_GRAINE="${2:-$((RANDOM * 32768 + RANDOM))}"
 nombre='^[0-9]+$'
-if ! [[ "$ROBOT_GESTES" =~ $nombre && "$ROBOT_GRAINE" =~ $nombre ]]; then
+# Zéro geste réussirait toujours.
+if ! [[ "$ROBOT_GESTES" =~ ^[1-9][0-9]*$ && "$ROBOT_GRAINE" =~ $nombre ]]; then
   echo "usage : $0 [gestes] [graine]" >&2
   exit 2
 fi
