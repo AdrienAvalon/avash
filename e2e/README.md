@@ -85,6 +85,21 @@ harnais de l'arbre courant. Les binaires de banc vivent dans
 pas : sous Windows, ils embarquent le serveur WebDriver. Seuils et garde de
 CI : `docs/qualite.md`, « Banc de performance ».
 
+## Robot
+
+`scripts/robot.sh [gestes] [graine]` lâche un utilisateur imprévisible dans
+l'application réelle : créer, modifier, renommer, ranger, supprimer, annuler,
+chercher, redimensionner, ouvrir et refermer les fenêtres. Après chaque geste,
+`ssh -G` doit lire ce que dit un modèle simple, l'écran doit montrer ces hôtes
+et ces dossiers, les lignes tenues à la main de `~/.ssh/config` n'ont pas bougé
+d'un octet, et un geste annulé a rendu le fichier. Un échec donne sa graine, les
+derniers gestes et ce que la page a reçu ; la même graine rejoue le parcours.
+`ROBOT_SEULEMENT=ranger,taille` insiste sur quelques gestes. Il ne fait pas
+partie de `npm test` : le workflow hebdomadaire le joue sur des graines neuves.
+
+Certains défauts ne paraissent que sur une machine lente : le relancer avec les
+processeurs occupés avant de conclure.
+
 ## Violations de la CSP
 
 `csp-violations.mjs`, chargé par `mochaOpts.require`, pose avant chaque
