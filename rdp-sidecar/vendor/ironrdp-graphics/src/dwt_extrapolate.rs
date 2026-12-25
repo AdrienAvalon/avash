@@ -170,117 +170,98 @@ fn decode_block(buffer: &mut [i16], temp: &mut [i16], n_l: usize, n_h: usize) {
         );
     }
 
-    // Vertical inverse: (L + H) -> reconstructed columns in buffer
-    for col in 0..dst_w {
-        idwt_col(temp, l_off + col, h_off + col, dst_w, buffer, col, dst_w, n_l, n_h);
+    // Vertical inverse: (L + H) -> reconstructed rows in buffer
+    inverse_vertical(temp, buffer, n_l, n_h);
+}
+
+/// Passe verticale inverse.
+///
+/// Portage Avash : elle avance par lignes entières, ce que le compilateur
+/// vectorise. L'original reconstruisait colonne par colonne, à raison d'un saut
+/// de ligne et d'un contrôle de bornes par coefficient. `reference` (tests)
+/// garde l'original, à l'octet près.
+fn inverse_vertical(temp: &[i16], buffer: &mut [i16], n_l: usize, n_h: usize) {
+    let largeur = n_l + n_h;
+    let (basses, hautes) = temp[..largeur * largeur].split_at(n_l * largeur);
+    let basse = |i: usize| &basses[i * largeur..(i + 1) * largeur];
+    let haute = |i: usize| &hautes[i * largeur..(i + 1) * largeur];
+
+    for ((d, &l), &h) in buffer.iter_mut().zip(basse(0)).zip(haute(0)) {
+        *d = t(i32::from(l) - i32::from(h));
+    }
+    for n in 1..=n_h {
+        // La ligne paire d'avant, l'impaire qu'on en déduit, la nouvelle paire.
+        let (avant, reste) = buffer[(2 * n - 2) * largeur..].split_at_mut(largeur);
+        let (impaire, reste) = reste.split_at_mut(largeur);
+        let paire = &mut reste[..largeur];
+        let h0 = haute(n - 1);
+
+        if n < n_h {
+            for (((d, &l), &h0), &h1) in paire.iter_mut().zip(basse(n)).zip(h0).zip(haute(n)) {
+                *d = t(i32::from(l) - (i32::from(h0) + i32::from(h1)) / 2);
+            }
+        } else if n_l > n_h + 1 {
+            for ((d, &l), &h0) in paire.iter_mut().zip(basse(n)).zip(h0) {
+                *d = t(i32::from(l) - i32::from(h0) / 2);
+            }
+        } else {
+            for ((d, &l), &h0) in paire.iter_mut().zip(basse(n)).zip(h0) {
+                *d = t(i32::from(l) - i32::from(h0));
+            }
+        }
+        for (((d, &h0), &avant), &apres) in impaire.iter_mut().zip(h0).zip(&*avant).zip(&*paire) {
+            *d = t((i32::from(avant) + i32::from(apres)) / 2 + 2 * i32::from(h0));
+        }
+    }
+    if n_l > n_h + 1 {
+        let (avant, derniere) = buffer[2 * n_h * largeur..].split_at_mut(largeur);
+        for ((d, &avant), &l) in derniere.iter_mut().zip(&*avant).zip(basse(n_h + 1)) {
+            *d = t((i32::from(avant) + i32::from(l)) / 2);
+        }
     }
 }
 
 /// 1D inverse DWT on a contiguous row.
 ///
 /// Reconstructs `n_l + n_h` output samples from `n_l` low-pass and `n_h`
-/// high-pass coefficients.
-fn idwt_row(low: &[i16], high: &[i16], dst: &mut [i16]) {
-    let n_l = low.len();
-    let n_h = high.len();
-
-    let mut h0 = i32::from(high[0]);
-    let mut x0 = t(i32::from(low[0]) - h0);
-    let mut x2 = x0;
-
-    let mut di = 0;
-
-    for j in 0..n_h - 1 {
-        let h1 = i32::from(high[j + 1]);
-        let l_val = i32::from(low[j + 1]);
-        x2 = t(l_val - (h0 + h1) / 2);
-        let x1 = t((i32::from(x0) + i32::from(x2)) / 2 + 2 * h0);
-        dst[di] = x0;
-        dst[di + 1] = x1;
-        di += 2;
-        x0 = x2;
-        h0 = h1;
-    }
-
-    if n_l <= n_h + 1 {
-        if n_l <= n_h {
-            dst[di] = x2;
-            dst[di + 1] = t(i32::from(x2) + 2 * h0);
-        } else {
-            let x_new = t(i32::from(low[n_h]) - h0);
-            dst[di] = x2;
-            dst[di + 1] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
-            dst[di + 2] = x_new;
-        }
-    } else {
-        let x_new = t(i32::from(low[n_h]) - h0 / 2);
-        dst[di] = x2;
-        dst[di + 1] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
-        dst[di + 2] = x_new;
-        dst[di + 3] = t((i32::from(x_new) + i32::from(low[n_h + 1])) / 2);
-    }
-}
-
-/// 1D inverse DWT on a strided column.
+/// high-pass coefficients, `n_l` being `n_h + 1` or `n_h + 2`.
 ///
-/// Reads from `src` with stride, writes to `dst` with stride.
-#[allow(clippy::too_many_arguments)]
-fn idwt_col(
-    src: &[i16],
-    l_start: usize,
-    h_start: usize,
-    src_stride: usize,
-    dst: &mut [i16],
-    d_start: usize,
-    dst_stride: usize,
-    n_l: usize,
-    n_h: usize,
-) {
-    let l = |i: usize| i32::from(src[l_start + i * src_stride]);
-    let h = |i: usize| i32::from(src[h_start + i * src_stride]);
+/// Portage Avash : les échantillons pairs d'abord, puis les impairs, qui en
+/// dépendent, puis leur entrelacement, au lieu d'un parcours où chaque
+/// échantillon attend le précédent.
+fn idwt_row(low: &[i16], high: &[i16], dst: &mut [i16]) {
+    let n_h = high.len();
+    let extrapolee = low.len() > n_h + 1;
+    let mut pairs = [0i16; PAIRS_MAX];
+    let mut impairs = [0i16; PAIRS_MAX];
+    let pairs = &mut pairs[..=n_h];
 
-    let mut h0 = h(0);
-    let mut x0 = t(l(0) - h0);
-    let mut x2 = x0;
+    pairs[0] = t(i32::from(low[0]) - i32::from(high[0]));
+    for ((d, &l), h) in pairs[1..n_h].iter_mut().zip(&low[1..n_h]).zip(high.windows(2)) {
+        *d = t(i32::from(l) - (i32::from(h[0]) + i32::from(h[1])) / 2);
+    }
+    let dernier = i32::from(high[n_h - 1]);
+    pairs[n_h] = t(i32::from(low[n_h]) - if extrapolee { dernier / 2 } else { dernier });
 
-    let mut d = d_start;
-
-    for j in 0..n_h - 1 {
-        let h1 = h(j + 1);
-        x2 = t(l(j + 1) - (h0 + h1) / 2);
-        let x1 = t((i32::from(x0) + i32::from(x2)) / 2 + 2 * h0);
-        dst[d] = x0;
-        d += dst_stride;
-        dst[d] = x1;
-        d += dst_stride;
-        x0 = x2;
-        h0 = h1;
+    for ((d, &h), voisins) in impairs[..n_h].iter_mut().zip(high).zip(pairs.windows(2)) {
+        *d = t((i32::from(voisins[0]) + i32::from(voisins[1])) / 2 + 2 * i32::from(h));
+    }
+    if extrapolee {
+        impairs[n_h] = t((i32::from(pairs[n_h]) + i32::from(low[n_h + 1])) / 2);
     }
 
-    if n_l <= n_h + 1 {
-        if n_l <= n_h {
-            dst[d] = x2;
-            d += dst_stride;
-            dst[d] = t(i32::from(x2) + 2 * h0);
-        } else {
-            let x_new = t(l(n_h) - h0);
-            dst[d] = x2;
-            d += dst_stride;
-            dst[d] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
-            d += dst_stride;
-            dst[d] = x_new;
-        }
-    } else {
-        let x_new = t(l(n_h) - h0 / 2);
-        dst[d] = x2;
-        d += dst_stride;
-        dst[d] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
-        d += dst_stride;
-        dst[d] = x_new;
-        d += dst_stride;
-        dst[d] = t((i32::from(x_new) + l(n_h + 1)) / 2);
+    let (couples, reste) = dst.as_chunks_mut::<2>();
+    for ((couple, &pair), &impair) in couples.iter_mut().zip(&*pairs).zip(&impairs) {
+        *couple = [pair, impair];
+    }
+    // Largeur impaire : le dernier échantillon pair est seul.
+    if let [seul] = reste {
+        *seul = pairs[n_h];
     }
 }
+
+/// Échantillons pairs, ou impairs, de la plus longue ligne (64).
+const PAIRS_MAX: usize = 32;
 
 // ---------------------------------------------------------------------------
 // Forward (encode) implementation
@@ -586,5 +567,217 @@ mod tests {
         let mut dst = [0i16; 3];
         idwt_row(&low, &high, &mut dst);
         assert_eq!(dst.len(), 3);
+    }
+}
+
+/// L'inverse d'origine, colonne par colonne : la référence des tests.
+#[cfg(test)]
+mod reference {
+    use super::t;
+
+    pub(super) fn decode(buffer: &mut [i16], temp: &mut [i16]) {
+        assert!(buffer.len() >= 4096, "buffer must hold 4096 coefficients");
+        assert!(temp.len() >= 4096, "temp must hold 4096 elements");
+
+        // Inner-to-outer: level 3 first (smallest subbands), then 2, then 1
+        decode_block(&mut buffer[3807..], temp, 9, 8);
+        decode_block(&mut buffer[3007..], temp, 17, 16);
+        decode_block(buffer, temp, 33, 31);
+    }
+
+    /// Inverse DWT for one decomposition level.
+    ///
+    /// `n_l` and `n_h` are the low-pass and high-pass band counts.
+    /// Buffer contains `[HL, LH, HH, LL]` contiguously.
+    #[allow(clippy::similar_names, reason = "hl/lh/hh/ll are standard DWT subband names")]
+    fn decode_block(buffer: &mut [i16], temp: &mut [i16], n_l: usize, n_h: usize) {
+        let dst_w = n_l + n_h;
+
+        // Subband offsets within this block's buffer region
+        let hl_off = 0;
+        let lh_off = n_h * n_l;
+        let hh_off = lh_off + n_l * n_h;
+        let ll_off = hh_off + n_h * n_h;
+
+        // Temp: L half (n_l rows x dst_w cols) then H half (n_h rows x dst_w cols)
+        let l_off = 0;
+        let h_off = n_l * dst_w;
+
+        // Horizontal inverse: (LL + HL) -> L rows
+        for row in 0..n_l {
+            let ll_start = ll_off + row * n_l;
+            let hl_start = hl_off + row * n_h;
+            let l_start = l_off + row * dst_w;
+            idwt_row(
+                &buffer[ll_start..ll_start + n_l],
+                &buffer[hl_start..hl_start + n_h],
+                &mut temp[l_start..l_start + dst_w],
+            );
+        }
+
+        // Horizontal inverse: (LH + HH) -> H rows
+        for row in 0..n_h {
+            let lh_start = lh_off + row * n_l;
+            let hh_start = hh_off + row * n_h;
+            let h_start = h_off + row * dst_w;
+            idwt_row(
+                &buffer[lh_start..lh_start + n_l],
+                &buffer[hh_start..hh_start + n_h],
+                &mut temp[h_start..h_start + dst_w],
+            );
+        }
+
+        // Vertical inverse: (L + H) -> reconstructed columns in buffer
+        for col in 0..dst_w {
+            idwt_col(temp, l_off + col, h_off + col, dst_w, buffer, col, dst_w, n_l, n_h);
+        }
+    }
+
+    /// 1D inverse DWT on a contiguous row.
+    ///
+    /// Reconstructs `n_l + n_h` output samples from `n_l` low-pass and `n_h`
+    /// high-pass coefficients.
+    fn idwt_row(low: &[i16], high: &[i16], dst: &mut [i16]) {
+        let n_l = low.len();
+        let n_h = high.len();
+
+        let mut h0 = i32::from(high[0]);
+        let mut x0 = t(i32::from(low[0]) - h0);
+        let mut x2 = x0;
+
+        let mut di = 0;
+
+        for j in 0..n_h - 1 {
+            let h1 = i32::from(high[j + 1]);
+            let l_val = i32::from(low[j + 1]);
+            x2 = t(l_val - (h0 + h1) / 2);
+            let x1 = t((i32::from(x0) + i32::from(x2)) / 2 + 2 * h0);
+            dst[di] = x0;
+            dst[di + 1] = x1;
+            di += 2;
+            x0 = x2;
+            h0 = h1;
+        }
+
+        if n_l <= n_h + 1 {
+            if n_l <= n_h {
+                dst[di] = x2;
+                dst[di + 1] = t(i32::from(x2) + 2 * h0);
+            } else {
+                let x_new = t(i32::from(low[n_h]) - h0);
+                dst[di] = x2;
+                dst[di + 1] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
+                dst[di + 2] = x_new;
+            }
+        } else {
+            let x_new = t(i32::from(low[n_h]) - h0 / 2);
+            dst[di] = x2;
+            dst[di + 1] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
+            dst[di + 2] = x_new;
+            dst[di + 3] = t((i32::from(x_new) + i32::from(low[n_h + 1])) / 2);
+        }
+    }
+
+    /// 1D inverse DWT on a strided column.
+    ///
+    /// Reads from `src` with stride, writes to `dst` with stride.
+    #[allow(clippy::too_many_arguments)]
+    fn idwt_col(
+        src: &[i16],
+        l_start: usize,
+        h_start: usize,
+        src_stride: usize,
+        dst: &mut [i16],
+        d_start: usize,
+        dst_stride: usize,
+        n_l: usize,
+        n_h: usize,
+    ) {
+        let l = |i: usize| i32::from(src[l_start + i * src_stride]);
+        let h = |i: usize| i32::from(src[h_start + i * src_stride]);
+
+        let mut h0 = h(0);
+        let mut x0 = t(l(0) - h0);
+        let mut x2 = x0;
+
+        let mut d = d_start;
+
+        for j in 0..n_h - 1 {
+            let h1 = h(j + 1);
+            x2 = t(l(j + 1) - (h0 + h1) / 2);
+            let x1 = t((i32::from(x0) + i32::from(x2)) / 2 + 2 * h0);
+            dst[d] = x0;
+            d += dst_stride;
+            dst[d] = x1;
+            d += dst_stride;
+            x0 = x2;
+            h0 = h1;
+        }
+
+        if n_l <= n_h + 1 {
+            if n_l <= n_h {
+                dst[d] = x2;
+                d += dst_stride;
+                dst[d] = t(i32::from(x2) + 2 * h0);
+            } else {
+                let x_new = t(l(n_h) - h0);
+                dst[d] = x2;
+                d += dst_stride;
+                dst[d] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
+                d += dst_stride;
+                dst[d] = x_new;
+            }
+        } else {
+            let x_new = t(l(n_h) - h0 / 2);
+            dst[d] = x2;
+            d += dst_stride;
+            dst[d] = t((i32::from(x_new) + i32::from(x2)) / 2 + 2 * h0);
+            d += dst_stride;
+            dst[d] = x_new;
+            d += dst_stride;
+            dst[d] = t((i32::from(x_new) + l(n_h + 1)) / 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_par_lignes {
+    use super::{decode, reference};
+
+    /// La passe par lignes rend les octets exacts de l'original, sur des
+    /// coefficients ordinaires comme sur toute l'étendue d'un i16, que seul un
+    /// flux hostile atteint.
+    #[test]
+    fn la_passe_par_lignes_rend_l_original() {
+        let mut graine = 0x8888_6666_4444_2222_u64;
+        for tour in 0..600 {
+            let mut attendu: Vec<i16> = (0..4096)
+                .map(|_| {
+                    graine ^= graine >> 12;
+                    graine ^= graine << 25;
+                    graine ^= graine >> 27;
+                    let o = graine.wrapping_mul(0x2545_F491_4F6C_DD1D).to_le_bytes();
+                    let v = i16::from_le_bytes([o[6], o[7]]);
+                    match tour % 4 {
+                        0 => v >> 6,
+                        1 => v,
+                        2 => [i16::MIN, i16::MAX, 0, -1][usize::from(o[5] % 4)],
+                        _ => {
+                            if o[5] < 230 {
+                                0
+                            } else {
+                                v >> 4
+                            }
+                        }
+                    }
+                })
+                .collect();
+            let mut obtenu = attendu.clone();
+            // Un tampon temporaire déjà sali ne doit rien changer.
+            let (mut t1, mut t2) = (vec![7i16; 4096], vec![-9i16; 4096]);
+            reference::decode(&mut attendu, &mut t1);
+            decode(&mut obtenu, &mut t2);
+            assert_eq!(obtenu, attendu, "tour {tour}");
+        }
     }
 }

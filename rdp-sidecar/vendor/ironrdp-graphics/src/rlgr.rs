@@ -213,14 +213,17 @@ impl<'a> Lecteur<'a> {
     /// Les 64 bits qui suivent `pos`, alignés à gauche, et combien d'entre eux
     /// sont vrais (au-delà de la fin de la tuile, des zéros de remplissage).
     fn regarder(&self) -> (u64, usize) {
-        let octet = self.pos / 8;
         let decalage = self.pos % 8;
+        let dispo = &self.octets[self.pos / 8..];
+        // Huit octets d'un coup partout sauf en fin de tuile : une copie de
+        // longueur variable, à chaque lecture de quelques bits, serait un
+        // appel de fonction par coefficient.
+        if let Some(&huit) = dispo.first_chunk::<8>() {
+            return (u64::from_be_bytes(huit) << decalage, 64 - decalage);
+        }
         let mut tampon = [0u8; 8];
-        let dispo = &self.octets[octet..];
-        let n = min(8, dispo.len());
-        tampon[..n].copy_from_slice(&dispo[..n]);
-        let mot = u64::from_be_bytes(tampon) << decalage;
-        (mot, min(64 - decalage, self.restants()))
+        tampon[..dispo.len()].copy_from_slice(dispo);
+        (u64::from_be_bytes(tampon) << decalage, self.restants())
     }
 
     /// Consomme la série de bits égaux à `valeur` qui commence ici, jusqu'au

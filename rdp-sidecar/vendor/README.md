@@ -368,6 +368,37 @@ tuiles avec lui ; l'aller-retour d'une tuile est vérifié.
 Fichiers : `src/rlgr.rs`, `src/rlgr_reference.rs` (nouveau), `src/lib.rs` (le
 module de référence), `Cargo.toml` (la fonctionnalité).
 
+Hors des sept derniers octets de la tuile, le lecteur prend ses 64 bits d'un
+bloc, sans la copie de longueur variable que demande la fin du flux.
+
+## `ironrdp-graphics` : les ondelettes et les couleurs, une valeur à la fois
+
+Trois étapes du décodage RemoteFX traitaient un coefficient ou un pixel après
+l'autre, sous une forme que le compilateur ne sait pas vectoriser :
+
+- `src/dwt.rs` (`decode`) reconstruisait la tuile colonne par colonne, avec un
+  saut de ligne et un contrôle de bornes par coefficient ;
+- `src/dwt_extrapolate.rs` (`decode`), la variante du RemoteFX progressif,
+  faisait de même ;
+- `src/color_conversion.rs` (`ycbcr_to_rgba`) passait par le crate `yuv`, qui
+  vectorise l'encodage RemoteFX mais pas son décodage.
+
+Les trois avancent par lignes ou par blocs entiers, en Rust sûr et sans
+dépendance de plus. Temps par tuile de 64×64 (`benches/tuile.rs`) :
+
+| Étape | Avant | Après |
+|---|---:|---:|
+| entropie (RLGR3) | 51 µs | 41 µs |
+| ondelettes | 39 µs | 8 µs |
+| ondelettes extrapolées | 30 µs | 16 µs |
+| couleurs | 16 µs | 7 µs |
+
+Les octets rendus sont exactement les mêmes, flux hostile compris : les deux
+transformées d'origine restent dans un module `reference` compilé pour les
+tests, qui comparent les sorties sur toute l'étendue d'un `i16`, et la conversion
+est comparée à `yuv`. Une composante plus courte que la sortie est toujours une
+erreur.
+
 ## `ironrdp-session` : les tuiles RemoteFX décodées sur un seul cœur
 
 Dans `src/rfx.rs`, les tuiles d'une image RemoteFX se décodent en parallèle,
