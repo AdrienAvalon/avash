@@ -81,6 +81,7 @@ export function notify(message: string, nature: NatureAvis = "info", options: Op
   let parti = false;
   const retirer = () => {
     window.clearTimeout(minuteur);
+    visibilite?.disconnect();
     el.remove();
     if (!parti) {
       parti = true;
@@ -104,15 +105,24 @@ export function notify(message: string, nature: NatureAvis = "info", options: Op
   let minuteur = 0;
   let survole = false;
   let focalise = false;
+  let rogne = false;
   const armer = () => {
     window.clearTimeout(minuteur);
-    if (!survole && !focalise) minuteur = window.setTimeout(retirer, duree);
+    if (!survole && !focalise && !rogne) minuteur = window.setTimeout(retirer, duree);
   };
+  // Sous une fenêtre ouverte, les plus anciens sortent par le haut (index.html) :
+  // leur délai ne court qu'une fois visibles, sinon ils partiraient sans avoir
+  // été lus.
+  const visibilite = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((vues) => {
+    const cache = (vues.at(-1)?.intersectionRatio ?? 1) < 0.5;
+    if (cache !== rogne) { rogne = cache; armer(); }
+  }, { root: zone, threshold: 0.5 });
   el.addEventListener("mouseenter", () => { survole = true; armer(); });
   el.addEventListener("mouseleave", () => { survole = false; armer(); });
   el.addEventListener("focusin", () => { focalise = true; armer(); });
   el.addEventListener("focusout", () => { focalise = false; armer(); });
   zone.appendChild(el);
+  visibilite?.observe(el);
   retraits.set(el, retirer);
   while (zone.children.length > AVIS_MAX) retraits.get(zone.children[0])?.();
   armer();

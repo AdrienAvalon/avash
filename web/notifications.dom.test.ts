@@ -64,6 +64,47 @@ describe("avis qu'on a le temps de lire", () => {
   });
 });
 
+describe("avis rogné sous une fenêtre ouverte", () => {
+  type Vue = { intersectionRatio: number };
+  const observateurs: { voir: (r: number) => void; cible: Element | null; racine: unknown; arrete: boolean }[] = [];
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="toasts"></div>';
+    observateurs.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("IntersectionObserver", class {
+      private readonly o: (typeof observateurs)[number];
+      constructor(suite: (v: Vue[]) => void, options: { root: unknown }) {
+        this.o = { voir: (r) => suite([{ intersectionRatio: r }]), cible: null, racine: options.root, arrete: false };
+        observateurs.push(this.o);
+      }
+      observe(e: Element) { this.o.cible = e; }
+      disconnect() { this.o.arrete = true; }
+    });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it("un_avis_invisible_attend_d_etre_vu_pour_partir", () => {
+    notifyErreur("tunnel refusé");
+    const avis = document.querySelector(".toast")!;
+    const [o] = observateurs;
+    expect(o?.cible).toBe(avis);
+    expect(o?.racine).toBe(document.getElementById("toasts"));
+    vi.advanceTimersByTime(5_000);
+    o?.voir(0.1);
+    vi.advanceTimersByTime(60_000);
+    expect(avis.isConnected).toBe(true);
+    // Visible, il a tout son temps, et une mesure de plus ne le rallonge pas.
+    o?.voir(1);
+    vi.advanceTimersByTime(5_000);
+    o?.voir(0.9);
+    vi.advanceTimersByTime(3_999);
+    expect(avis.isConnected).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(avis.isConnected).toBe(false);
+    expect(o?.arrete).toBe(true);
+  });
+});
+
 describe("un bandeau chassé par les suivants", () => {
   it("joue ce qu'il devait faire en partant", () => {
     const parti = vi.fn();

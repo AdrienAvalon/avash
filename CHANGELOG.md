@@ -17,7 +17,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 - Un message en bas à droite ne recouvre plus les boutons d'une fenêtre ouverte :
   la fenêtre se décale au-dessus de lui, et garde une hauteur utile quand on
-  réduit l'application.
+  réduit l'application. Un message caché faute de place attend d'être visible
+  avant de disparaître.
 - Document tiré d'une session : avec un bash ancien (celui de macOS), une
   commande tapée pendant que la précédente tournait perdait sa sortie, et son code
   de retour allait à une autre.
