@@ -544,6 +544,8 @@ jobs:
           workspaces: |
             .
             rdp-sidecar
+            test-rdp-server
+            test-vnc-server
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -582,7 +584,8 @@ jobs:
           cargo test --locked -p avash-ui --lib --bin avash-ui
       # Scénarios bout en bout sur WKWebView : macOS n'a aucun pilote WebDriver,
       # l'application embarque le sien (`--features webdriver`, comme sous
-      # Windows) et le harnais la lance lui-même. Sans serveur local ici.
+      # Windows) et le harnais la lance lui-même. Le sshd est celui du système,
+      # lancé sans privilège sur le port 2223, comme sous Linux.
       - name: Construire l'app (serveur WebDriver embarqué)
         run: cargo build --locked --release -p avash-ui --features webdriver
       # Contrôle inverse de la garde de release.yml : ce binaire construit
@@ -595,11 +598,16 @@ jobs:
       - name: "E2E : dépendances"
         working-directory: e2e
         run: npm ci --ignore-scripts
-      - name: "E2E : scénarios sans serveur local"
+      - name: Serveurs RDP et VNC de test
+        run: |
+          cargo build --locked --release --manifest-path test-rdp-server/Cargo.toml
+          cargo build --locked --release --manifest-path test-vnc-server/Cargo.toml
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" \
+            -keyout test-rdp-server/key.pem -out test-rdp-server/cert.pem
+      - name: "E2E : suite complète (sshd et serveurs de test locaux)"
         working-directory: e2e
         run: npm test
         env:
-          E2E_NO_RDP: "1"
           E2E_EMBARQUE: "1"
 
   e2e:

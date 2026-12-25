@@ -233,20 +233,18 @@ plusieurs scénarios lisent des sessions enregistrées.
 Serveurs locaux : chaque spec RDP démarre son propre serveur de test (aucun couplage) ;
 un **sshd non-root** (port 2223, clé) est monté dans `onPrepare` pour `ssh.spec`.
 
-Sans serveur local (`E2E_NO_RDP=1` : le job macOS de la chaîne, ou une machine sans
-sshd ni serveurs de test), la configuration **exclut** les fichiers qui exigent
+Sans serveur local (`E2E_NO_RDP=1` : une machine sans sshd ni serveurs de test), la configuration **exclut** les fichiers qui exigent
 un serveur local (`ssh`, `ssh-mot-de-passe`, `ssh-cle-changee`, `sftp`, `rdp`, `rdp-reconnect`, `rdp-clipboard`, `rdp-fichiers`, `rdp-audio`, `rdp-lecteur`, `vnc`, `vnc-tls`, `vnc-fin`,
 `onglets-mixtes`, `enregistrer-et-connecter`, `enregistrement`, `journal-commandes`,
 `journal-doc`, `sante`, `restauration`, `vue-partagee`, `serie`, `collage`, `parametres`).
-Les jobs Linux (`ci.yml`) et Windows, eux, jouent la suite
-complète avec ses serveurs.
+Les jobs Linux, Windows et macOS (`ci.yml`) jouent la suite complète
+avec ses serveurs.
 C'est une exclusion et non une énumération de ce qui tourne : une nouvelle
 spec sans serveur tourne en intégration continue d'office.
 
 L'attendu d'`isolation.spec.js` est **dérivé du semage** (`HOTES_SEMES`, exporté
-par `wdio.conf.js`) : le réénoncer le rendrait faux sous macOS, dont le job
-pose `E2E_NO_RDP` et ne sème pas l'hôte réellement joignable (Linux et Windows
-le sèment).
+par `wdio.conf.js`) : le réénoncer le rendrait faux avec `E2E_NO_RDP`, qui ne
+sème pas l'hôte réellement joignable.
 
 ## Sous Windows : le serveur WebDriver embarqué
 
@@ -277,8 +275,7 @@ sortie (limite de son pseudo-terminal, décrite dans `SECURITY.md`).
 `E2E_EMBARQUE=1` force ce chemin sur toute plateforme (Linux compris, sur un
 binaire compilé avec la fonctionnalité) : c'est ainsi que le harnais se
 vérifie avant de pousser. C'est aussi le chemin de macOS (WKWebView), qui n'a aucun pilote :
-le job macOS de la chaîne y joue les scénarios sans serveur local
-(`E2E_NO_RDP=1`).
+le job macOS de la chaîne y joue la suite avec ses serveurs locaux.
 
 Une limite connue : le serveur embarqué synthétise les touches en JavaScript
 (Origine et Fin non traduites, flèches gérées seulement sur des boutons radio,

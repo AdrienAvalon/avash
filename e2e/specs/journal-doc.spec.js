@@ -765,15 +765,17 @@ describe("Générer un document : matrice des shells", function () {
       // Chaque cas : les lignes tapées, la commande attendue dans le
       // document, son code, sa sortie (null : on ne la compare pas).
       const cas = [
-        { lignes: ["seq 5 | wc -l"], sortie: ["5"] },
+        { lignes: ["seq 5 | tail -n 1"], sortie: ["5"] },
         // Le message dépend de la langue du serveur : on y cherche le chemin.
-        { lignes: ["ls /absent-avash 2>&1"], code: 2, contient: "/absent-avash" },
+        // Le `ls` de macOS (BSD) rend 1 où celui de GNU rend 2.
+        { lignes: ["ls /absent-avash 2>&1"], code: process.platform === "darwin" ? 1 : 2, contient: "/absent-avash" },
         { lignes: ["printf 'alpha\\n' | grep zeta"], code: 1, sortie: [] },
         { lignes: ["false || echo repris-ok"], sortie: ["repris-ok"] },
         { lignes: ["echo debut \\", "suite"], sortie: ["debut suite"] },
         ...(fish ? [] : [{ lignes: ["cat <<FIN", "ligne du document", "FIN"], sortie: ["ligne du document"] }]),
-        // Pas de `top` dans le bash de Git pour Windows.
-        ...(process.platform === "win32" ? [] : [{ lignes: ["top -n 1"], plein: true }]),
+        // Pas de `top` dans le bash de Git pour Windows ; celui de macOS ne
+        // s'arrête pas de lui-même : `vi +q` y prend l'écran et le rend.
+        ...(process.platform === "win32" ? [] : [{ lignes: [process.platform === "darwin" ? "vi +q" : "top -n 1"], plein: true }]),
         // ConPTY réécrit les séquences SGR à sa façon (Windows) : la couleur
         // y est vérifiée sans sa valeur exacte.
         { lignes: ["printf '\\e[1;31mrouge\\e[0m\\n'"], couleur: process.platform === "win32" ? '<span style="color:#' : '<span style="color:#cd0000;font-weight:bold">rouge</span>' },
@@ -795,16 +797,18 @@ describe("Générer un document : matrice des shells", function () {
       // lui-même) ne dit pas les codes de retour, limite écrite dans
       // SECURITY.md : on ne les exige que si le shell les a émis.
       const avecCodes = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;D;"), debutSortie);
+      // bash avant 4.4 (macOS) dit la fin de ses commandes, pas leur début.
+      const avecDebuts = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).includes("\x1b]133;C"), debutSortie);
       // Ce que le terminal a reçu, pour qu'un échec dise l'ordre des écritures.
       const sortieBrute = await browser.execute((d) => (window.__sortiePty ?? "").slice(d).slice(-20000), debutSortie);
       const { procedure } = await genererDocuments(["procedure"]);
       const dire = (quoi) => `${shell} : ${quoi}\n${procedure}\nsortie brute : ${JSON.stringify(sortieBrute)}`;
       let depuis = 0;
       for (const c of [...cas, { lignes: ["sleep 30"], code: 130 }, { lignes: ["echo fin"], sortie: ["fin"] }]) {
-        // Sans OSC 133, une commande sur plusieurs lignes est notée ligne par
-        // ligne (limite écrite dans SECURITY.md) : seules les commandes d'une
-        // ligne s'y comparent.
-        if (!avecCodes && c.lignes.length > 1) continue;
+        // Sans le début (OSC 133 C), une commande sur plusieurs lignes est notée
+        // ligne par ligne (limite écrite dans SECURITY.md) : seules les
+        // commandes d'une ligne s'y comparent.
+        if (!avecDebuts && c.lignes.length > 1) continue;
         const ligne = c.lignes.join("\n");
         const i = procedure.indexOf("```sh\n" + ligne + "\n```", depuis);
         if (i < 0) throw new Error(dire(`« ${ligne} » absente ou déplacée`));

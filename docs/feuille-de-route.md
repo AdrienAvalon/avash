@@ -33,7 +33,7 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 2460 Rust (1275 cœur, 181 intégration, 456 interface, 513 processus RDP, 35 serveurs de test) · 701 dans les copies vendorisées d'IronRDP et vnc-rs · 1418 front · 135 scénarios bout en bout dans 51 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, ceux qui ne demandent pas de serveur |
+| Tests | 2460 Rust (1275 cœur, 181 intégration, 456 interface, 513 processus RDP, 35 serveurs de test) · 701 dans les copies vendorisées d'IronRDP et vnc-rs · 1418 front · 135 scénarios bout en bout dans 51 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, serveurs locaux compris aussi, avec les mêmes sauts et sans fish |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
@@ -193,10 +193,9 @@ joue la suite bout en bout sur WKWebView par le serveur WebDriver embarqué
 (macOS n'a aucun pilote). La release produit l'image disque
 `Avash_x.y.z_aarch64.dmg` et l'archive signée de la mise à jour intégrée
 (entrée `darwin-aarch64` du manifeste). Le trousseau natif Apple est celui de
-`keyring`. La suite bout en bout y tourne sans serveur local
-(`E2E_NO_RDP=1`) : aucune connexion SSH, RDP ou VNC effective n'y est jouée,
-pas plus que la conformité xrdp ni la régression visuelle. Reste à faire :
-l'essai des connexions SSH et RDP effectives sur macOS, et la notarisation
+`keyring`. La suite bout en bout y joue de vraies connexions SSH, SFTP, RDP et
+VNC contre le sshd du système et les serveurs de test ; la conformité xrdp et la
+régression visuelle restent sous Linux. Reste à faire : la notarisation
 (identité de développeur Apple), qui épargnera le passage par Réglages
 Système › Confidentialité et sécurité › « Ouvrir quand même » au premier
 lancement et dont dépend la soumission à Homebrew.
@@ -270,7 +269,7 @@ est masquée (`CREATE_NO_WINDOW`) et le sidecar porte son suffixe `.exe`.
 
 ### À faire
 
-- Essai complet sur macOS, puis notarisation.
+- Notarisation sur macOS.
 - Publication sur winget, l'AUR et Flathub ; Homebrew après la notarisation.
 
 ---

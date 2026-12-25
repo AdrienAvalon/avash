@@ -118,8 +118,8 @@ the quarantine attribute set at download, which lifts the Gatekeeper check
 for this application only:
 `xattr -dr com.apple.quarantine /Applications/Avash.app`. The macOS version is built and
 tested in CI (core, RDP process and interface tests, end-to-end scenarios
-without a server); real SSH and RDP connections are not yet proven on macOS,
-and feedback is welcome.
+with real SSH, SFTP, RDP and VNC connections), less often on actual Macs:
+feedback is welcome.
 
 ### Verify what you downloaded
 

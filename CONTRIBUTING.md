@@ -283,8 +283,8 @@ serveurs locaux compris : le sshd est le service OpenSSH Server de
 l'exécuteur, les serveurs RDP et VNC de test sont construits sur place. L'import PuTTY, la régression visuelle, les vraies touches, la réouverture
 des onglets et quelques scénarios propres à Linux se sautent sur ce chemin
 (liste dans `e2e/README.md`). Le même chemin se force partout avec
-`E2E_EMBARQUE=1` : c'est celui de macOS en chaîne (scénarios sans serveur,
-`E2E_NO_RDP=1`, aucun pilote), et le moyen de vérifier le harnais sous Linux
+`E2E_EMBARQUE=1` : c'est celui de macOS en chaîne (aucun pilote ; serveurs locaux
+compris), et le moyen de vérifier le harnais sous Linux
 avant de pousser : le serveur embarqué ne transmet pas tout au DOM
 (double-clic, caractères tapés), et `e2e/README.md` dit comment les scénarios
 s'en accommodent. La fonctionnalité `webdriver` n'entre jamais dans un binaire

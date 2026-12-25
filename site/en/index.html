@@ -171,7 +171,7 @@ sudo zypper install ./Avash-*.x86_64.rpm    # openSUSE</code></pre>
           <ul class="fichiers" data-famille="macos">
             <li><a href="https://github.com/AdrienAvalon/avash/releases/latest">Disk image on the releases page</a></li>
           </ul>
-          <p class="note">For Apple silicon Macs. The app is not notarized, so macOS blocks it on first launch; then open <strong>System Settings › Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong> next to Avash, once (macOS 15 and later). If macOS reports the app as damaged or offers no such button, <code>xattr -dr com.apple.quarantine /Applications/Avash.app</code> removes the quarantine attribute set at download, and with it the Gatekeeper check for this application only. The macOS version is built and tested in CI (core, RDP process and interface tests, end-to-end scenarios without a server); real SSH and RDP connections are not yet proven on macOS, and feedback is welcome.</p>
+          <p class="note">For Apple silicon Macs. The app is not notarized, so macOS blocks it on first launch; then open <strong>System Settings › Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong> next to Avash, once (macOS 15 and later). If macOS reports the app as damaged or offers no such button, <code>xattr -dr com.apple.quarantine /Applications/Avash.app</code> removes the quarantine attribute set at download, and with it the Gatekeeper check for this application only. The macOS version is built and tested in CI (core, RDP process and interface tests, end-to-end scenarios with real SSH, SFTP, RDP and VNC connections), less often on actual Macs: feedback is welcome.</p>
         </div>
 
         <h3>Verify what you downloaded</h3>

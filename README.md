@@ -115,9 +115,9 @@ endommagée ou ne propose pas ce bouton, retirez l'attribut de quarantaine
 posé au téléchargement, ce qui lève la vérification de Gatekeeper pour cette
 seule application : `xattr -dr com.apple.quarantine /Applications/Avash.app`. La version
 macOS est construite et testée en intégration continue (tests du cœur, du
-processus RDP et de l'interface, scénarios bout en bout sans serveur) ; les
-connexions SSH et RDP réelles n'y sont pas encore éprouvées, et les retours
-sont bienvenus.
+processus RDP et de l'interface, scénarios bout en bout avec de vraies connexions
+SSH, SFTP, RDP et VNC), moins souvent sur de vrais postes : les retours sont
+bienvenus.
 
 ### Vérifier ce que vous avez téléchargé
 

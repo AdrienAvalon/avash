@@ -35,8 +35,9 @@ du cœur, de l'interface et du processus RDP, et la suite bout en bout
 serveurs locaux compris (sshd d'OpenSSH Server, serveurs RDP et VNC de test),
 hors import PuTTY, régression visuelle, vraies touches, réouverture des
 onglets et quelques scénarios propres à Linux (liste dans `e2e/README.md`). Sous macOS, les tests du cœur (serveur SSH en mémoire compris), de
-l'interface et du processus RDP, et les scénarios bout en bout sans serveur
-local : aucune connexion SSH, RDP ou VNC effective n'y est jouée. Les tests
+l'interface et du processus RDP, et la suite bout en bout serveurs locaux compris
+(le sshd du système, sans privilège, et les serveurs RDP et VNC de test), avec les
+mêmes sauts que sous Windows et sans fish. Les tests
 du front, des copies vendorisées et des serveurs de test, la conformité xrdp et
 le fuzzing tournent sous Linux.
 

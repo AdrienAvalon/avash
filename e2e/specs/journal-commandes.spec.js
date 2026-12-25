@@ -127,7 +127,14 @@ describe("Journal des commandes (SSH)", () => {
     const secret = marqueur("secret");
     await taperDansLeTerminal(`read -s x; echo ${fin}`);
     await browser.keys("Enter");
-    await browser.waitUntil(async () => (await sortiePty()).includes(`echo ${fin}`), { timeout: 10000 });
+    // Sans les blancs : arrivé au bord du terminal, zsh coupe la ligne par une
+    // espace et un retour chariot.
+    const colle = (t) => t.replace(/\s+/g, "");
+    try {
+      await browser.waitUntil(async () => colle(await sortiePty()).includes(colle(`echo ${fin}`)), { timeout: 10000 });
+    } catch {
+      throw new Error(`l'écho de « read -s x; echo ${fin} » n'est jamais revenu ; ${await constat()}`);
+    }
     await browser.pause(300);
     await taperDansLeTerminal(secret);
     await browser.keys("Enter");
