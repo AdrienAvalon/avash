@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   root: ".",
@@ -12,4 +12,5 @@ export default defineConfig({
     reportCompressedSize: false,
   },
   server: { port: 5173, strictPort: true },
+  test: { setupFiles: ["./minuteurs-de-test.ts"] },
 });
