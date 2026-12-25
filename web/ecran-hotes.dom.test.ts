@@ -198,6 +198,116 @@ describe("clavier", () => {
   });
 });
 
+describe("clavier : parcourir et agir", () => {
+  const actif = () => (document.activeElement as HTMLElement | null)?.dataset.cle;
+  const ordre = () => [...document.querySelectorAll<HTMLElement>("#hotes-corps tr")].map((r) => r.dataset.cle);
+  const choisies = () => [...document.querySelectorAll<HTMLElement>('#hotes-corps tr[aria-selected="true"]')].map((r) => r.dataset.cle);
+  const ici = () => document.activeElement!;
+  beforeEach(() => {
+    // Le menu d'un hôte lit les réglages du journal.
+    invoke.mockImplementation((nom: string) => Promise.resolve(nom === "journal_reglages" ? { hotes_non_enregistres: [] } : []));
+    state.hosts = Array.from({ length: 12 }, (_, i) => hote(`h${String(i).padStart(2, "0")}`, "Labo"));
+    state.rdpHosts = [];
+    rendre("");
+  });
+
+  it("Fin, Début et les flèches vont où elles disent, sans sortir du tableau", () => {
+    const cles = ordre();
+    ligne(cles[0]!).focus();
+    touche(ici(), "End");
+    expect(actif()).toBe(cles[11]);
+    touche(ici(), "ArrowDown");
+    expect(actif()).toBe(cles[11]);
+    touche(ici(), "ArrowUp");
+    expect(actif()).toBe(cles[10]);
+    touche(ici(), "Home");
+    expect(actif()).toBe(cles[0]);
+    touche(ici(), "ArrowDown");
+    expect(actif()).toBe(cles[1]);
+    expect(choisies()).toEqual([]);
+  });
+
+  it("Page suivante et précédente sautent d'un écran moins une ligne, bornées", () => {
+    const cles = ordre();
+    Object.defineProperty($id("hotes-defile"), "clientHeight", { configurable: true, value: 150 });
+    const haut = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
+    ligne(cles[0]!).focus();
+    touche(ici(), "PageDown");
+    expect(actif()).toBe(cles[4]);
+    touche(ici(), "PageDown");
+    touche(ici(), "PageDown");
+    expect(actif()).toBe(cles[11]);
+    touche(ici(), "PageUp");
+    expect(actif()).toBe(cles[7]);
+    ligne(cles[2]!).focus();
+    touche(ici(), "PageUp");
+    expect(actif()).toBe(cles[0]);
+    haut.mockRestore();
+  });
+
+  it("Maj étend la sélection à la ligne visée, une flèche seule n'y touche pas", () => {
+    const cles = ordre();
+    ligne(cles[3]!).focus();
+    touche(ici(), "ArrowDown", { shiftKey: true });
+    touche(ici(), "ArrowDown", { shiftKey: true });
+    expect(choisies()).toEqual(cles.slice(3, 6));
+    touche(ici(), "ArrowDown");
+    expect(choisies()).toEqual(cles.slice(3, 6));
+    expect(actif()).toBe(cles[6]);
+  });
+
+  it("une touche d'action avec Ctrl, Alt ou Meta n'agit pas", () => {
+    const cles = ordre();
+    ligne(cles[0]!).focus();
+    for (const g of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      expect(touche(ici(), " ", g), JSON.stringify(g)).toBe(true);
+      touche(ici(), "Delete", g);
+    }
+    expect(choisies()).toEqual([]);
+    expect($id("confirm-modal").classList.contains("open")).toBe(false);
+    expect(touche(ici(), " "), "seule, elle agit et se consomme").toBe(false);
+    expect(choisies()).toEqual([cles[0]]);
+  });
+
+  it("« / » rend le clavier à la recherche, F5 vérifie les hôtes", () => {
+    ligne(ordre()[2]!).focus();
+    touche(ici(), "F5");
+    expect(appels("hosts_health")).toHaveLength(1);
+    touche(ici(), "/");
+    expect(ici()).toBe($id("hotes-q"));
+  });
+
+  it("le menu s'ouvre par la touche Menu ou Maj+F10, pas par F10 seule", () => {
+    const cles = ordre();
+    const ouvert = () => $id("host-context").classList.contains("open");
+    ligne(cles[1]!).focus();
+    expect(touche(ici(), "F10")).toBe(true);
+    expect(ouvert()).toBe(false);
+    expect(touche(ici(), "F10", { shiftKey: true })).toBe(false);
+    expect(ouvert()).toBe(true);
+  });
+});
+
+describe("ce que dit une ligne", () => {
+  it("son nom entier, son rebond et ses étiquettes en infobulle", () => {
+    state.hosts = [{ ...hote("web", "Labo"), proxy_jump: "bastion", tags: ["prod", "eu"] }];
+    rendre("");
+    expect(ligne("ssh:web").querySelector("th")!.title).toBe("web · Passe par bastion · prod, eu");
+  });
+
+  it("à l'instant sous une minute, une durée ensuite, rien pour un hôte jamais ouvert", () => {
+    const vu = (il_y_a: number | null) => {
+      usages.usages.clear();
+      if (il_y_a !== null) usages.usages.set("ssh:web-2", Date.now() - il_y_a);
+      rendre("");
+      return ligne("ssh:web-2").children[5]!.textContent;
+    };
+    expect(vu(null)).toBe("");
+    expect(vu(30_000)).toBe("à l'instant");
+    expect(vu(5 * 60_000)).toMatch(/5/);
+  });
+});
+
 describe("vues gardées", () => {
   const vues = () => [...document.querySelectorAll<HTMLElement>("#vues [data-vue]")];
   const texteVues = () => vues().map((v) => [...v.children].map((e) => e.textContent).join(" "));
