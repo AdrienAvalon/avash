@@ -2383,10 +2383,12 @@ construit à part, signe les artefacts. `signer` et `publier` tournent dans
 l'environnement GitHub `release`, protégé par une approbation manuelle que
 chacun des deux attend. La version sort en préversion ; la proposer à tous
 (`promouvoir.yml`) attend une troisième approbation et revérifie tous ses
-fichiers. Limite : un jeton qui a le droit d'écrire dans le dépôt peut changer
-l'état d'une release sans passer par ce workflow. Il ne peut ni signer une mise à
-jour, ni faire accepter à Avash un fichier que la clé n'a pas signé. Toutes les
-commandes cargo des chaînes sont en
+fichiers. Les versions publiées depuis le 25 décembre 2026 sont immuables chez
+GitHub (« immutable releases ») : ni leurs fichiers ni leur étiquette ne se
+remplacent. Limite : un jeton qui a le droit d'écrire dans le dépôt peut rendre
+publique une préversion sans passer par ce workflow. Il ne peut ni en changer les
+fichiers, ni signer une mise à jour, ni faire accepter à Avash un fichier que la
+clé n'a pas signé. Toutes les commandes cargo des chaînes sont en
 `--locked` (sauf `cargo fuzz`, qui n'a pas l'option : son verrou est contrôlé
 avant la campagne) et les outils de la chaîne en version exacte : le graphe construit
 est celui du `Cargo.lock` commité, que décrit le SBOM attesté.

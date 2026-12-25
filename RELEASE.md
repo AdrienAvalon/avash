@@ -308,7 +308,9 @@ la dernière version publique :
    `-f urgence=true`. La version à l'essai repart, corrigée, en version suivante.
 
 Réglages requis du dépôt : la protection de `main` (ni poussée forcée ni
-suppression, contrôles de la chaîne requis avant toute avance), le signalement de
+suppression, contrôles de la chaîne requis avant toute avance, conformité SSH
+comprise), les versions immuables (« Release immutability » : un fichier fautif ne
+se remplace pas, il se corrige par une version suivante), le signalement de
 contenu (« Reported content », que CODE_OF_CONDUCT.md annonce) et les
 étiquettes `défaut` et `proposition` que posent les modèles d'issue (GitHub
 ignore sans rien dire une étiquette absente).
