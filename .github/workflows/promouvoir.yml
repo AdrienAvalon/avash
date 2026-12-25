@@ -6,7 +6,8 @@ name: Promouvoir
 # vX.Y.Z), en fait la dernière version, sans rien reconstruire.
 #
 # Mêmes protections que la publication : l'environnement `release` n'accepte
-# que les étiquettes v* et attend son approbation.
+# que les étiquettes v* et attend son approbation. Lancé d'ailleurs, il échoue au
+# lieu de se sauter sans rien dire.
 on:
   workflow_dispatch:
     inputs:
@@ -24,7 +25,6 @@ concurrency:
 
 jobs:
   promouvoir:
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release

@@ -174,9 +174,8 @@ l'interface publique suffit) ; sans lui, le rapport dit « non soumis ».
   (SECURITY.md, « Chaîne d'approvisionnement »). Chaque job qui produit un
   fichier en transmet l'empreinte par sa sortie de job ; `signer` et
   `publier` refusent tout fichier reçu qui n'y correspond pas. La release est
-  créée par `gh release create` ; une version plus ancienne que la dernière
-  publiée (correctif d'une branche de maintenance) n'est pas marquée
-  « latest ».
+  créée en préversion par `gh release create` ; la rendre publique est l'affaire
+  du workflow « Promouvoir » (« Publier une version », étape 6).
 
 À fournir par l'éditeur : le **certificat Authenticode** (Windows) et, pour
 signer `SHA256SUMS` lors d'une construction locale, une **clé GPG**
@@ -286,11 +285,27 @@ télécharge, l'installe après accord et redémarre :
    essayée à son tour ; l'étiquette ne bouge pas.
 6. La rendre publique : workflow « Promouvoir », lancé **depuis l'étiquette**
    (`gh workflow run promouvoir.yml --ref vX.Y.Z`), sous l'approbation de
-   l'environnement `release`. Il refuse un essai trop court, revérifie les
-   empreintes et la provenance de chaque fichier, puis fait de ces mêmes
-   fichiers la dernière version, sans rien reconstruire. Seul un correctif de
-   sécurité urgent s'en dispense, et le dit : `-f urgence=true`.
+   l'environnement `release`. Il refuse un essai trop court, une version
+   remplacée par une suivante de la même série, un fichier étranger ou
+   manquant ; il revérifie l'empreinte de chaque fichier que `SHA256SUMS` nomme,
+   la provenance de `SHA256SUMS` et des paquets, et l'accord des signatures avec
+   `latest.json` ; puis il fait de ces mêmes fichiers la dernière version, sans
+   rien reconstruire. Une version ancienne ne passe pas devant la dernière.
    AUR, Flathub, Homebrew et winget suivent la promotion, jamais l'essai.
+
+**Correctif de sécurité urgent.** Urgent : la faille est exploitée ou décrite
+publiquement, ou s'exploite à distance sans geste de l'utilisateur. Lui seul se
+promeut sans attendre, et le dit : `-f urgence=true`. Si une autre version est à
+l'essai, étiqueter `main` la servirait à tous avec le correctif. Partir donc de
+la dernière version publique :
+
+1. `git switch -c urgence/X.Y.Z v<dernière version publique>`, le correctif et
+   la montée de version, rien d'autre ;
+2. fusionner cette branche dans `main` par un **commit de fusion** (ni
+   rebasage, ni écrasement : le commit étiqueté doit faire partie de `main`) ;
+3. étiqueter le commit **de la branche**, pas celui de la fusion ;
+4. annuler une promotion en attente d'approbation, puis promouvoir avec
+   `-f urgence=true`. La version à l'essai repart, corrigée, en version suivante.
 
 Réglages requis du dépôt : la protection de `main` (ni poussée forcée ni
 suppression, contrôles de la chaîne requis avant toute avance), le signalement de

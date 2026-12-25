@@ -84,9 +84,9 @@ correctifs de sécurité passent avant les autres travaux.
    touchées.
 2. Correctif préparé en privé dans l'avis de sécurité, avec le test qui
    l'aurait vu.
-3. Publication d'une version corrigée, puis de l'avis (GHSA), avec un
-   identifiant CVE quand la gravité le justifie ; le
-   [CHANGELOG](CHANGELOG.md) signale le correctif.
+3. Publication d'une version corrigée, puis, une fois la mise à jour proposée à
+   tous, de l'avis (GHSA), avec un identifiant CVE quand la gravité le
+   justifie ; le [CHANGELOG](CHANGELOG.md) signale le correctif.
 4. L'avis et le CHANGELOG créditent la personne qui a signalé, sauf si elle
    préfère rester anonyme.
 
@@ -2381,7 +2381,12 @@ procédurales). Les bundles sont construits sans aucun secret, et un job
 `signer`, qui ne compile ni n'installe rien et dont l'outil de signature est
 construit à part, signe les artefacts. `signer` et `publier` tournent dans
 l'environnement GitHub `release`, protégé par une approbation manuelle que
-chacun des deux attend. Toutes les commandes cargo des chaînes sont en
+chacun des deux attend. La version sort en préversion ; la proposer à tous
+(`promouvoir.yml`) attend une troisième approbation et revérifie tous ses
+fichiers. Limite : un jeton qui a le droit d'écrire dans le dépôt peut changer
+l'état d'une release sans passer par ce workflow. Il ne peut ni signer une mise à
+jour, ni faire accepter à Avash un fichier que la clé n'a pas signé. Toutes les
+commandes cargo des chaînes sont en
 `--locked` (sauf `cargo fuzz`, qui n'a pas l'option : son verrou est contrôlé
 avant la campagne) et les outils de la chaîne en version exacte : le graphe construit
 est celui du `Cargo.lock` commité, que décrit le SBOM attesté.

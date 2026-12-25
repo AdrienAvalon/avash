@@ -6,8 +6,8 @@ name: Release
 # (externalBin ajoute automatiquement le triplet de la cible).
 #
 # Versions finales seulement (vX.Y.Z) : une pré-version (`v0.22.0-rc.1`) ne
-# déclenche rien. Sa release serait marquée « latest », et le manifeste de mise
-# à jour, lu sous releases/latest, la proposerait à toutes les installations.
+# déclenche rien. Chaque version sort en préversion, jamais « latest » : c'est
+# promouvoir.yml qui la propose à toutes les installations, après l'essai.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
