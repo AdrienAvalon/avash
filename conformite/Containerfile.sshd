@@ -1,0 +1,14 @@
+# Vrais serveurs SSH, un par base (scripts/conformite-sshd.sh) : ce que les
+# essais en mémoire ne voient pas, un serveur qui n'est pas le nôtre.
+ARG BASE
+FROM ${BASE}
+ARG SERVEUR=openssh
+ENV SERVEUR=${SERVEUR}
+COPY installer-sshd.sh /installer-sshd.sh
+RUN sh /installer-sshd.sh "${SERVEUR}"
+EXPOSE 22
+# Alpine interdit les rebonds par défaut (AllowTcpForwarding) : ils s'éprouvent ici.
+# Clés d'hôte neuves à chaque lancement ; la clé cliente autorisée vient de
+# CLE_AUTORISEE, et l'adresse d'écoute d'ADRESSE. /run est un tmpfs recréé au démarrage ;
+# /run/nologin y dit « machine en cours de démarrage », et PAM refuserait tout le monde.
+CMD ["/bin/sh","-c","printf '%s\\n' \"$CLE_AUTORISEE\" > /home/essai/.ssh/authorized_keys && chown essai: /home/essai/.ssh/authorized_keys && chmod 600 /home/essai/.ssh/authorized_keys && mkdir -p /run/sshd && rm -f /run/nologin && if [ \"$SERVEUR\" = dropbear ]; then exec dropbear -R -F -E -s -p \"$ADRESSE:22\"; fi; ssh-keygen -A >/dev/null && exec /usr/sbin/sshd -D -e -o PasswordAuthentication=no -o AllowTcpForwarding=yes -o \"ListenAddress=$ADRESSE\""]

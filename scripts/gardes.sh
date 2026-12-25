@@ -249,6 +249,8 @@ gardes_autres() {
   # un usage, jamais un verdict vert sans contrôle joué ; conformite.sh refuse
   # aussi le vert quand aucun contrôle n'a tourné.
   run "conformite : argument de serveur inconnu refusé" "$ROOT" ./scripts/tests/conformite-argument-inconnu.sh
+  # sudo journalise sa ligne de commande : aucun jeton de l'environnement n'y va.
+  run "conformite SSH : rien de l'environnement dans les journaux" "$ROOT" ./scripts/tests/conformite-sshd-environnement.sh
   # Sous `set -euo pipefail`, l'affectation par grep qui ne trouve rien ou ne
   # peut lire mountinfo ne doit pas sortir avant le repli
   # `moi="$(hostname)"`.

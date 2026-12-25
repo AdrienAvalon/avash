@@ -132,6 +132,17 @@ cd e2e && npm test      # tests bout en bout (ouvre des fenêtres)
 scripts/conformite-rdp.sh up tous && CONFORMITE_RDP=1 CONFORMITE_SERVEURS=tous ./check.sh
 ```
 
+## Conformité SSH : cinq serveurs qui ne sont pas les nôtres
+
+`scripts/conformite-sshd.sh` démarre en conteneurs les serveurs SSH de Debian 13,
+Ubuntu 22.04, Rocky Linux 8 et Alpine, et Dropbear, puis joue contre eux les
+commandes de l'application : dossier envoyé, rapporté après une coupure franche,
+chaque machine jointe par rebond à travers chacune des autres, dossier copié de
+chacune vers chacune (directement depuis un OpenSSH 8.5 ou suivant, par le poste
+sinon). La commande `ssh` de la machine relit ce qui a été écrit. Un essai en
+mémoire n'y suffit pas : `sshd` n'accepte qu'une demande de redirection d'agent
+par connexion, ce que notre serveur de test ne faisait pas.
+
 ## Banc de performance : mesurer avant de croire
 
 `scripts/banc.mjs` mesure la vraie application sur des scénarios de charge

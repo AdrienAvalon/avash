@@ -28,6 +28,10 @@ mod tunnels;
 
 #[cfg(test)]
 pub(crate) mod tests;
+// Contre de vrais sshd en conteneur, à la demande : scripts/conformite-sshd.sh.
+#[cfg(test)]
+#[cfg(unix)]
+mod tests_conformite_sshd;
 // Les Paramètres du journal de session : sans serveur SSH, toutes plateformes.
 #[cfg(test)]
 mod tests_journal_reglages;

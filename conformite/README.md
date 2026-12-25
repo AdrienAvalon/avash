@@ -22,6 +22,11 @@ Certains défauts n'existent qu'à cet endroit :
     scripts/conformite-rdp.sh up tous        # XFCE (3390), GNOME (3391), sshd (2222), standard (3392 à 3394)
     scripts/conformite.sh tous         # tous les contrôles
     scripts/conformite-rdp.sh down           # nettoie
+    scripts/conformite-sshd.sh               # SSH : cinq vrais serveurs, démarrés, éprouvés, arrêtés
+
+`conformite-sshd.sh` donne à ses serveurs un espace réseau à eux (`ip netns`,
+par sudo) : chacun y a son adresse et son port 22, et rien n'écoute sur la
+machine. `CONFORMITE_SSHD_BUILD` passe des options à `podman build`.
 
 Sur une machine de développement, les serveurs publient leurs ports sur `CONFORMITE_HOTE` (`127.0.0.1` par
 défaut ; une autre adresse IPv4 sert aussi de liaison, un nom d'hôte fait

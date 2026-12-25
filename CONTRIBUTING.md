@@ -52,7 +52,7 @@ et proposer des changements, ainsi que les règles du dépôt.
 | `rdp-sidecar/` | processus de bureau distant (RDP par IronRDP, VNC par vnc-rs dans `src/vnc.rs`), **hors espace de travail**, avec des copies vendorisées d'IronRDP et vnc-rs dans `rdp-sidecar/vendor/` (copies locales des paquets amont, corrigées) |
 | `test-rdp-server/` | serveur RDP de test pour la suite bout en bout (presse-papiers, son, lecteur RDPDR côté serveur), hors espace de travail, avec une copie vendorisée d'ironrdp-server dans `test-rdp-server/vendor/` |
 | `test-vnc-server/` | serveur VNC de test (rustvncserver), hors espace de travail, qui réagit aux entrées pour que le scénario mesure les pixels |
-| `conformite/` | serveurs xrdp et SSH en conteneurs pour les contrôles de conformité (`scripts/conformite-rdp.sh`, `scripts/conformite.sh`) |
+| `conformite/` | serveurs xrdp et SSH en conteneurs pour les contrôles de conformité (`scripts/conformite-rdp.sh`, `scripts/conformite.sh`, `scripts/conformite-sshd.sh`) |
 | `e2e/` | suite WebdriverIO sur la vraie application (Linux : tauri-driver + WebKitWebDriver ; Windows et macOS : serveur WebDriver embarqué) |
 | `fuzz/` | cibles cargo-fuzz (nightly), hors espace de travail |
 | `docs/` | `architecture.md`, `feuille-de-route.md`, `qualite.md`, `guide.md` (et `guide.en.md`) |
@@ -325,6 +325,12 @@ scripts/conformite-rdp.sh up tous && CONFORMITE_RDP=1 CONFORMITE_SERVEURS=tous .
 La liste des contrôles, et ce que les serveurs de conformité en conteneurs
 **ne** couvrent pas (GNOME Remote Desktop, Windows, la lecture du flux RDP au
 fil), sont dans [conformite/README.md](conformite/README.md).
+
+### Conformité SSH : le dialogue avec un vrai `sshd`
+
+`scripts/conformite-sshd.sh` (podman et sudo) joue les transferts, les rebonds
+et les copies entre hôtes contre OpenSSH et Dropbear en conteneurs. À passer
+pour tout changement de `ssh.rs`, `sftp.rs` ou de la copie entre hôtes.
 
 ### Compteurs de tests
 
