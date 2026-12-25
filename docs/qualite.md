@@ -258,3 +258,8 @@ marqueur `@revoked` de `known_hosts`, redirection distante en port 0, cas
 d'écriture de `~/.ssh/config`). Restent sans test : les fonctions qui
 n'existent que pour Windows et l'effet du keepalive sur une session muette
 (ses réglages, eux, sont vérifiés).
+
+**Sous charge.** Le même passage hebdomadaire rejoue les essais du cœur, unités
+et intégration, quarante fois sur un exécuteur saturé (`scripts/sous-charge.sh`).
+Un essai qui y tombe dépend de l'ordonnanceur : il se corrige, il ne se relance
+pas.

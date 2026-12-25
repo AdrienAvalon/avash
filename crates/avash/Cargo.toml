@@ -172,7 +172,7 @@ avash = { path = ".", features = ["outils-de-test"] }
 # que les tests portaient. Même version que celle de l'interface : aucune
 # nouvelle copie dans l'arbre.
 [target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.32", default-features = false, features = ["term", "fs"] }
+nix = { version = "0.32", default-features = false, features = ["term", "fs", "time"] }
 
 [lints]
 workspace = true

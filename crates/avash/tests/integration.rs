@@ -71,13 +71,14 @@ fn test_auth() -> avash::ssh::ClientAuth {
 /// Attend que les compteurs d'un tunnel atteignent l'état visé.
 ///
 /// Un délai fixe ne suffit pas sous charge : on attend un état, avec une
-/// échéance, et le message d'échec dit ce qu'on attendait.
+/// échéance qu'une machine saturée n'atteint pas, et le message d'échec dit ce
+/// qu'on attendait.
 async fn attendre_compteurs(
     tunnel: &avash::tunnel::Tunnel,
     vise: impl Fn(&avash::tunnel::TunnelSnapshot) -> bool,
     quoi: &str,
 ) -> avash::tunnel::TunnelSnapshot {
-    let echeance = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let echeance = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let snap = tunnel.snapshot();
         if vise(&snap) {
@@ -324,14 +325,15 @@ async fn sftp_list_download_upload() {
     );
 
     // download → fichier local temporaire
-    let local = std::env::temp_dir().join(format!("avash-dl-{}.txt", std::process::id()));
+    let dossier = dossier_temp("liste-descente-montee");
+    let local = dossier.join("descente.txt");
     let n = sftp.download("/rapport.md", &local).await.unwrap();
     assert!(n > 0);
     let content = std::fs::read_to_string(&local).unwrap();
     assert_eq!(content, "CONTENU-FICHIER-TEST");
 
     // upload (le serveur factice accepte tout write)
-    let up = std::env::temp_dir().join(format!("avash-up-{}.txt", std::process::id()));
+    let up = dossier.join("montee.txt");
     let payload: &[u8] = b"donnees-locales";
     std::fs::write(&up, payload).unwrap();
     let n = sftp.upload(&up, "/envoye.txt").await.unwrap();
@@ -340,6 +342,7 @@ async fn sftp_list_download_upload() {
     assert_eq!(n as usize, payload.len());
 
     sftp.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dossier);
 }
 
 /// Le panneau SFTP d'un onglet ouvre un canal sur la session du terminal, pas
@@ -1300,7 +1303,7 @@ async fn sftp_download_rapporte_sa_progression() {
     let port = spawn_test_sshd().await;
     let session = connect_for_tunnel(port).await;
     let sftp = avash::sftp::SftpHandle::open(session).await.unwrap();
-    let local = std::env::temp_dir().join(format!("avash-progress-{}.bin", std::process::id()));
+    let local = dossier_temp("progress").join("fichier.bin");
     let mut seen = Vec::new();
     let n = sftp
         .download_with("/srv/fichier.txt", &local, |done, _total| seen.push(done))
@@ -1328,7 +1331,7 @@ async fn un_telechargement_qui_echoue_ne_touche_pas_le_fichier_local() {
     let port = spawn_test_sshd().await;
     let session = connect_for_tunnel(port).await;
     let sftp = avash::sftp::SftpHandle::open(session).await.unwrap();
-    let local = std::env::temp_dir().join(format!("avash-intact-{}.bin", std::process::id()));
+    let local = dossier_temp("intact").join("fichier.bin");
     std::fs::write(&local, b"PRECIEUX").unwrap();
 
     // Coupure APRÈS le premier bloc : un échec à l'ouverture n'écrit rien, le
@@ -1407,7 +1410,7 @@ async fn un_telechargement_en_bandes_rend_le_fichier_a_l_octet_pres() {
     let port = spawn_test_sshd().await;
     let session = connect_for_tunnel(port).await;
     let sftp = avash::sftp::SftpHandle::open(session).await.unwrap();
-    let local = std::env::temp_dir().join(format!("avash-bandes-{}.bin", std::process::id()));
+    let local = dossier_temp("bandes").join("fichier.bin");
 
     let mut progression = Vec::new();
     let n = sftp
@@ -4199,11 +4202,9 @@ async fn l_envoi_garde_plusieurs_ecritures_en_vol() {
 /// Le même défaut, vu comme l'utilisateur le voit : derrière un relais qui
 /// retarde chaque sens de 100 ms (200 ms d'aller-retour), 4 Mio montés une
 /// écriture de 64 Kio à la fois coûtent au moins 64 allers-retours (12,8 s).
-/// Pipelinés par huit, une dizaine (2 s). Le seuil de 24 allers-retours
-/// (4,8 s) laisse donc plusieurs secondes au temps de calcul, qui s'ajoute aux
-/// allers-retours : sur des cœurs lents et une suite lancée en parallèle, il
-/// approche la seconde. La charge d'un exécuteur ne peut que ralentir, jamais
-/// faire passer un envoi séquentiel sous ce seuil.
+/// Pipelinés par huit, une dizaine (2 s). Le seuil de 60 allers-retours (12 s)
+/// laisse tout le reste au temps de calcul d'une machine saturée. La charge ne
+/// peut que ralentir, jamais faire passer un envoi séquentiel sous ce seuil.
 #[tokio::test]
 async fn un_envoi_sous_latence_garde_plusieurs_ecritures_en_vol() {
     const ALLER_RETOUR: std::time::Duration = std::time::Duration::from_millis(200);
@@ -4223,7 +4224,7 @@ async fn un_envoi_sous_latence_garde_plusieurs_ecritures_en_vol() {
     assert_eq!(n as usize, contenu.len());
     assert_eq!(fs_lire("/fs/latence/envoi.bin").unwrap(), contenu);
     assert!(
-        duree < ALLER_RETOUR * 24,
+        duree < ALLER_RETOUR * 60,
         "4 Mio montés en {duree:?} à 200 ms d'aller-retour : une écriture à la fois"
     );
     let _ = std::fs::remove_dir_all(local.parent().unwrap());
@@ -4473,7 +4474,8 @@ async fn un_client_local_muet_ne_gele_pas_les_autres_connexions_du_tunnel() {
         .await
         .unwrap();
     let mut buf = vec![0u8; 1024];
-    let n = tokio::time::timeout(std::time::Duration::from_secs(3), second.read(&mut buf))
+    // Un tunnel gelé l'est pour toujours : le délai ne mesure rien d'autre.
+    let n = tokio::time::timeout(std::time::Duration::from_secs(30), second.read(&mut buf))
         .await
         .expect("le second client attend : le tunnel est gelé")
         .unwrap();

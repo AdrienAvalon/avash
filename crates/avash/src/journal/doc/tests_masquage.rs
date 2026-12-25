@@ -9,6 +9,22 @@ fn un(l: &str) -> String {
     masquer_sortie(&[l.to_owned()]).remove(0)
 }
 
+/// Le temps de processeur consommé par ce fil : un coût d'algorithme se mesure
+/// sans l'attente d'un cœur, qu'une machine chargée ajoute à l'horloge.
+#[cfg(unix)]
+pub(super) fn temps_de_calcul() -> std::time::Duration {
+    nix::time::clock_gettime(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .unwrap()
+        .into()
+}
+
+/// Ailleurs, l'horloge.
+#[cfg(not(unix))]
+pub(super) fn temps_de_calcul() -> std::time::Duration {
+    static DEPART: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    DEPART.get_or_init(std::time::Instant::now).elapsed()
+}
+
 // Les en-têtes de clé sont assemblés : écrits d'un bloc, ils font lever
 // la règle private-key de gitleaks sur les sources.
 fn pem(sens: &str, genre: &str) -> String {
@@ -1303,10 +1319,10 @@ fn une_ligne_de_json_compact_se_masque_en_temps_lineaire() {
         let ligne = "\"k\":1,".repeat(octets / 6);
         (0..3)
             .map(|_| {
-                let t = std::time::Instant::now();
+                let t = temps_de_calcul();
                 let s = masquer_sortie(&lignes(&[&ligne]));
                 assert_eq!(s.len(), 1);
-                t.elapsed()
+                temps_de_calcul().saturating_sub(t)
             })
             .min()
             .unwrap_or_default()

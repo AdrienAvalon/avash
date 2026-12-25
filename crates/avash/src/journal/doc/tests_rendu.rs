@@ -1053,9 +1053,9 @@ fn une_longue_ligne_d_allure_d_adresses_s_anonymise_en_temps_lineaire() {
     for motif in ["a:", "1.", "f:1.", "::"] {
         let ligne = motif.repeat(64 * 1024 / motif.len());
         let mut a = Anonymiseur::nouveau(std::slice::from_ref(&s), true);
-        let debut = std::time::Instant::now();
+        let debut = super::tests_masquage::temps_de_calcul();
         let r = a.appliquer(&ligne);
-        let duree = debut.elapsed();
+        let duree = super::tests_masquage::temps_de_calcul().saturating_sub(debut);
         assert!(!r.is_empty());
         assert!(
             duree < std::time::Duration::from_millis(500),
