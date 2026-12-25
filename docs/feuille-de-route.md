@@ -33,7 +33,7 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 2460 Rust (1275 cœur, 181 intégration, 456 interface, 513 processus RDP, 35 serveurs de test) · 701 dans les copies vendorisées d'IronRDP et vnc-rs · 1418 front · 135 scénarios bout en bout dans 51 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, serveurs locaux compris aussi, avec les mêmes sauts et sans fish |
+| Tests | 2468 Rust (1275 cœur, 181 intégration, 460 interface, 517 processus RDP, 35 serveurs de test) · 705 dans les copies vendorisées d'IronRDP et vnc-rs · 1418 front · 135 scénarios bout en bout dans 51 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, serveurs locaux compris aussi, avec les mêmes sauts et sans fish |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
@@ -150,9 +150,23 @@ sessions (banc décrit dans `docs/qualite.md`).
   | lecteur RLGR par mots | 13 | 94 | 0 ms |
   | + tuiles décodées en parallèle | 25 | 272 | 30 ms |
 
-  L'aller-retour vers la page (8 Mio de pixels par image, puis
-  `putImageData`) borne ce cas extrême vers 33 images par seconde ; un bureau
-  ordinaire ne change qu'en partie.
+  Sur une machine sans carte graphique (8 cœurs à 2 GHz), où la page est plus
+  lente, le même banc donne :
+
+  | Étape | Images par seconde | Application entière (% d'un cœur) | Aller-retour vers la page |
+  |---|---:|---:|---:|
+  | avant | 12 | 313 | 85 ms |
+  | + ondelettes et couleurs vectorisées | 13 | 254 | 77 ms |
+  | + deux trames en vol | 19 | 299 | 101 ms |
+
+  Le décodage d'une tuile y passe de 106 à 58 µs (`rdp-sidecar/benches/tuile.rs`).
+  L'aller-retour vers la page (8 Mio de pixels par image, puis `putImageData`)
+  reste la borne de ce cas extrême ; un bureau ordinaire ne change qu'en partie.
+- **Gros volumes du terminal** : ce qui attend un accusé de la page part ensuite
+  d'un coup, par messages de 16 à 128 Kio selon ce que la page suit
+  (`prochain_lot`). Un `cat` de 50 Mo passe de 11 s à 3,2 s, et Ctrl+C l'arrête en
+  150 ms au lieu de 420 (`e2e/banc/terminal.spec.js`, 8 cœurs à 2 GHz sans carte
+  graphique).
 - **Repère de non-régression** : un plancher sur le décodeur UTF-8 en flux,
   dix fois sous la mesure, qui verrait une régression algorithmique sans
   rougir sous charge.

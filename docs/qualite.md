@@ -6,17 +6,17 @@ unitaires (juge d'accessibilité extérieur, rejeu d'enregistrements de sessions
 conformité RDP contre des serveurs xrdp en conteneur, banc de performance,
 couverture et mutations).
 
-**4714 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
+**4726 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
 Windows et macOS en jouent une partie (voir « Par plateforme » plus bas) :
 
 | Niveau | Nombre | En une phrase |
 |---|---|---|
 | Cœur (`crates/avash`) | 1275 | parseurs, import, journaux, documents, secrets, tunnels |
 | Intégration | 181 | contre un vrai serveur SSH : authentification, PTY, SFTP, tunnels, rebonds |
-| Interface (`crates/avash-ui`) | 456 | commandes Tauri, journal des onglets, magasin de sessions |
-| Processus RDP | 513 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
+| Interface (`crates/avash-ui`) | 460 | commandes Tauri, journal des onglets, magasin de sessions |
+| Processus RDP | 517 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
 | Serveurs de test | 35 | serveur VNC (6), suspension de la mire RDP (1) et côté serveur RDPDR (`test-rdp-server/src/rdpdr/`, 28) |
-| Copies vendorisées d'IronRDP et vnc-rs | 701 | nos correctifs et les tests amont |
+| Copies vendorisées d'IronRDP et vnc-rs | 705 | nos correctifs et les tests amont |
 | Interface web (Vitest) | 1418 | logique pure et traductions |
 | Bout en bout (WebdriverIO) | 135 | l'application réelle, connexions effectives, accessibilité |
 
@@ -171,10 +171,13 @@ est donc informatif. Une métrique se garde après calibration sur les
 exécuteurs (la tête contre elle-même, dix répétitions, déclenchement manuel
 `a_vide`), avec un seuil de deux fois le plus grand écart vu à vide. Sous
 Windows, le job reste informatif (`--informatif`) : le bruit des exécuteurs
-rendrait la garde aveugle. La nuit, `main` est comparée à la dernière version publiée, et
+rendrait la garde aveugle. Hors de ce cas, le job échoue aussi quand la tête
+perd une mesure (aucune valeur, ou moins de la moitié de celles de la base) ou
+quand aucune de ses passes n'aboutit : sinon, seule une ligne « absent » du
+tableau le dirait. La nuit, `main` est comparée à la dernière version publiée, et
 l'endurance (dix sessions pendant trente minutes) échoue si la mémoire monte
 de plus de 60 Mo par heure (`absolus["endurance/pente-memoire"].max` de
-`e2e/banc/seuils.json`).
+`e2e/banc/seuils.json`) ou si sa pente n'a pas été mesurée.
 
 **Ce qui ne quitte pas la machine.** Les binaires de banc (sous Windows, ils
 embarquent le serveur WebDriver) restent dans le cache de l'exécuteur ; seuls

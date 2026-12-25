@@ -983,8 +983,37 @@ const FILET: std::time::Duration = std::time::Duration::from_millis(250);
 /// Fenêtre de regroupement de la sortie : au plus un message par fenêtre.
 const COALESCE: std::time::Duration = std::time::Duration::from_millis(8);
 
-/// Au-delà de ce volume en attente, on émet sans attendre la fenêtre.
-const FLUSH_BYTES: usize = 16 * 1024;
+/// Au-delà de ce volume en attente, on émet sans attendre la fenêtre. C'est
+/// aussi le plus petit lot (voir `prochain_lot`).
+pub(crate) const FLUSH_BYTES: usize = 16 * 1024;
+
+/// Le plus grand lot : ce qu'un message emporte au plus de ce qui attend déjà, à
+/// un bloc du canal près. Au-delà, le débit ne gagne presque plus rien et les
+/// images de la page s'espacent.
+pub(crate) const LOT_MAX: usize = 128 * 1024;
+
+/// L'attente d'un accusé jusqu'à laquelle le lot grandit, et celle à partir de
+/// laquelle il diminue. Quatre messages au plus sont en vol : elles bornent ce que
+/// la page a devant elle quand une frappe arrive.
+pub(crate) const ATTENTE_COURTE: std::time::Duration = std::time::Duration::from_millis(15);
+pub(crate) const ATTENTE_LONGUE: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Le lot suivant, d'après l'attente du dernier accusé (`None` : le filet a
+/// joué).
+///
+/// Chaque message coûte un passage dans la page, quelle que soit sa taille : un
+/// gros volume va plus vite en gros lots. Mais sur un front lent, ou partagé entre
+/// plusieurs onglets qui défilent, un gros lot retarde l'écho des frappes et use le
+/// `FILET` pour rien. Le lot double donc tant que l'accusé vient vite, diminue
+/// quand il tarde, et repart du plus petit quand il manque.
+pub(crate) fn prochain_lot(lot: usize, attente: Option<std::time::Duration>) -> usize {
+    match attente {
+        None => FLUSH_BYTES,
+        Some(d) if d > ATTENTE_LONGUE => (lot / 2).max(FLUSH_BYTES),
+        Some(d) if d > ATTENTE_COURTE => lot,
+        Some(_) => (lot * 2).min(LOT_MAX),
+    }
+}
 
 /// Les accusés de réception du front, par onglet.
 ///
@@ -1074,6 +1103,31 @@ fn dans_l_enregistrement<R: tauri::Runtime>(
     }
 }
 
+/// Attend que moins de `EN_VOL_MAX` messages soient sans accusé, ou que le `FILET`
+/// joue, et règle le lot d'après cette attente. Rend la main aussitôt si la place
+/// est libre.
+async fn attendre_une_place(a: &Accuse, seq: u64, filet: &mut u64, lot: &mut usize) {
+    if seq.saturating_sub(a.dernier().max(*filet)) < EN_VOL_MAX {
+        return;
+    }
+    let debut = tokio::time::Instant::now();
+    let mut accusee = true;
+    while seq.saturating_sub(a.dernier().max(*filet)) >= EN_VOL_MAX {
+        if tokio::time::timeout_at(debut + FILET, a.reveil.notified())
+            .await
+            .is_err()
+        {
+            // Passé le filet sans accusé : on absout les messages envoyés
+            // jusqu'ici pour ne pas rester bloqué. `filet` remis à 0 laisserait
+            // la condition du `while` vraie pour toujours (boucle active) sans
+            // aucun accusé.
+            *filet = seq;
+            accusee = false;
+        }
+    }
+    *lot = prochain_lot(*lot, accusee.then(|| debut.elapsed()));
+}
+
 /// Relaie la sortie du terminal vers le front, regroupée, vers
 /// l'enregistrement s'il y en a un, et vers le journal de session.
 ///
@@ -1090,7 +1144,8 @@ fn dans_l_enregistrement<R: tauri::Runtime>(
 /// Contre-pression : chaque message porte un `seq` croissant ;
 /// au-delà de `EN_VOL_MAX` messages non accusés par `pty_ack`, le relais cesse
 /// de lire sa source, ce qui remonte jusqu'au canal SSH, jusqu'à un accusé ou
-/// jusqu'au `FILET`.
+/// jusqu'au `FILET`. Ce qui s'est accumulé pendant l'attente part ensuite d'un
+/// coup, dans la limite du lot (`prochain_lot`).
 pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
     app2: &AppHandle<R>,
     sid: u64,
@@ -1112,6 +1167,7 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
     let mut seq: u64 = 0;
     // Messages tenus pour accusés par le filet, faute d'accusé du front.
     let mut filet: u64 = 0;
+    let mut lot = FLUSH_BYTES;
 
     let emettre_tampon = |buffer: &mut String, seq: &mut u64| {
         *seq += 1;
@@ -1138,21 +1194,7 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
 
     loop {
         if let Some(a) = &accuse {
-            if seq.saturating_sub(a.dernier().max(filet)) >= EN_VOL_MAX {
-                let fin_filet = tokio::time::Instant::now() + FILET;
-                while seq.saturating_sub(a.dernier().max(filet)) >= EN_VOL_MAX {
-                    if tokio::time::timeout_at(fin_filet, a.reveil.notified())
-                        .await
-                        .is_err()
-                    {
-                        // Passé le filet sans accusé : on absout les messages
-                        // envoyés jusqu'ici pour ne pas rester bloqué. `filet`
-                        // remis à 0 laisserait la condition du `while` vraie
-                        // pour toujours (boucle active) sans aucun accusé.
-                        filet = seq;
-                    }
-                }
-            }
+            attendre_une_place(a, seq, &mut filet, &mut lot).await;
         }
         // Tant que le tampon attend, on borne l'attente à l'échéance :
         // sans cela un octet isolé resterait bloqué jusqu'au suivant.
@@ -1172,18 +1214,30 @@ pub(crate) async fn relayer_sortie<R: tauri::Runtime>(
             None => out_rx.recv().await,
         };
 
-        let Some(bytes) = recu else { break };
-        let text = decoder.push(&bytes);
-        if text.is_empty() {
-            continue; // séquence UTF-8 encore incomplète
+        // Le bloc reçu, puis ceux qui attendent déjà, sans jamais en attendre
+        // un de plus.
+        let Some(mut bytes) = recu else { break };
+        loop {
+            let text = decoder.push(&bytes);
+            // Vide : séquence UTF-8 encore incomplète.
+            if !text.is_empty() {
+                // L'enregistrement reçoit le texte bloc par bloc, avant le
+                // regroupement.
+                dans_l_enregistrement(app2, sid, &enregistreur, |e| {
+                    e.sortie(&text).map_err(|err| format!("{err:#}"))
+                });
+                journal_session::noter_sortie(&journal, &text);
+                buffer.push_str(&text);
+            }
+            if buffer.len() >= lot {
+                break;
+            }
+            let Ok(suite) = out_rx.try_recv() else { break };
+            bytes = suite;
         }
-        // L'enregistrement reçoit le texte tel qu'il arrive, avant le
-        // regroupement : les temps du fichier sont ceux du serveur.
-        dans_l_enregistrement(app2, sid, &enregistreur, |e| {
-            e.sortie(&text).map_err(|err| format!("{err:#}"))
-        });
-        journal_session::noter_sortie(&journal, &text);
-        buffer.push_str(&text);
+        if buffer.is_empty() {
+            continue;
+        }
 
         let maintenant = tokio::time::Instant::now();
         let fenetre_calme = derniere.is_none_or(|t| maintenant >= t + COALESCE);

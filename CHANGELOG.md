@@ -26,6 +26,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ### Modifié
 
+- Terminal : un gros volume de texte s'affiche environ trois fois plus vite, et
+  Ctrl+C l'interrompt plus tôt.
+- Bureau RDP plus fluide quand tout l'écran change : une image n'attend plus que
+  la précédente soit peinte pour partir, et son décodage prend moitié moins de
+  temps processeur (12 à 19 images par seconde sur une machine sans carte
+  graphique).
 - Chaque version sort d'abord en préversion, à l'essai pendant au moins cinq
   jours, avant que la mise à jour intégrée ne la propose.
 - La question de mise à jour donne l'adresse des nouveautés de la version, au

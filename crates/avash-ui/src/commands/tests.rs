@@ -1956,9 +1956,11 @@ async fn le_relais_n_emet_pas_plus_de_quatre_messages_sans_accuse() {
     );
     pty_ack(app.state::<Accuses>(), 1, 2);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let recu = donnees(&recus);
-    assert_eq!(recu.len(), 6, "{recu:?}");
-    assert_eq!(recu.concat(), "0123456789");
+    assert_eq!(
+        donnees(&recus),
+        ["0", "1", "2", "3", "456789"],
+        "ce qui attendait part ensemble"
+    );
     drop(tx);
     tache.await.unwrap();
 }
@@ -1973,10 +1975,85 @@ async fn sans_accuse_le_relais_reprend_apres_le_filet() {
     assert_eq!(donnees(&recus).len(), 4);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let recu = donnees(&recus);
-    assert!(recu.len() > 4, "{recu:?}");
+    assert_eq!(recu.len(), 5, "{recu:?}");
     assert_eq!(recu.concat(), "0123456789");
     drop(tx);
     tache.await.unwrap();
+}
+
+/// Le lot suit le front : il double quand l'accusé vient vite, diminue quand il
+/// tarde, repart du plus petit quand il manque, sans sortir de ses bornes.
+#[test]
+fn le_lot_grandit_avec_un_front_rapide_et_diminue_avec_un_front_lent() {
+    let ms = std::time::Duration::from_millis;
+    assert_eq!(prochain_lot(FLUSH_BYTES, Some(ms(5))), 2 * FLUSH_BYTES);
+    assert_eq!(
+        prochain_lot(FLUSH_BYTES, Some(ATTENTE_COURTE)),
+        2 * FLUSH_BYTES
+    );
+    assert_eq!(prochain_lot(FLUSH_BYTES, Some(ms(16))), FLUSH_BYTES);
+    assert_eq!(prochain_lot(LOT_MAX, Some(ATTENTE_LONGUE)), LOT_MAX);
+    assert_eq!(prochain_lot(LOT_MAX, Some(ms(5))), LOT_MAX);
+    assert_eq!(prochain_lot(LOT_MAX, Some(ms(31))), LOT_MAX / 2);
+    assert_eq!(prochain_lot(FLUSH_BYTES, Some(ms(200))), FLUSH_BYTES);
+    assert_eq!(prochain_lot(LOT_MAX, None), FLUSH_BYTES);
+}
+
+/// Tailles des messages d'un flot de 2 Mio, dont le front accuse chacun après
+/// `delai` (jamais, sans délai).
+async fn tailles_d_un_flot(delai: Option<u64>) -> Vec<usize> {
+    let app = app_de_test();
+    let (tx, tache, recus) = relais_de_test(&app);
+    let source = tokio::spawn(async move {
+        for _ in 0..512 {
+            tx.send(vec![b'x'; 4096]).await.unwrap();
+        }
+    });
+    let mut accuses = 0;
+    while !tache.is_finished() {
+        tokio::time::sleep(std::time::Duration::from_millis(delai.unwrap_or(1))).await;
+        if delai.is_some() && recus.lock().unwrap().len() > accuses {
+            accuses += 1;
+            pty_ack(app.state::<Accuses>(), 1, accuses as u64);
+        }
+    }
+    source.await.unwrap();
+    tache.await.unwrap();
+    let tailles: Vec<usize> = donnees(&recus).iter().map(String::len).collect();
+    assert_eq!(tailles.iter().sum::<usize>(), 512 * 4096, "rien ne se perd");
+    tailles
+}
+
+#[tokio::test(start_paused = true)]
+async fn un_flot_part_en_gros_messages_quand_le_front_suit() {
+    let tailles = tailles_d_un_flot(Some(2)).await;
+    assert_eq!(tailles.iter().max(), Some(&LOT_MAX), "{tailles:?}");
+}
+
+/// Un front lent ou muet garde les petits messages : avec de gros lots, chaque
+/// filet pousserait davantage que ce que la page sait écrire.
+#[tokio::test(start_paused = true)]
+async fn un_flot_garde_de_petits_messages_quand_le_front_peine() {
+    for delai in [Some(80), None] {
+        let tailles = tailles_d_un_flot(delai).await;
+        assert!(
+            tailles.iter().all(|&t| t <= 2 * FLUSH_BYTES),
+            "{delai:?} : {tailles:?}"
+        );
+    }
+}
+
+/// Une séquence UTF-8 coupée entre deux blocs qui attendent se recolle.
+#[tokio::test(start_paused = true)]
+async fn un_caractere_coupe_entre_deux_blocs_regroupes_arrive_entier() {
+    let app = app_de_test();
+    let (tx, tache, recus) = relais_de_test(&app);
+    for bloc in [&b"a\xC3"[..], b"\xA9", b"b"] {
+        tx.send(bloc.to_vec()).await.unwrap();
+    }
+    drop(tx);
+    tache.await.unwrap();
+    assert_eq!(donnees(&recus).concat(), "aéb");
 }
 
 /// Un accusé pour un onglet inconnu (fermé entre-temps) ne fait rien.
