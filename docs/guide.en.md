@@ -169,6 +169,10 @@ announces another one, by name (`fr`, `us(dvorak)`) or by Windows identifier
 - **Last time's tabs**: on launch, the home screen offers to reopen what was
   open, direct connections included (host, port and user, never the password,
   asked again on reopening); offered, never imposed.
+- **Report a problem**: Settings › “Report a problem…” prepares a report of
+  versions and counts, without any server, account or file name. Say what
+  happened, review, copy: you paste it on the public page yourself, Avash sends
+  nothing.
 - **A diagnostic to attach to an issue**: “Export a diagnostic…” in the palette
   writes versions, system, configuration as counts and the last log lines
   (application, remote desktops); never a password, nor an alias or address

@@ -117,7 +117,7 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     `serie` (une session série est une session du magasin comme les autres,
     sans SFTP ni commande à distance), `onglets` (la mémoire de ce qui était
     ouvert, `onglets.json` : alias, bureaux, et connexions directes par hôte,
-    port et utilisateur seulement), `diagnostic` (le texte exporté pour un rapport de défaut) ;
+    port et utilisateur seulement), `diagnostic` (le texte exporté pour un rapport de défaut, et le rapport public, sans texte libre) ;
     `mod.rs` réexporte tout, si bien que `commands::x` reste le chemin de chaque
     commande ;
   - `journal_session.rs` : le journal de session des onglets : l'état
@@ -683,7 +683,7 @@ tapée, est compté et dit en tête des documents.
 | Journal des commandes | `crates/avash/src/journal_commandes.rs`, `crates/avash-ui/src/commands/journal.rs`, `web/journal-capteur.ts`, `web/journal-commandes.ts` |
 | Journal de session (format, clés, index, purge, secrets tapés, export) | `crates/avash/src/journal/`, `crates/avash-ui/src/journal_session.rs`, `crates/avash-ui/src/commands/journal_session.rs`, `web/journal-session.ts` |
 | Documents tirés du journal (procédure, compte rendu, audit, bandeau) | `crates/avash/src/journal/doc/`, `crates/avash-ui/src/commands/journal_doc.rs`, `web/journal-doc.ts` |
-| Diagnostic exporté | `crates/avash-ui/src/commands/diagnostic.rs` |
+| Diagnostic exporté, signalement | `crates/avash-ui/src/commands/diagnostic.rs`, `web/signalement.ts` |
 | Mémoire des onglets | `crates/avash-ui/src/commands/onglets.rs`, `web/onglets-memoire.ts`, `web/onglets-restauration.ts` |
 | Vue partagée | `web/vue-partagee.ts` |
 | Validation qualité | `check.sh`, `scripts/gardes.sh`, `scripts/guard.sh`, `scripts/tests/` |

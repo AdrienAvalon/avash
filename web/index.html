@@ -1296,6 +1296,7 @@
       padding: 9px 11px; color: var(--text); font-family: var(--mono); font-size: 13px;
       resize: vertical; min-height: 64px; transition: border-color var(--t-base), box-shadow var(--t-base);
     }
+    .modal .signaler-technique { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
     .modal textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
 
     /* ===== Snippets ===== */
@@ -2072,6 +2073,7 @@
             <div class="jsess-actions">
               <button type="button" class="btn-ghost" id="param-maj" data-i18n="verifier-les-mises-a-jour">Vérifier les mises à jour</button>
               <span class="param-maj-etat" id="param-maj-etat" aria-live="polite"></span>
+              <button type="button" class="btn-ghost" id="param-signaler" data-i18n="signaler-ouvrir">Signaler un problème…</button>
             </div>
           </fieldset>
 
@@ -2084,6 +2086,30 @@
       </div>
     </div>
 
+    <div class="modal-backdrop" id="signaler-modal">
+      <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="signaler-titre">
+        <h2 id="signaler-titre" data-i18n="signaler">Signaler un problème</h2>
+        <div class="modal-corps">
+          <p class="modal-hint" data-i18n="signaler-aide">Rien ne part d'ici : le rapport se copie, et c'est vous qui le collez sur la page des signalements, publique. N'y écrivez ni mot de passe, ni nom de serveur.</p>
+          <label><span data-i18n="signaler-fait">Ce que vous faisiez</span>
+            <textarea id="signaler-fait" rows="3"></textarea>
+          </label>
+          <label><span data-i18n="signaler-vu">Ce qui s'est passé, et ce que vous attendiez</span>
+            <textarea id="signaler-vu" rows="3"></textarea>
+          </label>
+          <label><span data-i18n="signaler-technique">Détails techniques : versions, système et nombres, sans nom de serveur, de compte ni de fichier</span>
+            <textarea id="signaler-technique" class="signaler-technique" rows="10" spellcheck="false"></textarea>
+          </label>
+          <p class="modal-hint" data-i18n="signaler-faille">Une faille de sécurité ne se signale pas ici, mais en privé : voir SECURITY.md.</p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="signaler-fermer" data-i18n="fermer">Fermer</button>
+          <span class="modal-actions-spacer"></span>
+          <button type="button" class="btn-ghost" id="signaler-copier" data-i18n="signaler-copier">Copier le rapport</button>
+          <button type="button" class="btn-primary" id="signaler-page" data-i18n="signaler-page">Copier et ouvrir la page</button>
+        </div>
+      </div>
+    </div>
     <div class="modal-backdrop" id="jdoc-modal">
       <div class="modal modal-wide jdoc" role="dialog" aria-modal="true" aria-labelledby="jdoc-modal-titre">
         <h2 id="jdoc-modal-titre" data-i18n="jdoc-titre">Générer un document</h2>

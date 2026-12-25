@@ -16,6 +16,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use tracing_subscriber::layer::SubscriberExt as _;
+
 /// Taille au-delà de laquelle `avash.log` devient `avash.log.1`.
 pub(crate) const TAILLE_MAX: u64 = 1024 * 1024;
 
@@ -106,7 +108,7 @@ pub(crate) struct Ecrivain(Arc<Tournant>);
 
 impl std::io::Write for Ecrivain {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.ecrire(buf)?;
+        self.0.ecrire(&suite_en_retrait(buf))?;
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -138,6 +140,75 @@ pub(crate) fn abonne(
         .with_max_level(niveau)
         .with_target(false)
         .finish()
+        .with(Releve)
+}
+
+/// D'où vient un message du journal, sans rien de ce qu'il dit : le niveau, le
+/// module et la ligne du code, fixés à la compilation (`&'static`). Aucun
+/// serveur, aucun fichier ne peut donc y placer un mot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Origine {
+    pub quand: std::time::Instant,
+    pub niveau: &'static str,
+    pub module: &'static str,
+    pub ligne: u32,
+}
+
+/// Origines gardées en mémoire, les plus récentes.
+pub(crate) const ORIGINES_GARDEES: usize = 20;
+static ORIGINES: Mutex<std::collections::VecDeque<Origine>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+/// Les origines des derniers messages de ce lancement, de la plus ancienne à
+/// la plus récente.
+pub(crate) fn origines() -> Vec<Origine> {
+    use avash::Verrou as _;
+    ORIGINES.verrou().iter().copied().collect()
+}
+
+/// La couche qui relève l'origine de chaque message écrit au journal.
+struct Releve;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Releve {
+    fn on_event(
+        &self,
+        evenement: &tracing::Event<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        use avash::Verrou as _;
+        let m = evenement.metadata();
+        let mut o = ORIGINES.verrou();
+        if o.len() >= ORIGINES_GARDEES {
+            o.pop_front();
+        }
+        o.push_back(Origine {
+            quand: std::time::Instant::now(),
+            niveau: m.level().as_str(),
+            module: m.target(),
+            ligne: m.line().unwrap_or(0),
+        });
+    }
+}
+
+/// Un message sur plusieurs lignes, la suite en retrait : un nom de fichier
+/// distant qui porte un saut de ligne n'écrit pas une fausse ligne de journal.
+fn suite_en_retrait(message: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let (corps, fin) = message
+        .strip_suffix(b"\n")
+        .map_or((message, &b""[..]), |c| (c, &b"\n"[..]));
+    if !corps.iter().any(|b| matches!(b, b'\n' | b'\r')) {
+        return message.into();
+    }
+    let mut sortie = Vec::with_capacity(message.len() + 16);
+    for &b in corps {
+        match b {
+            b'\n' => sortie.extend_from_slice(b"\n    "),
+            b'\r' => sortie.extend_from_slice(b"\\r"),
+            _ => sortie.push(b),
+        }
+    }
+    sortie.extend_from_slice(fin);
+    sortie.into()
 }
 
 /// Pose le journal pour tout le processus, et un crochet de panique qui y
@@ -239,6 +310,28 @@ mod tests_journal {
         assert_eq!(noms, ["avash.log", "avash.log.1"]);
         assert!(total <= 2 * TAILLE_MAX, "{total}");
         assert!(dernieres_lignes(&dir, 5).contains("masqué"));
+    }
+
+    /// Un nom de fichier distant peut porter un saut de ligne et imiter une
+    /// ligne du journal : sa suite reste en retrait, et l'origine relevée est
+    /// celle du code qui a écrit, sans un mot du message.
+    #[test]
+    fn un_message_ne_fabrique_ni_ligne_ni_origine() {
+        let _g = with_ssh_config("");
+        let dir = super::repertoire().unwrap();
+        let ligne = line!() + 2;
+        tracing::subscriber::with_default(abonne(dir.clone(), TAILLE_MAX, niveau(None)), || {
+            tracing::warn!("Date de a\r\n2026-01-02T03:04:05.000000Z ERROR srvpaie: x");
+        });
+        let texte = dernieres_lignes(&dir, 10);
+        assert_eq!(texte.lines().count(), 2, "{texte}");
+        assert!(texte.contains("\\r\n    2026-01-02T03"), "{texte}");
+        let o = super::origines()
+            .into_iter()
+            .find(|o| o.module == module_path!() && o.ligne == ligne);
+        assert_eq!(o.map(|o| o.niveau), Some("WARN"));
+        assert!(!format!("{:?}", super::origines()).contains("srvpaie"));
+        assert!(super::origines().len() <= super::ORIGINES_GARDEES);
     }
 
     /// Sans journal, le diagnostic le dit au lieu d'une section vide.

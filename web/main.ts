@@ -15,6 +15,7 @@ import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipb
 import { allTags, filterHosts, relanceMotDePasse, raisonDesCles, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estTab, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
 import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
+import { ouvrirSignalement } from "./signalement";
 import { ouvrirGenerationDoc } from "./journal-doc";
 import { estWindows } from "./vnc-clavier";
 import { cesserStylesXterm, refleterStylesXterm } from "./styles-xterm";
@@ -1754,6 +1755,12 @@ function commandesPalette(): EntreePalette[] {
       detail: t("palette-parametres-detail"),
       icone: "book",
       ouvrir: () => parametresOpen(),
+    },
+    {
+      nom: t("signaler-ouvrir"),
+      detail: t("signaler-palette-detail"),
+      icone: "book",
+      ouvrir: () => void ouvrirSignalement(),
     },
     {
       nom: t("palette-diagnostic"),

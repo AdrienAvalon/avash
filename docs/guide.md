@@ -179,6 +179,10 @@ d'environnement `AVASH_RDP_LAYOUT` en annonce alors une autre, par son nom
   rouvrir ce qui était ouvert, connexions directes comprises (hôte, port et
   utilisateur, jamais le mot de passe, redemandé à la réouverture) ; proposé,
   jamais imposé.
+- **Signaler un problème** : Réglages › « Signaler un problème… » prépare un
+  rapport de versions et de nombres, sans nom de serveur, de compte ni de fichier.
+  Racontez ce qui s'est passé, relisez, copiez : c'est vous qui le collez sur la
+  page publique, Avash n'envoie rien.
 - **Un diagnostic à joindre à un ticket** : « Exporter un diagnostic… » dans
   la palette écrit versions, système, configuration en nombre et dernières
   lignes des journaux (application, bureaux distants) ; jamais un mot de

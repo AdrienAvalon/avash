@@ -408,6 +408,7 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::journal_doc_generer,
         commands::hosts_health,
         commands::diagnostic_exporter,
+        commands::signalement_apercu,
         commands::diagnostic_noter_rendu,
         commands::terminal_webgl_permis,
         commands::onglets_memoriser,

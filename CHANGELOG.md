@@ -7,6 +7,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- « Signaler un problème… », dans les Réglages : un rapport de versions et de
+  nombres, sans nom de serveur ni de compte, que vous complétez et collez
+  vous-même. Avash n'envoie rien.
+
 ### Corrigé
 
 - Un message en bas à droite ne recouvre plus les boutons d'une fenêtre ouverte :

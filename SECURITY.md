@@ -2277,6 +2277,21 @@ de chaque session ouverte : ces lignes peuvent citer l'adresse d'un serveur,
 ce que son en-tête dit. Il est écrit en 0600,
 là où l'utilisateur l'a demandé, et nulle part ailleurs.
 
+« Signaler un problème… » (Réglages, ou palette) prépare un rapport fait pour une
+page publique. **Il n'y entre aucun texte libre** : ni message d'erreur, ni ligne de
+journal, ni chemin, qui citent tôt ou tard un serveur, un compte ou un fichier.
+Seulement des versions, des nombres, et des mots tirés de listes fermées : la
+distribution et la valeur d'une variable suivie n'y paraissent que si elles y
+figurent. Les derniers messages du journal n'y laissent que leur âge, leur niveau,
+le module et la ligne du code qui les a écrits, relevés en mémoire et fixés à la
+compilation : rien n'est relu du fichier, où un serveur pourrait placer un mot. Remplacer les noms connus dans un texte libre ne
+suffirait pas : il en resterait toujours une forme imprévue. Ce que
+l'utilisateur écrit lui-même part tel quel, ce que la fenêtre rappelle.
+
+**Avash ne l'envoie pas** : il le copie dans le presse-papiers et ouvre, si on le
+demande, la page des signalements, dont l'adresse est fixe et ne porte aucun mot
+du rapport.
+
 ## Chaîne d'approvisionnement
 
 `cargo audit` ne voit que ce qui est déclaré dans la base RustSec. Le projet

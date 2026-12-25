@@ -36,6 +36,12 @@ pub struct Faits {
     pub rendu_terminal: String,
     /// Les dernières lignes du journal de l'application.
     pub journal: String,
+    /// Le système pour un lecteur public : voir `systeme_public`.
+    pub systeme_public: String,
+    /// Terminaux ouverts, en nombre.
+    pub terminaux: usize,
+    /// D'où viennent les derniers messages du journal, sans leur texte.
+    pub(crate) origines: Vec<crate::journal::Origine>,
 }
 
 /// Lignes du journal jointes au diagnostic : de quoi dater et situer un
@@ -185,6 +191,106 @@ pub fn collecter(
             || "répertoire de configuration introuvable".to_owned(),
             |d| crate::journal::dernieres_lignes(&d, JOURNAL_LIGNES),
         ),
+        systeme_public: systeme_public(),
+        terminaux: 0,
+        origines: crate::journal::origines(),
+    }
+}
+
+/// Les distributions nommées dans un rapport public ; toute autre est « autre » :
+/// `os-release` se personnalise, et une image d'entreprise y met son nom.
+#[cfg(any(target_os = "linux", test))]
+const DISTRIBUTIONS: &[&str] = &[
+    "almalinux",
+    "alpine",
+    "arch",
+    "centos",
+    "debian",
+    "elementary",
+    "endeavouros",
+    "fedora",
+    "gentoo",
+    "kali",
+    "linuxmint",
+    "manjaro",
+    "nixos",
+    "opensuse-leap",
+    "opensuse-tumbleweed",
+    "org.gnome.platform",
+    "pop",
+    "raspbian",
+    "rhel",
+    "rocky",
+    "sles",
+    "ubuntu",
+    "void",
+    "zorin",
+];
+
+/// Le premier numéro de version d'un texte (`10.0.20348.1`, `24.04`, `13`) : des
+/// chiffres et des points, au plus vingt.
+fn numero(texte: &str) -> Option<&str> {
+    texte
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map(|m| m.trim_matches('.'))
+        .find(|m| !m.is_empty() && m.len() <= 20)
+}
+
+/// La distribution et sa version, d'après `os-release`, par des mots connus et
+/// des chiffres seulement.
+#[cfg(any(target_os = "linux", test))]
+fn distribution_publique(os_release: &str) -> String {
+    let champ = |nom: &str| {
+        os_release
+            .lines()
+            .find_map(|l| l.strip_prefix(nom)?.strip_prefix('='))
+            .map_or("", |v| v.trim_matches(['"', '\'']))
+    };
+    let connue = |id: &str| DISTRIBUTIONS.iter().find(|d| **d == id).copied();
+    let nom = connue(champ("ID")).map_or_else(
+        || {
+            champ("ID_LIKE")
+                .split_whitespace()
+                .find_map(connue)
+                .map_or_else(
+                    || "autre distribution".to_owned(),
+                    |f| format!("autre distribution, proche de {f}"),
+                )
+        },
+        str::to_owned,
+    );
+    match numero(champ("VERSION_ID")) {
+        Some(v) => format!("{nom} {v}"),
+        None => nom,
+    }
+}
+
+/// Le système et sa version, sans aucun texte que l'utilisateur ou son
+/// organisation aurait pu écrire.
+fn systeme_public() -> String {
+    let base = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    #[cfg(target_os = "linux")]
+    let version = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .map(|f| distribution_publique(&f));
+    // La phrase de `ver` est traduite, son numéro non.
+    #[cfg(windows)]
+    let version = avash::systeme_windows::commande("cmd")
+        .args(["/d", "/c", "ver"])
+        .output()
+        .ok()
+        .and_then(|s| numero(&String::from_utf8_lossy(&s.stdout)).map(str::to_owned));
+    #[cfg(target_os = "macos")]
+    let version = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .and_then(|s| numero(&String::from_utf8_lossy(&s.stdout)).map(str::to_owned));
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    let version: Option<String> = None;
+    match version {
+        Some(v) => format!("{base}, {v}"),
+        None => base,
     }
 }
 
@@ -433,6 +539,124 @@ pub fn composer(f: &Faits) -> String {
     t
 }
 
+/// Les mots qu'une variable peut dire dans un rapport public.
+const MOTS_DE_VARIABLES: &[&str] = &[
+    "broadway", "cinnamon", "cosmic", "deepin", "en", "fr", "gnome", "hyprland", "info", "jamais",
+    "kde", "lxde", "lxqt", "mate", "memoire", "oublieux", "panne", "pantheon", "sway", "toujours",
+    "true", "tty", "ubuntu", "unity", "warn", "wayland", "x11", "xfce",
+];
+
+/// La valeur d'une variable suivie, si elle n'est faite que de mots connus
+/// (`wayland,x11`, `ubuntu:GNOME`) ou d'un petit nombre ; sinon, sa présence.
+fn valeur_publique(v: &str) -> &str {
+    let nombre = (1..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
+    let mots = v
+        .split([',', ':'])
+        .all(|m| MOTS_DE_VARIABLES.contains(&m.to_ascii_lowercase().as_str()));
+    if nombre || mots {
+        v
+    } else {
+        "(posée)"
+    }
+}
+
+/// L'âge d'un message, à l'unité qui se lit.
+fn age(d: std::time::Duration) -> String {
+    match d.as_secs() {
+        s @ 0..=119 => format!("{s} s"),
+        s @ 120..=7199 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    }
+}
+
+/// Le rapport de « Signaler un problème », qui finira sur une page publique.
+///
+/// Il n'y entre AUCUN texte libre : ni message d'erreur, ni ligne de journal, ni
+/// chemin, qui citent tôt ou tard un serveur, un compte ou un fichier. Seulement
+/// des versions, des comptes, et des mots tirés de listes fermées. Un fait
+/// illisible se dit « illisible », sans sa raison. Qui veut joindre les journaux
+/// passe par « Exporter un diagnostic », après les avoir relus.
+fn rapport(f: &Faits) -> String {
+    let nombre = |texte: &str| {
+        if texte.contains("illisible") {
+            "illisible".to_owned()
+        } else if texte.ends_with(" absent") {
+            "absent".to_owned()
+        } else {
+            texte.to_owned()
+        }
+    };
+    let version = |v: &str| {
+        let ok = !v.is_empty()
+            && v.len() <= 32
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b));
+        if ok {
+            v.to_owned()
+        } else {
+            "inconnue".to_owned()
+        }
+    };
+    let mut t = String::new();
+    let _ = writeln!(t, "- version : {}", version(&f.version));
+    let _ = writeln!(t, "- webview : {}", version(&f.webview));
+    let _ = writeln!(t, "- emballage : {}", f.emballage);
+    let _ = writeln!(t, "- système : {}", f.systeme_public);
+    let _ = writeln!(t, "- session graphique : {}", f.session_graphique);
+    let _ = writeln!(t, "- rendu du terminal : {}", f.rendu_terminal);
+    let trousseau = if f.trousseau == "répond" {
+        "répond"
+    } else {
+        "ne répond pas"
+    };
+    let _ = writeln!(t, "- trousseau : {trousseau}");
+    let _ = writeln!(t, "- agent SSH : {}", f.agent);
+    let sidecar = if f.sidecar == "introuvable" {
+        "introuvable"
+    } else {
+        "présent"
+    };
+    let _ = writeln!(t, "- processus de bureau distant : {sidecar}");
+    let _ = writeln!(t, "- ~/.ssh/config : {}", nombre(&f.config_ssh));
+    let _ = writeln!(t, "- bureaux distants : {}", nombre(&f.bureaux));
+    let _ = writeln!(t, "- tunnels : {}", nombre(&f.tunnels));
+    let _ = writeln!(t, "- terminaux ouverts : {}", f.terminaux);
+    let _ = writeln!(t, "- bureaux ouverts : {}", f.sessions_rdp.len());
+    for (n, v) in &f.variables {
+        // Un nom inconnu (`AVASH_…` à soi) est un texte libre lui aussi.
+        if VARIABLES.contains(&n.as_str()) || VARIABLES_NOMMEES.contains(&n.as_str()) {
+            let _ = writeln!(t, "- {n} : {}", valeur_publique(v));
+        }
+    }
+    let _ = writeln!(
+        t,
+        "- derniers messages du journal depuis le lancement, sans leur texte :"
+    );
+    if f.origines.is_empty() {
+        let _ = writeln!(t, "    aucun");
+    }
+    for o in &f.origines {
+        let _ = writeln!(
+            t,
+            "    il y a {} : {} {}:{}",
+            age(o.quand.elapsed()),
+            o.niveau,
+            o.module,
+            o.ligne
+        );
+    }
+    t
+}
+
+/// Le rapport à montrer dans « Signaler un problème ». Rendu à la page, qui le
+/// montre et le laisse compléter : rien ne part d'ici.
+#[tauri::command]
+pub async fn signalement_apercu<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<String, String> {
+    super::bloquant(move || Ok(rapport(&faits_du_moment(&app)))).await
+}
+
 /// Ouvre la boîte « Enregistrer sous » native, écrit le diagnostic à l'endroit
 /// choisi et rend le chemin écrit ; `None` si l'utilisateur a annulé.
 ///
@@ -472,27 +696,36 @@ pub(crate) fn ecrire_diagnostic<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     chemin: std::path::PathBuf,
 ) -> Result<String, String> {
-    use avash::Verrou as _;
-    use tauri::Manager as _;
     // Un chemin relatif dépendrait du répertoire courant de l'application,
     // qui n'est pas celui que l'utilisateur voit dans la boîte de dialogue.
     if !chemin.is_absolute() {
         return Err("Le chemin du diagnostic doit être absolu.".to_owned());
     }
+    let texte = composer(&faits_du_moment(app));
+    avash::ecrire_atomiquement(&chemin, texte.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(chemin.display().to_string())
+}
+
+/// Les faits, tels que l'application les connaît à cet instant.
+fn faits_du_moment<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Faits {
+    use avash::Verrou as _;
+    use tauri::Manager as _;
     let rendu = app
         .try_state::<RenduTerminal>()
         .and_then(|r| r.0.verrou().clone());
     let sessions = app
         .try_state::<crate::rdp::RdpStore>()
         .map_or_default(|r| crate::rdp::journaux(&r));
-    let faits = collecter(
+    let mut faits = collecter(
         &app.package_info().version.to_string(),
         tauri::webview_version().ok(),
         sessions,
         rendu,
     );
-    avash::ecrire_atomiquement(&chemin, composer(&faits).as_bytes()).map_err(|e| e.to_string())?;
-    Ok(chemin.display().to_string())
+    faits.terminaux = app
+        .try_state::<super::SessionStore>()
+        .map_or(0, |s| s.inner.verrou().len());
+    faits
 }
 
 #[cfg(test)]
@@ -557,6 +790,14 @@ mod tests_diagnostic {
             sessions_rdp: vec![(3, "connecté\nfermé par le serveur".into())],
             rendu_terminal: "webgl".into(),
             journal: "WARN trousseau indisponible".into(),
+            systeme_public: "linux x86_64, debian 13".into(),
+            terminaux: 2,
+            origines: vec![crate::journal::Origine {
+                quand: std::time::Instant::now(),
+                niveau: "WARN",
+                module: "avash::sftp",
+                ligne: 549,
+            }],
         }
     }
 
@@ -757,5 +998,108 @@ mod tests_diagnostic {
         let t = composer(&collecter("1", None, Vec::new(), None));
         let journal = t.split("## Journal").nth(1).unwrap_or_default();
         assert!(journal.contains("témoin du diagnostic"), "{t}");
+    }
+
+    /// Un même mot empoisonne chaque texte libre des faits : aucun ne passe.
+    #[test]
+    fn le_rapport_public_ne_reprend_aucun_texte_libre() {
+        let mut f = faits();
+        f.config_ssh = "illisible : ligne 3 « Host srvpaie »".into();
+        f.bureaux = "illisibles : host: srvpaie\n   user: srvpaie".into();
+        f.tunnels = "/home/srvpaie/x absent".into();
+        f.sidecar = "/home/srvpaie/avash-rdp (12 octets)".into();
+        f.trousseau = "ne répond pas : srvpaie".into();
+        f.webview = "srvpaie au 10.0.0.5".into();
+        f.systeme = "linux x86_64, Poste srvpaie".into();
+        f.sessions_rdp = vec![(1, "connecté à srvpaie".into()), (2, "srvpaie".into())];
+        f.variables = vec![
+            ("AVASH_HOME".into(), "srvpaie".into()),
+            ("AVASH_SRVPAIE".into(), "(posée)".into()),
+            ("XDG_CURRENT_DESKTOP".into(), "GNOME:srvpaie".into()),
+            ("GDK_BACKEND".into(), "wayland,x11".into()),
+            ("AVASH_SSH_DELAI".into(), "10:0:0:5".into()),
+        ];
+        f.journal = "2026-01-02T03:04:05.678901Z  WARN srvpaie (10.0.0.5)".into();
+        let t = super::rapport(&f);
+        for su in ["srvpaie", "SRVPAIE", "10.0.0.5", "10:0:0:5", "/home"] {
+            assert!(!t.contains(su), "« {su} » sort dans :\n{t}");
+        }
+        for dit in [
+            "- version : 9.9.9",
+            "- webview : inconnue",
+            "- système : linux x86_64, debian 13\n",
+            "- ~/.ssh/config : illisible\n",
+            "- bureaux distants : illisible\n",
+            "- tunnels : absent\n",
+            "- trousseau : ne répond pas\n",
+            "- terminaux ouverts : 2\n",
+            "- bureaux ouverts : 2\n",
+            "- AVASH_HOME : (posée)",
+            "- XDG_CURRENT_DESKTOP : (posée)",
+            "- GDK_BACKEND : wayland,x11",
+            " s : WARN avash::sftp:549\n",
+        ] {
+            assert!(t.contains(dit), "« {dit} » manque dans :\n{t}");
+        }
+    }
+
+    #[test]
+    fn la_distribution_se_dit_par_des_mots_connus() {
+        use super::{distribution_publique as d, numero};
+        assert_eq!(
+            d("PRETTY_NAME=\"Poste de Marie\"\nID=debian\nVERSION_ID=\"13\"\n"),
+            "debian 13"
+        );
+        assert_eq!(
+            d("ID=acme\nID_LIKE=\"srvpaie ubuntu debian\"\nVERSION_ID=\"marie-24.04\"\n"),
+            "autre distribution, proche de ubuntu 24.04"
+        );
+        assert_eq!(d("ID='arch'\n"), "arch");
+        assert_eq!(d(""), "autre distribution");
+        assert_eq!(
+            numero("\r\nMicrosoft Windows [version 10.0.20348.1]\r\n"),
+            Some("10.0.20348.1")
+        );
+        assert_eq!(numero("sans chiffre."), None);
+        // Le vrai système : Windows et macOS donnent toujours un numéro.
+        let vrai = super::systeme_public();
+        assert!(vrai.starts_with(std::env::consts::OS), "{vrai}");
+        if !cfg!(target_os = "linux") {
+            let version = vrai.rsplit(", ").next().unwrap();
+            assert!(
+                version.contains('.') && numero(version) == Some(version),
+                "{vrai}"
+            );
+        }
+    }
+
+    #[test]
+    fn l_age_se_lit_a_la_bonne_unite() {
+        let a = |s| super::age(std::time::Duration::from_secs(s));
+        assert_eq!(
+            [a(0), a(119), a(120), a(7199), a(7200)],
+            ["0 s", "119 s", "2 min", "119 min", "2 h"]
+        );
+    }
+
+    /// Avec une vraie configuration et un message écrit par l'application.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn l_apercu_d_un_signalement_ne_nomme_personne() {
+        let _g = with_ssh_config("Host pivot\n  HostName pivot.interne.lan\n  User marie\n");
+        let abonne = crate::journal::abonne(
+            crate::journal::repertoire().unwrap(),
+            crate::journal::TAILLE_MAX,
+            tracing::level_filters::LevelFilter::WARN,
+        );
+        tracing::subscriber::with_default(abonne, || {
+            tracing::warn!("pivot refuse marie\nsuite de pivot");
+        });
+        let app = app_de_test();
+        let t = super::signalement_apercu(app.handle().clone())
+            .await
+            .unwrap();
+        assert!(!t.contains("pivot") && !t.contains("marie"), "{t}");
+        assert!(t.contains("1 hôte(s)"), "{t}");
+        assert!(t.contains(&format!(" : WARN {}:", module_path!())), "{t}");
     }
 }
