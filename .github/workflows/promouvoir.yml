@@ -1,0 +1,41 @@
+name: Promouvoir
+
+# Rend publique une version essayée. release.yml publie chaque version en
+# préversion : ni la mise à jour intégrée ni le site ne la voient. Après
+# l'essai, ce workflow, lancé à la main DEPUIS L'ÉTIQUETTE (Run workflow, Tags,
+# vX.Y.Z), en fait la dernière version, sans rien reconstruire.
+#
+# Mêmes protections que la publication : l'environnement `release` n'accepte
+# que les étiquettes v* et attend son approbation.
+on:
+  workflow_dispatch:
+    inputs:
+      urgence:
+        description: "Correctif de sécurité : ne pas attendre la fin de l'essai"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promouvoir
+  cancel-in-progress: false
+
+jobs:
+  promouvoir:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write    # changer l'état de la release
+      attestations: read # relire la provenance de ses fichiers
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Vérifier puis promouvoir
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URGENCE: ${{ inputs.urgence }}
+        run: scripts/promouvoir-version.sh "$GITHUB_REF_NAME"

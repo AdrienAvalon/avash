@@ -101,7 +101,9 @@ Les correctifs de sécurité sont publiés pour la **dernière version publiée*
 la [page des releases](https://github.com/AdrienAvalon/avash/releases) ; toute
 version antérieure se met à jour par la mise à jour intégrée (Réglages, ou
 clic sur la pastille de version) ou depuis cette page. La politique ne cite
-aucun numéro : elle suit la dernière release. Le [CHANGELOG](CHANGELOG.md)
+aucun numéro : elle suit la dernière release. Une version sort d'abord en
+préversion, à l'essai pendant au moins cinq jours ; un correctif de sécurité
+urgent se rend public sans attendre. Le [CHANGELOG](CHANGELOG.md)
 signale les correctifs de sécurité de chaque version publiée.
 
 ## Modèle de sécurité

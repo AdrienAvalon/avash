@@ -279,6 +279,18 @@ télécharge, l'installe après accord et redémarre :
    télécharge et s'installe à la main.
    L'environnement `release` est protégé : `signer` et `publier` attendent
    chacun son approbation.
+   La version sort en **préversion**, sans devenir « latest » : ni la mise à
+   jour intégrée, ni le site, ni `releases/latest` ne la proposent.
+5. L'essayer au moins cinq jours, une semaine de préférence, à partir des
+   fichiers de sa page. Un défaut grave se corrige par une version suivante,
+   essayée à son tour ; l'étiquette ne bouge pas.
+6. La rendre publique : workflow « Promouvoir », lancé **depuis l'étiquette**
+   (`gh workflow run promouvoir.yml --ref vX.Y.Z`), sous l'approbation de
+   l'environnement `release`. Il refuse un essai trop court, revérifie les
+   empreintes et la provenance de chaque fichier, puis fait de ces mêmes
+   fichiers la dernière version, sans rien reconstruire. Seul un correctif de
+   sécurité urgent s'en dispense, et le dit : `-f urgence=true`.
+   AUR, Flathub, Homebrew et winget suivent la promotion, jamais l'essai.
 
 Réglages requis du dépôt : la protection de `main` (ni poussée forcée ni
 suppression, contrôles de la chaîne requis avant toute avance), le signalement de

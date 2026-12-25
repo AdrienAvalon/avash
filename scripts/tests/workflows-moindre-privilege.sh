@@ -20,7 +20,7 @@
 #      passe par `env:` ;
 #   7. chaque job a un `timeout-minutes` (un exécuteur bloqué tient sinon six
 #      heures) ;
-#   8. aucune étape de release.yml ni de securite.yml ne porte
+#   8. aucune étape de release.yml, promouvoir.yml ni securite.yml ne porte
 #      `continue-on-error` : un contrôle qui conditionne une publication ne se
 #      tait pas.
 set -euo pipefail
@@ -35,6 +35,7 @@ import yaml
 
 ECRITURE = {
     "release.yml:publier": {"contents", "id-token", "attestations"},
+    "promouvoir.yml:promouvoir": {"contents"},
     "securite.yml:codeql": {"security-events"},
     "securite.yml:scorecard": {"security-events", "id-token"},
     "pages.yml:publier": {"pages", "id-token"},
@@ -46,6 +47,7 @@ ACTIONS_GITHUB = ("actions/", "github/codeql-action/")
 DECLENCHEURS = {
     "ci.yml": {"push", "pull_request", "workflow_dispatch"},
     "release.yml": {"push", "workflow_dispatch"},
+    "promouvoir.yml": {"workflow_dispatch"},
     "securite.yml": {"push", "pull_request", "schedule"},
     "qualite.yml": {"schedule", "workflow_dispatch"},
     "pages.yml": {"push", "workflow_dispatch"},
@@ -54,7 +56,7 @@ DECLENCHEURS = {
 }
 NON_FIABLE = re.compile(r"\$\{\{[^}]*\b(github\.event\.|github\.head_ref|inputs\.)")
 SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
-SANS_ECHEC_TU = ("release.yml", "securite.yml")
+SANS_ECHEC_TU = ("release.yml", "promouvoir.yml", "securite.yml")
 echecs = []
 
 

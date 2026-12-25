@@ -32,7 +32,7 @@ for chemin in sorted(glob.glob(".github/workflows/*.yml")):
     for nom_job, job in (wf.get("jobs") or {}).items():
         texte = yaml.safe_dump(job, allow_unicode=True)
         consomme = any(s in texte for s in SECRETS)
-        if nom_wf == "release.yml" and nom_job == "publier":
+        if (nom_wf, nom_job) in (("release.yml", "publier"), ("promouvoir.yml", "promouvoir")):
             consomme = True
         if not consomme:
             continue

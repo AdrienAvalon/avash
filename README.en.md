@@ -72,6 +72,10 @@ AUR, winget, Homebrew and Flathub packages are coming (their recipes are in
 `packaging/`); they will be listed here once published. Until then, take the
 files from the releases page.
 
+Each version first appears there as a **pre-release**, on trial for at least
+five days; the built-in updater only offers it afterwards. Trying it and
+[reporting what is wrong](https://github.com/AdrienAvalon/avash/issues) helps everyone.
+
 ### Linux
 
 ```bash

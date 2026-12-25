@@ -15,7 +15,7 @@ sûreté, puis justesse, puis vitesse.
 
 | Rôle | Qui | Responsabilités |
 |---|---|---|
-| Responsable | le propriétaire du dépôt GitHub | accepter ou refuser les pull requests ; publier les versions et approuver l'environnement `release` ; traiter les signalements de vulnérabilité ([SECURITY.md](SECURITY.md)) ; gérer les accès et les secrets de publication ; tenir la feuille de route |
+| Responsable | le propriétaire du dépôt GitHub | accepter ou refuser les pull requests ; publier les versions, les rendre publiques après l'essai et approuver l'environnement `release` ; traiter les signalements de vulnérabilité ([SECURITY.md](SECURITY.md)) ; gérer les accès et les secrets de publication ; tenir la feuille de route |
 | Contributeur | toute personne qui propose une pull request | suivre [CONTRIBUTING.md](CONTRIBUTING.md) (porte `./check.sh`, test vu échouer, règles de sécurité) et le [code de conduite](CODE_OF_CONDUCT.md) |
 | Utilisateur | toute personne qui utilise Avash | signaler bogues et idées dans les issues, les vulnérabilités en privé |
 

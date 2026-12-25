@@ -24,6 +24,9 @@ gardes_chaine() {
   # fichiers réellement construits, et refuse ceux qui ne portent pas la
   # version du tag.
   run_yaml "release : manifeste de mise à jour" "$ROOT" ./scripts/tests/manifeste-maj.sh
+  # Chaque version sort en préversion ; elle ne devient publique qu'après
+  # l'essai, sans reconstruction et sous approbation.
+  run_yaml "release : promotion après essai" "$ROOT" ./scripts/tests/promotion-apres-essai.sh
   # Dans un bloc `files: |`, une ligne commençant par `#` fait partie de la
   # valeur : aucune liste de fichiers (`files`, `subject-path`) n'en porte.
   run_yaml "release : liste de fichiers sans commentaire" "$ROOT" ./scripts/tests/release-files-sans-commentaire.sh

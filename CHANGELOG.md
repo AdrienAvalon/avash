@@ -7,6 +7,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Modifié
+
+- Chaque version sort d'abord en préversion, à l'essai pendant au moins cinq
+  jours, avant que la mise à jour intégrée ne la propose.
+- La question de mise à jour donne l'adresse des nouveautés de la version, au
+  lieu d'une phrase restée en français dans l'interface anglaise.
+
 ## [0.25.3] - 2026-12-24
 
 ### Sécurité

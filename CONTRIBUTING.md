@@ -473,7 +473,9 @@ Une vulnérabilité se signale en privé, comme le décrit [SECURITY.md](SECURIT
   GLIBC_2.35 (garde : `scripts/tests/release-linux-base-glibc.sh`).
 - Publication : voir `RELEASE.md` (version dans `Cargo.toml` de l'espace de
   travail, `CHANGELOG.md` section `[Non publié]` → version datée, tag `vX.Y.Z`,
-  workflow Release, `latest.json` signé).
+  workflow Release, `latest.json` signé). La version sort en préversion, puis
+  devient publique après l'essai par le workflow Promouvoir (garde :
+  `scripts/tests/promotion-apres-essai.sh`).
 
 ## Documentation à tenir à jour
 

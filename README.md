@@ -68,6 +68,10 @@ Des paquets AUR, winget, Homebrew et Flathub sont à venir (leurs recettes
 sont dans `packaging/`) ; ils seront annoncés ici une fois publiés. En
 attendant, prenez les fichiers de la page des versions.
 
+Chaque version y paraît d'abord en **préversion**, à l'essai pendant au moins
+cinq jours ; la mise à jour intégrée ne la propose qu'ensuite. L'essayer et
+[dire ce qui cloche](https://github.com/AdrienAvalon/avash/issues) aide tout le monde.
+
 ### Linux
 
 ```bash

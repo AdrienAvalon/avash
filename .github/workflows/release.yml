@@ -953,7 +953,7 @@ jobs:
               plateformes[plateforme] = {"signature": signature, "url": f"{base}/{nom}"}
           json.dump({
               "version": version,
-              "notes": f"Avash {version} : voir le journal des modifications.",
+              "notes": f"https://github.com/AdrienAvalon/avash/releases/tag/v{version}",
               "pub_date": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),
               "platforms": plateformes,
           }, sys.stdout, ensure_ascii=False, indent=2)
@@ -1074,29 +1074,15 @@ jobs:
       # Publiée par `gh`, préinstallé sur l'exécuteur : aucune action tierce
       # dans le job qui peut écrire la release et attester. `gh` crée la
       # release en brouillon, joint les fichiers, puis la publie ;
-      # `--verify-tag` refuse un tag absent du dépôt. Une version plus ancienne
-      # que la dernière publiée (correctif d'une branche de maintenance) ne
-      # devient pas « latest » : le manifeste de mise à jour et le site lisent
-      # releases/latest. Une lecture en échec de la dernière release arrête la
-      # publication plutôt que de deviner.
-      - name: Publier la release
+      # `--verify-tag` refuse un tag absent du dépôt.
+      #
+      # Toujours en préversion : la mise à jour intégrée et le site lisent
+      # releases/latest, qui n'en rend jamais. Après quelques jours d'essai,
+      # promouvoir.yml rend publics ces mêmes fichiers.
+      - name: Publier la version à l'essai
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          if derniere=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/derniere.err"); then
-            :
-          elif grep -q 'HTTP 404' "$RUNNER_TEMP/derniere.err"; then
-            derniere=""
-          else
-            cat "$RUNNER_TEMP/derniere.err" >&2
-            echo "::error::dernière release illisible : impossible de dire si celle-ci devient « latest »."
-            exit 1
-          fi
-          latest=true
-          if [ -n "$derniere" ] && [ "$(printf '%s\n' "${derniere#v}" "$version" | sort -V | tail -n 1)" != "$version" ]; then
-            latest=false
-          fi
           fichiers=()
           while IFS= read -r -d '' f; do
             fichiers+=("$f")
@@ -1109,4 +1095,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "${fichiers[@]}" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Avash $GITHUB_REF_NAME" --notes-file notes-release.md \
-            --generate-notes --latest="$latest"
+            --generate-notes --prerelease --latest=false
