@@ -28,6 +28,10 @@ path = "src/main.rs"
 name = "rlgr"
 harness = false
 
+[[bench]]
+name = "tuile"
+harness = false
+
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ironrdp = { version = "0.17", default-features = false, features = ["connector", "session", "graphics", "input", "svc", "dvc", "displaycontrol", "cliprdr", "rdpsnd", "rdpdr", "pdu", "core"] }

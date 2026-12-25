@@ -68,5 +68,22 @@ describe("Banc : terminal", () => {
     }
     verser("flot/flot-50mo", { unite: "ms", sens: "bas" }, durees);
     verser("flot/pire-image-flot", { unite: "ms", sens: "bas" }, pires);
+
+    // Ctrl+C au milieu du flot : combien de temps la page en reçoit encore la
+    // sortie.
+    const arrets = [];
+    for (let i = 0; i < NB_FLOTS; i++) {
+      await ouvrirSessionSsh();
+      await browser.execute(() => { window.__banc.caracteres = 0; });
+      await taperTexte(`cat '${flot.chemin}'\r`);
+      await browser.waitUntil(() => browser.execute(() => window.__banc.caracteres > 5_000_000), { timeout: 60000, interval: 20 });
+      await browser.execute(() => { window.__banc.marque = performance.now(); });
+      await taperTexte("\x03");
+      await attendreSilence(1000, 60000);
+      const [duree, recus] = await browser.execute(() => [window.__banc.derniereSortie - window.__banc.marque, window.__banc.caracteres]);
+      // Un flot allé jusqu'au bout n'a pas été interrompu.
+      arrets.push(recus < flot.octets ? duree : null);
+    }
+    verser("flot/arret-ctrl-c", { unite: "ms", sens: "bas" }, arrets);
   });
 });

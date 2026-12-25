@@ -13,7 +13,7 @@
 // une médiane bouge de 15 % sur un exécuteur de CI sans que rien n'ait changé.
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { stats, lireResultat } from "./commun.js";
+import { stats, lireResultat, mesuresPerdues } from "./commun.js";
 
 /** Une unité de la métrique (1 ms, 1 Mo, 1 i/s) : en dessous, une médiane
  *  n'est plus un dénominateur sûr (0 ms d'écho, arrondi du bandeau). */
@@ -43,13 +43,17 @@ export function comparer(a, b, seuils) {
 
 /** Les métriques d'un seul résultat qui franchissent un plafond absolu
  *  (`seuils.absolus`, par exemple la pente de la mémoire en endurance : une
- *  fuite se juge seule, sans référence). Rend la liste des dépassements. */
-export function depassementsAbsolus(resultat, seuils) {
+ *  fuite se juge seule, sans référence). Rend la liste des dépassements ; avec
+ *  `exiges`, une métrique jamais mesurée en est un. */
+export function depassementsAbsolus(resultat, seuils, exiges = false) {
   const out = [];
   for (const [cle, regle] of Object.entries(seuils.absolus ?? {})) {
     const m = resultat.metriques[cle];
     const s = m ? stats(m.echantillons) : null;
-    if (!s) continue;
+    if (!s) {
+      if (exiges) out.push(`${cle} : jamais mesurée`);
+      continue;
+    }
     if (regle.max !== undefined && s.mediane > regle.max) out.push(`${cle} = ${s.mediane.toFixed(1)} ${m.unite} > ${regle.max}`);
     if (regle.min !== undefined && s.mediane < regle.min) out.push(`${cle} = ${s.mediane.toFixed(1)} ${m.unite} < ${regle.min}`);
   }
@@ -100,7 +104,11 @@ function principal(argv) {
   process.stdout.write(md);
   if (opt("--markdown")) writeFileSync(opt("--markdown"), md);
   if (argv.includes("--informatif")) return 0;
-  return lignes.some((l) => l.verdict === "pire" && l.garde) ? 1 : 0;
+  // Une mesure perdue par la tête bloque comme une régression : sinon le
+  // tableau se vide sans que rien n'échoue.
+  const perdues = mesuresPerdues(b, a);
+  for (const x of perdues) console.error(`✗ ${x} : mesure perdue par la tête`);
+  return perdues.length || lignes.some((l) => l.verdict === "pire" && l.garde) ? 1 : 0;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = principal(process.argv.slice(2));

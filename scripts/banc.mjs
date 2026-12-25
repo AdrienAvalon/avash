@@ -110,7 +110,7 @@ function tripletHote() {
  *  n'imprime pas de ligne BANC. Ce ne sont que des programmes de mesure : ils
  *  ne changent rien au binaire mesuré. */
 function apporterOutillage(arbre) {
-  for (const f of ["crates/avash/examples/banc_sftp.rs", "crates/avash/benches/config_ssh.rs", "crates/avash-ui/benches/utf8.rs", "rdp-sidecar/benches/rlgr.rs"]) {
+  for (const f of ["crates/avash/examples/banc_sftp.rs", "crates/avash/benches/config_ssh.rs", "crates/avash-ui/benches/utf8.rs", "rdp-sidecar/benches/rlgr.rs", "rdp-sidecar/benches/tuile.rs"]) {
     mkdirSync(join(arbre, f, ".."), { recursive: true });
     copyFileSync(join(RACINE, f), join(arbre, f));
   }
@@ -118,8 +118,10 @@ function apporterOutillage(arbre) {
   const s = readFileSync(manifeste, "utf8");
   if (!s.includes('name = "config_ssh"')) writeFileSync(manifeste, `${s.trimEnd()}\n\n[[bench]]\nname = "config_ssh"\nharness = false\n`);
   const sidecar = join(arbre, "rdp-sidecar/Cargo.toml");
-  const t = readFileSync(sidecar, "utf8");
-  if (!t.includes('name = "rlgr"')) writeFileSync(sidecar, `${t.trimEnd()}\n\n[[bench]]\nname = "rlgr"\nharness = false\n`);
+  for (const nom of ["rlgr", "tuile"]) {
+    const t = readFileSync(sidecar, "utf8");
+    if (!t.includes(`name = "${nom}"`)) writeFileSync(sidecar, `${t.trimEnd()}\n\n[[bench]]\nname = "${nom}"\nharness = false\n`);
+  }
 }
 
 /** Le worktree d'une référence, prêt à compiler avash-ui : outillage de
@@ -193,7 +195,8 @@ function chargeExcessive(c) {
   return c.type === "loadavg-1min" ? c.valeur > 4 : c.valeur > 50;
 }
 
-/** Une passe du harnais sur un binaire, échantillons versés dans `json`. */
+/** Une passe du harnais sur un binaire, échantillons versés dans `json`. Rend
+ *  vrai si tous ses scénarios ont abouti. */
 async function passe(info, json, o, extra = {}) {
   const { lireResultat, ecrireResultat } = await import("../e2e/banc/commun.js");
   const avant = await charge();
@@ -206,19 +209,24 @@ async function passe(info, json, o, extra = {}) {
     BANC_SPECS: o.specs ?? SPECS[o.jeu].specs.join(","),
     BANC_PALIERS: SPECS[o.jeu].paliers,
     BANC_SFTP_BIN: join(info.binDir, exe("banc_sftp")),
+    // Chaque passe a un dossier personnel neuf. Sans carte graphique, elle
+    // recompilerait les shaders de WebKitGTK : deux secondes qui cacheraient le
+    // démarrage de l'application.
+    MESA_SHADER_CACHE_DIR: join(o.cache, "shaders"),
     ...extra,
   };
   const args = ["wdio", "run", "wdio.banc.conf.js"];
   const r = WINDOWS
     ? spawnSync("npx", args, { cwd: join(RACINE, "e2e"), env, stdio: "inherit", shell: true })
     : spawnSync("xvfb-run", ["-a", "-s", "-screen 0 1440x900x24", "npx", ...args], { cwd: join(RACINE, "e2e"), env, stdio: "inherit" });
-  if (r.status !== 0) console.warn(`\n⚠ passe ${info.ref} : le harnais a rendu ${r.status} (scénarios en échec consignés dans « absents »)`);
+  if (r.status !== 0) console.warn(`\n⚠ passe ${info.ref} : le harnais a rendu ${r.status}, un scénario au moins a échoué`);
   if (existsSync(json)) {
     const res = lireResultat(json);
     res.machine.chargeDepart ??= avant;
     res.machine.chargeFin = await charge();
     ecrireResultat(res, json);
   }
+  return r.status === 0;
 }
 
 /** Micro-bancs Rust (jeu complet), versés dans `json`. */
@@ -237,6 +245,7 @@ async function microBancs(info, json, o) {
     [["bench", "--locked", "-p", "avash", "--bench", "config_ssh"], arbre, cible],
     [["bench", "--locked", "-p", "avash-ui", "--bench", "utf8"], arbre, cible],
     [["bench", "--locked", "--bench", "rlgr"], join(arbre, "rdp-sidecar"), cibleSidecar],
+    [["bench", "--locked", "--bench", "tuile"], join(arbre, "rdp-sidecar"), cibleSidecar],
   ]) {
     try {
       sorties.push(capturer("cargo", args, { cwd, env }));
@@ -271,12 +280,17 @@ async function principal() {
   if (o.base) refs.base = construire(o.base, o);
   const json = (role) => join(o.sortie, `${role}.json`);
 
+  let abouties = 0;
   for (const [i, ordre] of ordreAlterne(o.repetitions, !!o.base).entries()) {
     for (const role of ordre) {
       console.log(`\n══ répétition ${i + 1}/${o.repetitions} : ${role} (${refs[role].ref}) ══`);
-      await passe(refs[role], json(role), o);
+      if (await passe(refs[role], json(role), o) && role === "tete") abouties++;
     }
   }
+  // Un incident sur une passe se compense ; un scénario qui échoue à toutes ne
+  // laisse aucune ligne dans le tableau, surtout s'il échoue aussi sur la base.
+  const enPanne = abouties === 0;
+  if (enPanne) console.error("✗ aucune passe de la tête n'a abouti : voir les scénarios en échec plus haut");
   if (o.jeu === "complet") {
     for (const role of Object.keys(refs)) await microBancs(refs[role], json(role), o);
     if (o.latenceMs && !WINDOWS) {
@@ -299,7 +313,7 @@ async function principal() {
   }
 
   if (!o.base) {
-    const { lireResultat, stats } = await import("../e2e/banc/commun.js");
+    const { lireResultat, stats, mesuresPerdues } = await import("../e2e/banc/commun.js");
     const r = lireResultat(json("tete"));
     console.log(`\nLigne de base ${r.reference} (${r.commit.slice(0, 9)}), ${r.plateforme} :`);
     for (const [cle, m] of Object.entries(r.metriques)) {
@@ -312,14 +326,17 @@ async function principal() {
     // en endurance) : rien à comparer, mais une pente trop forte échoue.
     const { depassementsAbsolus } = await import("../e2e/banc/comparer.js");
     const seuils = JSON.parse(readFileSync(join(RACINE, "e2e", "banc", "seuils.json"), "utf8"));
-    const d = depassementsAbsolus(r, seuils);
-    for (const x of d) console.error(`✗ plafond franchi : ${x}`);
-    return d.length && !o.informatif ? 1 : 0;
+    const d = depassementsAbsolus(r, seuils, o.jeu === "endurance");
+    for (const x of d) console.error(`✗ plafond : ${x}`);
+    const perdues = mesuresPerdues(r);
+    for (const x of perdues) console.error(`✗ ${x} : mesure perdue`);
+    return (d.length || perdues.length || enPanne) && !o.informatif ? 1 : 0;
   }
   const args = [join(RACINE, "e2e", "banc", "comparer.js"), json("base"), json("tete"), "--markdown", join(o.sortie, "comparaison.md")];
   if (o.informatif) args.push("--informatif");
   const r = spawnSync(process.execPath, args, { stdio: "inherit" });
   console.log(`\nComparaison : ${join(o.sortie, "comparaison.md")}`);
+  if (enPanne && !o.informatif) return 1;
   return r.status ?? 1;
 }
 

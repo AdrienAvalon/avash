@@ -71,7 +71,7 @@ test("le seuil propre à une métrique prime sur le défaut", () => {
   assert.equal(comparer(a, b, seuils)[0].verdict, "bruit");
 });
 
-test("la CLI ne bloque que sur une régression gardée", () => {
+test("la CLI ne bloque que sur une régression gardée ou une mesure perdue", () => {
   const dossier = mkdtempSync(join(tmpdir(), "avash-banc-test-"));
   try {
     const [a, b] = paire("frappe/echo-1-session", { unite: "ms", sens: "bas" }, [10, 10, 10], [20, 20, 20]);
@@ -88,6 +88,11 @@ test("la CLI ne bloque que sur une régression gardée", () => {
       }
     };
     assert.equal(lancer(SANS_GARDE), 0);
+    b.absents.push("bureau/fps-mire : aucune valeur relevée");
+    ecrireResultat(b, join(dossier, "b.json"));
+    assert.equal(lancer(SANS_GARDE), 1, "une mesure perdue bloque");
+    b.absents.length = 0;
+    ecrireResultat(b, join(dossier, "b.json"));
     assert.equal(lancer({ defaut: { seuil: 0.1 }, metriques: { "frappe/echo-1-session": { garde: true } } }), 1);
   } finally {
     rmSync(dossier, { recursive: true, force: true });
@@ -114,4 +119,5 @@ test("un plafond absolu (endurance) se juge sans référence", () => {
   assert.equal(d.length, 1);
   assert.match(d[0], /endurance\/pente-memoire/);
   assert.deepEqual(depassementsAbsolus(r, { absolus: { "inconnue/inconnue": { max: 1 } } }), []);
+  assert.equal(depassementsAbsolus(r, { absolus: { "inconnue/inconnue": { max: 1 } } }, true).length, 1, "exigée et jamais mesurée");
 });

@@ -65,9 +65,10 @@ npx wdio run wdio.conf.js --spec specs/rdp.spec.js   # un seul fichier
 Le même harnais pilote le banc de mesures, mais ce n'est pas un test : aucune
 assertion sur les chiffres, et ses fichiers (`banc/*.spec.js`,
 `wdio.banc.conf.js`) ne sont ni dans `npm test` ni dans le compteur de
-scénarios. Il rejoue des scénarios de charge (démarrage, frappe, `cat` de 50 Mo,
-10, 20 et 30 sessions mixtes, bureau à distance, SFTP, endurance) et verse
-des échantillons bruts dans un JSON que `banc/comparer.js` juge.
+scénarios. Il rejoue des scénarios de charge (démarrage, frappe, `cat` de 50 Mo
+et son arrêt par Ctrl+C, 10, 20 et 30 sessions mixtes, bureau à distance, SFTP,
+endurance) et verse des échantillons bruts dans un JSON que `banc/comparer.js`
+juge.
 
 ```bash
 # Depuis la racine, machine au repos. Ligne de base de l'arbre courant :

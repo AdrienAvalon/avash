@@ -173,26 +173,54 @@ export function lireResultat(chemin) {
   return JSON.parse(readFileSync(chemin, "utf8"));
 }
 
-/** Pour les spécifications : verse des échantillons dans le résultat de
- *  l'exécution (`BANC_SORTIE`), créé au besoin. Un worker à la fois
- *  (`maxInstances: 1`) : pas de concurrence sur le fichier. */
-export function verser(cle, meta, echantillons) {
+const KIO_PAR_UNITE = { o: 1 / 1024, kio: 1, mio: 1024, gio: 1024 * 1024 };
+
+/** Le bandeau de qualité d'un bureau, tel que l'interface l'écrit
+ *  (`debitLisible`, français ou anglais) : { fps, moParS, ms }, ou null s'il est
+ *  vide ou illisible. */
+export function lireBandeau(texte) {
+  const m = texte.trim().match(/^(\d+)\s*fps\s*·\s*(\d+(?:[.,]\d+)?)\s*(o|[KMG]io|B|[KMG]iB)\/s\s*·\s*(\d+)\s*ms$/);
+  if (!m) return null;
+  const unite = m[3].toLowerCase().replace(/b$/, "o");
+  return { fps: Number(m[1]), moParS: (Number(m[2].replace(",", ".")) * KIO_PAR_UNITE[unite]) / 1024, ms: Number(m[4]) };
+}
+
+const AUCUNE_VALEUR = "aucune valeur relevée";
+
+/** Les métriques que l'exécution devait mesurer et n'a pas, ou presque pas,
+ *  relevées : aucune valeur, ou moins de la moitié de celles de `base`. */
+export function mesuresPerdues(resultat, base = null) {
+  const nombre = (r, cle) => stats(r?.metriques[cle]?.echantillons ?? [])?.n ?? 0;
+  const annoncees = resultat.absents
+    .filter((x) => x.endsWith(` : ${AUCUNE_VALEUR}`))
+    .map((x) => x.slice(0, -` : ${AUCUNE_VALEUR}`.length))
+    .filter((cle) => !nombre(resultat, cle));
+  const manquantes = Object.keys(base?.metriques ?? {}).filter((cle) => nombre(resultat, cle) * 2 < nombre(base, cle));
+  return [...new Set([...annoncees, ...manquantes])];
+}
+
+/** Applique `modifier` au résultat de l'exécution (`BANC_SORTIE`), créé au
+ *  besoin. Un worker à la fois (`maxInstances: 1`) : pas de concurrence sur
+ *  le fichier. */
+function modifierResultat(modifier) {
   const chemin = process.env.BANC_SORTIE;
   if (!chemin) throw new Error("BANC_SORTIE absent : le banc se lance par scripts/banc.mjs");
   const r = existsSync(chemin)
     ? lireResultat(chemin)
     : nouveauResultat({ reference: process.env.BANC_REFERENCE ?? "inconnue", commit: process.env.BANC_COMMIT ?? "inconnu", plateforme: process.platform });
-  ajouter(r, cle, meta, echantillons);
+  modifier(r);
   ecrireResultat(r, chemin);
+}
+
+/** Pour les spécifications : verse des échantillons. Une série sans aucune
+ *  valeur n'est pas une mesure : elle est consignée comme non mesurée. */
+export function verser(cle, meta, echantillons) {
+  if (!stats(echantillons)) return absent(cle, AUCUNE_VALEUR);
+  modifierResultat((r) => ajouter(r, cle, meta, echantillons));
 }
 
 /** Consigne un scénario qui n'a pas pu se mesurer, avec sa raison. */
 export function absent(cle, raison) {
-  const chemin = process.env.BANC_SORTIE;
-  if (!chemin) throw new Error("BANC_SORTIE absent : le banc se lance par scripts/banc.mjs");
-  const r = existsSync(chemin)
-    ? lireResultat(chemin)
-    : nouveauResultat({ reference: process.env.BANC_REFERENCE ?? "inconnue", commit: process.env.BANC_COMMIT ?? "inconnu", plateforme: process.platform });
-  r.absents.push(`${cle} : ${raison}`);
-  ecrireResultat(r, chemin);
+  const ligne = `${cle} : ${raison}`;
+  modifierResultat((r) => { if (!r.absents.includes(ligne)) r.absents.push(ligne); });
 }

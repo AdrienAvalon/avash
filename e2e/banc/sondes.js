@@ -10,7 +10,7 @@
 import { readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { APP, EMBARQUE, pidAppEmbarquee } from "../wdio.conf.js";
 import { doubleCliquerHote } from "../specs/helpers.js";
-import { arbreDeProcessus, releveProcessus } from "./commun.js";
+import { arbreDeProcessus, releveProcessus, lireBandeau } from "./commun.js";
 
 /** PID de l'application pilotée. Embarqué : c'est le harnais qui l'a lancée.
  *  Linux (tauri-driver) : le processus dont l'exécutable est APP, le plus
@@ -229,14 +229,12 @@ export async function connecterRdp({ hote, port, utilisateur, mdp }) {
   return Date.now() - t0;
 }
 
-/** Lit le bandeau du bureau actif : { fps, moParS, ms } ou null. */
+/** Lit le bandeau du bureau actif (voir `lireBandeau`), ou null s'il est vide. */
 export async function lireBandeauRdp() {
-  const hud = await browser.execute(() => {
+  return lireBandeau(await browser.execute(() => {
     const visibles = [...document.querySelectorAll(".rdp-container")].filter((c) => getComputedStyle(c).display !== "none");
     return (visibles.at(-1) ?? document).querySelector(".rdp-hud")?.textContent ?? "";
-  });
-  const m = hud.match(/(\d+)\s*fps\s*·\s*([\d.]+)\s*(Ko|Mo)\/s\s*·\s*(\d+)\s*ms/);
-  return m ? { fps: Number(m[1]), moParS: m[3] === "Mo" ? Number(m[2]) : Number(m[2]) / 1024, ms: Number(m[4]) } : null;
+  }));
 }
 
 /** Active l'onglet de rang `rang` (0 = le premier ouvert). */
