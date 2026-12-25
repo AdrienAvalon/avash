@@ -7,6 +7,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- Un message en bas à droite ne recouvre plus les boutons d'une fenêtre ouverte :
+  la fenêtre se décale au-dessus de lui.
+
 ### Modifié
 
 - Chaque version sort d'abord en préversion, à l'essai pendant au moins cinq

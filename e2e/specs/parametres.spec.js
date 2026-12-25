@@ -67,15 +67,13 @@ describe("Paramètres, et Ctrl+C / Ctrl+V dans un terminal SSH", () => {
     await $("#parametres-btn").click();
     await $("#parametres-modal").waitForDisplayed({ timeout: 5000 });
     expect(await $("#parametres-modal-title").getText()).toBe("Réglages");
-    // Les avis du lancement s'empilent en bas à droite, où la fenêtre descend :
-    // le clic sur « Fermer » tomberait sur un avis. Le scénario les retire.
-    await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
+    // Les avis du lancement restent affichés en bas à droite : la fenêtre se
+    // décale au-dessus d'eux, et chacun de ses boutons se clique (clics.js).
     await poserLaPhraseDuJournalSiBesoin();
     // Ce fichier tourne sous la panne simulée du trousseau
     // (TROUSSEAU_DES_SPECS, wdio.conf.js) : la phrase se pose toujours, et le
     // trousseau du système n'est jamais touché.
     expect(phrasePosee).toBe(true);
-    await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
     const option = await $("#param-ctrl");
     if (!(await option.isSelected())) await option.click();
     expect(await option.isSelected()).toBe(true);

@@ -39,6 +39,7 @@ import { activerLien, texteAffiche } from "./lien-terminal";
 import { annoncer, brancherOngletsAria } from "./onglets-aria";
 import { devant, fermerOnglet, focusTab, orderedTabs } from "./raccourcis";
 import { notify, notifyErreur } from "./notifications";
+import { garderLaPlaceDesAvis } from "./place-des-avis";
 import { openFolderMenu, openMoveModal } from "./dossiers";
 import { openTermSearch, setFontSize } from "./terminal-outils";
 import { setTitlebar, setupWindowControls } from "./titre";
@@ -65,6 +66,9 @@ import { expliquerEchec, phraseEchec } from "./erreurs-connexion";
 
 // Tous les modules sont évalués ; ce qui suit est l'initialisation d'avash.
 performance.mark("avash:modules-evalues");
+
+// Un avis ne couvre pas les boutons d'une fenêtre ouverte.
+garderLaPlaceDesAvis($("toasts"));
 
 // ---------- Arbre des hôtes (dossiers unifiés SSH + RDP) ----------
 

@@ -174,19 +174,6 @@ async function palette(recherche) {
   await premier.click();
 }
 
-/** Écarte les avis empilés en bas à droite, sur les boutons « Générer » :
- *  sur une machine lente, ils y sont encore au clic (« element click
- *  intercepted »). Ils restent comptés par retenirLesNotifications. */
-async function ecarterLesAvis() {
-  await browser.execute(() => document.querySelectorAll("#toasts .toast").forEach((t) => t.remove()));
-}
-
-/** Clique un bouton du bas de la fenêtre une fois les avis écartés. */
-async function cliquerEnBas(selecteur) {
-  await ecarterLesAvis();
-  await $(selecteur).click();
-}
-
 /** Ferme la fenêtre « Générer un document ». Elle ignore Échap tant qu'une
  *  génération écrit, et le fichier `.md` qu'un scénario attend paraît sur le
  *  disque avant la fin de l'écriture (images, PDF, retour au front) : Échap
@@ -217,7 +204,6 @@ async function fermerLesFenetres() {
     await browser.keys("Escape");
     await browser.waitUntil(async () => !(await ouverte(id)), { timeout: 5000, timeoutMsg: `${id} reste ouverte après Échap` });
   }
-  await ecarterLesAvis();
 }
 
 describe("Générer un document (SSH)", () => {
@@ -318,14 +304,14 @@ describe("Générer un document (SSH)", () => {
     await cocher("jdoc-procedure-mdp", true);
     // Un bandeau, choisi : aucun n'est posé par défaut.
     await choisirBandeau(BANDEAU);
-    await cliquerEnBas("#jdoc-generer");
+    await $("#jdoc-generer").click();
 
     // La relecture du compte rendu : secrets déjà masqués, repère compris.
     await $("#jdoc-relecture-modal.open").waitForDisplayed({ timeout: 15000, timeoutMsg: `la relecture n'est pas venue ; ${await constat()}` });
     const relu = await browser.execute(() => document.getElementById("jdoc-relecture-liste").textContent);
     expect(relu).not.toContain(temoin);
     expect(relu).toContain(TITRE_REPERE);
-    await cliquerEnBas("#jdoc-relecture-ok");
+    await $("#jdoc-relecture-ok").click();
 
     try {
       await browser.waitUntil(() => documentEcrit("procedure")?.md && documentEcrit("compte-rendu")?.md, { timeout: 15000 });
@@ -398,7 +384,7 @@ describe("Générer un document (SSH)", () => {
     await cocher("jdoc-procedure", true);
     await cocher("jdoc-compte-rendu", false);
     await cocher("jdoc-audit", false);
-    await cliquerEnBas("#jdoc-generer");
+    await $("#jdoc-generer").click();
     try {
       await browser.waitUntil(() => documentEcrit("procedure")?.md, { timeout: 15000 });
     } catch {
@@ -568,10 +554,10 @@ async function genererDocuments(profils, { motsDePasse = true } = {}) {
     const mdp = await $("#jdoc-procedure-mdp");
     if ((await mdp.isSelected()) !== motsDePasse) await mdp.click();
   }
-  await cliquerEnBas("#jdoc-generer");
+  await $("#jdoc-generer").click();
   if (profils.includes("compte-rendu")) {
     await $("#jdoc-relecture-modal.open").waitForDisplayed({ timeout: 15000, timeoutMsg: `la relecture n'est pas venue ; ${await constat()}` });
-    await cliquerEnBas("#jdoc-relecture-ok");
+    await $("#jdoc-relecture-ok").click();
   }
   try {
     await browser.waitUntil(() => profils.every((p) => documentEcrit(p)?.md), { timeout: 20000 });
