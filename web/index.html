@@ -1107,7 +1107,7 @@
       font-size: 14px; border-bottom: 1px solid var(--border-soft);
     }
     .palette input::placeholder { color: var(--text-faint); }
-    .palette .results { max-height: min(340px, calc(88vh - 70px - var(--avis, 0px))); overflow-y: auto; padding: 6px; }
+    .palette .results { max-height: max(80px, min(340px, calc(88vh - 70px - var(--avis, 0px)))); overflow-y: auto; padding: 6px; }
 
     .palette .item {
       padding: 9px 12px; border-radius: var(--r-md); cursor: pointer;
@@ -1130,13 +1130,15 @@
     /* « Connexion directe » change de hauteur selon le protocole : ancrée en
        haut, la barre SSH/RDP/VNC/Série ne saute pas sous le curseur. */
     #manual-modal { align-items: flex-start; padding-top: 10vh; }
-    #manual-modal .modal { max-height: calc(90vh - 16px - var(--avis, 0px)); }
+    #manual-modal .modal { max-height: max(var(--boite-min), calc(90vh - 16px - var(--avis, 0px))); }
 
     @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
 
     .modal {
       /* Sur un petit écran, la boîte défile au lieu de perdre ses boutons. */
-      max-height: calc(100vh - 32px - var(--avis, 0px)); overflow-y: auto;
+      --boite-min: min(180px, calc(100vh - 32px));
+
+      max-height: max(var(--boite-min), calc(100vh - 32px - var(--avis, 0px))); overflow-y: auto;
       background: var(--panel); border: 1px solid var(--border);
       border-radius: var(--r-lg); padding: 22px 24px; width: 400px;
       display: flex; flex-direction: column; gap: 12px;
@@ -1152,7 +1154,7 @@
        libellé passe sur deux lignes, et la section déborde sur la bordure.
        La piste est transparente ; la marge droite (24 − 9 px de piste) garde
        le contenu centré. */
-    .modal-wide { width: 500px; max-height: min(84vh, calc(100vh - 32px - var(--avis, 0px))); padding: 0; gap: 0; }
+    .modal-wide { width: 500px; max-height: max(var(--boite-min), min(84vh, calc(100vh - 32px - var(--avis, 0px)))); padding: 0; gap: 0; }
     .modal-wide > h2 { padding: 22px 24px 12px; }
 
     .modal-wide > .modal-corps {

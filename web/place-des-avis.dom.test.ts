@@ -57,4 +57,17 @@ describe("la fenêtre ouverte laisse leur place aux avis", () => {
     await observes();
     expect(reservee()).toBe("");
   });
+
+  // Mesurée en grand, elle réduirait à rien la boîte d'une petite fenêtre.
+  it("redimensionner_remesure_la_place", async () => {
+    fenetre().classList.add("open");
+    avis(2, 400);
+    await observes();
+    avis(1, 80);
+    window.dispatchEvent(new Event("resize"));
+    expect(reservee()).toBe("96px");
+    zone.replaceChildren();
+    window.dispatchEvent(new Event("resize"));
+    expect(reservee()).toBe("");
+  });
 });

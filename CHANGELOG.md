@@ -16,7 +16,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 ### Corrigé
 
 - Un message en bas à droite ne recouvre plus les boutons d'une fenêtre ouverte :
-  la fenêtre se décale au-dessus de lui.
+  la fenêtre se décale au-dessus de lui, et garde une hauteur utile quand on
+  réduit l'application.
 - Un clic dans une fenêtre qui défile ne se perd plus : elle bougeait sous le
   pointeur au moment de l'appui, dans « Déplacer » par exemple.
 

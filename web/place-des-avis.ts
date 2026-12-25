@@ -22,11 +22,16 @@ export function garderLaPlaceDesAvis(zone: HTMLElement): () => void {
   for (const f of document.querySelectorAll(FENETRES)) ouvertures.observe(f, { attributes: true, attributeFilter: ["class"] });
   const avis = new MutationObserver(placer);
   avis.observe(zone, { childList: true });
-  window.addEventListener("resize", placer);
+  // Mesurée dans une grande fenêtre, la place écraserait la boîte d'une petite.
+  const remesurer = (): void => {
+    reservee = 0;
+    placer();
+  };
+  window.addEventListener("resize", remesurer);
   placer();
   return () => {
     ouvertures.disconnect();
     avis.disconnect();
-    window.removeEventListener("resize", placer);
+    window.removeEventListener("resize", remesurer);
   };
 }
