@@ -2112,21 +2112,36 @@ Avash ne l'isole pas et ne lui donne aucun droit de plus.
   Windows, la ligne de commande est composée argument par argument, selon les
   règles de lecture de Windows.
 - **Environnement.** Le shell reçoit celui de l'utilisateur, sans les variables
-  qu'Avash pose pour lui-même ni, depuis une AppImage, celles de son lanceur
+  qu'Avash pose pour lui-même, sans aucune variable `AVASH_…` (réglages
+  d'Avash et variables de test : un Avash lancé depuis ce shell n'en hérite
+  pas) ni, depuis une AppImage, celles de son lanceur
   (bibliothèques et modules de l'image, `LD_PRELOAD`) ; les listes de dossiers
   (`PATH`, `LD_LIBRARY_PATH`, `XDG_DATA_DIRS` et leurs semblables) perdent les
   entrées qui pointent dans l'image : un programme du système lancé depuis ce
   shell ne charge pas les bibliothèques de l'image.
 - **Aucun descripteur hérité.** Sous Linux et macOS, le shell ne reçoit que
   son terminal : les fichiers et les connexions ouverts par Avash (sessions,
-  trousseau, journaux) sont fermés avant qu'il ne démarre.
-- **Fin.** Fermer l'onglet raccroche le shell (`SIGHUP`), puis l'arrête de
-  force s'il tourne encore deux secondes après ; sous Windows, la
-  pseudo-console est fermée et le shell arrêté. Un collage en cours ou un
-  programme qui ne lit plus n'empêche pas la fermeture.
+  trousseau, journaux) sont fermés avant qu'il ne démarre. Le marquage
+  parcourt les numéros de descripteurs jusqu'à la limite du processus, sans
+  dépasser 65 536.
+- **Fin.** Fermer l'onglet raccroche le shell et son groupe (`SIGHUP`), puis
+  les arrête de force s'ils tournent encore deux secondes après ; sous
+  Windows, la pseudo-console est fermée, ce qui arrête les programmes qui y
+  sont attachés, et le shell est arrêté. Un collage en cours ou un programme
+  qui ne lit plus n'empêche pas la fermeture. Comme dans tout terminal, un
+  programme que l'on a détaché exprès (`nohup`, `setsid`, `disown` ; sous
+  Windows, un programme à fenêtre ou lancé dans sa propre console) survit à
+  l'onglet.
+- **Nombre borné.** Au plus 32 terminaux locaux ouverts à la fois : au-delà,
+  le cœur refuse l'ouverture.
+- **Liste des shells.** Elle se lit sans accord : elle ne dit que quels shells
+  le poste propose. Sous Windows, la question posée à WSL n'est renouvelée
+  qu'au bout de quelques secondes, une à la fois.
 - **Aucun journal.** Un terminal local n'entre ni dans le journal des
   commandes ni dans le journal des sessions, qui notent ce que l'on fait sur un
-  serveur ou un équipement.
+  serveur ou un équipement. L'enregistrement d'un terminal, lancé à la demande
+  depuis son menu, vaut aussi pour un terminal local : il écrit alors, dans le
+  dossier des enregistrements, ce que le shell affiche.
 - **Paquet Flatpak.** Isolé du système, il ne voit que les shells de son bac à
   sable, pas ceux de l'ordinateur : aucun n'est proposé.
 
@@ -2212,8 +2227,9 @@ qu'`AVASH_HOME`. Ses valeurs :
 **`AVASH_E2E_DOSSIER_DOC` : le dossier des documents pour la suite bout en
 bout.** « Générer un document » écrit la procédure et le compte rendu dans un
 dossier choisi par une boîte native, et aucun pilote WebDriver ne sait conduire
-cette boîte. Posée à un dossier absolu existant, la variable la remplace, ainsi
-que la confirmation des mots de passe en clair : le document y prend son
+cette boîte. Posée à un dossier absolu existant, et seulement sous le pilotage
+de la suite (voir plus bas), la variable la remplace, ainsi que la
+confirmation des mots de passe en clair : le document y prend son
 dossier neuf, sans écrasement, comme sous la boîte, et le journal de
 l'application note un avertissement à chaque usage. Elle n'existe que pour la
 suite bout en bout (`e2e/wdio.conf.js` la pose sur le bac à sable). Ses bornes :
@@ -2226,21 +2242,29 @@ suite bout en bout (`e2e/wdio.conf.js` la pose sur le bac à sable). Ses bornes 
   écrire une procédure ou un compte rendu dans ce dossier-là, sans geste de
   l'utilisateur.
 
-Une fonctionnalité cargo ne protégerait pas mieux : qui peut poser cette
-variable peut déjà charger du code (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`),
-et la suite bout en bout Linux doit jouer le binaire publié tel quel.
+**Les variables `AVASH_E2E_…` n'agissent que sous le pilotage de la suite.**
+Sous Windows et macOS, la suite pilote un binaire construit avec la
+fonctionnalité `webdriver`, jamais publiée : dans un binaire publié, ces
+variables sont sans effet. Sous Linux, la suite joue le binaire publié tel
+quel, par `WebKitWebDriver` : elles n'y agissent que si
+`TAURI_WEBVIEW_AUTOMATION=true` est posée aussi, comme le fait le pilote. Hors
+pilotage, la boîte native s'ouvre comme d'habitude et le journal de
+l'application note que la variable a été ignorée : une variable de test restée
+dans un lanceur ne remplace aucune boîte. Qui peut poser les deux variables
+sous Linux peut déjà charger du code (`LD_PRELOAD`).
 
 **`AVASH_E2E_TERMINAL_LOCAL` : l'accord au terminal local pour la suite bout
 en bout.** Un terminal local ne s'ouvre qu'après un accord donné dans une boîte
-native, qu'aucun pilote WebDriver ne conduit. Posée à `1`, la variable tient
-lieu de cet accord, et le journal de l'application le note par un
+native, qu'aucun pilote WebDriver ne conduit. Posée à `1`, et seulement sous
+le pilotage de la suite, la variable tient lieu de cet accord, et le journal de l'application le note par un
 avertissement, une fois par lancement ; toute autre valeur est refusée avec
 une erreur, plutôt que d'ouvrir la boîte en silence. La suite ne la pose que
 pour le fichier de scénarios qui ouvre un shell (`e2e/wdio.conf.js`) ; les
 autres jouent l'application sans elle, et celui qui suit vérifie que la
 variable n'y est plus et que le cœur refuse alors l'ouverture. Ce qu'elle
-permet à un script de la page, une fois posée : ouvrir un shell du poste sans
-geste de l'utilisateur. Elle ne doit jamais se trouver dans un lanceur ou un
+permet à un script de la page, une fois posée sous pilotage : ouvrir un shell
+du poste sans geste de l'utilisateur. Le shell ne la reçoit pas, comme aucune
+variable `AVASH_…`. Elle ne doit jamais se trouver dans un lanceur ou un
 service.
 
 **`TAURI_WEBVIEW_AUTOMATION` : le pilotage WebDriver.** Au lancement, Avash

@@ -48,9 +48,9 @@ pub(crate) const REFUS: &str =
     "Terminal local refusé : l'ouverture d'un shell de cet ordinateur n'a pas été acceptée.";
 
 /// La variable de la suite bout en bout qui tient lieu d'accord : la boîte
-/// native, aucun pilote de la suite ne sait la conduire. Un binaire publié la
-/// lit, comme `AVASH_TROUSSEAU`, et ne doit jamais la voir posée
-/// (`SECURITY.md`).
+/// native, aucun pilote de la suite ne sait la conduire. Elle n'agit que sous
+/// le pilotage de la suite (`variable_de_la_suite`, `SECURITY.md`), et le
+/// shell ne la reçoit pas.
 pub(crate) const ACCORD_E2E: &str = "AVASH_E2E_TERMINAL_LOCAL";
 
 /// Refus d'une valeur de [`ACCORD_E2E`] autre que `1`.
@@ -114,7 +114,7 @@ pub async fn local_accord<R: tauri::Runtime>(
     if !super::bloquant(|| Ok(avash::terminal_local::propose_un_shell())).await? {
         return Err(avash::terminal_local::AUCUN_SHELL.to_owned());
     }
-    if accord_e2e(std::env::var_os(ACCORD_E2E).as_deref())? {
+    if accord_e2e(super::variable_de_la_suite(ACCORD_E2E).as_deref())? {
         tracing::warn!("accord au terminal local tenu de {ACCORD_E2E} (suite bout en bout)");
         accord.accorder();
         return Ok(true);

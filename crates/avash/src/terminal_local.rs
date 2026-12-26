@@ -19,10 +19,9 @@
 use anyhow::{anyhow, Context, Result};
 use avash_pty::{Commande, Taille};
 use serde::Serialize;
-#[cfg(unix)]
-use std::ffi::OsStr;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Un shell que le poste propose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +96,8 @@ pub fn propose_un_shell() -> bool {
 /// le poste propose d'abord : il se trouve sans interroger WSL, qui peut
 /// tarder et ne vient jamais en tête.
 pub fn ouvrir(id: Option<&str>, colonnes: u32, lignes: u32) -> Result<SessionLocale> {
+    let place = Place::prendre(&TERMINAUX_OUVERTS, TERMINAUX_AU_PLUS)
+        .ok_or_else(|| anyhow!(TROP_DE_TERMINAUX))?;
     let lancement = match id {
         Some(id) => lancements(id.starts_with(PREFIXE_WSL))
             .into_iter()
@@ -120,13 +121,56 @@ pub fn ouvrir(id: Option<&str>, colonnes: u32, lignes: u32) -> Result<SessionLoc
     let (in_tx, in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     let (resize_tx, resize_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(8);
-    lancer_fils(session, in_rx, out_tx, resize_rx)?;
+    lancer_fils(session, place, in_rx, out_tx, resize_rx)?;
     Ok(SessionLocale {
         in_tx,
         out_rx,
         resize_tx,
         label: libelle(&lancement.shell.nom),
     })
+}
+
+/// Le nombre de terminaux locaux ouverts à la fois. Chacun tient un
+/// programme, un pseudo-terminal et quatre fils : une page qui en demanderait
+/// sans fin ne doit pas épuiser le poste.
+const TERMINAUX_AU_PLUS: usize = 32;
+
+/// Ce que dit [`ouvrir`] au-delà de [`TERMINAUX_AU_PLUS`].
+pub const TROP_DE_TERMINAUX: &str =
+    "Trop de terminaux locaux ouverts : fermez-en un pour en ouvrir un autre.";
+
+/// Les terminaux locaux ouverts en ce moment.
+static TERMINAUX_OUVERTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Une place parmi les terminaux ouverts, rendue quand on la lâche : à la fin
+/// du shell, ou si la session n'a pas pu s'ouvrir.
+struct Place(&'static AtomicUsize);
+
+impl Place {
+    /// Prend une place dans `compteur`, s'il en reste sous `au_plus`.
+    fn prendre(compteur: &'static AtomicUsize, au_plus: usize) -> Option<Self> {
+        let mut prises = compteur.load(Ordering::Acquire);
+        loop {
+            if prises >= au_plus {
+                return None;
+            }
+            match compteur.compare_exchange_weak(
+                prises,
+                prises + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(compteur)),
+                Err(vues) => prises = vues,
+            }
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Ce que dit [`ouvrir`] sur un Windows sans pseudo-console.
@@ -155,16 +199,18 @@ fn libelle(nom: &str) -> String {
 /// pas derrière, sans onglet.
 fn lancer_fils(
     session: avash_pty::Session,
+    place: Place,
     in_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
     out_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
     resize_rx: tokio::sync::mpsc::Receiver<(u32, u32)>,
 ) -> Result<()> {
     let controle = session.controle.clone();
-    demarrer_fils(session, in_rx, out_tx, resize_rx).inspect_err(|_| controle.fermer())
+    demarrer_fils(session, place, in_rx, out_tx, resize_rx).inspect_err(|_| controle.fermer())
 }
 
 fn demarrer_fils(
     session: avash_pty::Session,
+    place: Place,
     mut in_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
     out_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
     mut resize_rx: tokio::sync::mpsc::Receiver<(u32, u32)>,
@@ -178,10 +224,12 @@ fn demarrer_fils(
     let fil = |nom: &str| std::thread::Builder::new().name(nom.to_owned());
 
     // Le fil d'attente d'abord : s'il manque, rien ne fermerait la session à
-    // la fin du shell.
+    // la fin du shell. Il tient la place de la session jusqu'à cette fin ;
+    // s'il ne se lance pas, elle est rendue avec lui.
     let attente = controle.clone();
     fil("local-attente")
         .spawn(move || {
+            let _place = place;
             let _ = attente.attendre();
             attente.fermer();
         })
@@ -246,6 +294,19 @@ const PROPRES_A_L_APPLICATION: &[&str] = &[
     "WEBKIT_DISABLE_COMPOSITING_MODE",
     "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 ];
+
+/// Préfixe des variables qui règlent Avash lui-même (trousseau simulé,
+/// variables de la suite bout en bout). Aucune ne passe au shell : un Avash
+/// lancé depuis lui ne doit pas hériter d'un réglage, encore moins d'un
+/// accord. Sans tenir compte de la casse, comme Windows.
+const PREFIXE_D_AVASH: &str = "AVASH_";
+
+/// `nom` est-il une variable d'Avash ([`PREFIXE_D_AVASH`]) ?
+fn variable_d_avash(nom: &OsStr) -> bool {
+    nom.as_encoded_bytes()
+        .get(..PREFIXE_D_AVASH.len())
+        .is_some_and(|tete| tete.eq_ignore_ascii_case(PREFIXE_D_AVASH.as_bytes()))
+}
 
 /// Variables que le lanceur d'une `AppImage` pose pour faire tourner
 /// l'application sur ses propres bibliothèques.
@@ -331,6 +392,13 @@ fn environnement_pour(
     };
     let mut ajouts: Vec<(OsString, OsString)> = Vec::new();
     let mut sans: Vec<OsString> = PROPRES_A_L_APPLICATION.iter().map(OsString::from).collect();
+    sans.extend(
+        variables
+            .iter()
+            .map(|(nom, _)| nom)
+            .filter(|nom| variable_d_avash(nom))
+            .cloned(),
+    );
     if systeme != Systeme::Windows {
         ajouts.push(("TERM".into(), "xterm-256color".into()));
         ajouts.push(("COLORTERM".into(), "truecolor".into()));
@@ -537,7 +605,9 @@ fn noms_wsl(sortie: &[u8]) -> Vec<String> {
             // Un nom de distribution : lettres, chiffres, point, tiret,
             // souligné. Tout autre texte est un message de `wsl.exe` (aucune
             // distribution installée, composant absent), pas un nom.
+            // Jamais de tiret en tête : `wsl.exe` y lirait une option.
             !nom.is_empty()
+                && !nom.starts_with('-')
                 && nom.len() <= 64
                 && nom
                     .chars()
@@ -550,8 +620,34 @@ fn noms_wsl(sortie: &[u8]) -> Vec<String> {
 
 /// Les distributions WSL installées. Vide si WSL n'est pas là, ne répond pas
 /// à temps, échoue ou n'a aucune distribution.
+///
+/// La réponse vaut quelques secondes : la liste des shells se demande sans
+/// accord, et chaque question lance `wsl.exe`. Une page qui la poserait en
+/// boucle n'en lance qu'un à la fois, puis relit la réponse.
 #[cfg(windows)]
 fn distributions_wsl(systeme: &Path) -> Vec<String> {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    const VALIDITE: Duration = Duration::from_secs(5);
+    static DERNIERE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+
+    // Le verrou est tenu pendant la question : les demandes simultanées
+    // attendent la réponse au lieu de lancer chacune leur `wsl.exe`.
+    let mut derniere = DERNIERE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((quand, noms)) = derniere.as_ref() {
+        if quand.elapsed() < VALIDITE {
+            return noms.clone();
+        }
+    }
+    let noms = interroger_wsl(systeme);
+    *derniere = Some((Instant::now(), noms.clone()));
+    noms
+}
+
+/// Demande à `wsl.exe` ses distributions.
+#[cfg(windows)]
+fn interroger_wsl(systeme: &Path) -> Vec<String> {
     use std::io::Read as _;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
@@ -827,6 +923,11 @@ mod tests {
             utf16("Le Sous-système Windows pour Linux n'a aucune distribution installée.\r\n");
         assert_eq!(noms_wsl(&sortie), Vec::<String>::new());
         assert_eq!(noms_wsl(&utf16("Ubuntu & calc\r\n")), Vec::<String>::new());
+        // Un tiret en tête serait lu par `wsl.exe` comme une option.
+        assert_eq!(
+            noms_wsl(&utf16("--exec\r\n-u\r\nDebian-12\r\n")),
+            ["Debian-12"]
+        );
     }
 
     #[test]
@@ -868,6 +969,55 @@ mod tests {
 
     fn noms(liste: &[OsString]) -> Vec<&str> {
         liste.iter().filter_map(|n| n.to_str()).collect()
+    }
+
+    #[test]
+    fn aucune_variable_d_avash_ne_passe_au_shell() {
+        for systeme in [Systeme::Linux, Systeme::Macos, Systeme::Windows] {
+            let (ajouts, sans) = environnement_pour(
+                env(&[
+                    ("PATH", "/usr/bin"),
+                    ("AVASH_E2E_TERMINAL_LOCAL", "1"),
+                    ("AVASH_TROUSSEAU", "memoire"),
+                    ("avash_e2e_dossier_doc", "/tmp/x"),
+                    // Ni le préfixe seul au milieu d'un nom, ni un nom voisin.
+                    ("MON_AVASH_X", "1"),
+                    ("AVASHX", "1"),
+                ]),
+                systeme,
+            );
+            let sans = noms(&sans);
+            for nom in [
+                "AVASH_E2E_TERMINAL_LOCAL",
+                "AVASH_TROUSSEAU",
+                "avash_e2e_dossier_doc",
+            ] {
+                assert!(sans.contains(&nom), "{nom} passerait au shell");
+            }
+            assert!(!sans.contains(&"MON_AVASH_X") && !sans.contains(&"AVASHX"));
+            assert!(!sans.contains(&"PATH"));
+            assert!(ajouts.iter().all(|(nom, _)| !variable_d_avash(nom)));
+        }
+    }
+
+    #[test]
+    fn les_terminaux_ouverts_sont_plafonnes_et_une_fin_rend_sa_place() {
+        static COMPTEUR: AtomicUsize = AtomicUsize::new(0);
+        let mut places: Vec<Place> = (0..3)
+            .map(|_| Place::prendre(&COMPTEUR, 3).expect("place libre"))
+            .collect();
+        assert!(Place::prendre(&COMPTEUR, 3).is_none(), "plafond dépassé");
+        assert_eq!(
+            COMPTEUR.load(Ordering::Acquire),
+            3,
+            "un refus ne compte pas"
+        );
+        drop(places.pop());
+        assert_eq!(COMPTEUR.load(Ordering::Acquire), 2);
+        let reprise = Place::prendre(&COMPTEUR, 3);
+        assert!(reprise.is_some(), "la place rendue ne se reprend pas");
+        drop(reprise);
+        assert_eq!(COMPTEUR.load(Ordering::Acquire), 2);
     }
 
     #[test]
@@ -1059,7 +1209,8 @@ mod tests {
         let (in_tx, in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
         let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
         let (resize_tx, resize_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(8);
-        lancer_fils(session, in_rx, out_tx, resize_rx).unwrap();
+        let place = Place::prendre(&TERMINAUX_OUVERTS, TERMINAUX_AU_PLUS).unwrap();
+        lancer_fils(session, place, in_rx, out_tx, resize_rx).unwrap();
         SessionLocale {
             in_tx,
             out_rx,

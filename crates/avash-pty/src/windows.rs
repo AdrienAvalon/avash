@@ -20,8 +20,7 @@
 use crate::bloc_environnement;
 use crate::ligne_de_commande;
 use crate::{Commande, Session, Taille};
-use std::collections::BTreeMap;
-use std::ffi::{c_void, OsStr, OsString};
+use std::ffi::{c_void, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt as _;
@@ -218,24 +217,14 @@ fn large_termine(texte: &OsStr) -> io::Result<Vec<u16>> {
 /// quel.
 ///
 /// Windows compare les noms de variables sans égard à la casse et attend le
-/// bloc trié : les noms sont rangés en majuscules.
+/// bloc trié : voir [`bloc_environnement::fusionner`].
 fn environnement(commande: &Commande) -> io::Result<Option<Vec<u16>>> {
     if commande.environnement.is_empty() && commande.sans.is_empty() {
         return Ok(None);
     }
-    let cle = |nom: &OsStr| nom.to_string_lossy().to_uppercase();
-    let mut variables: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
-        .map(|(nom, valeur)| (cle(&nom), (nom, valeur)))
-        .collect();
-    for nom in &commande.sans {
-        variables.remove(&cle(nom));
-    }
-    for (nom, valeur) in &commande.environnement {
-        variables.insert(cle(nom), (nom.clone(), valeur.clone()));
-    }
     bloc_environnement::composer(
-        variables
-            .into_values()
+        bloc_environnement::fusionner(std::env::vars_os(), &commande.sans, &commande.environnement)
+            .into_iter()
             .map(|(nom, valeur)| (large(&nom), large(&valeur))),
     )
     .map(Some)
@@ -391,6 +380,10 @@ impl Drop for Interne {
     fn drop(&mut self) {
         // Fermer la pseudo-console arrête ce qui y est attaché ; le programme
         // lui-même est arrêté s'il vit encore, pour ne rien laisser derrière.
+        // Même précaution que pour `Controle::fermer` : avant Windows 11
+        // 24H2, cette fermeture attend que la sortie soit lue ou que son
+        // lecteur soit lâché. Qui abandonne la session lâche donc le lecteur
+        // d'abord, ou continue de lire depuis un autre fil.
         drop(
             self.console
                 .get_mut()

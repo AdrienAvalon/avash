@@ -112,6 +112,64 @@ mod tests {
         assert_eq!(ligne(&[r"C:\dossier\"]), r"C:\dossier\");
     }
 
+    /// Les règles ci-dessus, vérifiées par Windows lui-même : chaque argument
+    /// se relit tel qu'il a été donné. (Le nom du programme, en tête, suit
+    /// d'autres règles : il n'est ici qu'un chemin.)
+    #[cfg(windows)]
+    #[test]
+    fn windows_relit_chaque_argument_tel_qu_il_a_ete_donne() {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+
+        let cas: &[&[&str]] = &[
+            &[r"C:\Windows\System32\cmd.exe", "/c", "ver"],
+            &[r"C:\Program Files\Avash\avash-shell.exe", "", "b"],
+            &[
+                "prog",
+                r#"dire "oui""#,
+                r#"a\\"b"#,
+                r"C:\Mes documents\",
+                r"C:\dossier\",
+                r"\",
+                r#"""#,
+                "a\tb",
+                r#"x\\\"y z\\"#,
+                "--distribution",
+                "Debian-12",
+            ],
+        ];
+        for arguments in cas {
+            let mut ligne: Vec<u16> = Vec::new();
+            for argument in *arguments {
+                let large: Vec<u16> = argument.encode_utf16().collect();
+                ajouter(&mut ligne, &large).unwrap();
+            }
+            ligne.push(0);
+            let mut nombre = 0_i32;
+            // SAFETY : la ligne finit par un zéro et vit pendant l'appel ; le
+            // tableau rendu est libéré plus bas.
+            let relus = unsafe { CommandLineToArgvW(ligne.as_ptr(), &raw mut nombre) };
+            assert!(!relus.is_null(), "ligne refusée par Windows");
+            let lus: Vec<String> = (0..usize::try_from(nombre).unwrap())
+                .map(|rang| {
+                    // SAFETY : `nombre` pointeurs valides, chacun vers un
+                    // texte terminé par un zéro.
+                    unsafe {
+                        let texte = *relus.add(rang);
+                        let mut longueur = 0;
+                        while *texte.add(longueur) != 0 {
+                            longueur += 1;
+                        }
+                        String::from_utf16(std::slice::from_raw_parts(texte, longueur)).unwrap()
+                    }
+                })
+                .collect();
+            // SAFETY : rendu par `CommandLineToArgvW`, libéré une seule fois.
+            unsafe { LocalFree(relus.cast()) };
+            assert_eq!(lus, *arguments);
+        }
+    }
+
     #[test]
     fn un_caractere_nul_est_refuse() {
         let mut l = Vec::new();

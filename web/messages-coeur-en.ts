@@ -410,6 +410,7 @@ export const MESSAGES: Record<string, string> = {
   "Le terminal local demande Windows 10 1809 ou Windows Server 2019 au moins.": "The local terminal needs Windows 10 1809 or Windows Server 2019 at least.",
   "Terminal local refusé : l'ouverture d'un shell de cet ordinateur n'a pas été acceptée.": "Local terminal refused: opening a shell of this computer was not accepted.",
   "Aucun shell de ce poste n'est accessible à cette installation.": "No shell on this computer is reachable from this installation.",
+  "Trop de terminaux locaux ouverts : fermez-en un pour en ouvrir un autre.": "Too many local terminals are open: close one to open another.",
   // crates/avash/src/sftp.rs
   "Un autre transfert écrit déjà « {} » : envoi refusé pour ne pas les mêler.": "Another transfer is already writing “{}”: upload refused so as not to mix them.",
   "Le serveur refuse le fichier provisoire {}": "The server refuses the temporary file {}",

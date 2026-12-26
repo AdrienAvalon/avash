@@ -132,8 +132,9 @@ const VARIABLES_NOMMEES: &[&str] = &[
     "WEBKIT_INSPECTOR_SERVER",
     "WEBKIT_INSPECTOR_HTTP_SERVER",
     "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-    // Les deux variables de la suite bout en bout : laissées dans un lanceur,
-    // elles remplacent une boîte native.
+    // Les deux variables de la suite bout en bout : sous son pilotage, elles
+    // remplacent une boîte native ; restées dans un lanceur, elles se voient
+    // ici.
     "AVASH_E2E_DOSSIER_DOC",
     "AVASH_E2E_TERMINAL_LOCAL",
 ];

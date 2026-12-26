@@ -173,11 +173,31 @@ fn descripteurs_a_marquer() -> i32 {
 
 /// Le tube qui réveille la lecture et l'écriture à la fermeture : son bout
 /// de lecture devient lisible, et le reste (personne ne le vide).
+///
+/// « Fermé au lancement » dès sa création là où le système le permet : un
+/// programme lancé au même instant par un autre fil de l'application n'en
+/// hérite pas.
 fn tube_de_reveil() -> io::Result<(OwnedFd, OwnedFd)> {
-    let (lu, ecrit) = rustix::pipe::pipe()?;
-    rustix::io::fcntl_setfd(&lu, FdFlags::CLOEXEC)?;
-    rustix::io::fcntl_setfd(&ecrit, FdFlags::CLOEXEC)?;
-    Ok((lu, ecrit))
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    ))]
+    let tube = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    )))]
+    let tube = {
+        let (lu, ecrit) = rustix::pipe::pipe()?;
+        rustix::io::fcntl_setfd(&lu, FdFlags::CLOEXEC)?;
+        rustix::io::fcntl_setfd(&ecrit, FdFlags::CLOEXEC)?;
+        (lu, ecrit)
+    };
+    Ok(tube)
 }
 
 /// Ce que `poll` dit d'un descripteur prêt, fermé de l'autre côté ou en
@@ -743,20 +763,41 @@ mod tests {
     }
 
     #[test]
-    fn lacher_la_session_ne_laisse_pas_de_processus() {
-        let s = lancer(&sh("echo $$; sleep 600"), Taille::bornee(80, 24)).unwrap();
+    fn lacher_la_session_ne_laisse_ni_le_programme_ni_son_groupe() {
+        // Sourds au raccrochage, le programme comme le processus qu'il a
+        // lancé dans son groupe : seul l'arrêt forcé du groupe en vient à
+        // bout.
+        let script = "trap '' HUP; sleep 600 & echo \"$$ $!\"; wait";
+        let s = lancer(&sh(script), Taille::bornee(80, 24)).unwrap();
         let mut lecteur = s.lecteur;
-        let mut tampon = [0_u8; 32];
-        let n = lecteur.read(&mut tampon).unwrap();
-        let pid: i32 = String::from_utf8_lossy(&tampon[..n])
-            .trim()
-            .parse()
-            .unwrap();
+        let mut texte = String::new();
+        let mut tampon = [0_u8; 64];
+        while !texte.contains('\n') {
+            let n = lecteur.read(&mut tampon).unwrap();
+            assert_ne!(n, 0, "fin avant les numéros : {texte:?}");
+            texte.push_str(&String::from_utf8_lossy(&tampon[..n]));
+        }
+        let numeros: Vec<i32> = texte
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let [programme, fils] = numeros[..] else {
+            panic!("deux numéros attendus : {texte:?}");
+        };
+        let vivant = |numero: i32| {
+            rustix::process::test_kill_process(rustix::process::Pid::from_raw(numero).unwrap())
+                .is_ok()
+        };
+        assert!(vivant(programme) && vivant(fils));
         drop(s.controle);
         drop(s.ecrivain);
-        let vivant =
-            rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap())
-                .is_ok();
-        assert!(!vivant, "le programme survit à la session");
+        assert!(!vivant(programme), "le programme survit à la session");
+        // Orphelin, le fils est récolté par le système : l'affaire d'un
+        // instant, pas de l'appel.
+        let limite = Instant::now() + Duration::from_secs(5);
+        while vivant(fils) && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!vivant(fils), "un processus du groupe survit à la session");
     }
 }

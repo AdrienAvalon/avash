@@ -669,8 +669,8 @@ fn dossier_par_defaut<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 /// La variable de la suite bout en bout qui remplace la boîte native du
 /// dossier (procédure et compte rendu), qu'aucun pilote de la suite ne sait
 /// conduire. Elle ne vaut jamais pour l'audit, dont l'archive passe toujours
-/// par la boîte. Un binaire publié la lit, comme `AVASH_TROUSSEAU`, et ne
-/// doit jamais la voir posée (`SECURITY.md`).
+/// par la boîte. Elle n'agit que sous le pilotage de la suite
+/// (`variable_de_la_suite`, `SECURITY.md`).
 pub(crate) const DOSSIER_E2E: &str = "AVASH_E2E_DOSSIER_DOC";
 
 /// Refus d'une valeur de [`DOSSIER_E2E`] inutilisable.
@@ -704,7 +704,7 @@ async fn choisir_cible<R: Runtime>(
     audit: bool,
 ) -> Result<Option<Cible>, String> {
     use tauri_plugin_dialog::DialogExt as _;
-    if let Some(c) = cible_e2e(audit, std::env::var_os(DOSSIER_E2E).as_deref())? {
+    if let Some(c) = cible_e2e(audit, super::variable_de_la_suite(DOSSIER_E2E).as_deref())? {
         tracing::warn!("{DOSSIER_E2E} posée : document écrit sans boîte native (variable de test)");
         return Ok(Some(c));
     }
@@ -777,15 +777,15 @@ pub(crate) fn avertissement_mots_de_passe(
 /// page seul ne peut pas l'accepter, comme il ne peut pas choisir le
 /// dossier. La suite bout en
 /// bout, qu'aucun pilote ne fait cliquer dans une boîte native, la passe
-/// quand [`DOSSIER_E2E`] est posée (variable de test, jamais dans un binaire
-/// publié : `SECURITY.md`).
+/// quand [`DOSSIER_E2E`] est posée et que la suite pilote ce binaire
+/// (`SECURITY.md`).
 async fn confirmer_mots_de_passe<R: Runtime>(
     app: &AppHandle<R>,
     langue: LangueDoc,
     reutilisable: bool,
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
-    if std::env::var_os(DOSSIER_E2E).is_some() {
+    if super::variable_de_la_suite(DOSSIER_E2E).is_some() {
         tracing::warn!("{DOSSIER_E2E} posée : procédure aux mots de passe écrite sans confirmation native (variable de test)");
         return Ok(true);
     }

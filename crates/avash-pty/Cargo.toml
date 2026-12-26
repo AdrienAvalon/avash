@@ -31,3 +31,8 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Pour les essais seulement : la lecture d'une ligne de commande par Windows
+# lui-même (`CommandLineToArgvW`), à laquelle se compare celle que l'on compose.
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell"] }

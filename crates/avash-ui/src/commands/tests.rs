@@ -3374,3 +3374,26 @@ fn le_mot_de_passe_d_avant_un_hostkeyalias_sert_encore() {
     let ensemble = ["a".to_owned(), "b".to_owned()];
     assert_eq!(comptes_a_oublier(&deux, "a", &ensemble).len(), 2);
 }
+
+/// Une variable de la suite bout en bout restée dans un lanceur ne remplace
+/// aucune boîte native : hors pilotage, elle est sans effet.
+#[test]
+fn une_variable_de_la_suite_n_agit_que_sous_son_pilotage() {
+    use std::ffi::OsStr;
+    let vrai = Some(OsStr::new("true"));
+    // Binaire publié pour Windows ou macOS : jamais, quoi que dise
+    // l'environnement.
+    assert!(!suite_pilote_pour(vrai, false, false));
+    assert!(!suite_pilote_pour(None, false, false));
+    // Binaire publié pour Linux : seulement sous le pilote, qui s'annonce.
+    assert!(suite_pilote_pour(vrai, true, false));
+    assert!(!suite_pilote_pour(None, true, false));
+    for autre in ["1", "TRUE", "", "false"] {
+        assert!(
+            !suite_pilote_pour(Some(OsStr::new(autre)), true, false),
+            "{autre:?}"
+        );
+    }
+    // Serveur de pilotage embarqué (jamais publié) : toujours.
+    assert!(suite_pilote_pour(None, false, true));
+}

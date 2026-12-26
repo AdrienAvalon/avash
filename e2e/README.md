@@ -154,14 +154,17 @@ choisit une boîte native, qu'aucun pilote ne conduit : `ENV_APP` pose
 `AVASH_E2E_DOSSIER_DOC` sur `<bac à sable>/documents-e2e`, que `seedSandbox`
 recrée vide à chaque fichier, et l'application y écrit sans ouvrir la boîte.
 La variable ne vaut jamais pour l'audit, dont l'archive passe toujours par sa
-boîte ; un binaire publié la lit aussi et ne doit jamais la voir posée
+boîte. Comme toute variable `AVASH_E2E_…`, elle n'agit que sous le pilotage de
+la suite : binaire construit avec `webdriver` sous Windows et macOS,
+`TAURI_WEBVIEW_AUTOMATION=true` (posée par `tauri-driver`) sous Linux
 (`SECURITY.md`).
 
 Un terminal local ne s'ouvre qu'après un accord donné dans une boîte native.
 Pour `terminal-local.spec.js` seulement (`ACCORD_LOCAL_DES_SPECS`), le harnais
 pose `AVASH_E2E_TERMINAL_LOCAL=1`, qui en tient lieu ; partout ailleurs
 l'application tourne sans : `terminal-sans-accord.spec.js`, joué juste après,
-vérifie que la variable n'y est plus et que le cœur refuse l'ouverture. Même règle : un binaire publié ne doit jamais la voir posée.
+vérifie que la variable n'y est plus et que le cœur refuse l'ouverture. Même
+règle : sans effet hors pilotage, et le shell ouvert ne la reçoit pas.
 
 L'application pilotée ne touche jamais le trousseau réel de la machine :
 `ENV_APP` pose `AVASH_TROUSSEAU=memoire` (trousseau simulé, perdu à la

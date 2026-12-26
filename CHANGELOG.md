@@ -16,6 +16,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   moins). Avash demande votre accord une fois par lancement, dans une boîte du
   système. Il n'entre dans aucun journal.
 
+### Sécurité
+
+- Les variables de test `AVASH_E2E_…` sont sans effet hors de la suite bout en
+  bout : laissée dans un lanceur, aucune ne remplace plus une boîte du système.
+
 ## [0.26.0] - 2026-12-25
 
 ### Ajouté
