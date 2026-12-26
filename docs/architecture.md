@@ -182,11 +182,13 @@ via le mécanisme `externalBin` de Tauri, à côté de l'exécutable principal.
   l'application. Un seul binaire réunit le shell `brush`, compatible bash, et
   les commandes Unix courantes : celles d'uutils, choisies une à une dans
   `shell/Cargo.toml`, plus `grep`, `sed`, `find`, `xargs` et `clear`
-  (`src/commandes.rs`). Sous Windows, `find` écrit ses chemins avec `/` :
+  (`src/commandes.rs`). Sous Windows, `find` écrit ses chemins avec `/` sur sa sortie
+  (pas dans un fichier de `-fprint`, ni dans les arguments de `-exec`) :
   `xargs` et `read` retireraient les `\`. Chaque commande s'exécute dans un nouveau processus
   du même binaire : tubes, redirections et codes de sortie sont ceux d'un
   programme ordinaire. Toutes entrent par un même contrôle, qui refuse des
-  messages posés sur le disque ; `xargs`, `find -exec` et `env` y reçoivent de
+  messages posés sur le disque, ceux de la commande comme ceux qu'uucore
+  partage entre toutes (`uucore`) ; `xargs`, `find -exec` et `env` y reçoivent de
   quoi lancer les autres commandes du binaire (`src/relais.rs`), et le shell
   retire de `PATH` ce qui désigne le dossier courant (`src/main.rs`). Ce n'est pas un Linux : ni gestionnaire de paquets ni
   programmes Linux, les chemins et les programmes restent ceux du poste. Tout

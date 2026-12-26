@@ -618,7 +618,7 @@ jobs:
 
   # Nomenclature logicielle (SBOM) au format SPDX : la liste exacte des
   # bibliothèques embarquées, lue dans les fichiers de verrouillage de
-  # l'espace de travail, du processus RDP et du front. Les arbres qui ne
+  # l'espace de travail, du processus RDP, du shell incorporé et du front. Les arbres qui ne
   # sont pas livrés (serveurs de test, fuzzing, suite bout en bout) en sont
   # exclus. Ce que Cargo.lock ne distingue pas, le SBOM ne le distingue pas
   # non plus : les dépendances de développement des crates livrées y

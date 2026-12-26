@@ -1,7 +1,8 @@
 # Nomenclature logicielle (SBOM) jointe à chaque release, calculée par syft
 # (anchore/sbom-action dans .github/workflows/release.yml) sur les fichiers de
 # verrouillage de ce qui est livré : l'espace de travail (Cargo.lock), le
-# processus RDP (rdp-sidecar/Cargo.lock) et le front (web/package-lock.json).
+# processus RDP (rdp-sidecar/Cargo.lock), le shell incorporé des paquets
+# Windows (shell/Cargo.lock) et le front (web/package-lock.json).
 #
 # Les arbres qui ne sont pas dans les binaires n'y figurent pas : serveurs de
 # test, fuzzing, suite bout en bout, paquets.
