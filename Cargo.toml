@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/avash", "crates/avash-pty", "crates/avash-ui"]
-exclude = ["rdp-sidecar", "test-rdp-server", "test-vnc-server", "fuzz"]
+exclude = ["rdp-sidecar", "shell", "test-rdp-server", "test-vnc-server", "fuzz"]
 
 # Metadonnees communes, heritees par les trois crates membres (`*.workspace =
 # true`) : bumper cette version suffit pour eux. Le sidecar rdp-sidecar est hors

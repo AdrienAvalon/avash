@@ -51,6 +51,7 @@ et proposer des changements, ainsi que les règles du dépôt.
 | `crates/avash-ui` | interface Tauri ; commandes dans `src/commands/` (un fichier par domaine), `src/rdp.rs`, `src/langue.rs` |
 | `web/` | front TypeScript (Vite, Vitest, ESLint, stylelint, knip) ; i18n dans `web/i18n.ts` |
 | `rdp-sidecar/` | processus de bureau distant (RDP par IronRDP, VNC par vnc-rs dans `src/vnc.rs`), **hors espace de travail**, avec des copies vendorisées d'IronRDP et vnc-rs dans `rdp-sidecar/vendor/` (copies locales des paquets amont, corrigées) |
+| `shell/` | shell Unix incorporé (`avash-shell`) : le shell `brush` et les commandes d'uutils dans un seul binaire, **hors espace de travail**, avec son verrou et sa politique d'audit (`shell/deny.toml`) |
 | `test-rdp-server/` | serveur RDP de test pour la suite bout en bout (presse-papiers, son, lecteur RDPDR côté serveur), hors espace de travail, avec une copie vendorisée d'ironrdp-server dans `test-rdp-server/vendor/` |
 | `test-vnc-server/` | serveur VNC de test (rustvncserver), hors espace de travail, qui réagit aux entrées pour que le scénario mesure les pixels |
 | `conformite/` | serveurs xrdp et SSH en conteneurs pour les contrôles de conformité (`scripts/conformite-rdp.sh`, `scripts/conformite.sh`, `scripts/conformite-sshd.sh`) |
@@ -151,11 +152,14 @@ du hook. `scripts/release.sh` lance `check.sh --strict`.
   que rien ne le signale ;
 - pour le **processus RDP**, qui vit hors de l'espace de travail : ses propres `check`,
   `test`, `fmt` et `clippy`, car `cargo test --workspace` ne le voit pas ;
+- pour le **shell incorporé** (`shell/`), hors de l'espace de travail lui
+  aussi : ses `test`, `fmt` et `clippy` ; ses tests lancent le binaire sur de
+  vrais scripts ;
 - pour les **copies vendorisées d'IronRDP et de vnc-rs** (`rdp-sidecar/vendor`) : leurs
   tests propres, sans quoi un correctif pourrait être défait en silence lors
   d'une montée de version ;
-- `cargo audit` sur **les deux** `Cargo.lock`, et `cargo deny` sur les deux
-  également : licences, dépendances en joker, sources hors du registre
+- `cargo audit` sur **les trois** `Cargo.lock` livrés (espace de travail,
+  processus RDP, shell), et `cargo deny` sur les trois également : licences, dépendances en joker, sources hors du registre
   officiel, trois portes qu'`audit` ne regarde pas (sans l'outil, le contrôle
   est dit sauté) ;
 - la garde `scripts/guard.sh` (front **et** sources Rust) ; puis pour le
@@ -175,9 +179,9 @@ du hook. `scripts/release.sh` lance `check.sh --strict`.
 > les deux portes obligatoires** : `check.sh` et `.github/workflows/ci.yml`.
 > Aucune ne le verra autrement. Le hook de pré-commit reste une barrière
 > *rapide* : il ne joue que l'espace de travail et le processus RDP (`rdp-sidecar`),
-> pas les serveurs de test (`test-rdp-server`, `test-vnc-server`), dont la
-> compilation hors espace de travail alourdirait chaque commit sans rien
-> couvrir qu'une des deux portes ne voie déjà.
+> pas le shell incorporé (`shell`) ni les serveurs de test (`test-rdp-server`,
+> `test-vnc-server`), dont la compilation hors espace de travail alourdirait
+> chaque commit sans rien couvrir qu'une des deux portes ne voie déjà.
 
 Le hook `pre-commit` reprend l'essentiel : garde, format, clippy, tests Rust,
 tests du processus RDP, et les vérifications rapides du front (`tsc`, ESLint,

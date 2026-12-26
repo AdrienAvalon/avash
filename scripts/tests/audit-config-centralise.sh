@@ -128,6 +128,27 @@ else
   echo "  • cargo-audit ou sa base absents : verdict du sidecar depuis son dossier non rejoué"
 fi
 
+# 9. Le shell incorporé a lui aussi son verrou et sa liste, lue depuis son
+# dossier. Elle est vide : un avis qui y entre doit aussi être expliqué dans
+# shell/deny.toml, et l'inverse.
+if [[ ! -f shell/.cargo/audit.toml ]]; then
+  echo "  ✗ shell/.cargo/audit.toml manquant : l'audit du shell dépend du dossier d'où on le lance" >&2
+  echecs=1
+else
+  avis_audit_shell="$(grep -oE '"RUSTSEC-[0-9]{4}-[0-9]{4}"' shell/.cargo/audit.toml | tr -d '"' | sort -u || true)"
+  avis_deny_shell="$(grep -oE '"RUSTSEC-[0-9]{4}-[0-9]{4}"' shell/deny.toml | tr -d '"' | sort -u || true)"
+  if [[ "$avis_audit_shell" != "$avis_deny_shell" ]]; then
+    echo "  ✗ shell/.cargo/audit.toml et shell/deny.toml n'acceptent pas les mêmes avis" >&2
+    echecs=1
+  fi
+fi
+for f in check.sh .github/workflows/ci.yml .github/workflows/release.yml; do
+  if ! grep -qE '(cd shell.*cargo audit|"\$SHELL_UNIX" cargo audit)' "$f"; then
+    echo "  ✗ $f : aucun audit du shell lancé depuis shell/" >&2
+    echecs=1
+  fi
+done
+
 if [[ "$echecs" -ne 0 ]]; then
   exit 1
 fi

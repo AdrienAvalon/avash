@@ -39,7 +39,7 @@ version="$(python3 -c 'import json; print(json.load(open("crates/avash-ui/tauri.
 copie="$(mktemp -d)"
 trap 'rm -rf "$copie"' EXIT
 for f in Cargo.toml crates/avash/Cargo.toml crates/avash-ui/Cargo.toml crates/avash-ui/tauri.conf.json \
-         rdp-sidecar/Cargo.toml web/package.json packaging/dev.avash.app.metainfo.xml \
+         rdp-sidecar/Cargo.toml shell/Cargo.toml web/package.json packaging/dev.avash.app.metainfo.xml \
          scripts/verifier-tag.sh scripts/tests/version-heritee-et-coherente.sh; do
   mkdir -p "$copie/$(dirname "$f")"
   cp "$f" "$copie/$f"

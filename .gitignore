@@ -5,6 +5,7 @@ web/dist/
 # Artefacts de release (générés par scripts/release.sh)
 dist-release/
 rdp-sidecar/target/
+shell/target/
 # Les paquets IronRDP portés se compilent aussi seuls (verifier-portes.sh).
 rdp-sidecar/vendor/*/target/
 test-rdp-server/target/

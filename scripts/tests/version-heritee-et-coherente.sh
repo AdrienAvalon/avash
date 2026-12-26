@@ -51,10 +51,18 @@ version_sidecar="$(awk '
   dans && /^version[[:space:]]*=/ {
     gsub(/[" ]/, "", $0); split($0, a, "="); print a[2]; exit
   }' rdp-sidecar/Cargo.toml)"
+# Le shell incorporé, hors espace de travail lui aussi, de même.
+version_shell="$(awk '
+  /^\[package\]/ { dans = 1; next }
+  /^\[/ { dans = 0 }
+  dans && /^version[[:space:]]*=/ {
+    gsub(/[" ]/, "", $0); split($0, a, "="); print a[2]; exit
+  }' shell/Cargo.toml)"
 version_tauri="$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' crates/avash-ui/tauri.conf.json | head -n1 | grep -oE '[0-9][^"]*')"
 version_web="$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' web/package.json | head -n1 | grep -oE '[0-9][^"]*')"
 
 for couple in "rdp-sidecar/Cargo.toml:$version_sidecar" \
+              "shell/Cargo.toml:$version_shell" \
               "crates/avash-ui/tauri.conf.json:$version_tauri" \
               "web/package.json:$version_web"; do
   fichier="${couple%%:*}"

@@ -15,6 +15,7 @@ CORE="$ROOT/crates/avash"
 UI="$ROOT/crates/avash-ui"
 WEB="$ROOT/web"
 SIDECAR="$ROOT/rdp-sidecar"
+SHELL_UNIX="$ROOT/shell"
 SERVEUR_RDP="$ROOT/test-rdp-server"
 SERVEUR_VNC="$ROOT/test-vnc-server"
 QUICK=""
@@ -121,6 +122,14 @@ run "correctifs portés"  "$SIDECAR" ./verifier-portes.sh
 run "format"             "$SIDECAR" cargo fmt --check
 run "clippy"             "$SIDECAR" cargo clippy --locked --all-targets -- -D warnings
 
+# Le shell incorporé est lui aussi hors de l'espace de travail : ses
+# dépendances (brush, uutils) n'entrent pas dans le verrou de l'application.
+# Ses tests lancent le binaire sur de vrais scripts.
+step "Shell incorporé (hors workspace)"
+run "tests"              "$SHELL_UNIX" cargo test --locked
+run "format"             "$SHELL_UNIX" cargo fmt --check
+run "clippy"             "$SHELL_UNIX" cargo clippy --locked --all-targets -- -D warnings
+
 # Les serveurs de test sont eux aussi hors de l'espace de travail : leurs
 # tests (côté serveur RDPDR, automate du scénario) se jouent ici.
 step "Serveurs de test (hors workspace)"
@@ -146,6 +155,8 @@ if cargo audit --version >/dev/null 2>&1; then
   # (rdp-sidecar/.cargo/audit.toml) ; lancé d'ici avec --file, il passerait sous
   # celle de l'espace de travail.
   run "audit sidecar RDP"  "$SIDECAR" cargo audit --deny unsound
+  # Le shell incorporé, de même : son verrou, sa liste (shell/.cargo/audit.toml).
+  run "audit shell"        "$SHELL_UNIX" cargo audit --deny unsound
   # Les verrous qui ne partent dans aucun binaire (serveurs de test, fuzzing,
   # verrous autonomes des paquets portés) s'auditent aussi : le Scorecard les lit.
   run "audit verrous de test" "$ROOT" ./scripts/audit-verrous-de-test.sh
@@ -161,6 +172,7 @@ fi
 if cargo deny --version >/dev/null 2>&1; then
   run "licences et sources"  "$ROOT"    cargo deny --locked check advisories licenses bans sources
   run "licences (RDP)"       "$SIDECAR" cargo deny --locked check advisories licenses bans sources
+  run "licences (shell)"     "$SHELL_UNIX" cargo deny --locked check advisories licenses bans sources
   # Chaque avis ignoré par deny.toml correspond à un paquet réel du graphe.
   run "deny.toml sans avis fantôme" "$ROOT" ./scripts/tests/deny-ignore-sans-avis-fantome.sh
 else

@@ -50,7 +50,7 @@ if maj.get("endpoints") != [attendue]:
     echecs.append(f"tauri.conf.json : adresses de mise à jour {maj.get('endpoints')}, attendue [{attendue}]")
 
 # 2. Profils livrés.
-for chemin in ("Cargo.toml", "rdp-sidecar/Cargo.toml"):
+for chemin in ("Cargo.toml", "rdp-sidecar/Cargo.toml", "shell/Cargo.toml"):
     profil = tomllib.load(open(chemin, "rb")).get("profile", {}).get("release", {})
     if profil.get("strip") is not True:
         echecs.append(f"{chemin} : [profile.release] sans `strip = true` (symboles livrés)")

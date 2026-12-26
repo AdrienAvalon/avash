@@ -451,8 +451,10 @@ jobs:
           export PATH="$RUNNER_TEMP/outils/bin:$PATH"
           cargo audit --deny unsound
           (cd rdp-sidecar && cargo audit --deny unsound)
+          (cd shell && cargo audit --deny unsound)
           cargo deny --locked check advisories licenses bans sources
           cargo deny --locked --manifest-path rdp-sidecar/Cargo.toml check advisories licenses bans sources
+          cargo deny --locked --manifest-path shell/Cargo.toml check advisories licenses bans sources
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22

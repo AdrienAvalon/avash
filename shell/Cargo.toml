@@ -1,0 +1,68 @@
+[package]
+name = "avash-shell"
+version = "0.26.0"
+edition = "2021"
+# Même plancher que l'espace de travail : voir le Cargo.toml racine.
+rust-version = "1.98"
+publish = false
+description = "Avash, shell Unix incorporé : brush et les commandes d'uutils dans un seul binaire"
+license = "AGPL-3.0-or-later"
+
+[[bin]]
+name = "avash-shell"
+path = "src/main.rs"
+
+[dependencies]
+# Sans `experimental-bundled-coreutils`, qui impose toutes les commandes :
+# `main.rs` inscrit lui-même celles que l'on livre.
+brush-shell = "=0.5.0"
+# Les commandes d'uutils, une à une. Absente exprès : `factor`, seule à tirer
+# `lru`, signalée non sûre (RUSTSEC-2026-0253).
+brush-coreutils-builtins = { version = "=0.2.0", features = [
+    "coreutils.arch", "coreutils.b2sum", "coreutils.base32", "coreutils.base64",
+    "coreutils.basename", "coreutils.basenc", "coreutils.cat", "coreutils.cksum",
+    "coreutils.comm", "coreutils.cp", "coreutils.csplit", "coreutils.cut", "coreutils.date",
+    "coreutils.dd", "coreutils.df", "coreutils.dir", "coreutils.dircolors",
+    "coreutils.dirname", "coreutils.du", "coreutils.echo", "coreutils.env", "coreutils.expand",
+    "coreutils.expr", "coreutils.false", "coreutils.fmt", "coreutils.fold", "coreutils.head",
+    "coreutils.hostname", "coreutils.join", "coreutils.link", "coreutils.ln", "coreutils.ls",
+    "coreutils.md5sum", "coreutils.mkdir", "coreutils.mktemp", "coreutils.more",
+    "coreutils.mv", "coreutils.nl", "coreutils.nproc", "coreutils.numfmt", "coreutils.od",
+    "coreutils.paste", "coreutils.pr", "coreutils.printenv", "coreutils.printf",
+    "coreutils.ptx", "coreutils.pwd", "coreutils.readlink", "coreutils.realpath",
+    "coreutils.rm", "coreutils.rmdir", "coreutils.seq", "coreutils.sha1sum",
+    "coreutils.sha224sum", "coreutils.sha256sum", "coreutils.sha384sum", "coreutils.sha512sum",
+    "coreutils.shred", "coreutils.shuf", "coreutils.sleep", "coreutils.sort",
+    "coreutils.split", "coreutils.sum", "coreutils.sync", "coreutils.tac", "coreutils.tail",
+    "coreutils.tee", "coreutils.test", "coreutils.touch", "coreutils.tr", "coreutils.true",
+    "coreutils.truncate", "coreutils.tsort", "coreutils.uname", "coreutils.unexpand",
+    "coreutils.uniq", "coreutils.unlink", "coreutils.vdir", "coreutils.wc", "coreutils.whoami",
+    "coreutils.yes",
+] }
+uucore_grep = { package = "uucore", version = "=0.10.0" }
+uu_grep = "=0.2.0"
+findutils = "=0.11.0"
+sed = "=0.3.0"
+# Sans C ni assembleur : la compilation ne demande aucun outil hors de Rust.
+blake3 = { version = "=1.8.9", features = ["pure"] }
+
+# Le runtime Visual C++ lié statiquement sous Windows (build.rs), comme pour
+# avash.exe et avash-rdp.exe : sinon avash-shell.exe importe VCRUNTIME140.dll,
+# absent d'un Windows neuf. Même version que le processus RDP.
+[build-dependencies]
+static_vcruntime = "=3.0.0"
+
+# Même règle que l'espace de travail : pas de panique en production. Le
+# clippy.toml de la racine autorise unwrap et expect en test.
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+# Un seul binaire, lancé souvent (chaque commande incorporée est un nouveau
+# processus) : la taille d'abord.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

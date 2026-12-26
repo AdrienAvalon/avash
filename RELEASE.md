@@ -43,7 +43,7 @@ Un seul point d'entrée, qui **valide puis construit** :
 
 - `check.sh --strict` est exécuté d'abord : format, clippy strict (debug **et**
   release), tous les tests (les compteurs à jour sont dans `README.md`),
-  `cargo audit` et `cargo deny` sur les deux arbres de dépendances, les gardes
+  `cargo audit` et `cargo deny` sur les trois arbres de dépendances, les gardes
   du dépôt, lint, typage, tests et audit du front. En `--strict`, un contrôle
   sauté faute d'outil (`cargo-audit`, `cargo-deny`, PyYAML, `gitleaks`) arrête
   la construction : on ne publie pas du code non validé.
@@ -216,9 +216,10 @@ télécharge, l'installe après accord et redémarre :
 
 **Publier une mise à jour, la voie normale :**
 
-1. Porter le numéro de version dans les quatre endroits qui le déclarent :
+1. Porter le numéro de version dans les cinq endroits qui le déclarent :
    `Cargo.toml` (espace de travail, dont les deux crates membres héritent par
-   `version.workspace = true`), `rdp-sidecar/Cargo.toml` (hors espace de travail),
+   `version.workspace = true`), `rdp-sidecar/Cargo.toml` et `shell/Cargo.toml`
+   (hors espace de travail),
    `tauri.conf.json` et `web/package.json` (avec les deux champs `version` de
    tête de `web/package-lock.json`, que `npm install` remet d'accord). Le
    `VERSION` du workflow Release se
@@ -240,7 +241,9 @@ télécharge, l'installe après accord et redémarre :
    distincts, le sidecar étant hors espace de travail :
    `cargo update -w -p avash -p avash-ui` (verrou de l'espace de travail) et
    `cargo update --manifest-path rdp-sidecar/Cargo.toml -p avash-rdp` (celui du
-   sidecar). Les cibles de fuzzing ont aussi les leurs, qui dépendent de ces
+   sidecar). Le shell incorporé a le sien, que la CI lit en `--locked` :
+   `cargo update --manifest-path shell/Cargo.toml -p avash-shell`. Les cibles
+   de fuzzing ont aussi les leurs, qui dépendent de ces
    paquets : `cargo update --manifest-path fuzz/Cargo.toml -p avash` et
    `cargo update --manifest-path fuzz/rdp/Cargo.toml -p avash-rdp`. Le job
    « Sécurité avant publication » contrôle le verrou avant de fuzzer : un verrou en retard

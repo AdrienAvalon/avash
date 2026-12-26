@@ -152,7 +152,7 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de trois crat
   `ed25519-dalek` qui sont **incompatibles** avec celles exigées par `russh`
   (utilisé par le cœur SSH) : les deux ne peuvent pas cohabiter dans le même
   arbre de dépendances, et chaque binaire résout donc les siennes. C'est le sens du
-  `exclude = ["rdp-sidecar", "test-rdp-server", "test-vnc-server", "fuzz"]`
+  `exclude = ["rdp-sidecar", "shell", "test-rdp-server", "test-vnc-server", "fuzz"]`
   dans le `Cargo.toml` racine.
 
   Le même processus sert aussi les bureaux **VNC** (`--vnc`, `src/vnc.rs`) :
@@ -176,6 +176,21 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de trois crat
 
 Au moment de la release, le sidecar est compilé puis embarqué dans l'AppImage
 via le mécanisme `externalBin` de Tauri, à côté de l'exécutable principal.
+
+- **`shell`** (`avash-shell`) : un **shell Unix incorporé**, dans un projet
+  Cargo séparé lui aussi, pour que ses dépendances restent hors du verrou de
+  l'application. Un seul binaire réunit le shell `brush`, compatible bash, et
+  les commandes Unix courantes : celles d'uutils, choisies une à une dans
+  `shell/Cargo.toml`, plus `grep`, `sed`, `find` et `xargs`
+  (`src/commandes.rs`). Chaque commande s'exécute dans un nouveau processus
+  du même binaire : tubes, redirections et codes de sortie sont ceux d'un
+  programme ordinaire. Ce n'est pas un Linux : ni gestionnaire de paquets ni
+  programmes Linux, les chemins et les programmes restent ceux du poste. Tout
+  est en Rust, sauf le moteur d'expressions rationnelles Oniguruma (C), que
+  `grep` et `find` emploient. Le crate a son verrou, sa politique de licences
+  et d'avis (`shell/deny.toml`, `shell/.cargo/audit.toml`) et ses tests, qui
+  lancent le binaire sur de vrais scripts sous Linux, macOS et Windows. Il
+  n'entre pas encore dans les paquets.
 
 ## Le front
 

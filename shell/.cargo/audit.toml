@@ -1,0 +1,9 @@
+# Vulnérabilités connues du shell incorporé, examinées et acceptées : aucune.
+#
+# cargo-audit ne lit sa configuration que dans ./.cargo/audit.toml, donc dans
+# le dossier d'où on le lance : les chaînes auditent le shell depuis ce
+# dossier, sous cette liste.
+#
+# Source jumelle : shell/deny.toml, qui ne peut rien accepter qui ne soit ici.
+[advisories]
+ignore = []

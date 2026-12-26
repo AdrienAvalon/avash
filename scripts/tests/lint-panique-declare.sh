@@ -24,6 +24,7 @@ exige_lint() { # fichier section lint
 for lint in unwrap_used expect_used; do
   exige_lint Cargo.toml workspace.lints.clippy "$lint"
   exige_lint rdp-sidecar/Cargo.toml lints.clippy "$lint"
+  exige_lint shell/Cargo.toml lints.clippy "$lint"
 done
 
 # Les lints de l'espace de travail ne valent que chez les membres qui les héritent.
