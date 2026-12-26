@@ -18,7 +18,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![SonarCloud](https://img.shields.io/badge/SonarCloud-analyzed-informational)](https://sonarcloud.io/project/overview?id=AdrienAvalon_avash)
-[![Tests](https://img.shields.io/badge/tests-4741-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-4746-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-level%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-compliant-brightgreen)](REUSE.toml)
@@ -53,6 +53,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 | **VNC** | in the same window, encrypted with VeNCrypt when the server offers it, certificate pinned on first contact; unencrypted only with explicit consent |
 | **SFTP** | a file panel on the terminal's own session, whole folders, resume of an interrupted transfer, host-to-host copy |
 | **Serial** | the console of a switch, a router or a board in a tab |
+| **Local** | a shell of the computer in a tab: the system's own on Linux and macOS; PowerShell, the command prompt, Git Bash and WSL distributions on Windows |
 | **Tunnels** | local (`-L`), remote (`-R`) and SOCKS (`-D`), with live status |
 | **Organization** | folders, tags, search, command palette, snippets, host health, per-folder SSH settings, protected production folders |
 | **Traceability** | asciicast recording, command log, encrypted session log, procedure and report generated on your machine |
@@ -205,7 +206,7 @@ Security model and vulnerability reporting: [SECURITY.md](SECURITY.md) (reportin
 
 ## Quality
 
-**4741 tests** on every commit, all of them on Linux, a large share on
+**4746 tests** on every commit, all of them on Linux, a large share on
 Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 | Level | Tests | In a word |
@@ -216,7 +217,7 @@ Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 | Test servers | 35 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the application's channel) and the VNC server |
 | Vendored IronRDP and vnc-rs crates | 705 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
 | Web interface (Vitest) | 1433 | pure logic, VNC keysyms, translations |
-| End to end (WebdriverIO) | 135 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
+| End to end (WebdriverIO) | 140 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 
 
 On top of that: strict `clippy`, ESLint, `cargo audit`, `cargo deny`, CodeQL,

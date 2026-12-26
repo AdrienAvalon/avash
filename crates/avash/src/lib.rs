@@ -29,6 +29,7 @@ pub mod sftp;
 pub mod snippet;
 pub mod ssh;
 pub mod systeme_windows;
+pub mod terminal_local;
 pub mod tunnel;
 
 use serde::{Deserialize, Serialize};

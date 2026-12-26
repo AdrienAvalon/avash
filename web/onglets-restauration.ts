@@ -6,7 +6,7 @@
 // que l'hôte, le port et l'utilisateur.
 
 import { invoke } from "@tauri-apps/api/core";
-import { $, state } from "./etat";
+import { $, sansHoteDistant, state } from "./etat";
 import { pluriel, tTexte } from "./i18n";
 import { askPassword } from "./dialogues";
 import { cibleIdentifiants } from "./filters";
@@ -71,7 +71,9 @@ export function majMemoireOnglets(): void {
   const ouverts: OngletOuvert[] = orderedTabs().map((o) => {
     if (o.kind === "ssh") {
       const s = state.sessions.get(o.id);
-      return { kind: "ssh", alias: s?.alias ?? "", directe: s?.directe };
+      // Une console série ou un terminal local n'est l'onglet d'aucun hôte,
+      // quel que soit son libellé : rien à rouvrir.
+      return { kind: "ssh", alias: s && !sansHoteDistant(s) ? s.alias : "", directe: s?.directe };
     }
     const b = rdpSessions.get(o.id);
     // Champs nommés : la cible garde le mot de passe pour la reconnexion, il

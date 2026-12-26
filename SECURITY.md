@@ -44,6 +44,7 @@
   - [Le journal des sessions : coupé par défaut, chiffré, et ce qu'il garde](#le-journal-des-sessions--coupé-par-défaut-chiffré-et-ce-quil-garde)
   - [Les documents tirés du journal : procédure, compte rendu, audit](#les-documents-tirés-du-journal--procédure-compte-rendu-audit)
 - [Interface, environnement et diagnostic](#interface-environnement-et-diagnostic)
+  - [Le terminal local : un shell du poste, choisi dans la liste du cœur](#le-terminal-local--un-shell-du-poste-choisi-dans-la-liste-du-cœur)
   - [Les traductions échappent leurs valeurs pour le HTML](#les-traductions-échappent-leurs-valeurs-pour-le-html)
   - [La politique de sécurité du contenu de la page](#la-politique-de-sécurité-du-contenu-de-la-page)
   - [Variables d'environnement de test](#variables-denvironnement-de-test)
@@ -901,7 +902,8 @@ pas remplir :
   serveur (hôte, port, utilisateur) qui s'en sert, et une fiche qu'on
   repointe vers un autre serveur perd le sien tant qu'on ne l'a pas choisi
   de nouveau ;
-- prêter l'agent SSH du poste (copie directe).
+- prêter l'agent SSH du poste (copie directe) ;
+- ouvrir un shell de l'ordinateur (voir « Le terminal local »).
 
 Ces boîtes, comme celles de la sécurité RDP standard, du VNC en clair et de
 la réception de fichiers, ne s'ouvrent qu'une à la fois pour toute
@@ -1221,7 +1223,7 @@ c'est une trace d'audit, et donc une donnée sensible. Il est **coupé par
 défaut** et s'allume à la palette (`Ctrl+K`, « Activer le journal des
 commandes en clair ») ; une connexion peut en être exclue, ou être la seule
 journalisée, par son menu. Un onglet journalisé porte un repère. Une console
-série ne l'est jamais.
+série ne l'est jamais, un terminal local non plus.
 
 Sa fenêtre lit **aussi** les commandes des journaux de session, coupés par
 défaut et chiffrés (plus bas) : l'interrupteur ne commande que ce journal en
@@ -2082,6 +2084,52 @@ neutralise partout ailleurs dans le document (texte, blocs de code, SVG).
 
 ## Interface, environnement et diagnostic
 
+### Le terminal local : un shell du poste, choisi dans la liste du cœur
+
+Le terminal local ouvre un shell de l'ordinateur dans un onglet. Ce shell
+tourne avec les droits de l'utilisateur, comme dans un terminal du système :
+Avash ne l'isole pas et ne lui donne aucun droit de plus.
+
+- **Accord dans une boîte native.** Le premier terminal local d'un lancement
+  d'Avash demande « Ouvrir un terminal sur cet ordinateur ? » dans une boîte
+  native, refus par défaut, que la page ne peut ni ouvrir en silence ni
+  remplir. L'accord vaut jusqu'à la fermeture d'Avash et n'est écrit nulle
+  part ; sans lui, le cœur refuse toute ouverture, quel que soit l'appelant.
+  Un script qui aurait pris la page ne peut donc pas, à lui seul, obtenir un
+  shell du poste. **Risque résiduel** : une fois l'accord donné, et jusqu'à la
+  fermeture d'Avash, ce même script pourrait ouvrir un shell et y écrire, avec
+  les droits de l'utilisateur. Qui n'ouvre jamais de terminal local n'y est pas
+  exposé ; fermer Avash retire l'accord.
+- **L'interface ne désigne pas un programme.** Le cœur dresse la liste des
+  shells : `$SHELL` et `/etc/shells` sous Linux et macOS ; sous Windows,
+  PowerShell, l'invite de commandes, Git Bash et les distributions WSL, à
+  partir du répertoire système que Windows donne et non d'une variable
+  d'environnement. La page ne rend que l'identifiant d'un de ces shells, que le
+  cœur recherche dans cette même liste : aucun chemin, aucun argument ne vient
+  d'elle, et un identifiant hors liste est refusé.
+- **Chemin absolu, sans recherche.** Le shell est lancé par son chemin absolu,
+  jamais cherché dans `PATH` ni dans le dossier de l'application. Sous
+  Windows, la ligne de commande est composée argument par argument, selon les
+  règles de lecture de Windows.
+- **Environnement.** Le shell reçoit celui de l'utilisateur, sans les variables
+  qu'Avash pose pour lui-même ni, depuis une AppImage, celles de son lanceur
+  (bibliothèques et modules de l'image, `LD_PRELOAD`) ; les listes de dossiers
+  (`PATH`, `LD_LIBRARY_PATH`, `XDG_DATA_DIRS` et leurs semblables) perdent les
+  entrées qui pointent dans l'image : un programme du système lancé depuis ce
+  shell ne charge pas les bibliothèques de l'image.
+- **Aucun descripteur hérité.** Sous Linux et macOS, le shell ne reçoit que
+  son terminal : les fichiers et les connexions ouverts par Avash (sessions,
+  trousseau, journaux) sont fermés avant qu'il ne démarre.
+- **Fin.** Fermer l'onglet raccroche le shell (`SIGHUP`), puis l'arrête de
+  force s'il tourne encore deux secondes après ; sous Windows, la
+  pseudo-console est fermée et le shell arrêté. Un collage en cours ou un
+  programme qui ne lit plus n'empêche pas la fermeture.
+- **Aucun journal.** Un terminal local n'entre ni dans le journal des
+  commandes ni dans le journal des sessions, qui notent ce que l'on fait sur un
+  serveur ou un équipement.
+- **Paquet Flatpak.** Isolé du système, il ne voit que les shells de son bac à
+  sable, pas ceux de l'ordinateur : aucun n'est proposé.
+
 ### Les traductions échappent leurs valeurs pour le HTML
 
 `t()` (`web/i18n.ts`) remplace les `{variables}` d'un texte traduit par des
@@ -2130,13 +2178,14 @@ scénario.
 
 ### Variables d'environnement de test
 
-Quatre variables changent le comportement d'Avash pour les suites de tests
+Cinq variables changent le comportement d'Avash pour les suites de tests
 (les autres variables lues par un binaire publié sont listées plus bas). Un
 binaire publié les lit aussi, et ne doit jamais les voir posées. Qui peut poser
 une variable d'environnement au lancement d'Avash contrôle déjà le compte
 (précharger une bibliothèque, détourner le `PATH`) : elles sont écrites ici pour
 qu'un réglage de test laissé dans un lanceur ou un service ne passe pas
-inaperçu.
+inaperçu. Le diagnostic et le rapport de « Signaler un problème… » nomment
+celles qui sont posées.
 
 **`AVASH_HOME` : où Avash cherche votre configuration.** Par défaut, Avash lit
 `~/.ssh` et sa propre configuration à l'emplacement que le système désigne
@@ -2180,6 +2229,19 @@ suite bout en bout (`e2e/wdio.conf.js` la pose sur le bac à sable). Ses bornes 
 Une fonctionnalité cargo ne protégerait pas mieux : qui peut poser cette
 variable peut déjà charger du code (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`),
 et la suite bout en bout Linux doit jouer le binaire publié tel quel.
+
+**`AVASH_E2E_TERMINAL_LOCAL` : l'accord au terminal local pour la suite bout
+en bout.** Un terminal local ne s'ouvre qu'après un accord donné dans une boîte
+native, qu'aucun pilote WebDriver ne conduit. Posée à `1`, la variable tient
+lieu de cet accord, et le journal de l'application le note par un
+avertissement, une fois par lancement ; toute autre valeur est refusée avec
+une erreur, plutôt que d'ouvrir la boîte en silence. La suite ne la pose que
+pour le fichier de scénarios qui ouvre un shell (`e2e/wdio.conf.js`) ; les
+autres jouent l'application sans elle, et celui qui suit vérifie que la
+variable n'y est plus et que le cœur refuse alors l'ouverture. Ce qu'elle
+permet à un script de la page, une fois posée : ouvrir un shell du poste sans
+geste de l'utilisateur. Elle ne doit jamais se trouver dans un lanceur ou un
+service.
 
 **`TAURI_WEBVIEW_AUTOMATION` : le pilotage WebDriver.** Au lancement, Avash
 retire de son environnement les variables qui ouvriraient un débogueur sur la

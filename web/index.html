@@ -1610,7 +1610,7 @@
       <div class="cote">
         <section class="panneau" aria-labelledby="titre-sessions">
           <h2 id="titre-sessions"><span data-i18n="sessions">Sessions</span> <span class="compte" id="sessions-compte"></span></h2>
-          <button id="manual-btn" class="panneau-action" type="button" title="Connexion directe : SSH, RDP, VNC ou port série" data-i18n-title="connexion-directe-titre" data-i18n="session-nouvelle">+ nouvelle</button>
+          <button id="manual-btn" class="panneau-action" type="button" title="Connexion directe : SSH, RDP, VNC, port série ou terminal local" data-i18n-title="connexion-directe-titre" data-i18n="session-nouvelle">+ nouvelle</button>
           <div class="tabs" id="tabs" role="tablist" aria-label="Sessions" data-i18n-aria="sessions"><span class="no-session" data-i18n="aucune-session">Aucune session</span></div>
         </section>
         <section class="panneau" id="panneau-epingles" aria-labelledby="titre-epingles" hidden>
@@ -1727,7 +1727,7 @@
             <div class="empty-actions">
               <button class="carte carte-principale" id="empty-connect" type="button">
                 <span class="carte-icone" data-icon="plus"></span>
-                <span class="carte-texte"><strong data-i18n="connexion-directe">Connexion directe</strong><small data-i18n="accueil-connexion-aide">SSH, RDP, VNC ou port série</small></span>
+                <span class="carte-texte"><strong data-i18n="connexion-directe">Connexion directe</strong><small data-i18n="accueil-connexion-aide">SSH, RDP, VNC, port série ou terminal local</small></span>
               </button>
               <button class="carte" id="empty-keys" type="button">
                 <span class="carte-icone" data-icon="key"></span>
@@ -1853,6 +1853,7 @@
           <label class="radio" data-i18n="rdp"><input type="radio" name="proto" value="rdp" /> RDP <code data-i18n="bureau-rdp">bureau</code></label>
           <label class="radio" data-i18n="vnc"><input type="radio" name="proto" value="vnc" /> VNC</label>
           <label class="radio" data-i18n="serie"><input type="radio" name="proto" value="serie" /> Série</label>
+          <label class="radio" data-i18n="local"><input type="radio" name="proto" value="local" /> Local</label>
         </div>
         <p class="modal-hint" id="m-vnc-hint" hidden data-i18n="vnc-sans-chiffrement">Chiffré si le serveur offre VeNCrypt (certificat épinglé au premier contact). Sinon VNC ne chiffre rien : Avash refuse et demande votre accord, sauf vers 127.0.0.1 (tunnel SSH, la voie recommandée).</p>
         <label id="m-addr-row" data-i18n="adresse-ou-ip">Adresse (IP ou nom d'hôte)
@@ -1868,6 +1869,10 @@
           <input id="m-serie-chemin" name="serie" list="m-serie-ports" placeholder="/dev/ttyUSB0" data-i18n-placeholder="port-serie-exemple" />
           <datalist id="m-serie-ports"></datalist>
           <span class="field-hint" id="m-serie-hint"></span>
+        </label>
+        <label id="m-local-row" hidden data-i18n="local-shell">Shell de cet ordinateur
+          <select id="m-local-shell" name="shell"></select>
+          <span class="field-hint" id="m-local-hint"></span>
         </label>
         <label id="m-serie-vitesse-row" hidden data-i18n="vitesse-bauds">Vitesse (bauds)
           <select id="m-serie-vitesse">

@@ -157,6 +157,12 @@ La variable ne vaut jamais pour l'audit, dont l'archive passe toujours par sa
 boîte ; un binaire publié la lit aussi et ne doit jamais la voir posée
 (`SECURITY.md`).
 
+Un terminal local ne s'ouvre qu'après un accord donné dans une boîte native.
+Pour `terminal-local.spec.js` seulement (`ACCORD_LOCAL_DES_SPECS`), le harnais
+pose `AVASH_E2E_TERMINAL_LOCAL=1`, qui en tient lieu ; partout ailleurs
+l'application tourne sans : `terminal-sans-accord.spec.js`, joué juste après,
+vérifie que la variable n'y est plus et que le cœur refuse l'ouverture. Même règle : un binaire publié ne doit jamais la voir posée.
+
 L'application pilotée ne touche jamais le trousseau réel de la machine :
 `ENV_APP` pose `AVASH_TROUSSEAU=memoire` (trousseau simulé, perdu à la
 fermeture). Un fichier qui veut un autre mode simulé le déclare dans
@@ -172,7 +178,7 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (135 scénarios, 51 fichiers)
+## Couverture (140 scénarios, 53 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -225,6 +231,8 @@ retentée à chaque remise à zéro. Garde :
 | `restauration.spec.js` | **mémoire des onglets** : session SSH ouverte, front rechargé, proposition de rouvrir, réouverture live ; « Ignorer » efface |
 | `vue-partagee.spec.js` | **vue partagée** : `Ctrl+Maj+E` met deux sessions SSH côte à côte (deux volets, largeurs voisines), fermer l'une referme le partage |
 | `serie.spec.js`       | **port série** sur un pseudo-terminal `socat` qui renvoie ce qu'il reçoit : connexion directe en mode Série, session live, écho reçu par `pty-output` (Linux) |
+| `terminal-local.spec.js` | **terminal local** : le mode Local de la connexion directe liste les shells du poste et ouvre celui qu'on valide, une commande tapée rend son résultat, `exit` termine l'onglet sans coupure et Entrée le relance ; la palette ouvre le shell par défaut |
+| `terminal-sans-accord.spec.js` | **terminal local sans accord** : sans l'accord donné dans la boîte native, l'accord de la suite ne passe pas au fichier suivant, le cœur refuse l'ouverture qu'une page demanderait d'elle-même, et rien ne s'ouvre |
 | `visuel.spec.js`      | **régression visuelle** : accueil sur les deux thèmes, palette, modale, contre `visuel/reference` (`VISUEL=1`, Linux) |
 | `hote-local.spec.js` | **hôte local de la connexion directe** : un onglet de terminal sans aucune connexion, qui rend des images, suit le clavier et se ferme comme un autre |
 

@@ -47,6 +47,7 @@ et proposer des changements, ainsi que les règles du dépôt.
 | Chemin | Rôle |
 |---|---|
 | `crates/avash` | cœur : config SSH, clés, secrets, import PuTTY/MobaXterm, enregistrement asciicast, santé des hôtes, tunnels, snippets |
+| `crates/avash-pty` | pseudo-terminal du terminal local (POSIX par `rustix`, ConPTY par `windows-sys`), sans autre dépendance |
 | `crates/avash-ui` | interface Tauri ; commandes dans `src/commands/` (un fichier par domaine), `src/rdp.rs`, `src/langue.rs` |
 | `web/` | front TypeScript (Vite, Vitest, ESLint, stylelint, knip) ; i18n dans `web/i18n.ts` |
 | `rdp-sidecar/` | processus de bureau distant (RDP par IronRDP, VNC par vnc-rs dans `src/vnc.rs`), **hors espace de travail**, avec des copies vendorisées d'IronRDP et vnc-rs dans `rdp-sidecar/vendor/` (copies locales des paquets amont, corrigées) |
@@ -291,7 +292,7 @@ s'en accommodent. La fonctionnalité `webdriver` n'entre jamais dans un binaire
 publié.
 
 Voir `e2e/README.md` pour les prérequis (`tauri-driver`, `webkit2gtk-driver`)
-et le détail des 135 scénarios.
+et le détail des 140 scénarios.
 
 ### Fuzzing (nightly, optionnel)
 

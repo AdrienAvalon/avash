@@ -2,7 +2,7 @@
 // rebond, avec ce que la poignée de main a établi pour chacun. Rien n'est
 // déduit de la configuration hors le nom des rebonds.
 
-import { $, state } from "./etat";
+import { $, sansHoteDistant, state } from "./etat";
 import { libelleSur } from "./filters";
 import { t } from "./i18n";
 import { dossierProtege, dossierSession } from "./protection";
@@ -44,7 +44,7 @@ const etiquettes = (dossier: string): HTMLElement[] => {
 export function rendreChemin(bureau: string | null = null): void {
   const zone = $("chemin");
   const s = state.active === null ? undefined : state.sessions.get(state.active);
-  if (!s || s.serie || s.closed) {
+  if (!s || sansHoteDistant(s) || s.closed) {
     zone.replaceChildren(...(bureau === null ? [] : etiquettes(bureau)));
     return;
   }

@@ -132,6 +132,10 @@ const VARIABLES_NOMMEES: &[&str] = &[
     "WEBKIT_INSPECTOR_SERVER",
     "WEBKIT_INSPECTOR_HTTP_SERVER",
     "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+    // Les deux variables de la suite bout en bout : laissées dans un lanceur,
+    // elles remplacent une boîte native.
+    "AVASH_E2E_DOSSIER_DOC",
+    "AVASH_E2E_TERMINAL_LOCAL",
 ];
 
 /// Ce que `collecter` rapporte de l'environnement `env` : les variables de
@@ -1018,6 +1022,8 @@ mod tests_diagnostic {
             ("XDG_CURRENT_DESKTOP".into(), "GNOME:srvpaie".into()),
             ("GDK_BACKEND".into(), "wayland,x11".into()),
             ("AVASH_SSH_DELAI".into(), "10:0:0:5".into()),
+            ("AVASH_E2E_TERMINAL_LOCAL".into(), "(posée)".into()),
+            ("AVASH_E2E_DOSSIER_DOC".into(), "(posée)".into()),
         ];
         f.journal = "2026-01-02T03:04:05.678901Z  WARN srvpaie (10.0.0.5)".into();
         let t = super::rapport(&f);
@@ -1035,6 +1041,9 @@ mod tests_diagnostic {
             "- terminaux ouverts : 2\n",
             "- bureaux ouverts : 2\n",
             "- AVASH_HOME : (posée)",
+            // Une variable de test laissée dans un lanceur se voit au rapport.
+            "- AVASH_E2E_TERMINAL_LOCAL : (posée)",
+            "- AVASH_E2E_DOSSIER_DOC : (posée)",
             "- XDG_CURRENT_DESKTOP : (posée)",
             "- GDK_BACKEND : wayland,x11",
             " s : WARN avash::sftp:549\n",

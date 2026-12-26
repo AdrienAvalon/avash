@@ -311,6 +311,7 @@ dependencies = [
  "aes-gcm",
  "anyhow",
  "argon2",
+ "avash-pty",
  "data-encoding",
  "dirs",
  "futures",
@@ -349,6 +350,14 @@ dependencies = [
  "tokio",
  "vnc-rs",
  "zeroize",
+]
+
+[[package]]
+name = "avash-pty"
+version = "0.26.0"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

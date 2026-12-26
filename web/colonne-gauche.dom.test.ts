@@ -121,6 +121,15 @@ describe("chemin de la session", () => {
     rendreChemin();
     expect(texte()).toEqual([]);
   });
+
+  it("se vide pour un port série et pour un terminal local : aucun trajet à montrer", () => {
+    for (const genre of [{ serie: true }, { local: true }]) {
+      state.sessions.set(1, session(genre));
+      state.active = 1;
+      rendreChemin();
+      expect(texte()).toEqual([]);
+    }
+  });
 });
 
 describe("barre de touches", () => {

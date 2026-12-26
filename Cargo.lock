@@ -326,6 +326,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "avash",
+ "avash-pty",
  "bytes",
  "data-encoding",
  "dirs",
@@ -351,6 +352,14 @@ dependencies = [
  "windows-sys 0.101.0",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "avash-pty"
+version = "0.26.0"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

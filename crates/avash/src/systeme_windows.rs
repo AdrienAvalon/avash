@@ -1,4 +1,4 @@
-//! Les outils de Windows qu'Avash lance (`icacls`, `reg`, `whoami`).
+//! Les outils de Windows qu'Avash lance (`icacls`, `reg`, `whoami`, `wsl`).
 //!
 //! Trois contraintes propres à Windows :
 //!
@@ -44,6 +44,14 @@ fn repertoire_systeme() -> Option<PathBuf> {
     }
     tampon.truncate(n);
     Some(PathBuf::from(std::ffi::OsString::from_wide(&tampon)))
+}
+
+/// Le répertoire système, ou `C:\Windows\System32` si Windows ne le donne
+/// pas.
+#[cfg(windows)]
+#[must_use]
+pub fn repertoire() -> PathBuf {
+    repertoire_systeme().unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32"))
 }
 
 /// Une commande qui lance l'outil système `nom` par son chemin absolu, sans

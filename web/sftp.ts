@@ -6,7 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { causeSftp, messageSftp } from "./erreurs-connexion";
 import { ic, fileIconName } from "./icons";
 import { humanSize, remoteJoin, parentDir, sortSftpEntries, shortDate, dateLs, droitsLs, tailleLs, commandeCd, libelleSur, validFileName, type SftpEntry } from "./filters";
-import { $, type Session, state, ciblesDeCopie, osByHost } from "./etat";
+import { $, type Session, state, ciblesDeCopie, osByHost, sansHoteDistant } from "./etat";
 import { askConfirm, askText } from "./dialogues";
 import { placerMenu, ouvrirMenuAuClavier } from "./menu-hote";
 import { langue, t, tTexte } from "./i18n";
@@ -209,8 +209,9 @@ function progressionTransfert(p: Progression): void {
 function sftpSession(): Session | null {
   if (state.active === null) return null;
   const s = state.sessions.get(state.active) ?? null;
-  // Un port série n'a pas de système de fichiers à montrer.
-  return s?.serie ? null : s;
+  // Un port série n'a pas de système de fichiers à montrer, et celui d'un
+  // terminal local est celui du poste.
+  return s && sansHoteDistant(s) ? null : s;
 }
 
 function sftpStatus(msg: string, kind: "" | "ok" | "err" = "") {
@@ -605,7 +606,7 @@ $("sftp-copier-form").addEventListener("submit", async (e) => {
   // `closed`, une fermeture d'onglet la retire du magasin) : on re-teste au
   // moment de la soumission plutôt que de créer une ligne de transfert vouée à
   // l'échec.
-  if (!cible || cible.serie || cible.closed) { $("sc-error").textContent = t("sftp-aucune-autre-session"); $("sc-error").hidden = false; return; }
+  if (!cible || sansHoteDistant(cible) || cible.closed) { $("sc-error").textContent = t("sftp-aucune-autre-session"); $("sc-error").hidden = false; return; }
   const dossier = ($("sc-dossier") as HTMLInputElement).value.trim() || ".";
   const direct = ($("sc-direct") as HTMLInputElement).checked;
   const remote = remoteJoin(visee.path, visee.entry.name);

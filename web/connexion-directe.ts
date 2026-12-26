@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { $, RdpHostT } from "./etat";
-import { closeSession, loadHosts, openDoom, openManualSession, openSerie } from "./main";
+import { closeSession, loadHosts, openDoom, openLocal, openManualSession, openSerie, type ShellLocal } from "./main";
 import { choisirDossierPartage, openRdp } from "./rdp";
 import { askPassword } from "./dialogues";
 import { cibleIdentifiants, EchecOuverture, isHostKeyChanged, nettoyerMarqueurs, nettoyerPourTerminal } from "./filters";
@@ -35,6 +35,11 @@ const manualError = () => $("m-error");
 
 export function manualOpen() {
   manualError().hidden = true;
+  // Les shells se cherchent de nouveau à chaque ouverture, et seulement au
+  // choix de « Local » (`manualSyncProto`) : sous Windows la liste interroge
+  // WSL, inutile pour ouvrir une connexion.
+  ouverture += 1;
+  shellsListes = null;
   manualSyncProto();
   manualModal().classList.add("open");
   ($("m-addr") as HTMLInputElement).focus();
@@ -75,33 +80,91 @@ async function listerPortsSerie(): Promise<void> {
     : tTexte(pluriel(ports.length) ? "serie-ports-trouves-pluriel" : "serie-ports-trouves", { n: ports.length });
 }
 
+/** Les shells du poste, proposés dans la liste ; celui de l'utilisateur est
+ *  choisi d'avance. */
+/** Compte les ouvertures de la fenêtre : une recherche de shells ou une
+ *  validation commencée sous une ouverture ne touche pas à la suivante. */
+let ouverture = 0;
+/** La recherche des shells de cette ouverture de la fenêtre, lancée une
+ *  fois ; la validation l'attend. */
+let shellsListes: Promise<void> | null = null;
+function shellsDuPoste(): Promise<void> {
+  shellsListes ??= listerShells(ouverture);
+  return shellsListes;
+}
+
+async function listerShells(pour: number): Promise<void> {
+  const liste = $("m-local-shell") as HTMLSelectElement;
+  const aide = $("m-local-hint");
+  liste.replaceChildren();
+  liste.disabled = true;
+  aide.textContent = t("local-recherche");
+  let shells: ShellLocal[];
+  try {
+    shells = await invoke<ShellLocal[]>("local_shells");
+  } catch (e) {
+    if (pour !== ouverture) return;
+    liste.replaceChildren();
+    liste.disabled = true;
+    aide.textContent = tTexte("local-liste-impossible", { e: messageCoeur(e) });
+    return;
+  }
+  // Fenêtre fermée puis rouverte entre-temps : cette réponse n'est plus la
+  // sienne, et elle écraserait le choix déjà fait dans la nouvelle liste.
+  if (pour !== ouverture) return;
+  liste.replaceChildren(
+    ...shells.map((s) => {
+      const o = document.createElement("option");
+      o.value = s.id;
+      o.textContent = s.nom;
+      o.selected = s.defaut;
+      return o;
+    }),
+  );
+  liste.disabled = shells.length === 0;
+  aide.textContent = shells.length === 0 ? t("local-aucun-shell") : t("local-aide");
+}
+
 /** Le protocole choisi dans le formulaire. */
-function protocoleChoisi(): "ssh" | "rdp" | "vnc" | "serie" {
+function protocoleChoisi(): "ssh" | "rdp" | "vnc" | "serie" | "local" {
   const v = (document.querySelector('input[name="proto"]:checked') as HTMLInputElement | null)?.value;
-  return v === "rdp" || v === "vnc" || v === "serie" ? v : "ssh";
+  return v === "rdp" || v === "vnc" || v === "serie" || v === "local" ? v : "ssh";
+}
+
+/** Le mot du bouton de validation : un shell du poste s'ouvre, il ne se
+ *  joint pas. */
+function motDuBouton(): string {
+  return protocoleChoisi() === "local" ? "local-ouvrir" : "se-connecter";
 }
 
 /** Adapte le formulaire au protocole : un bureau (RDP ou VNC) n'a ni clé, ni
- *  sauvegarde config ; en VNC l'utilisateur est facultatif ; un port série n'a
- *  ni adresse, ni utilisateur, ni mot de passe. */
+ *  sauvegarde config ; en VNC l'utilisateur est facultatif ; un port série et
+ *  un terminal local n'ont ni adresse, ni utilisateur, ni mot de passe. */
 function manualSyncProto() {
   const proto = protocoleChoisi();
   const serie = proto === "serie";
+  const local = proto === "local";
+  const sansCible = serie || local;
   const bureau = proto === "rdp" || proto === "vnc";
-  $("m-addr-row").hidden = serie;
-  $("m-port-row").hidden = serie;
-  $("m-user-row").hidden = serie;
+  $("m-addr-row").hidden = sansCible;
+  $("m-port-row").hidden = sansCible;
+  $("m-user-row").hidden = sansCible;
   $("m-serie-row").hidden = !serie;
   $("m-serie-vitesse-row").hidden = !serie;
-  ($("m-addr") as HTMLInputElement).required = !serie;
-  $("m-auth-switch").hidden = bureau || serie;
-  $("m-key-row").hidden = bureau || serie || (document.querySelector('input[name="auth"]:checked') as HTMLInputElement | null)?.value !== "key";
-  $("m-save-row").hidden = bureau || serie;
-  $("m-alias-row").hidden = bureau || serie || !($("m-save") as HTMLInputElement).checked;
+  $("m-local-row").hidden = !local;
+  if (local) void shellsDuPoste();
+  ($("m-addr") as HTMLInputElement).required = !sansCible;
+  $("m-auth-switch").hidden = bureau || sansCible;
+  $("m-key-row").hidden = bureau || sansCible || (document.querySelector('input[name="auth"]:checked') as HTMLInputElement | null)?.value !== "key";
+  $("m-save-row").hidden = bureau || sansCible;
+  $("m-alias-row").hidden = bureau || sansCible || !($("m-save") as HTMLInputElement).checked;
   // Mot de passe toujours visible pour un bureau (seule auth), sinon selon le mode.
   if (bureau) $("m-password-row").hidden = false;
-  else if (serie) $("m-password-row").hidden = true;
+  else if (sansCible) $("m-password-row").hidden = true;
   else manualSyncAuthRows();
+  const bouton = $("m-submit");
+  bouton.dataset.i18n = motDuBouton();
+  bouton.textContent = t(motDuBouton());
   $("m-rdp-remember-row").hidden = !bureau;
   $("m-rdp-save-row").hidden = !bureau;
   $("m-rdp-name-row").hidden = !bureau || !($("m-rdp-save") as HTMLInputElement).checked;
@@ -130,6 +193,8 @@ function annulerOuFermer() {
 }
 
 function manualClose() {
+  ouverture += 1;
+  shellsListes = null;
   manualModal().classList.remove("open");
   ($("manual-form") as HTMLFormElement).reset();
   enregistreSous = null;
@@ -262,6 +327,25 @@ async function soumettre() {
     manualClose();
     // L'échec s'affiche dans l'onglet lui-même, comme pour un hôte SSH.
     await openSerie({ chemin, vitesse }).catch(() => {});
+    return;
+  }
+  if (proto === "local") {
+    // Validé pendant la recherche : la liste d'abord. Fenêtre fermée
+    // pendant l'attente : la validation est abandonnée avec elle.
+    const pour = ouverture;
+    await shellsDuPoste();
+    if (pour !== ouverture || !manualModal().classList.contains("open")) return;
+    const liste = $("m-local-shell") as HTMLSelectElement;
+    const choix = liste.selectedOptions[0];
+    if (!choix) {
+      manualError().textContent = t("local-aucun-shell");
+      manualError().hidden = false;
+      return;
+    }
+    const shell = { id: choix.value, nom: choix.textContent ?? "" };
+    manualClose();
+    // L'échec s'affiche dans l'onglet lui-même.
+    await openLocal(shell).catch(() => {});
     return;
   }
   if (proto !== "ssh") {
@@ -458,7 +542,7 @@ async function soumettre() {
   } finally {
     if (connexionEnVol === enVol) connexionEnVol = null;
     submit.disabled = false;
-    submit.textContent = t("se-connecter");
+    submit.textContent = t(motDuBouton());
   }
 }
 

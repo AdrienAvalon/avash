@@ -381,6 +381,16 @@ jobs:
         run: |
           cargo check --locked -p avash --all-targets
           cargo clippy --locked -p avash --all-targets -- -D warnings
+      # Le pseudo-terminal du terminal local : la pseudo-console (ConPTY), la
+      # ligne de commande et le bloc d'environnement ne se compilent et ne se
+      # jouent qu'ici.
+      - name: "Pseudo-terminal : clippy et tests (ConPTY)"
+        shell: bash
+        # Un essai qui attend sans fin échoue ici, pas au délai du job.
+        timeout-minutes: 10
+        run: |
+          cargo clippy --locked -p avash-pty --all-targets -- -D warnings
+          cargo test --locked -p avash-pty --all-targets
       # Sous dérogation : les tests du trousseau écrivent dans
       # le vrai Gestionnaire d'identification de l'exécuteur, dont celui de la
       # migration vers la persistance locale, qui n'existe que sous Windows.
@@ -554,6 +564,15 @@ jobs:
       - name: Front (exigé par la compilation d'avash-ui)
         working-directory: web
         run: npm ci --ignore-scripts && npx --no-install vite build
+      # Le pseudo-terminal du terminal local, sur le noyau de macOS (`poll` sur
+      # un pseudo-terminal, `openpty`, groupe de session, fin d'un programme
+      # retenue tant que sa sortie n'est pas lue).
+      - name: "Pseudo-terminal : clippy et tests"
+        # Un essai qui attend sans fin échoue ici, pas au délai du job.
+        timeout-minutes: 10
+        run: |
+          cargo clippy --locked -p avash-pty --all-targets -- -D warnings
+          cargo test --locked -p avash-pty --all-targets
       # Sous dérogation : les tests du trousseau écrivent dans
       # le vrai Trousseau de l'exécuteur.
       - name: clippy (crate avash)

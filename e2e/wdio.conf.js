@@ -97,6 +97,9 @@ export const ENV_APP = {
 // WebKitWebDriver n'y simule pas la souris (chaque geste de pointeur attend
 // jusqu'au délai de 60 s).
 delete ENV_APP.WAYLAND_DISPLAY;
+// L'accord au terminal local ne vient jamais de l'environnement du lanceur :
+// seulement d'ACCORD_LOCAL_DES_SPECS, plus bas.
+delete ENV_APP.AVASH_E2E_TERMINAL_LOCAL;
 
 // Fichiers qui exigent un autre trousseau simulé. `parametres.spec.js` pose la
 // phrase de passe du journal, proposée seulement sans trousseau : la panne
@@ -104,8 +107,19 @@ delete ENV_APP.WAYLAND_DISPLAY;
 export const TROUSSEAU_DES_SPECS = { "parametres.spec.js": "panne" };
 const TROUSSEAUX_SIMULES = new Set(["memoire", "panne", "oublieux"]);
 
+// Fichiers qui ouvrent un shell de l'ordinateur. L'accord se donne dans une
+// boîte native, qu'aucun pilote ne conduit : pour eux seuls, la suite le pose
+// par AVASH_E2E_TERMINAL_LOCAL. Partout ailleurs l'application tourne sans
+// lui, et `terminal-sans-accord.spec.js` y vérifie le refus (SECURITY.md).
+export const ACCORD_LOCAL_DES_SPECS = new Set(["terminal-local.spec.js"]);
+
+/** Ce qui distingue deux environnements d'application : le pilote se relance
+ *  quand le fichier suivant en veut un autre. */
+export const signatureEnv = (env) => `${env.AVASH_TROUSSEAU}|${env.AVASH_E2E_TERMINAL_LOCAL ?? ""}`;
+
 /** L'environnement de l'application pour ces fichiers de scénarios : celui de
- *  la suite, trousseau en mémoire, sauf dérogation de TROUSSEAU_DES_SPECS. */
+ *  la suite, trousseau en mémoire, sauf dérogation de TROUSSEAU_DES_SPECS ;
+ *  l'accord au terminal local pour ceux d'ACCORD_LOCAL_DES_SPECS seulement. */
 export function envAppPour(specs = []) {
   const modes = new Set(
     specs.map((s) => TROUSSEAU_DES_SPECS[s.split(/[\\/]/).pop()]).filter(Boolean),
@@ -113,7 +127,9 @@ export function envAppPour(specs = []) {
   if (modes.size > 1) throw new Error(`e2e : trousseaux contradictoires pour ${specs.join(", ")}`);
   const mode = [...modes][0] ?? ENV_APP.AVASH_TROUSSEAU;
   if (!TROUSSEAUX_SIMULES.has(mode)) throw new Error(`e2e : trousseau « ${mode} » non simulé`);
-  return { ...ENV_APP, AVASH_TROUSSEAU: mode };
+  const env = { ...ENV_APP, AVASH_TROUSSEAU: mode };
+  if (specs.some((s) => ACCORD_LOCAL_DES_SPECS.has(s.split(/[\\/]/).pop()))) env.AVASH_E2E_TERMINAL_LOCAL = "1";
+  return env;
 }
 
 /** Lance l'application compilée avec son serveur WebDriver, et attend qu'il réponde. */
@@ -358,11 +374,11 @@ const PORT_NATIF = 4445;
 let relances = 0;
 // Le trousseau simulé du tauri-driver en cours : l'application hérite de son
 // environnement, onWorkerStart le relance quand un fichier en veut un autre.
-let trousseauDuPilote = ENV_APP.AVASH_TROUSSEAU;
+let envDuPilote = signatureEnv(ENV_APP);
 
 function lancerTauriDriver(env = ENV_APP) {
   const args = relances ? ["--native-port", String(PORT_NATIF + relances)] : [];
-  trousseauDuPilote = env.AVASH_TROUSSEAU;
+  envDuPilote = signatureEnv(env);
   tauriDriver = spawn("tauri-driver", args, {
     stdio: [null, process.stdout, process.stderr],
     env,
@@ -519,11 +535,12 @@ export const config = {
   onWorkerStart: async (_cid, _caps, specs) => {
     if (EMBARQUE) return;
     await relancerPiloteSiMort();
-    // Un fichier qui veut un autre trousseau simulé (TROUSSEAU_DES_SPECS) :
-    // l'application hérite de l'environnement du pilote, on relance celui-ci
-    // avec le bon, sur un port natif neuf comme pour une relance après panne.
+    // Un fichier qui veut un autre trousseau simulé (TROUSSEAU_DES_SPECS) ou
+    // l'accord au terminal local, puis le fichier suivant qui ne les veut
+    // plus : l'application hérite de l'environnement du pilote, on relance
+    // celui-ci avec le bon, sur un port natif neuf comme après une panne.
     const env = envAppPour(specs);
-    if (env.AVASH_TROUSSEAU !== trousseauDuPilote) {
+    if (signatureEnv(env) !== envDuPilote) {
       await arreterTauriDriver(tauriDriver);
       relances += 1;
       lancerTauriDriver(env);

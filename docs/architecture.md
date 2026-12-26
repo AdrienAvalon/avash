@@ -37,7 +37,7 @@ passe par son entrée standard ; le front s'y connecte ensuite sur
 
 ## L'espace de travail Cargo
 
-Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crates, et en
+Le fichier `Cargo.toml` à la racine définit un espace de travail de trois crates, et en
 **exclut explicitement** le sidecar RDP :
 
 - **`crates/avash`** : le **cœur SSH réutilisable**. Il ne dépend pas de Tauri
@@ -103,7 +103,20 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
   - `serie.rs` : port série (`serialport`, sans libudev) : deux fils
     bloquants, un par sens, qui parlent au reste par les canaux d'une session
     SSH ; le chemin doit mener sous `/dev` (ou être un `COMn`) ;
+  - `terminal_local.rs` : terminal local : la liste des shells du poste
+    (`$SHELL` et `/etc/shells` ; sous Windows, PowerShell, `cmd`, Git Bash et
+    les distributions WSL, depuis le répertoire système), l'ouverture de celui
+    dont la page rend l'identifiant, l'environnement qu'il reçoit, et quatre
+    fils (lecture, écriture, taille, attente de la fin) qui parlent au reste
+    par les canaux d'une session SSH ;
   - `keys.rs`, `osinfo.rs`, `testutil.rs` : utilitaires.
+
+- **`crates/avash-pty`** : le **pseudo-terminal** du terminal local, sans autre
+  dépendance que `rustix` (Unix) et `windows-sys` (Windows) : un programme
+  désigné par son chemin absolu, lancé chef de session sur un pseudo-terminal
+  POSIX ou dans une pseudo-console Windows (`ConPTY`), avec sa taille, sa
+  lecture, son écriture et sa fin (raccrochage du groupe, puis arrêt forcé).
+  Le programme n'hérite d'aucun descripteur de l'application.
 
 - **`crates/avash-ui`** : l'**application Tauri**. Elle expose le cœur au front
   via des commandes Tauri :
@@ -115,7 +128,10 @@ Le fichier `Cargo.toml` à la racine définit un espace de travail de deux crate
     relecture, génération), `cles`, `secrets`, `dossiers`, `gestion` (supprimer ou ranger un lot
     d'hôtes, régler un dossier, annuler), `import`, `sante`,
     `serie` (une session série est une session du magasin comme les autres,
-    sans SFTP ni commande à distance), `onglets` (la mémoire de ce qui était
+    sans SFTP ni commande à distance), `terminal_local` (la liste des shells,
+    l'accord demandé dans une boîte native une fois par lancement, sans lequel
+    rien ne s'ouvre, et l'ouverture de l'un d'eux, session du magasin elle
+    aussi, sans SFTP, sans commande à distance et sans journal), `onglets` (la mémoire de ce qui était
     ouvert, `onglets.json` : alias, bureaux, et connexions directes par hôte,
     port et utilisateur seulement), `diagnostic` (le texte exporté pour un rapport de défaut, et le rapport public, sans texte libre) ;
     `mod.rs` réexporte tout, si bien que `commands::x` reste le chemin de chaque
@@ -689,6 +705,7 @@ fins (`D` sans `C`, bash avant 4.4), la ligne réaffichée tient lieu de début
 | Front (réglages persistants) | `web/prefs.ts` |
 | Client SFTP (dont bandes parallèles) | `crates/avash/src/sftp.rs` |
 | Port série | `crates/avash/src/serie.rs`, `crates/avash-ui/src/commands/serie.rs` |
+| Terminal local | `crates/avash-pty/`, `crates/avash/src/terminal_local.rs`, `crates/avash-ui/src/commands/terminal_local.rs` |
 | Journal des commandes | `crates/avash/src/journal_commandes.rs`, `crates/avash-ui/src/commands/journal.rs`, `web/journal-capteur.ts`, `web/journal-commandes.ts` |
 | Journal de session (format, clés, index, purge, secrets tapés, export) | `crates/avash/src/journal/`, `crates/avash-ui/src/journal_session.rs`, `crates/avash-ui/src/commands/journal_session.rs`, `web/journal-session.ts` |
 | Documents tirés du journal (procédure, compte rendu, audit, bandeau) | `crates/avash/src/journal/doc/`, `crates/avash-ui/src/commands/journal_doc.rs`, `web/journal-doc.ts` |

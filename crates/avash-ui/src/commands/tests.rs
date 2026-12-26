@@ -995,6 +995,7 @@ pub(crate) fn app_de_test_avec(
         .manage(ChoixLocaux::default())
         .manage(crate::cle_hote::QuestionsCleHote::default())
         .manage(crate::pret_agent::AccordsAgent::default())
+        .manage(crate::commands::AccordLocal::default())
         .manage(crate::rdp::RdpStore::default())
         .manage(Accuses::default())
         .manage(TrousseauSignale::default())

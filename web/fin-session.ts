@@ -40,13 +40,15 @@ export function direCoupure(coupure: Coupure | undefined, serie: boolean): { rai
  * La raison et les lignes peuvent porter du texte du serveur (invite
  * `keyboard-interactive` recopiée par le cœur) : leurs séquences ANSI
  * pourraient effacer l'écran ou imiter une invite locale.
+ *
+ * `local` : un shell du poste se relance, il ne se rejoint pas.
  */
-export function texteFinSession(raison: string, suite: readonly string[], echec: boolean, quand = new Date()): string {
+export function texteFinSession(raison: string, suite: readonly string[], echec: boolean, quand = new Date(), local = false): string {
   const couleur = echec ? ROUGE : ATTENUE;
   return (
     `\r\n${ATTENUE}${horodatage(quand)} · ${FIN}${couleur}${nettoyerPourTerminal(raison)}${FIN}\r\n` +
     suite.map((l) => `${ATTENUE}${nettoyerPourTerminal(l)}${FIN}\r\n`).join("") +
-    `${GRAS}${t("touche-entree")}${FIN}${ATTENUE} : ${t("se-reconnecter")} · ${FIN}` +
+    `${GRAS}${t("touche-entree")}${FIN}${ATTENUE} : ${t(local ? "local-relancer" : "se-reconnecter")} · ${FIN}` +
     `${GRAS}Ctrl+W${FIN}${ATTENUE} : ${t("fermer-l-onglet")}${FIN}\r\n`
   );
 }

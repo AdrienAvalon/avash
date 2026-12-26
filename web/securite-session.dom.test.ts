@@ -43,6 +43,12 @@ describe("barre d'état de sécurité", () => {
     rendreBarreSecurite(b, session({ serie: true, securite: etabli }));
     expect(b.hidden).toBe(true);
     expect(b.childElementCount).toBe(0);
+    // Un shell du poste : aucune poignée de main à montrer.
+    rendreBarreSecurite(b, session({ securite: etabli }));
+    expect(b.hidden).toBe(false);
+    rendreBarreSecurite(b, session({ local: true, securite: etabli }));
+    expect(b.hidden).toBe(true);
+    expect(b.childElementCount).toBe(0);
   });
 
   it("montre_ce_que_la_poignee_de_main_a_etabli", () => {

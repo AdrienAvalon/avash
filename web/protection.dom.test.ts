@@ -120,9 +120,31 @@ describe("qui est protégé", () => {
     expect(p.sessionProtegee({ alias: "disparu", dossier: "Production" })).toBe(true);
     expect(p.sessionProtegee({ alias: "nas", dossier: "Production" })).toBe(false);
   });
+
+  it("une console série ou un terminal local n'est jamais protégé, même sous le nom d'un hôte qui l'est", () => {
+    // « app » est un hôte du dossier protégé : l'onglet qui n'en est pas la
+    // session ne fait confirmer aucun collage ni aucun envoi à sa place.
+    expect(p.sessionProtegee({ alias: "app", dossier: "" })).toBe(true);
+    expect(p.sessionProtegee({ alias: "app", dossier: "", serie: true })).toBe(false);
+    expect(p.sessionProtegee({ alias: "app", dossier: "", local: true })).toBe(false);
+    expect(p.sessionProtegee({ alias: "ailleurs", dossier: "Production", local: true })).toBe(false);
+  });
 });
 
 describe("le cadre", () => {
+  it("n'entoure ni un port série ni un terminal local, même sous le nom d'un hôte protégé", () => {
+    for (const genre of ["serie", "local"] as const) {
+      ouvrir(1, "app");
+      etat.state.active = 1;
+      titre.setTitlebar();
+      expect($id("terminal").classList.contains("protege")).toBe(true);
+      etat.state.sessions.get(1)![genre] = true;
+      titre.setTitlebar();
+      expect($id("terminal").classList.contains("protege"), genre).toBe(false);
+      expect($id("chemin").querySelector(".protege"), genre).toBeNull();
+    }
+  });
+
   it("entoure la zone d'une session protégée, et l'en-tête le dit", () => {
     ouvrir(1, "app");
     ouvrir(2, "nas");

@@ -291,18 +291,19 @@ describe("interrupteur du journal des commandes en clair", () => {
 });
 
 describe("repère d'onglet du journal", () => {
-  function onglet(alias: string, serie = false): Session {
+  function onglet(alias: string, serie = false, local = false): Session {
     const tab = document.createElement("div");
     tab.innerHTML = `<span class="state"></span><span class="label"></span>`;
-    const s = { id: state.sessions.size + 1, alias, tab, closed: false, etat: "live", serie } as unknown as Session;
+    const s = { id: state.sessions.size + 1, alias, tab, closed: false, etat: "live", serie, local } as unknown as Session;
     state.sessions.set(s.id, s);
     return s;
   }
 
-  it("suit le réglage et les exceptions, jamais sur une console série", () => {
+  it("suit le réglage et les exceptions, jamais sur une console série ni un terminal local", () => {
     const web = onglet("prod-web");
     const db = onglet("prod-db");
     const serie = onglet("/dev/ttyUSB0", true);
+    const local = onglet("zsh (local)", false, true);
     mod.majReperesJournal();
     expect(web.tab.classList.contains("journal")).toBe(false);
     prefs.setJournalGlobal(true);
@@ -312,6 +313,12 @@ describe("repère d'onglet du journal", () => {
     expect(web.tab.querySelector<HTMLElement>(".journal-repere")!.hidden).toBe(false);
     expect(db.tab.classList.contains("journal")).toBe(false);
     expect(serie.tab.classList.contains("journal")).toBe(false);
+    expect(local.tab.classList.contains("journal")).toBe(false);
+    // Le capteur ne relève rien non plus : un terminal local n'a pas de
+    // journal de session à nourrir.
+    expect(mod.capteurActifPourOnglet(web)).toBe(true);
+    expect(mod.capteurActifPourOnglet(serie)).toBe(false);
+    expect(mod.capteurActifPourOnglet(local)).toBe(false);
     prefs.setJournalGlobal(false);
     mod.majReperesJournal();
     expect(web.tab.querySelector<HTMLElement>(".journal-repere")!.hidden).toBe(true);

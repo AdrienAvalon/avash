@@ -29,6 +29,12 @@ describe("fin de session dans le terminal", () => {
     expect(lisible).not.toMatch(/──|⚠/u);
   });
 
+  it("un shell de l'ordinateur se relance, il ne se rejoint pas", () => {
+    const texte = texteFinSession("Session terminée", [], false, new Date(), true);
+    const lisible = texte.replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g"), "");
+    expect(lisible).toContain("Entrée : relancer le shell · Ctrl+W : fermer l'onglet");
+  });
+
   it("commence par la date et l'heure de la fin", () => {
     const texte = texteFinSession("Connexion coupée.", [], true, new Date(2026, 11, 24, 3, 12));
     expect(texte).toMatch(/^\r\n\S+24\/12\/2026 03:12 · /);

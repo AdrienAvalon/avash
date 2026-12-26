@@ -15,6 +15,7 @@ const invoke = vi.hoisted(() => vi.fn());
 const openManualSession = vi.hoisted(() => vi.fn());
 const askConfirm = vi.hoisted(() => vi.fn());
 const openDoom = vi.hoisted(() => vi.fn());
+const openLocal = vi.hoisted(() => vi.fn());
 const askPassword = vi.hoisted(() => vi.fn());
 const openRdp = vi.hoisted(() => vi.fn());
 const closeSession = vi.hoisted(() => vi.fn());
@@ -27,6 +28,7 @@ vi.mock("./main", () => ({
   openManualSession,
   closeSession,
   openDoom,
+  openLocal,
   openSerie: vi.fn(),
 }));
 vi.mock("./rdp", () => ({
@@ -46,12 +48,14 @@ function monterDom() {
         <label class="radio"><input type="radio" name="proto" value="rdp" /></label>
         <label class="radio"><input type="radio" name="proto" value="vnc" /></label>
         <label class="radio"><input type="radio" name="proto" value="serie" /></label>
+        <label class="radio"><input type="radio" name="proto" value="local" /></label>
         <p id="m-vnc-hint" hidden></p>
         <label id="m-addr-row"><input id="m-addr" value="" /></label>
         <label id="m-port-row"><input id="m-port" value="" /></label>
         <label id="m-user-row"><input id="m-user" value="" /></label>
         <label id="m-serie-row" hidden><input id="m-serie-chemin" list="m-serie-ports" /><datalist id="m-serie-ports"></datalist><select id="m-serie-vitesse"><option value="115200">115200</option></select><span id="m-serie-hint"></span></label>
         <label id="m-serie-vitesse-row" hidden></label>
+        <label id="m-local-row" hidden><select id="m-local-shell"></select><span id="m-local-hint"></span></label>
         <div id="m-auth-switch">
           <label class="radio"><input type="radio" name="auth" value="password" checked /></label>
           <label class="radio"><input type="radio" name="auth" value="key" /></label>
@@ -236,7 +240,7 @@ describe("connexion directe : ports série", () => {
       // L'invoke de Tauri rejette avec le `Err(String)` de la commande, pas avec
       // un `Error` : le test reproduit cette forme.
       // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-      cmd === "serie_ports" ? Promise.reject("libudev introuvable") : Promise.resolve(null),
+      cmd === "serie_ports" ? Promise.reject("libudev introuvable") : Promise.resolve(cmd === "local_shells" ? [] : null),
     );
 
     manualOpen();
@@ -248,7 +252,7 @@ describe("connexion directe : ports série", () => {
 
   it("une énumération vide dit toujours qu'aucun port n'est détecté", async () => {
     const { manualOpen } = await import("./connexion-directe");
-    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "serie_ports" ? [] : null));
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "serie_ports" || cmd === "local_shells" ? [] : null));
 
     manualOpen();
 
@@ -258,7 +262,7 @@ describe("connexion directe : ports série", () => {
   it("les ports trouvés remplissent la liste proposée et l'indication", async () => {
     const { manualOpen } = await import("./connexion-directe");
     invoke.mockImplementation((cmd: string) =>
-      Promise.resolve(cmd === "serie_ports" ? [{ chemin: "/dev/ttyUSB0", description: "FT232R" }] : null),
+      Promise.resolve(cmd === "serie_ports" ? [{ chemin: "/dev/ttyUSB0", description: "FT232R" }] : cmd === "local_shells" ? [] : null),
     );
 
     manualOpen();
@@ -267,6 +271,186 @@ describe("connexion directe : ports série", () => {
     const options = [...document.querySelectorAll<HTMLOptionElement>("#m-serie-ports option")];
     expect(options.map((o) => o.value)).toEqual(["/dev/ttyUSB0"]);
     expect(options[0].label).toBe("FT232R");
+  });
+});
+
+// Le terminal local : la liste vient du cœur, et le formulaire n'envoie que
+// l'identifiant du shell choisi dans cette liste.
+describe("connexion directe : terminal local", () => {
+  const SHELLS = [
+    { id: "/bin/bash", nom: "bash", defaut: false },
+    { id: "/usr/bin/zsh", nom: "zsh", defaut: true },
+  ];
+  const liste = () => document.getElementById("m-local-shell") as HTMLSelectElement;
+  const aide = () => document.getElementById("m-local-hint") as HTMLElement;
+  const ligne = (id: string) => document.getElementById(id) as HTMLElement;
+  /** Coche un protocole. Le formulaire est remonté à chaque essai, après le
+   *  câblage du module : c'est `manualOpen` qui le réaccorde ici. */
+  const choisir = async (proto: string) => {
+    document.querySelector<HTMLInputElement>(`input[name="proto"][value="${proto}"]`)!.checked = true;
+    (await import("./connexion-directe")).manualOpen();
+  };
+  const repondre = (shells: unknown) =>
+    invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "local_shells" ? shells : cmd === "serie_ports" ? [] : null));
+
+  beforeEach(() => {
+    invoke.mockReset();
+    openLocal.mockReset();
+    openLocal.mockResolvedValue(undefined);
+    openManualSession.mockReset();
+    monterDom();
+  });
+
+  const listes = () => invoke.mock.calls.filter((c) => c[0] === "local_shells");
+
+  it("la fenêtre ouverte pour une connexion ne cherche pas les shells", async () => {
+    // Sous Windows la liste interroge WSL : rien tant que « Local » n'est pas choisi.
+    const { manualOpen } = await import("./connexion-directe");
+    repondre(SHELLS);
+    manualOpen();
+    await vi.waitFor(() => expect(invoke.mock.calls.some((c) => c[0] === "serie_ports")).toBe(true));
+    expect(listes()).toHaveLength(0);
+    await choisir("serie");
+    expect(listes()).toHaveLength(0);
+    await choisir("local");
+    await vi.waitFor(() => expect(liste().options).toHaveLength(2));
+    expect(listes()).toHaveLength(1);
+  });
+
+  it("valider pendant la recherche attend la liste, puis ouvre le shell proposé", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    let rendre: (shells: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "local_shells" ? new Promise((r) => (rendre = r)) : Promise.resolve(cmd === "serie_ports" ? [] : null));
+    await choisir("local");
+    expect(aide().textContent).toBe(t("local-recherche"));
+    expect(liste().disabled).toBe(true);
+    const validation = manualSubmit(new Event("submit"));
+    await Promise.resolve();
+    expect(openLocal).not.toHaveBeenCalled();
+    expect(document.getElementById("m-error")!.hidden).toBe(true);
+    rendre(SHELLS);
+    await validation;
+    expect(openLocal).toHaveBeenCalledWith({ id: "/usr/bin/zsh", nom: "zsh" });
+  });
+
+  it("fermer la fenêtre pendant la recherche abandonne la validation en attente", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    let rendre: (shells: unknown) => void = () => {};
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "local_shells" ? new Promise((r) => (rendre = r)) : Promise.resolve(cmd === "serie_ports" ? [] : null));
+    await choisir("local");
+    const validation = manualSubmit(new Event("submit"));
+    await Promise.resolve();
+    // Échap : la fenêtre se ferme sans passer par le formulaire.
+    document.getElementById("manual-modal")!.classList.remove("open");
+    rendre(SHELLS);
+    await validation;
+    expect(openLocal).not.toHaveBeenCalled();
+  });
+
+  it("une recherche d'une ouverture précédente n'écrase pas le choix fait dans la nouvelle", async () => {
+    const reponses: ((shells: unknown) => void)[] = [];
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "local_shells" ? new Promise((r) => reponses.push(r)) : Promise.resolve(cmd === "serie_ports" ? [] : null));
+    await choisir("local");
+    await choisir("local");
+    expect(reponses).toHaveLength(2);
+    reponses[1](SHELLS);
+    await vi.waitFor(() => expect(liste().options).toHaveLength(2));
+    liste().value = "/bin/bash";
+    reponses[0]([{ id: "/usr/bin/fish", nom: "fish", defaut: true }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(liste().value).toBe("/bin/bash");
+    expect([...liste().options].map((o) => o.value)).toEqual(["/bin/bash", "/usr/bin/zsh"]);
+  });
+
+  it("les shells du poste remplissent la liste, celui de l'utilisateur choisi d'avance", async () => {
+    repondre(SHELLS);
+    await choisir("local");
+    await vi.waitFor(() => expect(aide().textContent).toBe(t("local-aide")));
+    expect([...liste().options].map((o) => [o.value, o.textContent])).toEqual([["/bin/bash", "bash"], ["/usr/bin/zsh", "zsh"]]);
+    expect(liste().value).toBe("/usr/bin/zsh");
+    expect(liste().disabled).toBe(false);
+  });
+
+  it("choisir Local ne montre que le shell, et le bouton dit Ouvrir", async () => {
+    const { manualOpen } = await import("./connexion-directe");
+    repondre(SHELLS);
+    manualOpen();
+    const bouton = ligne("m-submit");
+    expect(ligne("m-local-row").hidden).toBe(true);
+    expect(bouton.textContent).toBe(t("se-connecter"));
+    await choisir("local");
+    expect(ligne("m-local-row").hidden).toBe(false);
+    for (const champ of ["addr", "port", "user", "serie", "serie-vitesse", "key", "save", "alias", "password"]) {
+      expect(ligne(`m-${champ}-row`).hidden, champ).toBe(true);
+    }
+    expect(ligne("m-auth-switch").hidden).toBe(true);
+    expect((ligne("m-addr") as HTMLInputElement).required).toBe(false);
+    expect(bouton.textContent).toBe(t("local-ouvrir"));
+    // Le changement de langue relit cette clé : elle suit le protocole.
+    expect(bouton.dataset.i18n).toBe("local-ouvrir");
+    await choisir("serie");
+    expect(ligne("m-local-row").hidden).toBe(true);
+    expect(ligne("m-serie-row").hidden).toBe(false);
+    expect(bouton.textContent).toBe(t("se-connecter"));
+    await choisir("ssh");
+    expect(ligne("m-addr-row").hidden).toBe(false);
+    expect((ligne("m-addr") as HTMLInputElement).required).toBe(true);
+    expect(bouton.dataset.i18n).toBe("se-connecter");
+  });
+
+  it("valider ouvre le shell choisi par son identifiant, sans rien joindre", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    repondre(SHELLS);
+    await choisir("local");
+    await vi.waitFor(() => expect(liste().options).toHaveLength(2));
+    liste().value = "/bin/bash";
+    await manualSubmit(new Event("submit"));
+    expect(openLocal).toHaveBeenCalledTimes(1);
+    expect(openLocal).toHaveBeenCalledWith({ id: "/bin/bash", nom: "bash" });
+    expect(openManualSession).not.toHaveBeenCalled();
+    expect(document.getElementById("manual-modal")!.classList.contains("open")).toBe(false);
+  });
+
+  it("un échec d'ouverture reste dans l'onglet : la soumission ne rejette pas", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    repondre(SHELLS);
+    openLocal.mockRejectedValue(new Error("Le shell zsh n'a pas démarré"));
+    await choisir("local");
+    await vi.waitFor(() => expect(liste().options).toHaveLength(2));
+    await expect(manualSubmit(new Event("submit"))).resolves.toBeUndefined();
+    expect(openLocal).toHaveBeenCalledWith({ id: "/usr/bin/zsh", nom: "zsh" });
+  });
+
+  it("sans shell accessible, la liste est grisée et valider le dit sans rien ouvrir", async () => {
+    const { manualSubmit } = await import("./connexion-directe");
+    repondre([]);
+    await choisir("local");
+    await vi.waitFor(() => expect(aide().textContent).toBe(t("local-aucun-shell")));
+    expect(liste().disabled).toBe(true);
+    await manualSubmit(new Event("submit"));
+    expect(openLocal).not.toHaveBeenCalled();
+    const erreur = document.getElementById("m-error")!;
+    expect(erreur.hidden).toBe(false);
+    expect(erreur.textContent).toBe(t("local-aucun-shell"));
+    expect(document.getElementById("manual-modal")!.classList.contains("open")).toBe(true);
+  });
+
+  it("une liste qui échoue se dit, et vide ce qu'une ouverture précédente avait proposé", async () => {
+    repondre(SHELLS);
+    await choisir("local");
+    await vi.waitFor(() => expect(liste().options).toHaveLength(2));
+    invoke.mockImplementation((cmd: string) =>
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+      cmd === "local_shells" ? Promise.reject("tâche interrompue") : Promise.resolve(cmd === "serie_ports" ? [] : null),
+    );
+    await choisir("local");
+    await vi.waitFor(() => expect(aide().textContent).toBe(t("local-liste-impossible", { e: "tâche interrompue" })));
+    expect(liste().options).toHaveLength(0);
+    expect(liste().disabled).toBe(true);
   });
 });
 

@@ -1,0 +1,33 @@
+[package]
+name = "avash-pty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Pseudo-terminal local d'Avash : un programme du poste lancé dans un terminal."
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Peu de dépendances, à dessein : cette crate porte le seul code qui parle
+# directement au noyau pour lancer un programme, et doit rester relisible
+# d'un trait. Elle se vérifie pour Windows depuis Linux (`cargo check
+# --target x86_64-pc-windows-msvc -p avash-pty`), sans compilateur C.
+[target.'cfg(unix)'.dependencies]
+# Même version que celle que le reste de l'arbre tire déjà.
+rustix = { version = "1.1", features = ["event", "fs", "pipe", "process", "pty", "stdio", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+# Même version que le cœur. La pseudo-console (ConPTY), ses tubes et la
+# création du processus qui s'y attache.
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

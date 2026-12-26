@@ -6,7 +6,7 @@
 // reconnexion à un hôte connu. La barre montre ce que la poignée de main a
 // établi, et rien d'autre : chaque champ vient du cœur (`session_securite`),
 // aucun n'est déduit de la configuration.
-import { state, type Session } from "./etat";
+import { sansHoteDistant, state, type Session } from "./etat";
 import { t, tTexte } from "./i18n";
 
 /** Reflet de `avash::ssh::SecuriteSession` (noms des champs compris). */
@@ -109,7 +109,7 @@ function morceau(classe: string, texte: string, titre?: string): HTMLElement {
  */
 export function rendreBarreSecurite(barre: HTMLElement, s: Session | null): void {
   barre.classList.remove("non-chiffre", "cle-connue");
-  if (!s || s.serie) {
+  if (!s || sansHoteDistant(s)) {
     barre.hidden = true;
     barre.replaceChildren();
     return;

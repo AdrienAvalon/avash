@@ -141,7 +141,7 @@ beforeEach(async () => {
   reponses = {
     list_hosts: () => HOTES, rdp_hosts: () => [BUREAU], folders_list: () => [], onglets_memorises: () => [],
     tunnel_defs: () => [], tunnel_status: () => [], snippet_list: () => [], open_sessions: () => [], keys_list: () => [],
-    serie_ports: () => [], enregistrements_lister: () => [], import_scan: () => ({ candidats: [], bureaux: [], ignorees: 0, consultes: [] }),
+    serie_ports: () => [], local_shells: () => [], enregistrements_lister: () => [], import_scan: () => ({ candidats: [], bureaux: [], ignorees: 0, consultes: [] }),
     rdp_password_known: () => true, sftp_realpath: () => "/home/ops", sftp_list: () => [],
     session_securite: () => ({ cle_hote: "connue", algorithme_cle_hote: "", empreinte_cle_hote: "", echange_de_cles: "", chiffrement: "", integrite: null, authentification: "cle" }),
   };

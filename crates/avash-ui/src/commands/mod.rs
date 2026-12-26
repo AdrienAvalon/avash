@@ -24,6 +24,7 @@ mod serie;
 mod sessions;
 mod sftp;
 mod snippets;
+mod terminal_local;
 mod tunnels;
 
 #[cfg(test)]
@@ -70,4 +71,5 @@ pub use serie::*;
 pub use sessions::*;
 pub use sftp::*;
 pub use snippets::*;
+pub use terminal_local::*;
 pub use tunnels::*;

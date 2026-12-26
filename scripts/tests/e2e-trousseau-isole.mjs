@@ -23,7 +23,7 @@ test.after(() => rmSync(sandbox, { recursive: true, force: true }));
 // l'écraser, pas le transmettre.
 process.env.AVASH_TROUSSEAU = "";
 
-const { ENV_APP, envAppPour, TROUSSEAU_DES_SPECS } = await import("../../e2e/wdio.conf.js");
+const { ENV_APP, envAppPour, TROUSSEAU_DES_SPECS, ACCORD_LOCAL_DES_SPECS, signatureEnv } = await import("../../e2e/wdio.conf.js");
 const SIMULES = new Set(["memoire", "panne", "oublieux"]);
 
 test("ENV_APP pose le trousseau simulé en mémoire, quel que soit l'environnement du lanceur", () => {
@@ -46,6 +46,38 @@ test("chaque fichier de scénarios reçoit un trousseau simulé", () => {
   TROUSSEAU_DES_SPECS["garde-du-test.spec.js"] = "reel";
   assert.throws(() => envAppPour(["e2e/specs/garde-du-test.spec.js"]), /non simulé/);
   delete TROUSSEAU_DES_SPECS["garde-du-test.spec.js"];
+});
+
+test("l'accord au terminal local ne va qu'aux fichiers qui ouvrent un shell", () => {
+  // Posée pour toute la suite, la variable ferait passer tous les scénarios
+  // avec un cœur qui ouvre un shell sans rien demander : le refus ne serait
+  // plus jamais essayé sur la vraie application.
+  assert.equal(ENV_APP.AVASH_E2E_TERMINAL_LOCAL, undefined, "ENV_APP ne doit pas poser AVASH_E2E_TERMINAL_LOCAL");
+  assert.deepEqual([...ACCORD_LOCAL_DES_SPECS], ["terminal-local.spec.js"]);
+  const specs = readdirSync(join(racine, "e2e", "specs")).filter((f) => f.endsWith(".spec.js"));
+  assert.ok(specs.includes("terminal-sans-accord.spec.js"), "le scénario du refus a disparu");
+  for (const spec of specs) {
+    const env = envAppPour([join(racine, "e2e", "specs", spec)]);
+    const attendu = ACCORD_LOCAL_DES_SPECS.has(spec) ? "1" : undefined;
+    assert.equal(env.AVASH_E2E_TERMINAL_LOCAL, attendu, `${spec} : accord au terminal local inattendu`);
+  }
+  for (const spec of ACCORD_LOCAL_DES_SPECS) assert.ok(specs.includes(spec), `${spec} n'existe pas`);
+  // Le pilote se relance quand l'accord change d'un fichier au suivant : sans
+  // cela l'application suivante hériterait de la variable.
+  const sans = envAppPour([join(racine, "e2e", "specs", "terminal-sans-accord.spec.js")]);
+  const avec = envAppPour([join(racine, "e2e", "specs", "terminal-local.spec.js")]);
+  assert.notEqual(signatureEnv(sans), signatureEnv(avec), "la relance du pilote ne voit pas l'accord changer");
+  assert.match(readFileSync(join(racine, "e2e", "wdio.conf.js"), "utf8"), /if \(signatureEnv\(env\) !== envDuPilote\)/,
+    "onWorkerStart ne compare plus la signature de l'environnement");
+  // Le scénario du refus est joué après un fichier qui a l'accord : c'est là
+  // qu'un accord resté dans l'environnement se verrait.
+  const ordre = [...specs].sort();
+  for (const spec of ACCORD_LOCAL_DES_SPECS) {
+    assert.ok(ordre.indexOf(spec) < ordre.indexOf("terminal-sans-accord.spec.js"),
+      `terminal-sans-accord.spec.js doit être joué après ${spec}`);
+  }
+  assert.match(readFileSync(join(racine, "e2e", "specs", "terminal-sans-accord.spec.js"), "utf8"),
+    /not\.toContain\("AVASH_E2E_TERMINAL_LOCAL"\)/, "le scénario du refus ne vérifie plus l'absence de la variable");
 });
 
 test("chaque configuration WebdriverIO hérite du harnais, chaque env vient d'ENV_APP", () => {

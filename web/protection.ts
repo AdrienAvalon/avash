@@ -2,7 +2,7 @@
 // les yeux, et une commande qui touche plusieurs serveurs s'y confirme. C'est
 // un garde-fou contre la mauvaise fenêtre, pas un contrôle d'accès.
 
-import { type Session, state } from "./etat";
+import { type Session, sansHoteDistant, state } from "./etat";
 
 const CLE = "avash.protection";
 
@@ -84,7 +84,10 @@ export function oublierProtection(dossier: string, sauf?: string): void {
 export const dossierSession = (s: Pick<Session, "alias" | "dossier">): string =>
   state.hosts.find((h) => h.alias === s.alias)?.folder ?? s.dossier ?? "";
 
-export const sessionProtegee = (s: Pick<Session, "alias" | "dossier">): boolean => dossierProtege(dossierSession(s));
+/** Une console série ou un terminal local n'est la session d'aucun hôte,
+ *  même sous un libellé qu'un hôte porterait : jamais protégée. */
+export const sessionProtegee = (s: Pick<Session, "alias" | "dossier" | "serie" | "local">): boolean =>
+  !sansHoteDistant(s) && dossierProtege(dossierSession(s));
 
 /** Celui d'un bureau, de même. */
 export const dossierBureau = (r: { hostId?: string; dossier?: string }): string =>

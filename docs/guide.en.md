@@ -30,6 +30,12 @@ French).
 2. **Direct connection** (“+ new”) for an SSH server, an RDP or VNC desktop, or a
    serial port that is not there yet; check “save” and an SSH host (in OpenSSH's
    own format) or a desktop stays. A serial port is not saved.
+   **Local** mode opens a shell of your computer in a tab: the system's own on
+   Linux and macOS; PowerShell, the command prompt, Git Bash and your WSL
+   distributions on Windows (Windows 10 1809 or Windows Server 2019 and
+   later). The palette (“Local terminal”) opens your usual
+   shell directly. The first time after each launch, Avash asks for your
+   consent in a system dialog. A local terminal is never logged.
 3. `Ctrl+Shift+K` for everything else: hosts, desktops, language, host health,
    recordings, journal, diagnostics, settings. The password, once: it goes to the keyring.
 

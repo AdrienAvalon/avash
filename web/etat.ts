@@ -68,6 +68,9 @@ export type Session = {
   dossier?: string;
   /** Port série du poste : ni SFTP, ni sonde d'OS, ni copie vers un hôte. */
   serie?: boolean;
+  /** Shell du poste : ni SFTP, ni barre de sécurité, ni copie vers un hôte,
+   *  mais un vrai terminal, redimensionné et relevé comme une session SSH. */
+  local?: boolean;
   /** Ce que la poignée de main SSH a établi, relevé quand la session devient
    *  vivante (voir `securite-session.ts`). Absent avant, et pour une console
    *  série. */
@@ -90,14 +93,21 @@ export type Session = {
   aLaFermeture?: () => void;
 };
 
+/** L'onglet n'a pas d'hôte distant derrière lui : un port série ou un shell
+ *  du poste. Ni système de fichiers distant, ni poignée de main à montrer, ni
+ *  dossier d'hôte à protéger. */
+export function sansHoteDistant(s: Pick<Session, "serie" | "local">): boolean {
+  return s.serie === true || s.local === true;
+}
+
 /**
  * Onglets pouvant recevoir une copie SFTP « vers un autre hôte » : toute
  * session vivante dotée d'un système de fichiers, sauf `s` elle-même. Un
- * port série (sans SFTP) ou un onglet mort (`closed`, resté dans le magasin)
+ * port série ou un terminal local (sans SFTP), ou un onglet mort (`closed`, resté dans le magasin)
  * ne ferait échouer la copie qu'après son lancement.
  */
 export function ciblesDeCopie(s: Session, sessions: Map<number, Session>): Session[] {
-  return [...sessions.values()].filter((x) => x !== s && !x.serie && !x.closed);
+  return [...sessions.values()].filter((x) => x !== s && !sansHoteDistant(x) && !x.closed);
 }
 
 /** Bureau RDP enregistré (`~/.config/avash/rdp.yaml`). */

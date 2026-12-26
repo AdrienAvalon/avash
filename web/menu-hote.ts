@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { type Host, libelleSur } from "./filters";
-import { $, deplacerOs, state } from "./etat";
+import { $, deplacerOs, sansHoteDistant, state } from "./etat";
 import { MODALES_AU_DESSUS } from "./dialogues";
 import { closeEditRdp, openEditRdp } from "./rdp";
 import { type Operation, annoncer, supprimerHotes } from "./gestion-hotes";
@@ -312,7 +312,7 @@ function deplacerReglages(ancien: string, nouveau: string): void {
   // Un onglet ouvert suit aussi : il garde l'exclusion du journal, le dossier, et
   // se reconnecte.
   for (const s of state.sessions.values()) {
-    if (s.alias !== ancien || s.serie) continue;
+    if (s.alias !== ancien || sansHoteDistant(s)) continue;
     s.alias = nouveau;
     const libelle = s.tab.querySelector(".label");
     if (libelle) libelle.textContent = libelleSur(nouveau);

@@ -13,7 +13,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ic, hydrateIcons } from "./icons";
 import { confirmerFermetureOnglet, ctrlCopierColler, journalGlobal, partageClipboard, setConfirmerFermetureOnglet, setPartageClipboard, setSonBureau, setSondeAuDemarrage, sonBureau, sondeAuDemarrage, tailleTexte, historiqueTerminal, lecteurEcran } from "./prefs";
 import { allTags, filterHosts, relanceMotDePasse, raisonDesCles, isHostKeyChanged, EchecOuverture, nettoyerMarqueurs, libelleSur, estTab, estRaccourciApplicatif, gesteCopierCollerCtrl, ouvrePaletteOuPanneau, nettoyerPourTerminal, etiquetteHote, libelleOnglet, cibleIdentifiants, hostInitials, hostHue, osBadge, type Host, type OsInfo, buildFolderTree, folderNodeCount, type FolderNode, classeSante, santePerimee, ilYA, santesARestaurer } from "./filters";
-import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, saveCollapsed, state } from "./etat";
+import { $, type RdpHostT, type Sante, type Session, collapsedFolders, osByHost, rememberOs, sansHoteDistant, saveCollapsed, state } from "./etat";
 import { brancherParametres, parametresOpen } from "./parametres";
 import { ouvrirSignalement } from "./signalement";
 import { ouvrirGenerationDoc } from "./journal-doc";
@@ -616,12 +616,14 @@ function setSessionState(id: number, st: SessionState) {
   if (dot) dot.className = `state ${st}`;
   s.tab.classList.toggle("dead", st === "closed");
   direEtat(s.tab, st, s.coupee === true);
-  if (st === "live" && state.hosts.some((h) => h.alias === s.alias)) {
+  if (st === "live" && !sansHoteDistant(s) && state.hosts.some((h) => h.alias === s.alias)) {
     noterUsage(`ssh:${s.alias}`);
     rendreEcranHotes();
   }
   if (st === "live" && !s.serie) {
-    void releverSecurite(s);
+    // Un shell du poste n'a pas de poignée de main à relever, mais il a une
+    // taille.
+    if (!s.local) void releverSecurite(s);
     envoyerTailleManquee(s);
   }
   majReperesJournal();
@@ -696,7 +698,10 @@ function terminalWebglPermis(): Promise<boolean> {
 }
 
 /** Crée l'onglet et le terminal. La connexion elle-même est faite par l'appelant. */
-async function newSessionShell(label: string, derriere = false) {
+/** `genre` : l'onglet n'a pas d'hôte derrière lui (console série ou shell du
+ *  poste). Il le sait dès sa création : ni le dossier d'un hôte de même
+ *  libellé, ni la mémoire des onglets ne le prennent pour sa session. */
+async function newSessionShell(label: string, derriere = false, genre?: "serie" | "local") {
   // xterm.js vit hors du paquet principal (voir xterm-charge.ts) : déjà là
   // après le premier terminal, ou déjà en route depuis l'accueil. La graisse
   // grasse de la police vient avec lui : le rendu WebGL met les
@@ -952,8 +957,9 @@ async function newSessionShell(label: string, derriere = false) {
       (data, secret) => invoke("pty_write", secret ? { id, data, secret: true } : { id, data }),
       (e) => term.write(`\r\n⚠️ ${nettoyerPourTerminal(tTexte("ecriture-impossible", { e: messageCoeur(e) }))}\r\n`),
     ) };
+  if (genre) s[genre] = true;
   s.capteur = brancherJournal(s, term);
-  s.dossier = state.hosts.find((h) => h.alias === label)?.folder;
+  if (!genre) s.dossier = state.hosts.find((h) => h.alias === label)?.folder;
   state.sessions.set(id, s);
   // Le nouvel onglet prend la place de l'actif (ou son volet, en vue
   // partagée) ; la vue cache le reste, bureaux RDP compris : leur conteneur
@@ -994,8 +1000,7 @@ function sansOnglet(id: number): boolean {
 /** Ouvre un port série du poste dans un onglet de terminal. */
 export async function openSerie(cible: { chemin: string; vitesse: number }) {
   await ensureFontLoaded();
-  const { id, term, session } = await newSessionShell(cible.chemin);
-  session.serie = true;
+  const { id, term, session } = await newSessionShell(cible.chemin, false, "serie");
   sftpSyncButton();
   warnIfDeaf(term);
   const connecter = async () => {
@@ -1026,6 +1031,56 @@ export async function openSerie(cible: { chemin: string; vitesse: number }) {
   await connecter();
 }
 
+/** Un shell du poste, tel que le cœur le propose (`local_shells`). */
+export type ShellLocal = { id: string; nom: string; defaut: boolean };
+
+/**
+ * Ouvre un shell du poste dans un onglet de terminal : celui que l'on a
+ * choisi dans la liste du cœur, ou sans choix celui que le poste propose
+ * d'abord. Le cœur ne reçoit que l'identifiant d'un shell de sa propre liste,
+ * jamais un chemin ni une commande.
+ */
+export async function openLocal(shell?: Pick<ShellLocal, "id" | "nom">) {
+  // Un shell du poste a vos droits : l'accord se donne dans une boîte native,
+  // que la page ne peut pas remplir, et vaut jusqu'à la fermeture d'Avash.
+  // Sans lui le cœur refuse l'ouverture ; aucun onglet n'est créé.
+  let accord: boolean;
+  try {
+    accord = await invoke<boolean>("local_accord", { anglais: langue() === "en" });
+  } catch (e) {
+    notifyErreur(messageCoeur(e));
+    return;
+  }
+  if (!accord) return;
+  await ensureFontLoaded();
+  // Un libellé qui porte une espace, comme celui que le cœur rendra : aucun
+  // alias d'hôte ne s'y confond, même le temps de l'ouverture.
+  const { id, term, session } = await newSessionShell(shell ? `${shell.nom} (local)` : t("palette-local"), false, "local");
+  sftpSyncButton();
+  warnIfDeaf(term);
+  const lancer = async () => {
+    session.closed = false;
+    setSessionState(id, "connecting");
+    try {
+      session.tailleCoeur = { cols: term.cols, rows: term.rows };
+      const label = await invoke<string>("local_open", { id, shell: shell?.id ?? null, ...session.tailleCoeur });
+      if (sansOnglet(id)) return;
+      session.alias = label;
+      session.tab.querySelector(".label")!.textContent = libelleSur(label);
+      setSessionState(id, "live");
+    } catch (e) {
+      term.write(`\r\n\x1b[31m${nettoyerPourTerminal(tTexte("local-echec", { e: messageCoeur(e) }))}\x1b[0m\r\n`);
+      session.closed = true;
+      setSessionState(id, "closed");
+      throw e;
+    }
+  };
+  // Entrée sur un onglet terminé relance le shell ; l'échec est déjà écrit
+  // dans le terminal.
+  session.reconnect = () => lancer().catch(() => {});
+  await lancer();
+}
+
 /**
  * L'hôte « doom » de la connexion directe : un onglet de terminal sans aucune
  * connexion. Le moteur tourne dans un worker de la page (voir doom-hote.ts),
@@ -1033,11 +1088,10 @@ export async function openSerie(cible: { chemin: string; vitesse: number }) {
  */
 export async function openDoom() {
   await ensureFontLoaded();
-  const { id, term, session } = await newSessionShell("doom");
+  const { id, term, session } = await newSessionShell("doom", false, "serie");
   // Mêmes exclusions qu'un port série : pas de SFTP, pas de sonde, pas de
   // relevé de commandes. Et le clavier ne part pas au cœur, qui ne connaît
   // pas cet onglet.
-  session.serie = true;
   session.ecrire = () => {};
   sftpSyncButton();
   let arreter: (() => void) | null = null;
@@ -1218,7 +1272,7 @@ function markClosed(s: Session, raison: string, suite: readonly string[] = [], e
   // onglet qu'on n'a pas sous les yeux ne le montre pas ; et la suite bout en
   // bout le lit là, faute de texte dans un terminal rendu par WebGL.
   s.tab.title = why;
-  s.term.write(texteFinSession(raison, suite, echec));
+  s.term.write(texteFinSession(raison, suite, echec, new Date(), s.local === true));
   // Dit aussi hors du terminal, que le lecteur d'écran ne lit pas forcément.
   annoncer(`${s.tab.querySelector(".label")?.textContent ?? ""} — ${[why, ...suite.map(nettoyerPourTerminal)].join(" ")}`);
 }
@@ -1729,6 +1783,13 @@ function commandesPalette(): EntreePalette[] {
             : []),
         ]
       : []),
+    {
+      nom: t("palette-local"),
+      detail: t("palette-local-detail"),
+      icone: "zap",
+      // L'échec s'écrit dans l'onglet lui-même.
+      ouvrir: () => void openLocal().catch(() => {}),
+    },
     {
       nom: t("palette-sante"),
       detail: t("palette-sante-detail"),

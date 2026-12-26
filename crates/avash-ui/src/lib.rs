@@ -123,6 +123,7 @@ fn gerer_les_etats<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Buil
         .manage(commands::ChoixLocaux::default())
         .manage(cle_hote::QuestionsCleHote::default())
         .manage(pret_agent::AccordsAgent::default())
+        .manage(commands::AccordLocal::default())
         .manage(commands::Accuses::default())
         .manage(commands::TrousseauSignale::default())
         .manage(commands::RenduTerminal::default())
@@ -415,6 +416,9 @@ fn commandes() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync 
         commands::onglets_memorises,
         commands::serie_ports,
         commands::serie_open,
+        commands::local_shells,
+        commands::local_accord,
+        commands::local_open,
         commands::host_get,
         commands::host_update,
         commands::hotes_supprimer,

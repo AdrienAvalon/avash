@@ -92,6 +92,12 @@ export const CONTEXTES: Record<string, string> = {
   "Port {} : second descripteur impossible": "Port {}: could not open a second descriptor",
   "fil d'écriture série": "serial write thread",
   "fil de lecture série": "serial read thread",
+  // crates/avash/src/terminal_local.rs
+  "Le shell {} n'a pas démarré": "The shell {} did not start",
+  "fil d'attente du terminal local": "local terminal wait thread",
+  "fil d'écriture du terminal local": "local terminal write thread",
+  "fil de lecture du terminal local": "local terminal read thread",
+  "fil de taille du terminal local": "local terminal resize thread",
   // crates/avash/src/sftp.rs
   "Création local {}": "Creating local {}",
   "Renommage vers {} (le fichier complet est dans {})": "Renaming to {} (the complete file is in {})",
@@ -399,6 +405,11 @@ export const MESSAGES: Record<string, string> = {
   "Énumération des ports série impossible : {}": "Could not list the serial ports: {}",
   "« {} » n'est pas un port série.": "“{}” is not a serial port.",
   "La vitesse doit être un nombre de bauds non nul.": "The speed must be a non-zero baud rate.",
+  // crates/avash/src/terminal_local.rs
+  "Ce shell n'est pas proposé sur ce poste.": "This shell is not offered on this computer.",
+  "Le terminal local demande Windows 10 1809 ou Windows Server 2019 au moins.": "The local terminal needs Windows 10 1809 or Windows Server 2019 at least.",
+  "Terminal local refusé : l'ouverture d'un shell de cet ordinateur n'a pas été acceptée.": "Local terminal refused: opening a shell of this computer was not accepted.",
+  "Aucun shell de ce poste n'est accessible à cette installation.": "No shell on this computer is reachable from this installation.",
   // crates/avash/src/sftp.rs
   "Un autre transfert écrit déjà « {} » : envoi refusé pour ne pas les mêler.": "Another transfer is already writing “{}”: upload refused so as not to mix them.",
   "Le serveur refuse le fichier provisoire {}": "The server refuses the temporary file {}",
@@ -557,6 +568,9 @@ export const MESSAGES: Record<string, string> = {
   // crates/avash-ui/src/commands/serie.rs
   "Pas de SFTP sur un port série.": "No SFTP over a serial port.",
   "Pas de commande à distance sur un port série.": "No remote command over a serial port.",
+  // crates/avash-ui/src/commands/terminal_local.rs
+  "Pas de SFTP dans un terminal local.": "No SFTP in a local terminal.",
+  "Pas de commande à distance dans un terminal local.": "No remote command in a local terminal.",
   // crates/avash-ui/src/commands/sessions.rs
   "L'adresse du serveur est vide.": "The server address is empty.",
   "Le nom d'utilisateur est vide.": "The username is empty.",

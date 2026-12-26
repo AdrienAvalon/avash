@@ -7,6 +7,15 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+
+- Terminal local : un shell de votre ordinateur dans un onglet, depuis
+  « + nouvelle » (mode Local) ou la palette. Sous Linux et macOS, les shells du
+  système ; sous Windows, PowerShell, l'invite de commandes, Git Bash et chaque
+  distribution WSL installée (Windows 10 1809 ou Windows Server 2019 au
+  moins). Avash demande votre accord une fois par lancement, dans une boîte du
+  système. Il n'entre dans aucun journal.
+
 ## [0.26.0] - 2026-12-25
 
 ### Ajouté

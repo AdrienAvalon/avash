@@ -28,6 +28,13 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
 2. **Connexion directe** (« + nouvelle ») pour un serveur SSH, un bureau RDP ou VNC, ou un
    port série qui n'y est pas encore ; cochez « enregistrer » et un hôte SSH
    (au format d'OpenSSH) ou un bureau y reste. Un port série ne s'enregistre pas.
+   Le mode **Local** ouvre un shell de votre ordinateur dans un onglet : ceux du
+   système sous Linux et macOS ; PowerShell, l'invite de commandes, Git Bash et
+   vos distributions WSL sous Windows (à partir de Windows 10 1809 ou de
+   Windows Server 2019). La palette (« Terminal local ») ouvre
+   directement votre shell habituel. La première fois après chaque lancement,
+   Avash demande votre accord dans une boîte du système. Un terminal local
+   n'entre dans aucun journal.
 3. `Ctrl+Maj+K` pour tout le reste : hôtes, bureaux, langue, santé des hôtes,
    enregistrements, journal, diagnostic, réglages. Le mot de passe, une seule fois : il va au trousseau.
 

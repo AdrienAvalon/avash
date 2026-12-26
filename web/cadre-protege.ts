@@ -14,7 +14,7 @@ export function majCadres(): void {
   };
   let active = false;
   for (const [id, s] of state.sessions) {
-    const protege = !s.serie && sessionProtegee(s);
+    const protege = sessionProtegee(s);
     poser(s.term.element?.parentElement, protege);
     if (id === state.active) active = protege;
   }

@@ -65,6 +65,10 @@ keyring = "4"
 # Port série : sans libudev, l'énumération lit /dev (ttyS*, ttyUSB*, ttyACM*),
 # et la construction n'a pas besoin de libudev-dev.
 serialport = { version = "4", default-features = false }
+# Le pseudo-terminal du terminal local : une crate à part, petite et sans
+# dépendance lourde, pour que le code qui lance un programme du poste se
+# relise et se vérifie seul.
+avash-pty = { path = "../avash-pty" }
 
 # join_all : le téléchargement SFTP lit en bandes parallèles, dont le nombre
 # dépend de la taille du fichier ; tokio::join! ne prend qu'un nombre fixe de

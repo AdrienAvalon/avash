@@ -130,8 +130,9 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const appels = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd);
 /** Ce que le cœur rendrait sans rien à dire : aucun mot de passe requis,
  *  des listes vides pour tout ce qui énumère. */
+// `local_accord` : l'accord au terminal local, comme donné dans la boîte native.
 const reponsesParDefaut = (cmd: string): unknown =>
-  ["list_hosts", "rdp_hosts", "folders_list", "onglets_memorises"].includes(cmd) ? [] : undefined;
+  ["list_hosts", "rdp_hosts", "folders_list", "onglets_memorises"].includes(cmd) ? [] : cmd === "local_accord" ? true : undefined;
 
 type Main = typeof import("./main");
 let main: Main;
@@ -711,6 +712,171 @@ describe("connexion", () => {
     const message = "Le trousseau du système ne répond pas (org.freedesktop.secrets introuvable). Les mots de passe mémorisés ne peuvent pas être relus : saisissez-les.";
     ecouteurs.get("trousseau-indisponible")!({ payload: { message } });
     expect(document.getElementById("toasts")!.textContent).toContain(message);
+  });
+});
+
+// Un shell du poste dans un onglet : le cœur ne reçoit que l'identifiant d'un
+// shell de sa propre liste, et l'onglet se comporte en terminal, sans rien de
+// ce qui suppose un hôte distant.
+describe("terminal local", () => {
+  const ZSH = { id: "/usr/bin/zsh", nom: "zsh", defaut: true };
+  const texte = (term: { ecrits: { data: string }[] }) => term.ecrits.map((e) => e.data).join("");
+  const touche = (key: string) => new KeyboardEvent("keydown", { key, cancelable: true, bubbles: true });
+  /** Un refus du cœur, tel que Tauri le rend : le `Err(String)` de la
+   *  commande, pas un `Error`. */
+  // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+  const refus = (message: string) => Promise.reject(message);
+  const repondre = (reponses: Record<string, () => unknown>) =>
+    invoke.mockImplementation((cmd: string) => (cmd in reponses ? Promise.resolve().then(reponses[cmd]) : Promise.resolve(reponsesParDefaut(cmd))));
+
+  it("un_terminal_local_s_ouvre_par_l_identifiant_du_shell_a_la_taille_de_l_onglet", async () => {
+    repondre({ local_open: () => "zsh (local)" });
+    await main.openLocal(ZSH);
+    const { s, term } = derniere();
+    expect(appels("local_open").map((c) => c[1])).toEqual([{ id: s.id, shell: "/usr/bin/zsh", ...s.tailleCoeur }]);
+    expect(s.tailleCoeur).toEqual({ cols: expect.any(Number) as number, rows: expect.any(Number) as number });
+    expect(s.local).toBe(true);
+    expect(s.serie).toBeUndefined();
+    expect(s.alias).toBe("zsh (local)");
+    expect(s.etat).toBe("live");
+    expect(s.tab.querySelector(".label")!.textContent).toBe("zsh (local)");
+    // Ni annonce de connexion, ni poignée de main à relever, ni SFTP.
+    expect(texte(term)).toBe("");
+    expect(appels("session_securite")).toHaveLength(0);
+    expect((document.getElementById("sftp-toggle") as HTMLButtonElement).disabled).toBe(true);
+    expect(etat.sansHoteDistant(s)).toBe(true);
+  });
+
+  it("sans_accord_dans_la_boite_native_aucun_onglet_ne_s_ouvre", async () => {
+    const avant = etat.state.sessions.size;
+    repondre({ local_accord: () => false, local_open: () => "zsh (local)" });
+    await expect(main.openLocal(ZSH)).resolves.toBeUndefined();
+    expect(appels("local_accord").map((c) => c[1])).toEqual([{ anglais: false }]);
+    expect(appels("local_open")).toHaveLength(0);
+    expect(etat.state.sessions.size).toBe(avant);
+    // Une boîte déjà ouverte ou un refus trop récent : dit, sans onglet non plus.
+    invoke.mockImplementation((cmd: string) => cmd === "local_accord" ? refus("Refusé à l'instant : attendez quelques secondes.") : Promise.resolve(reponsesParDefaut(cmd)));
+    await expect(main.openLocal(ZSH)).resolves.toBeUndefined();
+    expect(appels("local_open")).toHaveLength(0);
+    expect(etat.state.sessions.size).toBe(avant);
+    expect(document.body.textContent).toContain("Refusé à l'instant");
+  });
+
+  it("l_accord_se_demande_avant_l_onglet_et_avant_toute_ouverture", async () => {
+    repondre({ local_open: () => "zsh (local)" });
+    await main.openLocal(ZSH);
+    const ordre = invoke.mock.calls.map((c) => c[0] as string).filter((c) => c === "local_accord" || c === "local_open");
+    expect(ordre).toEqual(["local_accord", "local_open"]);
+  });
+
+  it("un_terminal_local_n_est_jamais_pris_pour_un_hote_du_meme_nom", async () => {
+    // Un hôte nommé comme le shell : l'onglet local ne le fait pas passer
+    // pour connecté, ni pendant l'ouverture ni après.
+    etat.state.hosts = [hote("zsh")];
+    let ouvrir: (label: string) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "local_open" ? new Promise((r) => (ouvrir = r)) : Promise.resolve(reponsesParDefaut(cmd)));
+    const ouverture = main.openLocal(ZSH);
+    await vi.waitFor(() => expect(appels("local_open")).toHaveLength(1));
+    expect(derniere().s.alias).toBe("zsh (local)");
+    ouvrir("zsh (local)");
+    await ouverture;
+    expect(derniere().s.alias).not.toBe("zsh");
+    etat.state.hosts = [];
+  });
+
+  it("un_hote_ecrit_a_la_main_sous_le_libelle_d_un_shell_ne_recoit_rien_de_l_onglet_local", async () => {
+    // `Host "zsh (local)"` se lit dans un fichier de configuration : l'onglet
+    // local n'en devient pas la session, ni pour l'usage ni pour la mémoire
+    // des onglets à rouvrir.
+    const { usages } = await import("./usages");
+    etat.state.hosts = [hote("zsh (local)")];
+    repondre({ local_open: () => "zsh (local)" });
+    await main.openLocal(ZSH);
+    expect(derniere().s.alias).toBe("zsh (local)");
+    expect(usages.has("ssh:zsh (local)")).toBe(false);
+    await vi.waitFor(() => expect(appels("onglets_memoriser").length).toBeGreaterThan(0));
+    const memorises = appels("onglets_memoriser").flatMap((c) => (c[1] as { onglets: { alias?: string }[] }).onglets);
+    expect(memorises.filter((o) => o.alias === "zsh (local)")).toEqual([]);
+    etat.state.hosts = [];
+  });
+
+  it("la_taille_prise_pendant_l_ouverture_part_au_shell_une_fois_ouvert", async () => {
+    let ouvrir: () => void = () => {};
+    let ouvert = false;
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "local_open") return new Promise<string>((r) => (ouvrir = () => { ouvert = true; r("zsh (local)"); }));
+      if (cmd === "pty_resize" && !ouvert) return Promise.reject(new Error("Session 1 inconnue"));
+      return Promise.resolve(reponsesParDefaut(cmd));
+    });
+    const ouverture = main.openLocal(ZSH);
+    await vi.waitFor(() => expect(appels("local_open")).toHaveLength(1));
+    const { s, term } = derniere();
+    // La fenêtre change de taille avant que le shell n'existe.
+    term.cols = 132;
+    term.rows = 43;
+    const avant = appels("pty_resize").length;
+    ouvrir();
+    await ouverture;
+    await vi.waitFor(() => expect(appels("pty_resize").slice(avant).map((c) => c[1])).toContainEqual({ id: s.id, cols: 132, rows: 43 }));
+    await vi.waitFor(() => expect(s.tailleCoeur).toEqual({ cols: 132, rows: 43 }));
+  });
+
+  it("l_echec_d_un_terminal_local_s_ecrit_dans_l_onglet_et_entree_relance", async () => {
+    invoke.mockImplementation((cmd: string) => cmd === "local_open" ? refus("Le shell zsh n'a pas démarré: introuvable") : Promise.resolve(reponsesParDefaut(cmd)));
+    await expect(main.openLocal(ZSH)).rejects.toBe("Le shell zsh n'a pas démarré: introuvable");
+    const { s, term } = derniere();
+    expect(texte(term)).toContain("Ouverture impossible : Le shell zsh n'a pas démarré: introuvable");
+    expect(s.closed).toBe(true);
+    expect(s.etat).toBe("closed");
+    await expect(s.reconnect!()).resolves.toBeUndefined();
+    expect(appels("local_open")).toHaveLength(2);
+  });
+
+  it("quitter_le_shell_est_une_fin_normale_et_entree_le_relance", async () => {
+    repondre({ local_open: () => "zsh (local)" });
+    await main.openLocal(ZSH);
+    const { s } = derniere();
+    ecouteurs.get("pty-closed")!({ payload: { id: s.id } });
+    expect(s.etat).toBe("closed");
+    expect(s.coupee).toBeFalsy();
+    expect(s.tab.querySelector(".mot")!.textContent).toBe("terminée");
+    expect(s.tab.title).toBe("Session terminée");
+    await s.reconnect!();
+    expect(appels("local_open")).toHaveLength(2);
+    expect(s.etat).toBe("live");
+  });
+
+  it("la_palette_ouvre_le_shell_par_defaut_sans_demander_la_liste", async () => {
+    // La liste interroge WSL sous Windows, qui peut tarder : la palette
+    // n'attend pas après elle.
+    repondre({ local_open: () => "zsh (local)" });
+    document.getElementById("palette-btn")!.click();
+    const champ = document.getElementById("palette-input") as HTMLInputElement;
+    champ.value = "Terminal local";
+    champ.dispatchEvent(new Event("input"));
+    expect([...document.querySelectorAll("#palette-results .name")].map((n) => n.textContent)).toContain("Terminal local");
+    champ.dispatchEvent(touche("Enter"));
+    await vi.waitFor(() => expect(appels("local_open")).toHaveLength(1));
+    const { s, term } = derniere();
+    // La taille est celle de l'onglet à l'instant de l'appel ; il peut s'ajuster ensuite.
+    expect(appels("local_open")[0][1]).toEqual({ id: s.id, shell: null, cols: expect.any(Number) as number, rows: expect.any(Number) as number });
+    expect(term.cols).toBeGreaterThan(0);
+    expect(appels("local_shells")).toHaveLength(0);
+    await vi.waitFor(() => expect(s.alias).toBe("zsh (local)"));
+    expect(s.local).toBe(true);
+  });
+
+  it("sans_shell_choisi_l_onglet_porte_un_nom_qu_aucun_hote_ne_porte_et_l_echec_s_y_ecrit", async () => {
+    let refuser: (raison: string) => void = () => {};
+    invoke.mockImplementation((cmd: string) => cmd === "local_open" ? new Promise((_, r) => (refuser = r)) : Promise.resolve(reponsesParDefaut(cmd)));
+    const ouverture = main.openLocal();
+    await vi.waitFor(() => expect(appels("local_open")).toHaveLength(1));
+    const { s, term } = derniere();
+    expect(s.alias).toBe("Terminal local");
+    refuser("Aucun shell de ce poste n'est accessible à cette installation.");
+    await expect(ouverture).rejects.toBe("Aucun shell de ce poste n'est accessible à cette installation.");
+    expect(texte(term)).toContain("Ouverture impossible : Aucun shell de ce poste n'est accessible à cette installation.");
+    expect(s.etat).toBe("closed");
   });
 });
 

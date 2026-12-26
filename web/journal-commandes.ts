@@ -5,7 +5,7 @@
 import { PAGE } from "./page";
 import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
-import { $, state, type Session } from "./etat";
+import { $, sansHoteDistant, state, type Session } from "./etat";
 import { langue, t, tTexte } from "./i18n";
 import { messageCoeur } from "./messages-coeur";
 import { CapteurCommandes } from "./journal-capteur";
@@ -22,9 +22,10 @@ type Entree = { t: number; s: number; session: string; cible: string; commande: 
 /** Au-delà, la fenêtre n'affiche plus : elle invite à filtrer. */
 const AFFICHAGE_MAX = 500;
 
-/** Le journal vaut-il pour cet onglet ? Jamais pour une console série. */
+/** Le journal vaut-il pour cet onglet ? Jamais pour une console série ni
+ *  pour un terminal local : il note ce qu'on fait sur un hôte. */
 export function journalActifPourOnglet(s: Session): boolean {
-  return !s.serie && !s.closed && s.etat === "live" && journalActifPour(s.alias);
+  return !sansHoteDistant(s) && !s.closed && s.etat === "live" && journalActifPour(s.alias);
 }
 
 // Une écriture refusée (disque plein, dossier en lecture seule) se dit une
@@ -39,9 +40,10 @@ function signalerEchec(e: unknown) {
 /** Le capteur relève-t-il les commandes de cet onglet pour le journal de
  *  session ? Toujours, pour un onglet SSH vivant (la session est
  *  enregistrée quoi qu'on pense du journal des commandes) ; jamais pour une
- *  console série, que le capteur ne sait pas lire. */
+ *  console série, que le capteur ne sait pas lire, ni pour un terminal
+ *  local, qui n'a pas de journal de session. */
 export function capteurActifPourOnglet(s: Session): boolean {
-  return !s.serie && !s.closed && s.etat === "live";
+  return !sansHoteDistant(s) && !s.closed && s.etat === "live";
 }
 
 /** Pose le capteur de commandes sur le terminal d'un onglet. */
