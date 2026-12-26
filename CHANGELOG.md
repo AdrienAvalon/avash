@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.27.0] - 2026-12-26
+
 ### Ajouté
 
 - Terminal local : un shell de votre ordinateur dans un onglet, depuis
@@ -19,7 +21,7 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   dans la liste du terminal local. Compatible bash, avec les commandes
   courantes (`ls`, `cat`, `grep`, `sed`, `find`, `sort` et les autres), sans
   rien installer. Ce n'est pas un Linux : il lance les programmes de Windows
-  et lit ses chemins (`C:/Users/…`) ; `find` écrit les siens avec `/`, pour
+  et lit ses chemins (`C:/Users/…`) ; `find` affiche les siens avec `/`, pour
   que `find … | xargs …` fonctionne. Il ne lit aucun fichier de démarrage,
   ne garde pas d'historique sur le disque et ne prend pas pour une commande
   un programme du dossier courant.
@@ -991,7 +993,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.26.0...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.27.0
 [0.26.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.26.0
 [0.25.3]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.3
 [0.25.2]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.2
