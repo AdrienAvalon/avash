@@ -2128,7 +2128,9 @@ Avash ne l'isole pas et ne lui donne aucun droit de plus.
   les arrête de force s'ils tournent encore deux secondes après ; sous
   Windows, la pseudo-console est fermée, ce qui arrête les programmes qui y
   sont attachés, et le shell est arrêté. Un collage en cours ou un programme
-  qui ne lit plus n'empêche pas la fermeture. Comme dans tout terminal, un
+  qui ne lit plus n'empêche pas la fermeture. Le shell démarre avec le
+  comportement par défaut de chaque signal, même si Avash a été lancé en
+  ignorant le raccrochage (`nohup`). Comme dans tout terminal, un
   programme que l'on a détaché exprès (`nohup`, `setsid`, `disown` ; sous
   Windows, un programme à fenêtre ou lancé dans sa propre console) survit à
   l'onglet.

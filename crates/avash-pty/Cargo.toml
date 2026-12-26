@@ -19,6 +19,9 @@ workspace = true
 [target.'cfg(unix)'.dependencies]
 # Même version que celle que le reste de l'arbre tire déjà.
 rustix = { version = "1.1", features = ["event", "fs", "pipe", "process", "pty", "stdio", "termios"] }
+# Pour un seul appel que rustix n'offre pas : remettre les signaux à leur
+# comportement par défaut dans le programme lancé. Déjà dans l'arbre.
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Même version que le cœur. La pseudo-console (ConPTY), ses tubes et la

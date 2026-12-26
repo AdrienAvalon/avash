@@ -35,6 +35,10 @@ const PAS_AU_REPOS: Duration = Duration::from_millis(250);
 /// et il en faudrait autant d'ouverts pour en trouver un là.
 const DESCRIPTEURS_MARQUES: u64 = 65_536;
 
+/// Le dernier des signaux ordinaires, sous Linux comme sous macOS : au-delà
+/// viennent les signaux temps réel, qu'aucun lanceur ne fait ignorer.
+const DERNIER_SIGNAL: i32 = 31;
+
 /// Sursis laissé au programme entre le raccrochage (`SIGHUP`) et l'arrêt
 /// forcé (`SIGKILL`).
 const SURSIS: Duration = Duration::from_secs(2);
@@ -116,8 +120,16 @@ pub(crate) fn lancer(commande: &Commande, taille: Taille) -> io::Result<Session>
     // de contrôle, puis marquer « fermé au lancement » tout autre descripteur
     // hérité de l'appelant. Une bibliothèque de l'application peut en avoir
     // ouvert sans cette marque : le programme ne doit en recevoir aucun.
+    // Avant cela, chaque signal retrouve son comportement par défaut, comme
+    // dans tout terminal : un signal que l'application ignore (lancée par
+    // `nohup`, elle ignore le raccrochage) le resterait dans le shell et dans
+    // tout ce qu'il lance, qui survivrait alors à la fermeture de l'onglet.
     unsafe {
         cmd.pre_exec(move || {
+            for signal in 1..=DERNIER_SIGNAL {
+                // `SIGKILL` et `SIGSTOP` refusent, sans autre effet.
+                libc::signal(signal, libc::SIG_DFL);
+            }
             rustix::process::setsid()?;
             rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?;
             for numero in 3..marques {
@@ -760,6 +772,24 @@ mod tests {
             Taille::bornee(80, 24)
         )
         .is_err());
+    }
+
+    #[test]
+    fn un_signal_que_l_appelant_ignore_ne_l_est_pas_dans_le_programme() {
+        // Comme une application lancée par `nohup` : elle ignore le
+        // raccrochage, et tout ce qu'elle lance en hérite.
+        // SAFETY : comportement d'un signal du processus d'essai, remis plus
+        // bas ; aucun essai ne compte recevoir `SIGHUP` lui-même.
+        let avant = unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+        let session = lancer(&sh("kill -HUP $$; echo survit"), Taille::bornee(80, 24));
+        // SAFETY : la valeur rendue par l'appel précédent.
+        unsafe { libc::signal(libc::SIGHUP, avant) };
+        let mut s = session.unwrap();
+        let (texte, _) = lire_apres_la_fin(&mut s);
+        assert!(
+            !texte.contains("survit"),
+            "le programme ignore le raccrochage : {texte:?}"
+        );
     }
 
     #[test]
