@@ -195,10 +195,12 @@ jobs:
       # Le fichier d'avis est livré dans chaque paquet. Le script lit les
       # textes de licence hors ligne, pour les trois cibles publiées : le
       # registre doit contenir aussi les paquets propres à Windows et macOS.
+      # Un arbre par projet Cargo livré : espace de travail, processus RDP, shell.
       - name: "Licences : avis des dépendances à jour"
         run: |
           cargo fetch --locked
           cargo fetch --locked --manifest-path rdp-sidecar/Cargo.toml
+          cargo fetch --locked --manifest-path shell/Cargo.toml
           scripts/tests/avis-licences-a-jour.sh
 
       - name: "Rust : build release"
@@ -265,6 +267,7 @@ jobs:
           (cd web && npm ci --ignore-scripts)
           cargo fetch --locked
           cargo fetch --locked --manifest-path rdp-sidecar/Cargo.toml
+          cargo fetch --locked --manifest-path shell/Cargo.toml
       - name: Gardes
         run: scripts/gardes.sh --strict
 
