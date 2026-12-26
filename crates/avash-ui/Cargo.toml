@@ -48,7 +48,7 @@ tauri-plugin-clipboard-manager = "2"
 # Épinglé sur la 1.5.0 : avec la 1.5.1, Maj+Tab n'atteint pas l'interrupteur
 # de protocole de la connexion directe (E2E_EMBARQUE=1). Outil de test,
 # jamais livré.
-tauri-plugin-wdio-webdriver = { version = "=1.5.0", optional = true }
+tauri-plugin-wdio-webdriver = { version = "=1.5.1", optional = true }
 
 # Pageant (agent SSH de PuTTY) : le diagnostic le sonde pour ne pas annoncer
 # « aucun agent » sur un poste où seul Pageant tourne (il n'expose pas le tube
