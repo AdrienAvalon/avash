@@ -753,9 +753,11 @@ fn shells_windows(
                 format!("WSL {distribution}"),
                 wsl.clone(),
             )
-            // `--cd ~` : le dossier personnel de la distribution, pas le
-            // dossier Windows d'où l'on vient.
-            .avec(&["--distribution", distribution, "--cd", "~"]),
+            // `~` : le dossier personnel de la distribution, pas le dossier
+            // Windows d'où l'on vient. En tête, et non `--cd ~` : le
+            // `wsl.exe` livré avec Windows (Windows 10, Windows Server 2022)
+            // ne connaît pas `--cd` et ne lit `~` qu'en premier argument.
+            .avec(&["~", "--distribution", distribution]),
         );
     }
     if let Some(premier) = lancements.first_mut() {
@@ -943,7 +945,7 @@ mod tests {
         assert_eq!(l[2].programme, systeme.join("wsl.exe"));
         assert_eq!(
             l[2].arguments,
-            ["--distribution", "Ubuntu", "--cd", "~"].map(OsString::from)
+            ["~", "--distribution", "Ubuntu"].map(OsString::from)
         );
     }
 
