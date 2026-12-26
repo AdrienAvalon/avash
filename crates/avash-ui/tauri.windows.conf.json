@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/avash-rdp",
+      "binaries/avash-shell"
+    ]
+  }
+}

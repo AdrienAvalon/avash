@@ -40,6 +40,10 @@ import durcissement  # noqa: E402
 # Les binaires d'Avash, sous les noms qu'ils portent dans les paquets.
 INTERFACE = {"avash-ui", "avash-ui.exe", "avash.exe"}
 BUREAU_DISTANT = {"avash-rdp", "avash-rdp.exe"}
+SHELL = {"avash-shell", "avash-shell.exe"}
+# Les paquets qui livrent le shell incorporé : ceux de Windows (installeur et
+# version portable). Ailleurs, sa présence est une erreur d'empaquetage.
+AVEC_SHELL = (".exe", ".zip")
 
 
 def lancer(*commande, **kw):
@@ -81,8 +85,9 @@ def extraire(paquet, dossier):
         lancer(sept_zip(), "x", "-y", f"-o{dossier}", paquet)
     elif nom.endswith(".dmg"):
         # Les binaires seuls : l'image porte un lien vers /Applications, que
-        # 7z refuse d'extraire en sortant en erreur.
-        lancer(sept_zip(), "x", "-y", f"-o{dossier}", paquet, *(f"-ir!{b}" for b in sorted(INTERFACE | BUREAU_DISTANT)))
+        # 7z refuse d'extraire en sortant en erreur. Le shell est du nombre :
+        # s'il s'y trouvait, il faut le voir pour le refuser.
+        lancer(sept_zip(), "x", "-y", f"-o{dossier}", paquet, *(f"-ir!{b}" for b in sorted(INTERFACE | BUREAU_DISTANT | SHELL)))
     elif nom.endswith(".zip"):
         with zipfile.ZipFile(paquet) as z:
             z.extractall(dossier)
@@ -148,7 +153,7 @@ def main(argv):
             trouves = set()
             for racine, _, fichiers in os.walk(dossier):
                 for f in sorted(fichiers):
-                    if f not in INTERFACE | BUREAU_DISTANT:
+                    if f not in INTERFACE | BUREAU_DISTANT | SHELL:
                         continue
                     chemin = os.path.join(racine, f)
                     if os.path.islink(chemin):
@@ -159,16 +164,22 @@ def main(argv):
                         print(f"::error::{nom} : {f} illisible ({e})")
                         echec = True
                         continue
-                    trouves.add("interface" if f in INTERFACE else "bureau distant")
+                    trouves.add("interface" if f in INTERFACE else "bureau distant" if f in BUREAU_DISTANT else "shell")
                     binaires.append(r)
                     print(f"  {f} ({r['format']}) : " + ("conforme" if not defauts else " ; ".join(defauts)))
                     for d in defauts:
                         print(f"::error::{nom} : {f} : {d}")
                         echec = True
-            for attendu in ("interface", "bureau distant"):
+            attendus = ["interface", "bureau distant"]
+            if nom.lower().endswith(AVEC_SHELL):
+                attendus.append("shell")
+            for attendu in attendus:
                 if attendu not in trouves:
                     print(f"::error::{nom} : binaire introuvable dans le paquet ({attendu})")
                     echec = True
+            for inattendu in sorted(trouves - set(attendus)):
+                print(f"::error::{nom} : binaire inattendu dans le paquet ({inattendu})")
+                echec = True
         rapport.append({"fichier": nom, "sha256": sha256(paquet), "binaires": binaires})
     with open(sortie, "w", encoding="utf-8") as f:
         json.dump(rapport, f, ensure_ascii=False, indent=2)

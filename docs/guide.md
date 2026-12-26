@@ -31,7 +31,11 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
    Le mode **Local** ouvre un shell de votre ordinateur dans un onglet : ceux du
    système sous Linux et macOS ; PowerShell, l'invite de commandes, Git Bash et
    vos distributions WSL sous Windows (à partir de Windows 10 1809 ou de
-   Windows Server 2019). La palette (« Terminal local ») ouvre
+   Windows Server 2019). Sous Windows, la liste propose aussi le **Shell
+   Avash**, livré avec l'application : un shell compatible bash et les
+   commandes Unix courantes (`ls`, `grep`, `sed`, `find`…), sans rien
+   installer. Il lance les programmes de Windows et lit ses chemins
+   (`C:/Users/…`) : ce n'est pas un Linux. La palette (« Terminal local ») ouvre
    directement votre shell habituel. La première fois après chaque lancement,
    Avash demande votre accord dans une boîte du système. Un terminal local
    n'entre dans aucun journal.

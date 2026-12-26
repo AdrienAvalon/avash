@@ -2107,8 +2107,9 @@ Avash ne l'isole pas et ne lui donne aucun droit de plus.
   d'environnement. La page ne rend que l'identifiant d'un de ces shells, que le
   cœur recherche dans cette même liste : aucun chemin, aucun argument ne vient
   d'elle, et un identifiant hors liste est refusé.
-- **Chemin absolu, sans recherche.** Le shell est lancé par son chemin absolu,
-  jamais cherché dans `PATH` ni dans le dossier de l'application. Sous
+- **Chemin absolu, sans recherche.** Le shell est lancé par son chemin absolu :
+  rien ne le cherche dans `PATH`, dans le dossier courant ni, par son seul
+  nom, dans le dossier de l'application. Sous
   Windows, la ligne de commande est composée argument par argument, selon les
   règles de lecture de Windows.
 - **Environnement.** Le shell reçoit celui de l'utilisateur, sans les variables
@@ -2136,6 +2137,43 @@ Avash ne l'isole pas et ne lui donne aucun droit de plus.
   l'onglet. De même une tâche de fond (`&`) d'un shell qui ne lui relaie pas
   le raccrochage : `dash`, `ash`, ou le shell d'une distribution WSL, dont
   Avash ne tient que le lanceur.
+- **Shell livré avec Avash (Windows).** Les paquets Windows posent
+  `avash-shell.exe` à côté de l'application : le shell `brush`, compatible
+  bash, et les commandes d'uutils dans un seul binaire. Le cœur ne le propose
+  que s'il est à cet endroit, par le chemin de l'application elle-même ; ni
+  variable d'environnement ni dossier courant ne le désignent. Il tourne avec
+  les droits de l'utilisateur, comme les autres shells, lance les programmes
+  du poste et n'est pas isolé. Avash le lance sans fichier de démarrage
+  (`--norc`, `--noprofile`, `--no-config` : ni `~/.bashrc`, qui est sous
+  Windows celui de Git Bash, ni profil, ni configuration) et avec un
+  `HISTFILE` vide : il ne lit aucun fichier de démarrage ni de configuration
+  et n'écrit pas d'historique, qui reste en mémoire le temps de l'onglet. Le
+  binaire se garde lui-même de trois écarts, quelle que soit la façon de le
+  lancer. Ses commandes prennent leurs messages dans le binaire : celles
+  d'uutils les chercheraient d'abord sur le disque, jusque dans un dossier
+  voisin de celui de l'application (`..\share\locales`), et une commande
+  qui en trouverait refuse de démarrer. Un plantage du shell s'affiche sans
+  écrire de rapport dans le dossier temporaire. Les entrées vides ou
+  relatives de `PATH`, qui désignent le dossier courant, sont retirées au
+  démarrage : un programme posé dans un dossier que l'on visite ne passe pas
+  pour une commande. `xargs`, `find -exec` et `env` lancent les commandes du
+  binaire avant un programme du poste du même nom, comme le shell. Un
+  programme lancé depuis ce shell hérite de son invite, du `HISTFILE` vide
+  et de `RUST_BACKTRACE=0`. Ses
+  dépendances ont leur propre verrou, à versions exactes, passé par
+  `cargo audit` et `cargo deny` à chaque changement et avant chaque
+  publication ; une commande dont une dépendance est signalée non sûre n'est
+  pas livrée (`factor`). Tout y est en Rust, sauf le moteur
+  d'expressions rationnelles Oniguruma (C), qu'emploient `grep` et `find`. Le
+  binaire passe les mêmes contrôles de durcissement que les deux autres et
+  figure dans les paquets attestés. **Risque résiduel** : qui peut écrire
+  dans le dossier de l'application peut y remplacer ce shell, comme
+  l'application elle-même. Le refus des messages posés sur le disque précède
+  leur lecture d'un instant : un autre compte qui créerait le dossier voisin
+  dans cet intervalle changerait ce qu'une commande affiche (messages, aide,
+  questions), pas ce qu'elle exécute. Décompresser la version portable dans
+  un dossier dont le parent n'est ouvert qu'à soi l'écarte ; une installation
+  y est déjà.
 - **Nombre borné.** Au plus 32 terminaux locaux ouverts à la fois : au-delà,
   le cœur refuse l'ouverture.
 - **Liste des shells.** Elle se lit sans accord : elle ne dit que quels shells

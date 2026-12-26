@@ -18,7 +18,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Security](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![SonarCloud](https://img.shields.io/badge/SonarCloud-analyzed-informational)](https://sonarcloud.io/project/overview?id=AdrienAvalon_avash)
-[![Tests](https://img.shields.io/badge/tests-4746-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-4809-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-level%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-compliant-brightgreen)](REUSE.toml)
@@ -53,7 +53,7 @@ application, on Linux, Windows and macOS. It reads and writes your
 | **VNC** | in the same window, encrypted with VeNCrypt when the server offers it, certificate pinned on first contact; unencrypted only with explicit consent |
 | **SFTP** | a file panel on the terminal's own session, whole folders, resume of an interrupted transfer, host-to-host copy |
 | **Serial** | the console of a switch, a router or a board in a tab |
-| **Local** | a shell of the computer in a tab: the system's own on Linux and macOS; PowerShell, the command prompt, Git Bash and WSL distributions on Windows |
+| **Local** | a shell of the computer in a tab: the system's own on Linux and macOS; PowerShell, the command prompt, Git Bash and WSL distributions on Windows, where Avash also ships its own Unix shell (bash-compatible, with the usual commands, nothing to install) |
 | **Tunnels** | local (`-L`), remote (`-R`) and SOCKS (`-D`), with live status |
 | **Organization** | folders, tags, search, command palette, snippets, host health, per-folder SSH settings, protected production folders |
 | **Traceability** | asciicast recording, command log, encrypted session log, procedure and report generated on your machine |
@@ -103,8 +103,8 @@ reports a new version and points to the releases page.
 
 - **Installer** `Avash_x.y.z_x64-setup.exe`, a regular installation.
 - **Portable** `avash-x.y.z-windows-x64.zip`: unzip and run, no installation
-  and nothing written to the registry. Keep `avash-rdp.exe` next to
-  `avash.exe`.
+  and nothing written to the registry. Keep `avash-rdp.exe` and
+  `avash-shell.exe` next to `avash.exe`.
 
 Windows shows a warning on first launch: Avash is not signed with an
 Authenticode certificate. "More info", then "Run anyway".
@@ -206,18 +206,19 @@ Security model and vulnerability reporting: [SECURITY.md](SECURITY.md) (reportin
 
 ## Quality
 
-**4746 tests** on every commit, all of them on Linux, a large share on
+**4809 tests** on every commit, all of them on Linux, a large share on
 Windows and macOS (breakdown in [docs/qualite.md](docs/qualite.md), in French):
 
 | Level | Tests | In a word |
 |---|---:|---|
-| Rust core and integration against a real sshd | 1456 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
+| Rust core and integration against a real sshd | 1485 | parsers, import, SFTP, tunnels, jump hosts, encrypted session log |
 | Tauri interface | 460 | commands, session store, keyboard |
 | RDP process | 517 | negotiation, graphics pipeline, VNC session, clipboard files, replay of session recordings, mutation fuzzing |
 | Test servers | 35 | server-side RDPDR (hand-written decoders, scenario state machine, full dialogue with the application's channel) and the VNC server |
+| Embedded shell | 33 | the binary run on real scripts, its commands, no file of the computer read or written |
 | Vendored IronRDP and vnc-rs crates | 705 | our fixes, a hostile VNC server, and the upstream tests that ran nowhere |
 | Web interface (Vitest) | 1433 | pure logic, VNC keysyms, translations |
-| End to end (WebdriverIO) | 140 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
+| End to end (WebdriverIO) | 141 | the real application, actual SSH, RDP and VNC connections, `axe-core` audit |
 
 
 On top of that: strict `clippy`, ESLint, `cargo audit`, `cargo deny`, CodeQL,

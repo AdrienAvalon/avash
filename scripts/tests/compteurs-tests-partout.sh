@@ -6,10 +6,10 @@
 # README.en.md, site/index.html, site/en/index.html.
 #
 # Ce qui est comparé, depuis le tableau de docs/qualite.md :
-#   cœur, intégration, interface, processus RDP, serveurs de test, paquets
-#   portés, front, bout en bout, et le total en tête de section.
+#   cœur, intégration, interface, processus RDP, serveurs de test, shell
+#   incorporé, paquets portés, front, bout en bout, et le total en tête de section.
 # Les README agrègent « cœur + intégration » sur une ligne, la feuille de route
-# additionne les cinq niveaux Rust : les sommes sont recalculées ici.
+# additionne les six niveaux Rust : les sommes sont recalculées ici.
 set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -18,7 +18,7 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 verifie() {
   local r="$1" q ecarts=0
   q="$r/docs/qualite.md"
-  local total coeur integ iface rdp serveurs portes front e2e
+  local total coeur integ iface rdp serveurs shell portes front e2e
   total="$(grep -oE '^\*\*[0-9]+ tests\*\*' "$q" | grep -oE '[0-9]+' | head -1)"
   cellule() { # <début de ligne du tableau> -> nombre de la 2e colonne
     grep -E "^\| $1 \|" "$q" | head -1 | awk -F'|' '{gsub(/ /,"",$3); print $3}'
@@ -28,21 +28,22 @@ verifie() {
   iface="$(cellule 'Interface \(`crates/avash-ui`\)')"
   rdp="$(cellule 'Processus RDP')"
   serveurs="$(cellule 'Serveurs de test')"
+  shell="$(cellule 'Shell incorporé \(`shell`\)')"
   portes="$(cellule "Copies vendorisées d'IronRDP et vnc-rs")"
   front="$(cellule 'Interface web \(Vitest\)')"
   e2e="$(cellule 'Bout en bout \(WebdriverIO\)')"
-  for v in total coeur integ iface rdp serveurs portes front e2e; do
+  for v in total coeur integ iface rdp serveurs shell portes front e2e; do
     if ! [[ "${!v}" =~ ^[0-9]+$ ]]; then
       echo "  ✗ docs/qualite.md : compteur « $v » illisible (« ${!v} »)" >&2
       return 1
     fi
   done
-  local somme=$((coeur + integ + iface + rdp + serveurs + portes + front + e2e))
+  local somme=$((coeur + integ + iface + rdp + serveurs + shell + portes + front + e2e))
   if [ "$somme" -ne "$total" ]; then
     echo "  ✗ docs/qualite.md : le total annoncé ($total) n'est pas la somme du tableau ($somme)" >&2
     ecarts=1
   fi
-  local rust=$((coeur + integ + iface + rdp + serveurs))
+  local rust=$((coeur + integ + iface + rdp + serveurs + shell))
 
   attend() { # <fichier> <description> <motif grep -E>
     if ! grep -qE "$3" "$r/$1"; then
@@ -56,6 +57,7 @@ verifie() {
   attend README.md "interface" "^\| Interface Tauri \| ${iface} \|"
   attend README.md "processus RDP" "^\| Processus RDP \| ${rdp} \|"
   attend README.md "serveurs de test" "^\| Serveurs de test \| ${serveurs} \|"
+  attend README.md "shell incorporé" "^\| Shell incorporé \| ${shell} \|"
   attend README.md "copies vendorisées" "^\| Copies vendorisées d'IronRDP et vnc-rs \| ${portes} \|"
   attend README.md "front" "^\| Interface web \(Vitest\) \| ${front} \|"
   attend README.md "bout en bout" "^\| Bout en bout \(WebdriverIO\) \| ${e2e} \|"
@@ -65,11 +67,12 @@ verifie() {
   attend README.en.md "interface" "^\| Tauri interface \| ${iface} \|"
   attend README.en.md "processus RDP" "^\| RDP process \| ${rdp} \|"
   attend README.en.md "serveurs de test" "^\| Test servers \| ${serveurs} \|"
+  attend README.en.md "shell incorporé" "^\| Embedded shell \| ${shell} \|"
   attend README.en.md "copies vendorisées" "^\| Vendored IronRDP and vnc-rs crates \| ${portes} \|"
   attend README.en.md "front" "^\| Web interface \(Vitest\) \| ${front} \|"
   attend README.en.md "bout en bout" "^\| End to end \(WebdriverIO\) \| ${e2e} \|"
   attend docs/feuille-de-route.md "ligne Tests" \
-    "^\| Tests \| ${rust} Rust \(${coeur} cœur, ${integ} intégration, ${iface} interface, ${rdp} processus RDP, ${serveurs} serveurs de test\) · ${portes} dans les copies vendorisées d'IronRDP et vnc-rs · ${front} front · ${e2e} scénarios"
+    "^\| Tests \| ${rust} Rust \(${coeur} cœur, ${integ} intégration, ${iface} interface, ${rdp} processus RDP, ${serveurs} serveurs de test, ${shell} shell incorporé\) · ${portes} dans les copies vendorisées d'IronRDP et vnc-rs · ${front} front · ${e2e} scénarios"
   attend site/index.html "chiffre de la vitrine" "<b>${total}</b><span>tests, "
   attend site/en/index.html "chiffre de la vitrine anglaise" "<b>${total}</b><span>tests, "
   return "$ecarts"

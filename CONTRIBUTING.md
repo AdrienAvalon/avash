@@ -110,9 +110,12 @@ mkdir -p crates/avash-ui/binaries
 # Linux
 cp rdp-sidecar/target/release/avash-rdp \
    crates/avash-ui/binaries/avash-rdp-x86_64-unknown-linux-gnu
-# Windows
+# Windows : le shell incorporé aussi, que seuls les paquets Windows livrent
 cp rdp-sidecar/target/release/avash-rdp.exe \
    crates/avash-ui/binaries/avash-rdp-x86_64-pc-windows-msvc.exe
+cargo build --release --manifest-path shell/Cargo.toml
+cp shell/target/release/avash-shell.exe \
+   crates/avash-ui/binaries/avash-shell-x86_64-pc-windows-msvc.exe
 # macOS (puce Apple)
 cp rdp-sidecar/target/release/avash-rdp \
    crates/avash-ui/binaries/avash-rdp-aarch64-apple-darwin
@@ -296,7 +299,7 @@ s'en accommodent. La fonctionnalité `webdriver` n'entre jamais dans un binaire
 publié.
 
 Voir `e2e/README.md` pour les prérequis (`tauri-driver`, `webkit2gtk-driver`)
-et le détail des 140 scénarios.
+et le détail des 141 scénarios.
 
 ### Fuzzing (nightly, optionnel)
 
@@ -346,7 +349,9 @@ et `e2e/README.md` pour le compteur de scénarios bout en bout : mettez-les à
 jour quand ils changent. Le décompte des scénarios est la somme des `it(` de
 `e2e/specs/*.spec.js` (source de vérité, gardée par
 `scripts/tests/compteur-scenarios-e2e.sh`) ; les autres sont gardés par
-`scripts/tests/compteurs-tests-partout.sh`.
+`scripts/tests/compteurs-tests-partout.sh`, et la ligne du shell incorporé,
+comptée sur les `#[test]` de `shell/`, par
+`scripts/tests/qualite-shell-compte.sh`.
 
 ## Écrire un test
 

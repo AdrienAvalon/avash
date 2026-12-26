@@ -15,6 +15,13 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   distribution WSL installée (Windows 10 1809 ou Windows Server 2019 au
   moins). Avash demande votre accord une fois par lancement, dans une boîte du
   système. Il n'entre dans aucun journal.
+- Shell Avash, sous Windows : un shell Unix livré avec l'application, proposé
+  dans la liste du terminal local. Compatible bash, avec les commandes
+  courantes (`ls`, `cat`, `grep`, `sed`, `find`, `sort` et les autres), sans
+  rien installer. Ce n'est pas un Linux : il lance les programmes de Windows
+  et lit ses chemins (`C:/Users/…`). Il ne lit aucun fichier de démarrage,
+  ne garde pas d'historique sur le disque et ne prend pas pour une commande
+  un programme du dossier courant.
 
 ### Sécurité
 

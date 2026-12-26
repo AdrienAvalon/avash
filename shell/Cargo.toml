@@ -43,7 +43,8 @@ uucore_grep = { package = "uucore", version = "=0.10.0" }
 uu_grep = "=0.2.0"
 findutils = "=0.11.0"
 sed = "=0.3.0"
-# Sans C ni assembleur : la compilation ne demande aucun outil hors de Rust.
+# Sans C ni assembleur pour lui : seule Oniguruma, le moteur d'expressions de
+# `grep` et de `find`, demande un compilateur C.
 blake3 = { version = "=1.8.9", features = ["pure"] }
 
 # Le runtime Visual C++ lié statiquement sous Windows (build.rs), comme pour
@@ -57,6 +58,13 @@ static_vcruntime = "=3.0.0"
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+
+# Les essais lancent le binaire du profil `dev`. Sans assertions de débogage,
+# il suit les mêmes chemins que le binaire livré là où ses dépendances les
+# distinguent : messages incorporés plutôt que lus dans les sources, rapport
+# de plantage.
+[profile.dev]
+debug-assertions = false
 
 # Un seul binaire, lancé souvent (chaque commande incorporée est un nouveau
 # processus) : la taille d'abord.

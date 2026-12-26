@@ -3,20 +3,99 @@
 //! Celles d'uutils viennent de `brush-coreutils-builtins`, choisies une à une
 //! dans `Cargo.toml`. `grep`, `sed`, `find` et `xargs` n'y sont pas : elles
 //! sont branchées ici, chacune sur le point d'entrée de son crate.
+//!
+//! Toutes passent par [`lancer`], qui refuse des traductions posées sur le
+//! disque et donne à `xargs`, `find` et `env` de quoi lancer les autres.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use brush_shell::bundled::BundledFn;
+
+use crate::relais::Relais;
 
 /// Code de sortie d'une commande qui n'a pas pu démarrer.
 const ECHEC_AU_DEMARRAGE: i32 = 99;
 /// Code de sortie d'une commande dont un argument est illisible.
 const ARGUMENT_REFUSE: i32 = 1;
 
-/// Toutes les commandes incorporées, par nom.
+/// Code de sortie d'une commande que ce binaire ne connaît pas.
+const COMMANDE_INCONNUE: i32 = 127;
+
+/// Toutes les commandes incorporées, par nom. Chacune entre par [`lancer`].
 pub fn registre() -> HashMap<String, BundledFn> {
+    commandes()
+        .into_keys()
+        .map(|nom| (nom, lancer as BundledFn))
+        .collect()
+}
+
+/// L'entrée de toute commande incorporée, `args[0]` portant son nom.
+fn lancer(args: Vec<OsString>) -> i32 {
+    let nom = args
+        .first()
+        .and_then(|nom| nom.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let commandes = commandes();
+    let Some(commande) = commandes.get(&nom) else {
+        eprintln!("{nom} : commande inconnue");
+        return COMMANDE_INCONNUE;
+    };
+    let Ok(binaire) = std::env::current_exe() else {
+        // Sans chemin du binaire, les commandes ne cherchent rien sur le
+        // disque et aucune ne peut en lancer une autre.
+        return commande(args);
+    };
+    if let Some(dossier) = traductions_sur_disque(&binaire, &nom, &|chemin| chemin.is_dir()) {
+        eprintln!(
+            "{nom} : commande refusée, des traductions posées sur le disque seraient lues : {}",
+            dossier.display()
+        );
+        return ECHEC_AU_DEMARRAGE;
+    }
+    let incorporee = |nom: &str| commandes.contains_key(nom);
+    let relais = Relais::nouveau(binaire.as_os_str(), &incorporee);
+    commande(relais.reecrire(&nom, args))
+}
+
+/// Le dossier où une commande irait lire ses messages au lieu de ceux du
+/// binaire, s'il existe.
+///
+/// uucore cherche des traductions à côté du binaire avant celles qu'il
+/// incorpore, dont un dossier voisin de celui de l'application
+/// (`<parent>/share/locales/<commande>`), que d'autres comptes du poste
+/// peuvent parfois créer. Les trois emplacements sont ceux d'uucore, dans son
+/// ordre ; aucun n'existe dans une installation d'Avash.
+fn traductions_sur_disque(
+    binaire: &Path,
+    commande: &str,
+    est_un_dossier: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let dossier = binaire.parent()?;
+    // Les noms sous lesquels uucore range les traductions.
+    let commande = match commande {
+        "[" => "test",
+        "dir" | "vdir" => "ls",
+        autre => autre,
+    };
+    let voisin = dossier
+        .parent()
+        .map(|prefixe| prefixe.join("share").join("locales").join(commande));
+    [
+        Some(dossier.join("locales").join(commande)),
+        voisin,
+        Some(dossier.join(commande)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|candidat| est_un_dossier(candidat))
+}
+
+/// Les commandes elles-mêmes, par nom.
+fn commandes() -> HashMap<String, BundledFn> {
     let mut commandes = brush_coreutils_builtins::bundled_commands();
     for (nom, commande) in [
         ("grep", grep as BundledFn),
@@ -98,10 +177,56 @@ mod tests {
 
     #[test]
     fn le_registre_porte_les_commandes_branchees_ici() {
-        let commandes = registre();
+        let commandes = commandes();
         for nom in ["grep", "sed", "find", "xargs", "ls", "cat", "cp", "sort"] {
             assert!(commandes.contains_key(nom), "{nom} manque au registre");
         }
+    }
+
+    #[test]
+    fn toute_commande_entre_par_le_meme_controle() {
+        let direct = commandes();
+        let registre = registre();
+        assert_eq!(registre.len(), direct.len());
+        for (nom, entree) in &registre {
+            assert!(direct.contains_key(nom), "{nom} n'est pas une commande");
+            assert!(
+                std::ptr::fn_addr_eq(*entree, lancer as BundledFn),
+                "{nom} n'entre pas par le contrôle"
+            );
+        }
+    }
+
+    #[test]
+    fn une_commande_inconnue_rend_son_code() {
+        assert_eq!(lancer(vec!["absente".into()]), COMMANDE_INCONNUE);
+        assert_eq!(lancer(Vec::new()), COMMANDE_INCONNUE);
+    }
+
+    #[test]
+    fn les_traductions_sur_disque_sont_vues_aux_trois_emplacements_d_uucore() {
+        let binaire = Path::new("/opt/avash/bin/avash-shell");
+        let vu = |present: &'static str, commande: &str| {
+            traductions_sur_disque(binaire, commande, &|chemin| chemin == Path::new(present))
+        };
+        for present in [
+            "/opt/avash/bin/locales/ls",
+            "/opt/avash/share/locales/ls",
+            "/opt/avash/bin/ls",
+        ] {
+            assert_eq!(vu(present, "ls"), Some(PathBuf::from(present)));
+            // `dir` et `vdir` lisent les traductions de `ls`, `[` celles de `test`.
+            assert_eq!(vu(present, "dir"), Some(PathBuf::from(present)));
+            assert_eq!(vu(present, "cat"), None);
+        }
+        assert_eq!(
+            vu("/opt/avash/share/locales/test", "["),
+            Some(PathBuf::from("/opt/avash/share/locales/test"))
+        );
+        // Rien sur le disque : la commande part.
+        assert_eq!(traductions_sur_disque(binaire, "ls", &|_| false), None);
+        // Un fichier du même nom n'est pas un dossier de traductions.
+        assert_eq!(vu("/opt/avash/bin/locales", "ls"), None);
     }
 
     #[test]

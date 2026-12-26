@@ -40,6 +40,8 @@ struct Lancement {
     shell: ShellLocal,
     programme: PathBuf,
     arguments: Vec<OsString>,
+    /// Ce que ce shell reçoit en plus de l'environnement commun.
+    environnement: Vec<(OsString, OsString)>,
 }
 
 impl Lancement {
@@ -52,11 +54,20 @@ impl Lancement {
             },
             programme,
             arguments: Vec::new(),
+            environnement: Vec::new(),
         }
     }
 
     fn avec(mut self, arguments: &[&str]) -> Self {
         self.arguments = arguments.iter().map(OsString::from).collect();
+        self
+    }
+
+    fn dans(mut self, environnement: &[(&str, &str)]) -> Self {
+        self.environnement = environnement
+            .iter()
+            .map(|(nom, valeur)| (OsString::from(nom), OsString::from(valeur)))
+            .collect();
         self
     }
 }
@@ -110,7 +121,8 @@ pub fn ouvrir(id: Option<&str>, colonnes: u32, lignes: u32) -> Result<SessionLoc
     };
     let mut commande = Commande::nouvelle(lancement.programme.clone());
     commande.arguments = lancement.arguments;
-    let (ajouts, sans) = environnement_du_shell(std::env::vars_os());
+    let (mut ajouts, sans) = environnement_du_shell(std::env::vars_os());
+    ajouts.extend(lancement.environnement);
     commande.environnement = ajouts;
     commande.sans = sans;
     // Le dossier personnel, comme un terminal ouvert depuis le bureau ; à
@@ -465,6 +477,57 @@ const PREFIXE_WSL: &str = "wsl:";
 /// Les shells à proposer, dans l'ordre d'affichage. `avec_wsl` : interroger
 /// WSL pour ses distributions, ce qui peut prendre un instant.
 fn lancements(avec_wsl: bool) -> Vec<Lancement> {
+    let incorpore = std::env::current_exe().ok().and_then(|application| {
+        shell_incorpore(application.parent()?, &|p| {
+            #[cfg(unix)]
+            return executable(p);
+            #[cfg(not(unix))]
+            return p.is_file();
+        })
+    });
+    avec_le_shell_incorpore(shells_du_poste(avec_wsl), incorpore)
+}
+
+/// L'identifiant et le nom du shell livré avec Avash.
+const ID_INCORPORE: &str = "avash-shell";
+const NOM_INCORPORE: &str = "Shell Avash";
+
+/// Le shell livré avec Avash, s'il est à côté de l'application : là où le
+/// paquet pose aussi le processus RDP, et nulle part ailleurs. Ni variable
+/// d'environnement ni dossier courant ne le désignent.
+///
+/// Il ne lit aucun fichier de démarrage du poste (ceux d'un autre shell, écrits
+/// pour lui) et n'écrit rien : `HISTFILE` vide, l'historique reste en mémoire
+/// le temps de l'onglet. L'invite vient de `PS1`, qu'il lit à son lancement.
+fn shell_incorpore(dossier: &Path, existe: &dyn Fn(&Path) -> bool) -> Option<Lancement> {
+    let programme = dossier.join(format!("{ID_INCORPORE}{}", std::env::consts::EXE_SUFFIX));
+    (programme.is_absolute() && existe(&programme)).then(|| {
+        Lancement::nouveau(ID_INCORPORE, NOM_INCORPORE, programme)
+            .avec(&["--norc", "--noprofile", "--no-config"])
+            .dans(&[("PS1", r"\u@\h:\w\$ "), ("HISTFILE", "")])
+    })
+}
+
+/// Range le shell incorporé après ceux du poste et avant les distributions
+/// WSL. Il n'est proposé d'abord que si le poste n'en offre aucun autre.
+fn avec_le_shell_incorpore(
+    mut lancements: Vec<Lancement>,
+    incorpore: Option<Lancement>,
+) -> Vec<Lancement> {
+    let Some(mut incorpore) = incorpore else {
+        return lancements;
+    };
+    incorpore.shell.defaut = lancements.is_empty();
+    let rang = lancements
+        .iter()
+        .position(|l| l.shell.id.starts_with(PREFIXE_WSL))
+        .unwrap_or(lancements.len());
+    lancements.insert(rang, incorpore);
+    lancements
+}
+
+/// Les shells que le poste lui-même propose.
+fn shells_du_poste(avec_wsl: bool) -> Vec<Lancement> {
     #[cfg(unix)]
     {
         // WSL n'existe que sous Windows.
@@ -959,6 +1022,61 @@ mod tests {
             Path::new("C:/Program Files/PowerShell/7/pwsh.exe")
         );
         assert!(l[0].shell.defaut);
+    }
+
+    #[test]
+    fn le_shell_incorpore_ne_se_trouve_qu_a_cote_de_l_application() {
+        let dossier = std::env::temp_dir().join("avash-installe");
+        let attendu = dossier.join(format!("avash-shell{}", std::env::consts::EXE_SUFFIX));
+        let l = shell_incorpore(&dossier, &|p| p == attendu).unwrap();
+        assert_eq!(l.shell.id, "avash-shell");
+        assert_eq!(libelle(&l.shell.nom), "Shell Avash (local)");
+        assert_eq!(l.programme, attendu);
+        // Absent du paquet, il n'est pas proposé ; un dossier relatif se
+        // lirait depuis le dossier courant : jamais.
+        assert!(shell_incorpore(&dossier, &|_| false).is_none());
+        assert!(shell_incorpore(Path::new("ici"), &tout_executable).is_none());
+        assert!(shell_incorpore(Path::new(""), &tout_executable).is_none());
+    }
+
+    #[test]
+    fn le_shell_incorpore_ne_lit_ni_n_ecrit_aucun_fichier_du_poste() {
+        let l = shell_incorpore(&std::env::temp_dir(), &tout_executable).unwrap();
+        assert_eq!(
+            l.arguments,
+            ["--norc", "--noprofile", "--no-config"].map(OsString::from)
+        );
+        // `HISTFILE` vide : aucun fichier d'historique. Sans la variable, le
+        // shell en écrirait un dans le dossier personnel.
+        assert!(l
+            .environnement
+            .contains(&(OsString::from("HISTFILE"), OsString::new())));
+        assert!(l.environnement.iter().any(|(nom, _)| nom == "PS1"));
+    }
+
+    #[test]
+    fn le_shell_incorpore_vient_apres_ceux_du_poste_et_avant_wsl() {
+        let incorpore = || shell_incorpore(&std::env::temp_dir(), &tout_executable);
+        let systeme = Path::new("C:/Windows/System32");
+        let poste = shells_windows(systeme, &["Ubuntu".to_owned()], &|p| {
+            !p.ends_with("pwsh.exe") && !p.ends_with("bash.exe")
+        });
+        let l = avec_le_shell_incorpore(poste.clone(), incorpore());
+        assert_eq!(ids(&l), ["powershell", "cmd", "avash-shell", "wsl:Ubuntu"]);
+        // Le shell du poste reste celui que l'on propose d'abord.
+        assert_eq!(
+            l.iter().map(|l| l.shell.defaut).collect::<Vec<_>>(),
+            [true, false, false, false]
+        );
+        // Sans shell livré, la liste du poste est rendue telle quelle.
+        assert_eq!(
+            ids(&avec_le_shell_incorpore(poste, None)),
+            ["powershell", "cmd", "wsl:Ubuntu"]
+        );
+        // Seul, il est proposé d'abord : un poste sans aucun shell en a un.
+        let seul = avec_le_shell_incorpore(Vec::new(), incorpore());
+        assert_eq!(ids(&seul), ["avash-shell"]);
+        assert!(seul[0].shell.defaut);
     }
 
     fn env(paires: &[(&str, &str)]) -> impl Iterator<Item = (OsString, OsString)> {

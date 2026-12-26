@@ -423,14 +423,16 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force -Path crates/avash-ui/binaries | Out-Null
           New-Item -ItemType File -Force -Path crates/avash-ui/binaries/avash-rdp-x86_64-pc-windows-msvc.exe | Out-Null
+          New-Item -ItemType File -Force -Path crates/avash-ui/binaries/avash-shell-x86_64-pc-windows-msvc.exe | Out-Null
           cargo check --locked -p avash-ui --all-targets
           cargo clippy --locked -p avash-ui --all-targets -- -D warnings
           cargo test --locked -p avash-ui --lib --bin avash-ui
 
   # Le shell incorporé (shell/, hors espace de travail) sur les trois systèmes :
   # ses tests lancent le binaire sur de vrais scripts, et c'est sous Windows
-  # qu'il sert d'abord. Sous Windows, le binaire optimisé est construit et ses
-  # imports vérifiés : il ne doit rien demander qu'un Windows neuf n'ait.
+  # qu'il sert d'abord. Sous Windows, le binaire optimisé est construit, ses
+  # imports vérifiés (il ne doit rien demander qu'un Windows neuf n'ait) et
+  # les mêmes essais rejoués sur lui : c'est le binaire qui est livré.
   shell:
     name: "Shell incorporé (${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
@@ -455,13 +457,16 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-      - name: "Binaire optimisé et imports (Windows)"
+      - name: "Binaire optimisé, imports et essais du binaire livré (Windows)"
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --release --manifest-path shell/Cargo.toml
           ./scripts/verifier-runtime-windows.ps1 shell/target/release/avash-shell.exe
+          # Les mêmes essais, sur le binaire qui part dans le paquet.
+          $env:AVASH_SHELL_A_ESSAYER = (Resolve-Path shell/target/release/avash-shell.exe).Path
+          cargo test --locked --manifest-path shell/Cargo.toml --test shell
 
   # Scénarios bout en bout sous Windows : la vraie application sur WebView2,
   # pilotée par le serveur WebDriver qu'elle embarque pour l'occasion (voir
@@ -488,6 +493,7 @@ jobs:
           workspaces: |
             .
             rdp-sidecar
+            shell
             test-rdp-server
             test-vnc-server
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -518,7 +524,11 @@ jobs:
       - name: Processus RDP
         working-directory: rdp-sidecar
         run: cargo build --locked --release
-      # Le vrai sidecar : les scénarios RDP et VNC le lancent.
+      - name: Shell incorporé
+        working-directory: shell
+        run: cargo build --locked --release
+      # Le vrai sidecar : les scénarios RDP et VNC le lancent. Le vrai shell
+      # aussi : le scénario du terminal local l'ouvre.
       #
       # `--features webdriver` : l'application embarque son serveur WebDriver.
       # Edge WebDriver ne lance plus une application WebView2 depuis sa version
@@ -530,13 +540,18 @@ jobs:
           New-Item -ItemType Directory -Force -Path crates/avash-ui/binaries | Out-Null
           Copy-Item rdp-sidecar/target/release/avash-rdp.exe `
             crates/avash-ui/binaries/avash-rdp-x86_64-pc-windows-msvc.exe
+          Copy-Item shell/target/release/avash-shell.exe `
+            crates/avash-ui/binaries/avash-shell-x86_64-pc-windows-msvc.exe
           cargo build --locked --release -p avash-ui --features webdriver
+          # Tauri le pose à côté de l'application : sans lui, le scénario du
+          # terminal local ne vérifierait que son absence.
+          if (-not (Test-Path target/release/avash-shell.exe)) { throw "avash-shell.exe n'est pas à côté de l'application" }
       # Les exécuteurs ont le runtime Visual C++ : un binaire qui en dépend y
       # tourne, et casse sur un Windows neuf. On lit donc les imports (voir le
       # script).
       - name: Aucun runtime Visual C++ redistribuable
         shell: pwsh
-        run: ./scripts/verifier-runtime-windows.ps1 rdp-sidecar/target/release/avash-rdp.exe target/release/avash-ui.exe
+        run: ./scripts/verifier-runtime-windows.ps1 rdp-sidecar/target/release/avash-rdp.exe target/release/avash-ui.exe target/release/avash-shell.exe
       # Contrôle inverse de la garde de release.yml : ce binaire construit
       # avec `--features webdriver` doit porter
       # les littéraux que la publication refuse, sinon une montée du greffon
@@ -702,6 +717,7 @@ jobs:
           workspaces: |
             .
             rdp-sidecar
+            shell
             test-rdp-server
             test-vnc-server
 
@@ -718,6 +734,15 @@ jobs:
           cp rdp-sidecar/target/release/avash-rdp \
              crates/avash-ui/binaries/avash-rdp-x86_64-unknown-linux-gnu
           cargo build --locked --release -p avash-ui
+
+      # Les paquets Linux ne livrent pas le shell incorporé, mais le code qui
+      # le propose est le même partout : posé à côté de l'application, il est
+      # ouvert par le scénario du terminal local.
+      - name: Shell incorporé, à côté de l'application
+        run: |
+          cargo build --locked --release --manifest-path shell/Cargo.toml
+          cp shell/target/release/avash-shell target/release/avash-shell
+          test -x target/release/avash-shell
 
       - name: "E2E : dépendances"
         working-directory: e2e

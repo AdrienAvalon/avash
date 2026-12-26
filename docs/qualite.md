@@ -6,19 +6,20 @@ unitaires (juge d'accessibilité extérieur, rejeu d'enregistrements de sessions
 conformité RDP contre des serveurs xrdp en conteneur, banc de performance,
 couverture et mutations).
 
-**4746 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
+**4809 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
 Windows et macOS en jouent une partie (voir « Par plateforme » plus bas) :
 
 | Niveau | Nombre | En une phrase |
 |---|---|---|
-| Cœur (`crates/avash`) | 1275 | parseurs, import, journaux, documents, secrets, tunnels |
+| Cœur (`crates/avash`) | 1304 | parseurs, import, journaux, documents, secrets, tunnels |
 | Intégration | 181 | contre un vrai serveur SSH : authentification, PTY, SFTP, tunnels, rebonds |
 | Interface (`crates/avash-ui`) | 460 | commandes Tauri, journal des onglets, magasin de sessions |
 | Processus RDP | 517 | lecteur partagé, VeNCrypt, son, canal graphique, sécurité RDP standard |
 | Serveurs de test | 35 | serveur VNC (6), suspension de la mire RDP (1) et côté serveur RDPDR (`test-rdp-server/src/rdpdr/`, 28) |
+| Shell incorporé (`shell`) | 33 | le binaire lancé sur de vrais scripts (17) : langage, tubes, commandes, aucun fichier du poste lu ni écrit ; essais unitaires (16) |
 | Copies vendorisées d'IronRDP et vnc-rs | 705 | nos correctifs et les tests amont |
 | Interface web (Vitest) | 1433 | logique pure et traductions |
-| Bout en bout (WebdriverIO) | 140 | l'application réelle, connexions effectives, accessibilité |
+| Bout en bout (WebdriverIO) | 141 | l'application réelle, connexions effectives, accessibilité |
 
 S'y ajoutent `clippy` en mode strict, **en profil debug et en profil release**,
 qui ne voient pas le même code, sans aucun `unwrap` ni `expect` hors des tests
@@ -30,7 +31,9 @@ Semgrep, SonarCloud, gitleaks, le Scorecard de l'OpenSSF et Dependabot (voir
 poussée (Linux, Windows, macOS, conformité RDP contre des serveurs xrdp en
 conteneur comprise).
 
-**Par plateforme.** Sous Linux, tout ce qui précède. Sous Windows, les tests
+**Par plateforme.** Sous Linux, tout ce qui précède. Les essais du shell
+incorporé se jouent sur les trois systèmes, et une seconde fois sous Windows
+sur le binaire livré. Sous Windows, les tests
 du cœur, de l'interface et du processus RDP, et la suite bout en bout
 serveurs locaux compris (sshd d'OpenSSH Server, serveurs RDP et VNC de test),
 hors import PuTTY, régression visuelle, vraies touches, réouverture des

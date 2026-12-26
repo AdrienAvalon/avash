@@ -116,6 +116,13 @@ jobs:
         working-directory: rdp-sidecar
         run: cargo build --locked --release
 
+      # Le shell incorporé a lui aussi son espace de travail. Il n'entre que
+      # dans les paquets Windows (crates/avash-ui/tauri.windows.conf.json).
+      - name: Shell incorporé (Windows)
+        if: matrix.os == 'windows-latest'
+        working-directory: shell
+        run: cargo build --locked --release
+
       - name: Placer le sidecar (Linux, macOS)
         if: matrix.os != 'windows-latest'
         run: |
@@ -130,6 +137,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path crates/avash-ui/binaries | Out-Null
           Copy-Item rdp-sidecar/target/release/avash-rdp.exe `
             crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }}.exe
+          Copy-Item shell/target/release/avash-shell.exe `
+            crates/avash-ui/binaries/avash-shell-${{ matrix.triple }}.exe
 
       # Version exacte : tauri-cli assemble les bundles, et `^2` prendrait la
       # dernière publiée au moment du run. La même que le job outil-signature.
@@ -195,7 +204,8 @@ jobs:
         run: |
           ${{ matrix.os == 'windows-latest' && 'python' || 'python3' }} scripts/durcissement.py \
             target/release/avash-ui${{ matrix.os == 'windows-latest' && '.exe' || '' }} \
-            crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }}${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+            crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }}${{ matrix.os == 'windows-latest' && '.exe' || '' }} \
+            ${{ matrix.os == 'windows-latest' && format('crates/avash-ui/binaries/avash-shell-{0}.exe', matrix.triple) || '' }}
 
       # L'archive que le greffon updater télécharge sur macOS, à la structure
       # de celle de tauri-cli (voir le script
@@ -224,9 +234,9 @@ jobs:
       - name: Runtime Visual C++ (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: ./scripts/verifier-runtime-windows.ps1 target/release/avash-ui.exe crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }}.exe
+        run: ./scripts/verifier-runtime-windows.ps1 target/release/avash-ui.exe crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }}.exe crates/avash-ui/binaries/avash-shell-${{ matrix.triple }}.exe
 
-      # Version portable Windows : l'application et son processus RDP côte à côte,
+      # Version portable Windows : l'application, son processus RDP et son shell côte à côte,
       # sans installation ni écriture dans la base de registre. Nécessite
       # WebView2, présent d'origine sur Windows 11 et sur Windows 10 à jour.
       - name: Version portable (Windows)
@@ -241,14 +251,17 @@ jobs:
           Copy-Item target/release/avash-ui.exe "$dossier/avash.exe"
           Copy-Item crates/avash-ui/binaries/avash-rdp-${{ matrix.triple }}.exe `
                     "$dossier/avash-rdp.exe"
+          Copy-Item crates/avash-ui/binaries/avash-shell-${{ matrix.triple }}.exe `
+                    "$dossier/avash-shell.exe"
           Copy-Item LICENSE "$dossier/LICENSE.txt"
           Copy-Item THIRD_PARTY_LICENSES "$dossier/THIRD_PARTY_LICENSES.txt"
           @"
           Avash : version portable
 
           Lancer avash.exe. Aucune installation, rien n'est ecrit dans la base de
-          registre. Gardez avash-rdp.exe dans le meme dossier : c'est le processus
-          qui assure les connexions RDP.
+          registre. Gardez avash-rdp.exe et avash-shell.exe dans le meme dossier :
+          le premier assure les connexions RDP, le second est le shell Unix du
+          terminal local.
 
           Les mots de passe restent confies au gestionnaire d'identifiants de
           Windows, jamais ecrits dans ce dossier.

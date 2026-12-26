@@ -33,7 +33,11 @@ French).
    **Local** mode opens a shell of your computer in a tab: the system's own on
    Linux and macOS; PowerShell, the command prompt, Git Bash and your WSL
    distributions on Windows (Windows 10 1809 or Windows Server 2019 and
-   later). The palette (“Local terminal”) opens your usual
+   later). On Windows the list also offers **Shell Avash**, shipped with
+   the application: a bash-compatible shell and the usual Unix commands
+   (`ls`, `grep`, `sed`, `find`…), with nothing to install. It runs Windows
+   programs and reads Windows paths (`C:/Users/…`): it is not a Linux. The
+   palette (“Local terminal”) opens your usual
    shell directly. The first time after each launch, Avash asks for your
    consent in a system dialog. A local terminal is never logged.
 3. `Ctrl+Shift+K` for everything else: hosts, desktops, language, host health,

@@ -141,6 +141,9 @@ function preparerArbre(info, o) {
   mkdirSync(join(arbre, "crates/avash-ui/binaries"), { recursive: true });
   copyFileSync(join(o.cache, "cible-sidecar", "release", exe("avash-rdp")),
     join(arbre, "crates/avash-ui/binaries", `avash-rdp-${tripletHote()}${WINDOWS ? ".exe" : ""}`));
+  // Sous Windows, le paquet embarque aussi le shell (tauri.windows.conf.json) :
+  // le banc ne s'en sert pas, un fichier vide suffit à la compilation.
+  if (WINDOWS) writeFileSync(join(arbre, "crates/avash-ui/binaries", `avash-shell-${tripletHote()}.exe`), "");
 }
 
 /** Construit une référence (profil release) et rend le dossier de ses binaires. */

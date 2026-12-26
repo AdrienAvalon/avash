@@ -33,7 +33,7 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 2468 Rust (1275 cœur, 181 intégration, 460 interface, 517 processus RDP, 35 serveurs de test) · 705 dans les copies vendorisées d'IronRDP et vnc-rs · 1433 front · 140 scénarios bout en bout dans 53 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, serveurs locaux compris aussi, avec les mêmes sauts et sans fish |
+| Tests | 2530 Rust (1304 cœur, 181 intégration, 460 interface, 517 processus RDP, 35 serveurs de test, 33 shell incorporé) · 705 dans les copies vendorisées d'IronRDP et vnc-rs · 1433 front · 141 scénarios bout en bout dans 53 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, serveurs locaux compris aussi, avec les mêmes sauts et sans fish |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |
@@ -357,6 +357,8 @@ protocole sans module payant ni outil d'appoint.
 - **Terminal local** : mode Local de la connexion directe et entrée de la
   palette ; un shell du poste dans un onglet (shells du système, PowerShell,
   `cmd`, Git Bash, distributions WSL), choisi dans la liste que dresse le cœur.
+  Sous Windows, la liste compte aussi le shell Unix livré avec Avash (`brush`
+  et les commandes d'uutils dans un binaire à part).
 - **Fichiers par le presse-papiers RDP**, comme mstsc : fichiers copiés sur le
   distant reçus par morceaux, quatre en vol, sans écraser ; fichiers déposés
   sur le bureau collés dans son Explorateur, dossiers compris.
@@ -398,7 +400,7 @@ Ces mesures sont à relever à chaque version :
 | Indicateur | Aujourd'hui | Cap |
 |---|---|---|
 | Plateformes prêtes et éprouvées | Linux, Windows et macOS construites, testées en CI et publiées | 3 livrées et éprouvées |
-| Scénarios bout en bout | 140 | en hausse à chaque fonctionnalité |
+| Scénarios bout en bout | 141 | en hausse à chaque fonctionnalité |
 | Couverture des tests | 94 % des lignes (cœur + interface), 92 % (processus RDP), unitaires et bout en bout confondus (relevé de `docs/qualite.md`) | en hausse à chaque version |
 | Latence à la frappe (SSH local) | 1 ms jusqu'à l'écho, 9 ms jusqu'à l'image (médianes) | < 16 ms, tenue |
 | Régressions arrivées à l'utilisateur | à suivre | zéro |

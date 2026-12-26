@@ -50,12 +50,18 @@ jobs:
         working-directory: rdp-sidecar
         run: cargo build --locked --release
 
+      - name: Shell incorporé
+        working-directory: shell
+        run: cargo build --locked --release
+
       - name: Placer le sidecar
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path crates/avash-ui/binaries | Out-Null
           Copy-Item rdp-sidecar/target/release/avash-rdp.exe `
             crates/avash-ui/binaries/avash-rdp-x86_64-pc-windows-msvc.exe
+          Copy-Item shell/target/release/avash-shell.exe `
+            crates/avash-ui/binaries/avash-shell-x86_64-pc-windows-msvc.exe
 
       # Version exacte, la même que release.yml (garde ci-outils-epingles.sh),
       # installée dans un dossier à elle et appelée par ce chemin, comme dans

@@ -18,7 +18,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 [![CI](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/ci.yml)
 [![Sécurité](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml/badge.svg?branch=main)](https://github.com/AdrienAvalon/avash/actions/workflows/securite.yml)
 [![SonarCloud](https://img.shields.io/badge/SonarCloud-analys%C3%A9-informational)](https://sonarcloud.io/project/overview?id=AdrienAvalon_avash)
-[![Tests](https://img.shields.io/badge/tests-4746-informational.svg)](docs/qualite.md)
+[![Tests](https://img.shields.io/badge/tests-4809-informational.svg)](docs/qualite.md)
 [![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF%20Best%20Practices-passing-brightgreen)](https://www.bestpractices.dev/projects/18103)
 [![OpenSSF Baseline](https://img.shields.io/badge/OpenSSF%20Baseline-niveau%202-brightgreen)](https://www.bestpractices.dev/projects/18103/baseline-2)
 [![REUSE](https://img.shields.io/badge/REUSE-conforme-brightgreen)](REUSE.toml)
@@ -49,7 +49,7 @@ vérifie chaque serveur avant d'envoyer un identifiant.
 | **VNC** | dans la même fenêtre, chiffré par VeNCrypt quand le serveur l'offre, certificat épinglé au premier contact ; sans chiffrement, seulement sur accord explicite |
 | **SFTP** | panneau de fichiers sur la session du terminal, dossiers entiers, reprise d'un transfert coupé, copie d'un hôte à l'autre |
 | **Série** | console d'un commutateur, d'un routeur ou d'une carte dans un onglet |
-| **Local** | un shell de l'ordinateur dans un onglet : ceux du système sous Linux et macOS ; PowerShell, l'invite de commandes, Git Bash et les distributions WSL sous Windows |
+| **Local** | un shell de l'ordinateur dans un onglet : ceux du système sous Linux et macOS ; PowerShell, l'invite de commandes, Git Bash et les distributions WSL sous Windows, où Avash livre aussi son propre shell Unix (compatible bash, avec les commandes courantes, sans rien installer) |
 | **Tunnels** | locaux (`-L`), distants (`-R`) et SOCKS (`-D`), avec leur état en direct |
 | **Organisation** | dossiers, étiquettes, recherche, palette de commandes, snippets, santé des hôtes, réglages SSH par dossier, dossiers de production protégés |
 | **Traçabilité** | enregistrement asciicast, journal des commandes, journal des sessions chiffré, procédure et compte rendu générés localement |
@@ -99,8 +99,8 @@ signale une nouvelle version et renvoie vers la page des versions.
 
 - **Installeur** `Avash_x.y.z_x64-setup.exe`, installation classique.
 - **Portable** `avash-x.y.z-windows-x64.zip`, à décompresser et lancer, sans
-  installation ni écriture dans la base de registre. Gardez `avash-rdp.exe` à
-  côté d'`avash.exe`.
+  installation ni écriture dans la base de registre. Gardez `avash-rdp.exe` et
+  `avash-shell.exe` à côté d'`avash.exe`.
 
 Windows affiche un avertissement au premier lancement : Avash n'est pas signé
 par un certificat Authenticode. « Informations complémentaires », puis
@@ -203,18 +203,19 @@ Modèle de sécurité et signalement d'une faille : [SECURITY.md](SECURITY.md).
 
 ## Qualité
 
-**4746 tests** à chaque commit, tous sous Linux, une large partie sous
+**4809 tests** à chaque commit, tous sous Linux, une large partie sous
 Windows et macOS (répartition dans [docs/qualite.md](docs/qualite.md)) :
 
 | Niveau | Tests | En un mot |
 |---|---:|---|
-| Cœur Rust et intégration contre un vrai sshd | 1456 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
+| Cœur Rust et intégration contre un vrai sshd | 1485 | parseurs, import, SFTP, tunnels, rebonds, journal de session chiffré |
 | Interface Tauri | 460 | commandes, magasin de sessions, clavier |
 | Processus RDP | 517 | négociation, canal graphique, session VNC, fichiers par le presse-papiers, rejeu d'enregistrements de sessions, fuzzing par mutation |
 | Serveurs de test | 35 | côté serveur RDPDR (décodeurs écrits à la main, automate du scénario, dialogue complet avec le canal client) et serveur VNC |
+| Shell incorporé | 33 | le binaire lancé sur de vrais scripts, ses commandes, aucun fichier du poste lu ni écrit |
 | Copies vendorisées d'IronRDP et vnc-rs | 705 | nos correctifs, un serveur VNC hostile, et les tests amont qui ne s'exécutaient nulle part |
 | Interface web (Vitest) | 1433 | logique pure, keysyms VNC, traductions |
-| Bout en bout (WebdriverIO) | 140 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
+| Bout en bout (WebdriverIO) | 141 | l'application réelle, connexions SSH, RDP et VNC effectives, audit `axe-core` |
 
 
 S'y ajoutent `clippy` strict, ESLint, `cargo audit`, `cargo deny`, CodeQL,

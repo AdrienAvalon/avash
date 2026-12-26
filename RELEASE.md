@@ -12,7 +12,7 @@ pour la mise à jour intégrée.
 | Linux | `Avash_<version>_amd64.deb` | `apt install ./Avash_<version>_amd64.deb` | WebKitGTK 4.1 et GTK 3 du système (Debian 12, Ubuntu 22.04 et suivants) |
 | Linux | `Avash-<version>-1.x86_64.rpm` | `dnf install` ou `zypper install ./Avash-<version>-1.x86_64.rpm` | idem (Fedora, openSUSE) |
 | Windows | `Avash_<version>_x64-setup.exe` (NSIS) | lancer l'installeur | WebView2 (préinstallé Win10 récent / Win11) |
-| Windows | `avash-<version>-windows-x64.zip` | décompresser et lancer, sans installation | WebView2 ; garder `avash-rdp.exe` à côté d'`avash.exe` |
+| Windows | `avash-<version>-windows-x64.zip` | décompresser et lancer, sans installation | WebView2 ; garder `avash-rdp.exe` et `avash-shell.exe` à côté d'`avash.exe` |
 | macOS | `Avash_<version>_aarch64.dmg` | ouvrir l'image, glisser dans Applications | WebView natif de macOS (WKWebView, présent d'origine) |
 | macOS | `Avash_<version>_aarch64.app.tar.gz` (archive de mise à jour) | consommée par le plugin updater, pas installée à la main | idem (Apple Silicon) |
 
@@ -51,6 +51,11 @@ Un seul point d'entrée, qui **valide puis construit** :
   et déposé dans `crates/avash-ui/binaries/avash-rdp-<triple>` ; Tauri l'embarque
   via `externalBin` **à côté de l'exe** dans l'AppImage (le RDP marche donc dans
   le binaire distribué).
+- Le **shell incorporé** (`avash-shell`, projet séparé lui aussi) n'entre que
+  dans les paquets Windows : il y est construit, déposé dans
+  `crates/avash-ui/binaries/avash-shell-<triple>.exe` et embarqué par
+  `crates/avash-ui/tauri.windows.conf.json`, dont la liste `externalBin`
+  remplace celle de `tauri.conf.json`.
 - `NO_STRIP=1` est passé au bundler : le `strip` embarqué par `linuxdeploy` ne
   gère pas la section `.relr.dyn` des bibliothèques système récentes et ferait
   échouer le build sinon.

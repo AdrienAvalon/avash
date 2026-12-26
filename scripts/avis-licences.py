@@ -37,6 +37,7 @@ CIBLES = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-d
 RACINES_RUST = {
     ".": {"avash", "avash-ui"},
     "rdp-sidecar": {"avash-rdp"},
+    "shell": {"avash-shell"},
 }
 MOTIF_LICENCE = re.compile(
     r"^(licen[cs]e|copying|notice|copyright|unlicense|ofl)([-._].*)?$", re.IGNORECASE

@@ -61,6 +61,11 @@ gardes_chaine() {
   # attend binaries/avash-rdp-<triple>.exe : la ligne de copie de release.sh se
   # rejoue pour les deux suffixes.
   run "release : suffixe .exe du sidecar (windows)" "$ROOT" ./scripts/tests/release-sidecar-suffixe-windows.sh
+  # Le shell incorporé n'entre que dans les paquets Windows, dont la liste
+  # `externalBin` remplace la liste commune : elle doit garder le processus
+  # RDP. La publication le construit et le contrôle, les suites de bout en
+  # bout l'ouvrent, la vérification des paquets l'exige là et le refuse ailleurs.
+  run "release : shell incorporé livré sous Windows seul" "$ROOT" ./scripts/tests/shell-livre-sous-windows.sh
   # La publication cherche dans son binaire les littéraux du serveur WebDriver
   # embarqué : la garde doit rougir sur un binaire qui les porte.
   run "release : la garde webdriver rougit sur un binaire qui le porte" "$ROOT" ./scripts/tests/garde-webdriver-binaire.sh
@@ -300,6 +305,8 @@ gardes_autres() {
   # La ligne « Serveurs de test » de docs/qualite.md cite le total et les
   # sous-comptes des `#[test]` des deux fichiers.
   run "docs : qualité, sous-comptes des serveurs de test" "$ROOT" ./scripts/tests/qualite-serveurs-de-test-sous-comptes.sh
+  # Même règle pour la ligne « Shell incorporé » : les `#[test]` de shell/.
+  run "docs : qualité, compte des essais du shell" "$ROOT" ./scripts/tests/qualite-shell-compte.sh
   # cargo-audit ne lit sa config que dans .cargo/audit.toml : la liste des avis
   # acceptés y est centralisée, sans --ignore résiduel, et deny.toml n'accepte
   # rien d'inconnu de cette liste ni ne s'en écarte sans l'écrire.

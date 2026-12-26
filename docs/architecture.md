@@ -184,13 +184,19 @@ via le mécanisme `externalBin` de Tauri, à côté de l'exécutable principal.
   `shell/Cargo.toml`, plus `grep`, `sed`, `find` et `xargs`
   (`src/commandes.rs`). Chaque commande s'exécute dans un nouveau processus
   du même binaire : tubes, redirections et codes de sortie sont ceux d'un
-  programme ordinaire. Ce n'est pas un Linux : ni gestionnaire de paquets ni
+  programme ordinaire. Toutes entrent par un même contrôle, qui refuse des
+  messages posés sur le disque ; `xargs`, `find -exec` et `env` y reçoivent de
+  quoi lancer les autres commandes du binaire (`src/relais.rs`), et le shell
+  retire de `PATH` ce qui désigne le dossier courant (`src/main.rs`). Ce n'est pas un Linux : ni gestionnaire de paquets ni
   programmes Linux, les chemins et les programmes restent ceux du poste. Tout
   est en Rust, sauf le moteur d'expressions rationnelles Oniguruma (C), que
   `grep` et `find` emploient. Le crate a son verrou, sa politique de licences
   et d'avis (`shell/deny.toml`, `shell/.cargo/audit.toml`) et ses tests, qui
-  lancent le binaire sur de vrais scripts sous Linux, macOS et Windows. Il
-  n'entre pas encore dans les paquets.
+  lancent le binaire sur de vrais scripts sous Linux, macOS et Windows.
+  Seuls les paquets Windows le livrent, à côté de l'application
+  (`crates/avash-ui/tauri.windows.conf.json`) ; le terminal local le propose
+  alors sous le nom « Shell Avash » (`crates/avash/src/terminal_local.rs`),
+  sans fichier de démarrage ni historique sur le disque.
 
 ## Le front
 

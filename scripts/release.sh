@@ -50,6 +50,15 @@ case "$TRIPLE" in *windows*) EXT=.exe ;; esac
 mkdir -p "$UI/binaries"
 cp -v "$ROOT/rdp-sidecar/target/release/avash-rdp$EXT" "$UI/binaries/avash-rdp-$TRIPLE$EXT"
 
+# 1.6) Shell incorporé (projet séparé lui aussi) : seuls les paquets Windows
+#      le livrent (crates/avash-ui/tauri.windows.conf.json).
+case "$TRIPLE" in *windows*)
+  step "Build du shell incorporé (avash-shell)"
+  ( cd "$ROOT/shell" && cargo build --locked --release )
+  cp -v "$ROOT/shell/target/release/avash-shell$EXT" "$UI/binaries/avash-shell-$TRIPLE$EXT"
+  ;;
+esac
+
 # 2) Build des bundles pour la plateforme courante.
 step "Build des bundles Tauri"
 if ! cargo tauri --version >/dev/null 2>&1; then

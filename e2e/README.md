@@ -181,7 +181,7 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (140 scénarios, 53 fichiers)
+## Couverture (141 scénarios, 53 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -234,7 +234,7 @@ retentée à chaque remise à zéro. Garde :
 | `restauration.spec.js` | **mémoire des onglets** : session SSH ouverte, front rechargé, proposition de rouvrir, réouverture live ; « Ignorer » efface |
 | `vue-partagee.spec.js` | **vue partagée** : `Ctrl+Maj+E` met deux sessions SSH côte à côte (deux volets, largeurs voisines), fermer l'une referme le partage |
 | `serie.spec.js`       | **port série** sur un pseudo-terminal `socat` qui renvoie ce qu'il reçoit : connexion directe en mode Série, session live, écho reçu par `pty-output` (Linux) |
-| `terminal-local.spec.js` | **terminal local** : le mode Local de la connexion directe liste les shells du poste et ouvre celui qu'on valide, une commande tapée rend son résultat, `exit` termine l'onglet sans coupure et Entrée le relance ; la palette ouvre le shell par défaut |
+| `terminal-local.spec.js` | **terminal local** : le mode Local de la connexion directe liste les shells du poste et ouvre celui qu'on valide, une commande tapée rend son résultat, `exit` termine l'onglet sans coupure et Entrée le relance ; la palette ouvre le shell par défaut ; le shell livré avec Avash n'est proposé que s'il est à côté de l'application, et ses commandes répondent alors |
 | `terminal-sans-accord.spec.js` | **terminal local sans accord** : sans l'accord donné dans la boîte native, l'accord de la suite ne passe pas au fichier suivant, le cœur refuse l'ouverture qu'une page demanderait d'elle-même, et rien ne s'ouvre |
 | `visuel.spec.js`      | **régression visuelle** : accueil sur les deux thèmes, palette, modale, contre `visuel/reference` (`VISUEL=1`, Linux) |
 | `hote-local.spec.js` | **hôte local de la connexion directe** : un onglet de terminal sans aucune connexion, qui rend des images, suit le clavier et se ferme comme un autre |
