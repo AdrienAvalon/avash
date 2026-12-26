@@ -71,7 +71,9 @@ fn lancer(args: Vec<OsString>) -> i32 {
 /// incorpore, dont un dossier voisin de celui de l'application
 /// (`<parent>/share/locales/<commande>`), que d'autres comptes du poste
 /// peuvent parfois créer. Les trois emplacements sont ceux d'uucore, dans son
-/// ordre ; aucun n'existe dans une installation d'Avash.
+/// ordre ; aucun n'existe dans une installation d'Avash. Il y cherche sous
+/// deux noms : celui de la commande, au démarrage, et `uucore`, pour les
+/// messages d'erreur communs, à la première erreur qui en demande un.
 fn traductions_sur_disque(
     binaire: &Path,
     commande: &str,
@@ -84,18 +86,24 @@ fn traductions_sur_disque(
         "dir" | "vdir" => "ls",
         autre => autre,
     };
-    let voisin = dossier
-        .parent()
-        .map(|prefixe| prefixe.join("share").join("locales").join(commande));
-    [
-        Some(dossier.join("locales").join(commande)),
-        voisin,
-        Some(dossier.join(commande)),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|candidat| est_un_dossier(candidat))
+    [commande, MESSAGES_COMMUNS].into_iter().find_map(|nom| {
+        let voisin = dossier
+            .parent()
+            .map(|prefixe| prefixe.join("share").join("locales").join(nom));
+        [
+            Some(dossier.join("locales").join(nom)),
+            voisin,
+            Some(dossier.join(nom)),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|candidat| est_un_dossier(candidat))
+    })
 }
+
+/// Le nom sous lequel uucore range les messages d'erreur communs à toutes
+/// ses commandes.
+const MESSAGES_COMMUNS: &str = "uucore";
 
 /// Les commandes elles-mêmes, par nom.
 fn commandes() -> HashMap<String, BundledFn> {
@@ -237,10 +245,27 @@ fn xargs(args: Vec<OsString>) -> i32 {
 /// qu'écrit `clear` pour un terminal xterm, le seul qu'Avash présente.
 const EFFACER_L_ECRAN: &str = "\x1b[H\x1b[2J\x1b[3J";
 
-fn clear(_args: Vec<OsString>) -> i32 {
-    print!("{EFFACER_L_ECRAN}");
-    vider_la_sortie();
-    0
+/// La même chose sans toucher à ce qui a défilé : `clear -x`.
+const EFFACER_L_ECRAN_SEUL: &str = "\x1b[H\x1b[2J";
+
+fn clear(args: Vec<OsString>) -> i32 {
+    let sequence = match args.get(1..).unwrap_or_default() {
+        [] => EFFACER_L_ECRAN,
+        [option] if option == "-x" => EFFACER_L_ECRAN_SEUL,
+        _ => {
+            eprintln!("clear : usage : clear [-x]");
+            return 1;
+        }
+    };
+    // Une sortie fermée rend un code, pas un arrêt brutal du binaire.
+    let mut sortie = std::io::stdout();
+    match sortie
+        .write_all(sequence.as_bytes())
+        .and_then(|()| sortie.flush())
+    {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +339,16 @@ mod tests {
             vu("/opt/avash/share/locales/test", "["),
             Some(PathBuf::from("/opt/avash/share/locales/test"))
         );
+        // Les messages d'erreur communs se lisent sous le nom `uucore`, quelle
+        // que soit la commande.
+        for present in [
+            "/opt/avash/bin/locales/uucore",
+            "/opt/avash/share/locales/uucore",
+            "/opt/avash/bin/uucore",
+        ] {
+            assert_eq!(vu(present, "ls"), Some(PathBuf::from(present)));
+            assert_eq!(vu(present, "cat"), Some(PathBuf::from(present)));
+        }
         // Rien sur le disque : la commande part.
         assert_eq!(traductions_sur_disque(binaire, "ls", &|_| false), None);
         // Un fichier du même nom n'est pas un dossier de traductions.

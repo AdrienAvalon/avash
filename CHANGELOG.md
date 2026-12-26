@@ -19,7 +19,7 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
   dans la liste du terminal local. Compatible bash, avec les commandes
   courantes (`ls`, `cat`, `grep`, `sed`, `find`, `sort` et les autres), sans
   rien installer. Ce n'est pas un Linux : il lance les programmes de Windows
-  et lit ses chemins (`C:/Users/…`) ; `find` écrit les siens avec `/`, pour
+  et lit ses chemins (`C:/Users/…`) ; `find` affiche les siens avec `/`, pour
   que `find … | xargs …` fonctionne. Il ne lit aucun fichier de démarrage,
   ne garde pas d'historique sur le disque et ne prend pas pour une commande
   un programme du dossier courant.

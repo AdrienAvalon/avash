@@ -2151,7 +2151,8 @@ Avash ne l'isole pas et ne lui donne aucun droit de plus.
   binaire se garde lui-même de trois écarts, quelle que soit la façon de le
   lancer. Ses commandes prennent leurs messages dans le binaire : celles
   d'uutils les chercheraient d'abord sur le disque, jusque dans un dossier
-  voisin de celui de l'application (`..\share\locales`), et une commande
+  voisin de celui de l'application (`..\share\locales`), sous leur nom ou
+  sous celui de leurs messages d'erreur communs (`uucore`), et une commande
   qui en trouverait refuse de démarrer. Un plantage du shell s'affiche sans
   écrire de rapport dans le dossier temporaire. Les entrées vides ou
   relatives de `PATH`, qui désignent le dossier courant, sont retirées au
@@ -2169,8 +2170,10 @@ Avash ne l'isole pas et ne lui donne aucun droit de plus.
   figure dans les paquets attestés. **Risque résiduel** : qui peut écrire
   dans le dossier de l'application peut y remplacer ce shell, comme
   l'application elle-même. Le refus des messages posés sur le disque précède
-  leur lecture d'un instant : un autre compte qui créerait le dossier voisin
-  dans cet intervalle changerait ce qu'une commande affiche (messages, aide,
+  leur lecture : d'un instant pour ceux de la commande, lus à son démarrage,
+  et du temps qu'elle tourne pour les messages d'erreur communs, lus à la
+  première erreur. Un autre compte qui créerait le dossier voisin dans cet
+  intervalle changerait ce qu'une commande affiche (messages, aide,
   questions), pas ce qu'elle exécute. Décompresser la version portable dans
   un dossier dont le parent n'est ouvert qu'à soi l'écarte ; une installation
   y est déjà.

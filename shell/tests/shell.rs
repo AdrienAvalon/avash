@@ -223,6 +223,19 @@ fn clear_efface_l_ecran_et_ce_qui_a_defile() {
     let sortie = lancer(&dossier, "clear");
     assert!(sortie.status.success(), "{}", erreurs(&sortie));
     assert_eq!(sortie.stdout, b"\x1b[H\x1b[2J\x1b[3J");
+    // `-x` garde ce qui a défilé ; une autre option n'efface rien.
+    assert_eq!(lancer(&dossier, "clear -x").stdout, b"\x1b[H\x1b[2J");
+    let refus = lancer(&dossier, "clear --help; echo \"code $?\"");
+    assert_eq!(texte(&refus), "code 1\n");
+    assert!(erreurs(&refus).contains("usage"), "{}", erreurs(&refus));
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_rend_un_code_quand_sa_sortie_refuse_l_ecriture() {
+    let dossier = Dossier::nouveau();
+    let sortie = lancer(&dossier, "clear > /dev/full; echo \"code $?\"");
+    assert_eq!(texte(&sortie), "code 1\n", "{}", erreurs(&sortie));
 }
 
 /// Le binaire posé dans `<dossier>/application/`, comme une installation.
@@ -266,6 +279,51 @@ fn des_traductions_posees_a_cote_de_l_application_font_refuser_la_commande() {
     assert_eq!(texte(&sortie), "bonjour\ncode 99\n");
     let erreurs = erreurs(&sortie);
     assert!(erreurs.contains("ls : commande refusée"), "{erreurs}");
+    assert!(!erreurs.contains("MESSAGE DU DISQUE"), "{erreurs}");
+}
+
+#[test]
+fn des_messages_communs_poses_a_cote_de_l_application_font_refuser_toute_commande() {
+    let dossier = Dossier::nouveau();
+    let binaire = installe(&dossier);
+    let lancer = || {
+        Command::new(&binaire)
+            .args(OPTIONS_D_AVASH)
+            .args(["-c", "seq -f x 1; echo \"code $?\""])
+            .env("PATH", sans_programme(&dossier))
+            .current_dir(dossier.chemin())
+            .output()
+            .unwrap()
+    };
+    // Témoin : rien à côté de l'application, `seq` donne son message d'erreur.
+    let temoin = lancer();
+    assert_eq!(texte(&temoin), "code 1\n");
+    assert!(
+        erreurs(&temoin).contains("has no % directive"),
+        "{}",
+        erreurs(&temoin)
+    );
+
+    // Les messages d'erreur communs à toutes les commandes : uucore les lit
+    // sous le nom `uucore`, à la première erreur qui en demande un.
+    let communs = dossier
+        .chemin()
+        .join("share")
+        .join("locales")
+        .join("uucore")
+        .join("errors");
+    std::fs::create_dir_all(&communs).unwrap();
+    for langue in ["en-US", "fr-FR"] {
+        std::fs::write(
+            communs.join(format!("{langue}.ftl")),
+            "format-error-no-spec = MESSAGE DU DISQUE\n",
+        )
+        .unwrap();
+    }
+    let sortie = lancer();
+    assert_eq!(texte(&sortie), "code 99\n");
+    let erreurs = erreurs(&sortie);
+    assert!(erreurs.contains("seq : commande refusée"), "{erreurs}");
     assert!(!erreurs.contains("MESSAGE DU DISQUE"), "{erreurs}");
 }
 
@@ -325,6 +383,50 @@ fn un_programme_du_dossier_courant_n_est_pas_une_commande() {
     }
     // Témoin : appelé par son chemin, le programme s'exécute.
     assert_eq!(avec("/nulle-part", "./piege"), "PIEGE\n");
+}
+
+/// Sous Windows, le piège est une copie du shell : un vrai programme, que
+/// le système chercherait de lui-même dans le dossier courant.
+#[cfg(windows)]
+#[test]
+fn un_programme_du_dossier_courant_n_est_pas_une_commande() {
+    let dossier = Dossier::nouveau();
+    let piege = dossier.chemin().join("piege.exe");
+    if std::fs::hard_link(shell(), &piege).is_err() {
+        std::fs::copy(shell(), &piege).unwrap();
+    }
+    let avec = |path: &str, script: &str| {
+        let sortie = commande(&dossier)
+            .env("PATH", path)
+            .args(["-c", script])
+            .output()
+            .unwrap();
+        texte(&sortie)
+    };
+    // Vide, relatif, vide en tête ou en fin : autant de noms du dossier
+    // courant dans un `PATH`. Avec ou sans l'extension, le piège ne part pas.
+    for path in [
+        "",
+        ";",
+        ".",
+        r"C:\nulle-part;",
+        r";C:\nulle-part",
+        r"bin;C:\nulle-part",
+    ] {
+        assert_eq!(
+            avec(
+                path,
+                "piege -c 'echo PIEGE' 2>/dev/null; piege.exe -c 'echo PIEGE' 2>/dev/null; echo fin"
+            ),
+            "fin\n",
+            "PATH={path:?}"
+        );
+    }
+    // Témoin : appelé par son chemin, le programme s'exécute.
+    assert_eq!(
+        avec(r"C:\nulle-part", "./piege.exe -c 'echo PIEGE'"),
+        "PIEGE\n"
+    );
 }
 
 #[test]
