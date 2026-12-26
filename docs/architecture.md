@@ -181,8 +181,9 @@ via le mécanisme `externalBin` de Tauri, à côté de l'exécutable principal.
   Cargo séparé lui aussi, pour que ses dépendances restent hors du verrou de
   l'application. Un seul binaire réunit le shell `brush`, compatible bash, et
   les commandes Unix courantes : celles d'uutils, choisies une à une dans
-  `shell/Cargo.toml`, plus `grep`, `sed`, `find` et `xargs`
-  (`src/commandes.rs`). Chaque commande s'exécute dans un nouveau processus
+  `shell/Cargo.toml`, plus `grep`, `sed`, `find`, `xargs` et `clear`
+  (`src/commandes.rs`). Sous Windows, `find` écrit ses chemins avec `/` :
+  `xargs` et `read` retireraient les `\`. Chaque commande s'exécute dans un nouveau processus
   du même binaire : tubes, redirections et codes de sortie sont ceux d'un
   programme ordinaire. Toutes entrent par un même contrôle, qui refuse des
   messages posés sur le disque ; `xargs`, `find -exec` et `env` y reçoivent de

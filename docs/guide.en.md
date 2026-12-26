@@ -36,7 +36,9 @@ French).
    later). On Windows the list also offers **Shell Avash**, shipped with
    the application: a bash-compatible shell and the usual Unix commands
    (`ls`, `grep`, `sed`, `find`…), with nothing to install. It runs Windows
-   programs and reads Windows paths (`C:/Users/…`): it is not a Linux. The
+   programs and reads Windows paths (`C:/Users/…`): it is not a Linux. `find`
+   writes its paths with `/` there, so that `find … | xargs …` works; the
+   error messages of its commands start with `avash-shell.exe`. The
    palette (“Local terminal”) opens your usual
    shell directly. The first time after each launch, Avash asks for your
    consent in a system dialog. A local terminal is never logged.

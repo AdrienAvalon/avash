@@ -33,7 +33,7 @@ même terminée.
 
 | Indicateur | Valeur |
 |---|---|
-| Tests | 2530 Rust (1304 cœur, 181 intégration, 460 interface, 517 processus RDP, 35 serveurs de test, 33 shell incorporé) · 705 dans les copies vendorisées d'IronRDP et vnc-rs · 1433 front · 141 scénarios bout en bout dans 53 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, serveurs locaux compris aussi, avec les mêmes sauts et sans fish |
+| Tests | 2533 Rust (1304 cœur, 181 intégration, 460 interface, 517 processus RDP, 35 serveurs de test, 36 shell incorporé) · 705 dans les copies vendorisées d'IronRDP et vnc-rs · 1433 front · 141 scénarios bout en bout dans 53 fichiers, en intégration continue : tous sous Linux ; sous Windows, serveurs locaux compris, hors import PuTTY, régression visuelle, vraies touches, réouverture des onglets et quelques scénarios propres à Linux (voir `docs/qualite.md`) ; sous macOS, serveurs locaux compris aussi, avec les mêmes sauts et sans fish |
 | Binaire Linux | 21 Mo (`codegen-units=1`, LTO fin) ; AppImage 85 Mo |
 | Paquet front | 221 Ko de paquet principal ; xterm.js (331 Ko) et ses extensions (WebGL 113, recherche 32, sérialisation 15, liens 2, ajustement 1) chargés à part, à l'oisiveté après l'accueil |
 | Plateformes prêtes | Linux (AppImage, deb, rpm) et Windows (NSIS et portable) construits et testés en CI ; macOS (image disque) construite et testée en CI |

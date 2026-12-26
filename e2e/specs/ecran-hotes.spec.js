@@ -92,7 +92,15 @@ describe("Écran des hôtes", () => {
     // « Tous » quitte la vue ; elle survit à un rechargement et se retrouve.
     await $("#hotes-btn").click();
     await browser.waitUntil(async () => (await noms()).length === HOTES_SEMES.length, { timeout: 8000, timeoutMsg: "« Tous » garde la recherche de la vue" });
+    // Le rechargement peut rendre la main avant d'avoir eu lieu : la marque
+    // posée sur l'ancienne page dit quand la nouvelle a pris sa place. Sans
+    // elle, le clic irait à la page qui s'en va.
+    await browser.execute(() => { window.__avantRechargement = true; });
     await browser.refresh();
+    await browser.waitUntil(
+      async () => browser.execute(() => window.__avantRechargement !== true && document.readyState === "complete").catch(() => false),
+      { timeout: 30000, timeoutMsg: "la page n'a pas été rechargée" },
+    );
     await vue().waitForDisplayed({ timeout: 15000 });
     await vue().click();
     await attendreNoms(["web-1"]);

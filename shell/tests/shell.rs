@@ -80,6 +80,12 @@ fn texte(sortie: &Output) -> String {
         .replace('\\', "/")
 }
 
+/// La sortie telle quelle, fins de ligne mises à part : [`texte`] change les
+/// `\` en `/`, ce qui cacherait ce qu'un essai sur les séparateurs vérifie.
+fn brut(sortie: &Output) -> String {
+    String::from_utf8_lossy(&sortie.stdout).replace("\r\n", "\n")
+}
+
 /// La sortie d'un script qui doit réussir.
 fn sortie_de(script: &str) -> String {
     let dossier = Dossier::nouveau();
@@ -190,6 +196,33 @@ fn xargs_find_et_env_lancent_les_commandes_livrees() {
         env A=1 B=2 cat f
     "#;
     assert_eq!(sortie_de(script), "a\nb\n1\na\nb\n1\noui\na\nb\n");
+}
+
+#[test]
+fn les_chemins_de_find_passent_entiers_a_xargs_et_a_read() {
+    // `xargs` et `read` retirent les `\` : des chemins écrits à la manière de
+    // Windows y perdraient leurs séparateurs.
+    let dossier = Dossier::nouveau();
+    let script = r#"
+        mkdir -p t/sous && echo monde > t/sous/b.txt && echo autre > t/a.txt
+        find t -type f | sort
+        find t -type f | xargs grep -l monde
+        find t -type f | sort | while read f; do cat "$f"; done
+    "#;
+    let sortie = lancer(&dossier, script);
+    assert!(sortie.status.success(), "{}", erreurs(&sortie));
+    assert_eq!(
+        brut(&sortie),
+        "t/a.txt\nt/sous/b.txt\nt/sous/b.txt\nautre\nmonde\n"
+    );
+}
+
+#[test]
+fn clear_efface_l_ecran_et_ce_qui_a_defile() {
+    let dossier = Dossier::nouveau();
+    let sortie = lancer(&dossier, "clear");
+    assert!(sortie.status.success(), "{}", erreurs(&sortie));
+    assert_eq!(sortie.stdout, b"\x1b[H\x1b[2J\x1b[3J");
 }
 
 /// Le binaire posé dans `<dossier>/application/`, comme une installation.

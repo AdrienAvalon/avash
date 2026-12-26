@@ -35,7 +35,9 @@ d'ensemble, [SECURITY.md](../SECURITY.md) le modèle de sécurité.
    Avash**, livré avec l'application : un shell compatible bash et les
    commandes Unix courantes (`ls`, `grep`, `sed`, `find`…), sans rien
    installer. Il lance les programmes de Windows et lit ses chemins
-   (`C:/Users/…`) : ce n'est pas un Linux. La palette (« Terminal local ») ouvre
+   (`C:/Users/…`) : ce n'est pas un Linux. `find` y écrit ses chemins avec
+   `/`, pour que `find … | xargs …` fonctionne ; les messages d'erreur de ses
+   commandes commencent par `avash-shell.exe`. La palette (« Terminal local ») ouvre
    directement votre shell habituel. La première fois après chaque lancement,
    Avash demande votre accord dans une boîte du système. Un terminal local
    n'entre dans aucun journal.

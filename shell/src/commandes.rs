@@ -2,15 +2,18 @@
 //!
 //! Celles d'uutils viennent de `brush-coreutils-builtins`, choisies une à une
 //! dans `Cargo.toml`. `grep`, `sed`, `find` et `xargs` n'y sont pas : elles
-//! sont branchées ici, chacune sur le point d'entrée de son crate.
+//! sont branchées ici, chacune sur le point d'entrée de son crate. `clear`
+//! est écrite ici : aucun de ces crates ne la fournit.
 //!
 //! Toutes passent par [`lancer`], qui refuse des traductions posées sur le
 //! disque et donne à `xargs`, `find` et `env` de quoi lancer les autres.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use brush_shell::bundled::BundledFn;
 
@@ -102,6 +105,7 @@ fn commandes() -> HashMap<String, BundledFn> {
         ("sed", sed),
         ("find", find),
         ("xargs", xargs),
+        ("clear", clear),
     ] {
         commandes.insert(nom.to_owned(), commande);
     }
@@ -154,10 +158,68 @@ fn find(args: Vec<OsString>) -> i32 {
         Err(code) => return code,
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let dependances = findutils::find::StandardDependencies::new();
+    let dependances = DependancesDeFind {
+        standard: findutils::find::StandardDependencies::new(),
+        sortie: RefCell::new(SeparateursUnix {
+            sortie: std::io::stdout(),
+            actif: cfg!(windows),
+        }),
+    };
     let code = findutils::find::find_main(&args, &dependances);
     vider_la_sortie();
     code
+}
+
+/// Ce dont `find` a besoin pour tourner, avec sa sortie passée par
+/// [`SeparateursUnix`].
+struct DependancesDeFind {
+    standard: findutils::find::StandardDependencies,
+    sortie: RefCell<SeparateursUnix<std::io::Stdout>>,
+}
+
+impl findutils::find::Dependencies for DependancesDeFind {
+    fn get_output(&self) -> &RefCell<dyn Write> {
+        &self.sortie
+    }
+
+    fn now(&self) -> SystemTime {
+        self.standard.now()
+    }
+
+    fn confirm(&self, prompt: &str) -> bool {
+        self.standard.confirm(prompt)
+    }
+}
+
+/// Sous Windows, `find` écrirait `dossier\fichier`. Or `xargs` et `read`
+/// prennent `\` pour un échappement et le retirent : `find … | xargs …`
+/// chercherait `dossierfichier`. Les chemins partent donc avec `/`, que
+/// Windows accepte partout et qu'un nom de fichier ne peut pas contenir.
+///
+/// Un `\` littéral demandé par `-printf` est changé lui aussi. Les commandes
+/// lancées par `-exec` reçoivent leurs chemins en arguments : ils ne passent
+/// pas par ici.
+struct SeparateursUnix<S: Write> {
+    sortie: S,
+    actif: bool,
+}
+
+impl<S: Write> Write for SeparateursUnix<S> {
+    /// Un octet écrit pour un octet reçu : le compte rendu vaut pour l'entrée.
+    fn write(&mut self, octets: &[u8]) -> std::io::Result<usize> {
+        if !self.actif || !octets.contains(&b'\\') {
+            return self.sortie.write(octets);
+        }
+        let traduits: Vec<u8> = octets
+            .iter()
+            .map(|&octet| if octet == b'\\' { b'/' } else { octet })
+            .collect();
+        self.sortie.write(&traduits)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sortie.flush()
+    }
 }
 
 fn xargs(args: Vec<OsString>) -> i32 {
@@ -171,6 +233,16 @@ fn xargs(args: Vec<OsString>) -> i32 {
     code
 }
 
+/// Place le curseur en haut, efface l'écran puis ce qui a défilé : ce
+/// qu'écrit `clear` pour un terminal xterm, le seul qu'Avash présente.
+const EFFACER_L_ECRAN: &str = "\x1b[H\x1b[2J\x1b[3J";
+
+fn clear(_args: Vec<OsString>) -> i32 {
+    print!("{EFFACER_L_ECRAN}");
+    vider_la_sortie();
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,7 +250,9 @@ mod tests {
     #[test]
     fn le_registre_porte_les_commandes_branchees_ici() {
         let commandes = commandes();
-        for nom in ["grep", "sed", "find", "xargs", "ls", "cat", "cp", "sort"] {
+        for nom in [
+            "grep", "sed", "find", "xargs", "clear", "ls", "cat", "cp", "sort",
+        ] {
             assert!(commandes.contains_key(nom), "{nom} manque au registre");
         }
     }
@@ -195,6 +269,23 @@ mod tests {
                 "{nom} n'entre pas par le contrôle"
             );
         }
+    }
+
+    #[test]
+    fn les_chemins_de_find_partent_avec_des_separateurs_unix() {
+        let ecrire = |actif: bool| {
+            let mut sortie = SeparateursUnix {
+                sortie: Vec::new(),
+                actif,
+            };
+            let recu = b"t\\sous\\b.txt\nC:\\essai\0";
+            assert_eq!(sortie.write(recu).unwrap(), recu.len());
+            sortie.flush().unwrap();
+            sortie.sortie
+        };
+        assert_eq!(ecrire(true), b"t/sous/b.txt\nC:/essai\0");
+        // Hors de Windows, `\` peut faire partie d'un nom de fichier.
+        assert_eq!(ecrire(false), b"t\\sous\\b.txt\nC:\\essai\0");
     }
 
     #[test]
