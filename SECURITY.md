@@ -2133,7 +2133,9 @@ Avash ne l'isole pas et ne lui donne aucun droit de plus.
   ignorant le raccrochage (`nohup`). Comme dans tout terminal, un
   programme que l'on a détaché exprès (`nohup`, `setsid`, `disown` ; sous
   Windows, un programme à fenêtre ou lancé dans sa propre console) survit à
-  l'onglet.
+  l'onglet. De même une tâche de fond (`&`) d'un shell qui ne lui relaie pas
+  le raccrochage : `dash`, `ash`, ou le shell d'une distribution WSL, dont
+  Avash ne tient que le lanceur.
 - **Nombre borné.** Au plus 32 terminaux locaux ouverts à la fois : au-delà,
   le cœur refuse l'ouverture.
 - **Liste des shells.** Elle se lit sans accord : elle ne dit que quels shells
