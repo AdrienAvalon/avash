@@ -188,7 +188,7 @@ retentée à chaque remise à zéro. Garde :
 | `smoke.spec.js`       | démarrage, barre latérale, accueil |
 | `hosts.spec.js`       | rendu des hôtes semés, dossier `prod`, sélection (`.picked`) |
 | `hosts-move.spec.js`  | déplacer un hôte dans un dossier via « Déplacer vers… » |
-| `ecran-hotes.spec.js` | écran des hôtes : recherche sur plusieurs mots, parcours aux flèches, adresse inconnue jointe directement, hôte ouvert à l'Entrée puis remonté en tête, retour par « Tous » ; recherche gardée en vue, retrouvée après un rechargement, puis supprimée |
+| `ecran-hotes.spec.js` | écran des hôtes : recherche sur plusieurs mots, parcours aux flèches, adresse inconnue jointe directement, hôte ouvert à l'Entrée puis remonté en tête, retour par « Tous » ; recherche gardée en vue, retrouvée après un rechargement (Linux), puis supprimée |
 | `protection.spec.js` | dossier de production : cadre rouge et mot « protégé », collage de plusieurs lignes qui nomme le serveur, protection retirée puis remise session ouverte |
 | `reglages-dossier.spec.js` | réglages SSH d'un dossier : la clé écrite dans `~/.ssh/config`, l'hôte sans clé qui **se connecte avec elle**, sa fiche qui la montre, une valeur dangereuse refusée, le retrait puis **annuler** |
 | `gestion-hotes.spec.js` | ajouter un hôte sans s'y connecter, le modifier, en supprimer deux puis **annuler** (`~/.ssh/config` rendu à l'octet près), ranger un lot, supprimer un dossier avec ses hôtes |
@@ -302,6 +302,8 @@ garde la vraie action ailleurs ; même traitement pour le clic sur le canvas VNC
 (`mousedown`/`mouseup` émis à la main). Et `restauration.spec.js`, qui recharge
 la page pour simuler un relancement, se saute sur ce chemin : le rechargement
 coupe la session de pilotage embarquée (la page ne répond plus, `ECONNRESET`).
+Pour la même raison, `ecran-hotes.spec.js` ne recharge la page, entre la vue
+gardée et sa relecture, que sous tauri-driver.
 
 ## Astuces WebKitGTK
 
