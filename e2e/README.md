@@ -181,7 +181,7 @@ l'ancien après la fin de l'application, dont la suppression est seulement
 retentée à chaque remise à zéro. Garde :
 `scripts/tests/e2e-isolation-stockage-web.mjs`.
 
-## Couverture (141 scénarios, 53 fichiers)
+## Couverture (142 scénarios, 53 fichiers)
 
 | Fichier | Ce qui est vérifié |
 |---|---|
@@ -191,7 +191,7 @@ retentée à chaque remise à zéro. Garde :
 | `ecran-hotes.spec.js` | écran des hôtes : recherche sur plusieurs mots, parcours aux flèches, adresse inconnue jointe directement, hôte ouvert à l'Entrée puis remonté en tête, retour par « Tous » ; recherche gardée en vue, retrouvée après un rechargement (Linux), puis supprimée |
 | `protection.spec.js` | dossier de production : cadre rouge et mot « protégé », collage de plusieurs lignes qui nomme le serveur, protection retirée puis remise session ouverte |
 | `reglages-dossier.spec.js` | réglages SSH d'un dossier : la clé écrite dans `~/.ssh/config`, l'hôte sans clé qui **se connecte avec elle**, sa fiche qui la montre, une valeur dangereuse refusée, le retrait puis **annuler** |
-| `gestion-hotes.spec.js` | ajouter un hôte sans s'y connecter, le modifier, en supprimer deux puis **annuler** (`~/.ssh/config` rendu à l'octet près), ranger un lot, supprimer un dossier avec ses hôtes |
+| `gestion-hotes.spec.js` | ajouter un hôte sans s'y connecter, le modifier, en supprimer deux puis **annuler** (`~/.ssh/config` rendu à l'octet près), ranger un lot, supprimer un dossier avec ses hôtes, garder un avis à droite de la colonne dans une fenêtre étroite |
 | `folders.spec.js`     | cycle de vie complet : créer, sous-dossier, renommer, **supprimer** (modale maison), **annulation respectée** |
 | `snippets.spec.js`    | snippet : créer, lister, **supprimer** (askConfirm) |
 | `tunnels.spec.js`     | tunnel local : créer, lister, **supprimer** (askConfirm) ; **tunnel réellement ouvert** vers le sshd du harnais à travers la session de `test-ssh`, le port local sert la bannière SSH, trafic compté (sauf sous le serveur embarqué, où le compteur tarde parfois sans que le relais soit en cause), arrêt |

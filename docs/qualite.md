@@ -6,7 +6,7 @@ unitaires (juge d'accessibilité extérieur, rejeu d'enregistrements de sessions
 conformité RDP contre des serveurs xrdp en conteneur, banc de performance,
 couverture et mutations).
 
-**4815 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
+**4816 tests** couvrent le projet, tous exécutés à chaque commit sous Linux ;
 Windows et macOS en jouent une partie (voir « Par plateforme » plus bas) :
 
 | Niveau | Nombre | En une phrase |
@@ -19,7 +19,7 @@ Windows et macOS en jouent une partie (voir « Par plateforme » plus bas) :
 | Shell incorporé (`shell`) | 39 | le binaire lancé sur de vrais scripts (22) : langage, tubes, commandes, aucun fichier du poste lu ni écrit ; essais unitaires (17) |
 | Copies vendorisées d'IronRDP et vnc-rs | 705 | nos correctifs et les tests amont |
 | Interface web (Vitest) | 1433 | logique pure et traductions |
-| Bout en bout (WebdriverIO) | 141 | l'application réelle, connexions effectives, accessibilité |
+| Bout en bout (WebdriverIO) | 142 | l'application réelle, connexions effectives, accessibilité |
 
 S'y ajoutent `clippy` en mode strict, **en profil debug et en profil release**,
 qui ne voient pas le même code, sans aucun `unwrap` ni `expect` hors des tests

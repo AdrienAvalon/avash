@@ -104,4 +104,33 @@ describe("Gérer les hôtes", () => {
     await attendre(() => bloc("vitrine") === "" && bloc("db-1") === "", "les hôtes du dossier sont encore là");
     expect(bloc("web-1")).not.toBe("");
   });
+
+  it("garde ses avis à droite de la colonne dans une fenêtre étroite", async () => {
+    const long = "web-1-au-nom-bien-trop-long-pour-tenir-dans-sa-colonne";
+    const avant = await browser.getWindowSize();
+    await browser.setWindowSize(640, 480);
+    try {
+      await openCtx(await findHostRow("web-1"));
+      await choisirAuMenu("host-context", "edit");
+      await $("#edit-modal").waitForDisplayed({ timeout: 5000 });
+      await remplir({ "e-alias": long });
+      await attendre(() => bloc(long) !== "", "le renommage n'est pas écrit");
+      await attendre(
+        () => browser.execute((nom) => document.getElementById("toasts").textContent.includes(nom), long),
+        "l'avis du renommage n'est pas paru",
+      );
+      const bords = await browser.execute(() => ({
+        avis: Math.min(...[...document.querySelectorAll("#toasts .toast")].map((t) => t.getBoundingClientRect().left)),
+        colonne: document.querySelector(".sidebar").getBoundingClientRect().right,
+      }));
+      expect(bords.avis).toBeGreaterThanOrEqual(bords.colonne);
+      // Le clic est refusé si l'avis couvre le bouton (clics.js).
+      await $("#parametres-btn").click();
+      await $("#parametres-modal").waitForDisplayed({ timeout: 5000 });
+      await browser.keys("Escape");
+      await $("#parametres-modal").waitForDisplayed({ reverse: true, timeout: 5000 });
+    } finally {
+      await browser.setWindowSize(avant.width, avant.height);
+    }
+  });
 });

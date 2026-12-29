@@ -12,6 +12,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 - `zbus` passe en 5.19.1 (RUSTSEC-2026-0724) : sous Linux, un message D-Bus à
   l'en-tête inattendu ne coupe plus Avash du trousseau du système.
 
+### Corrigé
+
+- Dans une fenêtre étroite, un avis ne couvre plus le bas de la colonne de
+  gauche (boutons Réglages et Thème).
+
 ## [0.27.0] - 2026-12-26
 
 ### Ajouté

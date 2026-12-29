@@ -1033,12 +1033,15 @@
 
     /* Notifications : remplacent alert(), inopérant sous WebKitGTK et hors
        charte. Empilées en bas à droite, elles n'interrompent rien et laissent
-       lire l'erreur sans perdre le contexte. */
+       lire l'erreur sans perdre le contexte. Elles restent à droite de la
+       colonne de gauche : dans une fenêtre étroite, un avis couvrirait ses
+       boutons du bas. */
     .toasts {
       position: fixed; right: 16px; bottom: 16px; z-index: 90;
       display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
-      pointer-events: none; max-width: min(420px, calc(100vw - 32px));
+      pointer-events: none; max-width: min(420px, calc(100vw - min(var(--side-w, 268px), 45vw) - 32px));
     }
+    body:is(.side-collapsed, .rdp-full) .toasts { max-width: min(420px, calc(100vw - 32px)); }
 
     /* Sous une fenêtre ouverte, les avis gardent le bas de l'écran et elle le
        reste (`--avis`, web/place-des-avis.ts) : les plus anciens sortent par le
