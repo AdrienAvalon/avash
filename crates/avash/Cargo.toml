@@ -40,7 +40,7 @@ tokio = { version = "1", features = ["full"] }
 # d'utilisateur comme clé d'hôte (GHSA-x27v-4rm5-89m6).
 # `ring` plutôt que `aws-lc-rs` (le défaut) : même fonctionnement, 2 Mo de
 # moins sur le binaire final.
-russh = { version = "0.66.1", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
     "flate2",
     "ring",
     "key-rsa",
