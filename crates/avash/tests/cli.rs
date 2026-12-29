@@ -135,6 +135,16 @@ fn ecouteur_temoin() -> (std::net::TcpListener, u16) {
     (l, port)
 }
 
+/// Un essai qui réserve des ports les tient seul : le système peut redonner à
+/// un écouteur le numéro qu'un autre essai vient de noter comme fermé.
+static PORTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn ports_a_soi() -> std::sync::MutexGuard<'static, ()> {
+    PORTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Un port local sur lequel rien n'écoute : la connexion y est refusée.
 fn port_ferme() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -160,6 +170,7 @@ fn avash_borne(home: &std::path::Path, args: &[&str]) -> std::process::Output {
 /// l'adresse de la cible.
 #[test]
 fn run_passe_par_le_rebond_declare() {
+    let _ports = ports_a_soi();
     let home = bac("rebond");
     let (temoin, port_cible) = ecouteur_temoin();
     std::fs::write(
@@ -186,6 +197,7 @@ fn run_passe_par_le_rebond_declare() {
 /// de commande mandataire, et la joindre en direct serait une autre route.
 #[test]
 fn run_refuse_une_cible_sous_proxycommand() {
+    let _ports = ports_a_soi();
     let home = bac("proxycommand");
     let (temoin, port_cible) = ecouteur_temoin();
     std::fs::write(
