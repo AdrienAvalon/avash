@@ -7,6 +7,8 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+## [0.27.1] - 2026-12-29
+
 ### Sécurité
 
 - `zbus` passe en 5.19.1 (RUSTSEC-2026-0724) : sous Linux, un message D-Bus à
@@ -1003,7 +1005,8 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.27.0...HEAD
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.27.1...HEAD
+[0.27.1]: https://github.com/AdrienAvalon/avash/releases/tag/v0.27.1
 [0.27.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.27.0
 [0.26.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.26.0
 [0.25.3]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.3
