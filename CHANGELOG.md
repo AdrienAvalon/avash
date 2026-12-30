@@ -7,23 +7,23 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
-### Sécurité
-
-- `zbus` passe en 5.19.2 et `zvariant` en 5.15.2 (RUSTSEC-2026-0740,
-  RUSTSEC-2026-0741) : sous Linux, un message D-Bus ne peut plus couper Avash
-  du trousseau du système ni lui faire occuper des gigaoctets de mémoire.
-
-## [0.27.1] - 2026-12-29
+## [0.27.2] - 2026-12-30
 
 ### Sécurité
 
-- `zbus` passe en 5.19.1 (RUSTSEC-2026-0724) : sous Linux, un message D-Bus à
-  l'en-tête inattendu ne coupe plus Avash du trousseau du système.
+- `zbus` passe en 5.19.2 et `zvariant` en 5.15.2 (RUSTSEC-2026-0724,
+  RUSTSEC-2026-0740, RUSTSEC-2026-0741) : sous Linux, un message D-Bus ne peut
+  plus couper Avash du trousseau du système ni lui faire occuper des
+  gigaoctets de mémoire.
 
 ### Corrigé
 
 - Dans une fenêtre étroite, un avis ne couvre plus le bas de la colonne de
   gauche (boutons Réglages et Thème).
+
+## [0.27.1] - 2026-12-29
+
+Version étiquetée sans être diffusée : ses changements sortent en 0.27.2.
 
 ## [0.27.0] - 2026-12-26
 
@@ -1011,8 +1011,9 @@ et macOS.
   pour se rejouer telle quelle (case décochable, confirmée à chaque
   génération).
 
-[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.27.1...HEAD
-[0.27.1]: https://github.com/AdrienAvalon/avash/releases/tag/v0.27.1
+[Non publié]: https://github.com/AdrienAvalon/avash/compare/v0.27.2...HEAD
+[0.27.2]: https://github.com/AdrienAvalon/avash/releases/tag/v0.27.2
+[0.27.1]: https://github.com/AdrienAvalon/avash/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.27.0
 [0.26.0]: https://github.com/AdrienAvalon/avash/releases/tag/v0.26.0
 [0.25.3]: https://github.com/AdrienAvalon/avash/releases/tag/v0.25.3
