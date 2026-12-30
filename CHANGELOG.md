@@ -7,6 +7,12 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- `zbus` passe en 5.19.2 et `zvariant` en 5.15.2 (RUSTSEC-2026-0740,
+  RUSTSEC-2026-0741) : sous Linux, un message D-Bus ne peut plus couper Avash
+  du trousseau du système ni lui faire occuper des gigaoctets de mémoire.
+
 ## [0.27.1] - 2026-12-29
 
 ### Sécurité
