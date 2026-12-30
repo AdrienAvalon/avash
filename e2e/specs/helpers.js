@@ -46,15 +46,28 @@ export async function cliquerDansLigne(selecteurLigne, selecteurNom, texte, act,
 async function chercheHote(alias) {
   return trouverLigne("#host-list .host", ".alias", alias);
 }
+// Les lignes affichées, pour qu'un échec dise ce qu'il y avait.
+async function listeLignes() {
+  try {
+    return await browser.execute(() =>
+      [...document.querySelectorAll("#host-list [data-cle]")].map((l) => l.dataset.cle));
+  } catch {
+    return ["(liste illisible)"];
+  }
+}
 export async function findHostRow(alias, timeout = 8000) {
   let trouve = null;
-  await browser.waitUntil(
-    async () => {
+  try {
+    await browser.waitUntil(async () => {
       trouve = await chercheHote(alias);
       return trouve !== null;
-    },
-    { timeout, timeoutMsg: `hôte « ${alias} » introuvable` },
-  );
+    }, { timeout });
+  } catch (e) {
+    throw new Error(
+      `hôte « ${alias} » introuvable après ${timeout} ms ; lignes : ${JSON.stringify(await listeLignes())}`,
+      { cause: e },
+    );
+  }
   return trouve;
 }
 

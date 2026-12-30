@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findFolderRow, findHostRow, openCtx } from "./helpers.js";
+import { attendreDossier, findFolderRow, findHostRow, openCtx } from "./helpers.js";
 
 const config = () => readFileSync(join(process.env.AVASH_E2E_SANDBOX, ".ssh", "config"), "utf8");
 /** Le bloc d'un hôte tel qu'il est écrit, vide s'il n'existe pas. */
@@ -93,6 +93,8 @@ describe("Gérer les hôtes", () => {
       () => /#Folder: lot/.test(bloc("vitrine")) && /#Folder: lot/.test(bloc("db-1")),
       "les deux hôtes ne sont pas dans le dossier",
     );
+    // Le fichier est écrit avant que la liste ne soit relue.
+    await attendreDossier("lot");
   });
 
   it("supprime un dossier et ses hôtes, après l'avoir dit", async () => {
