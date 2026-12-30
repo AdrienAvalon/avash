@@ -17,7 +17,7 @@
     "axe-core": "^4.13.0"
   },
   "overrides": {
-    "minimatch": "^11.0.9",
+    "minimatch": "^11.0.25",
     "glob": "^14.0.6",
     "css-what": "^8.1.0",
     "parse5": "^8.1.1",
