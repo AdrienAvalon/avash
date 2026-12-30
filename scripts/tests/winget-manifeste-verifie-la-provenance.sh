@@ -74,6 +74,10 @@ if ! jouer 0 "$vraie"; then
 elif ! grep -q "InstallerSha256: ${vraie^^}\$" "$installeur"; then
   echo "  ✗ B : l'empreinte écrite n'est pas celle du fichier téléchargé" >&2; echecs=1
 fi
+# La validation de winget refuse un DisplayVersion qui répète PackageVersion.
+if grep -q 'DisplayVersion' "$installeur" 2>/dev/null; then
+  echo "  ✗ B : le manifeste d'installeur porte un DisplayVersion" >&2; echecs=1
+fi
 if ! grep -q "attestation verify .*Avash_${v}_x64-setup.exe" "$bac/journal"; then
   echo "  ✗ B : aucun « gh attestation verify » sur l'installeur téléchargé" >&2; echecs=1
 fi

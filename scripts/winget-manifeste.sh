@@ -70,7 +70,6 @@ Installers:
   AppsAndFeaturesEntries:
   - DisplayName: Avash
     Publisher: Les contributeurs d'Avash
-    DisplayVersion: $v
     ProductCode: Avash
 ManifestType: installer
 ManifestVersion: 1.12.0

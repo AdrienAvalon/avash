@@ -366,11 +366,12 @@ Le robot du dépôt valide le manifeste et installe réellement le paquet ; la
 personne qui soumet doit avoir signé une fois le CLA de Microsoft (le robot le
 demande dans la PR).
 
-Deux règles de la validation winget. `ReleaseNotesUrl` est refusé dans le
+Trois règles de la validation winget. `ReleaseNotesUrl` est refusé dans le
 manifeste **installer** ; il n'a sa place que dans les manifestes de langue.
-Et une seule PR « New package » est ouverte à la fois : une nouvelle version
-publiée avant son acceptation remplace, sur la même branche, le dossier de
-version qu'elle porte.
+`DisplayVersion` ne s'écrit pas quand il répète `PackageVersion`, ce qui est
+le cas d'Avash. Et une seule PR « New package » est ouverte à la fois : une
+nouvelle version publiée avant son acceptation remplace, sur la même branche,
+le dossier de version qu'elle porte.
 
 Une fois le paquet accepté, les versions suivantes se soumettent par une PR
 `Update: AdrienAvalon.Avash to <version>`, même contenu, même chemin.
