@@ -65,9 +65,10 @@ signés pour la mise à jour intégrée (vérification et installation à la
 demande) et accompagnés de leurs empreintes. Dans
 les commandes ci-dessous, `x.y.z` est le numéro de la version téléchargée.
 
-Des paquets AUR, winget, Homebrew et Flathub sont à venir (leurs recettes
-sont dans `packaging/`) ; ils seront annoncés ici une fois publiés. En
-attendant, prenez les fichiers de la page des versions.
+Sous Windows, Avash s'installe aussi par winget. Des paquets AUR, Homebrew
+et Flathub sont à venir (leurs recettes sont dans `packaging/`) ; ils seront
+annoncés ici une fois publiés. En attendant, prenez les fichiers de la page
+des versions.
 
 Chaque version y paraît d'abord en **préversion**, à l'essai pendant au moins
 cinq jours ; la mise à jour intégrée ne la propose qu'ensuite. L'essayer et
@@ -97,6 +98,7 @@ signale une nouvelle version et renvoie vers la page des versions.
 
 ### Windows
 
+- **winget** : `winget install AdrienAvalon.Avash`.
 - **Installeur** `Avash_x.y.z_x64-setup.exe`, installation classique.
 - **Portable** `avash-x.y.z-windows-x64.zip`, à décompresser et lancer, sans
   installation ni écriture dans la base de registre. Gardez `avash-rdp.exe` et

@@ -69,9 +69,9 @@ signed for the built-in updater (checked and installed on demand) and
 shipped with their checksums. In the
 commands below, `x.y.z` is the number of the version you downloaded.
 
-AUR, winget, Homebrew and Flathub packages are coming (their recipes are in
-`packaging/`); they will be listed here once published. Until then, take the
-files from the releases page.
+On Windows, Avash also installs with winget. AUR, Homebrew and Flathub
+packages are coming (their recipes are in `packaging/`); they will be listed
+here once published. Until then, take the files from the releases page.
 
 Each version first appears there as a **pre-release**, on trial for at least
 five days; the built-in updater only offers it afterwards. Trying it and
@@ -101,6 +101,7 @@ reports a new version and points to the releases page.
 
 ### Windows
 
+- **winget**: `winget install AdrienAvalon.Avash`.
 - **Installer** `Avash_x.y.z_x64-setup.exe`, a regular installation.
 - **Portable** `avash-x.y.z-windows-x64.zip`: unzip and run, no installation
   and nothing written to the registry. Keep `avash-rdp.exe` and

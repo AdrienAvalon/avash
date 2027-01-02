@@ -244,9 +244,9 @@ scénario bout en bout.
   suivants), `.rpm` (Fedora, openSUSE), installeur et archive portable
   Windows, image disque macOS ; empreintes, attestation de provenance
   Sigstore, SBOM SPDX attesté.
-- **winget** (`AdrienAvalon.Avash`) : manifestes que
-  `scripts/winget-manifeste.sh` générera à chaque version publiée, à proposer à
-  `microsoft/winget-pkgs` (voir RELEASE.md §8).
+- **winget** (`AdrienAvalon.Avash`) : paquet accepté dans
+  `microsoft/winget-pkgs` ; `scripts/winget-manifeste.sh` génère les
+  manifestes de chaque version publiée (voir RELEASE.md §8).
 - **AUR** : `packaging/aur/avash/PKGBUILD`, éprouvé par `makepkg` ; la
   publication sur l'AUR reste à faire.
 - **Homebrew** (à venir) : cask `packaging/homebrew/avash.rb`, prêt ; sa
@@ -284,7 +284,7 @@ est masquée (`CREATE_NO_WINDOW`) et le sidecar porte son suffixe `.exe`.
 ### À faire
 
 - Notarisation sur macOS.
-- Publication sur winget, l'AUR et Flathub ; Homebrew après la notarisation.
+- Publication sur l'AUR et Flathub ; Homebrew après la notarisation.
 
 ---
 
