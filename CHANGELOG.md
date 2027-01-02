@@ -7,6 +7,11 @@ et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité
+
+- `zbus` passe en 5.19.3 (RUSTSEC-2026-0752). L'avis vise les services
+  D-Bus ; Avash n'en publie aucun et n'y était pas exposé.
+
 ## [0.27.2] - 2026-12-30
 
 ### Sécurité
