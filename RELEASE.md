@@ -345,10 +345,10 @@ liraient la clé d'un simple `std::env::var` si elle était dans l'environnement
 
 ### winget (Windows)
 
-Le paquet `AdrienAvalon.Avash` est destiné au dépôt communautaire
-[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) ; une fois
-accepté, les utilisateurs l'installeront par `winget install AdrienAvalon.Avash`.
-Chaque version publiée s'y soumettra par une PR contenant quatre manifestes (version,
+Le paquet `AdrienAvalon.Avash` est publié dans le dépôt communautaire
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) ; il
+s'installe par `winget install AdrienAvalon.Avash`.
+Chaque version publiée s'y soumet par une PR contenant quatre manifestes (version,
 installeur, locales en-US et fr-FR), générés depuis la release GitHub :
 
 ```bash
@@ -361,20 +361,16 @@ Puis, sans cloner le dépôt (plusieurs centaines de mégaoctets), depuis un for
 de `microsoft/winget-pkgs` : une branche `AdrienAvalon.Avash-<version>` créée
 sur le `master` amont par l'API, les quatre fichiers déposés dans
 `manifests/a/AdrienAvalon/Avash/<version>/`, et une PR titrée
-`Update: AdrienAvalon.Avash to <version>` (`New package:` pour la première).
+`Update: AdrienAvalon.Avash to <version>`.
 Le robot du dépôt valide le manifeste et installe réellement le paquet ; la
 personne qui soumet doit avoir signé une fois le CLA de Microsoft (le robot le
 demande dans la PR).
 
-Trois règles de la validation winget. `ReleaseNotesUrl` est refusé dans le
+Deux règles de la validation winget. `ReleaseNotesUrl` est refusé dans le
 manifeste **installer** ; il n'a sa place que dans les manifestes de langue.
 `DisplayVersion` ne s'écrit pas quand il répète `PackageVersion`, ce qui est
-le cas d'Avash. Et une seule PR « New package » est ouverte à la fois : une
-nouvelle version publiée avant son acceptation remplace, sur la même branche,
-le dossier de version qu'elle porte.
+le cas d'Avash.
 
-Une fois le paquet accepté, les versions suivantes se soumettent par une PR
-`Update: AdrienAvalon.Avash to <version>`, même contenu, même chemin.
 Automatiser depuis le workflow Release est possible avec l'action
 `vedantmgoyal9/winget-releaser` sur un exécuteur Windows ; elle exige un jeton
 personnel (`public_repo`) capable de pousser sur le fork, à déposer en secret
